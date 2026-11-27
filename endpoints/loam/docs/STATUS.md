@@ -235,7 +235,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 10, the bus (native `calls`, `event-list`, `shell-open`): merged as [#2714](https://github.com/lushly-dev/afd/pull/2714), [#2748](https://github.com/lushly-dev/afd/pull/2748) and [#2768](https://github.com/lushly-dev/afd/pull/2768) ([its record](phases/5-copilot/spec.md#step-10-the-bus-2026-11-26)); `shell-open`'s mounted view renders in main's slot, with P5-B3's Chromium half, merged as [#2897](https://github.com/lushly-dev/afd/pull/2897); the desktop's half, the managed desktop's `views` and `frame-src` and P5-B3's desktop test, merged as [#2938](https://github.com/lushly-dev/afd/pull/2938) ([#2894](https://github.com/lushly-dev/afd/issues/2894)); P5-B2's Chromium half (`web/test/browser/apps/bus.test.ts`), merged as [#3015](https://github.com/lushly-dev/afd/pull/3015).
 
-  - B0b, milestone B's remaining amendment (section 9.5's exact tables, scenarios and P5-B5 onward, before step 11): not started.
+  - B0b, milestone B's remaining amendment (sections 9.5 to 9.10, jobs 14 to 17, T39 to T44, P5-B5 to P5-B10, D179 to D181): approved 2026-11-28 in [#2852](https://github.com/lushly-dev/afd/pull/2852).
 
   - 11, specialists, delegations, groups, provider swap: not started.
 
