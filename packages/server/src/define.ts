@@ -62,6 +62,7 @@ export {
 } from '@lushly-dev/afd-core/commands';
 export { error, failure, isFailure, isSuccess, success } from '@lushly-dev/afd-core/result';
 export {
+	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 	type ZodCommandDefinition,
 	type ZodCommandOptions,

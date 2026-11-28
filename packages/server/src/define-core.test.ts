@@ -63,10 +63,7 @@ describe('defineCommandWithSchema', () => {
 			},
 		]);
 
-		const result = await createDirectRegistry([command as unknown as ZodCommandDefinition]).execute(
-			'panel-open',
-			{ id: 'settings' }
-		);
+		const result = await createDirectRegistry([command]).execute('panel-open', { id: 'settings' });
 		expect(result.success).toBe(true);
 		expect(seen).toEqual(['settings']);
 	});
@@ -278,7 +275,7 @@ describe('defineCommandWithSchema', () => {
 			},
 		});
 
-		await createDirectRegistry([command as unknown as ZodCommandDefinition]).execute('panel-open', {
+		await createDirectRegistry([command]).execute('panel-open', {
 			id: 'a',
 		});
 
@@ -354,7 +351,7 @@ describe('a Zod Mini context field', () => {
 		async handler(_input, context) {
 			return { success: true, data: (context as { scope?: string }).scope ?? null };
 		},
-	}) as unknown as ZodCommandDefinition;
+	});
 
 	it('is accepted and validated', async () => {
 		const registry = createDirectRegistry([command], { contextFields: [field] });

@@ -21,7 +21,7 @@ import {
 	type DirectCommandRegistry,
 	type DirectRegistryOptions,
 } from './direct-registry.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition } from './schema.js';
 
 /** Options for {@link createAppCallRegistry}: `createDirectRegistry`'s, less `interface` and `tools`. */
 export interface AppCallRegistryOptions extends Omit<DirectRegistryOptions, 'interface' | 'tools'> {
@@ -51,7 +51,7 @@ export interface AppCallRegistryOptions extends Omit<DirectRegistryOptions, 'int
  * @throws TypeError without `callGrant`; otherwise as `createDirectRegistry`
  */
 export function createAppCallRegistry(
-	commands: ZodCommandDefinition[],
+	commands: AnyZodCommandDefinition[],
 	options: AppCallRegistryOptions
 ): DirectCommandRegistry {
 	const { callGrant, ...rest } = options;

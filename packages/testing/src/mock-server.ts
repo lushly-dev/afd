@@ -27,10 +27,10 @@ import {
 	textContent,
 } from '@lushly-dev/afd-core';
 import {
+	type AnyZodCommandDefinition,
 	createDirectRegistry,
 	type DirectCommandRegistry,
 	type DirectRegistryOptions,
-	type ZodCommandDefinition,
 	zodToJsonSchema,
 } from '@lushly-dev/afd-server/direct';
 import { z } from 'zod';
@@ -51,8 +51,13 @@ const BATCH_TOOL = 'afd-batch';
  */
 export interface MockServerOptions extends Omit<DirectRegistryOptions, 'interface' | 'tools'> {}
 
-/** Keep parameter-based helpers working alongside production Zod command definitions. */
-function serverCommand(command: CommandDefinition | ZodCommandDefinition): ZodCommandDefinition {
+/**
+ * Keep parameter-based helpers working alongside production Zod command definitions, on classic
+ * Zod or Zod Mini.
+ */
+function serverCommand(
+	command: CommandDefinition | AnyZodCommandDefinition
+): AnyZodCommandDefinition {
 	if ('inputSchema' in command) return command;
 	const jsonSchema = commandToMcpTool(command).inputSchema;
 	return {
@@ -96,7 +101,7 @@ function toolResponse(request: McpRequest, result: CommandResult): McpResponse {
  */
 export class MockMcpServer {
 	private registry: DirectCommandRegistry;
-	private commands: ZodCommandDefinition[];
+	private commands: AnyZodCommandDefinition[];
 	private options: MockServerOptions;
 	private serverInfo = {
 		name: 'MockMcpServer',
@@ -105,7 +110,7 @@ export class MockMcpServer {
 	private requestLog: Array<{ request: McpRequest; response: McpResponse }> = [];
 
 	constructor(
-		commands: Array<CommandDefinition | ZodCommandDefinition> = [],
+		commands: Array<CommandDefinition | AnyZodCommandDefinition> = [],
 		options: MockServerOptions = {}
 	) {
 		this.commands = commands.map(serverCommand);
@@ -116,9 +121,9 @@ export class MockMcpServer {
 	/**
 	 * Register a command on the mock server.
 	 */
-	register(command: ZodCommandDefinition): void;
+	register(command: AnyZodCommandDefinition): void;
 	register<TInput = unknown, TOutput = unknown>(command: CommandDefinition<TInput, TOutput>): void;
-	register(command: CommandDefinition | ZodCommandDefinition): void {
+	register(command: CommandDefinition | AnyZodCommandDefinition): void {
 		const commands = [...this.commands, serverCommand(command)];
 		// Build before replacing state, so a duplicate registration leaves the server usable.
 		const registry = createDirectRegistry(commands, { ...this.options, interface: 'mcp' });
@@ -354,7 +359,7 @@ export class MockMcpServer {
  * Create a mock MCP server.
  */
 export function createMockServer(
-	commands?: Array<CommandDefinition | ZodCommandDefinition>,
+	commands?: Array<CommandDefinition | AnyZodCommandDefinition>,
 	options?: MockServerOptions
 ): MockMcpServer {
 	return new MockMcpServer(commands, options);

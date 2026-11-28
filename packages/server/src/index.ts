@@ -303,6 +303,7 @@ export {
 } from './resources.js';
 // Schema and command definition
 export {
+	type AnyZodCommandDefinition,
 	defineCommand,
 	defineCommandWithSchema,
 	getRequiredFields,

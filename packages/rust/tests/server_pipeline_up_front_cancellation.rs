@@ -3,21 +3,24 @@
 //! after the approval. That run's deadline fires the steps' signal, a child of the call's, never
 //! the call's own, and a call cancelled while its question is pending starts no step.
 //!
+//! An async approval policy decides inside step 0's deadline: one still deciding when the deadline
+//! passes is dropped, its context's signal (the steps') fires and the call's stays untouched (#3044).
+//!
 //! A 2025 connection keeps the call open while it asks in band, so the question really is
 //! pending while time passes; a 2026-07-28 call answers `input_required` and is sent again.
 #![cfg(all(feature = "server", feature = "approval"))]
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afd::server::{ConfirmationMode, McpServer};
 use afd::{
-    create_approval_middleware, success, ApprovalMiddlewareOptions, ApprovalPolicy, ApprovalRelay,
-    CancellationSignal, CommandContext, CommandDefinition, CommandHandler, CommandRegistry,
-    CommandResult,
+    create_approval_middleware, success, ApprovalDecision, ApprovalMiddlewareOptions,
+    ApprovalPolicy, ApprovalRelay, CancellationSignal, CommandContext, CommandDefinition,
+    CommandHandler, CommandRegistry, CommandResult,
 };
 use async_trait::async_trait;
 use common::{legacy_call_with, modern_post_with_meta};
@@ -64,6 +67,11 @@ impl Fixture {
 /// gives every call `caller` as its signal. Paused tokio time drives the pipeline's deadline only:
 /// the approval and its request state expire on the wall clock, which the tests never reach.
 fn fixture(sleep_ms: u64, caller: CancellationSignal) -> Fixture {
+    fixture_with(sleep_ms, caller, ApprovalPolicy::Required)
+}
+
+/// [`fixture`] with `policy` deciding whether the command needs approval.
+fn fixture_with(sleep_ms: u64, caller: CancellationSignal, policy: ApprovalPolicy) -> Fixture {
     let runs = Arc::new(AtomicUsize::new(0));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let registry = CommandRegistry::new();
@@ -77,7 +85,7 @@ fn fixture(sleep_ms: u64, caller: CancellationSignal) -> Fixture {
             sleep_ms,
         },
     )
-    .with_approval(ApprovalPolicy::Required);
+    .with_approval(policy);
     purge.expose.mcp = true;
     registry.register(purge).unwrap();
     let options = ApprovalMiddlewareOptions::new(SECRET, registry.list())
@@ -235,4 +243,50 @@ async fn a_granted_pipeline_within_its_deadline_runs_on_a_signal_linked_to_the_c
     // child, not the call's own, is what the two deadline tests show.
     caller.cancel();
     assert!(seen.iter().all(CancellationSignal::is_cancelled));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_async_policy_still_deciding_at_the_deadline_times_out_only_the_steps_signal() {
+    let caller = CancellationSignal::new();
+    // Decides at once until armed; armed, it keeps the signal it decided under and takes ten
+    // seconds, so the granted run's 50 ms deadline passes while it decides.
+    let slow = Arc::new(AtomicBool::new(false));
+    let deciding = Arc::new(Mutex::new(Vec::<CancellationSignal>::new()));
+    let policy = {
+        let slow = Arc::clone(&slow);
+        let deciding = Arc::clone(&deciding);
+        ApprovalPolicy::when_async(move |_input, context| {
+            let slow = slow.load(Ordering::SeqCst);
+            if slow {
+                if let Some(signal) = context.cancellation() {
+                    deciding.lock().unwrap().push(signal.clone());
+                }
+            }
+            Box::pin(async move {
+                if slow {
+                    tokio::time::sleep(Duration::from_millis(10_000)).await;
+                }
+                ApprovalDecision::Required
+            })
+        })
+    };
+    let f = fixture_with(0, caller.clone(), policy);
+    let asked = modern_pipe(&f.server, 50, json!({})).await;
+    assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
+    slow.store(true, Ordering::SeqCst);
+    let ran = modern_pipe(&f.server, 50, modern_accept(&asked)).await;
+    let result = ran["result"]["structuredContent"].clone();
+    assert_eq!(
+        result["steps"][0]["error"]["code"], "PIPELINE_TIMEOUT",
+        "{ran}"
+    );
+    assert_eq!(result["steps"][1]["status"], "skipped", "{ran}");
+    assert_eq!(f.runs(), 0, "no handler runs while the policy decides");
+    let deciding = deciding.lock().unwrap().clone();
+    assert_eq!(deciding.len(), 1, "the policy was dropped mid-decision");
+    assert!(
+        deciding[0].is_cancelled(),
+        "the deciding policy's signal fired"
+    );
+    assert!(!caller.is_cancelled(), "the call's own signal is not fired");
 }

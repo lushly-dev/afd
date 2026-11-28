@@ -202,6 +202,10 @@ export interface ZodCommandOptions<TInput extends $ZodType, TOutput> {
 
 /**
  * A command definition that includes Zod schema for runtime validation.
+ *
+ * With no type arguments the input schema reads as classic Zod, so code that calls
+ * `inputSchema.safeParse` keeps compiling. Where a definition on either Zod is accepted (a
+ * registry, the mock server), the type is {@link AnyZodCommandDefinition}.
  */
 export interface ZodCommandDefinition<TInput extends $ZodType = ZodType, TOutput = unknown> {
 	/** Unique command name */
@@ -309,6 +313,13 @@ export interface ZodCommandDefinition<TInput extends $ZodType = ZodType, TOutput
 // ═══════════════════════════════════════════════════════════════════════════════
 // MAIN FUNCTION
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * A command definition on either Zod, classic (`zod`) or Mini (`zod/mini`): what
+ * `createDirectRegistry` and the mock server accept, so a `defineCommandWithSchema` command on Mini
+ * needs no cast. The engine validates through `zod/v4/core` and calls no classic method.
+ */
+export type AnyZodCommandDefinition = ZodCommandDefinition<$ZodType>;
 
 /**
  * Define a command whose JSON Schema you already have, so nothing converts it at run time. The
