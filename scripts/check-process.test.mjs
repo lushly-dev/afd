@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
 	DOOR_ARGV_PATTERNS,
 	DOOR_PATTERNS,
@@ -274,6 +274,45 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 		'gh repo sync -s"o/up" o/r',
 		'gh repo sync -b$BR o/r',
 		'gh repo sync -bmain o/r',
+		// A flag's quoted value may hold a space (#3039).
+		'gh repo sync --branch "$(git branch --show-current)" o/r',
+		'gh repo sync -b "${{ inputs.branch }}" o/r',
+		"gh repo sync --branch='a b' --force o/r",
+		'gh repo sync -b"a b" o/r',
+		// gh refuses a value for --force, but the scanner reads any other flag's value the same way.
+		'gh repo sync --force="x y" "$DEST"',
+		// A substitution's spaces, unquoted, are still the flag's value.
+		'gh repo sync --branch $(git branch --show-current) o/r',
+		'gh repo sync -b ${{ inputs.branch }} o/r',
+		'gh repo sync --source ${{ inputs.up }} o/r',
+		'gh repo sync -b $(git rev-parse --abbrev-ref HEAD | tr a b) o/r',
+		// A quote in a code span is not closed by one in the prose after it.
+		"Run `gh repo sync -b it's o/r`; it's the fork.",
+		"- `gh api -X GET repos/o/r/pulls/1 -f q=x's -X PATCH`: the GitHub's write.",
+		"Don't run `gh api repos/o/r/issues/1 -X GET -f q='x -X PATCH`; it's a write.",
+		// The shell reads an escaped quote as a character.
+		"gh api -X GET repos/o/r/issues/1 -f q=it\\'s -X PATCH -f r=what\\'s",
+		'gh api -X GET repos/o/r/issues/1 -f q=\\"a -X PATCH -f r=b\\"',
+		"gh repo sync -b it\\'s o/r # it's",
+		'"run": "gh repo sync -b \\"$(git branch --show-current)\\" o/r"',
+		// A lone `=` joined to a short flag is its value (pflag), and `--branch=` is an empty one.
+		'gh repo sync -b= o/r',
+		'gh repo sync --branch= o/r',
+		'gh repo sync -b== o/r',
+		// A field joined to its flag still makes gh send a POST.
+		'gh api repos/o/r/issues/1 -fbody=x',
+		'gh api repos/o/r/issues/1/labels -Flabels[]=x',
+		// A method flag inside a quoted value is not the call's.
+		'gh api repos/o/r/issues/1 -X PATCH -f body="see -X GET here"',
+		"gh api repos/o/r/issues/1 -X PATCH -f body='a -X GET x'",
+		'gh api -X GET repos/o/r/issues/1 -f body="| a |" -X PATCH',
+		'gh api -X GET repos/o/r/git/refs/heads/x -H "a;b" -X DELETE',
+		// A quote that nothing closes is a character, and hides nothing after it.
+		"gh api -X GET repos/o/r/issues/1 -f q=don't -X PATCH",
+		'"run": "gh api -X POST repos/o/r/issues/1 -f body=\\"see -X GET here\\""',
+		// Quotes paired across two commands cannot lend the first the second's GET.
+		'run("gh api -X PATCH repos/o/r/issues/1"); run("gh api -X GET repos/o/r/issues")',
+		"x('gh api -X DELETE repos/o/r/git/refs/heads/x'); y('-X GET')",
 		"run('gh', ['pr', 'update-branch', n])",
 		"run('gh', ['repo', 'sync', fork])",
 		"run('gh', ['issue', 'edit', n])",
@@ -321,6 +360,16 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 		'gh repo sync -so/up',
 		'gh repo sync -brelease/x',
 		'gh repo sync -s"o/up" -b$BR --force',
+		// A quoted flag value with a space in it is still the flag's (#3039).
+		'gh repo sync --branch "$(git branch --show-current)"',
+		'gh repo sync -b "${{ inputs.branch }}" --force',
+		"gh repo sync -s 'o/up' --branch='a b'",
+		'gh repo sync -b ${{ inputs.branch }} --force',
+		'gh repo sync --branch $(git branch --show-current)',
+		// A method flag inside a quoted value after the last GET, past a `|`, is not a later flag.
+		"gh api -X GET repos/o/r/issues -f q='a | -X PATCH'",
+		// A joined -f that assigns nothing is no field: --template's value here.
+		"gh api repos/o/r/issues/1 --template 'status -followup'",
 		'gh api -X GET repos/o/r/issues -f state=open\n-X is the method flag.',
 		'Read `createCommitOnBranch` in the schema; `updateRefs` and `deleteRef` too.',
 		"gh api graphql -f query='query { repository { pullRequest(number: 1) { isInMergeQueue autoMergeRequest { enabledAt } } } }'",
@@ -328,6 +377,25 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 	];
 	for (const read of reads)
 		assert.deepEqual(writesIn(read, expressions), [], `refused a read: ${read}`);
+});
+
+test('a run of joined flag values reads one way only, so a long line stays fast (#3039)', () => {
+	// In a child with a deadline: a regular expression that backtracks blocks its thread, so a
+	// timer in this one could not fire.
+	const lines = [
+		`gh repo sync${' -b=x'.repeat(40)}`,
+		`gh repo sync${' -b="a b"'.repeat(40)} -b "unclosed`,
+		`gh repo sync${' -b $(a b)'.repeat(40)} -b $(unclosed`,
+		`gh api -X GET repos/o/r/issues${` -f q='a' -f r="b"`.repeat(40)} -f s='open`,
+	];
+	const script = [
+		`const { DOOR_PATTERNS, writesIn } = await import(${JSON.stringify(pathToFileURL(join(here, 'check-process.mjs')).href)});`,
+		"const expressions = DOOR_PATTERNS.map((p) => new RegExp(p, 'gu'));",
+		`for (const line of ${JSON.stringify(lines)}) writesIn(line, expressions);`,
+	].join('\n');
+	const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000 });
+	assert.equal(run.error, undefined, 'the patterns took over 5 s on a long line');
+	assert.equal(run.status, 0, String(run.stderr));
 });
 
 test('reads a file with a NUL or in UTF-16, and refuses its writes', () => {

@@ -34,8 +34,9 @@
  * (`['pr', verb]`), one through another name (an alias, a wrapper script), a `gh api` call to an
  * endpoint or with a method the patterns do not name, a GraphQL mutation named without `mutation`,
  * `gh api graphql` or its `(input:` beside it, a regular expression literal that follows a keyword
- * such as `return`, which reads as a division, and a tracked link whose target is missing, which
- * is skipped like a file deleted from the working tree.
+ * such as `return`, which reads as a division, a tracked link whose target is missing, which
+ * is skipped like a file deleted from the working tree, and a `gh repo sync` flag value whose
+ * spaces sit inside backticks or an escaped quote inside double quotes (`"a\"b c"`).
  *
  * Usage: node scripts/check-process.mjs [--manifest <path>]
  *   (paths resolve from the cwd, which is the repository's root; the manifest defaults to AFD's)
@@ -62,8 +63,49 @@ const GAP = `${SPACE}+`;
 const METHOD = `${SPACE}(?:-X|--method\\b)${SPACE}*(?:=${SPACE}*)?`;
 /** A method flag, wherever its value is. */
 const METHOD_FLAG = `${SPACE}(?:-X|--method\\b)`;
-/** One argument, up to the end of the command. */
-const WORD = '[^\\s;&|`]+';
+/** A write method after its flag, quoted or not. */
+const WRITE_METHOD = `${METHOD}(?:\\\\?["'])?(?:[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])\\b`;
+/** A field or an input file, which makes gh send a POST: `-f k=v`, `-fk=v`, `--field=k=v`. */
+const FIELD = `${SPACE}(?:(?:-[fF]|--field|--raw-field|--input)[\\s=]|-[fF][^\\s;&|\`=]+=)`;
+/**
+ * A quoted string, read as one piece, or a quote that nothing closes, read as a character. A
+ * string ends at its line or a backtick, so a quote in a Markdown code span is not closed by one in
+ * the prose after it. A quote with a closer is only ever the first, so the text has one reading
+ * and a run of these cannot backtrack exponentially.
+ */
+const QUOTED = `"[^"\\n\`]*"|'[^'\\n\`]*'|"(?![^"\\n\`]*")|'(?![^'\\n\`]*')`;
+/** A substitution after its `$`: `$(git branch --show-current)`, `${{ inputs.branch }}`. */
+const SUBSTITUTION = `\\((?:[^()\\n\`]|\\([^()\\n\`]*\\))*\\)|\\{\\{[^{}$\\n\`]*\\}\\}`;
+/** A substitution, read as one piece, or a `$` that starts none, read as a character. */
+const DOLLAR = `\\$(?:${SUBSTITUTION})|\\$(?!${SUBSTITUTION})`;
+/**
+ * One argument whose quoted parts and substitutions may hold spaces: `"$(git branch
+ * --show-current)"`, `${{ inputs.branch }}`, `-b'a b'c`. As JSON or JavaScript reads it, `\"` is a
+ * quote, since a JSON string's `\"` is the shell's `"`.
+ */
+const VALUE = `(?:${QUOTED}|${DOLLAR}|[^\\s;&|\`"'$])+`;
+/** The same, as the shell reads it: a backslash escapes the character after it (`it\'s`). */
+const SHELL_VALUE = `(?:\\\\[^\\n]|${QUOTED}|${DOLLAR}|[^\\s;&|\`"'$\\\\])+`;
+/**
+ * The rest of a shell command, reading each quoted string as one piece, so that a method flag or
+ * a `;`, `&` or `|` inside a field's value (`-f body="see -X GET | here"`) is not the call's.
+ */
+const ARGS = `(?:\\\\\\n|${QUOTED}|[^\\n;&|\`"'])*`;
+
+/**
+ * `gh repo sync` with a repository, reading each flag's value as `value` does. `=` after a short
+ * flag is only its separator unless it is the whole value (`-b=`, as gh's flag parser reads it).
+ */
+const repoSync = (value) =>
+	`\\bgh[\\s\\\\]+repo[\\s\\\\]+sync\\b(?:${GAP}(?:(?:-[bs](?:${GAP}|=|(?![=\\s]))|--(?:branch|source)(?:${GAP}|=))${value}|(?:-[bs]|--(?:branch|source))=(?![^\\s;&|\`]))|${GAP}(?!-[bs]|--(?:branch|source)(?![\\w-]))-[\\w-]+(?:=${value})?)*${GAP}(?:\\\\?["'$%]|[\\w.:@][\\w.:@-]*/)[^\\s;&|\`]*`;
+
+/**
+ * The call's last method flag is `GET`, reading the rest of the command as `rest` does. A `GET`
+ * that ends a field's quoted value (`-f body="use -X GET"`) is not a flag. `group` names the
+ * quote, since one pattern asks this twice.
+ */
+const lastGet = (rest, group) =>
+	`${rest}${METHOD}(?<${group}>\\\\?["'])?[Gg][Ee][Tt]\\k<${group}>(?![^\\s;&|\`])(?!${rest}${METHOD_FLAG})`;
 
 /**
  * The GitHub writes the gateway serves, as text: the CLI's (`gh issue edit`, with `--repo`, any
@@ -81,14 +123,20 @@ export const DOOR_PATTERNS = [
 	// `gh repo sync` with a repository syncs that fork's branch on GitHub; without one it only
 	// updates the local clone. The repository is an argument that is no flag's value: `o/r`, a
 	// URL, a quoted value or a variable. `--source` names the repository synced from, which a
-	// local sync takes too.
-	`\\bgh[\\s\\\\]+repo[\\s\\\\]+sync\\b(?:${GAP}(?:-[bs](?:${GAP}|=)?|--(?:branch|source)(?:${GAP}|=))${WORD}|${GAP}(?!-[bs]|--(?:branch|source)(?![\\w-]))-[\\w-]+(?:=${WORD})?)*${GAP}(?:\\\\?["'$%]|[\\w.:@][\\w.:@-]*/)[^\\s;&|\`]*`,
+	// local sync takes too. A value is read both as JSON and as the shell read its escapes, and
+	// either reading that finds a repository refuses the line.
+	repoSync(VALUE),
+	repoSync(SHELL_VALUE),
 	'\\bgh(?:[\\s\\\\]+(?:-R|--repo)(?:[\\s\\\\]+|=)\\S+)?[\\s\\\\]+variable[\\s\\\\]+set\\b',
-	// gh takes the last method flag, so a call is a read only when that flag is `GET`. A `GET` that
-	// ends a field's quoted value (`-f body="use -X GET"`) is not a flag, so a whole call in quotes
-	// that ends in its `GET` (`"gh api ... -X GET"`) is refused: a loud miss, where the other way
-	// round would be a silent one.
-	`\\bgh[\\s\\\\]+api\\b(?!${COMMAND}${METHOD}(?<q>\\\\?["'])?[Gg][Ee][Tt]\\k<q>(?![^\\s;&|\`])(?!${COMMAND}${METHOD_FLAG}))(?=${COMMAND}/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=${COMMAND}${METHOD}(?:\\\\?["'])?(?:[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])\\b|${COMMAND}${SPACE}(?:-[fF]|--field|--raw-field|--input)[\\s=])${COMMAND}`,
+	// gh takes the last method flag, so a call is a read only when that flag is `GET`, read both
+	// with quotes read and without: a method flag inside a quoted value (`-f body="see -X GET
+	// here"`) is not the call's, and quotes read wrongly (one string's closing quote paired with
+	// the next string's opening one, past a `;`) cannot lend a call another command's `GET`. A
+	// `GET` that ends a field's quoted value is not a flag, so a whole call in quotes that ends in
+	// its `GET` (`"gh api ... -X GET"`) is refused, as is a `GET` call whose quoted value names a
+	// later method flag: loud misses, where the other way round would be silent ones. A write
+	// method or field is looked for both ways too, so that one hidden either way is still refused.
+	`\\bgh[\\s\\\\]+api\\b(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(ARGS, 'r')}))(?=${COMMAND}/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=(?:${COMMAND}|${ARGS})(?:${WRITE_METHOD}|${FIELD}))${COMMAND}`,
 	'(?:\\bmutation\\b|\\bgh[\\s\\\\]+api[\\s\\\\]+graphql\\b)(?:\\\\\\n|[^\\n])*\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\b|\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\s*\\(\\s*input\\s*:',
 ];
 
@@ -248,14 +296,16 @@ export function searchable(path, text) {
 
 /** Each write in the text: `{ line, text }`, in order. */
 export function writesIn(text, expressions) {
-	const hits = [];
+	const hits = new Map();
 	for (const expression of expressions) {
 		for (const match of text.matchAll(expression)) {
 			const line = text.slice(0, match.index).split('\n').length;
-			hits.push({ line, text: match[0].replace(/\s+/g, ' ') });
+			const write = match[0].replace(/\s+/g, ' ');
+			// Two readings of one write (repoSync's) report it once.
+			hits.set(`${line}\n${write}`, { line, text: write });
 		}
 	}
-	return hits.sort((a, b) => a.line - b.line);
+	return [...hits.values()].sort((a, b) => a.line - b.line);
 }
 
 /** Keys a manifest may hold at each level; any other is a mistake, a version 1 leftover among them. */
