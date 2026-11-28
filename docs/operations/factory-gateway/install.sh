@@ -14,6 +14,11 @@
 # and leaves the running gateway as it was. The last release that answered is kept, so going
 # back is a switch.
 #
+# The address and port the daemon binds are the host's, in $ROOT/etc/listen (one line,
+# "<address> <port>", owned by root and writable by root alone). The tracked plist carries
+# placeholders, which the new code replaces from that file; with no plist staged, the new code
+# checks that the installed one binds what the file says.
+#
 # It trusts the account that stages it: root reads src.rev, unpacks the staged source and runs
 # the staged uv.
 # Root reads the configuration, the plist and the key through that account, and never writes
@@ -28,6 +33,7 @@ LOCK=$ROOT/.install.lock
 SVC=_factorygw ID=450
 LABEL=dev.lushly.factory-gateway
 PLIST=/Library/LaunchDaemons/$LABEL.plist
+LISTEN=$ROOT/etc/listen
 # How long a started daemon may take to answer. Its first start fetches each repository's
 # history into its mirror before it listens, which takes minutes.
 START_SECONDS=900
@@ -60,13 +66,14 @@ rollback_hint() {
       "over $PLIST and bootstrap." >&2
 }
 
-KEY_RAW='' KEY_TMP='' CONFIG_TMP='' PLIST_TMP='' CACHE='' REL='' PREV='' CURRENT=''
+KEY_RAW='' KEY_TMP='' CONFIG_TMP='' PLIST_SRC='' PLIST_TMP='' CACHE='' REL='' PREV='' CURRENT=''
 LOCKED='' STOPPED='' SWITCHED='' ANSWERED='' CONFIG_INSTALLED='' PLIST_INSTALLED=''
 cleanup() {
   local rc=$?
   [ -z "$KEY_RAW" ] || rm -f "$KEY_RAW"
   [ -z "$KEY_TMP" ] || rm -f "$KEY_TMP"
   [ -z "$CONFIG_TMP" ] || rm -f "$CONFIG_TMP"
+  [ -z "$PLIST_SRC" ] || rm -f "$PLIST_SRC"
   [ -z "$PLIST_TMP" ] || rm -f "$PLIST_TMP"
   [ -z "$CACHE" ] || rm -rf "$CACHE"
   if [ "$rc" != 0 ]; then
@@ -107,6 +114,19 @@ need src.rev
 need uv
 [ -s "$PLIST" ] || need "$LABEL.plist"
 [ -s $ROOT/etc/gateway.json ] || need gateway.json
+# Its owner, mode and contents are checked by the new code in step 4; a missing file is refused
+# here, before anything is built.
+if [ ! -f "$LISTEN" ] || [ -L "$LISTEN" ]; then
+  echo "$LISTEN is missing or not a regular file: create it as root with one line," \
+    "'<address> <port>'" >&2
+  if [ -s "$PLIST" ]; then
+    echo "This host's address is in $PLIST: the runbook's Update the code says how to write" \
+      "the file from it" >&2
+  else
+    echo "The runbook's Install from nothing, step 5, says how" >&2
+  fi
+  exit 2
+fi
 if [ -n "$KEY_INPUT" ]; then
   as_owner test -r "$KEY_INPUT" || { echo "$OWNER_USER cannot read $KEY_INPUT" >&2; exit 2; }
 elif [ ! -s $ROOT/etc/app.pem ]; then
@@ -181,6 +201,8 @@ echo "2. Directories"
 install -d -o root -g wheel -m 0755 $RELEASES
 install -d -o $SVC -g $SVC -m 0700 $ROOT/data
 install -d -o root -g $SVC -m 0750 $ROOT/etc
+# Mode bits alone: an ACL could let another account add or replace files here, listen among them.
+chmod -N $ROOT/etc
 install -d -o $SVC -g $SVC -m 0750 $ROOT/log
 
 # The release carries its own Python and environment, whose paths name the release, so it runs
@@ -250,31 +272,32 @@ print(f"   the key loads ({kind})")
 PYEOF
 fi
 # The plist launchd will load: it must parse, and name the address and port the daemon binds,
-# which is how the start is confirmed.
+# which is how the start is confirmed. Those two come from the listen file: a staged plist is
+# rendered from it, and an installed one kept must already bind what it says.
 DAEMON_PLIST=$PLIST
 if [ -s "$STAGE/$LABEL.plist" ]; then
-  PLIST_TMP=$(mktemp)
-  as_owner cat "$STAGE/$LABEL.plist" > "$PLIST_TMP"
-  plutil -lint -s "$PLIST_TMP" || { echo "The staged launch daemon does not parse" >&2; exit 1; }
+  PLIST_SRC=$(mktemp) PLIST_TMP=$(mktemp)
+  as_owner cat "$STAGE/$LABEL.plist" > "$PLIST_SRC"
+  plutil -lint -s "$PLIST_SRC" || { echo "The staged launch daemon does not parse" >&2; exit 1; }
+  $PY -I -m botcore_factory.gateway.listen render \
+    --listen "$LISTEN" --template "$PLIST_SRC" --out "$PLIST_TMP"
+  plutil -lint -s "$PLIST_TMP" || { echo "The rendered launch daemon does not parse" >&2; exit 1; }
   DAEMON_PLIST=$PLIST_TMP
+  echo "   the staged launch daemon is rendered with $LISTEN"
+else
+  $PY -I -m botcore_factory.gateway.listen check --listen "$LISTEN" --plist "$PLIST"
+  echo "   the installed launch daemon binds what $LISTEN says"
 fi
-URL=$($PY -I - "$DAEMON_PLIST" "$LABEL" "$SVC" <<'PYEOF'
-import plistlib, sys
-try:
-    args = plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"]
-    value = lambda flag: args[args.index(flag) + 1]
-    url = f"http://{value('--address')}:{value('--port')}/owner/call"
-except (KeyError, ValueError, IndexError, plistlib.InvalidFileException) as exc:
-    sys.exit(f"The launch daemon names no --address and --port: {type(exc).__name__}")
+URL=$($PY -I -m botcore_factory.gateway.listen url --plist "$DAEMON_PLIST")
 # launchd loads it under its Label, which every launchctl call here names, and the service runs
 # as its own account only.
+$PY -I - "$DAEMON_PLIST" "$LABEL" "$SVC" <<'PYEOF'
+import plistlib, sys
 plist = plistlib.load(open(sys.argv[1], "rb"))
 for key, want in (("Label", sys.argv[2]), ("UserName", sys.argv[3]), ("GroupName", sys.argv[3])):
     if plist.get(key) != want:
         sys.exit(f"The launch daemon's {key} is {plist.get(key)!r}, not {want!r}")
-print(url)
 PYEOF
-)
 echo "   the launch daemon parses; the daemon will answer at $URL"
 
 echo "5. The owner's token, written by $OWNER_USER, never by root"

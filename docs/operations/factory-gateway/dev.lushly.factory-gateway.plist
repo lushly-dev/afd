@@ -9,8 +9,8 @@
     <string>serve</string>
     <string>--data</string><string>/Library/FactoryGateway/data</string>
     <string>--config</string><string>/Library/FactoryGateway/etc/gateway.json</string>
-    <string>--address</string><string>100.82.142.64</string>
-    <string>--port</string><string>8787</string>
+    <string>--address</string><string>LISTEN_ADDRESS</string>
+    <string>--port</string><string>LISTEN_PORT</string>
     <string>--app-key</string><string>/Library/FactoryGateway/etc/app.pem</string>
   </array>
   <key>UserName</key><string>_factorygw</string>

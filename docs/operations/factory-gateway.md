@@ -16,7 +16,7 @@ topic tells a caller how to use it. What is built and what is not is in the
 | Account | `_factorygw` (user and group 450): hidden, no login shell, no home |
 | Code | `/Library/FactoryGateway/app`, a link to the release that runs, in `/Library/FactoryGateway/releases`. Each release is named for its commit and the time it was built, and holds the source (`src`), its own Python (`python`), the environment (`venv`) and `REVISION`, the commit of `main` it was built from. All of it is owned by root so the service cannot change what it runs. `app.last-good` links to the last release that answered after an install, and `.install.lock` is held while one runs |
 | State | `/Library/FactoryGateway/data`, the service's alone: `state.json`, the journal, `tokens.json`, uploads and one bare mirror per repository |
-| Configuration | `/Library/FactoryGateway/etc/gateway.json` (root's, readable by the service) and `app.pem`, the App's private key (the service's, mode 0600; the gateway refuses to start if anyone else can read it) |
+| Configuration | `/Library/FactoryGateway/etc/gateway.json` (root's, readable by the service); `app.pem`, the App's private key (the service's, mode 0600; the gateway refuses to start if anyone else can read it); and `listen`, the address and port the daemon binds (root's, writable by root alone) |
 | Log | `/Library/FactoryGateway/log/gateway.log`, readable by the service only: `sudo tail` it |
 
 The files beside this page are what is installed:
@@ -171,14 +171,18 @@ The script installs what is staged and keeps the rest: with no key file passed a
 `gateway.json` staged, the installed key and configuration stay. It always keeps `data` (state,
 journal, tokens, mirrors) and the owner's token. Then [check it](#check-it).
 
-It builds the new code in a release of its own. That code then checks the configuration it
-will read (the staged `gateway.json`, or the installed one when none is staged) and a key file
-passed to it; an installed key is not read again. The staged launch daemon must parse and name
-the address and port the daemon binds. The owner's token is issued if there is none. If the
-build fails (it downloads Python packages) or a check does, the script removes the new release
-and ends with the old code still running; a first install has by then created the account and
-the directories. One install runs at a time: a run that finds `.install.lock` held ends, and
-one killed with `kill -9` leaves it for you to remove.
+It builds the new code in a release of its own. That code then checks the configuration it will
+read (the staged `gateway.json`, or the installed one when none is staged) and a key file
+passed to it; an installed key is not read again. The staged launch daemon must parse and carry
+the placeholders `LISTEN_ADDRESS` and `LISTEN_PORT`, which the new code replaces with what
+`etc/listen` says; with none staged, the installed one must bind what `etc/listen` says. The
+script refuses an `etc/listen` that is missing, a link, not root's, writable by anyone else (by
+its mode or an access control list, which `chmod -N` clears), or not one line `<address>
+<port>` with a loopback or tailnet address. The owner's token is issued if there is none. If
+the build fails (it downloads Python packages) or a check does, the script removes the new
+release and ends with the old code still running; a first install has by then created the
+account and the directories. One install runs at a time: a run that finds `.install.lock` held
+ends, and one killed with `kill -9` leaves it for you to remove.
 
 Only then does it stop the daemon, switch `app` to the new release, install what was staged
 and start the daemon again. The switch counts once the daemon's address answers HTTP. The script
@@ -213,9 +217,31 @@ then, going back is
 `sudo rm /Library/FactoryGateway/app && sudo mv /Library/FactoryGateway/app.legacy /Library/FactoryGateway/app`,
 then the same start.
 
-The launch daemon in the repository carries `random`'s tailnet address. If that address
-changes, change it there first; an edited copy on the machine is replaced by the next update
-that stages the file.
+The launch daemon in the repository names no address. The host's is in
+`/Library/FactoryGateway/etc/listen`; if it changes, edit that file as root and run an update
+that stages the launch daemon. An edited copy of the installed plist is replaced by the next
+update that stages it, and `reconfigure.sh` refuses to restart one that no longer binds what
+`etc/listen` says.
+
+An install from before `etc/listen` has the address in its installed plist only. Write the file
+from it once, then update as usual:
+
+```bash
+PLIST=/Library/LaunchDaemons/dev.lushly.factory-gateway.plist
+ADDRESS=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$PLIST" | grep -A1 -- '--address' | tail -1 | tr -d ' ')
+PORT=$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$PLIST" | grep -A1 -- '--port' | tail -1 | tr -d ' ')
+echo "address '$ADDRESS', port '$PORT'"
+[ -n "$ADDRESS" ] && [ -n "$PORT" ] &&
+  printf '%s %s\n' "$ADDRESS" "$PORT" | sudo tee /Library/FactoryGateway/etc/listen >/dev/null &&
+  sudo chmod 0644 /Library/FactoryGateway/etc/listen &&
+  sudo chmod -N /Library/FactoryGateway/etc/listen &&
+  sudo cat /Library/FactoryGateway/etc/listen
+```
+
+It prints what it read and writes nothing when either is empty.
+
+`reconfigure.sh` needs a release from after `etc/listen`, so this update comes before the next
+configuration change.
 
 ## Install from nothing
 
@@ -232,8 +258,19 @@ that stages the file.
    `"$STAGE/gateway.json"` and fill in the owner, his commit addresses and the App's two IDs.
    `git log --format=%ae | sort -u` in each repository lists every author's address: keep only
    the owner's own.
-5. **The address.** The launch daemon binds one address, `random`'s on the tailnet (the
-   Tailscale app shows it). On another host, change `--address` in the staged plist.
+5. **The address.** The launch daemon binds one address, the host's on the tailnet
+   (`tailscale ip -4`, or the Tailscale app), and a port (8787 unless something else holds it).
+   Write them as root, in one line, to a file only root can write:
+
+   ```bash
+   sudo mkdir -p /Library/FactoryGateway/etc
+   printf '%s 8787\n' "$(tailscale ip -4)" | sudo tee /Library/FactoryGateway/etc/listen >/dev/null
+   sudo chmod 0644 /Library/FactoryGateway/etc/listen
+   sudo chmod -N /Library/FactoryGateway/etc/listen
+   ```
+
+   The install refuses to go on without it. The staged plist carries placeholders, never the
+   address.
 6. **Install** once, from the same staging directory, with the key file as the second argument:
 
    ```bash

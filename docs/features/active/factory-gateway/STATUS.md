@@ -757,6 +757,17 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     flag. Both are loud, and no file in either half does them.
   - **Open:** Lushly's copy follows with `pnpm process:sync` once this merges.
 
+- 2026-11-28: the launch daemon's bind address leaves the repository
+  ([#2472](https://github.com/lushly-dev/afd/issues/2472), item 1). The tracked plist carries
+  `LISTEN_ADDRESS` and `LISTEN_PORT`; each host keeps its own in
+  `/Library/FactoryGateway/etc/listen`, root's alone. `install.sh` renders a staged plist from it
+  or checks the installed one, and `reconfigure.sh` refuses a plist that has drifted from it,
+  both before anything changes (`botcore_factory.gateway.listen`). Tested as a normal user only:
+  46 tests, each guard and both scripts' ordering mutation-checked. Merged in [#3094](https://github.com/lushly-dev/afd/pull/3094).
+  - **Open, the host's step:** write `etc/listen` from the installed plist (the runbook's
+    migration block in Update the code), then update the code; until then `install.sh` refuses
+    to run and the running gateway is unchanged.
+
 ## Follow-ups not yet issues
 
 | Raised | By | Follow-up |
