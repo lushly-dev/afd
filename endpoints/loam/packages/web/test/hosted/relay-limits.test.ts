@@ -176,13 +176,28 @@ const deletesOf = (session: string) =>
 		(request) => request.method === 'DELETE' && request.headers['mcp-session-id'] === session
 	);
 
-/** The relay's journal entries for `command`, from `from` on, with the code each was recorded with. */
+/**
+ * A case's `from` for `relayRecords`: the first millisecond after the one this is called in, so a request of an earlier
+ * case, which started before it ended, never shares it, and every request of this case starts at it or later.
+ */
+async function journalMark(): Promise<number> {
+	const called = Date.now();
+	while (Date.now() === called) await new Promise((resolve) => setTimeout(resolve, 1));
+	return Date.now();
+}
+
+/**
+ * The relay's journal entries for `command` whose requests reached it at `from` (`journalMark()`) or later, with the code
+ * each was recorded with. By the request's start, not the journal's length: the relay writes a record after its answer
+ * has left, so on a loaded host a case's last record can land after the next case read the length (#2709: the `504`
+ * case's `MOUNT_TIMEOUT` among the next case's records).
+ */
 async function relayRecords(from: number, command: string) {
 	return (await host.journal())
-		.slice(from)
 		.filter(
 			(entry) =>
 				entry.command === 'mount-relay' &&
+				Date.parse(String(entry.timestamp)) >= from &&
 				(entry.input as { command?: string } | undefined)?.command === command
 		)
 		.map((entry) => (entry.result as { error?: { code?: string } }).error?.code ?? 'ok');
@@ -208,6 +223,10 @@ const progress = { jsonrpc: '2.0', method: 'notifications/progress', params: { p
 describe('P6-H6: the hosted relay under small limits', () => {
 	it("P6-H6: an idle binding is `DELETE`d upstream at `relay_session_idle_ms`, with the deployer's bearer, by the fixture's log", async () => {
 		const session = await openSession(cai);
+		// The relay starts the idle limit when its forward of the last use ends: after this request was sent and
+		// before its answer reaches this process. So the limit runs from inside [sent, answered], and a loaded host
+		// can widen that window by whole seconds (#2709): each bound is measured from its own side of it.
+		const sent = Date.now();
 		const used = await relay(
 			cai,
 			'legacy',
@@ -215,16 +234,19 @@ describe('P6-H6: the hosted relay under small limits', () => {
 			{ 'mcp-session-id': session }
 		);
 		expect(used.status).toBe(200);
-		// The binding's last use ended when its answer did: the idle limit runs from here.
-		const idleFrom = Date.now();
+		const answered = Date.now();
 		await expect
 			.poll(() => deletesOf(session).length, { timeout: LIMITS.relay_session_idle_ms + 5_000 })
 			.toBe(1);
 		const [ended] = deletesOf(session);
 		// When the fixture received it: at the configured limit, not before it and not long after.
-		const waited = (ended as Logged).at - idleFrom;
-		expect(waited).toBeGreaterThanOrEqual(LIMITS.relay_session_idle_ms - 250);
-		expect(waited).toBeLessThan(LIMITS.relay_session_idle_ms + 1_500);
+		const at = (ended as Logged).at;
+		expect(at - sent, `answered ${answered - sent} ms after sending`).toBeGreaterThanOrEqual(
+			LIMITS.relay_session_idle_ms - 250
+		);
+		expect(at - answered, `answered ${answered - sent} ms after sending`).toBeLessThan(
+			LIMITS.relay_session_idle_ms + 1_500
+		);
 		expect(ended?.headers.authorization).toBe(`Bearer ${TOKENS.legacy}`);
 		// The binding is gone: its id is unknown now, and nothing is forwarded for it.
 		const from = legacy.log.length;
@@ -452,7 +474,7 @@ describe('P6-H6: the hosted relay under small limits', () => {
 			response.end(answer(id, text));
 		});
 		try {
-			const from = (await host.journal()).length;
+			const from = await journalMark();
 			const under = await relay(
 				olu,
 				'team',
@@ -514,7 +536,7 @@ describe('P6-H6: the hosted relay under small limits', () => {
 		async (_what, marker, command, recorded, write) => {
 			script(`"${marker}"`, (_request, response) => write(response));
 			try {
-				const from = (await host.journal()).length;
+				const from = await journalMark();
 				// The raw answer: the status, then the cut, with no response.
 				const raw = await streamAs(
 					host,
@@ -546,7 +568,7 @@ describe('P6-H6: the hosted relay under small limits', () => {
 			});
 		});
 		try {
-			const from = (await host.journal()).length;
+			const from = await journalMark();
 			const answer = await streamAs(
 				host,
 				olu.context,
@@ -606,7 +628,7 @@ describe('P6-H6: the hosted relay under small limits', () => {
 describe("P6-H6: the server's records decide where the browser's copy would let a call through", () => {
 	it("P6-H6: a nested `space` the browser's pin passes reaches the shell's kernel as MOUNT_SPACE_PINNED, and never the instance", async () => {
 		const from = posts(team.log).length;
-		const journaled = (await host.journal()).length;
+		const journaled = await journalMark();
 		const result = await callIn(
 			bea,
 			'team-notes-get',
@@ -633,7 +655,7 @@ describe("P6-H6: the server's records decide where the browser's copy would let 
 		try {
 			await host.restart();
 			const from = posts(team.log).length;
-			const journaled = (await host.journal()).length;
+			const journaled = await journalMark();
 			const result = await callIn(bea, 'team-notes-get', { text: 'unlisted' }, ids.atlas);
 			expect(result.error?.code).toBe('MOUNT_PROJECT_NOT_LISTED');
 			await expect
@@ -663,7 +685,7 @@ describe("P6-H6: the server's records decide where the browser's copy would let 
 		expect(removed.changes).toBe(1);
 		try {
 			const from = posts(team.log).length;
-			const journaled = (await host.journal()).length;
+			const journaled = await journalMark();
 			const result = await callIn(bea, 'team-notes-get', { text: 'not-member' }, ids.atlas);
 			expect(result.error?.code).toBe('WORKSPACE_NOT_MEMBER');
 			await expect
