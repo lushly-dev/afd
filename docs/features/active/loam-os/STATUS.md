@@ -571,11 +571,58 @@ that the tests no longer dump without the flag is #2962's evidence from Hero.
 | `loam-web test:browser` | `P5-A2` section 16: p95 226 ms against 150 | `copilot.test.ts` alone, 6 of 6 (section 16 in 2170 ms); the whole step was not re-run | Suspected: passed alone with the host quieter |
 | `loam-web test:walk` | Seed 77, step 69 (`close-move`): invariant 15, "t6's view editor has a new window, its unsaved work gone" | 2 of 3. The third failed seed 77 at the same step on the same invariant, and seeds 7 and 5 | **No:** it also failed alone, with the host quiet, though load may still make it likelier. Filed as [#3074](https://github.com/lushly-dev/afd/issues/3074) |
 
-Full run 3's `test:walk` passed (1100 s), so #3074 is intermittent. A full run can still fail on it.
+Full run 3's `test:walk` passed (1100 s), so #3074 is intermittent. A full run can still fail on it (superseded 2026-11-28: fixed by [#3086](https://github.com/lushly-dev/afd/pull/3086), and ten runs in a row passed, [2026-11-28](#2026-11-28-3074-accepted-ten-walks-in-a-row-on-random)).
 Run 1's A2 failure was not re-run: in runs 2 and 3, `budget.test.ts` measured A2 at 754 ms and 820 ms.
 
 **Afterwards.** All containers were removed, and the image was kept. `fstrim -v /var/lib/docker`
 trimmed 103.7 GiB.
+
+### 2026-11-28: #3074 accepted, ten walks in a row on random
+
+This was [#3074](https://github.com/lushly-dev/afd/issues/3074)'s acceptance check after its fix,
+[#3086](https://github.com/lushly-dev/afd/pull/3086) (a view editor's draft lost where the browser
+has no `moveBefore`, a product bug, and a racy step in the walk). It used one fresh container from
+the pinned `loam-os-session@sha256:1403e876e7d7e29def2c85ebd13744736a5d239dbeaeb1c8956a5f513ccb6e67`
+with `--init --shm-size=2g --ulimit core=0` (`ulimit -c` printed `0`) and the same Colima virtual
+machine (`colima list` after the runs: 6 processors, 16 GiB, 200 GiB). Inside it: a clean clone
+of `main` at `44c2b141b` (#3086's merge), `pnpm install --frozen-lockfile`, `loam.yml`'s build
+(`pnpm -F "@lushly-dev/loam-web..." -F "!@lushly-dev/loam-host" build`), then
+`pnpm -F @lushly-dev/loam-web test:walk` ten times in a row, 20:33 to 23:09 UTC. At the start the
+host had been up 14 minutes (a restart at about 20:19 UTC), its load average was 1.47, 4.82 and
+5.51, no container was running, the virtual machine answered (no recovery was needed), and 54 GiB
+of the internal disk and 513 GiB of the Dev volume were free.
+
+| Run | Result | Time | Container's one-minute load at start and end |
+| --- | --- | --- | --- |
+| 1 | 15 of 15 pass | 962 s | 1.69, 0.80 |
+| 2 | 15 of 15 pass | 934 s | 0.80, 0.53 |
+| 3 | 15 of 15 pass | 933 s | 0.53, 0.32 |
+| 4 | 15 of 15 pass | 924 s | 0.32, 0.48 |
+| 5 | 15 of 15 pass | 914 s | 0.48, 0.16 |
+| 6 | 15 of 15 pass | 927 s | 0.16, 0.43 |
+| 7 | 15 of 15 pass | 926 s | 0.43, 0.68 |
+| 8 | 15 of 15 pass | 928 s | 0.68, 0.31 |
+| 9 | 15 of 15 pass | 929 s | 0.31, 0.65 |
+| 10 | 15 of 15 pass | 928 s | 0.65, 0.69 |
+
+- **Seeds 5, 7 and 77 passed in every run,** each with the same counts every time: seed 5 took
+  1 draft and made 1 reopen in 24 view steps (the floor it failed at 0 before), seed 77 2 and 2 in
+  36, seed 7 3 and 5 in 37. Seed 7's stale unsaved mark,
+  [#3081](https://github.com/lushly-dev/afd/issues/3081), did not show in these runs; it stays open
+  on its own evidence.
+- **Host load**, sampled every minute (156 samples): one-minute average 1.34 to 14.94, mean 3.7.
+  It was above 8 in 15 samples, all from 20:40 to 21:12 UTC (runs 1 to 3, soon after the restart),
+  and 1.34 to 7.46 after 21:12. That is quieter than the full verify that found #3074 (8 to 189),
+  and somewhat quieter than the three runs alone that failed it once (host 8 to 12, 1049 to 1123 s
+  a run, against 914 to 962 s here). #3086 found the fault depends on pace (it took 4x CPU
+  throttling to bring it out on Hero), so these runs show it gone at a quiet host's pace, not under
+  heavy load. Had the earlier one-in-three failure rate held, ten passes in a row would have had
+  about a 2 % chance.
+- **Afterwards** `git status --porcelain` in the clone printed nothing. The container was removed
+  and the image kept.
+
+**#3074's acceptance holds:** ten runs in a row passed, and #3086 named the seed-77 cause as a
+product bug.
 
 ## How the jobs were checked
 
@@ -697,4 +744,5 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-11-27 | Crash-core session ([#2898](https://github.com/lushly-dev/afd/issues/2898), [#2962](https://github.com/lushly-dev/afd/pull/2962)) | Fixed the core file that kept a passing `pnpm verify` in the image from writing its record: Umbel's crash-point children turn off their own core dumps before they abort and run in a temporary working directory. The image is unchanged; the runbook's check adds `--ulimit core=0` and now requires the record. Checked on Hero in a container from the image with cores allowed and `core_pattern` at `core`: `main` left `store-embedded/core`, the fix left the clone clean and its store tests passed (one known lock flake, [#2728](https://github.com/lushly-dev/afd/issues/2728), passed alone). A full `pnpm verify --all` writing its record in the image is not yet run, so #2898 stays open for it (superseded 2026-11-28: run, and the record written, [2026-11-28](#2026-11-28-the-record-written-2898-confirmed-on-random)) |
 | 2026-11-27 | M1 step 2 session ([#2914](https://github.com/lushly-dev/afd/issues/2914)) | Built the host's records, the extended `Runtime` trait and `CliRuntime`, the `Source` seam and the scenario harness; moved the fake runtime to the test tree; wired `host-status` to Umbel's required journal. Gave the fixture's repository the size scenario 01 expects (`host.json`), and made Umbel's `HostBuilder` show its workspace so the host finds its state before it seals |
 | 2026-11-28 | #2898 confirmation session on `random` ([#2898](https://github.com/lushly-dev/afd/issues/2898)) | Ran the runbook's check three times. Run 1's virtual machine died 2 h 40 min in. Run 2 failed four steps under host load up to 189. Run 3, on `main` at `11ef07b83`, passed 171 of 171 in 2 h 24 min and **wrote its verify record**, leaving no untracked file or core dump. Re-ran run 2's failures alone: three passed alone with the host quieter, and the walk's invariant 15 also failed alone, filed as [#3074](https://github.com/lushly-dev/afd/issues/3074). Closes #2898 ([2026-11-28](#2026-11-28-the-record-written-2898-confirmed-on-random)) |
-| 2026-11-28 | Walk seed-77 session ([#3074](https://github.com/lushly-dev/afd/issues/3074), [#3086](https://github.com/lushly-dev/afd/pull/3086)) | Found why `test:walk` failed now and then in the session image (seed 77 at step 69, seed 5's reopen floor): a product bug, a view editor's draft lost where the browser has no `moveBefore`, and a racy step in the walk; fixed both ([the Loam session record](../../../../endpoints/loam/docs/sessions/2026-11-28-lush-loam-walk-seed77-3074.md)). Measured on Hero and in a container from `loam-os-session:2898` (amd64), with 4x CPU throttling to stand in for `random`'s pace; the issue's ten full runs on `random` are not yet run |
+| 2026-11-28 | Walk seed-77 session ([#3074](https://github.com/lushly-dev/afd/issues/3074), [#3086](https://github.com/lushly-dev/afd/pull/3086)) | Found why `test:walk` failed now and then in the session image (seed 77 at step 69, seed 5's reopen floor): a product bug, a view editor's draft lost where the browser has no `moveBefore`, and a racy step in the walk; fixed both ([the Loam session record](../../../../endpoints/loam/docs/sessions/2026-11-28-lush-loam-walk-seed77-3074.md)). Measured on Hero and in a container from `loam-os-session:2898` (amd64), with 4x CPU throttling to stand in for `random`'s pace; the issue's ten full runs on `random` are not yet run (superseded 2026-11-28: run, ten of ten, [2026-11-28](#2026-11-28-3074-accepted-ten-walks-in-a-row-on-random)) |
+| 2026-11-28 | #3074 acceptance session on `random` ([#3074](https://github.com/lushly-dev/afd/issues/3074)) | Ran `pnpm -F @lushly-dev/loam-web test:walk` ten times in a row in a fresh container from the pinned image on `main` at `44c2b141b`: ten of ten passed (914 to 962 s each), seeds 5, 7 and 77 in every run, with host load 1.34 to 14.94 (mean 3.7). No failure to classify or re-run. Closes #3074 ([2026-11-28](#2026-11-28-3074-accepted-ten-walks-in-a-row-on-random)) |
