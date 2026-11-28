@@ -950,7 +950,7 @@ export const CEILINGS = Object.freeze({
 	// `main` at `aca2a3397` measured 51,616, plus a margin.
 	sectionsMinified: 52_100,
 	// Phase 4's step 5: 35,479, a failed save's toast sticky when unseen (above); set to 35,600.
-	editorMinified: 37_000,
+	editorMinified: 37_800, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571.
 	// #1484 (`violet-select` replacing native `<select>` in `documents-section.ts`, plus Refined field/button styles):
 	// measured 72,452 against `main` at `a5e79aab` (vs 54,560 before #1484); set to 73,000 under D115.
 	documentsMinified: 73_000,
@@ -964,7 +964,7 @@ export const CEILINGS = Object.freeze({
 	settingsMinified: 54_700, // D115: shell autonomy rules and storage status (53,660 on 5ade6c0f4); #2843's add-rule draft, 54,198.
 	// #1484 (Refined primary/secondary `.action` key styles and transitions in `LoamEditorHeld`):
 	// measured 5,476 against `main` at `a5e79aab`; set to 5,900 under D115.
-	editorMoveMinified: 6_400,
+	editorMoveMinified: 7_100, // D115: #3074's move back held until done, a full area's tab held, 6,772.
 	overlaysMinified: 12_200, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 11,304 to 11,808.
 	// Phase 5's step 5: 12,050 (the preview's lines), set to 12,300 under D115.
 	inboxMinified: 12_700,

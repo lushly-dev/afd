@@ -466,10 +466,30 @@ describe('P2-D5: the editor area, a seeded walk', () => {
 					if (id && (await area.count()) > 0) {
 						await area.click({ timeout: 500 }).catch(() => undefined);
 						await page.keyboard.type('c');
-						await agentCall(page, 'editor-close', { tab: id, discard: random() < 0.5 });
-						// Its leave's save, the newest held, rejects at once: the reopen runs while the area shows.
+						// Whether its editor holds unsaved work, so its leave saves once the close is done, and how
+						// many saves are held before it.
+						const [unsaved, held] = await page.evaluate((id) => {
+							const shell = document.querySelector('loam-shell') as unknown as {
+								editor?: { lifecycle: readonly [unknown, Map<string, { dirty: boolean }>] };
+							};
+							return [
+								shell.editor?.lifecycle[1].get(id)?.dirty === true,
+								(window as Walk).pending?.length ?? 0,
+							] as const;
+						}, id);
+						const closed = (await agentCall(page, 'editor-close', {
+							tab: id,
+							discard: random() < 0.5,
+						})) as { success?: boolean };
+						// Its leave's save, the newest held, rejects as soon as it is held: the reopen runs while the area
+						// shows. Waited for, not timed, so a slow host rejects that save and not an older one (#3074).
 						if (kind === 'type-close-reject') {
-							await page.waitForTimeout(50);
+							if (unsaved && closed.success)
+								await page.waitForFunction(
+									(held) => ((window as Walk).pending?.length ?? 0) > held,
+									held
+								);
+							else await page.waitForTimeout(50);
 							await page.evaluate(() => (window as Walk).pending?.pop()?.reject());
 						}
 					}
