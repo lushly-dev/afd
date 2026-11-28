@@ -1,4 +1,4 @@
-"""The MCP approval relay (#1312; spec/command-metadata.md, "Asking the human over MCP") over real
+"""The MCP approval relay (#1312; spec/approvals.md, "Asking the human over MCP") over real
 MCP sessions: on 2026-07-28 (``input_required``) and in band on a 2025 connection."""
 
 import json

@@ -156,7 +156,7 @@ Before building any UI, validate commands work via CLI:
 
 ```bash
 # Test the command directly
-$ afd call document.create '{"title": "My Document"}'
+$ afd call document-create '{"title": "My Document"}'
 
 {
   "success": true,
@@ -232,10 +232,10 @@ Commands return structured data: confidence scores, reasoning, source attributio
                     ┌─────────────▼─────────────┐
                     │    Command Handlers        │
                     │                           │
-                    │  document.create          │
-                    │  document.update          │
-                    │  document.delete          │
-                    │  document.list            │
+                    │  document-create          │
+                    │  document-update          │
+                    │  document-delete          │
+                    │  document-list            │
                     │  ...                      │
                     └─────────────┬─────────────┘
                                   │
@@ -255,7 +255,7 @@ Commands return structured data: confidence scores, reasoning, source attributio
 │  1. Surface receives request (UI button click, CLI call, MCP tool)   │
 │                              ↓                                        │
 │  2. Surface transforms to command invocation                         │
-│     { command: "document.create", input: { title: "..." } }          │
+│     { command: "document-create", input: { title: "..." } }          │
 │                              ↓                                        │
 │  3. Registry validates input against schema                          │
 │                              ↓                                        │
@@ -396,7 +396,7 @@ Confidence is bounded in `[0, 1]` and expresses certainty only; it does not deci
 
 ```typescript
 // AI-powered content review command
-const result = await call('content.review', {
+const result = await call('content-review', {
   content: documentText,
   guidelines: ['house-style', 'inclusive-language']
 });
@@ -497,10 +497,10 @@ $ npx afd call document-create '{"title": "Test Document"}'
 
 | Feature | Honesty Check | Result |
 |---------|---------------|--------|
-| "Create document" | `afd call document.create '{"title":"Test"}'` | ✅ Pass |
-| "Drag to reorder" | `afd call items.reorder '{"ids":["1","3","2"]}'` | ✅ Pass |
-| "Hover to preview" | Uses `afd call document.getSummary '{"id":"doc-1"}'` | ✅ Pass |
-| "Auto-save on blur" | `afd call document.save '{"id":"doc-1"}'` | ✅ Pass |
+| "Create document" | `afd call document-create '{"title":"Test"}'` | ✅ Pass |
+| "Drag to reorder" | `afd call item-reorder '{"ids":["1","3","2"]}'` | ✅ Pass |
+| "Hover to preview" | Uses `afd call document-get-summary '{"id":"doc-1"}'` | ✅ Pass |
+| "Auto-save on blur" | `afd call document-save '{"id":"doc-1"}'` | ✅ Pass |
 
 **Key insight:** "Hover to preview" passes because hover is **ephemeral UI state** that triggers an existing command. The command exists and is CLI-testable; hover is just one trigger mechanism.
 
@@ -833,7 +833,7 @@ UI development speeds up too:
 
 // So it builds UI that handles every case correctly:
 function DocumentList() {
-  const { data, error, isLoading } = useCommand('document.list', filters);
+  const { data, error, isLoading } = useCommand('document-list', filters);
   
   if (isLoading) return <LoadingState />;
   if (error?.code === 'INVALID_FILTER') return <FilterError suggestion={error.suggestion} />;
@@ -907,7 +907,7 @@ $ noisett generate --prompt "sunset over mountains" --style "oil painting"
 ✅ Works
 
 Phase 2: MCP Server  
-$ afd call image.generate '{"prompt":"sunset over mountains","style":"oil painting"}'
+$ afd call image-generate '{"prompt":"sunset over mountains","style":"oil painting"}'
 ✅ Same result
 
 Phase 3: REST API
@@ -1041,7 +1041,7 @@ AFD validates **capability**: *can* this action be performed correctly? **Author
 ```typescript
 // Scope-based permissions
 const deleteDocument = {
-  name: 'document.delete',
+  name: 'document-delete',
   requiredScopes: ['documents:write', 'documents:delete'],
   handler: async (input, context) => {
     // Handler assumes authorization already verified
@@ -1073,14 +1073,14 @@ async function handler(input, context) {
 
 ```typescript
 // Preview - returns what would change
-const preview = await call('document.update.preview', {
+const preview = await call('document-update-preview', {
   id: 'doc-123',
   changes: { title: 'New Title' }
 });
 // Returns: { diff: [...], warnings: [...], affectedCount: 3 }
 
 // Apply - performs the change
-const result = await call('document.update.apply', {
+const result = await call('document-update-apply', {
   id: 'doc-123',
   changes: { title: 'New Title' },
   previewToken: preview.data.token
@@ -1108,7 +1108,7 @@ metadata: {
 
 ```typescript
 // Wrap commands with tracing spans
-span.setAttribute('command.name', 'document.create');
+span.setAttribute('command.name', 'document-create');
 span.setAttribute('command.success', result.success);
 span.setAttribute('command.confidence', result.confidence);
 span.setAttribute('command.duration_ms', result.metadata.durationMs);

@@ -3,7 +3,7 @@
  *
  * Uses the `hybrid` tool strategy by default (5 meta-tools + up to 8 first-class Specimen tools),
  * enforces `confirmations: 'require-human'`, and wires `HumanRelay` host-verified confirmation
- * (`spec/command-metadata.md`) for `decision-record`, `design-release`, and `panel-calibrate`.
+ * (`spec/confirmations.md`) for `decision-record`, `design-release`, and `panel-calibrate`.
  */
 import {
 	createMcpHandler,
@@ -54,7 +54,7 @@ const SPECIMEN_MCP_INSTRUCTIONS =
 /** Options for creating the Specimen MCP server or embeddable HTTP handler. */
 export interface SpecimenMcpServerOptions extends BenchOptions {
 	/**
-	 * Confirmation enforcement (`spec/command-metadata.md`).
+	 * Confirmation enforcement (`spec/confirmations.md`).
 	 * Always `'require-human'`: commands declaring `confirmPrompt` require accepted human
 	 * confirmation, and host-verified commands (`decision-record`, `design-release`, `panel-calibrate`)
 	 * require a configured `humanRelay` with MCP 2026-07-28 URL-mode elicitation.

@@ -1,7 +1,7 @@
 """The language-neutral vectors in spec/vectors/journal-seams.json.
 
 The dispatch id (spec/dispatch.md, "The dispatch id", I1 to I4) and the approval summary
-(spec/command-metadata.md, "The approval summary", rules 1 to 5). Every case runs: the dispatch
+(spec/approvals.md, "The approval summary", rules 1 to 5). Every case runs: the dispatch
 id cases on the core registry and on ``create_server``, the approval summary cases in process
 (tokens and DirectClient) and over MCP (the form-mode relay and a ``HumanRelay``). A language
 listed in the file's ``gaps`` skips every case with its issue as the reason; Python is not listed.

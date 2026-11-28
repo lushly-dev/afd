@@ -1,5 +1,5 @@
 /**
- * Checks app-to-app calls against `spec/vectors/app-calls.json` (`spec/command-metadata.md`,
+ * Checks app-to-app calls against `spec/vectors/app-calls.json` (`spec/app-calls.md`,
  * "App-to-app calls"; Loam phase 5, step 0b): an `apps` call on `createAppCallRegistry`, any other
  * on `createDirectRegistry` with the call's interface, the caller a declared context field, as
  * Loam's `caller` is. `createAppCallRegistry` needs `callGrant`, so the `none` cases check that

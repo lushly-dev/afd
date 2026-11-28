@@ -1,4 +1,4 @@
-//! Confirmation enforcement on the `server` feature (`spec/command-metadata.md`,
+//! Confirmation enforcement on the `server` feature (`spec/confirmations.md`,
 //! "Confirmations"), over Streamable HTTP with MCP 2026-07-28 requests.
 #![cfg(feature = "server")]
 
@@ -482,12 +482,12 @@ fn the_binding_includes_the_principal() {
     );
 }
 
-/// The form-mode approval relay (`spec/command-metadata.md`, "Asking the human over MCP").
+/// The form-mode approval relay (`spec/approvals.md`, "Asking the human over MCP").
 #[cfg(feature = "approval")]
 mod approval_relay {
     use super::*;
 
-    // ─── The form-mode approval relay (`spec/command-metadata.md`, "Asking the human over MCP") ───
+    // ─── The form-mode approval relay (`spec/approvals.md`, "Asking the human over MCP") ───
 
     const SECRET: &str = "test-approval-secret-0123456789abcdef";
     const STATE_KEY: [u8; 32] = [9u8; 32];

@@ -391,7 +391,7 @@ pub fn is_exposed_to(command: &CommandDefinition, interface: CommandInterface) -
 
 // CONFIRMATION MODE OF ONE COMMAND
 
-/// How one command is confirmed over MCP (`spec/command-metadata.md`, "Host-verified
+/// How one command is confirmed over MCP (`spec/confirmations.md`, "Host-verified
 /// confirmation"), reported as `confirmationMode` in `_meta` and `afd-detail`. Unset, the
 /// server's [`ConfirmationMode`](crate::server::ConfirmationMode) option applies to the command's
 /// `confirm_prompt`.
@@ -596,7 +596,7 @@ pub struct CommandDefinition {
     pub output_budget: Option<crate::output_budget::OutputBudget>,
 
     /// The OAuth scopes a caller's token needs to run the command over HTTP on a server
-    /// configured with authorization (`spec/command-metadata.md`, "Scopes";
+    /// configured with authorization (`spec/authorization.md`, "Scopes";
     /// `spec/authorization.md`, M6), beside the server's required scopes. Metadata: reported as
     /// `_meta.scopes` and by `afd-detail`, and enforced only by an authorized HTTP server (the
     /// `server-auth` feature), unless a host `ScopeResolver` decides instead. stdio, the CLI,
@@ -607,7 +607,7 @@ pub struct CommandDefinition {
 
     /// How the command is confirmed over MCP: `None` lets the server's confirmation option apply;
     /// [`CommandConfirmationMode::HostVerified`] lets only the host's
-    /// [`HumanRelay`](crate::server::HumanRelay) confirm it (`spec/command-metadata.md`,
+    /// [`HumanRelay`](crate::server::HumanRelay) confirm it (`spec/confirmations.md`,
     /// "Host-verified confirmation"). Reported as `confirmationMode` in `_meta`, grouped
     /// `_meta.actions` and `afd-detail`.
     pub confirmation_mode: Option<CommandConfirmationMode>,

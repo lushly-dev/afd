@@ -1,5 +1,6 @@
-//! Host-verified confirmation and relay evidence over MCP (`spec/command-metadata.md`,
-//! "Host-verified confirmation" and "Relay evidence"), end to end with a fake `HumanRelay`.
+//! Host-verified confirmation and relay evidence over MCP (`spec/confirmations.md`,
+//! "Host-verified confirmation";
+//! `spec/approvals.md`, "Relay evidence"), end to end with a fake `HumanRelay`.
 #![cfg(all(feature = "server", feature = "approval"))]
 
 mod common;

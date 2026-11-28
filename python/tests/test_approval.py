@@ -1,4 +1,4 @@
-"""The approval policy and middleware (spec/command-metadata.md, "Approvals"; #420).
+"""The approval policy and middleware (spec/approvals.md; #420).
 
 Time comes from an injected clock, never from sleeping.
 """

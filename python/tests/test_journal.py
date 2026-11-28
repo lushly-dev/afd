@@ -407,7 +407,7 @@ async def _record_session(*calls: tuple[str, dict[str, Any]]) -> list[JournalEnt
 class TestReplay:
     @pytest.mark.asyncio
     async def test_an_app_call_is_refused_not_replayed(self):
-        # spec/command-metadata.md, "App-to-app calls": a replay target that cannot check grants
+        # spec/app-calls.md: a replay target that cannot check grants
         # errors before running any handler; a server without a matching grant returns
         # CALL_NOT_GRANTED without running the handler.
         [entry] = await _record_session(("note-add", {"text": "a"}))

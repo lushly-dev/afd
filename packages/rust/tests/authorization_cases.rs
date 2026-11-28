@@ -385,7 +385,7 @@ fn principal_bindings() {
     }
 }
 
-/// The relay's input digest (`spec/command-metadata.md`, "Host-verified confirmation", step 2):
+/// The relay's input digest (`spec/confirmations.md`, "Host-verified confirmation", step 2):
 /// [`afd::input_digest`], the function the server gives the `HumanRelay` and the approval
 /// middleware checks relay evidence with; its canonical JSON is the approval tokens'.
 #[test]

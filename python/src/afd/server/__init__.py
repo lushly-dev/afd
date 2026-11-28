@@ -388,7 +388,7 @@ __all__ = [
     # Approver client carrier
     "AFD_APPROVAL_META_KEY",
     "ApproverPredicate",
-    # Host-verified confirmation (spec/command-metadata.md, "Host-verified confirmation")
+    # Host-verified confirmation (spec/confirmations.md, "Host-verified confirmation")
     "CommandConfirmationMode",
     "HumanRelay",
     "PendingListOutcome",
@@ -523,7 +523,7 @@ __all__ = [
     "HandoffResultSchema",
     "ReconnectPolicySchema",
     "validate_handoff",
-    # MCP Tasks (spec/command-metadata.md, "Tasks")
+    # MCP Tasks (spec/tasks.md)
     "TASKS_EXTENSION_ID",
     "DEFAULT_TASK_TTL_MS",
     "DEFAULT_TASK_MAX_RUN_MS",

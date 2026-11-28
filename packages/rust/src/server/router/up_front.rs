@@ -1,4 +1,4 @@
-//! The up-front approval of an `afd-batch` or `afd-pipe` (#459; `spec/command-metadata.md`,
+//! The up-front approval of an `afd-batch` or `afd-pipe` (#459; `spec/approvals.md`,
 //! "Asking the human over MCP"): the steps the approval middleware decides on, and the round
 //! that asks the human once for every gated step, on MCP 2026-07-28 or in band on a 2025
 //! connection with a back channel.

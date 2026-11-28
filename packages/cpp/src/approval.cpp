@@ -393,7 +393,7 @@ struct Evidence {
     std::optional<std::int64_t> expires_at;
 };
 
-/// Admits a call a policy held on `evidence` (spec/command-metadata.md, "The approval summary"):
+/// Admits a call a policy held on `evidence` (spec/approvals.md, "The approval summary"):
 /// tells `on_approval_accepted`, and waits for it, then runs the next link. A refusal is this
 /// middleware's error (rule 2): thrown where there are exceptions, so the links outside this one
 /// see what they see for any middleware's exception; otherwise a COMMAND_EXECUTION_ERROR that the
@@ -458,7 +458,7 @@ CommandResult unbindable(std::string_view command, const std::string& reason) {
 }
 
 /// A call that needs approval whose input has no canonical JSON, so no approval can be bound to
-/// it (spec/command-metadata.md, "Approvals"). Nobody is asked.
+/// it (spec/approvals.md). Nobody is asked.
 CommandError input_not_canonical(std::string_view command) {
     return CommandError{
         .code = error_codes::APPROVAL_UNAVAILABLE,

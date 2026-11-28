@@ -1,6 +1,6 @@
 // The language-neutral vectors in spec/vectors/approval-tokens.json. The generator builds them from
 // the documented token format, with canonical JSON from the TypeScript reference, so a C++ token
-// verifies in every other language and theirs verify here (spec/command-metadata.md, "Approvals").
+// verifies in every other language and theirs verify here (spec/approvals.md).
 #include "afd/afd.hpp"
 
 #include <cstdint>
@@ -128,7 +128,7 @@ TEST_CASE("approval token bindings canonicalize, issue and verify as the vectors
 }
 
 TEST_CASE("each binding's input digest and approval id, and the relay's, are the vectors'") {
-    // spec/command-metadata.md, "The approval summary": `inputDigest` is the unpadded base64url
+    // spec/approvals.md, "The approval summary": `inputDigest` is the unpadded base64url
     // SHA-256 of the canonical input, and `approvalId` that of `approval`, a zero byte and the
     // single-use key: the token's nonce, or `relay:<decisionId>` for relay evidence.
     const auto vectors = load_vectors("approval-tokens.json");

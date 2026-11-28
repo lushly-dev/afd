@@ -33,9 +33,11 @@ const parityDoc = (version, contract) =>
 		'',
 	].join('\n');
 
-const readme = (rustBadge, cppContract) =>
+const readme = (rustBadge, cppContract, skillPin = '2.0.0') =>
 	[
 		`[![Rust](https://img.shields.io/badge/Rust-${rustBadge}+-DEA584.svg)](#)`,
+		'',
+		`- \`npx degit "lushly-dev/afd/.claude/skills/afd#@lushly-dev/afd-core@${skillPin}" .claude/skills/afd\``,
 		'',
 		'| Implementation | Package | Latest release | Status | Contract |',
 		'|---|---|---|---|---|',
@@ -174,6 +176,33 @@ test("README's Contract column and Rust badge are checked", () => {
 	assert.match(result.stderr, /2 version problem/);
 });
 
+test("a README skill pin behind the npm packages' version fails", () => {
+	const result = run(fixture({ 'README.md': readme('1.82', '1.0-rc', '1.9.0') }));
+	assert.equal(result.status, 1);
+	assert.match(
+		result.stderr,
+		/README\.md line 3 pins a skill to @lushly-dev\/afd-core@1\.9\.0, but the npm packages are 2\.0\.0/
+	);
+	assert.match(result.stderr, /1 version problem/);
+});
+
+test('a README skill pin must name the whole release tag, and must be there', () => {
+	const longer = run(fixture({ 'README.md': readme('1.82', '1.0-rc', '2.0.0+other') }));
+	assert.equal(longer.status, 1);
+	assert.match(
+		longer.stderr,
+		/pins a skill to @lushly-dev\/afd-core@2\.0\.0\+other, but the npm packages are 2\.0\.0/
+	);
+
+	const missing = readme('1.82', '1.0-rc').replace(
+		/^- `npx degit.*$/m,
+		'- Copy the skill by hand.'
+	);
+	const none = run(fixture({ 'README.md': missing }));
+	assert.equal(none.status, 1);
+	assert.match(none.stderr, /README\.md has no skill pin/);
+});
+
 test('the explicit AFD fixed group must share one version', () => {
 	const server = '{ "name": "@lushly-dev/afd-server", "version": "2.0.1" }';
 	const result = run(fixture({ 'packages/server/package.json': server }));
@@ -199,6 +228,7 @@ test('--write updates stale document cells from the manifests and constants', ()
 		/Updated the Version row of docs\/language-parity\.md: TypeScript 2\.0\.0 → 2\.1\.0/
 	);
 	assert.match(result.stdout, /Rust badge: 1\.82 → 1\.85/);
+	assert.match(result.stdout, /skill pin \(line 3\): 2\.0\.0 → 2\.1\.0/);
 
 	const parity = readFileSync(join(root, 'docs/language-parity.md'), 'utf8');
 	assert.equal(
@@ -209,7 +239,7 @@ test('--write updates stale document cells from the manifests and constants', ()
 		)
 	);
 	const readmeText = readFileSync(join(root, 'README.md'), 'utf8');
-	assert.equal(readmeText, readme('1.85', '1.0-rc'));
+	assert.equal(readmeText, readme('1.85', '1.0-rc', '2.1.0'));
 
 	// The rewritten documents pass the check, and a second --write changes nothing.
 	assert.equal(run(root).status, 0);

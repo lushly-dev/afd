@@ -1,5 +1,5 @@
 """Tests for Python MCP Tasks: metadata, TaskStore, InMemoryTaskStore, and server runtime
-(``spec/command-metadata.md``, "Tasks"; SEP-2663).
+(``spec/tasks.md``; SEP-2663).
 """
 
 from __future__ import annotations

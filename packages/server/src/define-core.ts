@@ -111,7 +111,7 @@ export interface ZodCommandOptions<TInput extends $ZodType, TOutput> {
 	confirmPrompt?: string;
 
 	/**
-	 * Host-verified confirmation mode (`spec/command-metadata.md`, "Host-verified confirmation").
+	 * Host-verified confirmation mode (`spec/confirmations.md`, "Host-verified confirmation").
 	 * When `'host-verified'`, only the host's `HumanRelay` may confirm the command over MCP,
 	 * regardless of the server's `confirmations` option (`'off'` included).
 	 */
@@ -258,7 +258,7 @@ export interface ZodCommandDefinition<TInput extends $ZodType = ZodType, TOutput
 	/** Custom confirmation prompt message */
 	confirmPrompt?: string;
 
-	/** Host-verified confirmation mode (`spec/command-metadata.md`, "Host-verified confirmation") */
+	/** Host-verified confirmation mode (`spec/confirmations.md`, "Host-verified confirmation") */
 	confirmationMode?: CommandConfirmationMode;
 
 	/** Whether this command can be undone */

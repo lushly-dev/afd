@@ -115,7 +115,7 @@ pub struct CommandContext {
 
     /// Approval evidence for a command whose approval policy requires it: the
     /// `details.approvalToken` of an `APPROVAL_REQUIRED` result, set by the surface once a human
-    /// approved (`spec/approvals.md`, "Approvals"). Only trusted surface code sets it,
+    /// approved (`spec/approvals.md`). Only trusted surface code sets it,
     /// never tool arguments: whoever holds a valid token can run the call. The MCP server never
     /// sets it.
     pub approval: Option<String>,
@@ -226,19 +226,19 @@ pub(crate) struct ServerCall {
     /// MCP server sets it, and every execution under this context (batch items, pipeline steps,
     /// nested calls that pass the context on) is decided again on its validated input.
     pub(crate) scope_check: Option<ScopeCheck>,
-    /// Relay evidence (`spec/command-metadata.md`, "Relay evidence"): only the MCP server sets it,
+    /// Relay evidence (`spec/approvals.md`, "Relay evidence"): only the MCP server sets it,
     /// after the host's [`HumanRelay`](crate::server::HumanRelay) returned `Approved` for this
     /// call; the approval middleware then considers it and nothing else. Never read from a
     /// request, never serialized, and removed before the handler runs, so a command the handler
     /// calls in process never sees it.
     pub(crate) relay_evidence: Option<Arc<crate::approval::relay::RelayEvidence>>,
-    /// The form-mode approval relay of one MCP tool call (`spec/command-metadata.md`, "Asking the
+    /// The form-mode approval relay of one MCP tool call (`spec/approvals.md`, "Asking the
     /// human over MCP"): only the MCP server sets it. The handler gets one that never asks.
     pub(crate) approval_relay: Option<Arc<crate::approval::relay::ApprovalRelayChannel>>,
     /// The up-front approval of an `afd-batch` or `afd-pipe` (#459): only the MCP server sets
     /// it, on every step's context, and it is removed before the handler runs.
     pub(crate) up_front_approval: Option<Arc<crate::approval::relay::UpFrontApproval>>,
-    /// An approver client's call (`spec/command-metadata.md`, "Approval evidence from an approver
+    /// An approver client's call (`spec/approvals.md`, "Approval evidence from an approver
     /// client"): only the MCP server sets it, for a caller its `with_approver` predicate names. It
     /// holds the evidence of `_meta["dev.afd/approval"]` until the first approval check takes it.
     pub(crate) approver: Option<Arc<crate::approval::approver::ApproverCall>>,

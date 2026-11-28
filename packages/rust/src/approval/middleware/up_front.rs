@@ -1,5 +1,5 @@
 //! One up-front approval for an `afd-batch` or `afd-pipe` (#459, option A;
-//! `spec/command-metadata.md`, "Asking the human over MCP").
+//! `spec/approvals.md`, "Asking the human over MCP").
 //!
 //! Asking mid-run would run the earlier steps again on the retry, so the approval middleware
 //! decides the whole call before any step's handler runs, the first time a step reaches it:

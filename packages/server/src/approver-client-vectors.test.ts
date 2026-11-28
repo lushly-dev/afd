@@ -1,6 +1,6 @@
 /**
  * Checks the approver carrier and the approval display rules against
- * `spec/vectors/approver-client.json` (`spec/command-metadata.md`, "Approval evidence from an
+ * `spec/vectors/approver-client.json` (`spec/approvals.md`, "Approval evidence from an
  * approver client" and "Approval display"; Loam phase 5, step 0c).
  *
  * The file must equal what its generator builds from the current code, every display verdict

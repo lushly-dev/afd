@@ -17,7 +17,7 @@
 //!
 //! Two kinds of evidence come from the MCP server instead of a token:
 //!
-//! - **Relay evidence** (`spec/command-metadata.md`, "Relay evidence"): the server sets it after
+//! - **Relay evidence** (`spec/approvals.md`, "Relay evidence"): the server sets it after
 //!   the host's [`HumanRelay`](crate::server::HumanRelay) returned `Approved` for a host-verified
 //!   command. When present it is the only evidence considered, checked against the call's command,
 //!   validated input digest, actor and credentials binding in that order, then its decision is
@@ -68,7 +68,7 @@ pub enum ApprovalReplay {
     WithinTtl,
 }
 
-/// Whether the middleware asks the human behind an MCP client (`spec/command-metadata.md`,
+/// Whether the middleware asks the human behind an MCP client (`spec/approvals.md`,
 /// "Asking the human over MCP").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -137,7 +137,7 @@ pub struct ApprovalRequest {
     pub approval_id: String,
 }
 
-/// How the approval step admitted a held call (`spec/command-metadata.md`, "The approval
+/// How the approval step admitted a held call (`spec/approvals.md`, "The approval
 /// summary").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -346,7 +346,7 @@ impl ApprovalMiddlewareOptions {
 
     /// Whether the `APPROVAL_REQUIRED` result carries `details.approvalToken`.
     ///
-    /// When unset (the default), follows `spec/approvals.md`, "Approvals", rule 6:
+    /// When unset (the default), follows `spec/approvals.md`, rule 6:
     /// omitted on calls whose [`CommandContext::interface`] is
     /// [`CommandInterface::Mcp`](crate::CommandInterface::Mcp) (so non-approver MCP callers do
     /// not receive the token) and included elsewhere. A server-named approver always receives its
@@ -814,7 +814,7 @@ impl Gate {
         }
         let on_mcp = context.interface == Some(crate::CommandInterface::Mcp);
         // An approver always gets its token; anyone else as the options say, defaulting to off on
-        // MCP (spec/command-metadata.md, "Approvals", rule 6).
+        // MCP (spec/approvals.md, rule 6).
         let include_token = context.direct_approval.is_none()
             && (approver.is_some() || self.options.include_token.unwrap_or(!on_mcp));
         let why = rejected

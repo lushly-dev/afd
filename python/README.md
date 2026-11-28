@@ -626,7 +626,7 @@ and reads the outer call's id.
 `hook(summary, dispatch_id)` when the middleware admits a held call (an accepted token, a
 DirectClient approval, relay evidence, an answer over the MCP relay, each gated step of an
 `afd-batch` or `afd-pipe` approved up front), before the handler runs
-(`spec/command-metadata.md`, "The approval summary"). `ApprovalSummary` has `via` (`token`,
+(`spec/approvals.md`, "The approval summary"). `ApprovalSummary` has `via` (`token`,
 `elicitation`, `relay` or `direct`), `command`, `input_digest`, `approval_id`, and `issued_at` and
 `expires_at` when the evidence carries them; `to_dict()` gives the camelCase JSON. It holds no
 token, nonce or decision id. An exception from the hook fails the call with

@@ -1,4 +1,4 @@
-// The MCP approval relay (spec/command-metadata.md, "Asking the human over MCP";
+// The MCP approval relay (spec/approvals.md, "Asking the human over MCP";
 // packages/server/src/approval-relay.ts): how the approval middleware asks the human behind an
 // MCP client through a form elicitation, instead of returning a token to the agent.
 //
@@ -125,7 +125,7 @@ struct UpFrontHold {
 };
 
 /// The up-front approval of one `afd-batch` or `afd-pipe` that can carry a form elicitation
-/// (spec/command-metadata.md, "One approval up front for `afd-batch` and `afd-pipe`", #459):
+/// (spec/approvals.md, "One approval up front for `afd-batch` and `afd-pipe`", #459):
 /// every step runs, each gated one on its own single-use approval, or none does. The approval
 /// middleware decides the plan once, when the first step reaches it, and removes this from each
 /// step's context before the step runs. Only the MCP server creates it.

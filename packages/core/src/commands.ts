@@ -200,7 +200,7 @@ export interface CommandExample<TInput = unknown> {
 }
 
 /**
- * Confirmation mode for a command (`spec/command-metadata.md`, "Host-verified confirmation").
+ * Confirmation mode for a command (`spec/confirmations.md`, "Host-verified confirmation").
  *
  * - `'host-verified'`: only the host's `HumanRelay` may confirm the command over MCP, regardless
  *   of the server's `confirmations` option (`'off'` included). Form elicitation and
@@ -358,7 +358,7 @@ export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
 	confirmPrompt?: string;
 
 	/**
-	 * Host-verified confirmation mode (`spec/command-metadata.md`, "Host-verified confirmation").
+	 * Host-verified confirmation mode (`spec/confirmations.md`, "Host-verified confirmation").
 	 * When `'host-verified'`, only the host's `HumanRelay` may confirm the command over MCP,
 	 * regardless of the server's `confirmations` option (`'off'` included). Reported in
 	 * `_meta.confirmationMode` and `afd-detail`. Refused at registration beside `task: 'optional' | 'required'`.

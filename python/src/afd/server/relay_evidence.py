@@ -1,4 +1,4 @@
-"""Private relay evidence carrier (``spec/command-metadata.md``, "Relay evidence").
+"""Private relay evidence carrier (``spec/approvals.md``, "Relay evidence").
 
 Set only by the MCP server's :class:`~afd.server.human_relay.HumanRelay` gate after
 ``resume`` returns :class:`~afd.server.human_relay.RelayApproved`, read by

@@ -307,7 +307,7 @@ CommandError wrap_error(const std::exception& error);
 /// Any other failure as UNKNOWN_ERROR with `message`.
 CommandError wrap_error(std::string_view message);
 
-/// Fixed CALL_NOT_GRANTED refusal for app-to-app calls (`spec/command-metadata.md`,
+/// Fixed CALL_NOT_GRANTED refusal for app-to-app calls (`spec/app-calls.md`,
 /// "App-to-app calls"). Names neither the command nor the reason. Its recovery is `external`: the
 /// deployer adds the grant.
 CommandError call_not_granted();

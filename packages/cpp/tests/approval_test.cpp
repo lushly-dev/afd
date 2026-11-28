@@ -1,5 +1,5 @@
 // The approval policy and approval middleware (packages/server/src/approval.test.ts and
-// approval-metadata.test.ts, #272; spec/command-metadata.md "Approvals").
+// approval-metadata.test.ts, #272; spec/approvals.md).
 #include "afd/afd.hpp"
 
 #include <atomic>

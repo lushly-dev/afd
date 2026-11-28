@@ -291,11 +291,11 @@ class ErrorCodes:
     STREAM_ENDED_UNEXPECTEDLY = "STREAM_ENDED_UNEXPECTEDLY"
     COMMAND_FAILED = "COMMAND_FAILED"
 
-    # Confirmations (spec/command-metadata.md, "Confirmations")
+    # Confirmations (spec/confirmations.md)
     CONFIRMATION_REQUIRED = "CONFIRMATION_REQUIRED"
     CONFIRMATION_DECLINED = "CONFIRMATION_DECLINED"
 
-    # Approvals (spec/command-metadata.md, "Approvals")
+    # Approvals (spec/approvals.md)
     APPROVAL_REQUIRED = "APPROVAL_REQUIRED"
     # A declared approval policy with no approval step to admit the call.
     APPROVAL_UNAVAILABLE = "APPROVAL_UNAVAILABLE"
@@ -306,10 +306,10 @@ class ErrorCodes:
     # Authorization (spec/authorization.md, M6)
     INSUFFICIENT_SCOPE = "INSUFFICIENT_SCOPE"
 
-    # Tasks (spec/command-metadata.md, "Tasks")
+    # Tasks (spec/tasks.md)
     TASK_TOKEN_EXPIRED = "TASK_TOKEN_EXPIRED"
 
-    # App calls (spec/command-metadata.md, "App-to-app calls")
+    # App calls (spec/app-calls.md)
     CALL_NOT_GRANTED = "CALL_NOT_GRANTED"
 
     # Idempotency keys (spec/idempotency.md, "Errors"), sent by the idempotency step

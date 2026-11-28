@@ -162,7 +162,7 @@ def define_command(
         expose: Controls which interfaces this command is exposed to.
         destructive: Whether the command's effects are hard to reverse (unset by default).
         confirm_prompt: The question to ask before running the command. A server may
-            enforce it (``spec/command-metadata.md``, "Confirmations").
+            enforce it (``spec/confirmations.md``).
         undoable: Whether the command's effects can be undone (unset by default).
         approval: Whether a call needs a human's approval before the handler runs:
             ``"required"``, ``"not-required"`` or a function of the validated input and

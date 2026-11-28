@@ -1,5 +1,5 @@
 {
-	"description": "Confirmation enforcement (spec/command-metadata.md, \"Confirmations\") against a backend started with CONFIRMATIONS=enforce, where todo-clear declares confirmPrompt. Each case names the client it needs: \"acknowledge\" declares no elicitation capability, so the backend must accept an acknowledgement; \"accept\" and \"decline\" declare form elicitation and answer every confirmation that way. The runner resets the store before each case; \"then\" checks the state afterwards.",
+	"description": "Confirmation enforcement (spec/confirmations.md) against a backend started with CONFIRMATIONS=enforce, where todo-clear declares confirmPrompt. Each case names the client it needs: \"acknowledge\" declares no elicitation capability, so the backend must accept an acknowledgement; \"accept\" and \"decline\" declare form elicitation and answer every confirmation that way. The runner resets the store before each case; \"then\" checks the state afterwards.",
 	"tests": [
 		{
 			"name": "Unconfirmed clear is refused",

@@ -1,6 +1,6 @@
 /**
- * @fileoverview Host-verified confirmation (`spec/command-metadata.md`, "Host-verified
- * confirmation" and "Relay evidence"): the {@link HumanRelay} a host installs with
+ * @fileoverview Host-verified confirmation (`spec/confirmations.md`, "Host-verified
+ * confirmation"; `spec/approvals.md`, "Relay evidence"): the {@link HumanRelay} a host installs with
  * `createMcpServer({ humanRelay })` or `createMcpHandler({ humanRelay })`, `inputDigest`, and the
  * gate that enforces it on every MCP and HTTP surface regardless of `confirmations`.
  *
@@ -40,7 +40,7 @@ import {
 /** The `inputRequests` key of the URL-mode elicitation a {@link HumanRelay} prompt becomes. */
 export const RELAY_INPUT_KEY = 'relay';
 
-/** What an MCP lane carries for host-verified confirmation (`spec/command-metadata.md`). */
+/** What an MCP lane carries for host-verified confirmation (`spec/confirmations.md`). */
 export interface HumanRelayChannel {
 	readonly modern: boolean;
 	readonly clientCapabilities?: Record<string, unknown>;
@@ -64,8 +64,8 @@ export function humanRelayChannel(
 }
 
 /**
- * Compute the relay input digest (`spec/command-metadata.md`, "Host-verified confirmation",
- * step 2): unpadded base64url SHA-256 of the canonical JSON (`spec/command-metadata.md`,
+ * Compute the relay input digest (`spec/confirmations.md`, "Host-verified confirmation",
+ * step 2): unpadded base64url SHA-256 of the canonical JSON (`spec/approvals.md`,
  * "Approvals", rule 3) of `input`. `spec/authorization.json` (`inputDigests`) pins it.
  *
  * @throws TypeError when `input` has no exact canonical JSON form (e.g. `bigint`, non-finite
@@ -158,7 +158,7 @@ export type PendingListOutcome =
 
 /**
  * The host's way to prove that a person decided a call to a host-verified command
- * (`spec/command-metadata.md`, "Host-verified confirmation").
+ * (`spec/confirmations.md`, "Host-verified confirmation").
  *
  * A relay guarantees:
  * - Its `state` is integrity-protected, expires within 24 hours, and binds the decision, the
@@ -189,7 +189,7 @@ export interface HumanRelay {
 	): Promise<Record<string, unknown>> | Record<string, unknown>;
 	/**
 	 * Optional pending-list fallback for a call from a client that did not declare URL-mode
-	 * elicitation (`spec/command-metadata.md`, "The pending list"). Returning `undefined` (or
+	 * elicitation (`spec/confirmations.md`, "The pending list"). Returning `undefined` (or
 	 * omitting the method) keeps the default refusal; answering `pending` fails with a retryable
 	 * `CONFIRMATION_REQUIRED` naming the decision, its page and the pending list, and `approved`
 	 * runs the command through the same relay evidence and `approvedContext` path as `resume`.
@@ -253,7 +253,7 @@ function isValidDnsHost(host: string): boolean {
 
 /**
  * Whether `id` is a valid relay decision id: 1 to 128 ASCII letters, digits, `_` and `-`
- * (`spec/command-metadata.md`, "Host-verified confirmation"), so it carries no sentence, markup
+ * (`spec/confirmations.md`, "Host-verified confirmation"), so it carries no sentence, markup
  * or link into a refusal suggestion.
  */
 export function isDecisionId(id: unknown): id is string {
@@ -844,7 +844,7 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 			}
 
 			// A client that cannot open a URL elicitation is never sent one: the relay's pending
-			// list, if it keeps one, is its only way (`spec/command-metadata.md`, "The pending list").
+			// list, if it keeps one, is its only way (`spec/confirmations.md`, "The pending list").
 			if (!call.supportsUrlElicitation() && relay.pendingList !== undefined) {
 				if (typeof relay.pendingList !== 'function') {
 					throw relayInternalError();

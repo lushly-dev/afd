@@ -87,7 +87,7 @@ export {
 	success,
 } from '@lushly-dev/afd-core';
 export type { OutputBudgetAsk, OutputBudgetReport } from '@lushly-dev/afd-core/commands';
-// App-to-app calls (spec/command-metadata.md, "App-to-app calls")
+// App-to-app calls (spec/app-calls.md)
 export type { CallGrant } from '@lushly-dev/afd-core/internal/app-calls';
 export { type AppCallRegistryOptions, createAppCallRegistry } from './app-call-registry.js';
 // Pre-execution approval gate
@@ -101,7 +101,7 @@ export {
 	type ApprovalSummary,
 	createApprovalMiddleware,
 } from './approval.js';
-// Approval evidence from an approver client (spec/command-metadata.md)
+// Approval evidence from an approver client (spec/approvals.md)
 export { AFD_APPROVAL_META_KEY, type ApproverPredicate } from './approver.js';
 // Bootstrap tools
 export {
@@ -141,7 +141,7 @@ export {
 	type HandoffResultOutput,
 	HandoffResultSchema,
 } from './handoff-schema.js';
-// Host-verified confirmation relay and input digest (spec/command-metadata.md)
+// Host-verified confirmation relay and input digest (spec/confirmations.md)
 export {
 	allowsUrlElicitation,
 	type HumanRelay,
@@ -331,7 +331,7 @@ export {
 	type SkillCatalogOptions,
 	skillFromDirectory,
 } from './skills.js';
-// MCP Tasks (spec/command-metadata.md, "Tasks"; SEP-2663)
+// MCP Tasks (spec/tasks.md; SEP-2663)
 export {
 	applyTaskChange,
 	DEFAULT_MAX_RUNNING_TASKS,

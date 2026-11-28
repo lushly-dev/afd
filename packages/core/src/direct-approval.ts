@@ -7,7 +7,10 @@ import type { CommandContext } from './commands.js';
 
 export interface DirectApprovalHold {
 	approvalToken: string;
-	/** The approval summary's id for this hold's token (`spec/command-metadata.md`, rule 5). */
+	/**
+	 * The approval summary's id for this hold's token (`spec/approvals.md`, "The approval summary",
+	 * rule 5).
+	 */
 	approvalId?: string;
 	expiresAt: string;
 	summary: string;

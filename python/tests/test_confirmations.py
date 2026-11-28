@@ -1,4 +1,4 @@
-"""Confirmation enforcement (spec/command-metadata.md, "Confirmations") over real MCP sessions."""
+"""Confirmation enforcement (spec/confirmations.md) over real MCP sessions."""
 
 import json
 

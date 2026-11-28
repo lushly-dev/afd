@@ -477,7 +477,7 @@ describe('@lushly-dev/afd-server/direct', () => {
 			const host = modulesInOutput(hostBundle);
 			expect(host.some((path) => path.endsWith('src/direct-registry.ts'))).toBe(true);
 			expect(host.filter((path) => TOOL_SURFACE_MODULES.test(path))).toEqual([]);
-			// App-to-app calls (spec/command-metadata.md) cost a host only when it imports their registry.
+			// App-to-app calls (spec/app-calls.md) cost a host only when it imports their registry.
 			expect(host.filter((path) => /src\/app-call(s|-registry)\.(ts|js)$/.test(path))).toEqual([]);
 			// The idempotency step (spec/idempotency.md) costs a host only when it imports
 			// createIdempotencyStep; the engine and the router take it as a type.

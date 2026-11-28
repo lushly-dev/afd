@@ -1,5 +1,5 @@
 // A declared approval policy holds without the approval middleware
-// (packages/server/src/approval-fail-closed.test.ts; spec/command-metadata.md "Approvals", #1886).
+// (packages/server/src/approval-fail-closed.test.ts; spec/approvals.md, #1886).
 #include "afd/afd.hpp"
 
 #include <atomic>

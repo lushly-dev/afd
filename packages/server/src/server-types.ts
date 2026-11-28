@@ -249,7 +249,7 @@ export interface McpServerOptions {
 	advertiseOutputSchema?: boolean;
 
 	/**
-	 * Enforce `confirmPrompt` on the MCP and HTTP surfaces (`spec/command-metadata.md`,
+	 * Enforce `confirmPrompt` on the MCP and HTTP surfaces (`spec/confirmations.md`,
 	 * "Confirmations"). A call that reaches a command with `confirmPrompt` then runs only with a
 	 * confirmation:
 	 *
@@ -302,7 +302,7 @@ export interface McpServerOptions {
 	instances?: 'single' | 'multiple';
 
 	/**
-	 * Host-verified confirmation relay (`spec/command-metadata.md`, "Host-verified confirmation"):
+	 * Host-verified confirmation relay (`spec/confirmations.md`, "Host-verified confirmation"):
 	 * required to confirm commands with `confirmationMode: 'host-verified'` over MCP 2026-07-28,
 	 * regardless of `confirmations` (`'off'` included). Without one, MCP and HTTP calls to a
 	 * host-verified command fail with `CONFIRMATION_REQUIRED`.
@@ -310,7 +310,7 @@ export interface McpServerOptions {
 	humanRelay?: HumanRelay;
 
 	/**
-	 * Which callers are approvers (`spec/command-metadata.md`, "Approval evidence from an approver
+	 * Which callers are approvers (`spec/approvals.md`, "Approval evidence from an approver
 	 * client"): MCP clients trusted to show a person a held action and carry the person's decision
 	 * back, such as an application shell that mounts this server. Called once per `tools/call`
 	 * with the call's context after `createContext` (its `credentials` and `actor`); only `true`

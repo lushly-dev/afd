@@ -88,7 +88,7 @@ pub struct PersonConfig {
     pub decision_ttl_s: u64,
     /// `person.pending_list`: whether an MCP client without URL-mode elicitation is refused with
     /// the decision's address and the person's list of pending decisions, and runs the same call
-    /// once the person approves there (`spec/command-metadata.md`, the pending list; #2010).
+    /// once the person approves there (`spec/confirmations.md`, "The pending list"; #2010).
     /// Off by default: the link then reaches the person through the agent, not the client.
     pub pending_list: bool,
     /// `[person.local]`: the local person page.

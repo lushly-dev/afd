@@ -446,7 +446,7 @@ adds one optional key; without it nothing changes. Mode `oauth`, mode `gateway` 
 
 ### Amendments for the relay's pending list
 
-P15's relay part, step A4 of the Ideas plan, as AFD's `HumanRelay::pending_list` (`spec/command-metadata.md`, "The
+P15's relay part, step A4 of the Ideas plan, as AFD's `HumanRelay::pending_list` (`spec/confirmations.md`, "The
 pending list") and D219. Without `person.pending_list` nothing changes.
 
 | # | Point | Decision |

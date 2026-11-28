@@ -66,7 +66,7 @@ interface DetailResult {
 	toolMeta?: Record<string, unknown>;
 	/** The OAuth scopes the command needs over authorized HTTP (`spec/authorization.md`, M6). */
 	scopes?: string[];
-	/** Host-verified confirmation mode (`spec/command-metadata.md`), reported only when set. */
+	/** Host-verified confirmation mode (`spec/confirmations.md`), reported only when set. */
 	confirmationMode?: CommandConfirmationMode;
 	/** MCP task support (`spec/tasks.md`), reported only when set. */
 	task?: TaskSupport;

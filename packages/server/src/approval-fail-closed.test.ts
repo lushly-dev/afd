@@ -1,7 +1,7 @@
 /**
  * A declared approval policy holds without the approval middleware: the engine dispatches a
  * gated call only when an approval step admitted it, and answers `APPROVAL_UNAVAILABLE` otherwise
- * (spec/command-metadata.md, "Approvals").
+ * (spec/approvals.md).
  */
 
 import { createServer } from 'node:http';

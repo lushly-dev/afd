@@ -1,5 +1,5 @@
 """MCP Tasks runtime: creation, background execution, cancellation, deadlines and
-``tasks/get``, ``tasks/update``, ``tasks/cancel`` handlers (``spec/command-metadata.md``,
+``tasks/get``, ``tasks/update``, ``tasks/cancel`` handlers (``spec/tasks.md``,
 "Tasks"; SEP-2663).
 """
 

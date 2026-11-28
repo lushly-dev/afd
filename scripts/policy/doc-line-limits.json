@@ -485,8 +485,8 @@
 		{
 			"file": "endpoints/umbel/docs/STATUS.md",
 			"startsWith": "| 2026-11-11 | Ideas proposal | What an ",
-			"length": 2038,
-			"sha256": "41683f3b5e115dc01664aba8e00540bb6130aabbac9e1597ced73a2454701e2a",
+			"length": 2032,
+			"sha256": "6087389981a98acb0efe4fdb4c059c43db39b4ce93e459a2c5b1b1db1f0b84d1",
 			"reason": "One follow-up row from before the limit came down to 1,500, frozen at this revision; when its status changes, a new row in its area's table names it and gives the new status"
 		},
 		{
@@ -513,22 +513,22 @@
 		{
 			"file": "endpoints/umbel/docs/STATUS.archive-2026-11-documents.md",
 			"startsWith": "| [Records host specification]",
-			"length": 18074,
-			"sha256": "fe99f7fed93eb500d0705cb8c5f666523515fd77506ab0c160b9b9dcf9f545d9",
+			"length": 18072,
+			"sha256": "5c817f9b6736b95bab0fb727c538c746afde0093ea4902a164fe88c0de491821",
 			"reason": "A row of the Documents table that accumulated its document's history before the limit; frozen at this revision, and nothing is added to it"
 		},
 		{
 			"file": "endpoints/umbel/docs/STATUS.archive-2026-11-documents.md",
 			"startsWith": "| [Ideas plugin specification]",
-			"length": 3186,
-			"sha256": "472fd1c4ed0d14d942a05bad7e52e950b4cd530578289f0e57d950c13a343da6",
+			"length": 3179,
+			"sha256": "822f33b246f7a978f5be7514f103c0d12ccb2fa1ca324fa425f27d243f7f5ed7",
 			"reason": "A row of the Documents table that accumulated its document's history before the limit; frozen at this revision, and nothing is added to it"
 		},
 		{
 			"file": "endpoints/umbel/docs/STATUS.archive-2026-11-phases-0-1.md",
 			"startsWith": "| 2. Knowledge | Specification",
-			"length": 2837,
-			"sha256": "e711fffc75c0180bd73dc3f4f7f33d5ec3ea2da992805d2b6bd099aa36ecaeb5",
+			"length": 2835,
+			"sha256": "02b21b788e41d73aaa40a8e997454bf6ce540a6f7cce8a457dafa708dfc713c1",
 			"reason": "A row of the Phases table for a phase that is done; frozen at this revision"
 		},
 		{

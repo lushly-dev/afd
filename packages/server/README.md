@@ -1074,7 +1074,7 @@ createMcpServer({
 
 The relay trusts the MCP client application to put the question to a person. The server cannot tell a human's click from client code that accepts on its own, so the relay is off by default. Leave it off where the agent's own code is the MCP client, for example an `McpClient` whose `onElicitation` answers automatically. The relay's `requestState` is signed with the server's `confirmationKey`, a random key per process when it is not set, and its nonces are spent in the middleware's `nonceStore`, in memory per process by default: servers with several instances must share both and set `instances: 'multiple'` ([Several instances](#several-instances)).
 
-`spec/command-metadata.md` ("Approvals") is the cross-language contract.
+`spec/approvals.md` is the cross-language contract.
 
 ### Declared Context Fields
 

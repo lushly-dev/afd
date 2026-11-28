@@ -2,7 +2,7 @@
 //!
 //! `spec/vectors/generate-approval-tokens.mjs` builds them from the documented token format, with
 //! canonical JSON from the TypeScript reference, so a Rust token verifies in every other language
-//! and theirs verify here (`spec/approvals.md`, "Approvals"; `spec/vectors/README.md`).
+//! and theirs verify here (`spec/approvals.md`; `spec/vectors/README.md`).
 #![cfg(feature = "approval")]
 
 use std::path::PathBuf;
@@ -268,7 +268,7 @@ async fn token_delivery_follows_rule_6_as_the_vectors_expect() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Each binding's `inputDigest` and `approvalId` (`spec/command-metadata.md`, "The approval
+/// Each binding's `inputDigest` and `approvalId` (`spec/approvals.md`, "The approval
 /// summary"): what `input_digest` and `approval_id` compute, and what the summary of the call its
 /// token admits carries. And each `approvalIds` entry's id, from its single-use key.
 #[tokio::test]

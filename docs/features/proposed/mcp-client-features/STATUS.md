@@ -27,7 +27,7 @@ the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 - **Tracked elsewhere / out of scope:** MCP Apps ([Apps Exposure](../../active/apps-exposure/STATUS.md))
   and elicitation phase 4 ([#552](https://github.com/lushly-dev/afd/issues/552)) are tracked in
   their own issues. Enterprise Managed Authorization is listed as out of scope in
-  [MCP Authorization](../../active/mcp-authorization/mcp-authorization.proposal.md#out-of-scope) and
+  [MCP Authorization](../../complete/mcp-authorization/mcp-authorization.proposal.md#out-of-scope) and
   is currently untracked.
 
 ## Sub-issues

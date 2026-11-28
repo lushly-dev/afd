@@ -400,7 +400,7 @@ impl CommandRegistry {
             tool["_meta"][crate::output_budget::AFD_OUTPUT_BUDGET_META_KEY] =
                 serde_json::json!(budget);
         }
-        // The scopes the command needs (`spec/command-metadata.md`, "Scopes"); `_meta` omits an
+        // The scopes the command needs (`spec/authorization.md`, "Scopes"); `_meta` omits an
         // empty array.
         if let Some(scopes) = command.scopes.as_ref().filter(|scopes| !scopes.is_empty()) {
             if !tool["_meta"].is_object() {
@@ -408,7 +408,7 @@ impl CommandRegistry {
             }
             tool["_meta"]["scopes"] = serde_json::json!(scopes);
         }
-        // Only the host can confirm it (`spec/command-metadata.md`, "Host-verified confirmation").
+        // Only the host can confirm it (`spec/confirmations.md`, "Host-verified confirmation").
         if let Some(mode) = command.confirmation_mode {
             if !tool["_meta"].is_object() {
                 tool["_meta"] = serde_json::json!({});
@@ -548,7 +548,7 @@ impl CommandRegistry {
         Ok(())
     }
 
-    /// Set the host's grant check for app-to-app calls (`spec/command-metadata.md`, "App-to-app
+    /// Set the host's grant check for app-to-app calls (`spec/app-calls.md`, "App-to-app
     /// calls"): whether the caller in `context` holds a grant naming `command`. AFD does not
     /// define a grant's shape or who the caller is; a host reads its own declared context field,
     /// such as Loam's `caller`, from [`CommandContext::extra`].
@@ -639,7 +639,7 @@ fn validate_output_budget(command: &CommandDefinition) -> Result<(), String> {
 }
 
 /// Refuse a command whose `scopes` hold something that is not a scope token, naming the command
-/// and the scope (`spec/command-metadata.md`, "Scopes").
+/// and the scope (`spec/authorization.md`, "Scopes").
 fn validate_scopes(command: &CommandDefinition) -> Result<(), String> {
     for scope in command.scopes.iter().flatten() {
         if !crate::credentials::is_scope_token(scope) {
@@ -678,7 +678,7 @@ fn validate_person_gates(command: &CommandDefinition) -> Result<(), String> {
     };
     match gate {
         Some(gate) => Err(format!(
-            "Command '{}': task \"{task}\" cannot be combined with {gate}: a task never asks a person (spec/command-metadata.md, \"Tasks\")",
+            "Command '{}': task \"{task}\" cannot be combined with {gate}: a task never asks a person (spec/tasks.md)",
             command.name
         )),
         None => Ok(()),

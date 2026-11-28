@@ -1,6 +1,7 @@
 /**
  * @fileoverview Host-verified confirmation, `HumanRelay`, private relay evidence and `inputDigest`
- * (`spec/command-metadata.md`, "Host-verified confirmation" and "Relay evidence").
+ * (`spec/confirmations.md`, "Host-verified confirmation";
+ * `spec/approvals.md`, "Relay evidence").
  */
 
 import { createHash } from 'node:crypto';

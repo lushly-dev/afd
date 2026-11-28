@@ -624,7 +624,7 @@ function mailfixCommands(state: State): ZodCommandDefinition[] {
  * runs, and runs only when the call's approval evidence is a token issued for exactly that command, input and caller,
  * once. No result carries the token for an ordinary caller (`includeToken: false`), so over MCP no agent can obtain one.
  *
- * The approver (AFD's carrier, step 0c, "Approval evidence from an approver client" in `spec/command-metadata.md`):
+ * The approver (AFD's carrier, step 0c, "Approval evidence from an approver client" in `spec/approvals.md`):
  * with `approver`, a caller it names is an approver, so for that caller alone an `APPROVAL_REQUIRED` result carries
  * `details.approvalToken`, bound to its principal, and a 2026-07-28 `tools/call` with `_meta["dev.afd/approval"]` sets
  * the evidence; Loam's kernel presents it once, after the person confirmed (its step 5, 7.2). From anyone else the key

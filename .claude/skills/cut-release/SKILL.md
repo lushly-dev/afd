@@ -29,7 +29,7 @@ Read current versions from those manifests, and published ones from the registri
 - The root `CHANGELOG.md` is an index; never add release notes to it.
 - No no-op changeset for C++ or docs-only work, and no no-op fragment for Python, Botcore or Rust. A docs or package-description fix waits for the next release; never claim a published artifact changed.
 - A hotfix has no separate path: branch from `main` (there are no `release/*` branches), add a `patch` changeset (for Python, Botcore or Rust, a `patch` fragment that names its stub) or the C++ changelog entry, and follow the track's steps.
-- Until the new version or tag is verified, install snippets stay on the last published one. Then update package READMEs, skills, `site/index.html`, `site/js/runtime.js` and `site/llms.txt` together.
+- Until the new version or tag is verified, install snippets stay on the last published one. Then update package READMEs, skills, `site/index.html`, `site/js/runtime.js` and `site/llms.txt` together. The exception is the root README's skill pin (`#@lushly-dev/afd-core@<version>`): `pnpm version-packages` moves it in the version PR, so from that merge until `release.yml` creates the tag the command names a tag that does not exist yet. If the publish is held, finish or recover it (the tag follows); never move the pin back by hand, since `check-versions.mjs` fails a pin that differs from the packages.
 
 ## Contract version
 
@@ -42,7 +42,7 @@ The version in `spec/package.json` (the private stub `afd-spec`) is not the cont
 - The track's CI and `conformance.yml` are green on the exact candidate, and again on the merge commit.
 - Each Rust, C++, Python and Botcore changelog gets a dated section, breaking changes first with migration notes, under an empty `Unreleased` section (an npm package's changelog has none: Changesets writes its sections from the changesets). For C++ write it by hand from the entries under `Unreleased`. For Python, Botcore and Rust `pnpm version-track <track>` writes it from the fragments in `.changeset/` that name the track's stub, and takes the version from their bumps; read the result, then add an introduction or migration notes to the dated section by hand where the fragments lack them. Never set those versions, write a section or add under their `Unreleased` by hand: `pnpm check:tracks` (in `pnpm check` and the pre-push hook) fails when the stub, `pyproject.toml`, `__version__`, `Cargo.toml`, a path `Cargo.lock` and the newest section disagree, and on anything under `Unreleased`.
 - `pnpm version-track` runs Changesets on the stub alone, in a disposable worktree, and writes to the checkout only what the track owns. It needs `uv` for the locks and the provenance records; `--skip-tools` skips them and prints each command still owed, and `--date YYYY-MM-DD` sets the section's date (default today, UTC). If a lock fails part-way, the version is already written and its fragments are gone, so do not run the step again: the error lists every command still to run, in order.
-- `node scripts/check-versions.mjs --write` sets the Version row of `docs/language-parity.md`; check its Distribution row by hand.
+- `node scripts/check-versions.mjs --write` sets the Version row of `docs/language-parity.md` and the README's skill pin (`#@lushly-dev/afd-core@<version>`); check its Distribution row by hand.
 - Verify what the registry or tag actually serves. Never retry a successful publication because a response looked stale.
 
 ## npm (Changesets)

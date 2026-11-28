@@ -1,5 +1,5 @@
 //! The language-neutral vectors in `spec/vectors/journal-seams.json`: the dispatch id
-//! (`spec/dispatch.md`, "The dispatch id") and the approval summary (`spec/command-metadata.md`,
+//! (`spec/dispatch.md`, "The dispatch id") and the approval summary (`spec/approvals.md`,
 //! "The approval summary").
 //!
 //! Every case runs. The approval summary needs the `approval` feature, and its relay and
