@@ -52,7 +52,10 @@ the pull request's number.
   admission check, and `command-timeout.ts` reads whether it reserved the key (R3) from the
   engine's admission record. It binds the scope to the principal middleware left (an auth
   middleware may set the actor), and dates the lease from when the call's chain, and its
-  deadline, started.
+  deadline, started. On stdio the lane records only the connection and the server's
+  default actor (`IdempotencyCaller`, `kind: 'connection'`), and the step scopes a call to its
+  connection when, as middleware left it, it has no credentials and no actor but the default or a
+  bare agent (S3, #3062).
 - Every TypeScript engine resolves a key one way, `resolveIdempotencyKey` in
   `@lushly-dev/afd-core/internal/idempotency`: the router, the server engine, the core registry and
   the meta argument, so a nested call from a batch item never trips K2 on its parent's derived

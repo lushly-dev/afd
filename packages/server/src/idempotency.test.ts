@@ -3,22 +3,32 @@
  * language (D3's other surfaces, the store's interface, S12) and the proposal's exit criteria on an
  * effect applied once.
  */
-import { type CommandContext, type CommandResult, failure, success } from '@lushly-dev/afd-core';
+import {
+	type Actor,
+	AFD_IDEMPOTENCY_KEY_META_KEY,
+	type CommandContext,
+	type CommandResult,
+	failure,
+	success,
+} from '@lushly-dev/afd-core';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createDirectRegistry } from './direct-registry.js';
 import { createDirectToolSurface } from './direct-tool-surface.js';
 import { createIdempotencyStep } from './idempotency-step.js';
 import { type IdempotencyStore, InMemoryIdempotencyStore } from './idempotency-store.js';
+import { serveModernStdio } from './mcp-modern.js';
 import { createRetryMiddleware } from './middleware.js';
 import { defineCommand } from './schema.js';
 import { createSharedHttpRuntime } from './server.js';
 import type { McpHandlerOptions } from './server-types.js';
 
 const agent = { kind: 'agent' as const, id: 'advisor' };
-const disposers: Array<() => void> = [];
-afterEach(() => {
-	for (const dispose of disposers.splice(0)) dispose();
+const disposers: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+	for (const dispose of disposers.splice(0).reverse()) await dispose();
 });
 
 function runtime(options: Partial<McpHandlerOptions> & Pick<McpHandlerOptions, 'commands'>) {
@@ -439,6 +449,90 @@ describe('the step binds the principal middleware leaves (S3, K5)', () => {
 		expect(bob.metadata?.idempotentReplay).toBeUndefined();
 		expect(bob.data).toEqual({ run: 2 });
 		expect((await call('alice')).data).toEqual(alice.data);
+	});
+});
+
+describe('a stdio caller is scoped to its connection as middleware leaves it (S3)', () => {
+	/** A server whose middleware sets `actor` (or leaves the default) on every call. */
+	function stdioServer(actor: Actor | undefined, serverActor?: Actor) {
+		let runs = 0;
+		return runtime({
+			toolStrategy: 'individual',
+			defaultTimeoutMs: null,
+			idempotency: {},
+			...(serverActor && { actor: serverActor }),
+			middleware: [
+				async (_name, _input, context, next) => {
+					if (actor) context.actor = actor;
+					return next();
+				},
+			],
+			commands: [
+				defineCommand({
+					name: 'order-place',
+					description: 'Places an order',
+					mutation: true,
+					idempotency: 'keyed',
+					expose: { mcp: true },
+					input: z.object({}),
+					handler: async () => success({ run: ++runs }),
+				}),
+			],
+		});
+	}
+
+	/** A stdio connection to `server`, both ends in memory; calls `order-place` under `key`. */
+	async function connect(server: ReturnType<typeof runtime>) {
+		const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+		const handle = serveModernStdio(server.modernDeps, undefined, serverSide);
+		const client = new Client(
+			{ name: 'scope', version: '0' },
+			{ versionNegotiation: { mode: 'auto' } }
+		);
+		await client.connect(clientSide);
+		disposers.push(async () => {
+			await client.close();
+			await handle.close();
+		});
+		return async (key: string) => {
+			const result = (await client.callTool({
+				name: 'order-place',
+				arguments: {},
+				_meta: { [AFD_IDEMPOTENCY_KEY_META_KEY]: key },
+			})) as { structuredContent?: unknown; content?: Array<{ text: string }> };
+			return (result.structuredContent ?? JSON.parse(result.content?.[0]?.text ?? '{}')) as {
+				data?: { run: number };
+				metadata?: { idempotentReplay?: boolean };
+			};
+		};
+	}
+
+	it('shares a key across connections for an actor an auth middleware sets', async () => {
+		const server = stdioServer({ kind: 'human', id: 'alice' });
+		const first = await connect(server);
+		const second = await connect(server);
+		expect((await first('k1')).data).toEqual({ run: 1 });
+		const repeat = await second('k1');
+		expect(repeat.data).toEqual({ run: 1 });
+		expect(repeat.metadata?.idempotentReplay).toBe(true);
+	});
+
+	it('keeps a key per connection for an agent with only a label', async () => {
+		const server = stdioServer({ kind: 'agent', label: 'Claude' });
+		const first = await connect(server);
+		const second = await connect(server);
+		expect((await first('k1')).data).toEqual({ run: 1 });
+		expect((await second('k1')).data).toEqual({ run: 2 });
+		expect((await first('k1')).metadata?.idempotentReplay).toBe(true);
+	});
+
+	it("keeps a key per connection for the server's default actor", async () => {
+		const server = stdioServer(undefined, { kind: 'service', id: 'orders' });
+		const first = await connect(server);
+		const second = await connect(server);
+		expect((await first('k1')).data).toEqual({ run: 1 });
+		expect((await second('k1')).data).toEqual({ run: 2 });
+		expect((await first('k1')).metadata?.idempotentReplay).toBe(true);
 	});
 });
 

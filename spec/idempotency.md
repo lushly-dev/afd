@@ -118,9 +118,17 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
   - Credentials that M8 cannot bind (an issuer, subject or client id missing or empty) fail the
     call the same way a task fails there, as an internal error whose message names no one. They
     are never taken as no credentials.
-  - Where callers are told apart only by their connection (stdio) and the call has neither an
-    actor nor credentials, the step keeps the key in a store of that connection's own, never in
-    one shared with other connections.
+  - Where callers are told apart only by their connection (stdio) and the call has no identity of
+    its own, the step keeps the key in a store of that connection's own, never in one shared with
+    other connections. The step decides this from the context as middleware left it, so an actor
+    an auth middleware sets counts. A call has no identity of its own when it carries no
+    credentials and its actor is absent, the server's default actor, or an `agent` with no `id`
+    and no `onBehalfOf`, compared as M8 binds an actor (a `label` alone names no one).
+  - An MCP request on a lane that tells callers apart by connection but saw none start (Python's
+    MCP SDK in-process client in its 2026-07-28 mode) cannot be told apart. If it has no identity
+    of its own as the engine sees it before confirmation, it fails with `UNAUTHORIZED` there, as
+    over HTTP, and an actor only a middleware would set does not lift it.
+    A direct in-process caller (K1) is not an MCP request: its key binds M8 as usual.
 - **S4. What is compared.** The step identifies a call by the unpadded base64url SHA-256 of the
   canonical JSON (rule 3 of [Approvals](./approvals.md)) of
   `{ "context": <fields>, "input": <the validated input> }`, where `<fields>` holds each
