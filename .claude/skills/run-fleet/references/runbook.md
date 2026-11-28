@@ -89,6 +89,18 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   event 1` to its log for each Ctrl+Break (lushly-dev/afd#2836); a console that closes still
   ends it.
 
+- **A Windows scheduled task** runs its launcher, a `run-lane.cmd` in `<state>` that sets
+  `PATH` and `TEMP` and runs the line above, under a console nobody can see: its action's
+  program is `C:\Windows\System32\conhost.exe`, its arguments
+  `--headless "<state>\run-lane.cmd"`, with no time limit (the default 72 hours ends the
+  lane). A task that runs only while the user is logged on otherwise opens its console on the
+  desktop, as a Windows Terminal tab on Windows 11: closing the tab sends the lane a close
+  event, which ends it, and Ctrl+Break typed there still reaches its steps (lushly-dev/afd#2836;
+  the log says `ignored console control event 2 (close)`). Nothing starts the task again after
+  a reboot unless it has an at-logon trigger. On such a host, start the lane, and answer
+  `lane-stopped`, by starting the task (`Start-ScheduledTask <name>`) instead of `lane-start`,
+  so the lane stays out of the foreman's process tree; then `event-resolve` the event.
+
 - **`random`** also runs Lushly's script lane. Both lanes take one host validation lock
   (`~/.cache/lushly-factory/validation-lock.json`), so each waits for the other's validation;
   `lane-status` shows the wait as `waitingOnHostLock`, which is not a stall.
