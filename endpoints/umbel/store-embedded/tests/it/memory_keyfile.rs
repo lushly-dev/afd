@@ -24,7 +24,7 @@ use umbel_store::{
     ForgetSelector, MemoryBatch, MemoryQuery, MemoryStore, MemoryWrite, ReaderFilter, ScopeQuery,
     StoreError,
 };
-use umbel_store_embedded::{SqliteMemoryStore, StoreOptions};
+use umbel_store_embedded::SqliteMemoryStore;
 
 const ADA: &str = "human:ada";
 const P_ADA: &str = "principal:human:ada";
@@ -576,7 +576,7 @@ fn the_key_file_is_private_and_its_pragmas_are_set_on_each_connection() {
     let m = open_memory(
         dir.path(),
         "main",
-        StoreOptions {
+        umbel_store_embedded::StoreOptions {
             lock_timeout_ms: 4321,
         },
     )
