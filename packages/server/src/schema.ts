@@ -16,6 +16,7 @@ import {
 import { zodToJsonSchema } from './json-schema.js';
 
 export {
+	type AnyZodCommandDefinition,
 	defineCommandWithSchema,
 	jsonSchemaToParameters,
 	type ZodCommandDefinition,

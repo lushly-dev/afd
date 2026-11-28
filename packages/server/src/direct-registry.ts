@@ -49,7 +49,7 @@ import { createExecutionEngine } from './execution.js';
 import type { IdempotencyStep } from './idempotency-step.js';
 import type { McpToolDefinition } from './meta-tools.js';
 import { bindOutputBudgetAsk, SKIP_OUTPUT_BUDGET } from './output-budget.js';
-import type { ZodCommandDefinition } from './schema.js';
+import type { AnyZodCommandDefinition, ZodCommandDefinition } from './schema.js';
 import type { ContextConfig, ToolStrategy } from './server-types.js';
 import { resolveMaxValidationIssues } from './validation.js';
 
@@ -206,7 +206,11 @@ export interface DirectToolHost {
 	readonly contexts: readonly ContextConfig[];
 	readonly contextFields: readonly ContextField[];
 	readonly devMode: boolean;
-	/** The registered commands, in order, before the surface adds its own. */
+	/**
+	 * The registered commands, in order, before the surface adds its own. A command's `inputSchema`
+	 * may be Zod Mini, which has no classic methods: validate through `zod/v4/core`, never
+	 * `inputSchema.safeParse`.
+	 */
 	readonly commands: readonly ZodCommandDefinition[];
 	/** Whether a command is exposed to the registry's interface. */
 	isExposed(command: Pick<ZodCommandDefinition, 'expose'>): boolean;
@@ -386,7 +390,8 @@ function checkStep(step: IdempotencyStep): IdempotencyStep {
  * middleware, hides exception details outside `devMode`, and refuses commands
  * that are not exposed to the chosen interface.
  *
- * @param commands - Commands created with `defineCommand()`
+ * @param commands - Commands created with `defineCommand()` or `defineCommandWithSchema()`, on
+ *   classic Zod or Zod Mini
  * @param options - Interface, middleware, hooks, contexts and the tool surface
  * @throws If two commands share a name; with a tool surface, also for a reserved name or an
  *   invalid `firstClassTools`, as `createMcpServer` does
@@ -406,7 +411,7 @@ function checkStep(step: IdempotencyStep): IdempotencyStep {
  * ```
  */
 export function createDirectRegistry(
-	commands: ZodCommandDefinition[],
+	commands: AnyZodCommandDefinition[],
 	options: DirectRegistryOptions = {}
 ): DirectCommandRegistry {
 	const iface = (options.interface ?? 'agent') as ExposeInterface;
@@ -443,7 +448,8 @@ export function createDirectRegistry(
 				: command;
 		registered.set(entry.name, entry);
 	};
-	for (const command of commands) register(command);
+	// Classic or Mini: nothing past this point calls a classic method on `inputSchema`.
+	for (const command of commands) register(command as ZodCommandDefinition);
 
 	// The surface checks the names, adds its context and bootstrap tools, and routes tool calls
 	// back into this registry's engine.

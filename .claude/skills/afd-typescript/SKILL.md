@@ -72,7 +72,7 @@ export const todoUpdate = defineCommand({
 - `output` schemas are generated in output mode, so defaulted fields are required.
 - `z.number().int()` is advertised as `type: 'integer'`.
 - `defineCommand({ advertisedInputSchema })` shows a JSON object schema on every surface while `input` still validates; keeping the two consistent is your job.
-- Classic Zod commands go into a `ZodCommandDefinition[]` with no cast. A Zod Mini command does not type-check there and needs `as unknown as ZodCommandDefinition`.
+- `createDirectRegistry`, `createAppCallRegistry` and the mock server take classic and Zod Mini commands with no cast (`AnyZodCommandDefinition`). A bare `ZodCommandDefinition` still reads as classic, so a Mini command needs a cast into a `ZodCommandDefinition[]` you declare yourself; type that array `AnyZodCommandDefinition[]` instead.
 
 ## The lean path in a browser bundle
 

@@ -7,9 +7,10 @@ import {
 	type McpResponse,
 	success,
 } from '@lushly-dev/afd-core';
-import { defineCommand } from '@lushly-dev/afd-server/direct';
-import { describe, expect, it } from 'vitest';
+import { defineCommand, defineCommandWithSchema } from '@lushly-dev/afd-server/direct';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
+import * as m from 'zod/mini';
 import { createMockServer, MockMcpServer } from './mock-server.js';
 import { createMockCommand } from './test-helpers.js';
 
@@ -156,6 +157,48 @@ describe('MockMcpServer', () => {
 				},
 			};
 		}
+
+		it('takes a Zod Mini command at the constructor, the factory and register, uncast', async () => {
+			const inputs: Array<{ title: string; count: number }> = [];
+			// The original Mini schema validates every call: the default applies before the handler.
+			const mini = (name: string) =>
+				defineCommandWithSchema({
+					name,
+					description: 'Create an item',
+					input: m.object({ title: m.string(), count: m._default(m.number(), 1) }),
+					jsonSchema: { type: 'object', properties: { title: { type: 'string' } } },
+					expose: { mcp: true },
+					async handler(input) {
+						expectTypeOf(input).toEqualTypeOf<{ title: string; count: number }>();
+						inputs.push(input);
+						return success({ title: input.title });
+					},
+				});
+			const registered = new MockMcpServer();
+			registered.register(mini('item-register'));
+			const servers = [
+				['item-construct', new MockMcpServer([mini('item-construct')])],
+				['item-factory', createMockServer([mini('item-factory')])],
+				['item-register', registered],
+			] as const;
+			for (const [name, server] of servers) {
+				const ran = parse<CommandResult<{ title: string }>>(
+					await server.handleRequest(
+						request(1, 'tools/call', { name, arguments: { title: 'Book' } })
+					)
+				);
+				expect(ran.body).toMatchObject({ success: true, data: { title: 'Book' } });
+				const refused = parse<CommandResult>(
+					await server.handleRequest(request(2, 'tools/call', { name, arguments: { title: 7 } }))
+				);
+				expect(refused.body.error?.code).toBe('VALIDATION_ERROR');
+			}
+			expect(inputs).toEqual([
+				{ title: 'Book', count: 1 },
+				{ title: 'Book', count: 1 },
+				{ title: 'Book', count: 1 },
+			]);
+		});
 
 		it('validates production Zod commands before middleware and strips undeclared input', async () => {
 			const inputs: unknown[] = [];
