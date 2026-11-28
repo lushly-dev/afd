@@ -337,6 +337,7 @@ status changes.
 
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
+| 2026-11-28 | The seed-77 session ([#3074](https://github.com/lushly-dev/afd/issues/3074)), from GPT-6.2 Astra's review | A view editor reports unsaved work across `postMessage`, so just after a keystroke the chrome still holds it clean. A move, a group's removal or its reorder in that moment, where the browser has no `moveBefore`, can still reload the view and lose that keystroke (`savesToMove`, `holdGroup`, `group-order.ts`). It predates #3074's fix, which narrowed it | Open |
 
 ### Follow-ups: raised to 2026-11-18, every area
 

@@ -91,6 +91,8 @@ export class EditorController implements FrameListener {
 	readonly #records = new Map<string, RecordRead>();
 	/** Each frame's autosave timer, by frame, so no frame of one scope stops another's of the same tab id. */
 	readonly #timers = new Map<LoamEditorFrame, ReturnType<typeof setTimeout>>();
+	/** A leave's save under way, which a move of the tab that takes its frame back waits for (#3074). */
+	readonly #leaveSaves = new WeakMap<LoamEditorFrame, Promise<boolean>>();
 	/**
 	 * Tabs a person is closing, as `<visit> <tab>`, whose frames a render between the save and the close must
 	 * not make again.
@@ -321,7 +323,8 @@ export class EditorController implements FrameListener {
 				element,
 				index,
 				(child) =>
-					gone.includes(child as LoamEditorGroup) || this.#holding.has(child as LoamEditorGroup)
+					gone.includes(child as LoamEditorGroup) || this.#holding.has(child as LoamEditorGroup),
+				(moved) => this.#restarted(moved)
 			);
 			for (const tab of group.tabs) {
 				const frame = this.#frames.get(tab.id);
@@ -521,7 +524,7 @@ export class EditorController implements FrameListener {
 		// Never a draft the person discarded: the tab its reopen opened draws its own editor, and closes.
 		else if (!frame && adopted && !this.#discarded(adopted)) {
 			this.#adopt.delete(tab.document);
-			frame = this.#take(adopted, tab.id, group);
+			frame = this.#take(adopted, tab.id, group, true);
 		}
 		if (!frame) {
 			frame = this.#shell.ownerDocument.createElement(
@@ -843,7 +846,13 @@ export class EditorController implements FrameListener {
 		life.busy = true;
 		life.draft = dirty;
 		if (scope) this.#owed.set(`${keyOf(scope)} ${tab}`, [scope, tab]);
-		const saved = !dirty || (await this.#save(frame));
+		let saved = !dirty;
+		if (dirty) {
+			const saving = this.#save(frame);
+			this.#leaveSaves.set(frame, saving);
+			saved = await saving;
+			if (this.#leaveSaves.get(frame) === saving) this.#leaveSaves.delete(frame);
+		}
 		if (saved) life.draft = false;
 		// A parked frame whose tab another's call closed meanwhile ends as a close's.
 		const closed = how === 'closed' || (how === 'parked' && !tabIn(this.#state, tab));
@@ -869,12 +878,21 @@ export class EditorController implements FrameListener {
 		await this.#reconcile();
 	}
 
-	/** `frame` held by `tab` of `group`, as its own. */
-	#take(frame: LoamEditorFrame, tab: string, group: LoamEditorGroup): LoamEditorFrame {
+	/**
+	 * `frame` held by `tab` of `group`, as its own. A view editor with unsaved work, parked while it saved or kept
+	 * after a close, stays where it is when `group` is elsewhere and the browser has no `moveBefore`, as a move of
+	 * its tab does (`#stays`): moving it would reload its view and lose the draft (5.6; #3074).
+	 */
+	#take(
+		frame: LoamEditorFrame,
+		tab: string,
+		group: LoamEditorGroup,
+		reopen = false
+	): LoamEditorFrame {
 		this.#move(frame, 'leaving');
 		frame.tab = tab;
 		frame.dataset.tab = tab;
-		place(frame, group);
+		if (!this.#stays(frame, group, reopen)) place(frame, group);
 		this.#move(frame, 'shown');
 		return frame;
 	}
@@ -916,7 +934,7 @@ export class EditorController implements FrameListener {
 			}
 			// A clean one goes: a parked one once its leave settles, a shown one now.
 			if (other) void this.#move(other, parked ? 'leaving' : 'disposed');
-			this.#take(frame, held.id, group);
+			this.#take(frame, held.id, group, true);
 			await this.#reconcile();
 			if (shown) await this.#kernel.call('editor-activate', { tab: held.id }, at);
 			return true;
@@ -949,14 +967,29 @@ export class EditorController implements FrameListener {
 			// In the background its tab draws no frame, so it takes the tab where it is.
 			const into = !this.#frames.has(tab) && this.#groupOf(tab);
 			if (!into) return false;
-			this.#take(frame, tab, into);
+			this.#take(frame, tab, into, true);
 		}
 		await this.#reconcile();
 		return true;
 	}
 
+	/**
+	 * A group re-inserted where the browser has no `moveBefore`, which holds no view editor with unsaved work: each
+	 * of its views starts again on purpose, every edit saved, which invariant 15 knows by these two, as it knows a
+	 * saved move's (`editor-move.ts`; #3074).
+	 */
+	#restarted(group: Element): void {
+		for (const child of group.children) {
+			const frame = child as LoamEditorFrame;
+			const life = frame.kind === 'view' ? this.#lives.get(frame) : undefined;
+			if (!life) continue;
+			life.reloads = (life.reloads ?? 0) + 1;
+			life.savedEdits = life.edits;
+		}
+	}
+
 	/** A view editor with unsaved work stays put rather than move where the browser has no `moveBefore` (`editor-move.ts`). */
-	#stays(frame: LoamEditorFrame, to: LoamEditorGroup): boolean {
+	#stays(frame: LoamEditorFrame, to: LoamEditorGroup, reopen = false): boolean {
 		const life = this.#lives.get(frame) as Life;
 		const from = frame.parentElement as LoamEditorGroup | null;
 		// Held while it saves, or after its move back was refused while its tab stays there: its own tab's move frees it.
@@ -978,8 +1011,18 @@ export class EditorController implements FrameListener {
 				sync: () => this.sync(),
 				groups: this.#groups,
 				holding: this.#holding,
-				save: () => this.#save(frame),
-				person,
+				// A leave's save still under way answers first, so two saves of one editor never run at once; then one
+				// more, which covers every edit since.
+				save: async () => {
+					const leaving = this.#leaveSaves.get(frame);
+					if (leaving && !(await leaving)) return false;
+					// Closed or gone while that save ran: nothing is left to save or move.
+					if (!this.#live(frame)) return false;
+					return this.#save(frame);
+				},
+				// A reopen is no one's move: its draft is never saved for it, only kept in place.
+				person: person && !reopen,
+				reopen,
 				live: () => this.#live(frame),
 				into: () => this.#groupOf(frame.tab),
 			})

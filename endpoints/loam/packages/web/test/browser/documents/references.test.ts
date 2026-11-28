@@ -920,6 +920,199 @@ describe('P2-D5: a view editor when another group goes', () => {
 	}, 120_000);
 });
 
+describe('P2-D5: a view editor taken back by its tab in another group, where the browser has no moveBefore (#3074)', () => {
+	it('P2-D5: an agent’s move of a hidden view editor’s tab while its save runs keeps that view’s window and its draft: the tab comes back to it', async () => {
+		const opened = await openShell(browser, viewSite.root);
+		const { page } = opened;
+		await page.evaluate(() => delete (Element.prototype as { moveBefore?: unknown }).moveBefore);
+		const note = await createNote(page, 'Home');
+		await open(page, note, { preview: false });
+		const { sheet, frame } = await draftSheet(page, 'Hidden mid-save', 'Draft while hidden', {
+			preview: false,
+		});
+		await viewReady(page, 't2');
+		await editorIdle(page);
+		await frame.evaluate(() => {
+			const held = window as unknown as { marker: string; holdNext: boolean };
+			held.marker = 'same window';
+			held.holdNext = true;
+		});
+		// Hidden, it saves before it goes, and that save is held: it waits, parked, in the note's group.
+		await kernelCall(page, 'editor-activate', { tab: 't1' });
+		await expect
+			.poll(() => frame.evaluate(() => typeof (window as unknown as { release?: unknown }).release))
+			.toBe('function');
+		await editorIdle(page);
+		// An agent moves its tab to a new group, where that tab is active and takes its parked editor back.
+		await agentCall(page, 'editor-move', { tab: 't2', group: 'new' });
+		await viewReady(page, 't2');
+		// Settled, so invariant 15 names a view that started again, its draft gone.
+		await editorIdle(page);
+		expect(await frame.evaluate(() => (window as unknown as { marker?: string }).marker)).toBe(
+			'same window'
+		);
+		expect(await frame.locator('#text').inputValue()).toBe('Draft while hidden');
+		// The editor stays, and its tab comes back to it, as after another's move of a shown one, with a toast.
+		await expect.poll(() => tabsByGroup(page)).toEqual([[note, sheet]]);
+		expect(await marked(page, 't2')).toBe(true);
+		expect(
+			(await entriesOf(page)).some(
+				(entry) =>
+					entry.command === 'toast-show' &&
+					String((entry.input as { message?: string }).message).includes('stays in its group')
+			)
+		).toBe(true);
+		// The held save lands: what was typed is stored, and nothing was lost on the way.
+		await frame.evaluate(() => (window as unknown as { release: () => void }).release());
+		await expect.poll(() => storedAt(page, sheet)).toBe('Draft while hidden');
+		await editorIdle(page);
+		await opened.context.close();
+	}, 120_000);
+
+	it('P2-D5: the person’s own move of a hidden view editor’s tab while its save runs waits for that save, never saving twice at once, then moves it saved', async () => {
+		const opened = await openShell(browser, viewSite.root);
+		const { page } = opened;
+		await page.evaluate(() => delete (Element.prototype as { moveBefore?: unknown }).moveBefore);
+		const note = await createNote(page, 'Home');
+		await open(page, note, { preview: false });
+		const { sheet, frame } = await draftSheet(page, 'Moved mid-save', 'Draft to move', {
+			preview: false,
+		});
+		await frame.evaluate(() => {
+			(window as unknown as { holdNext: boolean }).holdNext = true;
+		});
+		// Hidden, it saves before it goes, and that save is held.
+		await kernelCall(page, 'editor-activate', { tab: 't1' });
+		await expect
+			.poll(() => frame.evaluate(() => typeof (window as unknown as { release?: unknown }).release))
+			.toBe('function');
+		await editorIdle(page);
+		// The person moves its tab from the tab's menu: the move saves first, and waits for the save under way.
+		await personMove(page, 'Moved mid-save');
+		await page.waitForTimeout(300);
+		const saves = () =>
+			frame.evaluate(() => (window as unknown as { sheet: { saves: number } }).sheet.saves);
+		expect(await saves()).toBe(1);
+		await frame.evaluate(() => (window as unknown as { release: () => void }).release());
+		// Saved, then moved: its view in the new group shows what was saved.
+		await expect.poll(() => storedAt(page, sheet)).toBe('Draft to move');
+		await expect.poll(() => tabsByGroup(page)).toEqual([[note], [sheet]]);
+		await viewReady(page, 't2');
+		await editorIdle(page);
+		const moved = await sheetFrame(page, 'Moved mid-save');
+		await expect.poll(() => moved.locator('#text').inputValue()).toBe('Draft to move');
+		await opened.context.close();
+	}, 120_000);
+
+	it('P2-D5: a closed view editor whose save rejects reopens in its own group, keeping that view’s window and its draft', async () => {
+		const opened = await openShell(browser, viewSite.root);
+		const { page } = opened;
+		await page.evaluate(() => delete (Element.prototype as { moveBefore?: unknown }).moveBefore);
+		const note = await createNote(page, 'Home');
+		await open(page, note, { preview: false });
+		// Alone in its group, which goes with its tab, held while the view holds the draft.
+		const { sheet, frame } = await draftSheet(page, 'Kept on close', 'please reject this', {
+			group: 'beside',
+		});
+		await viewReady(page, 't2');
+		await editorIdle(page);
+		await frame.evaluate(() => {
+			(window as unknown as { marker: string }).marker = 'same window';
+		});
+		await kernelCall(page, 'editor-activate', { tab: 't1' });
+		// An agent's close: its save rejects, so the draft is kept and reopens in a new tab of its document.
+		await agentCall(page, 'editor-close', { tab: 't2', discard: true });
+		const reopenedTab = async () =>
+			(
+				(await kernelCall(page, 'editor-get')) as {
+					data: { groups: Array<{ tabs: Array<{ id: string; document: string }> }> };
+				}
+			).data.groups
+				.flatMap((group) => group.tabs)
+				.find((tab) => tab.document === sheet && tab.id !== 't2')?.id;
+		await expect.poll(reopenedTab).toBeDefined();
+		const reopened = (await reopenedTab()) as string;
+		await viewReady(page, reopened);
+		// Settled, so invariant 15 names a view that started again, its draft gone.
+		await editorIdle(page);
+		expect(await frame.evaluate(() => (window as unknown as { marker?: string }).marker)).toBe(
+			'same window'
+		);
+		expect(await frame.locator('#text').inputValue()).toBe('please reject this');
+		// Its tab is in the group the editor stayed in, which becomes a group again, and a toast says why.
+		await expect.poll(() => tabsByGroup(page)).toEqual([[note], [sheet]]);
+		expect(await marked(page, reopened)).toBe(true);
+		expect(
+			(await entriesOf(page)).some(
+				(entry) =>
+					entry.command === 'toast-show' &&
+					String((entry.input as { message?: string }).message).includes('reopens in its own group')
+			)
+		).toBe(true);
+		await opened.context.close();
+	}, 120_000);
+
+	it('P2-D5: a held group adopted by a move back, ahead of another group with an unsaved view editor, never moves that group: both views keep their windows, and the order follows once one saves', async () => {
+		const opened = await openShell(browser, viewSite.root);
+		const { page } = opened;
+		await page.evaluate(() => delete (Element.prototype as { moveBefore?: unknown }).moveBefore);
+		// Two sheets with drafts, each alone in its group: the first group, then the second, beside it.
+		const first = await draftSheet(page, 'First sheet', 'First draft', { preview: false });
+		const second = await draftSheet(page, 'Second sheet', 'Second draft', { group: 'beside' });
+		await viewReady(page, 't1');
+		await viewReady(page, 't2');
+		await editorIdle(page);
+		for (const { frame } of [first, second])
+			await frame.evaluate(() => {
+				(window as unknown as { marker: string }).marker = 'same window';
+			});
+		// An agent's move of the first: its group goes with its tab, so the move back makes a new group, last in the
+		// state, of the held group, which stays first in the page.
+		await agentCall(page, 'editor-move', { tab: 't1', group: 'new' });
+		await expect.poll(() => tabsByGroup(page)).toEqual([[second.sheet], [first.sheet]]);
+		await viewReady(page, 't1');
+		await viewReady(page, 't2');
+		// Settled, so invariant 15 names either view had it started again.
+		await editorIdle(page);
+		for (const [{ frame }, text] of [
+			[first, 'First draft'],
+			[second, 'Second draft'],
+		] as const) {
+			expect(await frame.evaluate(() => (window as unknown as { marker?: string }).marker)).toBe(
+				'same window'
+			);
+			expect(await frame.locator('#text').inputValue()).toBe(text);
+		}
+		// Saved, the first may move: the page's order then follows the state's, and the second keeps its window.
+		await first.frame.locator('#text').press('ControlOrMeta+s');
+		await expect.poll(() => storedAt(page, first.sheet)).toBe('First draft');
+		const order = () =>
+			page.evaluate(() =>
+				[
+					...(document
+						.querySelector('loam-shell')
+						?.shadowRoot?.querySelector('loam-main loam-editor-area')?.children ?? []),
+				]
+					.filter((each) => !(each as HTMLElement).hidden)
+					.map(
+						(each) =>
+							[...each.querySelectorAll('loam-editor-frame')].map(
+								(frame) => (frame as unknown as { document: string }).document
+							)[0]
+					)
+			);
+		await expect.poll(order).toEqual([second.sheet, first.sheet]);
+		await viewReady(page, 't2');
+		await editorIdle(page);
+		expect(
+			await second.frame.evaluate(() => (window as unknown as { marker?: string }).marker)
+		).toBe('same window');
+		expect(await second.frame.locator('#text').inputValue()).toBe('Second draft');
+		expect(await marked(page, 't2')).toBe(true);
+		await opened.context.close();
+	}, 120_000);
+});
+
 /**
  * A sheet drafted beside a note where the browser has no `moveBefore`, its window marked, held in the note's group
  * after an agent's move of its tab whose move back the chrome is refused once, as a full group would refuse it.

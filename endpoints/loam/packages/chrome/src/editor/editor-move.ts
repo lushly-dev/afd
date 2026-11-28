@@ -14,7 +14,7 @@ import { css, FASTElement, html, Observable, observable } from '@lushly-dev/fast
 import type { LoamKernel } from '@lushly-dev/loam-kernel';
 import type { LoamEditorFrame } from './editor-frame.js';
 import type { LoamEditorGroup } from './editor-group.js';
-import type { Life, notSaved, place } from './editor-parts.js';
+import type { EditorReadV1, Life, notSaved, place } from './editor-parts.js';
 
 export interface ViewMove {
 	frame: LoamEditorFrame;
@@ -26,6 +26,11 @@ export interface ViewMove {
 	save(): Promise<boolean>;
 	/** Whether the person moved it, by the tab's menu, or chose Save in its placeholder. */
 	person: boolean;
+	/**
+	 * Whether it is a kept draft reopened in a tab of another group rather than a move: it stays, and its tab
+	 * comes to it, as after another's move (#3074).
+	 */
+	reopen?: boolean;
 	/** Whether the frame is still its tab's, shown or parked. */
 	live(): boolean;
 	/** The group its tab is in now. */
@@ -49,16 +54,29 @@ export async function moveAfterSave(move: ViewMove): Promise<void> {
 		before = life.edits;
 		saved = await move.save();
 	}
-	life.moving = false;
-	if (!move.live()) return;
+	if (!move.live()) {
+		life.moving = false;
+		return;
+	}
 	const into = move.into();
 	if (saved && into) {
+		life.moving = false;
 		// A reload the controller makes on purpose, with every edit saved: invariant 15 knows it by these two.
 		life.reloads = (life.reloads ?? 0) + 1;
 		life.savedEdits = before;
 		place(frame, into);
 	} else if (!saved) {
+		// Still moving until its tab is back, or held: a render meanwhile would otherwise start a second move back of
+		// the same editor, and a second new group, whose element moving past this one reloads its view (#3074).
 		const back = await moveBack(move);
+		// A move back refused, or landing in a group that already was: the frame stays where it is, its draft kept,
+		// and the tab's group shows a placeholder until the tab moves, which saves first or is refused again; never
+		// moved unsaved (N2, S-1). Held before the toast's wait, so no render in it moves the editor.
+		// The groups drawn first, so the placeholder goes in the group the tab is in now.
+		if (!back) await move.sync();
+		const now = back ? undefined : move.into();
+		if (now?.isConnected) hold(move, now);
+		life.moving = false;
 		await kernel.call(
 			'toast-show',
 			notSaved(
@@ -66,42 +84,62 @@ export async function moveAfterSave(move: ViewMove): Promise<void> {
 				new Error(
 					!back
 						? 'its tab could not go back to its group, so its changes are held there: move it back, or save it'
-						: move.person
-							? 'it stays in its group, since a move would lose its changes in this browser'
-							: "it stays in its group, since another's move would lose its unsaved changes in this browser"
+						: move.reopen
+							? 'it reopens in its own group, since moving it would lose its unsaved changes in this browser'
+							: move.person
+								? 'it stays in its group, since a move would lose its changes in this browser'
+								: "it stays in its group, since another's move would lose its unsaved changes in this browser"
 				)
 			)
 		);
-		// A move back refused: the frame stays where it is, its draft kept, and the tab's group shows a placeholder
-		// until the tab moves, which saves first or is refused again; never moved unsaved (N2, S-1).
-		if (!back) {
-			if (into?.isConnected) hold(move, into);
-			return;
-		}
-	}
+		if (!back) return;
+	} else life.moving = false;
 	await move.sync();
 }
 
 /**
  * The tab back to its frame's group, or, when that group went with it, to a new one, which the frame's held
- * group becomes; whether it moved.
+ * group becomes; whether the tab is now with its frame. A full area answers `new` with its last group, which
+ * already holds tabs of its own: the frame's group is then no group's, and the tab is held there (S-1; #3074).
  */
 async function moveBack(move: ViewMove): Promise<boolean> {
 	const { frame, from, kernel } = move;
-	const kept = !!move.state()?.groups.some((group) => group.id === from.group);
+	const groups = new Set(move.state()?.groups.map((group) => group.id));
+	const kept = groups.has(from.group);
 	const back = await kernel.call<{ group: string }>(
 		'editor-move',
 		{ tab: frame.tab, group: kept ? from.group : 'new' },
 		{ scope: frame.record?.scope }
 	);
-	if (back.success && !kept && back.data) {
-		from.hidden = false;
-		delete from.dataset.held;
-		from.group = back.data.group;
-		move.holding.delete(from);
-		move.groups.set(back.data.group, from);
-	}
-	return back.success;
+	if (!back.success || !back.data) return false;
+	if (kept) return true;
+	const id = back.data.group;
+	// Group ids are never reused, so one the state rendered before this call already held tabs; one it lacks may
+	// still be another call's, made meanwhile, so the kernel says what that group holds now: only this tab.
+	if (groups.has(id)) return false;
+	const read = await kernel.call<EditorReadV1>('editor-get', {}, { scope: frame.record?.scope });
+	const target = read.data?.groups.find((group) => group.id === id);
+	if (!target || target.tabs.some((tab) => tab.id !== frame.tab)) return false;
+	// A render that ran before this answer drew the new group itself: that element holds this tab's strip and
+	// nothing else, and goes, so no group the area counts stands in this one's place; its focus, if it had it,
+	// follows. One that holds any editor or placeholder is no new group's, and the tab is held instead.
+	const drawn = move.groups.get(id);
+	if (
+		drawn &&
+		drawn !== from &&
+		(drawn.querySelector('loam-editor-frame, loam-editor-held') ||
+			drawn.tabs.some((tab) => tab.id !== frame.tab))
+	)
+		return false;
+	const focused = !!drawn?.matches(':focus-within');
+	if (drawn && drawn !== from) drawn.remove();
+	from.hidden = false;
+	delete from.dataset.held;
+	from.group = id;
+	move.holding.delete(from);
+	move.groups.set(id, from);
+	if (focused) void move.sync().then(() => from.tabButton(frame.tab)?.focus());
+	return true;
 }
 
 /** Stand in for a held view editor in its tab's group, which now holds its tab but not its frame (S-1). */
@@ -289,8 +327,15 @@ export class LoamEditorHeld extends FASTElement {
 	async back(): Promise<void> {
 		const move = this.move as ViewMove;
 		this.busy = true;
-		const moved = await moveBack(move);
-		this.busy = false;
+		// Held while its tab moves, as `moveAfterSave` holds it, so no render meanwhile starts another move (#3074).
+		move.life.moving = true;
+		let moved = false;
+		try {
+			moved = await moveBack(move);
+		} finally {
+			move.life.moving = false;
+			this.busy = false;
+		}
 		if (!moved) {
 			await move.kernel.call('toast-show', {
 				message: `${move.frame.title} could not move back to its group: move another tab out of it first`,
@@ -310,7 +355,7 @@ export class LoamEditorHeld extends FASTElement {
 		move.life.refused = undefined;
 		move.life.moving = true;
 		this.remove();
-		await moveAfterSave({ ...move, person: true });
+		await moveAfterSave({ ...move, person: true, reopen: false });
 		into.tabButton(move.frame.tab)?.focus();
 	}
 }

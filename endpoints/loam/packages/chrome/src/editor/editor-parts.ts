@@ -11,6 +11,7 @@ import type { LoamShell } from '../elements/shell.js';
 import { editorAreaDefinition, LoamEditorArea } from './editor-area.js';
 import { editorFrameDefinition, LoamEditorFrame, type SurfaceHostV1 } from './editor-frame.js';
 import { editorGroupDefinition, LoamEditorGroup } from './editor-group.js';
+import { holdsDraft } from './group-order.js';
 
 /** `editor-get`'s answer (5.4): the call's scope's state, with `dirty` per tab. */
 export interface EditorReadV1 {
@@ -287,10 +288,7 @@ export { askClose, CLOSE_PROMPT } from './same-close.js';
  * would end: it stays, hidden, in `holding` until that editor's leave or move settles (5.6).
  */
 export function holdGroup(group: HTMLElement, holding: Set<HTMLElement>): void {
-	const unsaved = [...group.children].some(
-		(each) => (each as LoamEditorFrame).kind === 'view' && (each as LoamEditorFrame).dirty
-	);
-	if (!unsaved) {
+	if (!holdsDraft(group)) {
 		group.remove();
 		return;
 	}
@@ -312,25 +310,7 @@ export function releaseGroups(holding: Set<HTMLElement>): void {
 export const savesToMove = (frame: LoamEditorFrame, from: HTMLElement, to: HTMLElement): boolean =>
 	frame.kind === 'view' && frame.dirty && from !== to && !('moveBefore' in Element.prototype);
 
-/**
- * `group` at `index` among the area's live groups, those `out` does not name: a group leaving or held is no
- * place to count, so a group that stays never moves past one. A move is by `moveBefore` where the browser has
- * it, which keeps a view editor's frame (5.6).
- */
-export function placeGroup(
-	area: HTMLElement,
-	group: HTMLElement,
-	index: number,
-	out: (child: Element) => boolean
-): void {
-	const live = [...area.children].filter((child) => !out(child));
-	if (live[index] === group) return;
-	const before = live[index] ?? null;
-	const move = (area as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void })
-		.moveBefore;
-	if (move && group.isConnected) move.call(area, group, before);
-	else area.insertBefore(group, before);
-}
+export { placeGroup } from './group-order.js';
 
 /** `tab` in `state`, or undefined. */
 export const tabIn = (state: EditorReadV1 | null, tab: string) =>
