@@ -445,17 +445,20 @@ export interface Editors {
 export interface EditorDraftsV1 {
 	dirty: Map<string, string>;
 	selections: Map<string, unknown>;
+	/**
+	 * Set by `session-settle` in `local` mode, where the records are everyone's: a closed tab's mark cleared, by its
+	 * leave's save or the person's close, goes from every person's held drafts too, so none brings it back (#3081).
+	 */
+	forget?(key: string): void;
 }
 
 /**
  * The drafts are the maps the dirty tabs (by record and tab, the document each unsaved tab shows) and the
  * selections live in, which `late` makes, so a change of person can move them out to be held and put the next
- * person's in (phase 3 specification, 4.4 and 4.5) with nothing added here.
+ * person's in (phase 3 specification, 4.4 and 4.5) with nothing added here but the call of `forget`.
  */
-export function createEditors(
-	viewState: ViewStateRegistry,
-	{ dirty, selections }: EditorDraftsV1
-): Editors {
+export function createEditors(viewState: ViewStateRegistry, drafts: EditorDraftsV1): Editors {
+	const { dirty, selections } = drafts;
 	const records = new Map<string, EditorStateV1>();
 	const reads = new Map<string, Promise<void>>();
 	const key = (project: string | undefined, tab: string) => `${editorStateId(project)} ${tab}`;
@@ -499,9 +502,14 @@ export function createEditors(
 		},
 		dirty: (project, tab) => dirty.has(key(project, tab)),
 		setDirty(project, tab, value) {
-			const found = value && findTab(records.get(editorStateId(project)) as EditorStateV1, tab);
-			if (found) dirty.set(key(project, tab), found.group.tabs[found.index]?.document as string);
-			else if (!value) dirty.delete(key(project, tab));
+			const record = records.get(editorStateId(project));
+			const found = record && findTab(record, tab);
+			if (value && found)
+				dirty.set(key(project, tab), found.group.tabs[found.index]?.document as string);
+			else if (!value) {
+				dirty.delete(key(project, tab));
+				if (!found) drafts.forget?.(key(project, tab));
+			}
 		},
 		unsaved(document) {
 			for (const [held, shows] of dirty) {

@@ -635,6 +635,8 @@ In `provider` mode, several people may share a browser profile. So in `provider`
 
 On a change of person, `session-settle` discards nothing: the editor area holds the leaving person's unsaved drafts in memory, keyed by person, and restores them if that person signs in again in the same page; a held draft makes `beforeunload` ask. **No action of another person loses a draft.**
 
+**A closed tab's mark, from [#3081](https://github.com/lushly-dev/afd/issues/3081):** a tab another's call closed keeps its unsaved mark until the page's editor that left it saves and clears it (the documents specification's Status deviation 16), and a change of person holds that mark with the person's drafts like any other. In `local` mode the records and the page's editors are everyone's, so that clear may come while another person, or no one, is signed in. A cleared mark of a closed tab, by its leave's save or by the person's own close, which saves or discards the draft first, therefore also goes from every person's held drafts, and `beforeunload` no longer asks for it; otherwise the mark came back at its person's next sign-in for a tab nothing could clear, refusing its document's trash and move until a reload. `provider` mode, where a tab id names a different tab in each person's records, keeps each person's held marks as they are: whether its clear can miss the same way is [#3087](https://github.com/lushly-dev/afd/issues/3087).
+
 ### 4.6 Session and sign-in commands
 
 | Command | Kind | Input | Result data |
