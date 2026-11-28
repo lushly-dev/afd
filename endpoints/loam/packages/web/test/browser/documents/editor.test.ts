@@ -2158,6 +2158,39 @@ describe('P2-D5: the editor area, native half', () => {
 		120_000
 	);
 
+	it('P2-D5: a closed tab whose leave saves while signed out has no mark when its person signs in again (#3081)', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		const signIn = () =>
+			kernelCall(page, 'auth-sign-in', {
+				method: 'credentials',
+				email: 'person@example.com',
+				password: 'x',
+			});
+		await signIn();
+		const alpha = await createNote(page, 'Alpha');
+		await open(page, alpha);
+		await failSaves(page, ['t1']);
+		await typeInto(page, 't1', 'Draft');
+		// An agent's close keeps the person's mark until the leave's save lands.
+		await agentCall(page, 'editor-close', { tab: 't1', discard: true });
+		await framesGone(page, ['t1']);
+		// Signed out, the workspace still readable in `local` mode: the leave's save lands now, and its clear.
+		await kernelCall(page, 'auth-sign-out');
+		await editorIdle(page);
+		await settleSaves(page, 't1', 'pass');
+		await editorIdle(page);
+		await signIn();
+		await editorIdle(page);
+		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
+			success: boolean;
+			error?: { code: string; suggestion?: string };
+		};
+		expect(trash.error).toBeUndefined();
+		expect(trash.success).toBe(true);
+		await opened.context.close();
+	}, 120_000);
+
 	it.each<[string]>([['saves'], ['rejects']])(
 		'P2-D5: a tab an agent closes while an app shows leaves at once, and its editor %s',
 		async (how) => {
