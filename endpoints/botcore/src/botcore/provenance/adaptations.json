@@ -1671,6 +1671,17 @@
       "import_reason": "Factory gateway: issue types and parents through issue-create and issue-set (#2729); Factory gateway: an unanswered unkeyed issue-create or issue-comment is not retryable (#2850); Put the unanswered filing's title search in details, never in a command line (#2907)"
     },
     {
+      "path": "plugins/botcore-factory/src/botcore_factory/gateway/listen.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "cc22211bfb853e846787cbbc9cdec7de9a9eafcd313b4803eca388b13fbff345",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Bind the gateway's launch daemon to the host's listen file, not a tracked address (#2472)"
+    },
+    {
       "path": "plugins/botcore-factory/src/botcore_factory/gateway/records.py",
       "origin": "local-after-import",
       "upstream_sha256": null,
@@ -2131,6 +2142,17 @@
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
       "import_reason": "factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes"
+    },
+    {
+      "path": "plugins/botcore-factory/tests/test_gateway_listen.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "45cd8bcc31dd1e4d9441015196edee22a2e4dbf11e13e176375da3beb7dc0840",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Bind the gateway's launch daemon to the host's listen file, not a tracked address (#2472)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_gateway_routes.py",
