@@ -756,6 +756,30 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     value after it names a method flag (`-X GET ... -f q="say -X POST"`), read as a later
     flag. Both are loud, and no file in either half does them.
   - **Open:** Lushly's copy follows with `pnpm process:sync` once this merges.
+- 2026-11-28: the door check reads quoted values, merged in [#3092](https://github.com/lushly-dev/afd/pull/3092)
+  ([#3039](https://github.com/lushly-dev/afd/issues/3039), raised by Lushly's review of the
+  `74af168` sync). `74af168` read a `gh repo sync` flag's value as one bare word, so a quoted
+  value with a space (`--branch "$(git branch --show-current)" o/r`, `-b "${{ inputs.branch }}"
+  o/r`) hid the destination, which `ce206da` had caught. A flag's value may now hold quoted
+  parts and `$(…)` or `${{ }}` substitutions, read both as JSON reads `\"` and as the shell
+  reads its escapes; a quote ends at its line or a backtick, and one that nothing closes is a
+  character. A short flag's `=` is only a separator unless it is the whole value (`-b=`), so a run
+  of `-b=x` reads one way, not 2^k. `gh api` is a read only when its last method flag is `GET`
+  both with quotes read and without: a `-X GET` inside a field's value no longer makes a `PATCH` a
+  read, a `;` or `|` inside one no longer hides a later method flag, and quotes paired across two
+  commands cannot lend one the other's `GET`. A field joined to its flag (`-fbody=x`) is a write.
+  - **Checked:** 18 of the 29 new write lines pass `main`'s patterns and are refused now (the
+    other 11 guard forms `main` refused and a first draft lost, found by the two reviewers); no
+    read is newly refused; the long-line test runs in a child with a 5 s deadline, which `main`'s
+    patterns exceed (24 `-b=x` took 384 ms, 40 is 2^16 times that); `node --test
+    scripts/check-process.test.mjs` passes 23 of 23; AFD's half (404 files read, 9 allowed) and
+    Lushly's half at `09188150a` (626 files read, 20 allowed) pass.
+  - **Supersedes** the 2026-11-27 entry's "Still not seen". **Still refused, though reads:** a
+    whole call quoted in JSON or JavaScript that ends in its `GET`, and a `GET` call whose quoted
+    value names a later method flag (`-X GET ... -f q="say -X POST"`). **Still not seen:** a
+    `repo sync` flag value whose spaces sit inside backticks, or an escaped quote inside double
+    quotes (`"a\"b c"`).
+  - **Open:** Lushly's parked `claude/process-sync-afd-74af168` branch syncs this fix.
 
 ## Follow-ups not yet issues
 
