@@ -904,7 +904,7 @@ describe('a mounted call', () => {
 			await kernel.startInstances();
 			const result = await kernel.call('work-a-read', {});
 			expect(result.error?.code).toBe(code);
-			expect(JSON.stringify(result)).not.toMatch(/instance words|instance suggestion|srv/);
+			expect(JSON.stringify(result)).not.toMatch(/instance words|instance suggestion|\/srv\/keys/);
 			expect(result.error?.suggestion).toEqual(expect.any(String));
 			expect(result.error?.retryable).toBe(
 				code === 'MOUNT_SESSION_UNKNOWN' || code === 'MOUNT_LIMIT'

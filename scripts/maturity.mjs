@@ -602,9 +602,7 @@ async function fetchJson(url) {
  * it is removed, and so does an exemption whose registry already agrees or that names no published
  * unit. Remove an entry in the change that prepares its unit's next release.
  */
-export const RELEASE_LAG = Object.freeze({
-	'pypi:afd': { version: '0.13.0', issue: '#2473' },
-});
+export const RELEASE_LAG = Object.freeze({});
 
 /** The `0.0.0-*` version a maintainer publishes so npm holds the name; as in release-control.mjs. */
 export const isPlaceholder = (version) =>
