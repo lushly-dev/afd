@@ -1,4 +1,4 @@
-//! Confirmation enforcement for commands with `confirm_prompt` (`spec/command-metadata.md`,
+//! Confirmation enforcement for commands with `confirm_prompt` (`spec/confirmations.md`,
 //! "Confirmations").
 //!
 //! [`McpServer::with_confirmations`](super::McpServer::with_confirmations) turns it on. A tool call
@@ -33,7 +33,7 @@
 //! # One state per call
 //!
 //! The confirmation and the form-mode approval relay ([`ApprovalRelay::McpElicitation`](crate::ApprovalRelay))
-//! share one signed `requestState` (`spec/command-metadata.md`, "Asking the human over MCP"): it
+//! share one signed `requestState` (`spec/approvals.md`, "Asking the human over MCP"): it
 //! carries the questions just asked and the answers accepted in earlier rounds, so a call that
 //! needs a confirmation and then an approval keeps the first answer while the second is asked. Each
 //! answer counts for 10 minutes from when its question was asked, however many rounds carry it.

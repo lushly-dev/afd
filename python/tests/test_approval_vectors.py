@@ -2,7 +2,7 @@
 
 spec/vectors/generate-approval-tokens.mjs builds them from the documented token format, with
 canonical JSON from the TypeScript reference, so a Python token verifies in every other language
-and theirs verify here (spec/command-metadata.md, "Approvals"; spec/vectors/README.md).
+and theirs verify here (spec/approvals.md; spec/vectors/README.md).
 """
 
 from __future__ import annotations
@@ -114,7 +114,7 @@ async def test_binding(binding):
         binding["command"], binding["input"], binding["actor"], binding["token"]
     )
     assert _outcome(accepted) == "accepted"
-    # The approval summary of the call the binding's token admits (spec/command-metadata.md,
+    # The approval summary of the call the binding's token admits (spec/approvals.md,
     # "The approval summary"): its input digest, and the approval id of the token's nonce.
     assert [summary.input_digest for summary in summaries] == [binding["inputDigest"]]
     assert [summary.approval_id for summary in summaries] == [binding["approvalId"]]

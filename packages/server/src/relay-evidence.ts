@@ -1,5 +1,5 @@
 /**
- * @fileoverview Private relay evidence carrier (`spec/command-metadata.md`, "Relay evidence").
+ * @fileoverview Private relay evidence carrier (`spec/approvals.md`, "Relay evidence").
  *
  * Set only by the MCP server's `HumanRelay` gate after `resume` returns `Approved`, read by
  * `createApprovalMiddleware`, and cleared by the execution engine before the command handler runs.

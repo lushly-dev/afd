@@ -1356,7 +1356,7 @@ fn base64url_round_trips_and_accepts_one_spelling() {
     }
 }
 
-// ─── Relay evidence (`spec/command-metadata.md`, "Relay evidence") ─────────────────────────────
+// ─── Relay evidence (`spec/approvals.md`, "Relay evidence") ─────────────────────────────
 
 /// Credentials of `subject` through `client`.
 fn credentials(subject: &str, client: &str) -> crate::Credentials {
@@ -1617,7 +1617,7 @@ fn never_prints_relay_evidence() {
     assert!(!printed.contains("d-1"), "{printed}");
 }
 
-// ─── The form-mode relay's answers (`spec/command-metadata.md`, "Asking the human over MCP") ────
+// ─── The form-mode relay's answers (`spec/approvals.md`, "Asking the human over MCP") ────
 
 #[test]
 fn only_the_routed_command_claims_the_relay_and_only_once() {

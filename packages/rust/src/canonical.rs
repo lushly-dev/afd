@@ -115,10 +115,10 @@ fn number_len(number: &Number) -> u64 {
     }
 }
 
-/// The digest of a validated input that a person decides on (`spec/command-metadata.md`,
+/// The digest of a validated input that a person decides on (`spec/confirmations.md`,
 /// "Host-verified confirmation", step 2): the unpadded base64url SHA-256 of the input's canonical
-/// JSON (the approval tokens' canonical JSON, "Approvals", rule 3). The server computes it from
-/// the input validated against the command's schema, defaults applied, and gives it to the
+/// JSON (the approval tokens' canonical JSON, `spec/approvals.md`, rule 3). The server computes
+/// it from the input validated against the command's schema, defaults applied, and gives it to the
 /// [`HumanRelay`](crate::server::HumanRelay) as `RelayCall::input_digest`; the approval middleware
 /// compares relay evidence against the same digest of the input it holds. `spec/authorization.json`
 /// (`inputDigests`) pins it.

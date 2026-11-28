@@ -1,5 +1,5 @@
 {
-	"description": "Approval holds (spec/command-metadata.md, \"Approvals\") against a backend started with APPROVALS=agents, where todo-clear, the one change nothing undoes, is held for any caller that is not a person and an MCP caller is an agent. Each case names the client it needs: \"acknowledge\" declares no elicitation, so a held call fails with APPROVAL_REQUIRED; \"accept\" and \"decline\" declare form elicitation, so the server asks the person, and the client answers every question that way. The runner resets the live list with todo-delete-batch, since a clear would be held; \"then\" checks the state afterwards. Every backend runs every case.",
+	"description": "Approval holds (spec/approvals.md) against a backend started with APPROVALS=agents, where todo-clear, the one change nothing undoes, is held for any caller that is not a person and an MCP caller is an agent. Each case names the client it needs: \"acknowledge\" declares no elicitation, so a held call fails with APPROVAL_REQUIRED; \"accept\" and \"decline\" declare form elicitation, so the server asks the person, and the client answers every question that way. The runner resets the live list with todo-delete-batch, since a clear would be held; \"then\" checks the state afterwards. Every backend runs every case.",
 	"tests": [
 		{
 			"name": "An agent's clear is held",

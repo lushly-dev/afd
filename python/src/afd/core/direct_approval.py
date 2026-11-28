@@ -15,7 +15,7 @@ class DirectApprovalRequest:
     expires_at: str
     approval_id: str = field(kw_only=True)
     """Keyword-only. The ``approval_id`` the call's approval summary will carry once the user approves
-    (``spec/command-metadata.md``, "The approval summary", rule 5)."""
+    (``spec/approvals.md``, "The approval summary", rule 5)."""
     reason: str | None = None
 
 

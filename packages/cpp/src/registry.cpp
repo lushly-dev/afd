@@ -98,7 +98,7 @@ std::string contexts_suggestion(const CommandDefinition& command, bool context_l
            "), or call it with no active context.";
 }
 
-// A gated command no approval step admitted for this dispatch (spec/command-metadata.md,
+// A gated command no approval step admitted for this dispatch (spec/approvals.md,
 // "Approvals"): no approval step ran (`missing`), or one ran but this dispatch is not the one it
 // admitted (a retry placed after it, or the input changed after it).
 CommandResult approval_unavailable(const std::string& name, detail::AdmissionCheck check) {

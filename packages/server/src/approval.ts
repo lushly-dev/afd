@@ -249,7 +249,7 @@ export interface ApprovalMiddlewareOptions {
 
 	/**
 	 * Called when this step admits a call a policy held, after the evidence is checked and spent
-	 * and before the rest of the chain and the handler run (`spec/command-metadata.md`, "The
+	 * and before the rest of the chain and the handler run (`spec/approvals.md`, "The
 	 * approval summary"), with the call's {@link ApprovalSummary} and its `dispatchId`, so a host
 	 * can record the approval beside the dispatch. The step waits for it, and it fails closed: a
 	 * throw or a rejection fails the call with `COMMAND_EXECUTION_ERROR` before the handler runs, as
@@ -517,7 +517,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 	}
 
 	/**
-	 * Check server-private relay evidence against this call (`spec/command-metadata.md`, "Relay
+	 * Check server-private relay evidence against this call (`spec/approvals.md`, "Relay
 	 * evidence", rule 3), in exact order with constant-time comparisons.
 	 */
 	async function checkRelayEvidence(
@@ -544,7 +544,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 
 	/**
 	 * Spend a relay decision once as `relay:<decisionId>` for 24 hours regardless of `replay`
-	 * (`spec/command-metadata.md`, "Relay evidence", rule 4).
+	 * (`spec/approvals.md`, "Relay evidence", rule 4).
 	 */
 	async function spendRelayDecision(decisionId: string, now: number): Promise<boolean> {
 		if (decisionId.length === 0) return false;
@@ -631,7 +631,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 			});
 			return outerNext();
 		};
-		// An approver client's call (spec/command-metadata.md, "Approval evidence from an approver
+		// An approver client's call (spec/approvals.md, "Approval evidence from an approver
 		// client"): its token reaches it and is never replaced by an elicitation, its carried
 		// evidence is taken by the first command checked (the one the call routes to), once, and
 		// its tokens bind its principal binding.
@@ -850,7 +850,7 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 	return middleware;
 }
 
-/** The single-use key of a relay decision (`spec/command-metadata.md`, "Relay evidence", rule 4). */
+/** The single-use key of a relay decision (`spec/approvals.md`, "Relay evidence", rule 4). */
 function relayKey(decisionId: string): string {
 	return `relay:${decisionId}`;
 }
@@ -860,7 +860,10 @@ function approvalIdOf(key: string): Promise<string> {
 	return sha256Base64url(`approval\0${key}`);
 }
 
-/** The approval summary of a call admitted on `admission` (`spec/command-metadata.md`). */
+/**
+ * The approval summary of a call admitted on `admission` (`spec/approvals.md`, "The approval
+ * summary").
+ */
 async function approvalSummary(
 	command: string,
 	canonical: string,

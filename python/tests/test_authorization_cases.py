@@ -1,6 +1,6 @@
 """Shared MCP authorization conformance cases (``spec/authorization.json``) covering
 M2, M3 (rules 2–3 and 5–10), M3.1, M3.2, M4, M5, M6 (``staticScopes`` and ``batches``), M7
-and ``inputDigests`` (``spec/command-metadata.md``, "Host-verified confirmation").
+and ``inputDigests`` (``spec/confirmations.md``, "Host-verified confirmation").
 
 ``test_principal_binding.py`` loads ``principalBindings``, bringing Python to all 13/13 sections.
 """

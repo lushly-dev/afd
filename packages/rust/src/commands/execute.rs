@@ -601,7 +601,7 @@ impl CommandRegistry {
         // this context inherited from a handler is no key (K6).
         let mut base_context = crate::idempotency::key::request_context(context);
         // An app's batch comes from the app: its own `context` must not reach the grant check,
-        // which reads only what the host's trusted code set (`spec/command-metadata.md`,
+        // which reads only what the host's trusted code set (`spec/app-calls.md`,
         // "App-to-app calls").
         if base_context.interface != Some(CommandInterface::Apps) {
             for (key, value) in request.context.into_iter().flatten() {

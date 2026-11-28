@@ -1,4 +1,4 @@
-// The pre-execution approval gate (packages/server/src/approval.ts; spec/command-metadata.md,
+// The pre-execution approval gate (packages/server/src/approval.ts; spec/approvals.md,
 // "Approvals").
 //
 // `create_approval_middleware` holds a call whose command's `approval` policy requires a human's
@@ -90,7 +90,7 @@ struct ApprovalRequest {
     /// Set when the call carried a token that was rejected.
     std::optional<ApprovalRejection> rejected;
     /// The `approval_id` the summary of a call admitted on `approval_token` carries
-    /// (spec/command-metadata.md, "The approval summary", rule 5): `approval_id` of the token's
+    /// (spec/approvals.md, "The approval summary", rule 5): `approval_id` of the token's
     /// nonce. Not a credential.
     std::string approval_id;
 };
@@ -111,7 +111,7 @@ enum class ApprovalVia {
 std::string_view approval_via_name(ApprovalVia via) noexcept;
 
 /// What an approval step tells `on_approval_accepted` when it admits a call a policy held
-/// (spec/command-metadata.md, "The approval summary"). It holds no token, nonce, key or
+/// (spec/approvals.md, "The approval summary"). It holds no token, nonce, key or
 /// credential, and grants nothing: no engine code reads it back.
 struct ApprovalSummary {
     ApprovalVia via = ApprovalVia::token;
@@ -136,7 +136,7 @@ struct ApprovalSummary {
 void to_json(Json& out, const ApprovalSummary& summary);
 
 /// The approval id of a single-use key: the unpadded base64url SHA-256 of the UTF-8 bytes of
-/// `approval`, a zero byte and `key` (spec/command-metadata.md, "The approval summary"). An
+/// `approval`, a zero byte and `key` (spec/approvals.md, "The approval summary"). An
 /// approver handed a token derives it from the payload's `n`.
 std::string approval_id(std::string_view key);
 
@@ -149,7 +149,7 @@ enum class ApprovalReplay {
     within_ttl
 };
 
-/// How a held MCP call reaches the human (spec/command-metadata.md, "Asking the human over MCP").
+/// How a held MCP call reaches the human (spec/approvals.md, "Asking the human over MCP").
 enum class ApprovalRelay {
     /// No relay: a held call returns `APPROVAL_REQUIRED`.
     none,
@@ -186,7 +186,7 @@ struct ApprovalMiddlewareOptions {
         summarize;
     /// Whether the `APPROVAL_REQUIRED` result carries `details.approvalToken`. Default (unset):
     /// yes, except on calls whose `context.surface` is MCP, as in TypeScript, so an MCP agent
-    /// never holds the token (spec/command-metadata.md, "Approvals", rule 6). Set false when the
+    /// never holds the token (spec/approvals.md, rule 6). Set false when the
     /// caller must not hold the token, and deliver it through `on_approval_required`.
     std::optional<bool> include_token;
     /// Called for every held call, before the result is returned (for example, to notify a
@@ -208,7 +208,7 @@ struct ApprovalMiddlewareOptions {
     /// with `APPROVAL_REQUIRED`, `details.reason: "declined"`.
     ApprovalRelay relay = ApprovalRelay::none;
     /// Called each time this middleware admits a call a policy held, before the next link runs
-    /// (spec/command-metadata.md, "The approval summary"): with the `ApprovalSummary` and the
+    /// (spec/approvals.md, "The approval summary"): with the `ApprovalSummary` and the
     /// call's `CommandContext::dispatch_id` (empty only when the middleware runs outside
     /// `CommandRegistry::execute`). A host that keeps its own record of a call files the approval
     /// there under the dispatch id. Return `std::nullopt` to let the call run, or a message to

@@ -1,7 +1,7 @@
 //! What the MCP server hands the approval middleware through a call's context: relay evidence
 //! from a [`HumanRelay`](crate::server::HumanRelay) decision, the form-mode approval relay's
 //! channel, and the up-front approval of an `afd-batch` or `afd-pipe` (#459)
-//! (`spec/command-metadata.md`, "Relay evidence" and "Asking the human over MCP").
+//! (`spec/approvals.md`, "Relay evidence" and "Asking the human over MCP").
 //!
 //! Both live in crate-private context fields, as the private in-process exchange (#460) does: no
 //! public API sets them, nothing reads them from tool arguments, `_meta`, a header or a
@@ -24,7 +24,7 @@ use crate::CommandError;
 pub(crate) const APPROVAL_INPUT_KEY: &str = "approval";
 
 /// How long a relay decision lives at most, and so how long its spent `relay:<decisionId>` key is
-/// kept (`spec/command-metadata.md`, "Relay evidence", rule 4).
+/// kept (`spec/approvals.md`, "Relay evidence", rule 4).
 pub(crate) const RELAY_DECISION_TTL_MS: i64 = 24 * 60 * 60_000;
 
 /// Relay evidence: set by the server only after the host's relay returned `Approved` for this

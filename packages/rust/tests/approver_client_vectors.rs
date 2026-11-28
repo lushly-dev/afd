@@ -1,5 +1,5 @@
 //! The language-neutral vectors in `spec/vectors/approver-client.json`: the approval display rules
-//! and approval evidence from an approver client (`spec/command-metadata.md`; Loam phase 5, step
+//! and approval evidence from an approver client (`spec/approvals.md`; Loam phase 5, step
 //! 0c).
 //!
 //! The display cases run with any features. The carrier cases run over MCP 2026-07-28 Streamable

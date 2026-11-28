@@ -2,7 +2,7 @@
 
 How the approval middleware, built with ``relay="mcp-elicitation"``, asks the human behind an MCP
 client through a form elicitation instead of returning a token to the agent
-(``spec/command-metadata.md``, "Asking the human over MCP").
+(``spec/approvals.md``, "Asking the human over MCP").
 
 The MCP lane binds an :class:`ApprovalRelay` for each ``tools/call`` that can carry a form
 elicitation, in a context variable (as the confirmation channel is), so neither tool arguments nor
@@ -109,7 +109,7 @@ class StepsHold:
 @dataclass(frozen=True)
 class ApprovalAdmission:
     """The evidence an approval step admitted a held call on, from which it builds the call's
-    approval summary (``spec/command-metadata.md``, "The approval summary"): how it was admitted,
+    approval summary (``spec/approvals.md``, "The approval summary"): how it was admitted,
     the evidence's single-use key, and the times the evidence carries."""
 
     via: Literal["token", "elicitation", "relay", "direct"]

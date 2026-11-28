@@ -105,7 +105,7 @@ export interface HttpHandlerDeps extends HttpSecurityOptions {
 	 */
 	auth?: AuthLayer;
 	/**
-	 * Which callers are approvers (`spec/command-metadata.md`, "Approval evidence from an approver
+	 * Which callers are approvers (`spec/approvals.md`, "Approval evidence from an approver
 	 * client"). The 2025-era `/message` lane never carries an approver's token back: an approver's
 	 * `_meta["dev.afd/approval"]` there is refused, and its held results carry the token.
 	 */

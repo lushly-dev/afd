@@ -1,5 +1,5 @@
 // The language-neutral vectors in spec/vectors/app-calls.json: app-to-app calls and the `apps`
-// exposure flag (spec/command-metadata.md, "App-to-app calls"; Loam phase 5, step 0b; #1513).
+// exposure flag (spec/app-calls.md; Loam phase 5, step 0b; #1513).
 #include "afd/afd.hpp"
 
 #include <algorithm>

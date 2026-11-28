@@ -1,5 +1,5 @@
 // Generates approval-tokens.json, the approval token vectors every language loads
-// (spec/command-metadata.md, "Approvals"; #458).
+// (spec/approvals.md; #458).
 //
 //   pnpm -F @lushly-dev/afd-core build && pnpm -F @lushly-dev/afd-server build
 //   node spec/vectors/generate-approval-tokens.mjs
@@ -51,7 +51,7 @@ const nonceFor = (description) =>
 	base64url(createHash('sha256').update(`nonce\0${description}`).digest().subarray(0, 16));
 
 /**
- * The approval summary's `approvalId` (spec/command-metadata.md, "The approval summary"): the
+ * The approval summary's `approvalId` (spec/approvals.md, "The approval summary"): the
  * SHA-256 of `approval`, a zero byte and the evidence's single-use key, which for a token is its
  * nonce.
  */
@@ -285,7 +285,7 @@ export function approvalVectors(canonicalJson) {
 		),
 	];
 
-	// Rule 6 (spec/command-metadata.md, "Approvals"): on MCP calls the held result leaves
+	// Rule 6 (spec/approvals.md): on MCP calls the held result leaves
 	// `details.approvalToken` out unless the server opts in; non-MCP calls include it unless the
 	// server opts out.
 	const tokenDelivery = [

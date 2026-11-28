@@ -1,5 +1,5 @@
 //! One up-front approval for `afd-batch` and `afd-pipe` over the form-mode approval relay (#459;
-//! `spec/command-metadata.md`, "Asking the human over MCP"): every gated step is asked about once,
+//! `spec/approvals.md`, "Asking the human over MCP"): every gated step is asked about once,
 //! before any step runs, or nothing runs.
 #![cfg(all(feature = "server", feature = "approval"))]
 

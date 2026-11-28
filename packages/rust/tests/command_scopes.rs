@@ -1,4 +1,4 @@
-//! A command's `scopes` (`spec/command-metadata.md`, "Scopes"): checked at registration and
+//! A command's `scopes` (`spec/authorization.md`, "Scopes"): checked at registration and
 //! reported in `_meta` (command tools and grouped actions) and by `afd-detail`. Metadata only:
 //! without authorization nothing is enforced.
 #![cfg(feature = "server")]

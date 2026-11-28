@@ -50,7 +50,7 @@ const CONFIRM_PROPERTY = {
 
 /**
  * Whether a tool for `cmd` advertises the `confirm` acknowledgement: only under `enforce`, for a
- * command with `confirmPrompt` whose own schema has no `confirm` (`spec/command-metadata.md`).
+ * command with `confirmPrompt` whose own schema has no `confirm` (`spec/confirmations.md`).
  */
 function acceptsConfirm(cmd: ZodCommandDefinition, mode: ConfirmationMode | undefined): boolean {
 	return (

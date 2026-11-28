@@ -10,7 +10,7 @@ step's admission is kept. The engine dispatches a command whose declared policy 
 nor ``"not-required"``, or one an approval step admitted under a gating policy given only in its
 ``commands`` list, only when every admission matches the command and validated input it is about
 to run. It takes them all as it dispatches, so one admission runs one handler (#1886,
-spec/command-metadata.md, "Approvals").
+spec/approvals.md).
 
 Every dispatch has its own record, which nothing else can reach. The middleware finds it by the
 identity of the context object the engine passes down the chain: first among the dispatches under

@@ -1,5 +1,5 @@
 /**
- * `spec/vectors/human-relay.json`: the relay's pending list (`spec/command-metadata.md`, "The
+ * `spec/vectors/human-relay.json`: the relay's pending list (`spec/confirmations.md`, "The
  * pending list"). Each `pending` case is answered over MCP 2026-07-28 HTTP, from a client without
  * URL-mode elicitation, with exactly its `error`; each `invalid` case is an internal error
  * (`-32603`) and runs nothing.

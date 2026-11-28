@@ -1,5 +1,5 @@
 // Generates approver-client.json: approval evidence from an approver client and the approval
-// display rules (spec/command-metadata.md, "Approval evidence from an approver client" and
+// display rules (spec/approvals.md, "Approval evidence from an approver client" and
 // "Approval display"; Loam phase 5, step 0c).
 //
 //   pnpm -F @lushly-dev/afd-core build

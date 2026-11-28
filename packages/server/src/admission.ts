@@ -6,7 +6,7 @@
  * and encodes the outcome. Admission runs the same named stages for all of them, in this order:
  *
  * 1. `evidence`: approval evidence in the arguments is refused, from any caller (rule 5 of
- *    "Approval evidence from an approver client", `spec/command-metadata.md`).
+ *    "Approval evidence from an approver client", `spec/approvals.md`).
  * 2. `meta`: a meta-tool's `meta` argument counts as `_meta` from here on.
  * 3. `principal`: the call's context state, `createContext`'s values, the declared context fields
  *    and the output-budget ask (`createContext` wins over a declared field), and the actor and

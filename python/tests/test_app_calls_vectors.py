@@ -1,6 +1,6 @@
 """The language-neutral vectors in spec/vectors/app-calls.json.
 
-App-to-app calls and the ``apps`` exposure flag (spec/command-metadata.md, "App-to-app calls";
+App-to-app calls and the ``apps`` exposure flag (spec/app-calls.md;
 Loam phase 5, step 0b; #1513): verified against both the core ``CommandRegistry`` and
 ``MCPServer``'s in-process path, plus batch execution, middleware ordering, ``DirectCommandRegistry``
 refusal and journal replay.

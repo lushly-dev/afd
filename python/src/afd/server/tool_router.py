@@ -95,7 +95,7 @@ class ToolRouterDeps:
     # an MCP caller can run a command, and one step's validated input as it will run.
     can_run: Callable[[str], bool] | None = None
     validate_step: Callable[[str, Any], tuple[bool, Any]] | None = None
-    # MCP Tasks (spec/command-metadata.md, "Tasks"): single-command dispatch and composite refusal.
+    # MCP Tasks (spec/tasks.md): single-command dispatch and composite refusal.
     dispatch_task: Callable[[CommandDefinition, Any, CommandContext], Awaitable[Any]] | None = None
     refuse_composite_task: Callable[[Literal["afd-batch", "afd-pipe"], str], Any] | None = None
     # Verified credentials and per-request ScopeView admitted by AFD's HTTP auth layer, if any.
@@ -511,7 +511,7 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
             return await route(tool_name, args, caller_context)
 
     async def route(tool_name: str, args: Any, caller_context: CommandContext | None = None) -> Any:
-        # App-to-app calls (spec/command-metadata.md, "App-to-app calls") are never routed
+        # App-to-app calls (spec/app-calls.md) are never routed
         # through MCP tools or meta-tools, and must not be overwritten with interface="mcp".
         refused = refuse_apps_tool_call(tool_name, caller_context)
         if refused is not None:

@@ -1,6 +1,6 @@
 """Confirmation enforcement for commands with ``confirm_prompt``.
 
-``spec/command-metadata.md``, "Confirmations". The server option ``confirmations`` turns it on:
+``spec/confirmations.md``. The server option ``confirmations`` turns it on:
 ``"off"`` (the default), ``"enforce"`` or ``"require-human"``. A call that reaches a command with
 ``confirm_prompt`` then runs only with a confirmation:
 

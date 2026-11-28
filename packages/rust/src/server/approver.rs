@@ -1,4 +1,4 @@
-//! Approval evidence from an approver client (`spec/command-metadata.md`, "Approval evidence from
+//! Approval evidence from an approver client (`spec/approvals.md`, "Approval evidence from
 //! an approver client"; Loam phase 5, step 0c).
 //!
 //! A server names its approvers with [`McpServer::with_approver`](super::McpServer::with_approver):

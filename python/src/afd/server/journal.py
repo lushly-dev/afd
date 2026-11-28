@@ -946,7 +946,7 @@ async def replay_journal(
                     clock.end()
                 random.end()
 
-            # An app's call (spec/command-metadata.md, "App-to-app calls") replays only on a
+            # An app's call (spec/app-calls.md) replays only on a
             # target whose unoverridden execute checks call grants (CommandRegistry or MCPServer);
             # any other target (or an overriding subclass) ignores or cannot check grants.
             # Keyed on the recorded interface snapshot too, so the `context` option cannot replay

@@ -131,7 +131,7 @@ export interface ModernMcpDeps {
 	 */
 	actor?: Actor;
 	/**
-	 * Which callers are approvers (`spec/command-metadata.md`, "Approval evidence from an approver
+	 * Which callers are approvers (`spec/approvals.md`, "Approval evidence from an approver
 	 * client"): the server's `approver` option.
 	 */
 	approver?: ApproverPredicate;

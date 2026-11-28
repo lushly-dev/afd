@@ -774,7 +774,7 @@ class DirectClient:
 
         self._debug(f"[{trace_id}] Calling {name}", args)
 
-        # App-to-app calls (spec/command-metadata.md, "App-to-app calls") go directly
+        # App-to-app calls (spec/app-calls.md) go directly
         # through CommandRegistry or MCPServer, never DirectClient or DirectCommandRegistry.
         if _is_apps_context(context):
             return failure(call_not_granted())

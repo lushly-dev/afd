@@ -202,7 +202,8 @@ Lefthook manages git hooks. Installed automatically via `pnpm install`.
 | `check-file-size.mjs` | Source files across `packages/`, `python/`, `alfred/`, `foundations/` (excluding upstream Microsoft FAST), `integrations/`, `endpoints/` and `scripts/` (`.ts`, `.tsx`, `.js`, `.mjs`, `.cjs`, `.rs`, `.py`, `.cpp`, `.hpp`): warn >500 lines, error >1500 (matching `botcore.toml`), with frozen grandfathered ceilings in `scripts/policy/file-size-limits.json` that may only shrink. Generated files, tests and Markdown are skipped |
 | `check-portability.mjs` | Machine-specific paths (drive letters, user homes) and package managers started without a shell, which fail on Windows. Escape: `// portability-ok: reason` |
 | `check-orphan-files.mjs` | Unreferenced `.ts` files across packages (warning only) |
-| `check-versions.mjs` | Package versions and the AFD contract version (`spec/VERSION`) against the language constants, `docs/language-parity.md` and the README table |
+| `check-doc-links.mjs` | Every relative link in a tracked Markdown file names a file or folder that exists (anchors are not checked; `.changeset/` is skipped) |
+| `check-versions.mjs` | Package versions and the AFD contract version (`spec/VERSION`) against the language constants, `docs/language-parity.md`, the README table and the README's skill pin (`@lushly-dev/afd-core@<version>`) |
 
 The gate-discipline scripts are canonical in `scripts/` and mirrored into Botcore's `gate-discipline` skill (`.claude/skills/maintain-gates/scripts/`) by `pnpm skills:sync`, shared with every repository that seeds it:
 

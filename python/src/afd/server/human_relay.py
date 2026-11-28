@@ -1,7 +1,7 @@
-"""Host-verified confirmation (``spec/command-metadata.md``, "Host-verified confirmation" and
-"Relay evidence"): the :class:`HumanRelay` a host installs with ``create_server(human_relay=...)``,
-:func:`input_digest`, and the gate that enforces it on every MCP surface regardless of
-``confirmations``.
+"""Host-verified confirmation (``spec/confirmations.md``, "Host-verified confirmation";
+``spec/approvals.md``, "Relay evidence"): the :class:`HumanRelay` a host installs with
+``create_server(human_relay=...)``, :func:`input_digest`, and the gate that enforces it on every
+MCP surface regardless of ``confirmations``.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ _IPV6_ALLOWED = frozenset("0123456789abcdefABCDEF:.")
 
 def is_decision_id(value: Any) -> bool:
     """Whether ``value`` is a valid relay decision id: 1 to 128 ASCII letters, digits, ``_`` and
-    ``-`` (``spec/command-metadata.md``, "Host-verified confirmation")."""
+    ``-`` (``spec/confirmations.md``, "Host-verified confirmation")."""
     return isinstance(value, str) and _DECISION_ID_RE.match(value) is not None
 
 
@@ -101,8 +101,8 @@ _RESERVED_APPROVED_KEYS = _RESERVED_NAMES | frozenset(
 
 
 def input_digest(value: Any) -> str:
-    """Compute the relay input digest (``spec/command-metadata.md``, "Host-verified confirmation",
-    step 2): unpadded base64url SHA-256 of the canonical JSON (``spec/command-metadata.md``,
+    """Compute the relay input digest (``spec/confirmations.md``, "Host-verified confirmation",
+    step 2): unpadded base64url SHA-256 of the canonical JSON (``spec/approvals.md``,
     "Approvals", rule 3) of ``value``. ``spec/authorization.json`` (``inputDigests``) pins it.
 
     Raises:
@@ -340,7 +340,7 @@ class RelayCall:
 @runtime_checkable
 class HumanRelay(Protocol):
     """The host's way to prove that a person decided a call to a host-verified command
-    (``spec/command-metadata.md``, "Host-verified confirmation").
+    (``spec/confirmations.md``, "Host-verified confirmation").
 
     A relay guarantees:
 
@@ -361,7 +361,7 @@ class HumanRelay(Protocol):
       merged into ``context.extra`` before middleware and the handler run (replacing any
       request-supplied field of the same name, never reserved AFD keys).
     - ``pending_list(call)`` returning :data:`PendingListOutcome` or ``None`` for a call from a
-      client without URL-mode elicitation (``spec/command-metadata.md``, "The pending list").
+      client without URL-mode elicitation (``spec/confirmations.md``, "The pending list").
       ``None`` (the default when omitted) keeps the default refusal; :class:`RelayPendingDecision`
       fails with a retryable ``CONFIRMATION_REQUIRED`` naming the decision, its page and the list,
       and :class:`RelayApproved` runs the command with relay evidence and ``approved_context``.
@@ -1174,7 +1174,7 @@ class HumanRelayGate:
             return HumanRelayOutcome("error", error=_declined_error([name]))
 
         # A client that cannot open a URL elicitation is never sent one: the relay's pending
-        # list, if it keeps one, is its only way (spec/command-metadata.md, "The pending list").
+        # list, if it keeps one, is its only way (spec/confirmations.md, "The pending list").
         if not call.supports_url_elicitation():
             pending_list_fn = getattr(self._relay, "pending_list", None)
             if pending_list_fn is not None:

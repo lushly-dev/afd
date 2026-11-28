@@ -5,7 +5,7 @@ approval step that admitted the call, ``create_server`` and
 ``create_direct_registry`` refuse a command whose policy is not
 ``"not-required"`` with ``APPROVAL_UNAVAILABLE`` (#1886); core's
 ``create_command_registry`` runs no middleware and has no such check. This module
-only holds the types and the reporting rule (``spec/command-metadata.md``,
+only holds the types and the reporting rule (``spec/approvals.md``,
 "Approvals").
 """
 

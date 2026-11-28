@@ -440,7 +440,7 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
 - `approval` (default) - The approval middleware (`create_approval_middleware`): a command whose
   `ApprovalPolicy` holds the call fails with `APPROVAL_REQUIRED` and an HMAC-SHA256 token bound to
   the command, the validated input and the actor, until trusted code retries it with
-  `CommandContext::with_approval(token)` (`spec/approvals.md`, "Approvals"). By default
+  `CommandContext::with_approval(token)` (`spec/approvals.md`). By default
   (rule 6), `APPROVAL_REQUIRED` leaves `details.approvalToken` out on MCP calls
   (`CommandInterface::Mcp`) for non-approvers and includes it elsewhere; call
   `with_include_token(true)` to opt in on MCP calls or `with_include_token(false)` to
@@ -459,14 +459,14 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   from a host's `HumanRelay` (below) once, and `with_relay(ApprovalRelay::McpElicitation)` asks
   the human behind an MCP client with a form elicitation instead of failing a call to one command,
   and once, up front, for every gated step of an `afd-batch` or `afd-pipe`
-  (`spec/command-metadata.md`, "Asking the human over MCP"); neither issues a token. A client the
+  (`spec/approvals.md`, "Asking the human over MCP"); neither issues a token. A client the
   server names with `McpServer::with_approver` gets the token instead, and carries it back in
   `_meta["dev.afd/approval"]` on a one-command 2026-07-28 retry, bound to its principal binding
   ("Approval evidence from an approver client"); `afd::approval_display` (no feature) says whether
   a person can be shown a held call's input in full.
 
   `with_on_approval_accepted(|summary, dispatch_id| ...)` is called, and awaited, each time the
-  middleware admits a held call, before the next link (`spec/command-metadata.md`, "The approval
+  middleware admits a held call, before the next link (`spec/approvals.md`, "The approval
   summary"): an accepted token (`via: token`, an approver's carried token included), a
   `DirectClient` approval (`direct`), an answer over the form relay (`elicitation`, once per gated
   step of an up-front `afd-batch` or `afd-pipe`) or relay evidence (`relay`). It gets an
@@ -561,7 +561,7 @@ declares `with_confirmation_mode(CommandConfirmationMode::HostVerified)` (`confi
 "host-verified"`). Over MCP the server then never sends a form for it and never accepts an
 acknowledgement or a form answer, whatever `with_confirmations` says, `Off` included: only the
 host's `HumanRelay` confirms it, and without one every call is `CONFIRMATION_REQUIRED`
-(`spec/command-metadata.md`, "Host-verified confirmation"). Only a call to that one command on an
+(`spec/confirmations.md`, "Host-verified confirmation"). Only a call to that one command on an
 MCP 2026-07-28 request is relayed. The relay gets the digest of the validated input
 (`afd::input_digest`), answers with a URL the person opens, and decides on the retry; once it
 returns `Approved`, the command runs, and its approval policy is satisfied by the same decision,
@@ -592,7 +592,7 @@ A client without URL-mode elicitation is never sent the link. By default its cal
 `CONFIRMATION_REQUIRED`. A relay that keeps a list of the person's pending decisions can implement
 `HumanRelay::pending_list` instead. It returns `PendingListOutcome::Pending(RelayPending::new(id, url,
 list))`, which the agent is told to pass on to the person, or `Approved` once the person has
-decided, after which the same call runs (`spec/command-metadata.md`, "The pending list"). No state
+decided, after which the same call runs (`spec/confirmations.md`, "The pending list"). No state
 travels, so the relay's lookup must bind the command, the input digest and
 `RelayCall::principal_binding()`.
 

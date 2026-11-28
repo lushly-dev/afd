@@ -216,7 +216,7 @@ def create_app(store: Store, env: Env | None = None) -> MCPServer:
         version="1.0.0",
         description="A todo list manager demonstrating AFD patterns",
         middleware=create_todo_middleware(store, env),
-        # off (default), enforce or require-human (spec/command-metadata.md, "Confirmations").
+        # off (default), enforce or require-human (spec/confirmations.md).
         confirmations=env.get("CONFIRMATIONS", "off"),
         # Registers afd-context-list, -enter and -exit (todo_backend/contexts.py).
         contexts=TODO_CONTEXTS,

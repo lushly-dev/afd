@@ -10,10 +10,12 @@
  *   - a language's contract version constant differs from spec/VERSION;
  *   - the Version or Contract row of docs/language-parity.md disagrees with them;
  *   - the Contract column of the README's implementations table disagrees with them;
- *   - the README's Rust badge differs from rust-version in packages/rust/Cargo.toml.
+ *   - the README's Rust badge differs from rust-version in packages/rust/Cargo.toml;
+ *   - a skill's degit command in the README pins a release tag other than the npm packages'
+ *     version (`@lushly-dev/afd-core@<version>`).
  *
  * With --write, it rewrites the version cells of those documents (the Version and Contract rows,
- * the Contract column and the Rust badge) from the manifests and constants instead of failing on
+ * the Contract column, the Rust badge and the skill pins) from the manifests and constants instead of failing on
  * them, and fails only on problems a document edit cannot fix. `pnpm version-packages` runs it
  * after `changeset version`, so the release commit carries the updated docs.
  *
@@ -296,6 +298,34 @@ if (readme !== null) {
 			problem(
 				`README.md's Rust badge says ${badge}+, but packages/rust/Cargo.toml has rust-version ${msrv}`,
 				'Keep the badge equal to rust-version'
+			);
+		}
+	}
+	// The degit commands that teach a coding agent AFD pin a skill to the npm release tag
+	// `@lushly-dev/afd-core@<version>` (#2982); the Pages deploy rewrites the site's copies.
+	// The version is everything up to the quote or space that ends the ref, so a different tag that
+	// starts with the release (`2.5.0+other`, `2.5.0-next.1`) is stale, not a match.
+	const PIN = /(skills\/[\w-]+#@lushly-dev\/afd-core@)([^\s"'`)]*)/g;
+	const release = versions.TypeScript;
+	if (!lines.some((line) => new RegExp(PIN.source).test(line))) {
+		problem(
+			'README.md has no skill pin (a degit command ending in #@lushly-dev/afd-core@<version>)',
+			'Restore the "Teach your coding agent AFD" command in Next steps'
+		);
+	}
+	for (const [index, line] of lines.entries()) {
+		if (release === null) break;
+		const stale = [...line.matchAll(PIN)].map((match) => match[2]).filter((v) => v !== release);
+		if (stale.length === 0) continue;
+		if (WRITE) {
+			lines[index] = line.replace(PIN, `$1${release}`);
+			written.push(`README.md's skill pin (line ${index + 1}): ${stale[0]} → ${release}`);
+			continue;
+		}
+		for (const pinned of stale) {
+			problem(
+				`README.md line ${index + 1} pins a skill to @lushly-dev/afd-core@${pinned}, but the npm packages are ${release}`,
+				'Pin the release tag of the packages; pnpm version-packages rewrites it with --write'
 			);
 		}
 	}

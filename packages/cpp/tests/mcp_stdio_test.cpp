@@ -1,6 +1,6 @@
 // The MCP stdio server (afd/mcp_stdio.hpp): both protocol eras, confirmations, the approval
-// relay and cancellation (spec/command-metadata.md, "Confirmations" and "Asking the human over
-// MCP").
+// relay and cancellation (spec/confirmations.md; spec/approvals.md,
+// "Asking the human over MCP").
 #include "afd/afd.hpp"
 #include "afd/mcp_stdio.hpp"
 

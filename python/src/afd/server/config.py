@@ -133,7 +133,7 @@ class ServerConfig:
     """Opt-in Agent Skills catalog served through ``io.modelcontextprotocol/skills`` (S1–S6)."""
     call_grant: CallGrant | None = None
     """Host grant predicate ``(command_name, context) -> bool`` for app-to-app calls
-    (``context.extra["interface"] == "apps"``; ``spec/command-metadata.md``, "App-to-app calls").
+    (``context.extra["interface"] == "apps"``; ``spec/app-calls.md``).
     When omitted, every ``apps`` call is refused with ``CALL_NOT_GRANTED``."""
     instances: ServerInstances | None = None
     """How many processes serve this server's URL: ``"single"`` or ``"multiple"``.
@@ -145,7 +145,7 @@ class ServerConfig:
     one warning per process to stderr if a per-process default is in use; ``"single"``
     silences that warning. Stdio logs nothing."""
     human_relay: HumanRelay | None = None
-    """Host-verified confirmation relay (``spec/command-metadata.md``, "Host-verified confirmation")."""
+    """Host-verified confirmation relay (``spec/confirmations.md``, "Host-verified confirmation")."""
     approver: ApproverPredicate | None = None
     """Which MCP callers are approvers (``spec/approvals.md``, "Approval evidence from an
     approver client"): clients the server trusts to show a person a held call and carry their

@@ -1,4 +1,4 @@
-//! An approver client's call (`spec/command-metadata.md`, "Approval evidence from an approver
+//! An approver client's call (`spec/approvals.md`, "Approval evidence from an approver
 //! client"): only the MCP server marks one, on the context of a call whose caller its
 //! [`with_approver`](crate::server::McpServer::with_approver) predicate names. The approval
 //! middleware then includes the token in every held result, never asks with a form, verifies

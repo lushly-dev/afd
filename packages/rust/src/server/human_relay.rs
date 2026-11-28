@@ -1,5 +1,5 @@
-//! Host-verified confirmation (`spec/command-metadata.md`, "Host-verified confirmation" and
-//! "Relay evidence"): the [`HumanRelay`] a host installs with
+//! Host-verified confirmation (`spec/confirmations.md`, "Host-verified confirmation";
+//! `spec/approvals.md`, "Relay evidence"): the [`HumanRelay`] a host installs with
 //! [`McpServer::with_human_relay`](super::McpServer::with_human_relay), and the gate that asks it.
 //!
 //! A command with [`CommandConfirmationMode::HostVerified`](crate::CommandConfirmationMode) is
@@ -75,7 +75,7 @@ use super::confirmations::{declined, is_modern, quoted};
 pub const RELAY_INPUT_KEY: &str = "relay";
 
 /// The host's way to prove that a person decided a call to a host-verified command
-/// (`spec/command-metadata.md`, "Host-verified confirmation").
+/// (`spec/confirmations.md`, "Host-verified confirmation").
 ///
 /// A relay guarantees:
 ///
@@ -129,7 +129,7 @@ pub trait HumanRelay: Send + Sync {
     }
 
     /// The pending-list fallback, for a call from a client that did not declare URL-mode
-    /// elicitation (`spec/command-metadata.md`, "Host-verified confirmation", the pending list).
+    /// elicitation (`spec/confirmations.md`, "The pending list").
     /// `None`, the default, keeps the refusal such a client always gets; a relay opts in per
     /// deployment by answering for the call:
     ///

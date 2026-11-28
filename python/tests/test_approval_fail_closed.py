@@ -1,7 +1,7 @@
 """A declared approval policy holds without the approval middleware (#1886).
 
 The engine dispatches a gated call only when an approval step admitted it, and answers
-``APPROVAL_UNAVAILABLE`` otherwise (spec/command-metadata.md, "Approvals"). Mirrors
+``APPROVAL_UNAVAILABLE`` otherwise (spec/approvals.md). Mirrors
 ``packages/server/src/approval-fail-closed.test.ts``.
 """
 

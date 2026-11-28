@@ -1,5 +1,5 @@
 """Host-verified confirmation (``confirmation_mode="host-verified"``), :class:`HumanRelay`,
-and private relay evidence (``spec/command-metadata.md``, #2264).
+and private relay evidence (``spec/confirmations.md``, ``spec/approvals.md``, #2264).
 """
 
 from __future__ import annotations

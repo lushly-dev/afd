@@ -1348,7 +1348,7 @@ struct StdioServer::State {
     }
 
     /// Runs a batch or pipeline (`run`, given its steps' context) under one up-front approval
-    /// (spec/command-metadata.md, "One approval up front for `afd-batch` and `afd-pipe`"):
+    /// (spec/approvals.md, "One approval up front for `afd-batch` and `afd-pipe`"):
     /// nothing runs unless every gated step is approved, and the human is asked once for all.
     /// `refused` is the call's result when nothing ran.
     Json run_up_front(std::string_view tool, const Json& request, bool conditional,

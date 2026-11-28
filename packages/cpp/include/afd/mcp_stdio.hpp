@@ -30,13 +30,13 @@
 // only the commands available in the active context, and a call outside it fails with
 // COMMAND_NOT_IN_CONTEXT.
 //
-// Confirmations (spec/command-metadata.md, "Confirmations"): with `confirmations` on, a command
+// Confirmations (spec/confirmations.md): with `confirmations` on, a command
 // with `confirm_prompt` runs only after an accepted form elicitation or, under `enforce`, an
 // acknowledgement (`confirm: true` in the arguments or `_meta["dev.afd/confirm"]: true`).
 // `afd-batch` and `afd-pipe` take a `confirm` array of command names, and ask once, before any
-// step runs, for every gated step. Approvals: an approval middleware created with
-// `.relay = afd::ApprovalRelay::mcp_elicitation` asks the human behind the client in the same way
-// for a call to one command ("Asking the human over MCP"), and approves an `afd-batch` or
+// step runs, for every gated step. Approvals (spec/approvals.md): an approval middleware created
+// with `.relay = afd::ApprovalRelay::mcp_elicitation` asks the human behind the client in the same
+// way for a call to one command ("Asking the human over MCP"), and approves an `afd-batch` or
 // `afd-pipe` up front, as a whole: one question for every gated step before any runs ("One
 // approval up front for `afd-batch` and `afd-pipe`").
 #pragma once

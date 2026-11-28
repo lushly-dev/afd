@@ -1,5 +1,5 @@
 // The language-neutral vectors in spec/vectors/journal-seams.json: the dispatch id
-// (spec/dispatch.md, "The dispatch id") and the approval summary (spec/command-metadata.md, "The
+// (spec/dispatch.md, "The dispatch id") and the approval summary (spec/approvals.md, "The
 // approval summary"). Every case runs but one: C++ has no `HumanRelay`, so the relay-evidence case
 // is skipped by name. The elicitation cases run over the `afd::mcp_stdio` server, and are skipped,
 // saying so, in a build without it. A language listed in the file's `gaps` would skip every case;

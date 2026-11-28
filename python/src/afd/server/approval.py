@@ -4,7 +4,7 @@
 requires a human's sign-off and returns ``APPROVAL_REQUIRED`` before the handler
 runs. The result carries an approval token; once a human approves, the surface
 retries the same call with that token in ``context.approval``
-(``spec/command-metadata.md``, "Approvals").
+(``spec/approvals.md``).
 
 Token format: ``afdap1.<payload>.<mac>``, both parts base64url without padding.
 The payload is JSON, byte for byte as TypeScript writes it, so a token issued by
@@ -154,7 +154,7 @@ class ApprovalRequest:
         expires_at: ISO 8601 expiry of ``approval_token``.
         summary: The text shown to the human who approves.
         approval_id: The ``approval_id`` the call's :class:`ApprovalSummary` will carry once
-            this token admits it (``spec/command-metadata.md``, "The approval summary", rule
+            this token admits it (``spec/approvals.md``, "The approval summary", rule
             5): keep it beside the person who approves, to join their decision to the call
             ``on_approval_accepted`` reports.
         rejected: Set when the call carried a token that was rejected.
@@ -174,7 +174,7 @@ class ApprovalRequest:
 @dataclass(frozen=True)
 class ApprovalSummary:
     """What the approval step gives ``on_approval_accepted`` when it admits a held call
-    (``spec/command-metadata.md``, "The approval summary"). It holds no token, nonce, key or
+    (``spec/approvals.md``, "The approval summary"). It holds no token, nonce, key or
     decision id, and grants nothing: no AFD code reads it back.
 
     Attributes:
@@ -314,7 +314,7 @@ def create_approval_middleware(
             ``Run <command>``.
         include_token: Whether the ``APPROVAL_REQUIRED`` result carries
             ``details.approvalToken``. When ``None`` (the default), follows
-            ``spec/command-metadata.md``, "Approvals", rule 6: omitted on MCP calls
+            ``spec/approvals.md``, rule 6: omitted on MCP calls
             (``context.extra["interface"] == "mcp"``) and included elsewhere. Set ``True``
             to opt in on MCP calls, or ``False`` to omit it everywhere and deliver it
             through ``on_approval_required``. A ``DirectClient`` private exchange never
@@ -331,11 +331,11 @@ def create_approval_middleware(
             a token, and runs once the human approves. ``afd-batch`` and ``afd-pipe`` are
             approved up front, as a whole, before any step runs. A call that cannot be asked
             falls back to ``APPROVAL_REQUIRED``. It trusts the client application to show the
-            question to a person (``spec/command-metadata.md``, "Asking the human over MCP").
+            question to a person (``spec/approvals.md``, "Asking the human over MCP").
             Default ``"none"``.
         on_approval_accepted: Called (sync or async) when this step admits a call a policy
             held, after the evidence is checked and spent and before the rest of the chain and
-            the handler run (``spec/command-metadata.md``, "The approval summary"), with the
+            the handler run (``spec/approvals.md``, "The approval summary"), with the
             call's :class:`ApprovalSummary` and its ``context.dispatch_id``, so a host can
             record the approval beside the dispatch. It runs for an accepted token, a
             DirectClient approval, relay evidence, an answer over the MCP relay and each gated
@@ -981,7 +981,7 @@ def _as_command(command: Any) -> Any:
 
 
 def _relay_key(decision_id: str) -> str:
-    """The single-use key of a relay decision (``spec/command-metadata.md``, "Relay evidence")."""
+    """The single-use key of a relay decision (``spec/approvals.md``, "Relay evidence")."""
     return f"relay:{decision_id}"
 
 

@@ -1,5 +1,5 @@
 /**
- * @fileoverview Approval evidence from an approver client (`spec/command-metadata.md`, "Approval
+ * @fileoverview Approval evidence from an approver client (`spec/approvals.md`, "Approval
  * evidence from an approver client"; Loam phase 5, step 0c).
  *
  * A server names its approvers with the `approver` option of `createMcpServer`: MCP clients it

@@ -1,5 +1,5 @@
 // The language-neutral vectors in spec/vectors/human-relay.json: the relay's pending list
-// (spec/command-metadata.md, "The pending list"). Rust implements it. C++ has no HumanRelay
+// (spec/confirmations.md, "The pending list"). Rust implements it. C++ has no HumanRelay
 // (afd::mcp_stdio confirms nothing through a host), so the file lists C++ in its `gaps` as not
 // applicable, and the cases are skipped here.
 #include "afd/afd.hpp"

@@ -22,7 +22,7 @@ Fixes # (issue)
 Describe any manual testing performed to verify these changes.
 
 ## Checklist
-- [ ] I have followed the [CONTRIBUTING.md](CONTRIBUTING.md) guidelines.
+- [ ] I have followed the [CONTRIBUTING.md](https://github.com/lushly-dev/afd/blob/main/CONTRIBUTING.md) guidelines.
 - [ ] My code follows the style guidelines of this project.
 - [ ] I have made corresponding changes to the documentation.
 - [ ] My changes generate no new warnings.

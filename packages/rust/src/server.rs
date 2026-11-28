@@ -546,7 +546,7 @@ impl McpServer {
 
     /// Install the host's [`HumanRelay`]: the only way a
     /// [host-verified](crate::CommandConfirmationMode::HostVerified) command is confirmed over MCP
-    /// (`spec/command-metadata.md`, "Host-verified confirmation"; see [`human_relay`]). Without
+    /// (`spec/confirmations.md`, "Host-verified confirmation"; see [`human_relay`]). Without
     /// one, every call to such a command fails with `CONFIRMATION_REQUIRED`. It applies whatever
     /// [`Self::with_confirmations`] says, `Off` included, and replaces any relay set before.
     ///
@@ -559,7 +559,7 @@ impl McpServer {
         self.with(|inner| inner.human_relay = Some(relay))
     }
 
-    /// Name the approvers (`spec/command-metadata.md`, "Approval evidence from an approver
+    /// Name the approvers (`spec/approvals.md`, "Approval evidence from an approver
     /// client"): MCP clients trusted to show a person a held action and carry the person's
     /// decision back, such as an application shell that mounts this server. `approver` is called
     /// once per `tools/call` with the call's context after the context hook (its verified

@@ -965,7 +965,7 @@ class MCPServer:
         active_context = self._context_state.get_active()
         view = scope_view_of(context)
 
-        # App-to-app calls (spec/command-metadata.md, "App-to-app calls"): check
+        # App-to-app calls (spec/app-calls.md): check
         # existence, expose.apps and call_grant FIRST, before configuration
         # preflight, allow, lookup suggestions, active context, input validation,
         # context fields and middleware.
@@ -2359,7 +2359,7 @@ def create_server(
             context fields. Does not run on ``tools/list``, ``server/discover``,
             ``initialize`` or ``server.execute()``.
         confirmations: Enforce ``confirm_prompt`` on MCP calls
-            (``spec/command-metadata.md``, "Confirmations"): ``"off"`` (the default),
+            (``spec/confirmations.md``): ``"off"`` (the default),
             ``"enforce"`` (an accepted elicitation, or an acknowledgement:
             ``confirm: true`` or ``_meta["dev.afd/confirm"]``) or ``"require-human"``
             (an accepted elicitation only). Otherwise the call fails with
@@ -2379,7 +2379,7 @@ def create_server(
             ``"single"`` silences the warning (a supplied ``confirmation_key`` is still validated).
             Stdio logs nothing.
         human_relay: Host-verified confirmation relay (``afd.server.HumanRelay``;
-            ``spec/command-metadata.md``, "Host-verified confirmation") enforcing
+            ``spec/confirmations.md``, "Host-verified confirmation") enforcing
             ``confirmation_mode="host-verified"`` commands on single-command MCP 2026-07-28
             calls regardless of ``confirmations``.
         advertise_output_schema: Advertise a top-level MCP ``outputSchema`` (the
@@ -2395,7 +2395,7 @@ def create_server(
             always registered them. The meta-tools and context tools are listed either way.
         call_grant: Synchronous host grant predicate ``(command, context) -> bool`` for
             app-to-app calls (``context.extra["interface"] == "apps"``;
-            ``spec/command-metadata.md``, "App-to-app calls"). Must return strictly ``True`` to
+            ``spec/app-calls.md``). Must return strictly ``True`` to
             permit a call; when omitted, or when the command does not exist, does not set
             ``expose.apps = True``, or the predicate returns anything else or raises, the call
             fails before lookup, validation, middleware and handler with ``CALL_NOT_GRANTED``.

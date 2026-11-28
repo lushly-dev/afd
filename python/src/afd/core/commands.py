@@ -70,10 +70,10 @@ logger = logging.getLogger("afd.core")
 COMMAND_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)+$")
 
 TaskSupport = Literal["never", "optional", "required"]
-"""Whether an MCP ``tools/call`` to a command may run as a task (``spec/command-metadata.md``, "Tasks")."""
+"""Whether an MCP ``tools/call`` to a command may run as a task (``spec/tasks.md``)."""
 
 CommandConfirmationMode = Literal["host-verified"]
-"""How a command's confirmation is proved (``spec/command-metadata.md``, "Host-verified confirmation")."""
+"""How a command's confirmation is proved (``spec/confirmations.md``, "Host-verified confirmation")."""
 
 _VALID_TASK_SUPPORTS = frozenset({"never", "optional", "required"})
 _VALID_CONFIRMATION_MODES = frozenset({"host-verified"})
@@ -81,7 +81,7 @@ _SCOPE_TOKEN_RE = re.compile(r"\A[\x21\x23-\x5B\x5D-\x7E]+\Z", re.ASCII)
 
 
 def validate_confirmation_mode(name: str, confirmation_mode: Any) -> CommandConfirmationMode | None:
-    """Validate ``confirmation_mode`` metadata (``spec/command-metadata.md``, "Host-verified confirmation")."""
+    """Validate ``confirmation_mode`` metadata (``spec/confirmations.md``, "Host-verified confirmation")."""
     if confirmation_mode is None:
         return None
     if not isinstance(confirmation_mode, str) or confirmation_mode not in _VALID_CONFIRMATION_MODES:
@@ -154,7 +154,7 @@ def validate_task_declaration(
     approval: ApprovalPolicy | None = None,
     confirmation_mode: str | None = None,
 ) -> None:
-    """Validate ``task`` metadata against ``spec/command-metadata.md`` ("Tasks").
+    """Validate ``task`` metadata against ``spec/tasks.md`` ("Tasks").
 
     Refuses unknown values and refuses ``"optional"`` / ``"required"`` beside
     ``confirm_prompt``, an ``approval`` other than ``"not-required"``, or
@@ -355,7 +355,7 @@ CallGrant = Callable[[str, CommandContext], bool]
 def call_not_granted() -> CommandError:
     """The fixed ``CALL_NOT_GRANTED`` refusal for app-to-app calls.
 
-    Names neither the command nor the reason (``spec/command-metadata.md``,
+    Names neither the command nor the reason (``spec/app-calls.md``,
     "App-to-app calls").
     """
     return CommandError(
@@ -412,7 +412,7 @@ class CommandDefinition:
         execution_time: Estimated execution time category.
         destructive: Whether the command's effects are hard to reverse. ``None`` is unset.
         confirm_prompt: The question a frontend asks before running the command. A server
-            may enforce it (``spec/command-metadata.md``, "Confirmations").
+            may enforce it (``spec/confirmations.md``).
         undoable: Whether the command's effects can be undone. ``None`` is unset.
         approval: Whether a call needs a human's approval before the handler runs:
             ``"required"``, ``"not-required"`` (the default when unset) or a function of

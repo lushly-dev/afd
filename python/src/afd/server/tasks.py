@@ -1,4 +1,4 @@
-"""MCP Tasks store, record model and options (``spec/command-metadata.md``, "Tasks"; SEP-2663).
+"""MCP Tasks store, record model and options (``spec/tasks.md``; SEP-2663).
 
 Keeps the store contract, bounded in-memory default and configuration independent of the
 optional ``mcp`` SDK so custom stores and unit tests can import the data model directly.
@@ -278,7 +278,7 @@ class TaskCall:
 
 @runtime_checkable
 class TaskStore(Protocol):
-    """Durable store for MCP task records (``spec/command-metadata.md``, "Tasks").
+    """Durable store for MCP task records (``spec/tasks.md``).
 
     Implementations may also define an optional ``async def heartbeat(self, task_id: str,
     owner: str, now: int) -> None`` method for lease renewal while a task runs, and an optional

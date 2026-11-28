@@ -473,13 +473,11 @@ ruff check src/ --fix
 - [ ] Typed connectors — Phase 3: Microsoft Graph (Email, Calendar, Teams)
 - [ ] Agent orchestration Phase 2 (multi-agent routing)
 
-See [ROADMAP.md](ROADMAP.md) for the full feature trajectory.
-
 ## Community
 
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a PR
-- Review [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community expectations
-- Report vulnerabilities via [SECURITY.md](./SECURITY.md)
+- Read [CONTRIBUTING.md](https://github.com/lushly-dev/afd/blob/main/CONTRIBUTING.md) before opening a PR
+- Review [CODE_OF_CONDUCT.md](https://github.com/lushly-dev/afd/blob/main/CODE_OF_CONDUCT.md) for community expectations
+- Report vulnerabilities via [SECURITY.md](https://github.com/lushly-dev/afd/blob/main/SECURITY.md)
 
 For AI agents contributing to this repo, see [AGENTS.md](AGENTS.md).
 

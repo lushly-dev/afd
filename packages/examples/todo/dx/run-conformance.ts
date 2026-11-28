@@ -733,7 +733,7 @@ async function run() {
 		}
 		if (target === 'ts' || target === 'py' || target === 'rs') {
 			// Verify post-completion retention and execution run budget across TS, Python, and Rust
-			// (spec/command-metadata.md, "Tasks").
+			// (spec/tasks.md).
 			const maxRunMs = 900;
 			const retentionMs = 1200;
 			const delayMs = 300;

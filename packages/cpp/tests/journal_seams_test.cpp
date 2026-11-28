@@ -1,5 +1,5 @@
 // The dispatch id and the approval summary beyond the vectors (spec/dispatch.md, "The dispatch
-// id"; spec/command-metadata.md, "The approval summary"): what reviews of the other languages
+// id"; spec/approvals.md, "The approval summary"): what reviews of the other languages
 // found, held for C++.
 #include "afd/afd.hpp"
 #if AFD_HAS_MCP_STDIO
@@ -298,7 +298,7 @@ TEST_CASE("a random_bytes that fails fails the call with a structured error, bef
 }
 
 TEST_CASE("a refusal stands when a middleware outside the approval step turns it into a success") {
-    // spec/command-metadata.md, "The approval summary", rule 2: the handler did not run, so the
+    // spec/approvals.md, "The approval summary", rule 2: the handler did not run, so the
     // caller never sees a success, in either build.
     // Turns a COMMAND_EXECUTION_ERROR, or an exception, into a success and passes the rest on.
     const afd::CommandMiddleware fallback = [](std::string_view, const Json&, afd::CommandContext&,
@@ -409,7 +409,7 @@ TEST_CASE("a context field cannot be declared under the dispatch id's name") {
 }
 
 TEST_CASE("a refusing approval hook is seen by an outer middleware as a middleware error is") {
-    // spec/command-metadata.md, "The approval summary", rule 2: the refusal fails the call as an
+    // spec/approvals.md, "The approval summary", rule 2: the refusal fails the call as an
     // uncaught middleware error does. With exceptions, an outer middleware sees an exception for
     // both; the registry reports each to on_error, answers COMMAND_EXECUTION_ERROR with the same
     // message and skips on_command. Without exceptions there is no thrown middleware error to

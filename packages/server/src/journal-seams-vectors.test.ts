@@ -1,6 +1,6 @@
 /**
  * The language-neutral vectors in `spec/vectors/journal-seams.json`: the dispatch id
- * (`spec/dispatch.md`, "The dispatch id") and the approval summary (`spec/command-metadata.md`,
+ * (`spec/dispatch.md`, "The dispatch id") and the approval summary (`spec/approvals.md`,
  * "The approval summary").
  *
  * The dispatch id cases run on the execution engine `createMcpServer` and `createDirectRegistry`
