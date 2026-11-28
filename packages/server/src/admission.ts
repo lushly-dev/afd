@@ -214,7 +214,7 @@ export function createAdmission(deps: AdmissionDeps): AdmissionPipeline {
 			state === undefined ? values5 : bindContextState(values5, state),
 			call.view
 		);
-		const caller = idempotencyCaller(call, callValues.actor as Actor | undefined, credentials);
+		const caller = idempotencyCaller(call, credentials);
 		if (caller) context = withHostState(context, { idempotencyCaller: caller });
 		if (carrier.approver) context = bindApprover(context, carrier.approver);
 		if (call.channels) {
@@ -225,11 +225,11 @@ export function createAdmission(deps: AdmissionDeps): AdmissionPipeline {
 
 	/**
 	 * Who the lane says the caller is (S3): an HTTP caller, identified or not; or, on a connection
-	 * lane, the connection, for a caller with neither an actor nor credentials of its own.
+	 * lane, the connection. Whether a connection's caller has an identity of its own is the step's
+	 * to decide, after middleware, which may set the actor.
 	 */
 	function idempotencyCaller(
 		call: DecodedCall,
-		ownActor: Actor | undefined,
 		credentials: unknown
 	): IdempotencyCaller | undefined {
 		const transport = call.transport;
@@ -237,9 +237,11 @@ export function createAdmission(deps: AdmissionDeps): AdmissionPipeline {
 		if (transport.kind === 'http') {
 			return { kind: 'http', identified: deps.identifiesHttpCaller?.(credentials) === true };
 		}
-		return ownActor === undefined && (credentials === undefined || credentials === null)
-			? { kind: 'connection', connection: transport.connection }
-			: undefined;
+		return {
+			kind: 'connection',
+			connection: transport.connection,
+			...(deps.actor !== undefined && { defaultActor: deps.actor }),
+		};
 	}
 
 	return {

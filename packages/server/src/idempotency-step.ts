@@ -87,10 +87,31 @@ export type IdempotencyCaller =
 	/** An HTTP request: `identified` when the server can tell its callers apart. */
 	| { readonly kind: 'http'; readonly identified: boolean }
 	/**
-	 * A caller told apart only by its connection (stdio), with neither an actor nor credentials of
-	 * its own: its keys are its connection's alone.
+	 * A call on a lane that tells callers apart only by their connection (stdio). The step decides
+	 * from the context as middleware left it whether the caller has an identity of its own: one with
+	 * no credentials, and no actor, a bare agent or the server's `defaultActor`, keeps its keys in
+	 * its connection's alone.
 	 */
-	| { readonly kind: 'connection'; readonly connection: object };
+	| {
+			readonly kind: 'connection';
+			readonly connection: object;
+			/** The server's default actor, which names no one (S3). */
+			readonly defaultActor?: Actor;
+	  };
+
+/**
+ * Whether a caller has no identity of its own (S3): no credentials, and no actor, a bare agent or
+ * the server's default actor, compared as M8 binds an actor (kind, id and onBehalfOf; a label names
+ * no one).
+ */
+function anonymous(actor: unknown, credentials: unknown, defaultActor: Actor | undefined): boolean {
+	if (credentials !== undefined && credentials !== null) return false;
+	const given = actor as Partial<Actor> | null | undefined;
+	if (!given) return true;
+	const same = (other: Partial<Actor>) =>
+		given.kind === other.kind && given.id === other.id && given.onBehalfOf === other.onBehalfOf;
+	return same({ kind: 'agent' }) || (defaultActor !== undefined && same(defaultActor));
+}
 
 /** The `idempotency` option with its defaults applied and checked. */
 export interface ResolvedIdempotency {
@@ -307,7 +328,10 @@ export function createIdempotencyStep(
 			if (caller?.kind === 'http' && !caller.identified) {
 				return { kind: 'refused', error: unidentifiedCallersError() };
 			}
-			if (caller?.kind === 'connection') {
+			if (
+				caller?.kind === 'connection' &&
+				anonymous(context.actor, credentialsOf(context), caller.defaultActor)
+			) {
 				return {
 					kind: 'ok',
 					principal: canonicalJson({ connection: connectionId(caller.connection) }),
