@@ -508,7 +508,7 @@ write-ahead log for the journal row, not a `spec/journal.md` change, for M1 to b
 | Custom MCP server name and version for the embedding binary | `surfaces/mcp.rs` hardcodes `"umbel"` and Umbel's package version in `McpServer::new` | Allow `HostBuilder` to set the MCP server name and version | M0 |
 | Work that lives as long as the host | A compiled plugin has no hook for it. The embedding binary can hold the started host, though `cli::run` does not hand it back | None in Umbel: the binary builds the host itself | M1 |
 | The host's own calls, as a `service` actor | `Host::registry` and `Host::context` give the embedding binary this | None | M1 |
-| A command line that reaches the running host | Umbel's command line opens the workspace in its own process | None in Umbel: the binary's command line forwards to its server | M1 |
+| A command line that reaches the running host | Umbel's command line opens the workspace in its own process | The binary's command line forwards to its server. As built (M1 step 10): through a seam in Umbel's command line, `cli::run_forwarding` (Umbel D227), so it parses and prints as Umbel's does | M1 |
 | A plugin marks a result as no change, so a repeated `machine-create` or `run-stop` makes no event | Only the host's gate for memory writers sets it | Umbel | M1 |
 | One process that holds live state | Principle 11, "Stateless and horizontal. No in-memory sessions" | A recorded exception for this binary: its records are on disk and a restart rebuilds from them and the runtime. Allowed by the owner, 2026-11-21 | M0 |
 | A plugin that talks to the container runtime | Allowed for compiled plugins, which are trusted code. It reaches the network without the reserved `http` grant | The owner's call | M1 |

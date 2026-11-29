@@ -195,8 +195,11 @@ The host is the `loam-os` binary ([`endpoints/loam-os`](../../endpoints/loam-os/
 Umbel's command line with the `loamos` plugin compiled in. It serves MCP over HTTP on loopback, on
 port 7420 here so it does not take Umbel's default 7410 from an Umbel server on the same computer.
 Callers present the bearer token Umbel keeps in the workspace's state (`state/keys/http.token`,
-mode 0600). In M0 its command line opens the workspace itself, as Umbel's does; forwarding each
-call to the running host is M1's ([The host](../features/active/loam-os/loam-os.proposal.md#the-host)).
+mode 0600). Since M1 step 10 the command line sends each call to the running host, found through
+`state/loamos/server.json`, which the host writes once it listens; with no host running, a call
+is refused with `SERVICE_UNAVAILABLE`, and its suggestion names the commands below that start
+one. `workspace-doctor`, `help` and
+`docs` still run in the caller's own process ([One host, many callers](../../endpoints/loam-os/README.md#one-host-many-callers)).
 
 Run it as an ordinary account that can reach the container runtime, never as root, and never with
 the runtime's socket mounted into a machine. That account is only as unprivileged as the runtime
@@ -228,10 +231,16 @@ absolute path so the service does not depend on its `PATH` (Docker Desktop's per
 it in `~/.docker/bin`; Homebrew's, which Colima uses, in `/opt/homebrew/bin`). Keep the workspace
 on the internal disk, as `~/loam-os` is: a job launchd starts cannot read an external volume until
 macOS has its consent for that binary (see [Container runtime on random](#container-runtime-on-random)). The Docker
-client reaches Colima's socket on the Dev volume from launchd all the same. Then check it:
+client reaches Colima's socket on the Dev volume from launchd all the same. Then check the
+configuration, which needs no running host:
 
 ```sh
 loam-os --workspace ~/loam-os call workspace-doctor   # plugins.config_checks must pass
+```
+
+Once the service below is running, check the host through it:
+
+```sh
 loam-os --workspace ~/loam-os call host-status        # runtime.reachable: true, the image by digest
 ```
 
@@ -292,6 +301,7 @@ Run `systemctl --user daemon-reload && systemctl --user enable --now loam-os`, a
 
 Build and install the new binary as above, restart the service (`launchctl kickstart -k
 gui/$(id -u)/dev.lushly.loam-os`, or `systemctl --user restart loam-os`), then run
-`workspace-doctor` and `host-status` again. M0 keeps no records of machines, so a restart loses
+`workspace-doctor` and `host-status` again (`host-status` is refused, retryable, until the
+restarted host listens). M0 keeps no records of machines, so a restart loses
 nothing. From M1 a restart rebuilds from the host's records and the runtime
 ([The record](../features/active/loam-os/loam-os.proposal.md#the-record)).

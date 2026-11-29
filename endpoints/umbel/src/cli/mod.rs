@@ -3,7 +3,9 @@
 //! [`run`] is the whole CLI: it parses the arguments, finds and opens the workspace, seals a host
 //! and runs one command through [`Host::cli_client`](crate::Host::cli_client), so the registry
 //! enforces `expose.cli`. The `umbel` binary calls it with the process's terminal; tests call it
-//! with a fixture-registering `configure` and a scripted [`Console`].
+//! with a fixture-registering `configure` and a scripted [`Console`]. [`run_forwarding`] is the
+//! same command line for an embedder whose commands must reach its running server instead
+//! ([`Forward`], D227).
 //!
 //! stdout holds exactly one JSON document (or the text layout with `--format text`); prompts and
 //! logs go to stderr.
@@ -135,6 +137,36 @@ impl Writers<'_> {
     }
 }
 
+/// A future a [`Forward`] returns.
+pub type Forwarded<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Where the command line sends a command instead of running it in its own process (D227): an
+/// embedder whose running server holds what a second process must not open (Loam OS's records
+/// and supervisor) passes one to [`run_forwarding`]. The command line still parses the input
+/// (`key=value`, a JSON object, `@-`) and prints the result as it prints its own.
+pub trait Forward: Send + Sync {
+    /// Whether `command` goes to the server; one that does not runs in this process, as [`run`]
+    /// runs it.
+    fn forwards(&self, command: &str) -> bool;
+    /// `command` with `input`, on the server of the workspace at `workspace` (found as [`run`]
+    /// finds it): its result, or why it could not be reached. `confirmed` is `--yes`, which the
+    /// server reads as the caller's acknowledgement of a confirmation (`confirm: true`).
+    fn call<'a>(
+        &'a self,
+        workspace: &'a Path,
+        command: &'a str,
+        input: Value,
+        confirmed: bool,
+    ) -> Forwarded<'a, CommandResult<Value>>;
+    /// An afd-batch request, on the server of the workspace at `workspace`: the batch result, or
+    /// the failure that kept it from running.
+    fn batch<'a>(
+        &'a self,
+        workspace: &'a Path,
+        request: Value,
+    ) -> Forwarded<'a, Result<Value, CommandResult<Value>>>;
+}
+
 /// Run the `umbel` command line and return its exit code: 0 on success, 1 when the command
 /// failed, the command line was invalid or the workspace could not be opened, 2 when `batch`
 /// completed with failed commands.
@@ -146,6 +178,40 @@ pub async fn run<I, T>(
     environment: &Environment,
     out: &mut dyn Write,
     configure: impl FnOnce(HostBuilder) -> HostBuilder,
+) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Box::pin(run_with(args, environment, out, configure, None)).await
+}
+
+/// [`run`], sending each command `forward` takes to its server instead of opening the workspace
+/// (D227). `init`, `serve`, `help`, `docs`, `schema` and the commands `forward` leaves run as
+/// [`run`] runs them; a `batch` goes to the server when `forward` takes every command in it and
+/// is refused when it takes some (an empty one goes to the server). On a command that goes to the server, `--yes` is sent as the
+/// acknowledgement a confirmation asks for, which the server's `mcp.confirmations` weighs, and
+/// `--approve` is refused, since no terminal prompt can answer the server's approval.
+pub async fn run_forwarding<I, T>(
+    args: I,
+    environment: &Environment,
+    out: &mut dyn Write,
+    configure: impl FnOnce(HostBuilder) -> HostBuilder,
+    forward: &dyn Forward,
+) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Box::pin(run_with(args, environment, out, configure, Some(forward))).await
+}
+
+async fn run_with<I, T>(
+    args: I,
+    environment: &Environment,
+    out: &mut dyn Write,
+    configure: impl FnOnce(HostBuilder) -> HostBuilder,
+    forward: Option<&dyn Forward>,
 ) -> i32
 where
     I: IntoIterator<Item = T>,
@@ -196,6 +262,12 @@ where
     };
     let mut writers = Writers { out, format };
 
+    // `help`, `docs` and `schema` read the registry the binary compiles in, so they never go to
+    // a server (D227).
+    let bootstrap = matches!(
+        cli.command,
+        Verb::Help { .. } | Verb::Docs { .. } | Verb::Schema { .. }
+    );
     let (command, words, flags) = match cli.command {
         Verb::Init { dir, name } => {
             let dir = environment.cwd.join(dir.unwrap_or_default());
@@ -306,6 +378,28 @@ where
                     );
                 }
             };
+            if let Some(forward) = forward {
+                let taken = request
+                    .commands
+                    .iter()
+                    .filter(|command| forward.forwards(&command.command))
+                    .count();
+                // An empty batch goes there too: nothing here opens the workspace for one.
+                if taken == request.commands.len() {
+                    let Some(workspace) = locate(&cli.workspace, environment, &mut writers) else {
+                        return 1;
+                    };
+                    return Box::pin(forward_batch(forward, &workspace, request, &mut writers))
+                        .await;
+                }
+                if taken > 0 {
+                    return writers.failure(
+                        error_codes::INVALID_INPUT,
+                        "This batch mixes commands the server runs with commands this process runs, and a batch runs in one place",
+                        "Split the batch: one of the commands the server runs, and one of the rest.",
+                    );
+                }
+            }
             let Some(host) = open_host(
                 &cli.workspace,
                 &cli.log,
@@ -336,6 +430,21 @@ where
             }
         },
     };
+    if let Some(forward) = forward.filter(|forward| !bootstrap && forward.forwards(&command)) {
+        let Some(workspace) = locate(&cli.workspace, environment, &mut writers) else {
+            return 1;
+        };
+        return Box::pin(forward_command(
+            forward,
+            &workspace,
+            &command,
+            input,
+            &flags,
+            environment,
+            &mut writers,
+        ))
+        .await;
+    }
     let Some(host) = open_host(
         &cli.workspace,
         &cli.log,
@@ -672,6 +781,81 @@ async fn run_batch(
     }
 }
 
+/// The workspace directory a forwarded command goes to, found as [`build_host`] finds it, without
+/// opening it; `None` once the failure is printed.
+fn locate(
+    flag: &Option<PathBuf>,
+    environment: &Environment,
+    writers: &mut Writers<'_>,
+) -> Option<PathBuf> {
+    match discover(
+        flag.as_deref(),
+        environment.workspace.as_ref(),
+        &environment.cwd,
+    ) {
+        Ok(located) => Some(located.root),
+        Err(error) => {
+            writers.host_error(HostError::from(error));
+            None
+        }
+    }
+}
+
+/// A command [`Forward`] takes: its input read here, then the server's result printed as this
+/// process prints its own.
+async fn forward_command(
+    forward: &dyn Forward,
+    workspace: &Path,
+    command: &str,
+    input: Input,
+    flags: &parse::Flags,
+    environment: &Environment,
+    writers: &mut Writers<'_>,
+) -> i32 {
+    if flags.approve {
+        return writers.failure(
+            error_codes::INVALID_INPUT,
+            &format!("'{command}' runs on the server, so --approve does not apply to it"),
+            "Leave out --approve: an approval the server asks for is answered over MCP, not at this terminal.",
+        );
+    }
+    let input = match input {
+        Input::Ready(input) => input,
+        Input::Stdin => match stdin::read_object(environment.console.as_ref()) {
+            Ok(input) => input,
+            Err(error) => return writers.exit_for(&afd::failure(*error)),
+        },
+    };
+    let result = forward.call(workspace, command, input, flags.yes).await;
+    writers.exit_for(&result)
+}
+
+/// A batch [`Forward`] takes, with the exit codes [`run_batch`] gives.
+async fn forward_batch(
+    forward: &dyn Forward,
+    workspace: &Path,
+    mut request: BatchRequest<Value>,
+    writers: &mut Writers<'_>,
+) -> i32 {
+    // As `run_batch` drops it: the server's afd-batch ignores a `context` argument too.
+    request.context = None;
+    let request = serde_json::to_value(&request).unwrap_or(Value::Null);
+    match forward.batch(workspace, request).await {
+        Ok(value) => {
+            writers.batch(&value);
+            let failures = value["summary"]["failureCount"].as_u64().unwrap_or(0);
+            if value["success"] != Value::Bool(true) {
+                1
+            } else if failures > 0 {
+                2
+            } else {
+                0
+            }
+        }
+        Err(failure) => writers.exit_for(&failure),
+    }
+}
+
 /// An afd-batch request: a JSON object, or the path to a `.json` file holding one.
 fn read_batch_request(argument: &str, cwd: &Path) -> Result<BatchRequest<Value>, String> {
     let text = if argument.trim_start().starts_with('{') {
@@ -753,6 +937,16 @@ mod tests {
             |builder| builder,
         );
         let run_size = std::mem::size_of_val(&run_future);
+        let mut sink = Vec::<u8>::new();
+        let run_with_future = run_with(
+            std::iter::empty::<OsString>(),
+            &environment,
+            &mut sink,
+            |builder| builder,
+            None,
+        );
+        let run_with_size = std::mem::size_of_val(&run_with_future);
+        drop(run_with_future);
         let serve_host_size =
             future_size_of(|(flag, log, bind, env, mode, out): ServeHostArgs<'_>| {
                 serve_host(flag, log, bind, env, |builder| builder, mode, out)
@@ -767,6 +961,25 @@ mod tests {
                 &mut Writers<'_>,
             )| run_command(host, command, input, flags, env, writers),
         );
+        let forward_command_size = future_size_of(
+            |(forward, workspace, command, input, flags, env, writers): (
+                &dyn Forward,
+                &Path,
+                &str,
+                Input,
+                &parse::Flags,
+                &Environment,
+                &mut Writers<'_>,
+            )| forward_command(forward, workspace, command, input, flags, env, writers),
+        );
+        let forward_batch_size = future_size_of(
+            |(forward, workspace, request, writers): (
+                &dyn Forward,
+                &Path,
+                BatchRequest<Value>,
+                &mut Writers<'_>,
+            )| forward_batch(forward, workspace, request, writers),
+        );
         let run_batch_size = future_size_of(
             |(host, request, writers): (&Host, BatchRequest<Value>, &mut Writers<'_>)| {
                 run_batch(host, request, writers)
@@ -774,9 +987,12 @@ mod tests {
         );
         for (name, size) in [
             ("cli::run", run_size),
+            ("cli::run_with", run_with_size),
             ("cli::serve_host", serve_host_size),
             ("cli::run_command", run_command_size),
             ("cli::run_batch", run_batch_size),
+            ("cli::forward_command", forward_command_size),
+            ("cli::forward_batch", forward_batch_size),
         ] {
             assert!(
                 size <= 16 * 1024,

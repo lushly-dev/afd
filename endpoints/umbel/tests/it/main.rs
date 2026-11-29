@@ -20,6 +20,8 @@ mod call_person;
 mod cli;
 mod cli_authority_prompt;
 mod cli_confirm_preview;
+#[cfg(feature = "cli")]
+mod cli_forward;
 mod cli_stdin_input;
 mod compiled_limits;
 #[cfg(feature = "component")]

@@ -2,6 +2,7 @@
 //! `host-status` and the configuration checks, the machine commands, the runs, the limits, the
 //! fakes, and the scenario harness.
 mod fakes;
+mod forward;
 mod host_status;
 mod limits;
 mod machines;

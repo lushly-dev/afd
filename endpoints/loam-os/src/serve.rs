@@ -1,7 +1,12 @@
 //! The binary's `serve`: the host built here rather than in Umbel's command line, so `main` holds
 //! the sealed host and runs the [supervisor](crate::supervisor) beside its server (the
 //! proposal's [What Umbel and AFD need]: "the binary builds the host itself"). Every other verb
-//! is Umbel's command line as it is.
+//! is Umbel's command line, which sends its calls here ([`crate::forward`]).
+//!
+//! A `serve` of either transport holds `state/loamos/host.lock` while it lives and is refused while
+//! another host holds it, so a workspace has one host. Serving plain HTTP in `auth.mode = "none"`
+//! also writes where the host listens to `state/loamos/server.json` once it is bound, and removes
+//! it when it stops.
 //!
 //! It takes `[--workspace <dir>] [--log <filter>] serve (--http [--bind <addr>] [--print-token] |
 //! --stdio)`, the subset of `umbel serve` a Loam OS host uses; anything else is refused with what
@@ -167,6 +172,32 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
             );
         }
     };
+    // One host to a workspace, whichever its transport: callers reach the one that holds the
+    // lock (M1 step 10). It is held until this function returns, or the process ends.
+    let state = workspace.layout().state_dir();
+    let _lock = match crate::forward::lock_host(&state) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            let at = crate::forward::listening(&state).map_or_else(String::new, |listening| {
+                format!(" (process {} at {})", listening.pid, listening.address)
+            });
+            return failed(
+                "SERVER_START_FAILED",
+                &format!("a loam-os host already serves this workspace{at}"),
+                "Call that host with loam-os call, or stop its service before serving again.",
+            );
+        }
+        Err(error) => {
+            return failed(
+                "SERVER_START_FAILED",
+                &format!(
+                    "{} cannot be locked: {error}",
+                    crate::forward::lock_file(&state).display()
+                ),
+                "Check the workspace's state directory is writable.",
+            );
+        }
+    };
     let (supervision, supervisor) = crate::supervisor::supervision();
     let builder = crate::install(
         HostBuilder::from_workspace(workspace),
@@ -231,9 +262,26 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
                     );
                 }
             };
-            let bound = listener
-                .local_addr()
-                .map_or_else(|_| address.to_string(), |a| a.to_string());
+            let bound = listener.local_addr().unwrap_or(address);
+            // The command line speaks plain HTTP with the loopback token, so a host it cannot
+            // speak to (TLS, or a hosted mode) says nowhere that it listens.
+            let config = host.workspace().config();
+            let mut announced = None;
+            if !server.is_tls() && !config.auth.mode.is_hosted() {
+                match crate::forward::announce(&state, bound, &config.http.path) {
+                    Ok(announcement) => announced = Some(announcement),
+                    Err(error) => {
+                        return failed(
+                            "SERVER_START_FAILED",
+                            &format!(
+                                "{} cannot be written: {error}",
+                                crate::forward::server_file(&state).display()
+                            ),
+                            "Check the workspace's state directory is writable.",
+                        );
+                    }
+                }
+            }
             eprintln!(
                 "loam-os listening on http://{bound}{} (token in {}), with its supervisor",
                 host.workspace().config().http.path,
@@ -268,7 +316,9 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
                 },
                 () = supervising => 0,
                 () = stop_signal() => {
-                    // As Umbel's own `serve`: requests in flight get a grace to finish.
+                    // No new caller is sent here once the listener stops; as Umbel's own `serve`,
+                    // requests in flight get a grace to finish.
+                    drop(announced.take());
                     let _ = stop.send(true);
                     let _ = tokio::time::timeout(GRACE, &mut serving).await;
                     0
