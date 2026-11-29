@@ -277,6 +277,15 @@
 				"packages/server/src/journal.test.ts"
 			]
 		},
+		"single.journal-own-sources": {
+			"status": "partial",
+			"note": "Where `AsyncLocalStorage` exists, each journal step sets its sources in a per-dispatch view (#2890, #2978); in a browser, or on a context that refuses an accessor, `offTape` and the recorder still swap sources on the context, which every engine copies per dispatch",
+			"evidence": [
+				"packages/server/src/journal-view.ts",
+				"packages/server/src/journal.ts",
+				"packages/server/src/journal-dispatch-view.test.ts"
+			]
+		},
 		"middleware.chain": {
 			"status": "yes",
 			"evidence": ["packages/server/src/middleware.ts"]
