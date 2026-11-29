@@ -339,6 +339,7 @@ status changes.
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
 | 2026-11-28 | The seed-77 session ([#3074](https://github.com/lushly-dev/afd/issues/3074)), from GPT-6.2 Astra's review | A view editor reports unsaved work across `postMessage`, so just after a keystroke the chrome still holds it clean. A move, a group's removal or its reorder in that moment, where the browser has no `moveBefore`, can still reload the view and lose that keystroke (`savesToMove`, `holdGroup`, `group-order.ts`). It predates #3074's fix, which narrowed it | Open |
+| 2026-11-28 | [#867](https://github.com/lushly-dev/afd/issues/867)'s measurement | **`appsMinified` has 163 bytes left** (481,337 of 481,500 on `main` at `cf2c66201`), and more than half of it is `loam-manifest`'s generated Ajv validator (260,250, measured in a chunk of its own). Splitting the manifest reader's rules into a chunk of their own saves nothing, since every app's read runs every rule that decides acceptance (only the refusal mapping, about 11,000 to 18,000, runs on a refusal alone: [#3143](https://github.com/lushly-dev/afd/issues/3143)), so #867 closed with no split ([phase 2's Follow-ups](phases/2-scope-projects/spec.md#follow-ups)). After D115 ends on 2026-11-30, the next change that grows `apps` needs an amendment (D161) or a cut | Filed as [#3141](https://github.com/lushly-dev/afd/issues/3141) on 2026-11-28 |
 
 ### Follow-ups: raised to 2026-11-18, every area
 
