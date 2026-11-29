@@ -213,6 +213,10 @@ export function inlineSchemas(
 	list(table(inlined.ui).documents).forEach((type, index) => {
 		inlineKey(type, 'content_schema', `/ui/documents/${index}`);
 	});
+	// A specialist's input schema (phase 5 specification, 9.5), inlined with path-containment checks.
+	list(inlined.agents).forEach((agent, index) => {
+		inlineKey(agent, 'input_schema', `/agents/${index}`);
+	});
 	list(inlined.skills).forEach((skill, index) => {
 		if (typeof skill.path === 'string') {
 			findings.push(...skillFindings(tree, skill.path, `/skills/${index}/path`));

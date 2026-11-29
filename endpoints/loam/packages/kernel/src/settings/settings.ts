@@ -7,7 +7,7 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import {
 	checkSettingValue,
-	type ManifestV3,
+	type ManifestV4,
 	SETTING_SECTION_MAX_BYTES,
 	type SettingKeyV1,
 	type SettingLevelV1,
@@ -38,8 +38,15 @@ import {
 	sharedRecordUnavailable,
 	writerOf,
 } from './setting-rules.js';
-import { OWN_COMMAND_SECTIONS, SHELL_SECTIONS } from './setting-sections.js';
+import {
+	COPILOT_TURN_KEY_ORDER,
+	COPILOT_TURN_SECTION_DEFAULTS,
+	COPILOT_TURN_SECTION_ID,
+	OWN_COMMAND_SECTIONS,
+	SHELL_SECTIONS,
+} from './setting-sections.js';
 import type {
+	CopilotTurnLimitsSettingV1,
 	NotificationPrefsV1,
 	PersonSettingsV1,
 	SettingRowV1,
@@ -187,7 +194,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 		const apps = deps.apps();
 		for (const app of apps.summaries()) {
 			if (scope.workspaceApps.get(app.instance)?.overrides.enabled === false) continue;
-			let manifest: ManifestV3 | undefined;
+			let manifest: ManifestV4 | undefined;
 			try {
 				manifest = apps.port(app.instance).manifest;
 			} catch {
@@ -560,6 +567,38 @@ export function createSettings(deps: SettingsDeps): Settings {
 	let stopped = false;
 	let limitsReading = 0;
 	let lastLimits: string | undefined;
+	let copilotLimitsReading = 0;
+	let lastCopilotLimits: string | undefined;
+	let copilotLimits: CopilotTurnLimitsSettingV1 = { ...COPILOT_TURN_SECTION_DEFAULTS };
+
+	/** The workspace's `copilot.turn`, resolved into the limits enforced on new copilot turns (4.4 / 9.5). */
+	async function readCopilotLimits(): Promise<boolean> {
+		if (stopped) return false;
+		const generation = ++copilotLimitsReading;
+		const known = SHELL_SECTIONS.find(
+			(entry) => entry.fullId === COPILOT_TURN_SECTION_ID
+		) as KnownSectionV1;
+		const row = deps.hosted()
+			? undefined
+			: await readRow(rowId(COPILOT_TURN_SECTION_ID, 'workspace'));
+		if (stopped || generation !== copilotLimitsReading) return false;
+		const resolved: CopilotTurnLimitsSettingV1 = { ...COPILOT_TURN_SECTION_DEFAULTS };
+		for (const key of COPILOT_TURN_KEY_ORDER) {
+			const stored = storedOf(row?.values[key]);
+			resolved[key] = resolveFrom(
+				known,
+				key,
+				stored ? { workspace: stored } : {},
+				false,
+				'workspace'
+			).value as number;
+		}
+		const serialized = JSON.stringify(resolved);
+		const changed = lastCopilotLimits !== undefined && lastCopilotLimits !== serialized;
+		lastCopilotLimits = serialized;
+		copilotLimits = resolved;
+		return changed;
+	}
 
 	/** The workspace's `loam.limits`, resolved and read into the kernel's limits (section 11, #2108). */
 	async function readLimits(): Promise<boolean> {
@@ -595,6 +634,10 @@ export function createSettings(deps: SettingsDeps): Settings {
 		if (known.fullId === 'loam.appearance') await applyAppearance();
 		if (known.fullId === LIMITS_SECTION_ID) {
 			await readLimits();
+			deps.onTabWrite?.('limits');
+		}
+		if (known.fullId === COPILOT_TURN_SECTION_ID) {
+			await readCopilotLimits();
 			deps.onTabWrite?.('limits');
 		}
 		if (known.fullId === KEYBINDINGS_ID) {
@@ -1320,6 +1363,8 @@ export function createSettings(deps: SettingsDeps): Settings {
 				return previous;
 			}),
 		readOverrides,
+		readCopilotLimits,
+		copilotTurnLimits: () => ({ ...copilotLimits }),
 		stop: () => {
 			stopped = true;
 			overrides.stop();

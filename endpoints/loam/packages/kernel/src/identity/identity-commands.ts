@@ -61,6 +61,7 @@ export const HUMAN_COMMANDS: readonly string[] = Object.freeze([
 	// palette's run of a command with its input (step 6) are a person's gestures. `setting-*`, `autonomy-set` and
 	// `experiment-*` refuse an agent in their own handlers instead, each with its own hand-off.
 	'notification-act',
+	'confirmation-group-act',
 	'palette-run',
 ]);
 

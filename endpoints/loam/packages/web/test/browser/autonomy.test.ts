@@ -87,6 +87,7 @@ describe('P4-E4: the autonomy section', () => {
 			'Notifications',
 			'Limits',
 			'Documents',
+			'Copilot turns',
 		]);
 		expect(await view.locator('[role="treeitem"][aria-selected="true"]').textContent()).toBe(
 			'Autonomy'

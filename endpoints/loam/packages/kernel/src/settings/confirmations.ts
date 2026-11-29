@@ -21,7 +21,14 @@ import type { Opener } from '../overlays/commands.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
-import type { ConfirmationDeps } from './confirmation-deps.js';
+import type { ConfirmationDeps, Confirmations } from './confirmation-deps.js';
+import {
+	type ConfirmationAnswerOptionsV1,
+	createConfirmationGroupCommand,
+	createReplayOriginTracker,
+	individualRequiredFailure,
+	requiresIndividualConfirm,
+} from './confirmation-groups.js';
 import {
 	type AskedFor,
 	bucketOf,
@@ -54,7 +61,7 @@ import {
 } from './confirmation-parts.js';
 import { createPaletteRun } from './palette-run.js';
 
-export type { ConfirmationDeps } from './confirmation-deps.js';
+export type { ConfirmationDeps, Confirmations } from './confirmation-deps.js';
 export {
 	type AskedFor,
 	bucketOf,
@@ -75,58 +82,6 @@ export {
 	stateNow,
 	summaryOf,
 } from './confirmation-parts.js';
-
-export interface Confirmations {
-	/** The kernel chain's last middleware: 7.2's steps 4 to 6, and the run a confirmation approved. */
-	gate: CommandMiddleware;
-	/**
-	 * `confirmation`, the id a call ran for (a slot's `cnf_`, a pending one's `ntf_`), and `origin`, the trace of the call
-	 * that made a run: set by the kernel alone and journaled, so a replay finds both (7.2).
-	 */
-	contextFields: ContextField[];
-	/** `palette-run`, `confirmation-get` and `confirmation-withdraw` (7.1, 10.2). */
-	commands: ZodCommandDefinition[];
-	/** `prompt-settle`, in `BOOT_ONLY`. */
-	settle: ZodCommandDefinition;
-	/**
-	 * A replay's: a confirmed run it answered from its record, with its command and outcome, so the act's settle may
-	 * confirm the row it leaves pending, once, and no other (step 6's fifth round, 3; #1656).
-	 */
-	recorded(confirmation: string, command: string, result: CommandResult): void;
-	/** Forget replay credits on a session reload (#1656). */
-	reset(): void;
-	/** The person's chain every write to a confirmation row takes: a read or an archive of one too (fifth round, 5). */
-	chain<T>(person: string, work: () => Promise<T>): Promise<T>;
-	/** `notification-act { answer }` on a confirmation (10.2): only a person's gesture reaches it. */
-	answer(
-		row: NotificationV1,
-		answer: 'confirm' | 'decline' | undefined,
-		context: CommandContext
-	): Promise<CommandResult>;
-	/** Whether `person` has a pending confirmation `match` selects (step 9's R14 at boot). */
-	pending(
-		person: string,
-		match: (row: StoredConfirmation) => boolean,
-		now: number
-	): Promise<boolean>;
-	/** End as `withdrawn` every pending confirmation `match` selects (R14 or person change); never opens the decline window. */
-	withdraw(
-		context: CommandContext,
-		match: (row: StoredConfirmation) => boolean,
-		person?: string
-	): Promise<number>;
-	/**
-	 * Raise a confirmation for any call, whether or not its command declares a `confirm_prompt`: phase 5's `ask` (its
-	 * 6.1), with its `group`. The call's own path decides where it waits, as for a declared one.
-	 */
-	ask(
-		name: string,
-		input: unknown,
-		context: CommandContext,
-		next: () => Promise<CommandResult>,
-		asked: AskedFor
-	): Promise<CommandResult>;
-}
 
 /** A slot confirmation: in this page's memory, answered in the slot, never in the inbox. */
 interface SlotRecord {
@@ -218,6 +173,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		refusalsOf(fail);
 	/** The confirmations a changed preview ended, and the new one that shows it (phase 5's 7.2), until the act reads it. */
 	const reshownAs = new Map<string, string>();
+	const individualRefused = new Set<string>();
 	const headerOf = (opener: Opener, title: string, scope: ScopeV1, context: CommandContext) =>
 		confirmationHeaderOf(
 			opener,
@@ -260,10 +216,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		declining.set(at, held);
 		return held;
 	};
-	/** Replay confirmed runs answered from their records, by confirmation id (#1656). */
-	const recordedRuns = new Map<string, { command: string; outcome: unknown }>();
-	/** Live confirmed runs approved by this page, keyed by id with the stored claim (R2). */
-	const approved = new Map<string, { command: string; key: string; claim: string }>();
+	const recordedRuns = new Map<string, { command: string; outcome: unknown; origin?: string }>();
+	const replayOrigins = createReplayOriginTracker();
+	const approved = new Map<
+		string,
+		{ command: string; key: string; claim: string; groupConfirm?: true }
+	>();
 	/** Input prompts already consumed by a fill. */
 	const consumed = new Set<string>();
 	/** Replay runs by `origin` trace so the outer call answers from it without re-running. */
@@ -904,6 +862,18 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			(call as KernelFieldContext).replay = 'recorded';
 			return refused;
 		}
+		if (!deps.replaying() && live?.groupConfirm === true && requiresIndividualConfirm(row, deps)) {
+			await serial(row.person, async () => {
+				const stored = await store.get<StoredConfirmation>(TABLE, id).catch(() => null);
+				if (stored?.claim === live.claim) {
+					const { claim: _claim, ...rest } = stored;
+					await putBack(rest, call);
+				}
+			});
+			individualRefused.add(id);
+			(call as KernelFieldContext).replay = 'recorded';
+			return individualRequiredFailure(fail, id);
+		}
 		// The outcome, on the person's chain as every write to the row is (fifth round, 5), stored before a released
 		// command's hold ends (phase 5's 7.2, step 6).
 		const store_ = async (result: CommandResult) => {
@@ -926,6 +896,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					call
 				);
 			});
+			if (deps.replaying()) replayOrigins.note((call as { origin?: string }).origin, id);
 		};
 		const released = deps.release
 			? await deps.release(name, input, call, row.confirmation.preview as never, next, store_)
@@ -1152,6 +1123,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			}
 			// Consume the replay credit once so it never settles again (#1656).
 			recordedRuns.delete(ended.id);
+			if (deps.replaying() && ran?.origin !== undefined) replayOrigins.note(ran.origin, ended.id);
 			const now = kit.callNow(context);
 			const { claim: _claim, ...kept } = row;
 			await putBack(
@@ -1300,7 +1272,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	async function answer(
 		notice: NotificationV1,
 		given: 'confirm' | 'decline' | undefined,
-		context: CommandContext
+		context: CommandContext,
+		options?: ConfirmationAnswerOptionsV1
 	): Promise<CommandResult> {
 		if (given === undefined) {
 			return fail(
@@ -1345,11 +1318,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					if (state !== 'pending' && row.readAt === undefined)
 						await putBack({ ...row, readAt: now }, context);
 					// As the answer that ended it said (a person's confirm or decline says no reason), so a replay answers the
-					// same.
+					// same. Group confirms mark `changed: true` so a concurrently confirmed item is never falsely attributed.
 					return {
 						done: kit.success({
 							state: row.claim !== undefined || acting.has(row.id) ? 'pending' : state,
 							...(row.confirmation.reason === 'access' ? { reason: 'access' as const } : {}),
+							...(options?.groupConfirm === true ? { changed: true as const } : {}),
 						}),
 					};
 				}
@@ -1357,6 +1331,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					await putBack(marked({ state: 'declined', reason: 'person', answeredAt: now }), context);
 					await observed(context, 'declined', row);
 					return { done: kit.success({ state: 'declined' as const }) };
+				}
+				if (options?.groupConfirm === true && requiresIndividualConfirm(row, deps)) {
+					return { done: individualRequiredFailure(fail, row.id) };
 				}
 				// The re-check (7.2): the same chain as steps 2 and 3, for the actor that asked, in the confirmation's scope.
 				const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
@@ -1367,6 +1344,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					await putBack(marked({ state: 'declined', reason: 'access', answeredAt: now }), context);
 					await observed(context, 'declined', row);
 					return { done: kit.success({ state: 'declined' as const, reason: 'access' as const }) };
+				}
+				if (options?.replayDirectOnly === true) {
+					return { done: kit.success({ state: 'pending' as const, replaySkipped: true as const }) };
 				}
 				// Claimed before it runs, as a notice's action (step 5): in this page, and in the store, read back.
 				const claim = `${context.traceId ?? ''}:${newId(context, 'cnf')}`;
@@ -1381,10 +1361,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const row = decided.claimed;
 		const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
 		try {
+			individualRefused.delete(row.id);
 			approved.set(row.id, {
 				command: row.confirmation.command,
 				key: row.ckey,
 				claim: row.claim as string,
+				...(options?.groupConfirm === true ? { groupConfirm: true as const } : {}),
 			});
 			const result = await deps.runNow(
 				row.ciface,
@@ -1401,6 +1383,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				}
 			);
 			approved.delete(row.id);
+			if (individualRefused.delete(row.id)) return result;
 			// Read on the person's chain: a run the shell recorded is confirmed; one the chain refused first ran nothing.
 			const after = await serial(
 				person,
@@ -1430,30 +1413,54 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				? kit.success({ state: 'confirmed' as const })
 				: kit.success({ state: 'declined' as const, reason: 'access' as const });
 		} finally {
+			individualRefused.delete(row.id);
 			approved.delete(row.id);
 			acting.delete(row.id);
 		}
 	}
 
+	const groupAct = createConfirmationGroupCommand({
+		deps,
+		fail,
+		personOf,
+		noPerson,
+		readOrder,
+		rowsOf,
+		readOne: (person, id) =>
+			serial(person, async () => (await rowsOf(person)).find((each) => each.id === id)),
+		putBack,
+		serial,
+		isActing: (id) => acting.has(id),
+		observedDeclined: (context, row) => observed(context, 'declined', row),
+		takeReplayOrigin: replayOrigins.take,
+		answer,
+	});
 	const id = () => z.string().check(z.minLength(1), z.maxLength(128));
+	const ids = z.array(id());
 	return {
 		gate,
 		contextFields: [
 			{ name: 'confirmation', meta: 'dev.loam/confirmation', schema: id(), journal: true },
 			{ name: 'origin', meta: 'dev.loam/origin', schema: id(), journal: true },
-			// What a call raised or answered of the inbox (phase 5's 9.2), set by the gate alone and journaled, so the bus
-			// projects `confirmation-raised` and `confirmation-answered` from the journal, live and in a replay.
+			// What a call raised or answered of the inbox (phase 5's 9.2), set by the gate alone and journaled.
 			{ name: 'bus', meta: 'dev.loam/bus', schema: z.unknown(), journal: true },
+			{ name: 'skippedClaims', meta: 'dev.loam/skipped-claims', schema: ids, journal: true },
 		] as ContextField[],
 		settle: settle as unknown as ZodCommandDefinition,
-		commands: [paletteRun, get, withdrawOne] as unknown as ZodCommandDefinition[],
+		commands: [paletteRun, get, withdrawOne, groupAct] as unknown as ZodCommandDefinition[],
 		answer,
 		ask,
-		recorded(confirmation, command, result) {
-			recordedRuns.set(confirmation, { command, outcome: outcomeOf(result) });
+		recorded(confirmation, command, result, origin, preDispatchRefusal) {
+			if (preDispatchRefusal) return replayOrigins.noteRefusal(origin, confirmation, result);
+			recordedRuns.set(confirmation, {
+				command,
+				outcome: outcomeOf(result),
+				...(origin !== undefined ? { origin } : {}),
+			});
 		},
 		reset() {
 			recordedRuns.clear();
+			replayOrigins.clear();
 		},
 		chain: serial,
 		async pending(person, match, now) {

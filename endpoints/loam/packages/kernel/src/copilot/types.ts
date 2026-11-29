@@ -133,6 +133,28 @@ export interface CopilotAgentCapabilityV1 {
 	refuse(reason: string, keys: readonly string[]): Promise<CommandResult>;
 }
 
+/** Per-turn copilot limits (phase 5 specification, 4.4 and 9.5): defaults match `TURN_LIMITS`, overridable via `copilot.turn`. */
+export interface CopilotTurnLimitsV1 {
+	calls: number;
+	iterations: number;
+	seconds: number;
+	inputTokens: number;
+	outputTokens: number;
+	units: number;
+	delegations: number;
+}
+
+/** Default per-turn copilot limits (4.4 / 9.5). */
+export const COPILOT_TURN_LIMITS_DEFAULTS: Readonly<CopilotTurnLimitsV1> = Object.freeze({
+	calls: 40,
+	iterations: 16,
+	seconds: 600,
+	inputTokens: 1_000_000,
+	outputTokens: 16_384,
+	units: 100,
+	delegations: 4,
+});
+
 /** A confirmation as the panel's card draws it (6.2): the kernel's record, never the runtime's word. */
 export interface CopilotConfirmationCardV1 {
 	id: string;
@@ -151,6 +173,12 @@ export interface CopilotConfirmationCardV1 {
 	expiresAt: number;
 	/** The copilot session that raised it: the port and the cards take only their own session's (6.2). */
 	session?: string;
+	/** The confirmation group stamped by the raising turn or delegation (`<session>/<turn>`, 9.5). */
+	group?: string;
+	/** Live destructive/approval hold on `command`, so group controls match kernel enforcement (9.5, T40). */
+	heldBy?: 'destructive' | 'approval';
+	/** True when `command` declares an explicit `confirm_prompt` (always answered individually, 9.5, T40). */
+	declaredPrompt?: true;
 	/** The copilot call that raised it, by its turn and call id. */
 	raisedBy?: { turn: number; call: string };
 }
@@ -205,6 +233,8 @@ export interface CopilotRunV1 {
 		rounds: number;
 		unitOutput?: number;
 	};
+	/** Workspace owner `copilot.turn.*` limits snapshotted when the turn started (4.4 / 9.5). */
+	limits?: CopilotTurnLimitsV1;
 }
 
 /** The host that runs turns: the web host's frame, or an in-process runtime in tests. */

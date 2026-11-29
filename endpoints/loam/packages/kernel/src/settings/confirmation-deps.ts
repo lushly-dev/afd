@@ -3,13 +3,15 @@
  * that module stays within its size: every dependency is a type or a function here, so it imports types alone (13).
  */
 
-import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { Opener } from '../overlays/commands.js';
 import type { OverlayStore } from '../overlays/store.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
+import type { ContextField } from '../types.js';
 import type {
 	AskedFor,
 	AskedPreviewV1,
@@ -33,6 +35,8 @@ export interface ConfirmationDeps {
 	askedFor(command: string): AskedFor | undefined;
 	/** Phase 5's `ask` of a command that declares none (its 6.1): the shell's own words. Absent: none is asked. */
 	genericAsked?(command: string, enforced: EnforcedV1): AskedFor | undefined;
+	/** Live check whether `command` is destructive or approval-held (phase 5's 9.5, T40). */
+	heldBy?(command: string): 'destructive' | 'approval' | undefined;
 	/**
 	 * Told, on the call's path, when a confirmation an agent raised is raised or ends (phase 5's 6.3 and 3.5): approval
 	 * health counts it, and the copilot's waiting turn hears it.
@@ -141,4 +145,62 @@ export interface ConfirmationDeps {
 		resource: string
 	): import('../journal-order.js').StoreOrderV1 | undefined;
 	kit: SettingsKit;
+}
+
+export interface Confirmations {
+	/** The kernel chain's last middleware: 7.2's steps 4 to 6, and the run a confirmation approved. */
+	gate: CommandMiddleware;
+	/**
+	 * `confirmation`, the id a call ran for (a slot's `cnf_`, a pending one's `ntf_`), and `origin`, the trace of the call
+	 * that made a run: set by the kernel alone and journaled, so a replay finds both (7.2).
+	 */
+	contextFields: ContextField[];
+	/** `palette-run`, `confirmation-get`, `confirmation-withdraw`, and `confirmation-group-act` (7.1, 10.2, 9.5). */
+	commands: ZodCommandDefinition[];
+	/** `prompt-settle`, in `BOOT_ONLY`. */
+	settle: ZodCommandDefinition;
+	/**
+	 * A replay's: a confirmed run it answered from its record, with its command and outcome, so the act's settle may
+	 * confirm the row it leaves pending, once, and no other (step 6's fifth round, 3; #1656).
+	 */
+	recorded(
+		confirmation: string,
+		command: string,
+		result: CommandResult,
+		origin?: string,
+		preDispatchRefusal?: true
+	): void;
+	/** Forget replay credits on a session reload (#1656). */
+	reset(): void;
+	/** The person's chain every write to a confirmation row takes: a read or an archive of one too (fifth round, 5). */
+	chain<T>(person: string, work: () => Promise<T>): Promise<T>;
+	/** `notification-act { answer }` on a confirmation (10.2): only a person's gesture reaches it. */
+	answer(
+		row: NotificationV1,
+		answer: 'confirm' | 'decline' | undefined,
+		context: CommandContext
+	): Promise<CommandResult>;
+	/** Whether `person` has a pending confirmation `match` selects (step 9's R14 at boot). */
+	pending(
+		person: string,
+		match: (row: StoredConfirmation) => boolean,
+		now: number
+	): Promise<boolean>;
+	/** End as `withdrawn` every pending confirmation `match` selects (R14 or person change); never opens the decline window. */
+	withdraw(
+		context: CommandContext,
+		match: (row: StoredConfirmation) => boolean,
+		person?: string
+	): Promise<number>;
+	/**
+	 * Raise a confirmation for any call, whether or not its command declares a `confirm_prompt`: phase 5's `ask` (its
+	 * 6.1), with its `group`. The call's own path decides where it waits, as for a declared one.
+	 */
+	ask(
+		name: string,
+		input: unknown,
+		context: CommandContext,
+		next: () => Promise<CommandResult>,
+		asked: AskedFor
+	): Promise<CommandResult>;
 }

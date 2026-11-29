@@ -330,6 +330,8 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			// and output tokens, which count toward the unit and never the turn's rounds.
 			const unit = message.unit;
 			let spent: { rounds: number; output: number } | undefined;
+			const maxRounds = run.limits?.iterations ?? MODEL_PORT_LIMITS.rounds;
+			const maxOutputTokens = run.limits?.outputTokens ?? MODEL_PORT_LIMITS.outputTokens;
 			if (unit !== undefined) {
 				const context = typeof unit === 'string' ? run.agent.composing(unit) : undefined;
 				if (typeof unit !== 'string' || context === undefined)
@@ -343,7 +345,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 					return refuse(id, 'The unit reached its limit of model rounds');
 				if (spent.output >= UNIT_LIMITS.outputTokens)
 					return refuse(id, 'The unit reached its limit of output tokens');
-			} else if (state.rounds >= MODEL_PORT_LIMITS.rounds) {
+			} else if (state.rounds >= maxRounds) {
 				refuse(id, 'The turn reached its limit of model rounds');
 				end(state, run, { state: 'stopped', stoppedBy: 'limit' });
 				return;
@@ -369,9 +371,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			const sent = JSON.parse(text) as Record<string, unknown>;
 			// 4.2: a missing `max_tokens` is set to the turn's output limit, and a larger one lowered to it.
 			const asked = sent.max_tokens;
-			const bound = spent
-				? UNIT_LIMITS.outputTokens - spent.output
-				: MODEL_PORT_LIMITS.outputTokens;
+			const bound = spent ? UNIT_LIMITS.outputTokens - spent.output : maxOutputTokens;
 			sent.max_tokens =
 				typeof asked === 'number' && Number.isFinite(asked) && asked > 0
 					? Math.min(Math.floor(asked), bound)
@@ -443,12 +443,14 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 		}
 		if (code) status = status >= 400 ? status : 502;
 		state.model.postMessage({ key: 'done', stream, status, ...(code ? { code } : {}) });
+		const maxInputTokens = run.limits?.inputTokens ?? MODEL_PORT_LIMITS.inputTokens;
+		const maxOutputTokens = run.limits?.outputTokens ?? MODEL_PORT_LIMITS.outputTokens;
+		const maxRounds = run.limits?.iterations ?? MODEL_PORT_LIMITS.rounds;
 		if (
 			state.run === run &&
 			state.live &&
-			(state.usage.inputTokens > MODEL_PORT_LIMITS.inputTokens ||
-				state.usage.outputTokens - state.unitOutput >
-					MODEL_PORT_LIMITS.outputTokens * MODEL_PORT_LIMITS.rounds ||
+			(state.usage.inputTokens > maxInputTokens ||
+				state.usage.outputTokens - state.unitOutput > maxOutputTokens * maxRounds ||
 				code === 'MODEL_STREAM_LIMIT')
 		) {
 			end(state, run, { state: 'stopped', stoppedBy: 'limit' });
@@ -617,6 +619,14 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 					? { attachments: plain(run.attachments) }
 					: {}),
 				provider: plain(run.provider),
+				...(run.limits
+					? {
+							limits: {
+								iterations: Math.max(1, run.limits.iterations - (run.spent?.rounds ?? 0)),
+								outputTokens: run.limits.outputTokens,
+							},
+						}
+					: {}),
 			});
 		},
 		subscribe(session, listener) {

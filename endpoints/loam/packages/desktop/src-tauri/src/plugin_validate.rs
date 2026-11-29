@@ -7,8 +7,8 @@
 //! Unicode case mappings in [`fold_bundle_path`] use Rust `str::to_lowercase` / `str::to_uppercase`
 //! (Unicode 18.0 in Rust 1.100.0, verified by `char::UNICODE_VERSION` in unit tests) together with
 //! `icu_normalizer` NFC/NFKC and `icu_properties` GeneralCategory (`Cc`, `Cf`, `L`, `N`).
-use crate::js_json::Json;
-use crate::plugin_manifest::{Approvals, AuthMode, PluginManifest, app_id, holds_null};
+use crate::js_json::{self, Json};
+use crate::plugin_manifest::{Approvals, AuthMode, PluginManifest, app_id, holds_null, plugin_id};
 use crate::plugin_schema::{
     format_key, valid_artifact_basename, valid_homepage, valid_semver, validate_schema_json,
 };
@@ -493,7 +493,7 @@ pub struct PackedAppSummary {
     pub built_paths: Vec<String>,
 }
 
-/// Validates a packed `app-manifest.json` buffer against Loam's `app-manifest.v3.json` profile
+/// Validates a packed `app-manifest.json` buffer against Loam's `app-manifest.v4.json` profile
 /// (amendment 4.4, rule 4) and extracts the metadata required for cross-app coherence checks and
 /// consent proposals.
 pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'static str> {
@@ -505,7 +505,7 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         return Err("app-manifest.json must be a JSON object");
     }
     let manifest_version = match root.get("manifest_version") {
-        Some(Json::Int(v @ 1..=3)) => *v,
+        Some(Json::Int(v @ 1..=4)) => *v,
         _ => return Err("unsupported manifest_version"),
     };
     if root.get("protocol") != Some(&Json::Int(1)) {
@@ -572,7 +572,8 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
         _ => return Err("invalid grants"),
     };
     // Refuse unpacked schema file references (`MANIFEST_NOT_PACKED`) and enforce versioned keys
-    // (`commands[].confirm_prompt` >= v2, `commands[].expose.apps` >= v3).
+    // (`commands[].confirm_prompt` >= v2, `commands[].expose.apps` >= v3, `agents` >= v4).
+    let mut agent_allowed_tools: HashSet<&str> = HashSet::new();
     if let Some(Json::Arr(items)) = root.get("commands") {
         for item in items {
             if matches!(item.get("input_schema"), Some(Json::Str(_)))
@@ -586,7 +587,21 @@ pub fn parse_packed_app_manifest(bytes: &[u8]) -> Result<PackedAppSummary, &'sta
             if manifest_version < 3 && item.get("expose").and_then(|e| e.get("apps")).is_some() {
                 return Err("commands[].expose.apps requires manifest_version = 3");
             }
+            if let Some(name) = item.get("name").and_then(Json::as_str)
+                && item.get("expose").and_then(|e| e.get("agent")) != Some(&Json::Bool(false))
+            {
+                agent_allowed_tools.insert(name);
+            }
         }
+    }
+    if let Some(agents_val) = root.get("agents") {
+        if manifest_version < 4 {
+            return Err("agents requires manifest_version = 4");
+        }
+        if kind == "mounted" {
+            return Err("mounted app forbids agents");
+        }
+        validate_packed_agents(agents_val, &agent_allowed_tools)?;
     }
     if let Some(cfg) = root.get("config")
         && matches!(cfg.get("schema"), Some(Json::Str(_)))
@@ -948,4 +963,344 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+fn hides_instructions(text: &str) -> bool {
+    let gc = CodePointMapData::<GeneralCategory>::new();
+    text.chars().any(|ch| {
+        if matches!(ch, '\n' | '\t') {
+            return false;
+        }
+        matches!(ch, '\u{2028}' | '\u{2029}')
+            || matches!(
+                gc.get(ch),
+                GeneralCategory::Control | GeneralCategory::Format
+            )
+    })
+}
+
+fn json_depth_exceeds(value: &Json, max_depth: usize) -> bool {
+    match value {
+        Json::Arr(items) => {
+            if max_depth == 0 {
+                return true;
+            }
+            items
+                .iter()
+                .any(|item| json_depth_exceeds(item, max_depth - 1))
+        }
+        Json::Obj(entries) => {
+            if max_depth == 0 {
+                return true;
+            }
+            entries
+                .iter()
+                .any(|(_, val)| json_depth_exceeds(val, max_depth - 1))
+        }
+        _ => false,
+    }
+}
+
+fn schema_declares_reserved_root_field(schema: &Json) -> bool {
+    fn walk(node: &Json, defs: Option<&Json>, visited_refs: &mut HashSet<String>) -> bool {
+        let Json::Obj(_) = node else {
+            return false;
+        };
+        if let Some(Json::Obj(props)) = node.get("properties")
+            && props
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), "sessionId" | "background"))
+        {
+            return true;
+        }
+        for combinator in ["allOf", "oneOf", "anyOf"] {
+            if let Some(Json::Arr(branches)) = node.get(combinator)
+                && branches
+                    .iter()
+                    .any(|branch| walk(branch, defs, visited_refs))
+            {
+                return true;
+            }
+        }
+        if let Some(reference) = node.get("$ref").and_then(Json::as_str)
+            && let Some(raw_name) = reference.strip_prefix("#/$defs/")
+            && let Some(defs_obj) = defs
+        {
+            let def_name = raw_name.replace("~1", "/").replace("~0", "~");
+            if let Some(target) = defs_obj.get(&def_name)
+                && visited_refs.insert(def_name)
+                && walk(target, defs, visited_refs)
+            {
+                return true;
+            }
+        }
+        false
+    }
+    let defs = schema.get("$defs");
+    let mut visited = HashSet::new();
+    walk(schema, defs, &mut visited)
+}
+
+fn validate_packed_agents(
+    agents_val: &Json,
+    allowed_tools: &HashSet<&str>,
+) -> Result<(), &'static str> {
+    let Json::Arr(agents) = agents_val else {
+        return Err("agents must be an array");
+    };
+    if agents.len() > 16 {
+        return Err("agents exceeds maximum of 16 entries");
+    }
+    let mut seen_ids = HashSet::new();
+    for agent in agents {
+        let Json::Obj(entries) = agent else {
+            return Err("agent entry must be an object");
+        };
+        for (key, _) in entries {
+            if !matches!(
+                key.as_str(),
+                "id" | "title"
+                    | "description"
+                    | "instructions"
+                    | "tools"
+                    | "input_schema"
+                    | "budget"
+            ) {
+                return Err("unknown key in agents entry");
+            }
+        }
+        let id = agent
+            .get("id")
+            .and_then(Json::as_str)
+            .filter(|s| plugin_id(s) && !matches!(*s, "copilot" | "main"))
+            .ok_or("invalid agents[].id")?;
+        if !seen_ids.insert(id) {
+            return Err("duplicate agents[].id");
+        }
+        let _title = agent
+            .get("title")
+            .and_then(Json::as_str)
+            .filter(|s| (1..=80).contains(&s.chars().count()) && !hides_text(s))
+            .ok_or("invalid agents[].title")?;
+        let _desc = agent
+            .get("description")
+            .and_then(Json::as_str)
+            .filter(|s| (1..=256).contains(&s.chars().count()) && !hides_text(s))
+            .ok_or("invalid agents[].description")?;
+        let _instructions = agent
+            .get("instructions")
+            .and_then(Json::as_str)
+            .filter(|s| (1..=8_192).contains(&s.chars().count()) && !hides_instructions(s))
+            .ok_or("invalid agents[].instructions")?;
+        let Some(Json::Arr(tools)) = agent.get("tools") else {
+            return Err("missing agents[].tools");
+        };
+        if tools.is_empty() || tools.len() > 32 {
+            return Err("agents[].tools must have 1 to 32 entries");
+        }
+        let mut seen_tools = HashSet::new();
+        for tool in tools {
+            let Some(name) = tool.as_str() else {
+                return Err("invalid agents[].tools entry");
+            };
+            if !seen_tools.insert(name) {
+                return Err("duplicate agents[].tools entry");
+            }
+            if !allowed_tools.contains(name) {
+                return Err("agents[].tools names an undeclared or non-agent command");
+            }
+        }
+        if let Some(schema) = agent.get("input_schema") {
+            if matches!(schema, Json::Str(_)) {
+                return Err("unpacked agents[].input_schema path");
+            }
+            if !matches!(schema, Json::Obj(_)) {
+                return Err("agents[].input_schema must be a JSON object");
+            }
+            if json_depth_exceeds(schema, 6) {
+                return Err("agents[].input_schema exceeds max depth");
+            }
+            if js_json::canonical(schema).len() > 16_384 {
+                return Err("agents[].input_schema exceeds 16384 serialized bytes");
+            }
+            if schema.get("type").and_then(Json::as_str) != Some("object") {
+                return Err("agents[].input_schema must declare type object");
+            }
+            if schema_declares_reserved_root_field(schema) {
+                return Err("agents[].input_schema declares reserved top-level key");
+            }
+        }
+        if let Some(budget) = agent.get("budget") {
+            let Json::Obj(budget_entries) = budget else {
+                return Err("agents[].budget must be an object");
+            };
+            for (k, v) in budget_entries {
+                let Some(Json::Int(n)) = Some(v) else {
+                    return Err("agents[].budget value must be an integer");
+                };
+                let ok = match k.as_str() {
+                    "calls" => (1..=20).contains(n),
+                    "rounds" => (1..=8).contains(n),
+                    "inputTokens" => (1_000..=250_000).contains(n),
+                    "outputTokens" => (256..=16_384).contains(n),
+                    "seconds" => (5..=300).contains(n),
+                    _ => return Err("unknown key in agents[].budget"),
+                };
+                if !ok {
+                    return Err("agents[].budget value out of bounds");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod v4_tests {
+    use super::*;
+
+    fn packed_v4_view(extra_agent: &str) -> String {
+        format!(
+            r#"{{
+                "manifest_version": 4,
+                "protocol": 1,
+                "plugin": {{
+                    "id": "demo",
+                    "title": "Demo",
+                    "version": "1.0.0",
+                    "description": "Demo view app",
+                    "kind": "view",
+                    "domains": ["demo"]
+                }},
+                "commands": [
+                    {{
+                        "name": "demo-read",
+                        "title": "Read",
+                        "description": "Read demo data",
+                        "mutation": false,
+                        "expose": {{ "agent": true }}
+                    }},
+                    {{
+                        "name": "demo-hidden",
+                        "title": "Hidden",
+                        "description": "Hidden from agents",
+                        "mutation": false,
+                        "expose": {{ "agent": false }}
+                    }}
+                ],
+                "agents": [{extra_agent}]
+            }}"#
+        )
+    }
+
+    #[test]
+    fn accepts_packed_v4_view_app_with_specialist() {
+        let json = packed_v4_view(
+            r#"{
+                "id": "demo-auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-read.\nBe concise.",
+                "tools": ["demo-read"],
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "goal": { "type": "string" } }
+                },
+                "budget": { "calls": 3, "rounds": 2, "seconds": 30 }
+            }"#,
+        );
+        let summary = parse_packed_app_manifest(json.as_bytes()).expect("valid v4 view manifest");
+        assert_eq!(summary.id, "demo");
+        assert_eq!(summary.kind, "view");
+
+        // Exact 16,384-byte serialized input_schema is accepted; 16,385 bytes is refused.
+        let prefix = r#"{"properties":{"pad":{"description":""#;
+        let suffix = r#"","type":"string"}},"type":"object"}"#;
+        let exact_pad = "a".repeat(16_384 - prefix.len() - suffix.len());
+        let at_limit = packed_v4_view(&format!(
+            r#"{{
+                "id": "demo-auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-read.",
+                "tools": ["demo-read"],
+                "input_schema": {prefix}{exact_pad}{suffix}
+            }}"#
+        ));
+        assert!(parse_packed_app_manifest(at_limit.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn refuses_v4_specialist_violations() {
+        let unpacked = packed_v4_view(
+            r#"{
+                "id": "auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-read.",
+                "tools": ["demo-read"],
+                "input_schema": "schemas/auditor.json"
+            }"#,
+        );
+        assert!(parse_packed_app_manifest(unpacked.as_bytes()).is_err());
+
+        let hidden_tool = packed_v4_view(
+            r#"{
+                "id": "auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-hidden.",
+                "tools": ["demo-hidden"]
+            }"#,
+        );
+        assert!(parse_packed_app_manifest(hidden_tool.as_bytes()).is_err());
+
+        let reserved_all_of = packed_v4_view(
+            r#"{
+                "id": "auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-read.",
+                "tools": ["demo-read"],
+                "input_schema": {
+                    "type": "object",
+                    "allOf": [{ "properties": { "sessionId": { "type": "string" } } }]
+                }
+            }"#,
+        );
+        assert!(parse_packed_app_manifest(reserved_all_of.as_bytes()).is_err());
+
+        let reserved_escaped_ref = packed_v4_view(
+            r##"{
+                "id": "auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-read.",
+                "tools": ["demo-read"],
+                "input_schema": {
+                    "type": "object",
+                    "$defs": {
+                        "a/b~c": { "properties": { "sessionId": { "type": "string" } } }
+                    },
+                    "allOf": [{ "$ref": "#/$defs/a~1b~0c" }]
+                }
+            }"##,
+        );
+        assert!(parse_packed_app_manifest(reserved_escaped_ref.as_bytes()).is_err());
+
+        let prefix = r#"{"properties":{"pad":{"description":""#;
+        let suffix = r#"","type":"string"}},"type":"object"}"#;
+        let over_pad = "a".repeat(16_385 - prefix.len() - suffix.len());
+        let over_limit = packed_v4_view(&format!(
+            r#"{{
+                "id": "auditor",
+                "title": "Auditor",
+                "description": "Checks demo items",
+                "instructions": "Use demo-read.",
+                "tools": ["demo-read"],
+                "input_schema": {prefix}{over_pad}{suffix}
+            }}"#
+        ));
+        assert!(parse_packed_app_manifest(over_limit.as_bytes()).is_err());
+    }
 }

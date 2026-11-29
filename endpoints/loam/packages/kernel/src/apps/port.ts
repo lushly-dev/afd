@@ -6,7 +6,7 @@
  */
 
 import { type Actor, type CommandResult, failure } from '@lushly-dev/afd-core';
-import type { ManifestV3 } from '@lushly-dev/loam-manifest';
+import type { ManifestV4 } from '@lushly-dev/loam-manifest';
 import type { AppDefinitionV1, LoamClientV1, OverlayResultV1, ScopeV1 } from '@lushly-dev/loam-sdk';
 import { ADMISSION, type AdmissionV1 } from '../call-grant.js';
 import type { KernelCallFields } from '../context-fields.js';
@@ -38,7 +38,7 @@ export type AppCallOptions = CallOptions & { level?: unknown; scope?: unknown };
 
 export interface AppPortOptions {
 	record: AppRecord;
-	manifest: ManifestV3;
+	manifest: ManifestV4;
 	config: Readonly<Record<string, unknown>>;
 	packageUrl: string;
 	host: AppsHost;

@@ -1047,8 +1047,8 @@ describe('P2-E13: E2: the host context', () => {
 		);
 		const parsed = McpUiInitializeResultSchema.parse(result);
 		expect(parsed.protocolVersion).toBe('2026-01-26');
-		// `"<kernel interface>"` (phase 1 specification, 6.2): interface 6 from phase 5's step 10.
-		expect(parsed.hostInfo).toEqual({ name: 'loam', version: '6' });
+		// `"<kernel interface>"` (phase 1 specification, 6.2): interface 7 from phase 5's step 11a.
+		expect(parsed.hostInfo).toEqual({ name: 'loam', version: '7' });
 		expect(parsed.hostCapabilities).toEqual({
 			serverTools: {},
 			serverResources: {},

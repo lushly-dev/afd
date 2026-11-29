@@ -355,7 +355,7 @@ describe("P3-E7: line 0, the gate's lists and the actor on every path (step 1)",
 		// The signed-out commands run with no session.
 		expect((await kernel.call('scope-get', {})).success).toBe(true);
 		expect((await kernel.call('shell-info-get', {})).data).toMatchObject({
-			kernelInterface: 6,
+			kernelInterface: 7,
 			identity: { mode: 'provider', organization: 'acme' },
 		});
 		// Signed out, `workspace-get` names the workspace and no person: its `updatedBy` would (review I7).

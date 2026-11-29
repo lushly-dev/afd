@@ -77,6 +77,8 @@ export interface CopilotRuntimeV1 {
 			text: string;
 			attachments?: ReadonlyArray<AttachedContentV1>;
 			tools: ReadonlyArray<ToolDescriptorV1>;
+			/** Effective turn loop limits from the kernel's `copilot.turn` settings (4.4, 9.5). */
+			limits?: { iterations?: number; outputTokens?: number };
 		},
 		ports: { agent: AgentPortV1; model: ModelPortV1; signal: AbortSignal }
 	): AsyncIterable<AgUiEventV1>;

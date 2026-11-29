@@ -10,19 +10,26 @@ import {
 	SERVED_GRANTS_V2,
 	SHELL_RESERVED_CHORDS_V1,
 } from './catalogs.js';
-import { type Finding, needsInput } from './core-rules.js';
+import { type Finding, inputSchemaProblem, needsInput } from './core-rules.js';
 import { documentRules } from './document-rules.js';
 import { experimentRules } from './experiments.js';
 import { keyOf, valueAt } from './pointers.js';
 import { settingRules } from './settings.js';
-import type { ManifestRefusalCode, ManifestV3 } from './types.js';
+import type { ManifestRefusalCode, ManifestV4 } from './types.js';
 
-type Ui = NonNullable<ManifestV3['ui']>;
+type Ui = NonNullable<ManifestV4['ui']>;
 type Surfaces = NonNullable<Ui['surfaces']>;
 
 const SERVED_GRANTS = SERVED_GRANTS_V2;
 /** A control character, or a bidirectional formatting one, which can reorder what a person reads. */
 const CONTROL = /[\p{Cc}\p{Bidi_Control}]/u;
+/** Specialist title/description: no control, format, or bidirectional formatting characters (9.5). */
+const SPECIALIST_TEXT_FORBIDDEN = /[\p{Cc}\p{Cf}\p{Bidi_Control}]/u;
+/** Specialist instructions: allow newline and tab, forbid other Cc, Cf, and Bidi_Control (9.5). */
+const SPECIALIST_INSTRUCTIONS_FORBIDDEN = /(?:[\p{Cf}\p{Bidi_Control}]|(?![\n\t])\p{Cc})/u;
+const SPECIALIST_SCHEMA_MAX_BYTES = 16_384;
+const SPECIALIST_SCHEMA_MAX_DEPTH = 6;
+const SPECIALIST_RESERVED_INPUT_FIELDS = ['sessionId', 'background'] as const;
 /** Reserved by the HTML standard, though each has a hyphen. */
 const RESERVED_ELEMENTS = new Set([
 	'annotation-xml',
@@ -97,6 +104,12 @@ export const VERSION_TWO_KEYS: readonly VersionKey[] = [
  */
 export const VERSION_THREE_KEYS: readonly VersionKey[] = [{ pointer: '/commands/*/expose/apps' }];
 
+/**
+ * The keys only a version 4 manifest may hold (phase 5 specification, 9.5): top-level `agents`.
+ * `manifest-version-keys` refuses it under `manifest_version` 1, 2 or 3.
+ */
+export const VERSION_FOUR_KEYS: readonly VersionKey[] = [{ pointer: '/agents' }];
+
 /** The concrete pointers of `key` a document holds: one at most, or one per item where the key has a `*`. */
 const heldAt = (document: unknown, key: VersionKey): string[] => {
 	const star = key.pointer.indexOf('/*/');
@@ -127,6 +140,18 @@ const describeKey = (key: VersionKey): string =>
  */
 export function versionKeyFindings(document: unknown): Finding[] {
 	const version = valueAt(document, '/manifest_version');
+	// Version 4's keys under version 1, 2 or 3 (phase 5 specification, 9.5).
+	const four =
+		version === 1 || version === 2 || version === 3
+			? VERSION_FOUR_KEYS.flatMap((key) =>
+					heldAt(document, key).map((pointer) => ({
+						code: 'MANIFEST_SURFACE_UNAVAILABLE' as const,
+						pointer,
+						message: `${describeKey({ ...key, pointer })} is a key of version 4, and this manifest says \`manifest_version = ${version}\`.`,
+						suggestion: 'Set manifest_version = 4.',
+					}))
+				)
+			: [];
 	// Version 3's keys under version 1 or 2 (phase 5 specification, 9.1), each told the version that holds it.
 	const three =
 		version === 1 || version === 2
@@ -139,7 +164,7 @@ export function versionKeyFindings(document: unknown): Finding[] {
 					}))
 				)
 			: [];
-	if (version !== 1) return three;
+	if (version !== 1) return [...three, ...four];
 	// Each place a key of version 2 is held, a command's `confirm_prompt` among them (step 6), and a keybinding's
 	// sequence or `when` (step 7).
 	const keys = VERSION_TWO_KEYS.flatMap((key) =>
@@ -153,6 +178,7 @@ export function versionKeyFindings(document: unknown): Finding[] {
 			suggestion: 'Set manifest_version = 2.',
 		})),
 		...three,
+		...four,
 	];
 }
 
@@ -181,11 +207,11 @@ export function versionTwoKeybindings(document: unknown): Array<{ pointer: strin
  * until the step that served it (phase 2 specification, 16, step 3); step 11 served the last, `ui.new`, and
  * took that list and its loop away with it, so a later key arrives with a manifest version of its own.
  */
-function versionRules(manifest: ManifestV3, found: Findings): void {
+function versionRules(manifest: ManifestV4, found: Findings): void {
 	found.refusals.push(...versionKeyFindings(manifest));
 }
 
-function packedRules(manifest: ManifestV3, found: Findings): void {
+function packedRules(manifest: ManifestV4, found: Findings): void {
 	const refuse = (pointer: string): void => {
 		found.refuse(
 			'MANIFEST_NOT_PACKED',
@@ -202,9 +228,12 @@ function packedRules(manifest: ManifestV3, found: Findings): void {
 	(manifest.ui?.documents ?? []).forEach((type, index) => {
 		if (typeof type.content_schema === 'string') refuse(`/ui/documents/${index}/content_schema`);
 	});
+	(manifest.agents ?? []).forEach((agent, index) => {
+		if (typeof agent.input_schema === 'string') refuse(`/agents/${index}/input_schema`);
+	});
 }
 
-function identityRules(manifest: ManifestV3, found: Findings): void {
+function identityRules(manifest: ManifestV4, found: Findings): void {
 	const { id, domains } = manifest.plugin;
 	if (domains.length !== 1 || domains[0] !== id) {
 		found.refuse(
@@ -225,7 +254,7 @@ function identityRules(manifest: ManifestV3, found: Findings): void {
 	}
 }
 
-function grantRules(manifest: ManifestV3, found: Findings): void {
+function grantRules(manifest: ManifestV4, found: Findings): void {
 	const grants = manifest.grants ?? [];
 	const calls = manifest.calls ?? [];
 	if (manifest.plugin.kind === 'mounted') {
@@ -306,7 +335,7 @@ function grantRules(manifest: ManifestV3, found: Findings): void {
 	});
 }
 
-function toolMetaRules(manifest: ManifestV3, found: Findings): void {
+function toolMetaRules(manifest: ManifestV4, found: Findings): void {
 	const resources = new Set((manifest.ui?.resources ?? []).map((resource) => resource.uri));
 	(manifest.commands ?? []).forEach((command, index) => {
 		const meta = (command.tool_meta ?? {}) as Record<string, unknown>;
@@ -332,7 +361,7 @@ function toolMetaRules(manifest: ManifestV3, found: Findings): void {
 	});
 }
 
-function resourceRules(manifest: ManifestV3, found: Findings): void {
+function resourceRules(manifest: ManifestV4, found: Findings): void {
 	const resources = manifest.ui?.resources ?? [];
 	const prefix = `ui://${manifest.plugin.id}/`;
 	const seen = new Set<string>();
@@ -373,7 +402,7 @@ function resourceRules(manifest: ManifestV3, found: Findings): void {
 	});
 }
 
-function surfaceRules(manifest: ManifestV3, found: Findings): void {
+function surfaceRules(manifest: ManifestV4, found: Findings): void {
 	const surfaces = manifest.ui?.surfaces;
 	if (!surfaces) return;
 	const { kind } = manifest.plugin;
@@ -499,7 +528,7 @@ function elementRules(surfaces: Surfaces, found: Findings): void {
 	});
 }
 
-function commandRules(manifest: ManifestV3, surfaces: Surfaces, found: Findings): void {
+function commandRules(manifest: ManifestV4, surfaces: Surfaces, found: Findings): void {
 	const declared = new Set((manifest.commands ?? []).map((command) => command.name));
 	const check = (command: string | undefined, pointer: string): void => {
 		if (command !== undefined && !declared.has(command)) {
@@ -569,7 +598,7 @@ function chordRules(surfaces: Surfaces, found: Findings): void {
 	});
 }
 
-function layoutRules(manifest: ManifestV3, found: Findings): void {
+function layoutRules(manifest: ManifestV4, found: Findings): void {
 	const layout = manifest.ui?.layout;
 	if (!layout) return;
 	const bound = (
@@ -593,7 +622,7 @@ function layoutRules(manifest: ManifestV3, found: Findings): void {
 	bound(layout.panel?.height, '/ui/layout/panel/height', panel.min);
 }
 
-function compositionRules(manifest: ManifestV3, found: Findings): void {
+function compositionRules(manifest: ManifestV4, found: Findings): void {
 	(manifest.ui?.compositions ?? []).forEach((name, index) => {
 		if (name !== 'list-detail') return;
 		const surfaces = manifest.ui?.surfaces;
@@ -609,7 +638,7 @@ function compositionRules(manifest: ManifestV3, found: Findings): void {
 }
 
 /** `text` over Loam's own display keys, which reach a person's screen as the core's do. */
-function textRules(manifest: ManifestV3, found: Findings): void {
+function textRules(manifest: ManifestV4, found: Findings): void {
 	const add = (pointer: string, value: string | undefined): void => {
 		if (value !== undefined && CONTROL.test(value)) {
 			found.refuse(
@@ -655,7 +684,7 @@ function textRules(manifest: ManifestV3, found: Findings): void {
  * `app.resource_keys` (phase 2 specification, 8.3): each names a declared command and a property of its
  * input schema; the app needs the `store` grant, whose keys they are; a mounted app has no store.
  */
-function resourceKeyRules(manifest: ManifestV3, found: Findings): void {
+function resourceKeyRules(manifest: ManifestV4, found: Findings): void {
 	const keys = manifest.app?.resource_keys;
 	if (keys === undefined) return;
 	const pointer = '/app/resource_keys';
@@ -705,7 +734,7 @@ function resourceKeyRules(manifest: ManifestV3, found: Findings): void {
  * levels include `project`, since it runs at a project's scope with `{}` and outside any surface. A mounted
  * app's commands are unknown until discovery, so it has none. One refusal, the first that applies.
  */
-function summaryRules(manifest: ManifestV3, found: Findings): void {
+function summaryRules(manifest: ManifestV4, found: Findings): void {
 	const command = manifest.ui?.project_summary?.command;
 	if (command === undefined) return;
 	const declared = manifest.commands?.find((candidate) => candidate.name === command);
@@ -740,7 +769,7 @@ function summaryRules(manifest: ManifestV3, found: Findings): void {
  * `sidebar` element, or a view app's `main` resource. Anything else, and every mounted app's, is undefined.
  */
 export function accountSurfaceOf(
-	manifest: ManifestV3,
+	manifest: ManifestV4,
 	surface: string
 ): { element: string } | { resource: string } | undefined {
 	const surfaces = manifest.ui?.surfaces;
@@ -766,7 +795,7 @@ export function accountSurfaceOf(
  * section does; each `surface` one the app declares that shows something; each id once. The limit of two is the
  * schema's `maxItems`, which `refusal-map.ts` refuses as `MANIFEST_ACCOUNT_LIMIT`; titles are `textRules`'.
  */
-function accountRules(manifest: ManifestV3, found: Findings): void {
+function accountRules(manifest: ManifestV4, found: Findings): void {
 	const sections = manifest.ui?.account;
 	if (sections === undefined) return;
 	// The key itself, empty or not: a mounted manifest has no account section to declare.
@@ -818,7 +847,7 @@ function accountRules(manifest: ManifestV3, found: Findings): void {
  * command of this manifest that needs no input, since New calls it with `{}` as the person, in levels the app
  * takes. A mounted manifest declares none: its commands are unknown until discovery, as for its types.
  */
-function newRules(manifest: ManifestV3, found: Findings): void {
+function newRules(manifest: ManifestV4, found: Findings): void {
 	const entries = manifest.ui?.new ?? [];
 	if (entries.length === 0) return;
 	if (manifest.plugin.kind === 'mounted') {
@@ -864,7 +893,7 @@ function newRules(manifest: ManifestV3, found: Findings): void {
  * `confirm` is the shell's word (phase 4 specification, 7.2): a command that declares a `confirm_prompt` may not take an
  * input of that name, so `confirm: true` is always refused naming `confirmation-get`, and never reads as an answer.
  */
-function confirmRules(manifest: ManifestV3, found: Findings): void {
+function confirmRules(manifest: ManifestV4, found: Findings): void {
 	(manifest.commands ?? []).forEach((command, index) => {
 		if ((command as { confirm_prompt?: unknown }).confirm_prompt === undefined) return;
 		const properties =
@@ -881,8 +910,174 @@ function confirmRules(manifest: ManifestV3, found: Findings): void {
 	});
 }
 
+/** Whether a JSON value nests past `limit`, non-recursively. */
+function deeperThan(value: unknown, limit: number): boolean {
+	const stack: Array<[unknown, number]> = [[value, 1]];
+	while (stack.length > 0) {
+		const [item, depth] = stack.pop() as [unknown, number];
+		if (typeof item !== 'object' || item === null) continue;
+		if (depth > limit) return true;
+		for (const child of Object.values(item)) stack.push([child, depth + 1]);
+	}
+	return false;
+}
+
+/** Manifest v4 `[[agents]]` rules (phase 5 specification, 9.5). */
+function agentRules(manifest: ManifestV4, found: Findings): void {
+	const agents = manifest.agents;
+	if (agents === undefined) return;
+	if (manifest.plugin.kind === 'mounted') {
+		found.refuse(
+			'MANIFEST_AGENTS_MOUNTED_FORBIDDEN',
+			'/agents',
+			'A mounted app cannot declare specialists under `[[agents]]`.',
+			'Remove `[[agents]]`, or move the specialist into a `native` or `view` app.'
+		);
+		return;
+	}
+	const allowedTools = new Set(
+		(manifest.commands ?? [])
+			.filter((command) => command.expose?.agent !== false)
+			.map((command) => command.name)
+	);
+	const seenIds = new Set<string>();
+	agents.forEach((agent, index) => {
+		const base = `/agents/${index}`;
+		if (seenIds.has(agent.id)) {
+			found.refuse(
+				'MANIFEST_DUPLICATE',
+				`${base}/id`,
+				`Specialist id \`${agent.id}\` is declared more than once.`,
+				'Give each specialist in `[[agents]]` a unique `id`.'
+			);
+		} else {
+			seenIds.add(agent.id);
+		}
+		if (SPECIALIST_TEXT_FORBIDDEN.test(agent.title)) {
+			found.refuse(
+				'MANIFEST_TEXT_INVALID',
+				`${base}/title`,
+				'A specialist `title` cannot hold control, format, or bidirectional characters.',
+				'Remove control, format, and bidirectional characters from `title`.'
+			);
+		}
+		if (SPECIALIST_TEXT_FORBIDDEN.test(agent.description)) {
+			found.refuse(
+				'MANIFEST_TEXT_INVALID',
+				`${base}/description`,
+				'A specialist `description` cannot hold control, format, or bidirectional characters.',
+				'Remove control, format, and bidirectional characters from `description`.'
+			);
+		}
+		if (SPECIALIST_INSTRUCTIONS_FORBIDDEN.test(agent.instructions)) {
+			found.refuse(
+				'MANIFEST_TEXT_INVALID',
+				`${base}/instructions`,
+				'Specialist `instructions` may hold only printable text, newlines, and tabs (no other control, format, or bidirectional characters).',
+				'Remove disallowed control, format, and bidirectional characters from `instructions`.'
+			);
+		}
+		agent.tools.forEach((tool, toolIndex) => {
+			if (!allowedTools.has(tool)) {
+				found.refuse(
+					'MANIFEST_SPECIALIST_TOOL_INVALID',
+					`${base}/tools/${toolIndex}`,
+					`Specialist \`${agent.id}\` names tool \`${tool}\`, which is not an agent-exposed command declared in this manifest.`,
+					'List only `[[commands]]` names declared in this manifest whose `expose.agent` is not `false`.'
+				);
+			}
+		});
+		if (agent.input_schema !== undefined && typeof agent.input_schema !== 'string') {
+			const schemaPointer = `${base}/input_schema`;
+			if (deeperThan(agent.input_schema, SPECIALIST_SCHEMA_MAX_DEPTH)) {
+				found.refuse(
+					'MANIFEST_INPUT_SCHEMA_INVALID',
+					schemaPointer,
+					`Specialist \`input_schema\` nests deeper than ${SPECIALIST_SCHEMA_MAX_DEPTH} levels.`,
+					`Flatten \`input_schema\` so its nesting depth is at most ${SPECIALIST_SCHEMA_MAX_DEPTH}.`
+				);
+			} else {
+				const bytes = new TextEncoder().encode(JSON.stringify(agent.input_schema)).byteLength;
+				if (bytes > SPECIALIST_SCHEMA_MAX_BYTES) {
+					found.refuse(
+						'MANIFEST_INPUT_SCHEMA_INVALID',
+						schemaPointer,
+						`Specialist \`input_schema\` is ${bytes} bytes serialized; the limit is ${SPECIALIST_SCHEMA_MAX_BYTES} bytes.`,
+						'Keep the specialist `input_schema` within 16 KiB.'
+					);
+				} else {
+					const problem = inputSchemaProblem(agent.input_schema);
+					if (problem) {
+						found.refuse(
+							'MANIFEST_INPUT_SCHEMA_INVALID',
+							schemaPointer,
+							`Specialist \`input_schema\` is invalid: ${problem[0]}.`,
+							problem[1] ?? 'Provide a valid JSON Schema with `type: "object"`.'
+						);
+					} else {
+						for (const hit of findRootReservedInputFields(
+							agent.input_schema as Record<string, unknown>,
+							schemaPointer
+						)) {
+							found.refuse(
+								'MANIFEST_INPUT_SCHEMA_INVALID',
+								hit.pointer,
+								`Specialist \`input_schema\` cannot declare top-level property \`${hit.field}\`: it is reserved by the delegation runner.`,
+								`Rename \`${hit.field}\` in \`agents[${index}].input_schema\`.`
+							);
+						}
+					}
+				}
+			}
+		}
+	});
+}
+
+function findRootReservedInputFields(
+	schema: Record<string, unknown>,
+	rootPointer: string
+): Array<{ field: string; pointer: string }> {
+	const found: Array<{ field: string; pointer: string }> = [];
+	const seen = new Set<string>();
+	const defs =
+		typeof schema.$defs === 'object' && schema.$defs !== null && !Array.isArray(schema.$defs)
+			? (schema.$defs as Record<string, unknown>)
+			: undefined;
+	const visitedRefs = new Set<string>();
+	const walk = (node: unknown, pointer: string): void => {
+		if (typeof node !== 'object' || node === null || Array.isArray(node)) return;
+		const obj = node as Record<string, unknown>;
+		const properties = obj.properties;
+		if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+			for (const reserved of SPECIALIST_RESERVED_INPUT_FIELDS) {
+				if (Object.hasOwn(properties, reserved) && !seen.has(reserved)) {
+					seen.add(reserved);
+					found.push({ field: reserved, pointer: `${pointer}/properties/${reserved}` });
+				}
+			}
+		}
+		for (const combinator of ['allOf', 'oneOf', 'anyOf'] as const) {
+			const branches = obj[combinator];
+			if (!Array.isArray(branches)) continue;
+			branches.forEach((branch, branchIndex) => {
+				walk(branch, `${pointer}/${combinator}/${branchIndex}`);
+			});
+		}
+		if (typeof obj.$ref === 'string' && obj.$ref.startsWith('#/$defs/') && defs) {
+			const rawRef = obj.$ref.slice('#/$defs/'.length);
+			const defName = rawRef.replaceAll('~1', '/').replaceAll('~0', '~');
+			if (!visitedRefs.has(defName) && Object.hasOwn(defs, defName)) {
+				visitedRefs.add(defName);
+				walk(defs[defName], `${rootPointer}/$defs/${rawRef}`);
+			}
+		}
+	};
+	walk(schema, rootPointer);
+	return found;
+}
+
 /** Loam's rules, for a manifest that passed the schema. */
-export function loamRules(manifest: ManifestV3): { refusals: Finding[]; warnings: Finding[] } {
+export function loamRules(manifest: ManifestV4): { refusals: Finding[]; warnings: Finding[] } {
 	const found = new Findings();
 	versionRules(manifest, found);
 	packedRules(manifest, found);
@@ -902,5 +1097,6 @@ export function loamRules(manifest: ManifestV3): { refusals: Finding[]; warnings
 	documentRules(manifest, found.refuse.bind(found), elementCheck(found));
 	textRules(manifest, found);
 	confirmRules(manifest, found);
+	agentRules(manifest, found);
 	return found;
 }

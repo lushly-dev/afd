@@ -97,7 +97,13 @@ import { landsInInbox, type OverlayOwner, SHELL } from '../overlays/store.js';
 import type { Confirmations } from '../settings/confirmations.js';
 import { overBound } from '../settings/input-bound.js';
 import type { ActionVerdict } from '../settings/notifications.js';
-import { badCaller, confirmPromptFor, copilotPartsOf, genericAskedFor } from './copilot-wiring.js';
+import {
+	badCaller,
+	confirmPromptFor,
+	copilotPartsOf,
+	genericAskedFor,
+	heldByOf,
+} from './copilot-wiring.js';
 import { createJournalWrappers, type JournalWrappers } from './journal-wrappers.js';
 import { createLocalWorkspaceCommands } from './local-workspace-commands.js';
 import { createMountedApprovals } from './mounted-approvals.js';
@@ -652,8 +658,9 @@ export async function createLateParts(
 	});
 	// Made after a disposal, it reads nothing (the fifth round's 1).
 	if (deps.disposed?.()) settings.stop();
-	// The workspace's `loam.limits` read into the limits the kernel has enforced since boot (phase 4's section 11).
+	// The workspace's `loam.limits` and `copilot.turn` read into the limits enforced since boot (4.4 / 9.5 / 11).
 	await settings.readLimits();
+	await settings.readCopilotLimits();
 	endIfDisposed();
 	const keybindingCommands = createKeybindingCommands({
 		...(deps.keybindings ? { keybindings: deps.keybindings } : {}),
@@ -858,6 +865,7 @@ export async function createLateParts(
 			// Phase 5's `ask` of a command that declares none (its 6.1, 6.2), in the shell's words.
 			genericAsked: (command, enforced) =>
 				genericAskedFor(definitionOf(command), deps.apps().owners.get(command)?.instance, enforced),
+			heldBy: (command) => heldByOf(command, definitionOf(command), deps.apps()),
 			// Approval health and the copilot's waiting turn (phase 5's 6.3, 3.5).
 			observe: (event, row, replacedBy) => copilot.observe(event, row, replacedBy),
 			suggestions: copilot.suggestions,
@@ -985,7 +993,11 @@ export async function createLateParts(
 			provider,
 			person: () => shellPerson() ?? (provider ? undefined : 'local'),
 			ready: () => tabSyncReady && !deps.disposed?.(),
-			readLimits: () => (settings as Settings).readLimits(),
+			readLimits: () =>
+				Promise.all([
+					(settings as Settings).readLimits(),
+					(settings as Settings).readCopilotLimits(),
+				]).then(([a, b]) => a || b),
 			readOverrides: () => (settings as Settings).readOverrides(),
 			refreshExperiments: async () => {
 				const changed = await (experiments as Experiments).refresh();

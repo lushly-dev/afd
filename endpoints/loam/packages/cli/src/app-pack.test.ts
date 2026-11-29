@@ -211,4 +211,78 @@ path = "dist/main.html"
 		expect(readdirSync(other).sort()).toEqual(['app-manifest.json', 'keep.txt']);
 		expect(existsSync(join(dir, 'loam-app.toml'))).toBe(true);
 	});
+
+	it('inlines relative agents[].input_schema in v4 manifests and refuses escape or invalid schemas', async () => {
+		const dir = await builtNative();
+		const manifestPath = join(dir, 'loam-app.toml');
+		const baseToml = (await readFile(manifestPath, 'utf8')).replace(
+			'manifest_version = 1',
+			'manifest_version = 4'
+		);
+		const specialistBlock = (schemaPath: string) =>
+			`${baseToml}\n[[agents]]\nid = "analyst"\ntitle = "Demo Analyst"\ndescription = "Runs demo-ping."\ninstructions = "Call demo-ping."\ntools = ["demo-ping"]\ninput_schema = ${JSON.stringify(schemaPath)}\n`;
+
+		await write(
+			dir,
+			'schemas/analyst.input.json',
+			JSON.stringify({
+				type: 'object',
+				properties: { topic: { type: 'string', maxLength: 80 } },
+				required: ['topic'],
+				additionalProperties: false,
+			})
+		);
+		await writeFile(manifestPath, specialistBlock('schemas/analyst.input.json'));
+		const packed = await appPack({ dir, out: join(dir, 'dist/package') });
+		expect(packed.report.refusals).toEqual([]);
+		const written = JSON.parse(
+			await readFile(join(dir, 'dist/package/app-manifest.json'), 'utf8')
+		) as { agents?: Array<{ id: string; input_schema?: unknown }> };
+		expect(written.agents?.[0]?.input_schema).toEqual({
+			type: 'object',
+			properties: { topic: { type: 'string', maxLength: 80 } },
+			required: ['topic'],
+			additionalProperties: false,
+		});
+
+		// Path escape refused.
+		await writeFile(manifestPath, specialistBlock('../outside.json'));
+		const escaped = await appPack({ dir, out: join(dir, 'dist/package') });
+		expect(escaped.report.refusals[0]).toMatchObject({
+			code: 'MANIFEST_PATH_ESCAPE',
+			key: 'agents[0].input_schema',
+		});
+
+		// Reserved field (`sessionId`) refused after inlining.
+		await write(
+			dir,
+			'schemas/analyst.input.json',
+			JSON.stringify({
+				type: 'object',
+				properties: { sessionId: { type: 'string' } },
+				additionalProperties: false,
+			})
+		);
+		await writeFile(manifestPath, specialistBlock('schemas/analyst.input.json'));
+		const reserved = await appPack({ dir, out: join(dir, 'dist/package') });
+		expect(reserved.report.refusals[0]).toMatchObject({
+			code: 'MANIFEST_INPUT_SCHEMA_INVALID',
+			key: 'agents[0].input_schema.properties.sessionId',
+		});
+
+		// Oversized (> 16 KiB) schema refused after inlining.
+		await write(
+			dir,
+			'schemas/analyst.input.json',
+			JSON.stringify({
+				type: 'object',
+				properties: { pad: { type: 'string', description: 'x'.repeat(17_000) } },
+			})
+		);
+		const huge = await appPack({ dir, out: join(dir, 'dist/package') });
+		expect(huge.report.refusals[0]).toMatchObject({
+			code: 'MANIFEST_INPUT_SCHEMA_INVALID',
+			key: 'agents[0].input_schema',
+		});
+	});
 });

@@ -16,6 +16,17 @@ import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
 import type { KnownSectionV1, StoredSettingV1 } from './setting-rules.js';
 
+/** Resolved workspace `copilot.turn.*` limits (phase 5 spec 4.4 / 9.5). */
+export interface CopilotTurnLimitsSettingV1 {
+	calls: number;
+	iterations: number;
+	seconds: number;
+	inputTokens: number;
+	outputTokens: number;
+	units: number;
+	delegations: number;
+}
+
 /**
  * A shared row of the `setting` table (3.4): `<workspace>/<section>/workspace` or `<workspace>/<section>/project/<project
  * id>`, keyed by workspace since phase 4's step 10 (R1, #1614), so two workspaces in one browser's store never share a
@@ -123,6 +134,10 @@ export interface Settings {
 	refusesAgent(name: string, input: unknown): boolean;
 	/** Read workspace `loam.limits` into the kernel's limits (section 11, #2108); returns true when enforced values changed. */
 	readLimits(): Promise<boolean>;
+	/** Read workspace `copilot.turn` limits from the store (phase 5 specification, 4.4 and 9.5); returns true when values changed. */
+	readCopilotLimits(): Promise<boolean>;
+	/** Current enforced workspace `copilot.turn` limits (4.4 / 9.5). */
+	copilotTurnLimits(): CopilotTurnLimitsSettingV1;
 	/** Read the person's `loam.keybindings.overrides` into the kernel's keybindings (8.3, #2108). */
 	readOverrides(): Promise<boolean>;
 	/** The kernel is disposed: the overrides' retry and any read in flight end (the third round's improvement). */

@@ -18,9 +18,10 @@ import type {
 	BootProjectionV2,
 	IdentityV1,
 	ManifestRefusal,
-	ManifestV3,
+	ManifestV4,
 	ProjectionMountedV1,
 	ProjectionV4,
+	SpecialistBudgetV1,
 } from '@lushly-dev/loam-manifest';
 import type {
 	AppDefinitionV1,
@@ -66,7 +67,7 @@ export type {
 };
 
 /** Current kernel interface version reported by `kernel.version` and `shell-info-get`. */
-export const KERNEL_INTERFACE_VERSION = 6;
+export const KERNEL_INTERFACE_VERSION = 7;
 
 export interface LoamKernel {
 	/** Bind the local chrome that can perform reserved keyboard actions. */
@@ -438,7 +439,7 @@ export interface SurfacePort {
 export interface AppPort {
 	readonly instance: string;
 	/** The validated manifest: what the chrome renders from. */
-	readonly manifest: ManifestV3;
+	readonly manifest: ManifestV4;
 	readonly config: Readonly<Record<string, unknown>>;
 	readonly packageUrl: string;
 	/** Imports the native module once. Rejects with `APP_HANDLER_MISSING` and sets `failed`. */
@@ -519,6 +520,17 @@ export interface AppSummary {
 	error?: CommandError;
 }
 
+/** A manifest specialist summary returned by `app-get` for ready apps (phase 5 specification, 9.5). */
+export interface AppSpecialistV1 {
+	id: string;
+	qualifiedId: string;
+	title: string;
+	description: string;
+	tools: string[];
+	budget: Required<SpecialistBudgetV1>;
+	hasInputSchema: boolean;
+}
+
 export interface AppDetail extends Omit<AppSummary, 'state'> {
 	state: AppBaseState;
 	version: string;
@@ -530,6 +542,8 @@ export interface AppDetail extends Omit<AppSummary, 'state'> {
 	grants: Array<{ name: string; required: boolean; served: boolean; reason: string }>;
 	contexts: string[];
 	skills: string[];
+	/** Declared specialists (`[[agents]]`) when the app is ready, empty otherwise (9.5). */
+	specialists: AppSpecialistV1[];
 	warnings: ManifestRefusal[];
 	notices: Array<{ code: string; message: string }>;
 	/** Each status item's value, for the ones the app has set. */
@@ -601,7 +615,7 @@ export interface ShellInfo {
 	layoutState: 0;
 	storeInterface: 1;
 	tokenContract: 1;
-	manifestVersion: 3;
+	manifestVersion: 4;
 	appProtocol: 1;
 	surfaceCatalog: 1;
 	compositionLibrary: 1;
@@ -611,3 +625,6 @@ export interface ShellInfo {
 	/** The deployment's identity mode, and its bound organization's slug in `provider` mode. */
 	identity: { mode: IdentityV1['mode']; organization: string | null };
 }
+
+/** Kernel interface 7's `shell-info-get` shape (phase 5 specification, 9.5, Step 11a). */
+export type ShellInfoV7 = ShellInfo;

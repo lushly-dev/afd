@@ -64,6 +64,55 @@ export const endedWords = (state: CopilotConfirmationCardV1['state']): string =>
 					? 'Withdrawn'
 					: 'Waiting for you';
 
+/** Maximum confirmations answered by one `confirmation-group-act` call (phase 5 specification, 9.5). */
+export const CONFIRMATION_GROUP_MAX = 20;
+
+/**
+ * Why a group of pending confirmations cannot be batch-confirmed (phase 5 specification, 9.5, T40, D180),
+ * or `null` when "Confirm all" is allowed.
+ */
+export function groupConfirmBlocker(cards: readonly CopilotConfirmationCardV1[]): string | null {
+	if (cards.length > CONFIRMATION_GROUP_MAX) {
+		return `Confirm all is available for up to ${CONFIRMATION_GROUP_MAX} actions at a time. Confirm individually, or decline in batches of ${CONFIRMATION_GROUP_MAX}.`;
+	}
+	const reasons: string[] = [];
+	if (
+		cards.some(
+			(card) =>
+				card.danger === true ||
+				card.heldBy === 'destructive' ||
+				card.asked?.chain.some((step) => step.id === 'destructive') === true
+		)
+	) {
+		reasons.push('destructive');
+	}
+	if (
+		cards.some(
+			(card) =>
+				card.preview !== undefined ||
+				card.asked === undefined ||
+				card.heldBy === 'approval' ||
+				card.declaredPrompt === true ||
+				card.asked.chain.some((step) => step.id === 'approval') === true
+		)
+	) {
+		reasons.push('approval-held');
+	}
+	if (cards.some((card) => card.asked?.reason === 'taint')) {
+		reasons.push('tainted');
+	} else if (cards.some((card) => card.asked !== undefined && card.asked.reason !== 'policy')) {
+		reasons.push('individual-only');
+	}
+	if (reasons.length === 0) return null;
+	const list =
+		reasons.length === 1
+			? reasons[0]
+			: reasons.length === 2
+				? `${reasons[0]} and ${reasons[1]}`
+				: `${reasons.slice(0, -1).join(', ')}, and ${reasons.at(-1)}`;
+	return `Confirm all is disabled because this group includes ${list} actions. Confirm each individually, or decline all.`;
+}
+
 /** The taint mark a reply carries (3.4). */
 export const taintWords = (sources: readonly string[]): string =>
 	sources.length === 0 ? '' : `This answer may repeat text from ${sources.join(', ')}`;
@@ -73,6 +122,16 @@ export const taintWords = (sources: readonly string[]): string =>
  * 4): a read every 2 s would otherwise wipe it before the person reads it. A new press, or the card's end, clears it.
  */
 const refused = new WeakMap<HTMLElement, Map<string, string>>();
+
+/** In-flight action keys per card region so 2 s redraws and opposite buttons stay locked while a call runs. */
+const inFlight = new WeakMap<HTMLElement, Set<string>>();
+
+/**
+ * Per-confirmation failure messages from a partial `confirmation-group-act` batch, kept while the card remains in
+ * `records.confirmations` even after all pending cards finish (when the group header disappears and the failed card is
+ * in `confirmed` or `declined` state).
+ */
+const batchFailures = new WeakMap<HTMLElement, Map<string, string>>();
 
 /** Builds the cards into `region`, by the DOM API, from the kernel's records. */
 export function renderCards(
@@ -84,15 +143,32 @@ export function renderCards(
 	const doc = region.ownerDocument;
 	const reasons = refused.get(region) ?? new Map<string, string>();
 	refused.set(region, reasons);
+	const busy = inFlight.get(region) ?? new Set<string>();
+	inFlight.set(region, busy);
+	const failures = batchFailures.get(region) ?? new Map<string, string>();
+	batchFailures.set(region, failures);
+	const pendingByGroup = new Map<string, CopilotConfirmationCardV1[]>();
+	for (const card of records?.confirmations ?? []) {
+		if (card.state === 'pending' && card.group) {
+			const grouped = pendingByGroup.get(card.group) ?? [];
+			grouped.push(card);
+			pendingByGroup.set(card.group, grouped);
+		}
+	}
+	const presentConfirmations = new Set((records?.confirmations ?? []).map((card) => card.id));
+	for (const id of [...failures.keys()]) if (!presentConfirmations.has(id)) failures.delete(id);
 	const offered = new Set([
 		...(records?.confirmations ?? [])
 			.filter((card) => card.state === 'pending')
 			.map((card) => card.id),
+		...[...pendingByGroup.entries()]
+			.filter(([, list]) => list.length >= 2)
+			.map(([group]) => `group:${group}`),
 		...(records?.suggestions ?? []).filter((card) => !card.ran).map((card) => card.id),
 	]);
 	for (const id of [...reasons.keys()]) if (!offered.has(id)) reasons.delete(id);
-	const reasonOf = (id: string, slot?: string) => {
-		const words = reasons.get(id);
+	const reasonOf = (id: string, slot?: string, fallback?: string) => {
+		const words = reasons.get(id) ?? fallback;
 		if (!words) return [];
 		const why = text('p', words, 'card-error');
 		why.setAttribute('role', 'status');
@@ -108,54 +184,171 @@ export function renderCards(
 	const button = (
 		id: string,
 		label: string,
-		run: () => Promise<{ success: boolean; error?: { message: string; suggestion?: string } }>,
+		run: () => Promise<{
+			success: boolean;
+			data?: unknown;
+			error?: { message: string; suggestion?: string };
+		}>,
 		primary = false
 	) => {
 		const made = doc.createElement('violet-button');
 		made.setAttribute('appearance', primary ? 'primary' : 'secondary');
 		made.textContent = label;
+		if (busy.has(id)) {
+			made.setAttribute('disabled', '');
+			made.setAttribute('aria-disabled', 'true');
+		}
 		// A person's own press alone (phase 4's step 6, blocker 1): a dispatched event answers nothing.
 		made.addEventListener('click', (event) => {
-			if (!event.isTrusted || made.hasAttribute('disabled')) return;
+			if (!event.isTrusted || made.hasAttribute('disabled') || busy.has(id)) return;
+			busy.add(id);
 			made.setAttribute('disabled', '');
+			const holder = made.parentElement;
+			const siblings = holder?.classList.contains('group-actions')
+				? [...holder.querySelectorAll<HTMLElement>('violet-button')]
+				: [made];
+			for (const sibling of siblings) {
+				sibling.setAttribute('disabled', '');
+				sibling.setAttribute('aria-disabled', 'true');
+			}
 			reasons.delete(id);
+			failures.delete(id);
+			const showError = (err: { message: string; suggestion?: string }) => {
+				const why = text('p', `${err.message}. ${err.suggestion ?? ''}`.trim(), 'card-error');
+				why.setAttribute('role', 'status');
+				reasons.set(id, why.textContent ?? '');
+				const errorHost = holder?.classList.contains('group-actions')
+					? holder.parentElement
+					: holder;
+				errorHost?.querySelector(':scope > .card-error')?.remove();
+				if (made.getAttribute('slot') === 'actions') why.setAttribute('slot', 'detail');
+				// A read may have redrawn the card meanwhile (re-check 5): the reason goes on the card as it is now.
+				if (made.isConnected) {
+					if (holder?.classList.contains('group-actions')) holder.after(why);
+					else made.after(why);
+				} else {
+					const now = id.startsWith('group:')
+						? [...region.querySelectorAll<HTMLElement>('[data-confirmation-group]')].find(
+								(el) => el.dataset.confirmationGroup === id.slice('group:'.length)
+							)
+						: region.querySelector<HTMLElement>(
+								`[data-notification="${id}"], [data-suggestion="${id}"]`
+							);
+					const replacementButtons = now
+						? [...now.querySelectorAll<HTMLElement>('violet-button')]
+						: [];
+					// Only while that card still offers an action button (re-check 6): re-enable replacement buttons
+					// that were locked solely by `busy` during a poll redraw so the error is never discarded.
+					if (now && replacementButtons.length > 0) {
+						for (const btn of replacementButtons) {
+							if (btn.dataset.groupBlocked !== 'true') {
+								btn.removeAttribute('disabled');
+								btn.removeAttribute('aria-disabled');
+							}
+						}
+						now.querySelector(':scope > .card-error')?.remove();
+						now.append(why);
+					} else reasons.delete(id);
+				}
+			};
 			void run().then(
 				(result) => {
-					// A refusal says why beside the button, in the kernel's words (the re-check's improvement).
-					if (result.success || !result.error) return answered();
-					const why = text(
-						'p',
-						`${result.error.message}. ${result.error.suggestion ?? ''}`.trim(),
-						'card-error'
-					);
-					why.setAttribute('role', 'status');
-					reasons.set(id, why.textContent ?? '');
-					made.removeAttribute('disabled');
-					// One reason at a time: a second press replaces the first. In an approval card it goes in the detail slot,
-					// which the card draws; an unslotted child it does not (re-check 3).
-					const holder = made.parentElement;
-					holder?.querySelector(':scope > .card-error')?.remove();
-					if (made.getAttribute('slot') === 'actions') why.setAttribute('slot', 'detail');
-					// A read may have redrawn the card meanwhile (re-check 5): the reason goes on the card as it is now.
-					if (made.isConnected) made.after(why);
-					else {
-						const now = region.querySelector(
-							`[data-notification="${id}"], [data-suggestion="${id}"]`
-						);
-						// Only while that card still offers the action (re-check 6): an ended one keeps no stale reason.
-						if (now?.querySelector('violet-button:not([disabled])')) {
-							now.querySelector(':scope > .card-error')?.remove();
-							now.append(why);
-						} else reasons.delete(id);
+					busy.delete(id);
+					// A partial batch failure returns outer `success: true` with a failed item in `data.results`.
+					if (result.success) {
+						const failed = (
+							result.data as
+								| {
+										results?: ReadonlyArray<{
+											confirmation?: string;
+											state?: string;
+											error?: { message: string; suggestion?: string };
+										}>;
+								  }
+								| undefined
+						)?.results?.find((item) => item.state === 'failed' && item.error);
+						if (failed?.error) {
+							const msg = `${failed.error.message}. ${failed.error.suggestion ?? ''}`.trim();
+							reasons.set(id, msg);
+							if (failed.confirmation) {
+								failures.set(failed.confirmation, msg);
+								reasons.set(failed.confirmation, msg);
+							}
+						}
+						return answered();
 					}
+					if (!result.error) return answered();
+					for (const sibling of siblings) {
+						if (sibling.dataset.groupBlocked !== 'true') {
+							sibling.removeAttribute('disabled');
+							sibling.removeAttribute('aria-disabled');
+						}
+					}
+					showError(result.error);
 				},
-				() => answered()
+				() => {
+					busy.delete(id);
+					answered();
+				}
 			);
 		});
 		return made;
 	};
 	const cards: HTMLElement[] = [];
+	const renderedGroups = new Set<string>();
 	for (const card of records?.confirmations ?? []) {
+		if (card.state === 'pending' && card.group && !renderedGroups.has(card.group)) {
+			const groupCards = pendingByGroup.get(card.group);
+			if (groupCards && groupCards.length >= 2) {
+				renderedGroups.add(card.group);
+				const group = card.group;
+				const count = groupCards.length;
+				const key = `group:${group}`;
+				const blocker = groupConfirmBlocker(groupCards);
+				const header = doc.createElement('div');
+				header.className = 'card confirmation-group-header';
+				header.setAttribute('role', 'group');
+				header.setAttribute('aria-label', `Pending confirmations (${count})`);
+				header.dataset.confirmationGroup = group;
+				header.append(text('p', `${count} pending actions`, 'card-title'));
+				if (blocker !== null) {
+					header.append(text('p', blocker, 'group-reason'));
+				}
+				const actions = doc.createElement('div');
+				actions.className = 'group-actions';
+				const confirmAll = button(
+					key,
+					`Confirm all ${count}`,
+					() =>
+						kernel.call('confirmation-group-act', {
+							group,
+							confirmations: groupCards.map((entry) => entry.id),
+							answer: 'confirm',
+						}),
+					true
+				);
+				if (blocker !== null) {
+					confirmAll.dataset.groupBlocked = 'true';
+					confirmAll.setAttribute('disabled', '');
+					confirmAll.setAttribute('aria-disabled', 'true');
+				}
+				const declineBatch = groupCards.slice(0, CONFIRMATION_GROUP_MAX);
+				const declineLabel =
+					count > CONFIRMATION_GROUP_MAX
+						? `Decline first ${CONFIRMATION_GROUP_MAX} of ${count}`
+						: `Decline all ${count}`;
+				const declineAll = button(key, declineLabel, () =>
+					kernel.call('confirmation-group-act', {
+						group,
+						confirmations: declineBatch.map((entry) => entry.id),
+						answer: 'decline',
+					})
+				);
+				actions.append(confirmAll, declineAll);
+				header.append(actions, ...reasonOf(key));
+				cards.push(header);
+			}
+		}
 		const item = doc.createElement('violet-approval-card');
 		item.className = 'card';
 		item.dataset.notification = card.id;
@@ -172,7 +365,15 @@ export function renderCards(
 		// A released mounted command's preview, as text (phase 5 specification, 7.2).
 		for (const line of previewWords(card.preview)) detail.append(text('p', line, 'card-preview'));
 		for (const line of askedWords(card)) detail.append(text('p', line, 'card-why'));
-		if (card.state !== 'pending') detail.append(text('p', endedWords(card.state), 'card-ended'));
+		if (card.state !== 'pending') {
+			detail.append(text('p', endedWords(card.state), 'card-ended'));
+			const failure = failures.get(card.id);
+			if (failure) {
+				const why = text('p', failure, 'card-error');
+				why.setAttribute('role', 'status');
+				detail.append(why);
+			}
+		}
 		item.append(summary, detail);
 		if (card.state === 'pending') {
 			const confirm = button(
@@ -186,7 +387,7 @@ export function renderCards(
 			);
 			confirm.setAttribute('slot', 'actions');
 			decline.setAttribute('slot', 'actions');
-			item.append(confirm, decline, ...reasonOf(card.id, 'detail'));
+			item.append(confirm, decline, ...reasonOf(card.id, 'detail', failures.get(card.id)));
 		}
 		cards.push(item);
 	}

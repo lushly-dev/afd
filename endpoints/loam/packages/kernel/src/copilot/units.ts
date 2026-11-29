@@ -146,7 +146,7 @@ export interface Units {
 	 * A copilot call's result that taint found to mark a unit ({@link marksUnit}, its labels' `unit`): what the runtime is
 	 * given in its place, a refusal when the marker is not 7.3's.
 	 */
-	open(name: string, result: CommandResult, trace: CopilotTraceV1): OpenedUnitV1;
+	open(name: string, result: CommandResult, trace: CopilotTraceV1, maxUnits?: number): OpenedUnitV1;
 	/**
 	 * The port's answer for a call taint marked a unit: opened, or refused when the turn ended while it ran, or when it
 	 * reached the parent's sources (a confirmed run's outcome answered again, or an inbox read), which no composer takes.
@@ -156,7 +156,8 @@ export interface Units {
 		result: CommandResult,
 		labels: Pick<ResultLabelsV1, 'source' | 'sources'>,
 		trace: CopilotTraceV1,
-		revoked: boolean
+		revoked: boolean,
+		maxUnits?: number
 	): OpenedUnitV1;
 	/** A unit of this turn being composed: the context its composer's requests must send (4.4), or undefined. */
 	composing(session: string, turn: number, unit: string): UnitContextV1 | undefined;
@@ -276,18 +277,18 @@ export function createUnits(deps: UnitDeps): Units {
 	}
 
 	const units: Units = {
-		decide(name, result, labels, trace, revoked) {
+		decide(name, result, labels, trace, revoked, maxUnits) {
 			// The port's own call alone: the instance's answer, from no source the parent already holds.
 			const own = deps.instanceOf(name);
 			if (!revoked && labels.sources.length === 0 && own !== undefined && own === labels.source)
-				return units.open(name, result, trace);
+				return units.open(name, result, trace, maxUnits);
 			const why = revoked ? 'the turn ended' : 'a unit whose call was confirmed is not composed';
 			return {
 				result: unitInvalid(why, deps.instanceOf(name) ?? labels.source),
 				unit: { id: 'unknown', state: 'failed' },
 			};
 		},
-		open(name, result, trace) {
+		open(name, result, trace, maxUnits) {
 			const data = (result as { data?: Record<string, unknown> }).data as Record<string, unknown>;
 			const source = deps.instanceOf(name) as string;
 			const spec = read(source, data[UNIT_KEY]);
@@ -308,7 +309,7 @@ export function createUnits(deps: UnitDeps): Units {
 				return { result: unitInvalid('a unit of that id is already being composed', source), unit };
 			const count = (counts.get(key) ?? 0) + 1;
 			counts.set(key, count);
-			if (count > UNIT_LIMITS.units)
+			if (count > (maxUnits ?? UNIT_LIMITS.units))
 				return {
 					result: unitInvalid('the turn reached its limit of units', source),
 					unit,

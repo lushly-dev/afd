@@ -403,9 +403,106 @@ export const NOTIFICATIONS_SECTION: SettingSectionV1 = Object.freeze({
 	},
 }) as unknown as SettingSectionV1;
 
+/** `copilot.turn` section id and defaults (phase 5 specification, 4.4 and 9.5). */
+export const COPILOT_TURN_SECTION_ID = 'copilot.turn';
+
+export const COPILOT_TURN_KEY_ORDER = Object.freeze([
+	'calls',
+	'iterations',
+	'seconds',
+	'inputTokens',
+	'outputTokens',
+	'units',
+	'delegations',
+] as const);
+
+export const COPILOT_TURN_SECTION_DEFAULTS = Object.freeze({
+	calls: 40,
+	iterations: 16,
+	seconds: 600,
+	inputTokens: 1_000_000,
+	outputTokens: 16_384,
+	units: 100,
+	delegations: 4,
+});
+
+/**
+ * `copilot.turn`, a workspace section an owner writes (phase 5 specification, 4.4 and 9.5): bounds every copilot
+ * turn's calls, model rounds, wall-clock seconds, token budgets, fresh-context units, and specialist delegations.
+ */
+export const COPILOT_TURN_SECTION: SettingSectionV1 = Object.freeze({
+	id: 'turn',
+	title: 'Copilot turns',
+	description:
+		'Per-turn limits for the copilot: command calls, model rounds, wall-clock seconds, token ceilings, units, and specialist delegations.',
+	levels: ['workspace'],
+	schema: {
+		type: 'object',
+		properties: {
+			calls: {
+				type: 'integer',
+				title: 'Command calls per turn',
+				description: 'From 1 to 200.',
+				minimum: 1,
+				maximum: 200,
+				default: COPILOT_TURN_SECTION_DEFAULTS.calls,
+			},
+			iterations: {
+				type: 'integer',
+				title: 'Model rounds per turn',
+				description: 'From 1 to 50.',
+				minimum: 1,
+				maximum: 50,
+				default: COPILOT_TURN_SECTION_DEFAULTS.iterations,
+			},
+			seconds: {
+				type: 'integer',
+				title: 'Wall-clock seconds per turn',
+				description: 'From 10 to 1,800.',
+				minimum: 10,
+				maximum: 1_800,
+				default: COPILOT_TURN_SECTION_DEFAULTS.seconds,
+			},
+			inputTokens: {
+				type: 'integer',
+				title: 'Input token ceiling per turn',
+				description: 'From 10,000 to 10,000,000.',
+				minimum: 10_000,
+				maximum: 10_000_000,
+				default: COPILOT_TURN_SECTION_DEFAULTS.inputTokens,
+			},
+			outputTokens: {
+				type: 'integer',
+				title: 'Output token ceiling per model round',
+				description: 'From 256 to 131,072.',
+				minimum: 256,
+				maximum: 131_072,
+				default: COPILOT_TURN_SECTION_DEFAULTS.outputTokens,
+			},
+			units: {
+				type: 'integer',
+				title: 'Fresh-context units per turn',
+				description: 'From 0 to 500.',
+				minimum: 0,
+				maximum: 500,
+				default: COPILOT_TURN_SECTION_DEFAULTS.units,
+			},
+			delegations: {
+				type: 'integer',
+				title: 'Specialist delegations per turn',
+				description: 'From 1 to 16.',
+				minimum: 1,
+				maximum: 16,
+				default: COPILOT_TURN_SECTION_DEFAULTS.delegations,
+			},
+		},
+		additionalProperties: false,
+	},
+}) as SettingSectionV1;
+
 /**
  * The shell's sections, in the settings tree's order (3.5): Appearance, the rail beside it, Keybindings, Notifications,
- * Limits and Documents. Autonomy is the chrome's own entry (step 8), and Experiments join with step 9.
+ * Limits, Documents, and Copilot turns. Autonomy is the chrome's own entry (step 8), and Experiments join with step 9.
  */
 export const SHELL_SECTIONS: readonly KnownSectionV1[] = Object.freeze<KnownSectionV1[]>([
 	{ fullId: 'loam.appearance', section: APPEARANCE_SECTION, owner: 'shell' },
@@ -426,4 +523,5 @@ export const SHELL_SECTIONS: readonly KnownSectionV1[] = Object.freeze<KnownSect
 	},
 	{ fullId: 'loam.limits', section: LIMITS_SECTION, owner: 'shell', relate: quarter },
 	{ fullId: 'loam.documents', section: DOCUMENTS_SECTION, owner: 'shell' },
+	{ fullId: COPILOT_TURN_SECTION_ID, section: COPILOT_TURN_SECTION, owner: 'shell' },
 ]);

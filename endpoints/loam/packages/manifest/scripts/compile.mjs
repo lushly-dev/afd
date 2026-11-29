@@ -46,6 +46,7 @@ export function schemaAjv(options = {}) {
 	ajv.addSchema(readCore(2));
 	ajv.addSchema(readSchema('app-manifest', 2));
 	ajv.addSchema(readSchema('app-manifest', 3));
+	ajv.addSchema(readSchema('app-manifest', 4));
 	for (const name of ['deployment', 'projection']) ajv.addSchema(readSchema(name));
 	// Version 2 of the deployment file and the projection (phase 2 specification, 2.2 and 4.2).
 	for (const name of ['deployment', 'projection']) ajv.addSchema(readSchema(name, 2));
@@ -112,7 +113,7 @@ export function compileValidators() {
 	return {
 		'validate.generated.js': toModule(
 			standalone(schemaAjv({ code }), {
-				validateManifest: readSchema('app-manifest', 3).$id,
+				validateManifest: readSchema('app-manifest', 4).$id,
 				// Version 2's: `readProjection` reads a version 3 projection's `identity` and a version 4 one's
 				// `host` by hand, as stage A does, and the rest with this (phase 3 specification, 2.2 and 13; phase 6
 				// specification, 14). `dist` and its projection are written together.
@@ -275,6 +276,7 @@ export async function generateTypes() {
 		['app-manifest', 1, 'ManifestV1'],
 		['app-manifest', 2, 'ManifestV2'],
 		['app-manifest', 3, 'ManifestV3'],
+		['app-manifest', 4, 'ManifestV4'],
 		['deployment', 1, 'DeploymentV1'],
 		['projection', 1, 'ProjectionV1'],
 		['deployment', 2, 'DeploymentV2'],
@@ -318,7 +320,7 @@ export function generateFacts() {
 	const version = readFileSync(VERSION_PATH, 'utf8').trim();
 	const admitted = {};
 	for (const [schema, schemaVersion, name] of [
-		['app-manifest', 3, 'manifest'],
+		['app-manifest', 4, 'manifest'],
 		['deployment', 1, 'deployment'],
 		// Version 3's keys are version 2's and `identity`'s, which `readDeployment` reports itself, so the
 		// page's `apps` row carries no table of them (phase 3 specification, 13).

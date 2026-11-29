@@ -114,12 +114,21 @@ export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntim
 				systemPrompts: [SYSTEM_PROMPT],
 				tools,
 				abortController,
-				agentLoopStrategy: maxIterations(RUNTIME_LIMITS.iterations),
+				agentLoopStrategy: maxIterations(
+					typeof input.limits?.iterations === 'number' && input.limits.iterations >= 1
+						? Math.floor(input.limits.iterations)
+						: RUNTIME_LIMITS.iterations
+				),
 				threadId: input.session.id,
 				runId: input.runId,
 				// 4.2: the runtime sets `max_tokens`, since the adapter would send its own default; the trusted half
 				// lowers a larger one anyway.
-				modelOptions: { max_tokens: RUNTIME_LIMITS.outputTokens },
+				modelOptions: {
+					max_tokens:
+						typeof input.limits?.outputTokens === 'number' && input.limits.outputTokens >= 1
+							? Math.floor(input.limits.outputTokens)
+							: RUNTIME_LIMITS.outputTokens,
+				},
 			} as never) as AsyncIterable<AgUiEventV1>;
 			for await (const event of stream) yield event;
 		},

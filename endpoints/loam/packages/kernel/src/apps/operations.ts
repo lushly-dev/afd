@@ -6,7 +6,7 @@
 import { type CommandError, type CommandResult, failure, success } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
 import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ManifestRefusal, ManifestV3, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestRefusal, ManifestV4, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { z } from 'zod';
 import { type AppCommandRowV1, type AppsRuntime, unknownApp } from '../apps-runtime.js';
 import { kernelFailure, LoamKernelError } from '../errors.js';
@@ -38,7 +38,7 @@ export interface AppRecord {
 	readonly rail: boolean;
 	readonly entry: ProjectionAppV1;
 	/** Absent when the manifest was refused or could not be read. */
-	readonly manifest?: ManifestV3;
+	readonly manifest?: ManifestV4;
 	port?: AppPort;
 	/** A mounted `http` instance's discovery and calls. */
 	mounted?: MountedHost;
@@ -57,6 +57,7 @@ export interface AppRecord {
 		| 'grants'
 		| 'contexts'
 		| 'skills'
+		| 'specialists'
 	>;
 	/** Its commands' full names, empty when refused. */
 	commands: readonly string[];
@@ -302,9 +303,19 @@ export function createOperations(
 			const record = records.get(instance);
 			if (!record) return unknownApp(instance);
 			const gates = gatesOf(record, host);
+			const summary = summaryOf(record, host);
 			return success({
-				...summaryOf(record, host),
+				...summary,
 				...record.detail,
+				// Specialists are exposed only for ready apps (phase 5 specification, 9.5).
+				specialists:
+					summary.state === 'ready'
+						? record.detail.specialists.map((specialist) => ({
+								...specialist,
+								tools: [...specialist.tools],
+								budget: { ...specialist.budget },
+							}))
+						: [],
 				// A closed surface is not created (5.3): the chrome makes only what `surfaces` names.
 				surfaces: record.detail.surfaces.filter((surface) => gates[surface]?.open !== false),
 				gates,
