@@ -18,7 +18,18 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
+import {
+	basename,
+	dirname,
+	extname,
+	isAbsolute,
+	join,
+	parse,
+	relative,
+	resolve,
+	sep,
+	win32,
+} from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
@@ -72,6 +83,54 @@ const GENERIC_MISSING_RE =
 	/\b(?:Could not find|ENOENT|No such file or directory|Cannot find module|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|ImportError)\b/i;
 const canonicalPath =
 	typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
+
+/** Thrown by physicalPath when a path names one file by name and another through its links. */
+const READINGS_DIFFER = 'PATH_READINGS_DIFFER';
+
+/**
+ * The one file a path names, however a runner reads `..`. A POSIX shell, and Git for
+ * Windows' bash, follow each link before a later `..` applies; Win32 programs such as node
+ * on Windows collapse `..` by name first. Each component is resolved through the OS, links
+ * followed, and the result must equal the by-name reading, or this throws with
+ * `code: 'PATH_READINGS_DIFFER'`, since a runner could then run a different file than the
+ * one checked. Throws as realpath does when a component does not exist.
+ */
+function physicalPath(path) {
+	const windows = process.platform === 'win32';
+	// A `\\?\` or `\\.\` prefix only turns off Win32 normalization; walk the plain path.
+	let plain = path;
+	if (windows && /^\\\\[?.]\\UNC\\/i.test(path)) plain = `\\\\${path.slice(8)}`;
+	else if (windows && /^\\\\[?.]\\[A-Za-z]:/.test(path)) plain = path.slice(4);
+	const { root } = parse(plain);
+	let current = canonicalPath(root || '.');
+	for (const part of plain.slice(root.length).split(windows ? /[\\/]+/ : /\/+/)) {
+		if (part === '' || part === '.') continue;
+		if (part === '..') {
+			// As realpath does, `..` after a file is not a directory's parent.
+			if (!statSync(current).isDirectory()) {
+				throw Object.assign(new Error(`${path}: not a directory before \`..\``), {
+					code: 'ENOTDIR',
+				});
+			}
+			current = dirname(current);
+		} else {
+			current = canonicalPath(join(current, part));
+		}
+	}
+	let byName = null;
+	try {
+		byName = canonicalPath(resolve(plain));
+	} catch {
+		// The by-name reading names nothing: it still disagrees with the one that exists.
+	}
+	if (byName !== current) {
+		throw Object.assign(new Error(`${path} names a different file when \`..\` is read by name`), {
+			code: READINGS_DIFFER,
+		});
+	}
+	return current;
+}
+
 const LANG_BY_EXT = {
 	'.ts': 'ts',
 	'.tsx': 'ts',
@@ -315,7 +374,7 @@ function resolveRepoTestFile(root, testFile) {
 	}
 	let realRoot;
 	try {
-		realRoot = canonicalPath(root);
+		realRoot = physicalPath(root);
 	} catch {
 		throw new DefectFilingError(`Refusing to file: repository root "${root}" does not exist.`);
 	}
@@ -325,8 +384,13 @@ function resolveRepoTestFile(root, testFile) {
 	// Resolve via OS before any lexical path.resolve so symlink/.. cannot bypass containment.
 	let realTestFile;
 	try {
-		realTestFile = canonicalPath(rawTestFile);
-	} catch {
+		realTestFile = physicalPath(rawTestFile);
+	} catch (err) {
+		if (err?.code === READINGS_DIFFER) {
+			throw new DefectFilingError(
+				`Refusing to file: --test-file "${testFile}" must be inside the repository and name one file: through its links it reaches a different file than \`..\` read by name.`
+			);
+		}
 		let lstat = null;
 		try {
 			lstat = lstatSync(rawTestFile);
@@ -344,7 +408,7 @@ function resolveRepoTestFile(root, testFile) {
 			for (const part of parts) {
 				current = joinRaw(current, part);
 				try {
-					const realCurrent = canonicalPath(current);
+					const realCurrent = physicalPath(current);
 					if (realCurrent !== realRoot && !isInsideDir(realRoot, realCurrent)) {
 						throw new DefectFilingError(
 							`Refusing to file: --test-file "${testFile}" escapes the repository via symlink or traversal.`
@@ -440,9 +504,12 @@ function effectiveBaseDirs(testCommand, root, realRoot) {
 		}
 		if (!rawDir) continue;
 		try {
-			const resolved = canonicalPath(joinRaw(root, rawDir));
+			const raw = joinRaw(realRoot, rawDir);
+			const resolved = physicalPath(raw);
 			if (resolved === realRoot || isInsideDir(realRoot, resolved)) {
-				explicitDirs.push(resolved);
+				// Keep the dir as named: a runner that changes into a link reads a later `..`
+				// from the link's name on Windows, so the candidate is checked both ways.
+				explicitDirs.push(raw);
 			} else {
 				return [];
 			}
@@ -486,7 +553,7 @@ export function commandReferencesTestFile(testCommand, { root, realRoot, realTes
 				: baseDirs.map((base) => joinRaw(base, candidate));
 			for (const target of targets) {
 				try {
-					if (canonicalPath(target) === realTestFile) return true;
+					if (physicalPath(target) === realTestFile) return true;
 				} catch {
 					// Not a resolvable path from the effective working directory.
 				}

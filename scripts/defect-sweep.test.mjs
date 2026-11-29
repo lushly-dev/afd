@@ -574,6 +574,126 @@ describe('defect-sweep', () => {
 			);
 		}
 
+		// Windows separators: through the link the path leaves the repository, by name it
+		// does not; the two readings disagree, so it is refused.
+		if (process.platform === 'win32') {
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: backslash dotdot containment bypass',
+							summary: 'escape-nested\\.. resolves to outsideDir',
+							testName: 'outside',
+							testFile: 'subdir\\escape-nested\\..\\benign.test.mjs',
+							testCommand: [
+								process.execPath,
+								'--test',
+								'subdir\\escape-nested\\..\\benign.test.mjs',
+							],
+						},
+						{ root: dir, exec }
+					),
+				(err) =>
+					err instanceof DefectFilingError && /must be inside the repository/.test(err.message)
+			);
+		}
+
+		if (process.platform === 'win32') {
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: backslash dotdot command bypass',
+							summary: 'the command names escape-nested\\.. while --test-file is inside',
+							testName: 'outside',
+							testFile: 'subdir/benign.test.mjs',
+							testCommand: [
+								process.execPath,
+								'--test',
+								'subdir\\escape-nested\\..\\benign.test.mjs',
+							],
+						},
+						{ root: dir, exec }
+					),
+				(err) => err instanceof DefectFilingError && /must reference --test-file/.test(err.message)
+			);
+			// An extended-length `\\?\` path to the inside test file still names it.
+			assert.equal(
+				commandReferencesTestFile(
+					[
+						process.execPath,
+						'--test',
+						`\\\\?\\${join(realpathSync(dir), 'subdir', 'benign.test.mjs')}`,
+					],
+					{
+						root: dir,
+						realRoot: realpathSync(dir),
+						realTestFile: realpathSync(join(dir, 'subdir', 'benign.test.mjs')),
+						relPosix: 'subdir/benign.test.mjs',
+					}
+				),
+				true
+			);
+		}
+
+		// The reverse: a junction (a directory link that needs no privilege on Windows) deeper
+		// inside the repository, with `..` climbing past it by name. Through the link the path
+		// stays inside; read by name, as node does, it leaves. Refused on every platform.
+		// Through the link the path reaches a/<beside>/x.test.mjs, which passes; by name it
+		// reaches <beside>/x.test.mjs next to the repository, which fails.
+		const deep = join(dir, 'a', 'b', 'c');
+		mkdirSync(deep, { recursive: true });
+		const beside = `${basename(dir)}-outside`;
+		mkdirSync(join(dir, 'a', beside), { recursive: true });
+		writeFileSync(
+			join(dir, 'a', beside, 'x.test.mjs'),
+			"import { test } from 'node:test';\ntest('outside', () => {});\n",
+			'utf8'
+		);
+		const besideRepo = join(dirname(dir), beside);
+		mkdirSync(besideRepo, { recursive: true });
+		t.after(() => rmSync(besideRepo, { recursive: true, force: true }));
+		writeFileSync(
+			join(besideRepo, 'x.test.mjs'),
+			"import { test } from 'node:test';\nimport assert from 'node:assert/strict';\ntest('outside', () => assert.equal(1, 2));\n",
+			'utf8'
+		);
+		symlinkSync(deep, join(dir, 'link'), 'junction');
+		for (const [testFile, pattern] of [
+			[`link/../../${beside}/x.test.mjs`, /must be inside the repository and name one file/],
+			[`a/${beside}/x.test.mjs`, /must reference --test-file/],
+		]) {
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: junction dotdot by-name escape',
+							summary: 'link/../.. leaves the repository by name',
+							testName: 'outside',
+							testFile,
+							testCommand: [process.execPath, '--test', `link/../../${beside}/x.test.mjs`],
+						},
+						{ root: dir, exec }
+					),
+				(err) => err instanceof DefectFilingError && pattern.test(err.message)
+			);
+		}
+
+		// A dir flag naming the junction: `..` from it climbs past the link by name.
+		writeFileSync(join(dir, 'a', 'x.test.mjs'), 'export {};\n', 'utf8');
+		assert.equal(
+			commandReferencesTestFile(
+				['pnpm', '-C', 'link', 'exec', 'vitest', 'run', '../../x.test.mjs'],
+				{
+					root: dir,
+					realRoot: realpathSync.native(dir),
+					realTestFile: realpathSync.native(join(dir, 'a', 'x.test.mjs')),
+					relPosix: 'a/x.test.mjs',
+				}
+			),
+			false
+		);
+
 		// Absolute path outside repo root.
 		assert.throws(
 			() =>
