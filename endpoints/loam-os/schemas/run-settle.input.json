@@ -32,7 +32,24 @@
 					"timedOut": { "type": "boolean" },
 					"durationMs": { "type": "integer", "minimum": 0 },
 					"logStart": { "type": "integer", "minimum": 0 },
-					"logEnd": { "type": "integer", "minimum": 0 }
+					"logEnd": { "type": "integer", "minimum": 0 },
+					"hostEnv": {
+						"type": "object",
+						"description": "The environment the host added to the step: its proxy, and UV_OFFLINE under a policy that allows no host",
+						"additionalProperties": { "type": "string", "maxLength": 256 }
+					},
+					"connections": {
+						"type": "object",
+						"description": "What the step's connections came to, as the host's proxy counted them",
+						"properties": {
+							"allowed": { "type": "integer", "minimum": 0 },
+							"refused": { "$ref": "#/$defs/reaches" },
+							"refusedTotal": { "type": "integer", "minimum": 0 },
+							"unreachable": { "$ref": "#/$defs/reaches" }
+						},
+						"required": ["allowed", "refused", "refusedTotal"],
+						"additionalProperties": false
+					}
 				},
 				"additionalProperties": false
 			}
@@ -58,5 +75,21 @@
 		}
 	},
 	"required": ["id", "state"],
-	"additionalProperties": false
+	"additionalProperties": false,
+	"$defs": {
+		"reaches": {
+			"type": "array",
+			"maxItems": 20,
+			"items": {
+				"type": "object",
+				"properties": {
+					"host": { "type": "string", "maxLength": 253 },
+					"port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+					"count": { "type": "integer", "minimum": 1 }
+				},
+				"required": ["host", "port", "count"],
+				"additionalProperties": false
+			}
+		}
+	}
 }

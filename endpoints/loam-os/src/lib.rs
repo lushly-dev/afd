@@ -17,6 +17,7 @@ pub mod config;
 mod disk;
 pub mod forward;
 mod machines;
+pub mod network;
 mod outputs;
 pub mod records;
 mod runs;

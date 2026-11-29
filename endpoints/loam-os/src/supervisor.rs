@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::config::Config;
+use crate::network::{Connections, Proxy};
 use crate::records::{MachineRecord, OutputRecord, Records, RunRecord, RunState, UsageRecord};
 use crate::runtime::{
     CHECKOUT_LABEL, Copied, DiskUsage, MachineDisk, Memory, Runtime, RuntimeError, StepSpec,
@@ -55,6 +56,10 @@ pub const DEFAULT_MEASURE_EVERY: Duration = Duration::from_secs(15);
 /// The free space below which the runtime's data disk counts as full while a run goes on: what a
 /// build's next write needs to fail with "no space", whatever the machine's own quota.
 pub const HOST_DISK_RESERVE_BYTES: u64 = 1_000_000_000;
+
+/// How many unreachable hosts a network fault's reason names: each is at most 253 characters
+/// and a port, so the reason stays well inside `run-settle`'s 2,000.
+const NAMED_UNREACHABLE: usize = 3;
 
 /// How often a `run-settle` that failed is tried again, and how long apart.
 const SETTLE_TRIES: u32 = 5;
@@ -136,6 +141,8 @@ pub struct Supervision {
     ended: Condvar,
     /// How often a running step's machine is measured.
     measure_every: Duration,
+    /// The host's network proxy, through which each step gets its network.
+    proxy: Arc<Proxy>,
 }
 
 impl std::fmt::Debug for Supervision {
@@ -157,20 +164,27 @@ impl std::fmt::Debug for Supervisor {
 }
 
 /// A supervision for the plugin ([`crate::LoamOs::with_supervision`]) and the supervisor that
-/// works its runs, which the binary's `main` runs beside the server.
-pub fn supervision() -> (Arc<Supervision>, Supervisor) {
-    supervision_measuring_every(DEFAULT_MEASURE_EVERY)
+/// works its runs through `proxy`, which the binary's `main` runs beside the server.
+pub fn supervision(proxy: Arc<Proxy>) -> (Arc<Supervision>, Supervisor) {
+    supervision_with(DEFAULT_MEASURE_EVERY, proxy)
 }
 
-/// [`supervision`], measuring a running step's machine every `every` instead of
-/// [`DEFAULT_MEASURE_EVERY`].
+/// [`supervision`] with the host's own proxy, measuring a running step's machine every `every`
+/// instead of [`DEFAULT_MEASURE_EVERY`].
 pub fn supervision_measuring_every(every: Duration) -> (Arc<Supervision>, Supervisor) {
+    supervision_with(every, Arc::new(Proxy::default()))
+}
+
+/// [`supervision`], measuring a running step's machine every `every`, its steps' networks
+/// through `proxy`.
+pub fn supervision_with(every: Duration, proxy: Arc<Proxy>) -> (Arc<Supervision>, Supervisor) {
     let (jobs, receiver) = mpsc::unbounded_channel();
     let supervision = Arc::new(Supervision {
         jobs,
         shared: Mutex::new(Shared::default()),
         ended: Condvar::new(),
         measure_every: every,
+        proxy,
     });
     (
         Arc::clone(&supervision),
@@ -822,10 +836,11 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     }
     if stopped(&job, supervision) {
         observed.state = RunState::Cancelled;
-        observed.fault = None;
         observed.failed = None;
-        // A cancelled run went over no limit, whatever its measures found before the stop.
-        if observed.limit.take().is_some() {
+        // A cancelled run went over no limit and had no fault, whatever its measures or a step's
+        // failure said before the stop, so a reason given for either goes with them.
+        let limit = observed.limit.take();
+        if observed.fault.take().is_some() || limit.is_some() {
             observed.reason = None;
         }
     }
@@ -914,13 +929,53 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         if stopped(job, supervision) {
             return;
         }
+        // Nothing a step left running goes on into the next: a process started under one step's
+        // policy would otherwise reach out under the next one's, counted as its. Stopping from
+        // outside restarts the container, which ends every process in it; volumes stay.
+        if index > 0
+            && let Err(error) = job.runtime.stop_steps(&container)
+        {
+            observed.failed = Some(step.label.clone());
+            observed.host_fault(format!(
+                "what the step before `{}` left running could not be stopped, so it did not run: {error}",
+                step.label
+            ));
+            return;
+        }
         let timeout = step
             .timeout_seconds
             .unwrap_or(job.config.steps.max_timeout_seconds);
+        // The step's network: its policy's hosts through the host's proxy, and no other way out.
+        // `run-start` accepted the policy from this configuration, so it is there.
+        let hosts = job
+            .config
+            .policies
+            .get(&step.network)
+            .map(|policy| policy.hosts.clone())
+            .unwrap_or_default();
+        let tunnel = match supervision
+            .proxy
+            .open(job.runtime.as_ref(), &container, &hosts)
+        {
+            Ok(tunnel) => tunnel,
+            Err(error) => {
+                observed.failed = Some(step.label.clone());
+                observed.host_fault(format!(
+                    "step `{}` was given no network through the host's proxy: {error}",
+                    step.label
+                ));
+                return;
+            }
+        };
+        let added = crate::network::host_env(tunnel.port(), hosts.is_empty());
+        let mut env = step.env.clone().unwrap_or_default();
+        // The host's variables win: a caller cannot point a step elsewhere, or put it online.
+        env.extend(added.clone());
+        observed.steps[index]["hostEnv"] = json!(added);
         let spec = StepSpec {
             label: step.label.clone(),
             args: step.args.clone(),
-            env: step.env.clone().unwrap_or_default(),
+            env,
             workdir: Some(workdir.clone()),
             timeout: Duration::from_secs(timeout),
         };
@@ -934,8 +989,11 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             .or(meter.oom_kills);
         let start = length(&observed.log);
         let (exit, polled) = watched(job, supervision, meter, spec, &observed.log);
+        let closed = tunnel.close();
+        let connections = closed.connections;
         let end = length(&observed.log);
         let seen = &mut observed.steps[index];
+        seen["connections"] = json!(connections);
         seen["logStart"] = json!(start);
         seen["logEnd"] = json!(end);
         let exit = match exit {
@@ -993,6 +1051,19 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             // The runtime's own command exits non-zero too when the container or the runtime
             // went away: that is the host's trouble, not the branch's.
             match job.runtime.usage(&container) {
+                // The relay the host gave the step ended under it: the host's trouble. A stop
+                // from outside ends the relay too, and that run is cancelled, not failed.
+                Ok(_) if closed.lost.is_some() && !stopped(job, supervision) => {
+                    observed.fault = Some("host");
+                    observed.reason = Some(format!(
+                        "step `{}` lost its network through the host's proxy while it ran: {}",
+                        step.label,
+                        closed.lost.unwrap_or_default()
+                    ));
+                }
+                Ok(_) if !connections.unreachable.is_empty() => {
+                    network_fault(observed, &step.label, &connections);
+                }
                 Ok(_) => observed.fault = Some("branch"),
                 Err(error) => {
                     observed.fault = Some("host");
@@ -1005,6 +1076,32 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             return;
         }
     }
+}
+
+/// Settle a failed step as the network's fault: a host its policy allows could not be reached
+/// while it ran. A step can fail to reach a host on purpose, so this is a hint the lane takes once
+/// for each attempt, not a verdict (the proposal's How the lane uses it).
+fn network_fault(observed: &mut Observed, label: &str, connections: &Connections) {
+    observed.fault = Some("network");
+    // A few names, well under `run-settle`'s 2,000 characters: the step's `connections` lists
+    // the rest.
+    let mut named: Vec<String> = connections
+        .unreachable
+        .iter()
+        .take(NAMED_UNREACHABLE)
+        .map(|reach| format!("{}:{}", reach.host, reach.port))
+        .collect();
+    let more = connections
+        .unreachable
+        .len()
+        .saturating_sub(NAMED_UNREACHABLE);
+    if more > 0 {
+        named.push(format!("{more} more"));
+    }
+    observed.reason = Some(format!(
+        "step `{label}` failed while the host could not reach {}, which its policy allows",
+        named.join(", ")
+    ));
 }
 
 /// Hand the run's end to the loop's `run-settle`, trying again when it does not take.
@@ -1058,6 +1155,38 @@ mod tests {
         assert_eq!(judge(None, host, true), host);
         assert_eq!(judge(None, host, false), None);
         assert_eq!(judge(None, None, true), None);
+    }
+
+    #[test]
+    fn a_network_faults_reason_names_a_few_hosts_and_stays_short() {
+        let unreachable = (0..20)
+            .map(|index| crate::network::Reach {
+                host: format!("{}{index}.example", "h".repeat(240)),
+                port: 443,
+                count: 1,
+            })
+            .collect();
+        let connections = Connections {
+            unreachable,
+            ..Connections::default()
+        };
+        let mut observed = Observed {
+            state: RunState::Failed,
+            fault: None,
+            failed: None,
+            limit: None,
+            usage: None,
+            reason: None,
+            tree: None,
+            steps: Vec::new(),
+            outputs: Vec::new(),
+            log: PathBuf::new(),
+        };
+        network_fault(&mut observed, "install", &connections);
+        let reason = observed.reason.unwrap();
+        assert_eq!(observed.fault, Some("network"));
+        assert!(reason.len() < 1_000, "{} characters", reason.len());
+        assert!(reason.contains("17 more"), "{reason}");
     }
 
     #[test]

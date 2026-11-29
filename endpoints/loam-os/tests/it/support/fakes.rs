@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
     CHECKOUT_LABEL, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk, Memory,
-    Omission, Runtime, RuntimeError, StepExit, StepSpec, Usage,
+    Omission, RelayIo, Runtime, RuntimeError, StepExit, StepSpec, Usage,
 };
+
+use super::network::{self, Relay};
 use loam_os_host::source::{Prepared, Source, SourceError};
 use umbel::JournalStorage;
 
@@ -45,6 +47,11 @@ pub(crate) struct StepScript {
     pub(crate) writes: Option<u64>,
     /// Whether it runs until it is stopped from outside (or its timeout passes in real time).
     pub(crate) until_stopped: bool,
+    /// The requests it makes to its relay's port once it runs, each a request's head
+    /// ([`network::connect`] for a `CONNECT`), in order.
+    pub(crate) requests: Vec<String>,
+    /// Whether its relay ends while it runs, after its requests, as one that crashed would.
+    pub(crate) ends_relay: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +136,13 @@ struct RuntimeState {
     trim_delay: Option<Duration>,
     /// Why the machine's own part of a disk measure fails, when it does.
     machine_disk_error: Option<String>,
+    /// Each container's relay while one runs, and why starting one fails, when it does.
+    relays: BTreeMap<String, Relay>,
+    relay_error: Option<String>,
+    /// Every caller's step's environment, as `(container, label, env)`, and every request a
+    /// step made with the proxy's status, as `(label, request, status)`.
+    envs: Vec<(String, String, BTreeMap<String, String>)>,
+    answers: Vec<(String, String, Option<u16>)>,
 }
 
 /// A container runtime that answers what it is told, or that it cannot be reached.
@@ -341,6 +355,31 @@ impl FakeRuntime {
         locked(&self.state).stopped.clone()
     }
 
+    /// Make every relay fail to start with `message`, or start again with `None`.
+    pub(crate) fn fail_relays(&self, message: Option<&str>) {
+        locked(&self.state).relay_error = message.map(str::to_owned);
+    }
+
+    /// Every caller's step's environment, as `(container, label, env)`.
+    pub(crate) fn envs(&self) -> Vec<(String, String, BTreeMap<String, String>)> {
+        locked(&self.state).envs.clone()
+    }
+
+    /// Every request a step made through its relay, with the proxy's status, as `(label,
+    /// request, status)`.
+    pub(crate) fn answers(&self) -> Vec<(String, String, Option<u16>)> {
+        locked(&self.state).answers.clone()
+    }
+
+    /// How many relays are running now.
+    pub(crate) fn relays_running(&self) -> usize {
+        locked(&self.state)
+            .relays
+            .values()
+            .filter(|relay| relay.lock().is_ok_and(|end| end.is_some()))
+            .count()
+    }
+
     fn reach(&self) -> Result<std::sync::MutexGuard<'_, RuntimeState>, RuntimeError> {
         let state = locked(&self.state);
         match (&state.version, &state.unreachable) {
@@ -490,6 +529,10 @@ impl Runtime for FakeRuntime {
         state
             .ran
             .push((container.to_owned(), step.label.clone(), step.timeout));
+        state
+            .envs
+            .push((container.to_owned(), step.label.clone(), step.env.clone()));
+        let relay = state.relays.get(container).cloned();
         let queued = state
             .scripts
             .get_mut(container)
@@ -575,6 +618,22 @@ impl Runtime for FakeRuntime {
             }
         }
         drop(state);
+        // What it tries to reach, once it runs, through the relay the host started for it.
+        if !killed {
+            for request in &script.requests {
+                let status = relay
+                    .as_ref()
+                    .and_then(|relay| network::attempt(relay, request));
+                locked(&self.state)
+                    .answers
+                    .push((step.label.clone(), request.clone(), status));
+            }
+            if script.ends_relay
+                && let Some(relay) = &relay
+            {
+                drop(locked(relay).take());
+            }
+        }
         if killed {
             return Ok(StepExit {
                 code: None,
@@ -633,6 +692,19 @@ impl Runtime for FakeRuntime {
         drop(state);
         self.wake.notify_all();
         Ok(())
+    }
+
+    fn open_relay(&self, container: &str) -> Result<RelayIo, RuntimeError> {
+        let mut state = self.reach()?;
+        if let Some(message) = &state.relay_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
+        if !state.containers.contains_key(container) {
+            return Err(RuntimeError::new(format!("no such container: {container}")));
+        }
+        let (io, relay) = network::open()?;
+        state.relays.insert(container.to_owned(), relay);
+        Ok(io)
     }
 
     fn copy_in(&self, container: &str, source: &Path, target: &str) -> Result<(), RuntimeError> {

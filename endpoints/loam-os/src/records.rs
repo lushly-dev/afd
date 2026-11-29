@@ -245,6 +245,13 @@ pub struct StepRecord {
     /// Where its output ends in the run's log, in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_end: Option<u64>,
+    /// The environment the host added to it, over the caller's (M1 step 6): its proxy, and
+    /// `UV_OFFLINE` under a policy that allows no host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_env: Option<BTreeMap<String, String>>,
+    /// What its connections came to, as the host's proxy counted them, once it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections: Option<crate::network::Connections>,
 }
 
 /// An output a run was asked for, and what came of it.
@@ -674,6 +681,8 @@ mod tests {
                 duration_ms: None,
                 log_start: None,
                 log_end: None,
+                host_env: None,
+                connections: None,
             }],
             branch: None,
             size: None,

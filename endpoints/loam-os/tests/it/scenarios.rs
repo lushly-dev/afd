@@ -21,15 +21,15 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 5 (#2917), `host-status`, the machine commands and the run commands are built,
+/// As of M1 step 6 (#2918), `host-status`, the machine commands and the run commands are built,
 /// with the supervisor running beside the host as `main` runs it, measuring each running step's
-/// machine and stopping it at its limits:
+/// machine and stopping it at its limits, and each step's connections going through the host's
+/// own proxy, which the fake runtime's relay reaches with what the fixture says a step tried:
 ///
-/// - 01, 02, 04 to 09, 14, 17 and 18 run in full. 14 and 17 complete at step 4, not at step 7:
-///   the journal's refusals and buffered stops were built in steps 1 and 3, the runtime's
-///   refusals in steps 3 and 4, and a failed run with no recorded fault reads as the branch's, the
-///   proposal's rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
-/// - 03: a machine and a run; the result's per-step connections are the proxy's (step 6).
+/// - 01 to 09, 14, 17 and 18 run in full. 14 and 17 complete at step 4, not at step 7: the
+///   journal's refusals and buffered stops were built in steps 1 and 3, the runtime's refusals in
+///   steps 3 and 4, and a failed run with no recorded fault reads as the branch's, the proposal's
+///   rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
 /// - 10: `host-status` does not yet say when the host restarted (step 7).
 /// - 11: a machine, a run, its end and the event log's entries; the entries' `record` is step
 ///   9's.
@@ -39,7 +39,7 @@ use yaml_rust2::{Yaml, YamlLoader};
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("01-validate-a-head-in-a-machine", 5, &[]),
     ("02-give-a-machine-no-credential", 5, &[]),
-    ("03-reach-only-what-the-step-may", 2, &[]),
+    ("03-reach-only-what-the-step-may", 5, &[]),
     ("04-stop-a-run-over-its-limits", 8, &[]),
     ("05-read-a-failure-in-brief", 5, &[]),
     ("06-push-on-a-machine-validation", 5, &[]),

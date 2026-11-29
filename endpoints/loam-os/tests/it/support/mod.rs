@@ -3,6 +3,7 @@
 
 pub(crate) mod fakes;
 pub(crate) mod fixture;
+pub(crate) mod network;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -59,11 +59,13 @@ export const GROUPS = {
 	health: ['endpoints/health/**'],
 	healthDashboard: ['endpoints/health-dashboard/**'],
 	umbel: ['endpoints/umbel/**', '!endpoints/umbel/docs/**'],
-	// The host's scenario harness reads the feature's scenarios and fixtures (Loam OS M1 step 2).
+	// The host's scenario harness reads the feature's scenarios and fixtures (Loam OS M1 step 2),
+	// and its tests read the session image's relay and container file and hold the image's C++
+	// dependencies to the pins of afd-cpp (step 6).
 	loamOs: [
 		'endpoints/loam-os/**',
-		'!endpoints/loam-os/image/**',
 		'docs/features/active/loam-os/scenarios/**',
+		'packages/cpp/cmake/AfdDependencies.cmake',
 	],
 	loamCore: ['endpoints/loam/**', '!endpoints/loam/docs/**', '!endpoints/loam/plugins/**'],
 	loamWithScenarios: [

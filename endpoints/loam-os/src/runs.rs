@@ -119,6 +119,8 @@ struct SettleStep {
     duration_ms: Option<u64>,
     log_start: Option<u64>,
     log_end: Option<u64>,
+    host_env: Option<BTreeMap<String, String>>,
+    connections: Option<crate::network::Connections>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -309,6 +311,12 @@ pub(crate) fn view(run: &RunRecord, machine: Option<&MachineRecord>) -> Value {
             }
             if let Some(duration) = step.duration_ms {
                 value["durationMs"] = json!(duration);
+            }
+            if let Some(env) = &step.host_env {
+                value["hostEnv"] = json!(env);
+            }
+            if let Some(connections) = &step.connections {
+                value["connections"] = json!(connections);
             }
             value
         })
@@ -688,6 +696,8 @@ impl Runs<'_> {
                     duration_ms: None,
                     log_start: None,
                     log_end: None,
+                    host_env: None,
+                    connections: None,
                 })
                 .collect(),
             branch: Some(machine.branch.clone()),
@@ -975,6 +985,8 @@ impl Runs<'_> {
                         step.duration_ms = seen.duration_ms;
                         step.log_start = seen.log_start;
                         step.log_end = seen.log_end;
+                        step.host_env.clone_from(&seen.host_env);
+                        step.connections.clone_from(&seen.connections);
                     }
                 }
                 kept.tree = kept.tree.or_else(|| input.tree.clone());
@@ -1010,6 +1022,8 @@ impl Runs<'_> {
             step.duration_ms = seen.duration_ms;
             step.log_start = seen.log_start;
             step.log_end = seen.log_end;
+            step.host_env = seen.host_env;
+            step.connections = seen.connections;
         }
         for seen in input.outputs {
             if let Some(output) = run

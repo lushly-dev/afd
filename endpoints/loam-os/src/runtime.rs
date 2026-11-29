@@ -187,6 +187,34 @@ pub const CHECKOUT_LABEL: &str = "loam-os:checkout";
 pub use crate::outputs::{Copied, Omission, hex};
 use crate::outputs::{judge_path, path_prefixes, untar_one};
 
+/// The host's ends of a machine's relay ([`RELAY`]): what it sends, where to write to it, and how
+/// to stop it. The network module speaks its frames ([`crate::network`]).
+pub struct RelayIo {
+    /// The relay's standard output: its frames.
+    pub from_machine: Box<dyn Read + Send>,
+    /// The relay's standard input: the host's frames. Closing it ends the relay.
+    pub to_machine: Box<dyn std::io::Write + Send>,
+    /// Stops the runtime's process that carries the relay.
+    pub stop: Box<dyn FnOnce() + Send>,
+}
+
+impl std::fmt::Debug for RelayIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayIo").finish_non_exhaustive()
+    }
+}
+
+/// The relay in the session image (`image/relay.mjs`), by its path, where only root writes.
+pub const RELAY: &str = "/usr/local/lib/loam-os/relay.mjs";
+
+/// Node in the session image, by its path: never through `PATH`, whose first directories the
+/// machine's user owns.
+pub const NODE: &str = "/usr/local/bin/node";
+
+/// The user the relay runs as: `nobody`, not the steps' user, so a step can neither stop it nor
+/// read its memory.
+pub const RELAY_USER: &str = "65534:65534";
+
 /// How a step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepExit {
@@ -384,6 +412,14 @@ pub trait Runtime: Send + Sync {
     /// # Errors
     /// A [`RuntimeError`] when the runtime does not answer.
     fn process_count(&self, container: &str) -> Result<u64, RuntimeError>;
+
+    /// Start the relay ([`RELAY`]) in the container `container` for one step, as [`RELAY_USER`],
+    /// through the runtime's own `exec`: the machine's only way to the host's proxy, since it
+    /// has no network of its own (M1 step 6).
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when it could not be started.
+    fn open_relay(&self, container: &str) -> Result<RelayIo, RuntimeError>;
 
     /// Copy the host's file `source` into the container `container` at `target`, an absolute
     /// path inside it, before any step of a run starts.
@@ -657,7 +693,8 @@ impl Runtime for CliRuntime {
             &spec.name,
             "--label",
             &label,
-            // No network until a step's policy gives it one through the host's proxy (step 6).
+            // No network at all: a step reaches the host's proxy only through its relay, over
+            // the runtime's own `exec` (M1 step 6, the network module).
             "--network",
             "none",
             "--cpus",
@@ -843,6 +880,38 @@ impl Runtime for CliRuntime {
         measure::process_count(self, container)
     }
 
+    fn open_relay(&self, container: &str) -> Result<RelayIo, RuntimeError> {
+        let args = relay_args(container);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut child = self
+            .command(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                RuntimeError::new(format!("cannot start `{}`: {error}", self.program))
+            })?;
+        let (Some(to_machine), Some(from_machine)) = (child.stdin.take(), child.stdout.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RuntimeError::new(
+                "the relay's standard input and output were not opened",
+            ));
+        };
+        Ok(RelayIo {
+            from_machine: Box::new(from_machine),
+            to_machine: Box::new(to_machine),
+            stop: Box::new(move || {
+                // Killing `exec` leaves the relay running in the machine until its standard
+                // input closes, which this does too; the step's end stops whatever is left.
+                let _ = child.kill();
+                let _ = child.wait();
+            }),
+        })
+    }
+
     fn copy_in(&self, container: &str, source: &Path, target: &str) -> Result<(), RuntimeError> {
         let source = source.to_string_lossy();
         let into = format!("{container}:{target}");
@@ -939,6 +1008,32 @@ impl Runtime for CliRuntime {
             }
         }
     }
+}
+
+/// The runtime's arguments that start the relay in `container`: as [`RELAY_USER`], from `/`,
+/// with only the image's system directories on `PATH`, no home and no Node options, so nothing
+/// the steps' user wrote reaches it.
+pub fn relay_args(container: &str) -> Vec<String> {
+    [
+        "exec",
+        "--interactive",
+        "--user",
+        RELAY_USER,
+        "--workdir",
+        "/",
+        "--env",
+        HOST_PATH,
+        "--env",
+        "HOME=/nonexistent",
+        "--env",
+        "NODE_OPTIONS=",
+        container,
+        NODE,
+        RELAY,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 /// The least time a copy into or out of a machine gets.

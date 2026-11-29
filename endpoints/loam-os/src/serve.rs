@@ -198,7 +198,10 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
             );
         }
     };
-    let (supervision, supervisor) = crate::supervisor::supervision();
+    // The proxy and the supervisor are `main`'s, long-lived beside the server: every step's
+    // network goes through the proxy (M1 step 6).
+    let proxy = std::sync::Arc::new(crate::network::Proxy::default());
+    let (supervision, supervisor) = crate::supervisor::supervision(proxy);
     let builder = crate::install(
         HostBuilder::from_workspace(workspace),
         crate::plugin().with_supervision(supervision),
