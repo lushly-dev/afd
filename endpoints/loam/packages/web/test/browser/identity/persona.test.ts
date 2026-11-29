@@ -5,6 +5,8 @@
  * which only a `provider` deployment shows, is `sign-in.test.ts`'s.
  */
 
+import { APPEARANCE_DENSITIES, APPEARANCE_THEMES } from '@lushly-dev/loam-kernel';
+import { ICONS_V1 } from '@lushly-dev/loam-manifest';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -380,7 +382,7 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 			expect(commands, name).toContain(name);
 	});
 
-	it("P3-E2: the personas tab's edit keeps what its form does not show, and a switch made elsewhere shows in the open tab", async () => {
+	it("P3-E2: the personas tab's edit keeps what it does not change, apps shown first in their order, and a switch made elsewhere shows in the open tab", async () => {
 		const shell = await openShell(browser, site.root);
 		opened.push(shell);
 		const { page } = shell;
@@ -389,13 +391,15 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 			title: 'Focus',
 			presentation: { name: 'Bea F.', avatar: 'system/calendar' },
 			defaults: { density: 'compact' },
-			emphasis: { sections: ['projects'] },
+			emphasis: { sections: ['projects'], apps: ['tasks', 'hello'] },
 		})) as { data: { id: string } };
 		await kernelCall(page, 'section-open', { section: 'account', path: 'personas' });
 		const table = section.getByRole('table', { name: 'Your personas' });
 		const row = table.getByRole('row', { name: /^Focus/ });
 		await expect.poll(() => row.count()).toBe(1);
-		expect(await row.getByRole('cell', { name: 'Bea F. with an avatar' }).count()).toBe(1);
+		expect(await row.getByRole('cell', { name: 'Bea F. with the Calendar avatar' }).count()).toBe(
+			1
+		);
 		// A switch made elsewhere in the page (the account menu's, here its command) shows in the open tab.
 		await kernelCall(page, 'persona-set', { persona: made.data.id });
 		await expect.poll(() => row.getByRole('cell', { name: 'In use' }).count()).toBe(1);
@@ -412,7 +416,7 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 		await expect
 			.poll(() => section.getByRole('status').textContent())
 			.toBe('Give the persona a title.');
-		// Saved with a new title: the avatar, defaults and emphasis it does not show are kept.
+		// Saved with a new title: the avatar, defaults and emphasis it did not change are kept, the apps in their order.
 		await edit.getByLabel('Title').fill('Deep work');
 		await edit.getByRole('button', { name: 'Save persona' }).click();
 		await expect.poll(() => table.getByRole('row', { name: /^Deep work/ }).count()).toBe(1);
@@ -431,9 +435,204 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 			title: 'Deep work',
 			presentation: { name: 'Bea F.', avatar: 'system/calendar' },
 			defaults: { density: 'compact' },
-			emphasis: { sections: ['projects'] },
+			emphasis: { sections: ['projects'], apps: ['tasks', 'hello'] },
 		});
 		// Focus is back on the row the change was made in.
 		await expect.poll(async () => (await focused(page)).label).toBe('Deep work');
+	});
+	it("P3-E2: the personas form sets the avatar, defaults and what is shown first, offers the kernel's own choices, and an edit clears what it unsets", async () => {
+		const shell = await openShell(browser, site.root);
+		opened.push(shell);
+		const { page } = shell;
+		const section = page.locator('loam-shell').locator('loam-main loam-account-section');
+		await kernelCall(page, 'section-open', { section: 'account', path: 'personas' });
+		const form = section.getByRole('form', { name: 'Make a persona' });
+		await expect.poll(() => form.count()).toBe(1);
+		// The choices are the kernel's: ICONS_V1, the appearance's themes and densities, 6.1's sections, the apps.
+		const values = (label: string) =>
+			form
+				.getByLabel(label)
+				.evaluate((select) =>
+					[...(select as HTMLSelectElement).options].map((option) => option.value).filter(Boolean)
+				);
+		expect(await values('Avatar others see')).toEqual([...ICONS_V1]);
+		expect(await values('Theme')).toEqual([...APPEARANCE_THEMES]);
+		expect(await values('Density')).toEqual([...APPEARANCE_DENSITIES]);
+		expect(await values('Start in')).toEqual([
+			'section:projects',
+			'section:documents',
+			'app:hello',
+			'app:tally',
+			'app:tasks',
+		]);
+		const boxes = (group: string) =>
+			form
+				.getByRole('group', { name: group })
+				.getByRole('checkbox')
+				.evaluateAll((all) => all.map((box) => (box as HTMLInputElement).value));
+		expect(await boxes('Sections shown first')).toEqual([
+			'projects',
+			'documents',
+			'account',
+			'settings',
+			'inbox',
+		]);
+		expect(await boxes('Apps shown first, up to 12')).toEqual(['hello', 'tally', 'tasks']);
+		// Made with every field: the kernel takes each choice the form offers.
+		await form.getByLabel('Title').fill('Planner');
+		await form.getByLabel('Avatar others see').selectOption('system/calendar');
+		await form.getByLabel('Start in').selectOption('section:documents');
+		await form.locator('#persona-new-project').selectOption({ label: 'No project: the workspace' });
+		await form.getByLabel('Density').selectOption('compact');
+		await form.getByLabel('Theme').selectOption('high-contrast');
+		const sections = form.getByRole('group', { name: 'Sections shown first' });
+		for (const name of ['Inbox', 'Projects', 'Documents', 'Account', 'Settings'])
+			await sections.getByRole('checkbox', { name, exact: true }).check();
+		const apps = form.getByRole('group', { name: 'Apps shown first, up to 12' });
+		await apps.locator('input[value="tasks"]').check();
+		await apps.locator('input[value="hello"]').check();
+		expect(await axe(page)).toEqual([]);
+		await form.getByRole('button', { name: 'Make persona' }).click();
+		const table = section.getByRole('table', { name: 'Your personas' });
+		const row = table.getByRole('row', { name: /^Planner/ });
+		await expect.poll(() => row.count()).toBe(1);
+		expect(
+			await row.getByRole('cell', { name: 'Your own name with the Calendar avatar' }).count()
+		).toBe(1);
+		const held = async () =>
+			(
+				(await kernelCall(page, 'persona-list')) as {
+					data: {
+						personas: {
+							title: string;
+							presentation: unknown;
+							defaults: unknown;
+							emphasis: unknown;
+						}[];
+					};
+				}
+			).data.personas.find((persona) => persona.title === 'Planner');
+		// Newly checked boxes are sent in the list's order.
+		expect(await held()).toMatchObject({
+			presentation: { avatar: 'system/calendar' },
+			defaults: {
+				landing: { section: 'documents' },
+				project: null,
+				density: 'compact',
+				theme: 'high-contrast',
+			},
+			emphasis: {
+				sections: ['projects', 'documents', 'account', 'settings', 'inbox'],
+				apps: ['hello', 'tasks'],
+			},
+		});
+		// Edited: the form shows what is held, and what it unsets is cleared, since each field is sent whole.
+		await row.getByRole('button', { name: 'Edit Planner' }).click();
+		const edit = section.getByRole('form', { name: 'Edit Planner' });
+		expect(await edit.getByLabel('Avatar others see').inputValue()).toBe('system/calendar');
+		expect(await edit.getByLabel('Start in').inputValue()).toBe('section:documents');
+		expect(await edit.locator('#persona-edit-project').inputValue()).toBe('-');
+		expect(await edit.getByLabel('Theme').inputValue()).toBe('high-contrast');
+		await edit.getByLabel('Avatar others see').selectOption('');
+		await edit.getByLabel('Start in').selectOption('app:tasks');
+		await edit.locator('#persona-edit-project').selectOption('');
+		await edit.getByLabel('Theme').selectOption('');
+		const editSections = edit.getByRole('group', { name: 'Sections shown first' });
+		for (const name of ['Projects', 'Documents', 'Account', 'Settings'])
+			await editSections.getByRole('checkbox', { name, exact: true }).uncheck();
+		await edit
+			.getByRole('group', { name: 'Apps shown first, up to 12' })
+			.locator('input[value="hello"]')
+			.uncheck();
+		await edit.getByRole('button', { name: 'Save persona' }).click();
+		await expect
+			.poll(() => row.getByRole('cell', { name: 'Your own name', exact: true }).count())
+			.toBe(1);
+		const saved = (await held()) as { presentation: unknown; defaults: unknown; emphasis: unknown };
+		expect(saved.presentation).toEqual({});
+		expect(saved.defaults).toEqual({ landing: { app: 'tasks' }, density: 'compact' });
+		expect(saved.emphasis).toEqual({ sections: ['inbox'], apps: ['tasks'] });
+	});
+	it('P3-E2: an edit sends only the fields it changed, so an app gone from the list never stops it, and more than 12 apps are refused in words', async () => {
+		const shell = await openShell(browser, site.root);
+		opened.push(shell);
+		const { page } = shell;
+		const section = page.locator('loam-shell').locator('loam-main loam-account-section');
+		const made = (await kernelCall(page, 'persona-create', {
+			title: 'Review',
+			defaults: { landing: { app: 'tasks' } },
+			emphasis: { apps: ['tasks'] },
+		})) as { data: { id: string } };
+		// The page's `app-list` no longer lists tasks and lists 13 others in its place, as a workspace that dropped
+		// tasks and added apps would; every `persona-update` the tab sends is kept to read.
+		await page.evaluate(() => {
+			const kernel = (
+				document.querySelector('loam-shell') as unknown as {
+					kernel: { call(name: string, input?: unknown): Promise<unknown> };
+				}
+			).kernel;
+			const call = kernel.call.bind(kernel);
+			const sent: unknown[] = [];
+			(window as unknown as { personaUpdates: unknown[] }).personaUpdates = sent;
+			kernel.call = async (name, input) => {
+				if (name === 'persona-update') sent.push(input);
+				if (name !== 'app-list') return call(name, input);
+				const apps = Array.from({ length: 13 }, (_, index) => ({
+					instance: `extra${index}`,
+					title: `Extra ${index}`,
+				}));
+				return { success: true, data: { apps } };
+			};
+		});
+		await kernelCall(page, 'section-open', { section: 'account', path: 'personas' });
+		const row = section
+			.getByRole('table', { name: 'Your personas' })
+			.getByRole('row', { name: /^Review/ });
+		await row.getByRole('button', { name: 'Edit Review' }).click();
+		const edit = section.getByRole('form', { name: 'Edit Review' });
+		// What the lists no longer offer is kept, named as gone, and still chosen.
+		const landing = edit.getByLabel('Start in');
+		expect(await landing.inputValue()).toBe('app:tasks');
+		expect(await landing.locator('option:checked').textContent()).toBe(
+			'tasks (not in this workspace)'
+		);
+		const apps = edit.getByRole('group', { name: 'Apps shown first, up to 12' });
+		const kept = apps.getByRole('checkbox', { name: 'tasks (not in this workspace)' });
+		expect(await kept.isChecked()).toBe(true);
+		// A new title alone: only the title is sent, and the kernel keeps the rest.
+		await edit.getByLabel('Title').fill('Reviewing');
+		await edit.getByRole('button', { name: 'Save persona' }).click();
+		await expect.poll(() => section.getByRole('row', { name: /^Reviewing/ }).count()).toBe(1);
+		const sent = () =>
+			page.evaluate(() => (window as unknown as { personaUpdates: unknown[] }).personaUpdates);
+		expect(await sent()).toEqual([{ persona: made.data.id, title: 'Reviewing' }]);
+		const listed = (await kernelCall(page, 'persona-list')) as {
+			data: { personas: { id: string; defaults: unknown; emphasis: unknown }[] };
+		};
+		expect(listed.data.personas.find((persona) => persona.id === made.data.id)).toMatchObject({
+			defaults: { landing: { app: 'tasks' } },
+			emphasis: { apps: ['tasks'] },
+		});
+		// Thirteen apps shown first are refused in words, before any command; twelve are sent.
+		await section
+			.getByRole('row', { name: /^Reviewing/ })
+			.getByRole('button', { name: 'Edit Reviewing' })
+			.click();
+		const again = section.getByRole('form', { name: 'Edit Reviewing' });
+		const group = again.getByRole('group', { name: 'Apps shown first, up to 12' });
+		for (let index = 0; index < 12; index++)
+			await group.getByRole('checkbox', { name: `Extra ${index}`, exact: true }).check();
+		await again.getByRole('button', { name: 'Save persona' }).click();
+		await expect
+			.poll(() => section.getByRole('status').textContent())
+			.toBe('Choose up to 12 apps to show first.');
+		expect(await sent()).toHaveLength(1);
+		await group.getByRole('checkbox', { name: 'tasks (not in this workspace)' }).uncheck();
+		await again.getByRole('button', { name: 'Save persona' }).click();
+		await expect.poll(async () => (await sent()).length).toBe(2);
+		expect((await sent())[1]).toEqual({
+			persona: made.data.id,
+			emphasis: { apps: Array.from({ length: 12 }, (_, index) => `extra${index}`) },
+		});
 	});
 });
