@@ -13,7 +13,7 @@ use loam_os_host::records::{
     ActorRecord, ImageRecord, MachineRecord, MachineState, RECORD_VERSION, Records, RunRecord,
     RunState, StepRecord,
 };
-use loam_os_host::runtime::{MOUNTS, container_name, volume_name};
+use loam_os_host::runtime::{CACHE_LABEL, SHARED_MOUNT, container_name, machine_volumes};
 use serde_json::{Map, Value, json};
 
 use super::fakes::{FakeRuntime, FakeSource, FlakyStorage, MemoryRecords};
@@ -133,7 +133,10 @@ pub(crate) const PARTS: [(&str, Use); 51] = [
     ("/capacity/usedGb", Use::Later("step 5")),
     ("/minFreeDiskGb", Use::Applied("capacity.min_free_disk_gb")),
     ("/retention", Use::Applied("the configuration's retention")),
-    ("/ttlMinutes", Use::Later("step 3")),
+    (
+        "/ttlMinutes",
+        Use::Applied("the configuration's ttl_minutes"),
+    ),
     ("/outputs", Use::Later("step 4")),
     ("/checkpoints", Use::Later("M2")),
     ("/steps/maxTimeoutSeconds", Use::Later("step 4")),
@@ -281,6 +284,10 @@ pub(crate) fn config(fixture: &Value) -> Value {
             "size": repository.get("size").unwrap_or_else(|| panic!("a fixture repository names no size: {repository}")),
         })),
         "capacity": capacity,
+        "ttl_minutes": {
+            "default": fixture["ttlMinutes"]["default"],
+            "max": fixture["ttlMinutes"]["max"],
+        },
         "retention": {
             "records_days": fixture["retention"]["recordsDays"],
             "logs_days": fixture["retention"]["logsDays"],
@@ -366,6 +373,11 @@ pub(crate) const RUNTIME_VERSION: &str = "29.9.3";
 
 /// A fresh host from `fixture` (already merged over its base).
 pub(crate) fn seed(fixture: &Value) -> Seeded {
+    seed_with(fixture, |plugin| plugin)
+}
+
+/// [`seed`], with the plugin changed by `adjust` before the host is built.
+pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) -> Seeded {
     let runtime_part = &fixture["host"]["runtime"];
     let kind = runtime_part["kind"].as_str().unwrap_or("docker");
     let runtime = Arc::new(if runtime_part["reachable"] == json!(false) {
@@ -448,10 +460,7 @@ pub(crate) fn seed(fixture: &Value) -> Seeded {
         let present = machine["runtime"]["present"] != json!(false);
         let container = active.then(|| container_name(&id));
         let volumes: BTreeMap<String, String> = if active {
-            MOUNTS
-                .iter()
-                .map(|mount| ((*mount).to_owned(), volume_name(&id, mount)))
-                .collect()
+            machine_volumes(&id, &repository)
         } else {
             BTreeMap::new()
         };
@@ -459,8 +468,13 @@ pub(crate) fn seed(fixture: &Value) -> Seeded {
             if let Some(name) = &container {
                 runtime.hold_container(name, &id, 0);
             }
-            for name in volumes.values() {
-                runtime.hold_volume(name, &id, 0);
+            for (mount, name) in &volumes {
+                let label = if mount == SHARED_MOUNT {
+                    CACHE_LABEL
+                } else {
+                    id.as_str()
+                };
+                runtime.hold_volume(name, label, 0);
             }
         }
         records
@@ -470,6 +484,7 @@ pub(crate) fn seed(fixture: &Value) -> Seeded {
                 repository,
                 branch: text(&machine["for"]).unwrap(),
                 size: text(&machine["size"]),
+                limits: None,
                 image: if active { image } else { None },
                 state,
                 created_at: None,
@@ -506,10 +521,12 @@ pub(crate) fn seed(fixture: &Value) -> Seeded {
         .as_str()
         .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     let (dir, root) = super::workspace(&umbel_toml(fixture));
-    let plugin = LoamOs::default()
-        .with_runtime(runtime.clone())
-        .with_source(source.clone())
-        .with_records(records.clone());
+    let plugin = adjust(
+        LoamOs::default()
+            .with_runtime(runtime.clone())
+            .with_source(source.clone())
+            .with_records(records.clone()),
+    );
     let host = super::host(&root, plugin, Some(storage.clone()), now);
     Seeded {
         host,

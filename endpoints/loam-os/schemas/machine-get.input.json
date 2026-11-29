@@ -1,0 +1,13 @@
+{
+	"type": "object",
+	"properties": {
+		"id": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64,
+			"description": "The machine's id, m-…"
+		}
+	},
+	"required": ["id"],
+	"additionalProperties": false
+}

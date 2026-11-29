@@ -38,8 +38,12 @@ const MISSING: [&str; 4] = [
     "no container with name or id",
 ];
 
-/// The label on every container and volume the host makes; its value is the machine's id.
+/// The label on every container and volume the host makes; its value is the machine's id, or
+/// [`CACHE_LABEL`] on a repository's shared cache.
 pub const LABEL: &str = "dev.lushly.loam-os";
+
+/// The value of [`LABEL`] on a repository's shared `downloads` volume, which no one machine owns.
+pub const CACHE_LABEL: &str = "cache";
 
 /// A machine's mounts, in the order the host makes them: the checkout, build output kept while
 /// the machine lives, and package caches (the proposal's [A machine]).
@@ -47,14 +51,42 @@ pub const LABEL: &str = "dev.lushly.loam-os";
 /// [A machine]: ../../docs/features/active/loam-os/loam-os.proposal.md#a-machine
 pub const MOUNTS: [&str; 3] = ["work", "build", "downloads"];
 
+/// The mount whose volume a repository's machines share until M2 retires it: package caches,
+/// which `machine-destroy` leaves for the repository's next machine (the proposal's
+/// [Warm starts (M2)] and job 08).
+///
+/// [Warm starts (M2)]: ../../docs/features/active/loam-os/loam-os.proposal.md#warm-starts-m2
+pub const SHARED_MOUNT: &str = "downloads";
+
 /// The name of a machine's container.
 pub fn container_name(machine: &str) -> String {
     format!("loam-os-{machine}")
 }
 
-/// The name of one of a machine's volumes.
+/// The name of one of a machine's own volumes.
 pub fn volume_name(machine: &str, mount: &str) -> String {
     format!("loam-os-{machine}-{mount}")
+}
+
+/// The name of a repository's shared `downloads` volume. A machine's id starts `m-`, so this
+/// never names one of a machine's own.
+pub fn cache_volume_name(repository: &str) -> String {
+    format!("loam-os-cache-{repository}")
+}
+
+/// A machine's volumes by mount: its own `work` and `build`, and its repository's shared cache.
+pub fn machine_volumes(machine: &str, repository: &str) -> BTreeMap<String, String> {
+    MOUNTS
+        .iter()
+        .map(|mount| {
+            let name = if *mount == SHARED_MOUNT {
+                cache_volume_name(repository)
+            } else {
+                volume_name(machine, mount)
+            };
+            ((*mount).to_owned(), name)
+        })
+        .collect()
 }
 
 /// Why the runtime did not do what it was asked.
@@ -446,10 +478,17 @@ impl Runtime for CliRuntime {
         })
     }
 
+    /// A volume that exists already is kept and the call succeeds, as a repository's shared
+    /// cache needs on its second machine: Docker's `volume create` does that by itself, and
+    /// Podman's needs `--ignore`.
     fn create_volume(&self, name: &str, machine: &str) -> Result<(), RuntimeError> {
         let label = format!("{LABEL}={machine}");
-        self.run(&["volume", "create", "--label", &label, name])
-            .map(drop)
+        let mut args = vec!["volume", "create"];
+        if self.kind == "podman" {
+            args.push("--ignore");
+        }
+        args.extend(["--label", &label, name]);
+        self.run(&args).map(drop)
     }
 
     fn create_container(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
@@ -804,6 +843,30 @@ mod tests {
             path
         };
         Script { dir, path }
+    }
+
+    #[test]
+    fn podman_keeps_a_volume_that_exists_as_docker_does() {
+        let _spawning = spawning();
+        let script = script("exit 0", "exit /b 0");
+        let podman = CliRuntime::new(
+            "podman",
+            script.path.to_string_lossy(),
+            Duration::from_millis(5000),
+        );
+        podman
+            .create_volume("loam-os-cache-afd", CACHE_LABEL)
+            .unwrap();
+        runtime(&script, 5000)
+            .create_volume("loam-os-cache-afd", CACHE_LABEL)
+            .unwrap();
+        assert_eq!(
+            script.calls(),
+            vec![
+                format!("volume create --ignore --label {LABEL}=cache loam-os-cache-afd"),
+                format!("volume create --label {LABEL}=cache loam-os-cache-afd"),
+            ]
+        );
     }
 
     fn runtime(script: &Script, timeout_ms: u64) -> CliRuntime {
@@ -1163,5 +1226,14 @@ esac"#,
     fn names_are_the_hosts_own() {
         assert_eq!(container_name("m-01"), "loam-os-m-01");
         assert_eq!(volume_name("m-01", "work"), "loam-os-m-01-work");
+        assert_eq!(cache_volume_name("afd"), "loam-os-cache-afd");
+        assert_eq!(
+            machine_volumes("m-01", "afd"),
+            BTreeMap::from([
+                ("build".to_owned(), "loam-os-m-01-build".to_owned()),
+                ("downloads".to_owned(), "loam-os-cache-afd".to_owned()),
+                ("work".to_owned(), "loam-os-m-01-work".to_owned()),
+            ])
+        );
     }
 }

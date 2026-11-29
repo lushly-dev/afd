@@ -30,6 +30,11 @@ pub struct Config {
     pub capacity: Capacity,
     /// How long records and logs are kept.
     pub retention: Retention,
+    /// How long a machine lives before the reaper may destroy it when idle.
+    pub ttl_minutes: Ttl,
+    /// What every machine gets that no caller chooses: its user and where its volumes are
+    /// mounted.
+    pub machine: MachineConfig,
 }
 
 /// Which container runtime, and how to reach it.
@@ -192,6 +197,69 @@ impl Default for Retention {
     }
 }
 
+/// A machine's time to live, in minutes.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ttl {
+    /// What a machine gets when its caller names none.
+    pub default: u32,
+    /// The most a caller may ask for.
+    pub max: u32,
+}
+
+impl Default for Ttl {
+    fn default() -> Self {
+        Self {
+            default: 120,
+            max: 480,
+        }
+    }
+}
+
+/// What every machine gets, set by the operator and never by a caller.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MachineConfig {
+    /// The user steps run as; the image's own user when absent.
+    pub user: Option<String>,
+    /// Where each volume is mounted inside the machine.
+    pub mounts: MountPaths,
+}
+
+/// Where a machine's three volumes are mounted, absolute paths inside it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MountPaths {
+    /// The checkout.
+    pub work: String,
+    /// Build output, kept while the machine lives.
+    pub build: String,
+    /// Package caches, shared by the repository's machines until M2.
+    pub downloads: String,
+}
+
+impl Default for MountPaths {
+    fn default() -> Self {
+        Self {
+            work: "/loam/work".to_owned(),
+            build: "/loam/build".to_owned(),
+            downloads: "/loam/downloads".to_owned(),
+        }
+    }
+}
+
+impl MountPaths {
+    /// The path of the mount `name` (one of [`crate::runtime::MOUNTS`]).
+    pub fn path(&self, name: &str) -> Option<&str> {
+        match name {
+            "work" => Some(&self.work),
+            "build" => Some(&self.build),
+            "downloads" => Some(&self.downloads),
+            _ => None,
+        }
+    }
+}
+
 /// One semantic problem: a code and a JSON pointer into the configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
@@ -234,7 +302,8 @@ impl Config {
         serde_json::from_value(value).map_err(|error| error.to_string())
     }
 
-    /// Every semantic problem, in a stable order: images, repositories, then capacity.
+    /// Every semantic problem, in a stable order: images, repositories, capacity, time to live,
+    /// then mounts.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (name, image) in &self.images {
@@ -288,6 +357,44 @@ impl Config {
                 ));
             }
         }
+        if self.ttl_minutes.default > self.ttl_minutes.max {
+            problems.push(Problem::new(
+                "TTL_DEFAULT_OVER_MAX",
+                "/ttl_minutes/default",
+                format!(
+                    "ttl_minutes.default ({}) is more than ttl_minutes.max ({})",
+                    self.ttl_minutes.default, self.ttl_minutes.max
+                ),
+            ));
+        }
+        let mounts = &self.machine.mounts;
+        let mut seen: Vec<&str> = Vec::new();
+        for name in crate::runtime::MOUNTS {
+            let path = mounts.path(name).unwrap_or_default();
+            let at = format!("/machine/mounts/{name}");
+            // `,` and `=` would add options to the runtime's `--mount type=volume,…,target=`.
+            if !path.starts_with('/')
+                || path == "/"
+                || path.split('/').any(|part| part == "..")
+                || path.contains([',', '='])
+                || path.chars().any(char::is_control)
+            {
+                problems.push(Problem::new(
+                    "MOUNT_PATH_INVALID",
+                    at,
+                    format!(
+                        "machine.mounts.{name} is `{path}`, which is not an absolute path below `/` without `..`, `,`, `=` or a control character"
+                    ),
+                ));
+            } else if seen.contains(&path) {
+                problems.push(Problem::new(
+                    "MOUNT_PATH_INVALID",
+                    at,
+                    format!("machine.mounts.{name} is `{path}`, which another mount uses"),
+                ));
+            }
+            seen.push(path);
+        }
         problems
     }
 }
@@ -328,6 +435,36 @@ mod tests {
     #[test]
     fn a_pointer_escapes_slashes_and_tildes() {
         assert_eq!(pointer("a/b~c"), "a~1b~0c");
+    }
+
+    #[test]
+    fn a_ttl_default_over_its_max_and_a_bad_mount_path_are_problems() {
+        let mut config = Config::default();
+        assert!(config.problems().is_empty());
+        config.ttl_minutes = Ttl {
+            default: 600,
+            max: 480,
+        };
+        config.machine.mounts.build = "relative".to_owned();
+        config.machine.mounts.downloads = config.machine.mounts.work.clone();
+        let codes: Vec<(&str, String)> = config
+            .problems()
+            .into_iter()
+            .map(|problem| (problem.code, problem.at))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                ("TTL_DEFAULT_OVER_MAX", "/ttl_minutes/default".to_owned()),
+                ("MOUNT_PATH_INVALID", "/machine/mounts/build".to_owned()),
+                ("MOUNT_PATH_INVALID", "/machine/mounts/downloads".to_owned()),
+            ]
+        );
+        for bad in ["/", "/srv/../etc", "/w,readonly", "/w=x"] {
+            config = Config::default();
+            config.machine.mounts.work = bad.to_owned();
+            assert_eq!(config.problems().len(), 1, "{bad}");
+        }
     }
 
     #[test]

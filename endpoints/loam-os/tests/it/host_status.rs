@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use afd::CommandResult;
 use loam_os_host::records::{FileRecords, MachineRecord, MachineState, RECORD_VERSION, Records};
-use loam_os_host::runtime::{MOUNTS, container_name, volume_name};
+use loam_os_host::runtime::{container_name, machine_volumes};
 use loam_os_host::{HOST_VERSION, JOURNAL_POLICIES, LoamOs, MANIFEST};
 use serde_json::{Value, json};
 use umbel::testkit::mcp::Http;
@@ -59,6 +59,7 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         repository: "afd".to_owned(),
         branch: format!("fix/{id}"),
         size: Some("lane".to_owned()),
+        limits: None,
         image: None,
         state,
         created_at: None,
@@ -68,10 +69,7 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         reason: None,
         container: active.then(|| container_name(id)),
         volumes: if active {
-            MOUNTS
-                .iter()
-                .map(|mount| ((*mount).to_owned(), volume_name(id, mount)))
-                .collect()
+            machine_volumes(id, "afd")
         } else {
             Default::default()
         },

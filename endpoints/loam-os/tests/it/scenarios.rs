@@ -21,34 +21,42 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 2 (#2914), only `host-status` is built:
+/// As of M1 step 3 (#2915), `host-status` and the machine commands are built, and no `run-*`:
 ///
-/// - 01, 09: the first step, `host-status`, passes; the second is `machine-create` (step 3).
-/// - 08, 18: the first step is `machine-create` (step 3) and `run-get` (step 4); the last,
-///   `host-status` with no active machine, runs alone. Neither fixture has an active machine,
-///   so that step shows only that a destroyed machine is not counted; 09 shows the count.
-/// - 14: `host-status` shows the journal down (`writable: false`); then `machine-create` (step 3).
-/// - 17: `host-status` shows the runtime down; then `machine-create` (step 3).
-/// - 10: `host-status` does not yet say when the host restarted (step 7).
-/// - 16: its first step is `machine-create` (step 3), and its `host-status` steps need it or the
-///   disk measure (step 5).
-/// - 02 to 07, 11 and 15 open with `machine-create` (step 3).
+/// - 01: `host-status` and `machine-create`; then `run-start` (step 4).
+/// - 02: a machine with no credential and its three volumes, and a host path refused as an
+///   unknown input; then `run-start` (step 4).
+/// - 03 to 07, 11, 15: `machine-create`; then `run-start` (step 4). 07's `machine-destroy`
+///   refusal reads the run, so it waits too.
+/// - 08: `machine-create`, then `run-start` (step 4); `machine-list` of the active machines, the
+///   expired machine's record and `host-status` run alone. The destroys read the run's machine.
+/// - 09: `host-status` and every `machine-create` refusal and repeat; then `run-start` (step 4).
+/// - 10: `host-status` does not yet say when the host restarted (step 7), and its machine steps
+///   need the rebuild from records (step 7).
+/// - 14: `host-status` shows the journal down and `machine-create` is refused; then `run-start`
+///   (step 4). The read and the destroy run alone; the last `host-status` counts what they held.
+/// - 16: a host short of disk refuses a machine only once the host measures its whole disk
+///   (step 5): until then it counts what carries its label, 56 of the fixture's 395 GB.
+/// - 17: `host-status` shows the runtime down and `machine-create` is refused; then `run-start`
+///   (step 4). The read runs alone.
+/// - 18: its first step is `run-get` (step 4); the last, `host-status` with no active machine,
+///   runs alone.
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
-    ("01-validate-a-head-in-a-machine", 1, &[]),
-    ("02-give-a-machine-no-credential", 0, &[]),
-    ("03-reach-only-what-the-step-may", 0, &[]),
-    ("04-stop-a-run-over-its-limits", 0, &[]),
-    ("05-read-a-failure-in-brief", 0, &[]),
-    ("06-push-on-a-machine-validation", 0, &[]),
-    ("07-stop-a-run-now", 0, &[]),
-    ("08-leave-nothing-behind", 0, &[9]),
-    ("09-refuse-what-is-not-offered", 1, &[]),
+    ("01-validate-a-head-in-a-machine", 2, &[]),
+    ("02-give-a-machine-no-credential", 2, &[]),
+    ("03-reach-only-what-the-step-may", 1, &[]),
+    ("04-stop-a-run-over-its-limits", 1, &[]),
+    ("05-read-a-failure-in-brief", 1, &[]),
+    ("06-push-on-a-machine-validation", 1, &[]),
+    ("07-stop-a-run-now", 1, &[]),
+    ("08-leave-nothing-behind", 1, &[7, 8, 9]),
+    ("09-refuse-what-is-not-offered", 7, &[]),
     ("10-restart-without-a-false-pass", 0, &[]),
-    ("11-see-what-ran-and-who-asked", 0, &[]),
-    ("14-keep-stopping-when-the-record-is-down", 1, &[]),
-    ("15-see-inside-without-touching", 0, &[]),
+    ("11-see-what-ran-and-who-asked", 1, &[]),
+    ("14-keep-stopping-when-the-record-is-down", 2, &[3, 4]),
+    ("15-see-inside-without-touching", 1, &[]),
     ("16-clear-leftovers-and-old-records", 0, &[]),
-    ("17-tell-host-trouble-from-a-branch-failure", 1, &[]),
+    ("17-tell-host-trouble-from-a-branch-failure", 2, &[4]),
     ("18-reproduce-a-failure-in-a-machine", 0, &[8]),
 ];
 
@@ -513,11 +521,20 @@ async fn a_seeded_host_holds_the_fixtures_records_and_objects() {
         machines.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["m-01", "m-02", "m-expired"]
     );
-    // Each ready machine's container and three volumes are on the runtime; the destroyed one's
-    // are not.
+    // Each ready machine's container and its own two volumes are on the runtime, with the
+    // repository's one shared cache; the destroyed one's are not.
     let labelled = seeded.runtime.labelled().unwrap();
     assert_eq!(labelled.containers, ["loam-os-m-01", "loam-os-m-02"]);
-    assert_eq!(labelled.volumes.len(), 6);
+    assert_eq!(
+        labelled.volumes,
+        [
+            "loam-os-cache-example-repo",
+            "loam-os-m-01-build",
+            "loam-os-m-01-work",
+            "loam-os-m-02-build",
+            "loam-os-m-02-work",
+        ]
+    );
     use loam_os_host::source::Source;
     assert_eq!(
         seeded.source.branch_head("example-repo", "main").unwrap(),

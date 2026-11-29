@@ -1,0 +1,34 @@
+{
+	"type": "object",
+	"properties": {
+		"repository": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$",
+			"description": "A repository the host offers (host-status lists them)"
+		},
+		"for": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 255,
+			"pattern": "^[^\\s\\x00-\\x1f\\x7f]+$",
+			"description": "The branch the machine is for. One machine per branch: asking again returns it"
+		},
+		"image": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$",
+			"description": "One of the host's images by name; the repository's own when absent"
+		},
+		"size": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$",
+			"description": "One of the host's sizes by name; the repository's own when absent"
+		},
+		"ttlMinutes": {
+			"type": "integer",
+			"minimum": 1,
+			"description": "How long the machine lives before the reaper may destroy it when idle; the host's default when absent, and at most its maximum"
+		}
+	},
+	"required": ["repository", "for"],
+	"additionalProperties": false
+}

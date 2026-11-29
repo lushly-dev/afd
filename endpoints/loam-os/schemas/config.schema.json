@@ -151,6 +151,70 @@
 			},
 			"additionalProperties": false,
 			"default": {}
+		},
+		"ttl_minutes": {
+			"type": "object",
+			"description": "How long a machine lives, in minutes, before the reaper may destroy it when no run is active",
+			"properties": {
+				"default": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 10080,
+					"default": 120,
+					"description": "What a machine gets when its caller names no ttlMinutes"
+				},
+				"max": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 10080,
+					"default": 480,
+					"description": "The most ttlMinutes a caller may ask for"
+				}
+			},
+			"additionalProperties": false,
+			"default": {}
+		},
+		"machine": {
+			"type": "object",
+			"description": "What every machine gets and no caller chooses: the user its steps run as and where its volumes are mounted",
+			"properties": {
+				"user": {
+					"type": "string",
+					"pattern": "^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10}(:[0-9]{1,10})?)$",
+					"description": "The user steps run as, a name or uid[:gid]; the image's own user when absent"
+				},
+				"mounts": {
+					"type": "object",
+					"description": "Where each of a machine's volumes is mounted, an absolute path inside it",
+					"properties": {
+						"work": {
+							"type": "string",
+							"minLength": 2,
+							"pattern": "^/[^,=]+$",
+							"default": "/loam/work",
+							"description": "The checkout"
+						},
+						"build": {
+							"type": "string",
+							"minLength": 2,
+							"pattern": "^/[^,=]+$",
+							"default": "/loam/build",
+							"description": "Build output, kept while the machine lives"
+						},
+						"downloads": {
+							"type": "string",
+							"minLength": 2,
+							"pattern": "^/[^,=]+$",
+							"default": "/loam/downloads",
+							"description": "Package caches, one volume shared by a repository's machines until M2"
+						}
+					},
+					"additionalProperties": false,
+					"default": {}
+				}
+			},
+			"additionalProperties": false,
+			"default": {}
 		}
 	},
 	"additionalProperties": false

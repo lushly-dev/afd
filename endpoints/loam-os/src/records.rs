@@ -115,6 +115,18 @@ pub struct ImageRecord {
     pub digest: String,
 }
 
+/// A machine's processors, memory and disk, from its size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LimitsRecord {
+    /// Processors.
+    pub cpus: f64,
+    /// Memory, in GB.
+    pub memory_gb: f64,
+    /// Disk, in GB.
+    pub disk_gb: f64,
+}
+
 /// A machine's record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -131,6 +143,10 @@ pub struct MachineRecord {
     /// The size's name in the configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// What that size gave it when it was made, so a later change to the size does not change
+    /// what this machine says it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<LimitsRecord>,
     /// The image it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageRecord>,
@@ -155,7 +171,8 @@ pub struct MachineRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
     /// Its volumes' names on the runtime by mount (`work`, `build`, `downloads`), while it has
-    /// them.
+    /// them. `downloads` is its repository's shared cache
+    /// ([`SHARED_MOUNT`](crate::runtime::SHARED_MOUNT)).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub volumes: BTreeMap<String, String>,
 }
@@ -432,7 +449,19 @@ impl Records for FileRecords {
 /// or digit and holding a `-` (`m-01`, `r-21`). The `-` also keeps out every name Windows
 /// reserves for a device (`CON`, `NUL`, `COM1`), which none of them has.
 fn check_id(id: &str) -> Result<(), RecordsError> {
-    let fine = id.len() <= 64
+    if is_record_id(id) {
+        Ok(())
+    } else {
+        Err(RecordsError::new(format!(
+            "`{id}` is not a record id (lowercase letters, digits and `-`, with a `-`, at most 64)"
+        )))
+    }
+}
+
+/// Whether `id` can name a record ([`check_id`]'s rule), so a command answers an id that cannot
+/// as one that names nothing.
+pub fn is_record_id(id: &str) -> bool {
+    id.len() <= 64
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -440,14 +469,7 @@ fn check_id(id: &str) -> Result<(), RecordsError> {
             .bytes()
             .next()
             .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && id.contains('-');
-    if fine {
-        Ok(())
-    } else {
-        Err(RecordsError::new(format!(
-            "`{id}` is not a record id (lowercase letters, digits and `-`, with a `-`, at most 64)"
-        )))
-    }
+        && id.contains('-')
 }
 
 fn parse<T: DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T, RecordsError> {
@@ -537,6 +559,7 @@ mod tests {
             repository: "example-repo".to_owned(),
             branch: "fix/tokens".to_owned(),
             size: Some("standard".to_owned()),
+            limits: None,
             image: Some(ImageRecord {
                 name: "example-image".to_owned(),
                 digest: format!("sha256:{}", "a".repeat(64)),
@@ -548,10 +571,7 @@ mod tests {
             destroyed_by: None,
             reason: None,
             container: Some(crate::runtime::container_name(id)),
-            volumes: crate::runtime::MOUNTS
-                .iter()
-                .map(|mount| ((*mount).to_owned(), crate::runtime::volume_name(id, mount)))
-                .collect(),
+            volumes: crate::runtime::machine_volumes(id, "example-repo"),
         }
     }
 

@@ -1,0 +1,35 @@
+{
+	"type": "object",
+	"properties": {
+		"repository": {
+			"type": "string",
+			"minLength": 1,
+			"description": "Only this repository's machines"
+		},
+		"for": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 255,
+			"description": "Only the machines for this branch"
+		},
+		"state": {
+			"type": "string",
+			"enum": ["active", "ready", "busy", "broken", "destroyed"],
+			"description": "Only machines in this state; active is every state but destroyed"
+		},
+		"limit": {
+			"type": "integer",
+			"minimum": 1,
+			"maximum": 100,
+			"default": 50,
+			"description": "The most machines in one page"
+		},
+		"cursor": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64,
+			"description": "The nextCursor of the page before"
+		}
+	},
+	"additionalProperties": false
+}

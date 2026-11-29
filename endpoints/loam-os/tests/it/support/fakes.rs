@@ -52,6 +52,11 @@ struct RuntimeState {
     sizes: BTreeMap<String, u64>,
     scripts: BTreeMap<String, VecDeque<StepScript>>,
     stopped: Vec<String>,
+    container_error: Option<String>,
+    specs: Vec<ContainerSpec>,
+    disk_delay: Option<Duration>,
+    disk_calls: usize,
+    removal_error: Option<String>,
 }
 
 /// A container runtime that answers what it is told, or that it cannot be reached.
@@ -141,6 +146,32 @@ impl FakeRuntime {
             .or_else(|| state.volumes.get(name).cloned())
     }
 
+    /// Make every container create fail with `message`, or succeed again with `None`.
+    pub(crate) fn fail_containers(&self, message: Option<&str>) {
+        locked(&self.state).container_error = message.map(str::to_owned);
+    }
+
+    /// Make each disk measure take `delay` before it answers, as a cold `system df` does, or
+    /// answer at once again with `None`.
+    pub(crate) fn set_disk_delay(&self, delay: Option<Duration>) {
+        locked(&self.state).disk_delay = delay;
+    }
+
+    /// Make every removal fail with `message`, or succeed again with `None`.
+    pub(crate) fn fail_removals(&self, message: Option<&str>) {
+        locked(&self.state).removal_error = message.map(str::to_owned);
+    }
+
+    /// How many disk measures were asked for.
+    pub(crate) fn disk_calls(&self) -> usize {
+        locked(&self.state).disk_calls
+    }
+
+    /// Every container the host asked for, in order, made or not.
+    pub(crate) fn specs(&self) -> Vec<ContainerSpec> {
+        locked(&self.state).specs.clone()
+    }
+
     /// The containers whose steps were stopped from outside, in order.
     pub(crate) fn stopped(&self) -> Vec<String> {
         locked(&self.state).stopped.clone()
@@ -193,6 +224,10 @@ impl Runtime for FakeRuntime {
 
     fn create_container(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
+        state.specs.push(spec.clone());
+        if let Some(message) = &state.container_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
         if state.containers.contains_key(&spec.name) {
             return Err(RuntimeError::new(format!(
                 "container `{}` already exists",
@@ -222,12 +257,18 @@ impl Runtime for FakeRuntime {
 
     fn remove_container(&self, name: &str) -> Result<bool, RuntimeError> {
         let mut state = self.reach()?;
+        if let Some(message) = &state.removal_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
         state.sizes.remove(name);
         Ok(state.containers.remove(name).is_some())
     }
 
     fn remove_volume(&self, name: &str) -> Result<bool, RuntimeError> {
         let mut state = self.reach()?;
+        if let Some(message) = &state.removal_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
         state.sizes.remove(name);
         Ok(state.volumes.remove(name).is_some())
     }
@@ -306,6 +347,14 @@ impl Runtime for FakeRuntime {
     }
 
     fn disk(&self) -> Result<Disk, RuntimeError> {
+        let delay = {
+            let mut state = self.reach()?;
+            state.disk_calls += 1;
+            state.disk_delay
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
         let state = self.reach()?;
         let size = |name: &String| state.sizes.get(name).copied().unwrap_or(0);
         Ok(Disk {
@@ -378,6 +427,8 @@ struct RecordsState {
     machines: BTreeMap<String, MachineRecord>,
     runs: BTreeMap<String, RunRecord>,
     unreadable: Option<String>,
+    unwritable: Option<String>,
+    runs_unwritable: Option<String>,
 }
 
 /// The host's records in memory, seeded by a test and made unreadable on demand.
@@ -390,6 +441,26 @@ impl MemoryRecords {
     /// Make every read and write fail with `message`, or answer again with `None`.
     pub(crate) fn set_unreadable(&self, message: Option<&str>) {
         locked(&self.state).unreadable = message.map(str::to_owned);
+    }
+
+    /// Make every write fail with `message` while reads still answer, or take writes again with
+    /// `None`.
+    pub(crate) fn set_unwritable(&self, message: Option<&str>) {
+        locked(&self.state).unwritable = message.map(str::to_owned);
+    }
+
+    /// Make every run write fail with `message` while machine writes still succeed, or take them
+    /// again with `None`.
+    pub(crate) fn set_runs_unwritable(&self, message: Option<&str>) {
+        locked(&self.state).runs_unwritable = message.map(str::to_owned);
+    }
+
+    fn write(&self) -> Result<std::sync::MutexGuard<'_, RecordsState>, RecordsError> {
+        let state = self.open()?;
+        match &state.unwritable {
+            Some(message) => Err(RecordsError::new(message.clone())),
+            None => Ok(state),
+        }
     }
 
     fn open(&self) -> Result<std::sync::MutexGuard<'_, RecordsState>, RecordsError> {
@@ -411,7 +482,7 @@ impl Records for MemoryRecords {
     }
 
     fn put_machine(&self, record: &MachineRecord) -> Result<(), RecordsError> {
-        self.open()?
+        self.write()?
             .machines
             .insert(record.id.clone(), record.clone());
         Ok(())
@@ -426,7 +497,11 @@ impl Records for MemoryRecords {
     }
 
     fn put_run(&self, record: &RunRecord) -> Result<(), RecordsError> {
-        self.open()?.runs.insert(record.id.clone(), record.clone());
+        let mut state = self.write()?;
+        if let Some(message) = &state.runs_unwritable {
+            return Err(RecordsError::new(message.clone()));
+        }
+        state.runs.insert(record.id.clone(), record.clone());
         Ok(())
     }
 }
@@ -449,6 +524,14 @@ impl FlakyStorage {
     /// Fail every write with `reason`, or take writes again with `None`.
     pub(crate) fn set_down(&self, reason: Option<&str>) {
         locked(&self.state).down = reason.map(str::to_owned);
+    }
+
+    /// The write-ahead file's records, one JSON value per line.
+    pub(crate) fn ahead(&self) -> Vec<serde_json::Value> {
+        String::from_utf8_lossy(&locked(&self.state).ahead)
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
     }
 
     fn check(&self) -> io::Result<()> {
