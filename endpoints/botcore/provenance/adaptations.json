@@ -3281,10 +3281,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "350760ca1db255d4ff0bdfd4d8df4c96fb28d27a98071cc5734f67178b1c6551",
+      "current_import_sha256": "c780dee7b28d3011b0378d289faed5c2e80d9fb282c29e9d892dc174863200bd",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182)"
+      "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182); failing-tests-read: its no-log refusal names --file and standard input for a command-line caller"
     },
     {
       "path": "src/botcore/commands/gate_outcome/__init__.py",
@@ -7537,10 +7537,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "fa938a334570bd50476a4931006d0df5d11af546d3d000501a448bd511c8be35",
+      "current_import_sha256": "d41ebb86fb2fa969ca74c264e113d5cb5b10c19eb6e0cf576a1a14702f1f1187",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182); Every core command on the managed surface, the CLI generated from the host catalog (#1792)"
+      "import_reason": "Move the failing-test reader into core as botcore.failures, add other_failures and the failing_tests_read command for the proof (lushly-dev/afd#3182); Every core command on the managed surface, the CLI generated from the host catalog (#1792); failing-tests-read: its no-log refusal names --file and standard input for a command-line caller"
     },
     {
       "path": "tests/test_frontmatter.py",

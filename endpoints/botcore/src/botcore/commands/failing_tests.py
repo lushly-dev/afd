@@ -30,8 +30,10 @@ async def failing_tests_read(
     if (text is None) == (path is None):
         return error(
             "INVALID_INPUT",
-            "Give the log as exactly one of text or path",
-            suggestion="Pass text with the log itself, or path with the file that holds it",
+            "Give the log as exactly one of text or path (on the command line: standard input "
+            "or --file)",
+            suggestion="Pass text with the log itself, or path with the file that holds it; on "
+            "the command line, pipe the log to standard input or name it with --file",
         )
     log = text if text is not None else _read_log(str(path))
     if isinstance(log, CommandResult):

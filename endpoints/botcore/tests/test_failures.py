@@ -373,7 +373,9 @@ def test_a_terminal_with_no_file_is_refused_as_a_result(monkeypatch: pytest.Monk
     result = CliRunner().invoke(cli, ["failing-tests-read", "--json"])
     assert result.exit_code == 1
     error = json.loads(result.output)["error"]
-    assert error["code"] == "INVALID_INPUT" and error["suggestion"]
+    assert error["code"] == "INVALID_INPUT"
+    # A command-line caller can type neither text nor path: name what they can use.
+    assert "--file" in error["suggestion"] and "standard input" in error["suggestion"]
 
 
 def test_a_real_process_reads_its_piped_log():
