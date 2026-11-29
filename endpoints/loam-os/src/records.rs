@@ -127,6 +127,33 @@ pub struct LimitsRecord {
     pub disk_gb: f64,
 }
 
+/// What a run's machine used, as the host measured it while the run went on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageRecord {
+    /// The disk its container's writable layer and its volumes used at the last measure, in
+    /// bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_bytes: Option<u64>,
+    /// The most memory it used, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<u64>,
+}
+
+impl UsageRecord {
+    /// `self` with what `later` measured: its disk, and the larger peak.
+    #[must_use]
+    pub fn then(self, later: Self) -> Self {
+        Self {
+            disk_bytes: later.disk_bytes.or(self.disk_bytes),
+            peak_memory_bytes: match (self.peak_memory_bytes, later.peak_memory_bytes) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            },
+        }
+    }
+}
+
 /// A machine's record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -268,9 +295,12 @@ pub struct RunRecord {
     /// The label of the step that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// The limit it went over.
+    /// The limit it went over: `memory` or `disk`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<String>,
+    /// What its machine used while it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageRecord>,
     /// Why it ended as it did, when the state alone does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -630,6 +660,7 @@ mod tests {
             fault: None,
             failed: None,
             limit: None,
+            usage: None,
             reason: None,
             recovered: None,
             steps: vec![StepRecord {

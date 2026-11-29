@@ -1,0 +1,593 @@
+//! What the host measures of a machine through the runtime (M1 step 5, #2917): the disk its
+//! objects use, the runtime's data disk, its memory control group and its processes, and the trim
+//! that gives freed blocks back to the host's own disk.
+//!
+//! The runtime enforces no disk limit: Docker accepted `--storage-opt size=1G` and a container
+//! wrote 1.5 GB past it (the M1 plan's "What M0 measured"). So the host measures each machine
+//! itself, its volumes and its container's writable layer, where they are written:
+//!
+//! - **Colima** ([`Vm::Colima`]): inside its virtual machine, as root through `sudo`: `du` of each
+//!   volume's directory under `/var/lib/docker/volumes` and `df` of `/var/lib/docker`. The disk
+//!   file on the host's computer grows as the machine writes and shrinks only after `fstrim`,
+//!   so it is never what is counted; [`trim`] runs `fstrim` there.
+//! - **Plain Docker** (no virtual machine to reach): the engine's own measure of each volume
+//!   (`system df --verbose`) and `df` of the machine's `work` mount, run in the machine by its
+//!   path in the image. A runtime with no virtual machine has no disk file to trim.
+//!
+//! Both read the writable layer from the engine (`container inspect --size`), which measures it
+//! where it is written. No measure counts what a branch can hide: `du` runs as root in the
+//! virtual machine and the engine as root, never as the machine's user, whose files a branch can
+//! make unreadable to it.
+//!
+//! `colima ssh` hands its arguments to a shell in the virtual machine. Every argument the host
+//! passes there is its own: a fixed path and volume names it made (`loam-os-…`), never a caller's
+//! value.
+
+use super::{
+    CliRuntime, DISK_TIMEOUT, DiskUsage, HOST_PATH, MachineDisk, Memory, RuntimeError, Vm,
+    parse_disk, parse_size,
+};
+
+/// Where the engine keeps its data inside Colima's virtual machine: one file system for every
+/// container and volume (STATUS, "Disk limits and which disk").
+pub(crate) const DOCKER_ROOT: &str = "/var/lib/docker";
+
+/// `df` in the session image, by its path, as [`super::STAT`] is.
+pub(crate) const DF: &str = "/usr/bin/df";
+
+/// `cat` in the session image, by its path.
+pub(crate) const CAT: &str = "/usr/bin/cat";
+
+/// The control group files a machine's memory is read from, as the container sees its own group
+/// (cgroup v2 with a private cgroup namespace, Docker's default).
+const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
+const MEMORY_PEAK: &str = "/sys/fs/cgroup/memory.peak";
+
+/// The processes of an idle machine: the runtime's `--init` and the `sleep` it waits in.
+const IDLE: [&str; 2] = [
+    "/sbin/docker-init -- /usr/bin/sleep infinity",
+    "/usr/bin/sleep infinity",
+];
+
+fn unreadable(what: &str, out: &str) -> RuntimeError {
+    let shown: String = out.trim().chars().take(200).collect();
+    RuntimeError::new(format!(
+        "{what} gave an answer the host cannot read: {shown}"
+    ))
+}
+
+impl CliRuntime {
+    /// `colima ssh --profile <profile> -- <args>`, bounded by `timeout`.
+    fn in_vm(&self, args: &[&str], timeout: std::time::Duration) -> Result<String, RuntimeError> {
+        let Some(Vm::Colima { program, profile }) = &self.vm else {
+            return Err(RuntimeError::new("the runtime has no virtual machine"));
+        };
+        let mut full: Vec<&str> = vec!["ssh", "--profile", profile, "--"];
+        full.extend(args);
+        let vm = Self::new(&self.kind, program, timeout);
+        vm.run_for(&full, timeout)
+    }
+
+    /// The writable layer of `container`, as the engine measures it.
+    fn writable_layer(&self, container: &str) -> Result<u64, RuntimeError> {
+        let out = self.run_for(
+            &[
+                "container",
+                "inspect",
+                "--size",
+                "--format",
+                "{{.SizeRw}}",
+                container,
+            ],
+            self.timeout.max(DISK_TIMEOUT),
+        )?;
+        out.trim()
+            .parse()
+            .map_err(|_| unreadable("`container inspect --size`", &out))
+    }
+}
+
+/// `df -B1 --output=used,avail <path>`: the used and available bytes of the file system holding
+/// `path`.
+pub(crate) fn parse_df(out: &str) -> Option<(u64, u64)> {
+    // A header line, then one line of two numbers.
+    let line = out
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .nth(1)?;
+    let mut numbers = line.split_whitespace().map(str::parse::<u64>);
+    let used = numbers.next()?.ok()?;
+    let available = numbers.next()?.ok()?;
+    Some((used, available))
+}
+
+/// `du -sxB1 <paths>`: one `<bytes>\t<path>` line for each path it could measure.
+pub(crate) fn parse_du(out: &str) -> Vec<(String, u64)> {
+    out.lines()
+        .filter_map(|line| {
+            let (bytes, path) = line.split_once(char::is_whitespace)?;
+            Some((path.trim().to_owned(), bytes.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// `system df --format json` (not verbose): one JSON object for each kind of object, whose
+/// `Size`s add up to what the engine holds. One document a line, or one array.
+pub(crate) fn parse_system_df(out: &str) -> Result<u64, String> {
+    let trimmed = out.trim();
+    let rows: Vec<serde_json::Value> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).map_err(|error| format!("not JSON ({error})"))?
+    } else {
+        trimmed
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).map_err(|error| format!("not JSON ({error})")))
+            .collect::<Result<_, _>>()?
+    };
+    if rows.is_empty() {
+        return Err("no kind of object".to_owned());
+    }
+    rows.iter()
+        .map(|row| {
+            row["Size"]
+                .as_str()
+                .and_then(parse_size)
+                .ok_or_else(|| format!("a row with no size the host can read: {row}"))
+        })
+        .sum()
+}
+
+/// `memory.events` then `memory.peak`, as `cat` prints them: `oom_kill <n>` among the events,
+/// and the peak as a line holding one number.
+pub(crate) fn parse_memory(out: &str) -> Option<Memory> {
+    let mut oom_kills = None;
+    let mut peak_bytes = None;
+    for line in out.lines().map(str::trim) {
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["oom_kill", count] => oom_kills = count.parse().ok(),
+            [number] => peak_bytes = number.parse().ok(),
+            _ => {}
+        }
+    }
+    Some(Memory {
+        oom_kills: oom_kills?,
+        peak_bytes,
+    })
+}
+
+/// `top`'s `<pid> <command line>` rows below their header, less the machine's own idle processes
+/// (each counted once).
+pub(crate) fn count_processes(out: &str) -> u64 {
+    let mut idle = IDLE.to_vec();
+    let mut count = 0;
+    for line in out
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let command = line
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, command)| command.trim());
+        if let Some(at) = idle.iter().position(|known| *known == command) {
+            idle.remove(at);
+        } else {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Whether `name` can go into the shell `colima ssh` runs in the virtual machine as it is: the
+/// host makes every volume name of letters, digits and `-` (`loam-os-<machine>-<mount>`,
+/// `loam-os-cache-<repository>`), and a record read back is held to that again here.
+fn shell_safe(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// What the machine's volumes and its writable layer use, in the virtual machine as root.
+fn machine_in_vm(
+    runtime: &CliRuntime,
+    machine: &MachineDisk,
+    timeout: std::time::Duration,
+) -> Result<u64, RuntimeError> {
+    let layer = runtime.writable_layer(&machine.container)?;
+    if machine.volumes.is_empty() {
+        return Ok(layer);
+    }
+    if let Some(bad) = machine.volumes.iter().find(|volume| !shell_safe(volume)) {
+        return Err(RuntimeError::new(format!(
+            "the volume name `{bad}` is not one the host makes, so it is not passed to the virtual machine's shell"
+        )));
+    }
+    let paths: Vec<String> = machine
+        .volumes
+        .iter()
+        .map(|volume| format!("{DOCKER_ROOT}/volumes/{volume}/_data"))
+        .collect();
+    // `-n`: never wait for a password the host cannot give.
+    let mut args = vec!["sudo", "-n", "du", "-sxB1", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let out = runtime.in_vm(&args, timeout)?;
+    let sizes = parse_du(&out);
+    // Every volume measured, or the measure says which it could not: a volume left out would let
+    // what it holds pass under the limit.
+    let mut total = layer;
+    for path in &paths {
+        let bytes = sizes
+            .iter()
+            .find(|(measured, _)| measured == path)
+            .map(|(_, bytes)| *bytes)
+            .ok_or_else(|| unreadable(&format!("`du` of {path}"), &out))?;
+        total = total.saturating_add(bytes);
+    }
+    Ok(total)
+}
+
+/// What the machine's volumes and its writable layer use, as the engine measures them.
+fn machine_by_engine(
+    runtime: &CliRuntime,
+    machine: &MachineDisk,
+    timeout: std::time::Duration,
+) -> Result<u64, RuntimeError> {
+    let layer = runtime.writable_layer(&machine.container)?;
+    let out = runtime.run_for(&["system", "df", "--verbose", "--format", "json"], timeout)?;
+    let labelled = parse_disk(&out).map_err(|message| {
+        RuntimeError::new(format!(
+            "`{} system df` gave disk use the host cannot read: {message}",
+            runtime.program
+        ))
+    })?;
+    let mut total = layer;
+    for volume in &machine.volumes {
+        let bytes = labelled.volumes.get(volume).ok_or_else(|| {
+            RuntimeError::new(format!(
+                "`{} system df` did not measure the machine's volume `{volume}`",
+                runtime.program
+            ))
+        })?;
+        total = total.saturating_add(*bytes);
+    }
+    Ok(total)
+}
+
+/// [`super::Runtime::disk_usage`] for a [`CliRuntime`]. The data disk is read first; a machine's
+/// own measure that fails is said in `machine_error` beside it, so a full disk is still seen.
+pub(super) fn disk_usage(
+    runtime: &CliRuntime,
+    machine: Option<&MachineDisk>,
+) -> Result<DiskUsage, RuntimeError> {
+    let timeout = runtime.timeout.max(DISK_TIMEOUT);
+    let (used, available) = if runtime.vm.is_some() {
+        let out = runtime.in_vm(&["df", "-B1", "--output=used,avail", DOCKER_ROOT], timeout)?;
+        let (used, available) =
+            parse_df(&out).ok_or_else(|| unreadable("`df` in the virtual machine", &out))?;
+        (used, Some(available))
+    } else if let Some(machine) = machine {
+        let out = runtime.run_for(
+            &[
+                "exec",
+                "--env",
+                "LC_ALL=C",
+                "--env",
+                HOST_PATH,
+                &machine.container,
+                DF,
+                "-B1",
+                "--output=used,avail",
+                &machine.probe,
+            ],
+            runtime.timeout,
+        )?;
+        let (used, available) =
+            parse_df(&out).ok_or_else(|| unreadable("`df` in the machine", &out))?;
+        (used, Some(available))
+    } else {
+        let out = runtime.run_for(&["system", "df", "--format", "json"], timeout)?;
+        let used = parse_system_df(&out).map_err(|message| {
+            RuntimeError::new(format!(
+                "`{} system df` gave disk use the host cannot read: {message}",
+                runtime.program
+            ))
+        })?;
+        (used, None)
+    };
+    let measured = machine.map(|machine| {
+        if runtime.vm.is_some() {
+            machine_in_vm(runtime, machine, timeout)
+        } else {
+            machine_by_engine(runtime, machine, timeout)
+        }
+    });
+    Ok(DiskUsage {
+        used_bytes: used,
+        available_bytes: available,
+        machine_bytes: measured
+            .as_ref()
+            .and_then(|result| result.as_ref().ok().copied()),
+        machine_error: measured.and_then(|result| result.err().map(|error| error.message)),
+    })
+}
+
+/// [`super::Runtime::trim`] for a [`CliRuntime`]: `fstrim` of the engine's data disk inside the
+/// virtual machine, as root. `fstrim -v` says `<path>: <size> (<n> bytes) trimmed`.
+pub(super) fn trim(runtime: &CliRuntime) -> Result<Option<u64>, RuntimeError> {
+    if runtime.vm.is_none() {
+        return Ok(None);
+    }
+    let out = runtime.in_vm(
+        &["sudo", "-n", "fstrim", "-v", DOCKER_ROOT],
+        runtime.timeout.max(DISK_TIMEOUT),
+    )?;
+    let bytes = out
+        .split('(')
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|number| number.parse().ok());
+    bytes
+        .map(Some)
+        .ok_or_else(|| unreadable("`fstrim -v` in the virtual machine", &out))
+}
+
+/// [`super::Runtime::memory`] for a [`CliRuntime`]: the image's `cat` of the container's own
+/// control group files, which the kernel writes and the machine's user cannot.
+pub(super) fn memory(runtime: &CliRuntime, container: &str) -> Result<Memory, RuntimeError> {
+    let args = [
+        "exec",
+        "--env",
+        "LC_ALL=C",
+        "--env",
+        HOST_PATH,
+        container,
+        CAT,
+        MEMORY_EVENTS,
+        MEMORY_PEAK,
+    ];
+    // `cat` exits 1 on a kernel with no `memory.peak` and still prints the events.
+    let (status, out, err) = runtime.capture(&args, runtime.timeout)?;
+    match parse_memory(&out) {
+        Some(memory) => Ok(memory),
+        None if !status.success() => Err(runtime.failed(&args, status, &err)),
+        None => Err(unreadable("the machine's memory.events", &out)),
+    }
+}
+
+/// [`super::Runtime::process_count`] for a [`CliRuntime`]: `top` from outside, each process's
+/// whole command line, less the machine's own idle processes.
+pub(super) fn process_count(runtime: &CliRuntime, container: &str) -> Result<u64, RuntimeError> {
+    // Docker passes `-o` to `ps` in the engine's host, and refuses a list without `pid` (Docker
+    // 29.9.3, 2026-11-29); Podman takes descriptors as arguments.
+    let args: Vec<&str> = if runtime.kind == "podman" {
+        vec!["top", container, "pid", "args"]
+    } else {
+        vec!["top", container, "-o", "pid,args"]
+    };
+    let out = runtime.run(&args)?;
+    Ok(count_processes(&out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{runtime, script, spawning};
+    use super::*;
+    use crate::runtime::Runtime;
+
+    #[test]
+    fn df_du_and_system_df_read_as_bytes() {
+        assert_eq!(
+            parse_df("     Used     Avail\n4700000000 191000000000\n"),
+            Some((4_700_000_000, 191_000_000_000))
+        );
+        assert_eq!(parse_df("Used Avail\n"), None);
+        assert_eq!(
+            parse_du("1024\t/var/lib/docker/volumes/a/_data\n0\t/var/lib/docker/volumes/b/_data\n"),
+            vec![
+                ("/var/lib/docker/volumes/a/_data".to_owned(), 1024),
+                ("/var/lib/docker/volumes/b/_data".to_owned(), 0),
+            ]
+        );
+        assert_eq!(
+            parse_system_df(
+                "{\"Type\":\"Images\",\"Size\":\"8.44GB\"}\n{\"Type\":\"Containers\",\"Size\":\"1.5GB\"}\n{\"Type\":\"Local Volumes\",\"Size\":\"0B\"}\n"
+            ),
+            Ok(9_940_000_000)
+        );
+        assert_eq!(
+            parse_system_df("[{\"Type\":\"Images\",\"Size\":\"1kB\"}]"),
+            Ok(1000)
+        );
+        assert!(parse_system_df("").is_err());
+        assert!(parse_system_df("{\"Type\":\"Images\",\"Size\":\"?\"}").is_err());
+    }
+
+    #[test]
+    fn memory_events_and_peak_read_with_or_without_the_peak() {
+        let events = "low 0\nhigh 0\nmax 12\noom 2\noom_kill 1\noom_group_kill 0\n";
+        assert_eq!(
+            parse_memory(&format!("{events}4294967296\n")),
+            Some(Memory {
+                oom_kills: 1,
+                peak_bytes: Some(4_294_967_296)
+            })
+        );
+        assert_eq!(
+            parse_memory(events),
+            Some(Memory {
+                oom_kills: 1,
+                peak_bytes: None
+            })
+        );
+        assert_eq!(parse_memory("cat: no such file\n"), None);
+    }
+
+    #[test]
+    fn an_idle_machine_has_no_process_and_a_branchs_own_sleep_counts() {
+        let idle = "PID COMMAND\n1 /sbin/docker-init -- /usr/bin/sleep infinity\n7 /usr/bin/sleep infinity\n";
+        assert_eq!(count_processes(idle), 0);
+        assert_eq!(
+            count_processes(&format!(
+                "{idle}20 pnpm verify --keep-going\n31 node vitest\n40 /usr/bin/sleep infinity\n"
+            )),
+            3
+        );
+    }
+
+    #[test]
+    fn colima_measures_and_trims_inside_its_virtual_machine_as_root() {
+        let _spawning = spawning();
+        let script = script(
+            r#"case "$1" in
+  container) echo 2000 ;;
+  ssh) case "$5" in
+      df) printf '      Used      Avail\n4700000000 191000000000\n' ;;
+      sudo) case "$7" in
+          du) printf '1000\t/var/lib/docker/volumes/loam-os-m-1-work/_data\n300\t/var/lib/docker/volumes/loam-os-cache-afd/_data\n' ;;
+          fstrim) echo '/var/lib/docker: 57.1 GiB (61312000000 bytes) trimmed' ;;
+        esac ;;
+    esac ;;
+esac"#,
+            // Each kind exits before the next is tested: `df`'s seventh argument is quoted.
+            "if \"%1\"==\"container\" (echo 2000& exit /b 0)\nif \"%5\"==\"df\" (echo       Used      Avail& echo 4700000000 191000000000& exit /b 0)\nif \"%7\"==\"du\" (echo 1000\t/var/lib/docker/volumes/loam-os-m-1-work/_data& echo 300\t/var/lib/docker/volumes/loam-os-cache-afd/_data& exit /b 0)\nif \"%7\"==\"fstrim\" echo /var/lib/docker: 57.1 GiB (61312000000 bytes) trimmed",
+        );
+        let colima = runtime(&script, 5000).with_vm(Vm::Colima {
+            program: script.path.to_string_lossy().into_owned(),
+            profile: "default".to_owned(),
+        });
+        let machine = MachineDisk {
+            container: "loam-os-m-1".to_owned(),
+            volumes: vec![
+                "loam-os-m-1-work".to_owned(),
+                "loam-os-cache-afd".to_owned(),
+            ],
+            probe: "/loam/work".to_owned(),
+        };
+        assert_eq!(
+            colima.disk_usage(Some(&machine)).unwrap(),
+            DiskUsage {
+                used_bytes: 4_700_000_000,
+                available_bytes: Some(191_000_000_000),
+                machine_bytes: Some(3300),
+                machine_error: None,
+            }
+        );
+        assert_eq!(colima.trim().unwrap(), Some(61_312_000_000));
+        let calls = script.calls();
+        assert_eq!(
+            calls,
+            vec![
+                "ssh --profile default -- df -B1 --output=used,avail /var/lib/docker",
+                "container inspect --size --format {{.SizeRw}} loam-os-m-1",
+                "ssh --profile default -- sudo -n du -sxB1 -- /var/lib/docker/volumes/loam-os-m-1-work/_data /var/lib/docker/volumes/loam-os-cache-afd/_data",
+                "ssh --profile default -- sudo -n fstrim -v /var/lib/docker",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_volume_du_cannot_measure_is_an_error_not_nothing_and_the_disk_is_still_read() {
+        let _spawning = spawning();
+        let script = script(
+            r#"case "$1" in
+  container) echo 0 ;;
+  ssh) case "$5" in
+      df) printf 'Used Avail\n1 2\n' ;;
+      sudo) printf '1000\t/var/lib/docker/volumes/loam-os-m-1-work/_data\n'; echo 'du: cannot access' >&2; exit 1 ;;
+    esac ;;
+esac"#,
+            "if \"%1\"==\"container\" echo 0\nif \"%5\"==\"df\" (echo Used Avail& echo 1 2)\nif \"%5\"==\"sudo\" (echo 1000\t/var/lib/docker/volumes/loam-os-m-1-work/_data& echo du: cannot access 1>&2& exit /b 1)",
+        );
+        let colima = runtime(&script, 5000).with_vm(Vm::Colima {
+            program: script.path.to_string_lossy().into_owned(),
+            profile: "default".to_owned(),
+        });
+        let machine = MachineDisk {
+            container: "loam-os-m-1".to_owned(),
+            volumes: vec![
+                "loam-os-m-1-work".to_owned(),
+                "loam-os-m-1-build".to_owned(),
+            ],
+            probe: "/loam/work".to_owned(),
+        };
+        let measured = colima.disk_usage(Some(&machine)).unwrap();
+        assert_eq!(measured.machine_bytes, None);
+        assert!(
+            measured
+                .machine_error
+                .as_deref()
+                .is_some_and(|error| error.contains("loam-os-m-1-build")),
+            "{measured:?}"
+        );
+        assert_eq!(measured.available_bytes, Some(2));
+        // A name the host would not make never reaches the virtual machine's shell.
+        let odd = MachineDisk {
+            volumes: vec!["loam-os-m-1-work;reboot".to_owned()],
+            ..machine
+        };
+        let measured = colima.disk_usage(Some(&odd)).unwrap();
+        assert!(
+            measured
+                .machine_error
+                .as_deref()
+                .is_some_and(|error| error.contains("not one the host makes")),
+            "{measured:?}"
+        );
+    }
+
+    #[test]
+    fn plain_docker_measures_through_the_engine_and_has_nothing_to_trim() {
+        let _spawning = spawning();
+        let script = script(
+            r#"case "$1" in
+  container) echo 1500 ;;
+  exec) printf 'Used Avail\n9000000000 51000000000\n' ;;
+  system) case "$3" in
+      --verbose) echo '{"Volumes":[{"Name":"loam-os-m-1-work","Labels":"dev.lushly.loam-os=m-1","Size":"2.5kB"}],"Containers":[]}' ;;
+      *) echo '{"Type":"Images","Size":"8GB"}'; echo '{"Type":"Local Volumes","Size":"1GB"}' ;;
+    esac ;;
+  top) printf 'PID COMMAND\n1 /sbin/docker-init -- /usr/bin/sleep infinity\n7 /usr/bin/sleep infinity\n9 pnpm verify\n' ;;
+esac"#,
+            // Each kind exits before the next is tested: `exec`'s third argument is quoted.
+            "if \"%1\"==\"container\" (echo 1500& exit /b 0)\nif \"%1\"==\"exec\" (echo Used Avail& echo 9000000000 51000000000& exit /b 0)\nif \"%1\"==\"top\" (echo PID COMMAND& echo 1 /sbin/docker-init -- /usr/bin/sleep infinity& echo 7 /usr/bin/sleep infinity& echo 9 pnpm verify& exit /b 0)\nif \"%3\"==\"--verbose\" (echo {\"Volumes\":[{\"Name\":\"loam-os-m-1-work\",\"Labels\":\"dev.lushly.loam-os=m-1\",\"Size\":\"2.5kB\"}],\"Containers\":[]}& exit /b 0)\necho {\"Type\":\"Images\",\"Size\":\"8GB\"}\necho {\"Type\":\"Local Volumes\",\"Size\":\"1GB\"}",
+        );
+        let docker = runtime(&script, 5000);
+        let machine = MachineDisk {
+            container: "loam-os-m-1".to_owned(),
+            volumes: vec!["loam-os-m-1-work".to_owned()],
+            probe: "/loam/work".to_owned(),
+        };
+        assert_eq!(
+            docker.disk_usage(Some(&machine)).unwrap(),
+            DiskUsage {
+                used_bytes: 9_000_000_000,
+                available_bytes: Some(51_000_000_000),
+                machine_bytes: Some(4000),
+                machine_error: None,
+            }
+        );
+        assert_eq!(
+            docker.disk_usage(None).unwrap(),
+            DiskUsage {
+                used_bytes: 9_000_000_000,
+                available_bytes: None,
+                machine_bytes: None,
+                machine_error: None,
+            }
+        );
+        assert_eq!(docker.trim().unwrap(), None);
+        assert_eq!(docker.process_count("loam-os-m-1").unwrap(), 1);
+        let calls = script.calls();
+        assert!(
+            calls.contains(&format!(
+                "exec --env LC_ALL=C --env {HOST_PATH} loam-os-m-1 /usr/bin/df -B1 --output=used,avail /loam/work"
+            )),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"top loam-os-m-1 -o pid,args".to_owned()),
+            "{calls:?}"
+        );
+    }
+}

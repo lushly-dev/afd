@@ -138,6 +138,8 @@ struct SettleInput {
     state: RunState,
     fault: Option<String>,
     failed: Option<String>,
+    limit: Option<String>,
+    usage: Option<crate::records::UsageRecord>,
     reason: Option<String>,
     tree: Option<String>,
     #[serde(default)]
@@ -669,6 +671,7 @@ impl Runs<'_> {
             fault: None,
             failed: None,
             limit: None,
+            usage: None,
             reason: None,
             recovered: None,
             steps: input
@@ -975,6 +978,7 @@ impl Runs<'_> {
                     }
                 }
                 kept.tree = kept.tree.or_else(|| input.tree.clone());
+                kept.usage = kept.usage.or(input.usage);
             }
             if kept != run
                 && let Err(error) = self.records.put_run(&kept)
@@ -993,6 +997,8 @@ impl Runs<'_> {
         run.state = input.state;
         run.fault = input.fault;
         run.failed = input.failed;
+        run.limit = input.limit;
+        run.usage = input.usage;
         run.reason = input.reason;
         run.tree = input.tree.or(run.tree);
         if input.log.is_some() {

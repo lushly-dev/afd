@@ -17,10 +17,10 @@ use serde_json::{Value, json};
 use umbel_sdk::{Cx, Outcome, failure, success};
 
 use crate::config::{Config, Size};
-use crate::disk::DiskGauge;
+use crate::disk::{DiskGauge, Trimmer};
 use crate::records::{
     ActorRecord, ImageRecord, LimitsRecord, MachineRecord, MachineState, RECORD_VERSION, Records,
-    RunRecord, RunState, is_record_id,
+    RunRecord, RunState, UsageRecord, is_record_id,
 };
 use crate::runtime::{
     CACHE_LABEL, ContainerSpec, Disk, Mount, Runtime, RuntimeError, SHARED_MOUNT, container_name,
@@ -94,6 +94,8 @@ pub(crate) struct Machines<'a> {
     pub(crate) records: &'a dyn Records,
     pub(crate) disk: &'a DiskGauge,
     pub(crate) disk_wait: Duration,
+    /// Trims the runtime's data disk after a destroy.
+    pub(crate) trimmer: &'a Trimmer,
     /// Held while a machine is made or destroyed, so two calls never both take the last seat or
     /// both make a machine for one branch.
     pub(crate) lock: &'a Mutex<()>,
@@ -241,7 +243,7 @@ fn limits_of(size: &Size) -> LimitsRecord {
     }
 }
 
-fn gb(bytes: u64) -> f64 {
+pub(crate) fn gb(bytes: u64) -> f64 {
     #[allow(clippy::cast_precision_loss)]
     let gb = bytes as f64 / 1e9;
     round2(gb)
@@ -431,7 +433,8 @@ impl Machines<'_> {
         if let Err(error) = self.runtime.version() {
             return Err(runtime_unavailable(self.runtime.as_ref(), &error));
         }
-        // Until step 5 measures the runtime's whole disk, the host counts what carries its label.
+        // The runtime's whole data disk, the host's objects and everything else on it, measured
+        // where its containers write (step 5).
         let mut unmeasured = false;
         if let (Some(disk_gb), Some(measured)) = (config.capacity.disk_gb, measured) {
             match measured {
@@ -439,10 +442,14 @@ impl Machines<'_> {
                 // The first measure has not answered within the wait: go on, and say so.
                 Ok(None) => unmeasured = true,
                 Ok(Some(measured)) => {
-                    let used = gb(measured.disk.total());
+                    let usage = &measured.disk.usage;
+                    let used = gb(usage.used_bytes);
                     // Compared as measured; clamped and rounded only where it is reported, so a
-                    // minimum of 0 still refuses a disk used past its size.
-                    let free_raw = disk_gb - used;
+                    // minimum of 0 still refuses a disk used past its size. A data disk smaller
+                    // than the operator's figure is as full as it says.
+                    let free_raw = usage.available_bytes.map_or(disk_gb - used, |available| {
+                        (disk_gb - used).min(gb(available))
+                    });
                     let free = round2(free_raw.max(0.0));
                     if free_raw < config.capacity.min_free_disk_gb {
                         return Err(failure(
@@ -652,6 +659,27 @@ impl Machines<'_> {
         let mut machine = self.view(&record);
         machine["runs"] = json!(recent);
         machine["runsTotal"] = json!(total);
+        if record.state.is_active() {
+            // Counted from outside; `null` when the runtime does not answer.
+            let container = record
+                .container
+                .clone()
+                .unwrap_or_else(|| container_name(&record.id));
+            machine["processCount"] = json!(self.runtime.process_count(&container).ok());
+            // What the host measured during its runs: the last disk measure, and the most memory.
+            let recorded = runs
+                .iter()
+                .filter_map(|run| run.usage)
+                .fold(UsageRecord::default(), UsageRecord::then);
+            let live = self
+                .supervision
+                .and_then(|supervision| supervision.usage(&record.id));
+            let usage = live.map_or(recorded, |live| recorded.then(live));
+            machine["usage"] = json!({
+                "diskGb": usage.disk_bytes.map(gb),
+                "peakMemoryGb": usage.peak_memory_bytes.map(gb),
+            });
+        }
         success(json!({ "machine": machine }))
     }
 
@@ -780,6 +808,9 @@ impl Machines<'_> {
         let sizes = self.disk.last();
         let removed = self.remove_objects(record, sizes.as_ref());
         self.disk.invalidate();
+        // What was removed reaches the host's own disk only after a trim in the runtime's
+        // virtual machine; it runs on a thread of its own, so the destroy does not wait for it.
+        self.trimmer.trim(Arc::clone(self.runtime));
         let (container, volumes, freed) = removed?;
         // A destroy that cuts runs short ends them: they did not pass.
         for run in running {

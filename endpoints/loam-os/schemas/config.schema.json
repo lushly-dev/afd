@@ -24,6 +24,30 @@
 					"maximum": 60000,
 					"default": 5000,
 					"description": "How long one call to the runtime may take before the host treats it as unreachable"
+				},
+				"vm": {
+					"type": "object",
+					"description": "The virtual machine the engine runs in, where the host measures each machine's disk and trims after a destroy. Leave it out for an engine on the host's own computer or one the host cannot reach (Docker Desktop): the host then measures through the engine",
+					"properties": {
+						"kind": {
+							"type": "string",
+							"enum": ["colima"],
+							"description": "Colima's Lima virtual machine, reached with `colima ssh`, whose user has root through sudo"
+						},
+						"profile": {
+							"type": "string",
+							"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+							"default": "default",
+							"description": "The Colima profile"
+						},
+						"command": {
+							"type": "string",
+							"minLength": 1,
+							"description": "The colima program, a name looked up on PATH or an absolute path. Defaults to `colima`"
+						}
+					},
+					"required": ["kind"],
+					"additionalProperties": false
 				}
 			},
 			"additionalProperties": false,

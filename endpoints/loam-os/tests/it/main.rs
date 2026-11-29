@@ -1,8 +1,9 @@
 //! The Loam OS host's integration tests, in one binary (as Umbel's crates keep theirs, #1774):
-//! `host-status` and the configuration checks, the machine commands, the fakes, and the scenario
-//! harness.
+//! `host-status` and the configuration checks, the machine commands, the runs, the limits, the
+//! fakes, and the scenario harness.
 mod fakes;
 mod host_status;
+mod limits;
 mod machines;
 mod real_runtime;
 mod runs;

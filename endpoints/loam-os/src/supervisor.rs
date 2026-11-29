@@ -6,6 +6,12 @@
 //! actor through `registry.execute`, so the settling call has a dispatch id of its own and is in
 //! the journal and the event log beside its callers' (Umbel D221, the proposal's job 11).
 //!
+//! While a step runs, the supervisor measures its machine's disk and memory (M1 step 5,
+//! [`Meter`]): a machine past its size's `diskGb` is stopped as `over-limit` on disk, the branch's
+//! fault; a host whose data disk runs out while the machine is within its quota is stopped as
+//! `over-limit` on disk, the host's fault (`host-disk-full`); and a step that failed after the
+//! kernel killed a process at the machine's memory limit is `over-limit` on memory.
+//!
 //! Each run is worked on a thread of its own, one run at a time in a machine. The runtime's calls
 //! block, so no run holds the async runtime; the thread hands each `run-settle` to the loop,
 //! which holds the host.
@@ -21,8 +27,10 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::config::Config;
-use crate::records::{MachineRecord, OutputRecord, Records, RunRecord, RunState};
-use crate::runtime::{CHECKOUT_LABEL, Copied, Runtime, StepSpec};
+use crate::records::{MachineRecord, OutputRecord, Records, RunRecord, RunState, UsageRecord};
+use crate::runtime::{
+    CHECKOUT_LABEL, Copied, DiskUsage, MachineDisk, Memory, Runtime, RuntimeError, StepSpec,
+};
 use crate::source::{Source, checkout_commands};
 
 /// The supervisor's actor id, as the journal and the event log name it.
@@ -39,6 +47,14 @@ const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// step itself when the runtime's own kill did not end it.
 const WATCH: Duration = Duration::from_millis(200);
 const TIMEOUT_GRACE: Duration = Duration::from_secs(60);
+
+/// How often the supervisor measures a running step's machine by default: a measure through the
+/// engine (`system df`) took 6.3 s warm on Hero, and one is in flight at a time.
+pub const DEFAULT_MEASURE_EVERY: Duration = Duration::from_secs(15);
+
+/// The free space below which the runtime's data disk counts as full while a run goes on: what a
+/// build's next write needs to fail with "no space", whatever the machine's own quota.
+pub const HOST_DISK_RESERVE_BYTES: u64 = 1_000_000_000;
 
 /// How often a `run-settle` that failed is tried again, and how long apart.
 const SETTLE_TRIES: u32 = 5;
@@ -108,6 +124,8 @@ struct Shared {
     cancelled: BTreeSet<String>,
     machines: BTreeMap<String, Arc<Mutex<()>>>,
     generation: u64,
+    /// What each machine used at the supervisor's last measure of it.
+    usage: BTreeMap<String, UsageRecord>,
 }
 
 /// What `run-start`, `run-stop`, `run-wait` and `run-settle` share with the supervisor: the
@@ -116,6 +134,8 @@ pub struct Supervision {
     jobs: mpsc::UnboundedSender<Job>,
     shared: Mutex<Shared>,
     ended: Condvar,
+    /// How often a running step's machine is measured.
+    measure_every: Duration,
 }
 
 impl std::fmt::Debug for Supervision {
@@ -139,11 +159,18 @@ impl std::fmt::Debug for Supervisor {
 /// A supervision for the plugin ([`crate::LoamOs::with_supervision`]) and the supervisor that
 /// works its runs, which the binary's `main` runs beside the server.
 pub fn supervision() -> (Arc<Supervision>, Supervisor) {
+    supervision_measuring_every(DEFAULT_MEASURE_EVERY)
+}
+
+/// [`supervision`], measuring a running step's machine every `every` instead of
+/// [`DEFAULT_MEASURE_EVERY`].
+pub fn supervision_measuring_every(every: Duration) -> (Arc<Supervision>, Supervisor) {
     let (jobs, receiver) = mpsc::unbounded_channel();
     let supervision = Arc::new(Supervision {
         jobs,
         shared: Mutex::new(Shared::default()),
         ended: Condvar::new(),
+        measure_every: every,
     });
     (
         Arc::clone(&supervision),
@@ -206,6 +233,15 @@ impl Supervision {
             .wait_timeout_while(shared, left, |shared| shared.generation == seen);
     }
 
+    /// What `machine` used at the supervisor's last measure of it, since the host started.
+    pub(crate) fn usage(&self, machine: &str) -> Option<UsageRecord> {
+        locked(&self.shared).usage.get(machine).copied()
+    }
+
+    fn set_usage(&self, machine: &str, usage: UsageRecord) {
+        locked(&self.shared).usage.insert(machine.to_owned(), usage);
+    }
+
     fn machine_lock(&self, machine: &str) -> Arc<Mutex<()>> {
         Arc::clone(
             locked(&self.shared)
@@ -259,6 +295,8 @@ struct Observed {
     state: RunState,
     fault: Option<&'static str>,
     failed: Option<String>,
+    limit: Option<&'static str>,
+    usage: Option<UsageRecord>,
     reason: Option<String>,
     tree: Option<String>,
     steps: Vec<Value>,
@@ -294,6 +332,12 @@ impl Observed {
         if let Some(failed) = self.failed {
             input["failed"] = json!(failed);
         }
+        if let Some(limit) = self.limit {
+            input["limit"] = json!(limit);
+        }
+        if let Some(usage) = self.usage {
+            input["usage"] = json!(usage);
+        }
         if let Some(reason) = self.reason {
             input["reason"] = json!(reason);
         }
@@ -320,19 +364,168 @@ fn stopped(job: &Job, supervision: &Supervision) -> bool {
             .is_some_and(|run| run.state.is_final())
 }
 
+/// What a step's machine went over, as its measures found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Breach {
+    /// The machine used more disk than its size gives it, this many bytes: the branch's fault.
+    Disk(u64),
+    /// The runtime's data disk ran out while the machine stayed within its own quota: the host's.
+    HostDisk,
+}
+
+/// One measure of a machine: its disk and the runtime's, and its memory control group.
+struct Sample {
+    disk: Result<DiskUsage, RuntimeError>,
+    memory: Result<Memory, RuntimeError>,
+}
+
+/// The measures of a run's machine, and what they have found.
+struct Meter {
+    runtime: Arc<dyn Runtime>,
+    id: String,
+    machine: MachineDisk,
+    /// The machine's `diskGb`, in bytes, when its record or its size says.
+    disk_limit: Option<u64>,
+    every: Duration,
+    usage: UsageRecord,
+    /// Whether any measure of the machine's own disk answered, and the latest one's error when
+    /// it did not (cleared by the next that answers).
+    measured: bool,
+    error: Option<String>,
+    /// The control group's kills at the memory limit at the last measure that read them.
+    oom_kills: Option<u64>,
+}
+
+fn bytes_of(gb: f64) -> u64 {
+    // The configuration bounds sizes far below u64's range, and a negative one is refused there.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let bytes = (gb * 1e9).round().max(0.0) as u64;
+    bytes
+}
+
+impl Meter {
+    fn new(job: &Job, container: &str, every: Duration) -> Self {
+        let disk_gb = job.machine.limits.map(|limits| limits.disk_gb).or_else(|| {
+            job.machine
+                .size
+                .as_ref()
+                .and_then(|size| job.config.sizes.get(size))
+                .map(|size| size.disk_gb)
+        });
+        Self {
+            runtime: Arc::clone(&job.runtime),
+            id: job.machine.id.clone(),
+            machine: MachineDisk {
+                container: container.to_owned(),
+                // Its own `work` and `build`, not the repository's shared cache, which every
+                // machine of the repository writes and a destroy keeps: counting it would put one
+                // branch's fault on what others wrote (the cache's growth falls to the host's
+                // disk reserve instead).
+                volumes: job
+                    .machine
+                    .volumes
+                    .iter()
+                    .filter(|(mount, _)| mount.as_str() != crate::runtime::SHARED_MOUNT)
+                    .map(|(_, volume)| volume.clone())
+                    .collect(),
+                probe: job.config.machine.mounts.work.clone(),
+            },
+            disk_limit: disk_gb.map(bytes_of),
+            every,
+            usage: UsageRecord::default(),
+            measured: false,
+            error: None,
+            oom_kills: None,
+        }
+    }
+
+    fn sample(runtime: &dyn Runtime, machine: &MachineDisk) -> Sample {
+        Sample {
+            disk: runtime.disk_usage(Some(machine)),
+            memory: runtime.memory(&machine.container),
+        }
+    }
+
+    /// Measure now, on this thread.
+    fn sample_now(&self) -> Sample {
+        Self::sample(self.runtime.as_ref(), &self.machine)
+    }
+
+    /// Measure on a thread of its own, so a slow measure never delays a stop.
+    fn sample_later(&self) -> std::sync::mpsc::Receiver<Sample> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let runtime = Arc::clone(&self.runtime);
+        let machine = self.machine.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(Self::sample(runtime.as_ref(), &machine));
+        });
+        receiver
+    }
+
+    /// Take `sample` in: what the machine used, and the breach it shows, if any. The machine's
+    /// own quota is judged first, so a machine past it is the branch's even on a full disk.
+    fn take(&mut self, sample: &Sample, supervision: &Supervision) -> Option<Breach> {
+        let mut breach = None;
+        match &sample.disk {
+            Ok(disk) => {
+                match &disk.machine_error {
+                    Some(error) => self.error = Some(error.clone()),
+                    None => {
+                        self.measured = true;
+                        self.error = None;
+                    }
+                }
+                self.usage = self.usage.then(UsageRecord {
+                    disk_bytes: disk.machine_bytes,
+                    peak_memory_bytes: None,
+                });
+                if let (Some(limit), Some(bytes)) = (self.disk_limit, disk.machine_bytes)
+                    && bytes > limit
+                {
+                    breach = Some(Breach::Disk(bytes));
+                } else if disk
+                    .available_bytes
+                    .is_some_and(|available| available < HOST_DISK_RESERVE_BYTES)
+                {
+                    breach = Some(Breach::HostDisk);
+                }
+            }
+            Err(error) => self.error = Some(error.message.clone()),
+        }
+        if let Ok(memory) = &sample.memory {
+            self.oom_kills = Some(memory.oom_kills);
+            self.usage = self.usage.then(UsageRecord {
+                disk_bytes: None,
+                peak_memory_bytes: memory.peak_bytes,
+            });
+        }
+        supervision.set_usage(&self.id, self.usage);
+        breach
+    }
+}
+
+/// How a watched step ended, and the first breach of its machine's limits its measures found.
+type Watched = (
+    Result<crate::runtime::StepExit, RuntimeError>,
+    Option<Breach>,
+);
+
 /// Run one step and watch it: a stop from outside is carried out again once the step has started
-/// (so a step that began just after a `run-stop` is stopped too), and a step still running past
-/// its timeout and a grace is stopped by the supervisor itself.
+/// (so a step that began just after a `run-stop` is stopped too), a step still running past its
+/// timeout and a grace is stopped by the supervisor itself, and the machine is measured every
+/// `meter.every`, one of these measures in flight at a time, and stopped at the first breach of
+/// its limits. A measure that has answered when the step ends is taken in too.
 fn watched(
     job: &Job,
     supervision: &Supervision,
-    container: &str,
+    meter: &mut Meter,
     spec: StepSpec,
     log: &Path,
-) -> Result<crate::runtime::StepExit, crate::runtime::RuntimeError> {
+) -> Watched {
+    let container = meter.machine.container.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     let runtime = Arc::clone(&job.runtime);
-    let into = container.to_owned();
+    let into = container.clone();
     let log_path = log.to_path_buf();
     let timeout = spec.timeout;
     let started = Instant::now();
@@ -341,27 +534,60 @@ fn watched(
     });
     let mut restopped = false;
     let mut overdue = false;
+    let mut breach = None;
+    let mut in_flight: Option<std::sync::mpsc::Receiver<Sample>> = None;
+    let mut next_measure = Instant::now();
     loop {
         match receiver.recv_timeout(WATCH) {
             Ok(result) => {
-                return result.map(|mut exit| {
+                let result = result.map(|mut exit| {
                     exit.timed_out |= overdue;
                     exit
                 });
+                if let Some(measuring) = &in_flight
+                    && let Ok(sample) = measuring.try_recv()
+                {
+                    let found = meter.take(&sample, supervision);
+                    breach = breach.or(found);
+                }
+                return (result, breach);
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(crate::runtime::RuntimeError::new(
-                    "the step's runner ended without an answer",
-                ));
+                return (
+                    Err(RuntimeError::new(
+                        "the step's runner ended without an answer",
+                    )),
+                    breach,
+                );
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if !restopped && stopped(job, supervision) {
                     restopped = true;
-                    let _ = job.runtime.stop_steps(container);
+                    let _ = job.runtime.stop_steps(&container);
                 }
                 if !overdue && started.elapsed() > timeout + TIMEOUT_GRACE {
                     overdue = true;
-                    let _ = job.runtime.stop_steps(container);
+                    let _ = job.runtime.stop_steps(&container);
+                }
+                if let Some(measuring) = &in_flight {
+                    match measuring.try_recv() {
+                        Ok(sample) => {
+                            in_flight = None;
+                            let found = meter.take(&sample, supervision);
+                            if breach.is_none() && found.is_some() {
+                                breach = found;
+                                // Stopped from outside, as at a timeout: the run ends over its
+                                // limit.
+                                let _ = job.runtime.stop_steps(&container);
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => in_flight = None,
+                    }
+                }
+                if in_flight.is_none() && breach.is_none() && Instant::now() >= next_measure {
+                    in_flight = Some(meter.sample_later());
+                    next_measure = Instant::now() + meter.every;
                 }
             }
         }
@@ -530,6 +756,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             state: RunState::Cancelled,
             fault: None,
             failed: None,
+            limit: None,
+            usage: None,
             reason: None,
             tree: None,
             steps: job.run.steps.iter().map(|_| json!({})).collect(),
@@ -549,6 +777,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         state: RunState::Passed,
         fault: None,
         failed: None,
+        limit: None,
+        usage: None,
         reason: None,
         tree: None,
         steps: job.run.steps.iter().map(|_| json!({})).collect(),
@@ -593,11 +823,92 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     if stopped(&job, supervision) {
         observed.state = RunState::Cancelled;
         observed.fault = None;
+        observed.failed = None;
+        // A cancelled run went over no limit, whatever its measures found before the stop.
+        if observed.limit.take().is_some() {
+            observed.reason = None;
+        }
     }
     settle(&job.run.id, observed, settles);
 }
 
 fn run_steps(job: &Job, supervision: &Supervision, container: &str, observed: &mut Observed) {
+    let mut meter = Meter::new(job, container, supervision.measure_every);
+    run_metered(job, supervision, &mut meter, observed);
+    if meter.usage != UsageRecord::default() {
+        observed.usage = Some(meter.usage);
+    }
+    if observed.reason.is_none()
+        && let Some(error) = &meter.error
+    {
+        observed.reason = Some(if meter.measured {
+            format!(
+                "the host's last measure of the machine's disk failed, so its diskGb may not have been enforced after the measure before it: {error}"
+            )
+        } else {
+            format!(
+                "the host could not measure the machine's disk, so its diskGb was not enforced: {error}"
+            )
+        });
+    }
+}
+
+/// The breach a step ends with, from the first one its measures found while it ran (`polled`)
+/// and the one its end's measure found: the machine's own quota first, whichever measure found
+/// it; then a full data disk found while it ran; then one found at its end, only for a step that
+/// failed.
+fn judge(polled: Option<Breach>, found: Option<Breach>, failed: bool) -> Option<Breach> {
+    match (polled, found) {
+        (Some(Breach::Disk(bytes)), _) | (_, Some(Breach::Disk(bytes))) => {
+            Some(Breach::Disk(bytes))
+        }
+        (Some(Breach::HostDisk), _) => Some(Breach::HostDisk),
+        (None, Some(Breach::HostDisk)) if failed => Some(Breach::HostDisk),
+        (None, _) => None,
+    }
+}
+
+/// Whether the kernel killed a process at the memory limit during a step: its control group's
+/// count after the step is past the count before it. With either unknown, no kill is claimed.
+fn killed_at_limit(before: Option<u64>, after: Option<&Memory>) -> bool {
+    match (before, after) {
+        (Some(before), Some(after)) => after.oom_kills > before,
+        _ => false,
+    }
+}
+
+/// Bytes as GB, to two places.
+fn gb_text(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let gb = bytes as f64 / 1e9;
+    format!("{}", (gb * 100.0).round() / 100.0)
+}
+
+/// Settle `observed` as over its disk limit at `label`, whose fault `breach` says.
+fn over_disk(observed: &mut Observed, meter: &Meter, label: &str, breach: Breach) {
+    observed.state = RunState::OverLimit;
+    observed.limit = Some("disk");
+    observed.failed = Some(label.to_owned());
+    match breach {
+        Breach::Disk(bytes) => {
+            observed.fault = Some("branch");
+            // Its `build` keeps what it wrote, so its next run starts over the limit too.
+            observed.reason = Some(format!(
+                "the machine used {} GB of disk, more than its size's {} GB; destroy it with machine-destroy to start again from empty volumes",
+                gb_text(bytes),
+                meter.disk_limit.map_or_else(|| "?".to_owned(), gb_text),
+            ));
+        }
+        Breach::HostDisk => {
+            observed.fault = Some("host");
+            // The lane's rule matches this reason (the proposal's How the lane uses it).
+            observed.reason = Some("host-disk-full".to_owned());
+        }
+    }
+}
+
+fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed: &mut Observed) {
+    let container = meter.machine.container.clone();
     let workdir = job.config.machine.mounts.work.clone();
     for (index, step) in job.run.steps.iter().enumerate() {
         if stopped(job, supervision) {
@@ -613,53 +924,85 @@ fn run_steps(job: &Job, supervision: &Supervision, container: &str, observed: &m
             workdir: Some(workdir.clone()),
             timeout: Duration::from_secs(timeout),
         };
+        // The kernel's count of kills at the memory limit before the step, so a kill is the step's:
+        // read now, or else as the last measure read it. With neither, no kill is claimed.
+        let before = job
+            .runtime
+            .memory(&container)
+            .ok()
+            .map(|memory| memory.oom_kills)
+            .or(meter.oom_kills);
         let start = length(&observed.log);
-        let exit = watched(job, supervision, container, spec, &observed.log);
+        let (exit, polled) = watched(job, supervision, meter, spec, &observed.log);
         let end = length(&observed.log);
         let seen = &mut observed.steps[index];
         seen["logStart"] = json!(start);
         seen["logEnd"] = json!(end);
-        match exit {
+        let exit = match exit {
             Err(error) => {
                 observed.failed = Some(step.label.clone());
                 observed.host_fault(format!("step `{}` could not be run: {error}", step.label));
                 return;
             }
-            Ok(exit) => {
-                seen["durationMs"] =
-                    json!(u64::try_from(exit.duration.as_millis()).unwrap_or(u64::MAX));
-                if let Some(code) = exit.code {
-                    seen["code"] = json!(code);
-                }
-                if exit.timed_out {
-                    seen["timedOut"] = json!(true);
-                    observed.state = RunState::TimedOut;
-                    observed.fault = Some("branch");
-                    observed.failed = Some(step.label.clone());
-                    if let Some(error) = exit.stop_error {
-                        observed.reason =
-                            Some(format!("its processes may not have stopped: {error}"));
-                    }
-                    return;
-                }
-                if exit.code != Some(0) {
-                    observed.state = RunState::Failed;
-                    observed.failed = Some(step.label.clone());
-                    // The runtime's own command exits non-zero too when the container or the
-                    // runtime went away: that is the host's trouble, not the branch's.
-                    match job.runtime.usage(container) {
-                        Ok(_) => observed.fault = Some("branch"),
-                        Err(error) => {
-                            observed.fault = Some("host");
-                            observed.reason = Some(format!(
-                                "the machine could not be reached after step `{}` ended: {error}",
-                                step.label
-                            ));
-                        }
-                    }
-                    return;
+            Ok(exit) => exit,
+        };
+        seen["durationMs"] = json!(u64::try_from(exit.duration.as_millis()).unwrap_or(u64::MAX));
+        if let Some(code) = exit.code {
+            seen["code"] = json!(code);
+        }
+        if exit.timed_out {
+            seen["timedOut"] = json!(true);
+        }
+        // Measured once more at the step's end, so a step that wrote past the quota between two
+        // measures is still found. A full data disk at the end counts only for a step that failed.
+        let after = meter.sample_now();
+        let found = meter.take(&after, supervision);
+        let failed = exit.timed_out || exit.code != Some(0);
+        if let Some(breach) = judge(polled, found, failed) {
+            over_disk(observed, meter, &step.label, breach);
+            return;
+        }
+        if exit.timed_out {
+            observed.state = RunState::TimedOut;
+            observed.fault = Some("branch");
+            observed.failed = Some(step.label.clone());
+            if let Some(error) = exit.stop_error {
+                observed.reason = Some(format!("its processes may not have stopped: {error}"));
+            }
+            return;
+        }
+        if exit.code != Some(0) {
+            observed.failed = Some(step.label.clone());
+            // A step that failed after the kernel killed one of its processes at the machine's
+            // memory limit went over that limit.
+            let killed = killed_at_limit(before, after.memory.as_ref().ok());
+            if killed {
+                observed.state = RunState::OverLimit;
+                observed.limit = Some("memory");
+                observed.fault = Some("branch");
+                observed.reason = Some(match job.machine.limits {
+                    Some(limits) => format!(
+                        "the kernel killed a process at the machine's memory limit of {} GB",
+                        limits.memory_gb
+                    ),
+                    None => "the kernel killed a process at the machine's memory limit".to_owned(),
+                });
+                return;
+            }
+            observed.state = RunState::Failed;
+            // The runtime's own command exits non-zero too when the container or the runtime
+            // went away: that is the host's trouble, not the branch's.
+            match job.runtime.usage(&container) {
+                Ok(_) => observed.fault = Some("branch"),
+                Err(error) => {
+                    observed.fault = Some("host");
+                    observed.reason = Some(format!(
+                        "the machine could not be reached after step `{}` ended: {error}",
+                        step.label
+                    ));
                 }
             }
+            return;
         }
     }
 }
@@ -697,4 +1040,37 @@ fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>)
         }
     }
     eprintln!("loam-os: run-settle for `{id}` did not take after {SETTLE_TRIES} tries");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_machines_own_quota_comes_first_whichever_measure_found_it() {
+        let disk = Some(Breach::Disk(21));
+        let host = Some(Breach::HostDisk);
+        // A full disk while it ran, then past its quota at its end: the branch's.
+        assert_eq!(judge(host, disk, false), disk);
+        assert_eq!(judge(disk, host, true), disk);
+        assert_eq!(judge(host, None, false), host);
+        // A full disk found only at its end counts for a step that failed.
+        assert_eq!(judge(None, host, true), host);
+        assert_eq!(judge(None, host, false), None);
+        assert_eq!(judge(None, None, true), None);
+    }
+
+    #[test]
+    fn a_kill_is_claimed_only_against_a_count_known_before_the_step() {
+        let after = Memory {
+            oom_kills: 1,
+            peak_bytes: None,
+        };
+        assert!(killed_at_limit(Some(0), Some(&after)));
+        // An earlier step's kill, which that step survived.
+        assert!(!killed_at_limit(Some(1), Some(&after)));
+        // No count before the step, and none after: nothing is claimed.
+        assert!(!killed_at_limit(None, Some(&after)));
+        assert!(!killed_at_limit(Some(0), None));
+    }
 }

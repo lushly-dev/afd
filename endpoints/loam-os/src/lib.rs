@@ -105,8 +105,10 @@ pub struct LoamOs {
     /// Held while a machine is made or destroyed, so two calls never both take the last seat or
     /// both make a machine for one branch.
     machines: Arc<Mutex<()>>,
-    /// The disk the host's labelled objects use, kept between calls.
+    /// The runtime's disk and what the host's labelled objects use of it, kept between calls.
     disk: disk::DiskGauge,
+    /// The trim after a destroy, one at a time.
+    trimmer: disk::Trimmer,
     /// How long `machine-create` waits for a disk measure; [`DEFAULT_DISK_WAIT`] when unset.
     disk_wait: Option<Duration>,
     /// What the run commands share with the supervisor; with none, `run-start` starts nothing.
@@ -221,11 +223,17 @@ impl LoamOs {
     fn runtime(&self, config: &Config) -> Arc<dyn Runtime> {
         match &self.runtime {
             Some(runtime) => Arc::clone(runtime),
-            None => Arc::new(CliRuntime::new(
-                config.runtime.kind.as_str(),
-                config.runtime.program(),
-                Duration::from_millis(config.runtime.timeout_ms),
-            )),
+            None => {
+                let runtime = CliRuntime::new(
+                    config.runtime.kind.as_str(),
+                    config.runtime.program(),
+                    Duration::from_millis(config.runtime.timeout_ms),
+                );
+                Arc::new(match config.runtime.vm() {
+                    Some(vm) => runtime.with_vm(vm),
+                    None => runtime,
+                })
+            }
         }
     }
 }
@@ -333,12 +341,14 @@ impl Plugin for LoamOs {
             Err(refusal) => return refusal,
         };
         let runtime = self.runtime(&config);
+        let disk_wait = self.disk_wait.unwrap_or(DEFAULT_DISK_WAIT);
         if name == "host-status" {
             return status::host_status(
                 &config,
-                runtime.as_ref(),
+                &runtime,
                 self.records.as_deref(),
                 self.journal.as_ref(),
+                (&self.disk, disk_wait),
             );
         }
         let Some(records_arc) = self.records.clone() else {
@@ -385,7 +395,8 @@ impl Plugin for LoamOs {
             runtime: &runtime,
             records,
             disk: &self.disk,
-            disk_wait: self.disk_wait.unwrap_or(DEFAULT_DISK_WAIT),
+            disk_wait,
+            trimmer: &self.trimmer,
             lock: &self.machines,
             supervision: self.supervision.as_ref(),
         };

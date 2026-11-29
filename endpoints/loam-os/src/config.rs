@@ -91,6 +91,9 @@ pub struct RuntimeConfig {
     pub command: Option<String>,
     /// How long one call may take.
     pub timeout_ms: u64,
+    /// The virtual machine the engine runs in, when the host measures and trims disk inside it;
+    /// none for an engine the host's own computer runs or one it cannot reach (Docker Desktop).
+    pub vm: Option<VmConfig>,
 }
 
 impl Default for RuntimeConfig {
@@ -99,6 +102,7 @@ impl Default for RuntimeConfig {
             kind: RuntimeKind::Docker,
             command: None,
             timeout_ms: 5000,
+            vm: None,
         }
     }
 }
@@ -108,6 +112,42 @@ impl RuntimeConfig {
     pub fn program(&self) -> &str {
         self.command.as_deref().unwrap_or(self.kind.as_str())
     }
+
+    /// The runtime's virtual machine, as the runtime drives it.
+    pub fn vm(&self) -> Option<crate::runtime::Vm> {
+        self.vm.as_ref().map(|vm| match vm.kind {
+            VmKind::Colima => crate::runtime::Vm::Colima {
+                program: vm.command.clone().unwrap_or_else(|| "colima".to_owned()),
+                profile: vm.profile.clone(),
+            },
+        })
+    }
+}
+
+/// The virtual machine a runtime's engine runs in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VmConfig {
+    /// Which kind: `colima`.
+    pub kind: VmKind,
+    /// Its profile.
+    #[serde(default = "default_profile")]
+    pub profile: String,
+    /// Its program; the kind's name when absent.
+    #[serde(default)]
+    pub command: Option<String>,
+}
+
+fn default_profile() -> String {
+    "default".to_owned()
+}
+
+/// The virtual machines the host measures inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VmKind {
+    /// Colima's Lima virtual machine.
+    Colima,
 }
 
 /// The runtimes whose command line the host speaks.
@@ -572,5 +612,34 @@ mod tests {
             "{}",
             problems[0].message
         );
+    }
+
+    #[test]
+    fn a_colima_virtual_machine_is_reached_by_its_profile() {
+        let config = Config::from_value(json!({})).unwrap();
+        assert_eq!(config.runtime.vm(), None);
+        let config = Config::from_value(json!({
+            "runtime": { "kind": "docker", "vm": { "kind": "colima" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            config.runtime.vm(),
+            Some(crate::runtime::Vm::Colima {
+                program: "colima".to_owned(),
+                profile: "default".to_owned(),
+            })
+        );
+        let config = Config::from_value(json!({
+            "runtime": { "vm": { "kind": "colima", "profile": "lane", "command": "/opt/homebrew/bin/colima" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            config.runtime.vm(),
+            Some(crate::runtime::Vm::Colima {
+                program: "/opt/homebrew/bin/colima".to_owned(),
+                profile: "lane".to_owned(),
+            })
+        );
+        assert!(Config::from_value(json!({ "runtime": { "vm": { "kind": "lima" } } })).is_err());
     }
 }

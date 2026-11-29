@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
-    CHECKOUT_LABEL, ContainerSpec, Copied, Disk, Labelled, Omission, Runtime, RuntimeError,
-    StepExit, StepSpec, Usage,
+    CHECKOUT_LABEL, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk, Memory,
+    Omission, Runtime, RuntimeError, StepExit, StepSpec, Usage,
 };
 use loam_os_host::source::{Prepared, Source, SourceError};
 use umbel::JournalStorage;
@@ -38,6 +38,13 @@ pub(crate) struct StepScript {
     /// Whether it writes git hooks into the checkout's git directory and git settings into the
     /// user's home, as a branch's code can: a later checkout that ran where it wrote fails.
     pub(crate) plants: bool,
+    /// Whether the kernel kills it at the machine's memory limit: it exits 137, and the
+    /// machine's control group counts the kill.
+    pub(crate) oom: bool,
+    /// What it writes into its container's own layer once it runs, in bytes.
+    pub(crate) writes: Option<u64>,
+    /// Whether it runs until it is stopped from outside (or its timeout passes in real time).
+    pub(crate) until_stopped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +59,12 @@ struct FakeContainer {
     planted: bool,
     /// The volume mounted as its checkout.
     work: Option<String>,
+    /// Its memory limit, its control group's kills at it and the most it used.
+    memory_limit: u64,
+    oom_kills: u64,
+    peak_bytes: u64,
+    /// How many caller's steps run in it now.
+    running: u64,
 }
 
 impl FakeContainer {
@@ -63,6 +76,10 @@ impl FakeContainer {
             stops: 0,
             planted: false,
             work: None,
+            memory_limit: 0,
+            oom_kills: 0,
+            peak_bytes: 0,
+            running: 0,
         }
     }
 }
@@ -97,6 +114,21 @@ struct RuntimeState {
     ran: Vec<(String, String, Duration)>,
     /// The volumes whose checkout's git directory a step wrote hooks into.
     planted: BTreeSet<String>,
+    /// The data disk: its size, and what is on it besides the sizes held, both in bytes.
+    disk_size: Option<u64>,
+    disk_other: u64,
+    /// Whether a hanging step reaches its timeout as soon as it may run, as a fixture's clock,
+    /// which cannot move, has it.
+    timeouts_at_once: bool,
+    /// How many trims and disk-usage measures were asked for.
+    trims: usize,
+    usage_calls: usize,
+    /// Whether every disk-usage measure fails.
+    usage_error: Option<String>,
+    /// How long each trim takes.
+    trim_delay: Option<Duration>,
+    /// Why the machine's own part of a disk measure fails, when it does.
+    machine_disk_error: Option<String>,
 }
 
 /// A container runtime that answers what it is told, or that it cannot be reached.
@@ -144,6 +176,48 @@ impl FakeRuntime {
         let mut state = locked(&self.state);
         state.heads.insert(head.to_owned(), steps);
         state.files.insert(head.to_owned(), files);
+    }
+
+    /// A data disk of `size` bytes holding `used` bytes now, counting the sizes held: what it
+    /// holds beyond them is the runtime's own (its images, its build cache).
+    pub(crate) fn set_disk(&self, size: Option<u64>, used: Option<u64>) {
+        let mut state = locked(&self.state);
+        state.disk_size = size;
+        if let Some(used) = used {
+            let held: u64 = state.sizes.values().sum();
+            state.disk_other = used.saturating_sub(held);
+        }
+    }
+
+    /// Make every disk-usage measure fail with `message`, or answer again with `None`.
+    pub(crate) fn fail_disk_usage(&self, message: Option<&str>) {
+        locked(&self.state).usage_error = message.map(str::to_owned);
+    }
+
+    /// Let a hanging step reach its timeout at once when it may run.
+    pub(crate) fn reach_timeouts_at_once(&self) {
+        locked(&self.state).timeouts_at_once = true;
+    }
+
+    /// Make the machine's own part of every disk measure fail with `message`, while the data
+    /// disk is still read, or answer again with `None`.
+    pub(crate) fn fail_machine_disk(&self, message: Option<&str>) {
+        locked(&self.state).machine_disk_error = message.map(str::to_owned);
+    }
+
+    /// Make each trim take `delay`, as `fstrim` in a virtual machine does.
+    pub(crate) fn set_trim_delay(&self, delay: Option<Duration>) {
+        locked(&self.state).trim_delay = delay;
+    }
+
+    /// How many trims have finished.
+    pub(crate) fn trims(&self) -> usize {
+        locked(&self.state).trims
+    }
+
+    /// How many disk-usage measures were asked for.
+    pub(crate) fn usage_calls(&self) -> usize {
+        locked(&self.state).usage_calls
     }
 
     /// Hold every step until [`Self::release_steps`], as a clock that cannot move between a
@@ -336,6 +410,10 @@ impl Runtime for FakeRuntime {
             )));
         }
         let mut container = FakeContainer::new(&spec.machine);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            container.memory_limit = (spec.memory_gb * 1e9) as u64;
+        }
         container.work = spec
             .mounts
             .iter()
@@ -429,6 +507,9 @@ impl Runtime for FakeRuntime {
         {
             found.memory_bytes = memory;
         }
+        if let Some(found) = state.containers.get_mut(container) {
+            found.running += 1;
+        }
         if script.plants
             && let Some(found) = state.containers.get_mut(container)
         {
@@ -445,6 +526,8 @@ impl Runtime for FakeRuntime {
             .map_or(0, |found| found.stops);
         let started = Instant::now();
         let mut killed = false;
+        let mut wrote = false;
+        let waits = script.hangs || script.until_stopped;
         loop {
             let now_stops = state
                 .containers
@@ -455,11 +538,19 @@ impl Runtime for FakeRuntime {
                 break;
             }
             let held = state.hold && !state.released;
-            if !held && !script.hangs {
+            // What it writes, once it may run.
+            if !held && !wrote {
+                wrote = true;
+                if let Some(bytes) = script.writes {
+                    let size = state.sizes.entry(container.to_owned()).or_default();
+                    *size = size.saturating_add(bytes);
+                }
+            }
+            if !held && !waits {
                 break;
             }
             let left = step.timeout.saturating_sub(started.elapsed());
-            if script.hangs && !held && left.is_zero() {
+            if waits && !held && (left.is_zero() || (script.hangs && state.timeouts_at_once)) {
                 break;
             }
             let wait = if held {
@@ -473,6 +564,16 @@ impl Runtime for FakeRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        if let Some(found) = state.containers.get_mut(container) {
+            found.running = found.running.saturating_sub(1);
+            if script.oom && !killed {
+                found.oom_kills += 1;
+                found.peak_bytes = found.peak_bytes.max(found.memory_limit);
+            }
+            if let Some(memory) = script.memory_bytes {
+                found.peak_bytes = found.peak_bytes.max(memory);
+            }
+        }
         drop(state);
         if killed {
             return Ok(StepExit {
@@ -482,7 +583,7 @@ impl Runtime for FakeRuntime {
                 stop_error: None,
             });
         }
-        if script.hangs {
+        if waits {
             // Killed at its timeout from outside, as the runtime's own `run_step` does.
             locked(&self.state).stopped.push(container.to_owned());
         }
@@ -497,11 +598,19 @@ impl Runtime for FakeRuntime {
             .map_err(|error| RuntimeError::new(error.to_string()))?;
         std::io::Write::write_all(&mut file, text.as_bytes())
             .map_err(|error| RuntimeError::new(error.to_string()))?;
-        Ok(if script.hangs {
+        Ok(if waits {
             StepExit {
                 code: None,
                 timed_out: true,
                 duration: step.timeout,
+                stop_error: None,
+            }
+        } else if script.oom {
+            // Killed with its process, or, with a code, a step that survived the kill.
+            StepExit {
+                code: Some(script.code.unwrap_or(137)),
+                timed_out: false,
+                duration: Duration::from_millis(script.duration_ms),
                 stop_error: None,
             }
         } else {
@@ -596,6 +705,81 @@ impl Runtime for FakeRuntime {
             memory_bytes: found.memory_bytes,
             cpu_percent: 0.0,
         })
+    }
+
+    /// The data disk holds what the runtime holds by name and its own; a machine uses its
+    /// container's layer and its volumes.
+    fn disk_usage(&self, machine: Option<&MachineDisk>) -> Result<DiskUsage, RuntimeError> {
+        // As slow as the labelled measure, when one is set: a cold `system df` is either.
+        let delay = {
+            let mut state = self.reach()?;
+            state.usage_calls += 1;
+            state.disk_delay
+        };
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        let state = self.reach()?;
+        if let Some(message) = &state.usage_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
+        let used = state
+            .sizes
+            .values()
+            .sum::<u64>()
+            .saturating_add(state.disk_other);
+        let machine_bytes = match machine {
+            None => None,
+            Some(machine) => {
+                if !state.containers.contains_key(&machine.container) {
+                    return Err(RuntimeError::new(format!(
+                        "no such container: {}",
+                        machine.container
+                    )));
+                }
+                let size = |name: &String| state.sizes.get(name).copied().unwrap_or(0);
+                Some(size(&machine.container) + machine.volumes.iter().map(size).sum::<u64>())
+            }
+        };
+        let machine_error = machine.and(state.machine_disk_error.clone());
+        Ok(DiskUsage {
+            used_bytes: used,
+            available_bytes: state.disk_size.map(|size| size.saturating_sub(used)),
+            machine_bytes: machine_bytes.filter(|_| machine_error.is_none()),
+            machine_error,
+        })
+    }
+
+    /// Takes the trim delay, if one is set, then counts the trim as done.
+    fn trim(&self) -> Result<Option<u64>, RuntimeError> {
+        let delay = self.reach()?.trim_delay;
+        if let Some(delay) = delay {
+            std::thread::sleep(delay);
+        }
+        let mut state = self.reach()?;
+        state.trims += 1;
+        Ok(Some(0))
+    }
+
+    fn memory(&self, container: &str) -> Result<Memory, RuntimeError> {
+        let state = self.reach()?;
+        let found = state
+            .containers
+            .get(container)
+            .ok_or_else(|| RuntimeError::new(format!("no such container: {container}")))?;
+        Ok(Memory {
+            oom_kills: found.oom_kills,
+            peak_bytes: Some(found.peak_bytes),
+        })
+    }
+
+    fn process_count(&self, container: &str) -> Result<u64, RuntimeError> {
+        let state = self.reach()?;
+        let found = state
+            .containers
+            .get(container)
+            .ok_or_else(|| RuntimeError::new(format!("no such container: {container}")))?;
+        Ok(found.running)
     }
 
     fn disk(&self) -> Result<Disk, RuntimeError> {

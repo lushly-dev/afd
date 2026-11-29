@@ -130,7 +130,10 @@ pub(crate) const PARTS: [(&str, Use); 53] = [
     ),
     ("/capacity/machines/max", Use::Applied("capacity.machines")),
     ("/capacity/diskGb", Use::Applied("capacity.disk_gb")),
-    ("/capacity/usedGb", Use::Later("step 5")),
+    (
+        "/capacity/usedGb",
+        Use::Applied("what the fake runtime's data disk holds"),
+    ),
     ("/minFreeDiskGb", Use::Applied("capacity.min_free_disk_gb")),
     ("/retention", Use::Applied("the configuration's retention")),
     (
@@ -153,7 +156,10 @@ pub(crate) const PARTS: [(&str, Use); 53] = [
         Use::Applied("how the fake runtime plays each step, by label"),
     ),
     ("/heads/*/steps/connections", Use::Later("step 6")),
-    ("/heads/*/steps/exceeds", Use::Later("step 5")),
+    (
+        "/heads/*/steps/exceeds",
+        Use::Applied("a step killed at the memory limit, or one that writes past the disk"),
+    ),
     (
         "/heads/*/files",
         Use::Applied("the files the head's checkout holds, by size"),
@@ -369,6 +375,7 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         fault: text(&run["fault"]),
         failed: text(&run["failed"]),
         limit: None,
+        usage: None,
         reason: None,
         recovered: None,
         steps,
@@ -403,6 +410,10 @@ fn head_steps(head: &Value) -> BTreeMap<String, StepScript> {
                 hangs: step["hangs"] == json!(true),
                 memory_bytes: None,
                 plants: false,
+                oom: step["exceeds"] == json!("memory"),
+                // A terabyte, past any size's disk: the host must stop it.
+                writes: (step["exceeds"] == json!("disk")).then_some(1_000_000_000_000),
+                until_stopped: step["exceeds"] == json!("disk"),
             };
             (text(&step["label"]).unwrap(), script)
         })
@@ -426,6 +437,9 @@ pub(crate) struct Seeded {
     pub(crate) storage: FlakyStorage,
     _dir: tempfile::TempDir,
 }
+
+/// How often the supervisor measures a running step's machine in a seeded host.
+pub(crate) const MEASURE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The version the fake runtime answers with.
 pub(crate) const RUNTIME_VERSION: &str = "29.9.3";
@@ -589,11 +603,22 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         }
     }
 
+    // The data disk is the operator's figure, and holds what the fixture says it does.
+    let gb = |value: &Value| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        value.as_f64().map(|gb| (gb * 1e9) as u64)
+    };
+    runtime.set_disk(
+        gb(&fixture["capacity"]["diskGb"]),
+        gb(&fixture["capacity"]["usedGb"]),
+    );
+
     let now = fixture["now"]
         .as_str()
         .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     let (dir, root) = super::workspace(&umbel_toml(fixture));
-    let (supervision, supervisor) = loam_os_host::supervisor::supervision();
+    let (supervision, supervisor) =
+        loam_os_host::supervisor::supervision_measuring_every(MEASURE_EVERY);
     let plugin = adjust(
         LoamOs::default()
             .with_runtime(runtime.clone())

@@ -568,6 +568,7 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         fault: None,
         failed: None,
         limit: None,
+        usage: None,
         reason: None,
         recovered: None,
         steps: Vec::new(),
@@ -967,14 +968,20 @@ async fn a_slow_disk_measure_never_holds_a_call_past_its_wait() {
     assert_eq!(details["reason"], "disk");
     assert_eq!(details["measureStale"], true, "{details}");
 
-    // A repeat is answered without a measure, and a destroy never takes one.
-    let calls = seeded.runtime.disk_calls();
+    // A repeat is answered without a measure, and a destroy never takes one: once the first
+    // measure has ended in full (its two parts take 2 s each), so the destroy could start one.
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let calls = (seeded.runtime.disk_calls(), seeded.runtime.usage_calls());
     let again = create(&seeded.host, "fix/a").await;
     assert_eq!(again["created"], false);
     let id = again["machine"]["id"].clone();
     let destroyed = ok(&seeded.host, "machine-destroy", json!({ "id": id })).await;
     assert_eq!(destroyed["changed"], true);
-    assert_eq!(seeded.runtime.disk_calls(), calls);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        (seeded.runtime.disk_calls(), seeded.runtime.usage_calls()),
+        calls
+    );
 }
 
 #[tokio::test]
