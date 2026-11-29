@@ -400,7 +400,7 @@ async fn the_supervisor_settles_as_a_service_through_the_registry() {
 }
 
 #[tokio::test]
-async fn a_refused_secret_is_written_nowhere_and_an_intent_keeps_only_the_machine_and_commits() {
+async fn a_refused_secret_is_written_nowhere_and_an_intent_keeps_only_the_commits() {
     let seeded = seeded();
     let id = machine(&seeded, "fix/tokens").await;
     for place in [
@@ -430,15 +430,30 @@ async fn a_refused_secret_is_written_nowhere_and_an_intent_keeps_only_the_machin
     assert!(seeded.records.runs().unwrap().is_empty());
     assert!(seeded.runtime.ran().is_empty());
 
-    // An accepted run's intent keeps the machine and the commits, and no step.
-    ok(&seeded.host, "run-start", validate(PASSES, &id)).await;
+    // An accepted run's intent keeps only its commits (`head`, `base`), and no machine or step.
+    let mut accepted = validate(PASSES, &id);
+    accepted["base"] = json!(MAIN);
+    let started = ok(&seeded.host, "run-start", accepted).await;
+    let run_id = started["run"]["id"].as_str().unwrap();
     let intent = seeded
         .storage
         .ahead()
         .into_iter()
-        .find(|record| record["kind"] == "intent" && record["command"] == "run-start")
+        .find(|record| {
+            record["kind"] == "intent"
+                && record["command"] == "run-start"
+                && record["dispatchId"].as_str().is_some_and(|dispatch| {
+                    loam_os_host::records::run_of_dispatch(seeded.records.as_ref(), dispatch)
+                        .unwrap()
+                        .is_some_and(|run| run.id == run_id)
+                })
+        })
         .unwrap();
-    assert_eq!(intent["input"], json!({ "head": PASSES }), "{intent}");
+    assert_eq!(
+        intent["input"],
+        json!({ "head": PASSES, "base": MAIN }),
+        "{intent}"
+    );
 }
 
 #[tokio::test]
