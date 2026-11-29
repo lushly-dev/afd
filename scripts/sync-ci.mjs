@@ -313,6 +313,7 @@ const SUITE_CONFIG = [
 			requireGate(wf, 'mail');
 			requireGate(wf, 'mailapp');
 			requireGate(wf, 'violet');
+			requireGate(wf, 'health');
 			const mailSteps = extractCargoSteps(wf, 'mail', { gate: 'mail' }).map((step) => ({
 				...step,
 				tools: ['cargo'],
@@ -325,13 +326,22 @@ const SUITE_CONFIG = [
 					.filter((s) => typeof s.run === 'string' && s.run.startsWith('pnpm '))
 					.map((s) => ({
 						gate: job,
-						tools: s.run.includes('test:specimen') ? ['cargo', 'chromium'] : [],
+						tools: s.run.includes('test:specimen')
+							? ['cargo', 'chromium']
+							: s.run.includes('test:browser')
+								? ['chromium']
+								: [],
 						run: s.run,
 					}));
 				if (steps.length === 0) throw new Error(`loam-plugins.yml job "${job}" has no pnpm steps`);
 				return steps;
 			};
-			return [...mailSteps, ...pnpmSteps('mailapp'), ...pnpmSteps('violet')];
+			return [
+				...mailSteps,
+				...pnpmSteps('mailapp'),
+				...pnpmSteps('violet'),
+				...pnpmSteps('health'),
+			];
 		},
 	},
 	{

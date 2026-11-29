@@ -1,0 +1,11 @@
+{
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"verdict": {
+			"type": "string",
+			"enum": ["passed", "not_passed", "no_required_checks"],
+			"description": "Optional filter to return only reports matching this recomputed verdict status."
+		}
+	}
+}

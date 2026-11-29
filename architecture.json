@@ -263,6 +263,12 @@
 			"configurationDependencies": ["lushly-health"]
 		},
 		{
+			"manifest": "endpoints/loam/plugins/health/package.json",
+			"family": "loam",
+			"layer": "endpoint",
+			"configurationDependencies": ["lushly-health"]
+		},
+		{
 			"manifest": "endpoints/loam/plugins/mail/engine/Cargo.toml",
 			"family": "loam",
 			"layer": "endpoint",

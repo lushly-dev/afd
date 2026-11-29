@@ -267,6 +267,8 @@ export const WORKFLOW_GRAPH = {
 			'endpoints/loam/packages/sdk/**',
 			'endpoints/loam/packages/testing/**',
 			'endpoints/loam/packages/theme/**',
+			'endpoints/health/src/lushly_health/schemas/report-1.3.json',
+			'endpoints/health-dashboard/fixtures/**',
 			'foundations/fast-af/packages/**',
 			'foundations/specimen/**',
 			'foundations/violet/**',

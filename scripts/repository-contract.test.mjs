@@ -554,7 +554,11 @@ test('Loam is private, route-less endpoints under endpoints/loam/packages and ap
 	}
 	// Nothing outside Loam (including its plugins under endpoints/loam/plugins/) depends on it, at runtime or in development.
 	const names = new Set(loam.map((name) => `@lushly-dev/loam-${name}`));
-	const loamPlugins = new Set(['@lushly-dev/loam-app-mail', '@lushly-dev/loam-app-violet']);
+	const loamPlugins = new Set([
+		'@lushly-dev/loam-app-mail',
+		'@lushly-dev/loam-app-violet',
+		'@lushly-dev/loam-app-health',
+	]);
 	for (const [name, targets] of Object.entries(dependencies))
 		if (!names.has(name) && !loamPlugins.has(name))
 			assert.ok(!targets.some((target) => names.has(target)), name);
@@ -874,15 +878,15 @@ test("Mail's engine is a private, route-less Loam plugin outside Loam's workflow
 	assert.equal(plugins.split("- '!endpoints/loam/plugins/*/docs/**'").length - 1, 2);
 });
 
-for (const [id, plugin] of [
-	['loam-app-mail', 'mail'],
-	['loam-app-violet', 'violet'],
+for (const [id, plugin, manifestPath] of [
+	['loam-app-mail', 'mail', 'endpoints/loam/plugins/mail/app/package.json'],
+	['loam-app-violet', 'violet', 'endpoints/loam/plugins/violet/app/package.json'],
+	['loam-app-health', 'health', 'endpoints/loam/plugins/health/package.json'],
 ]) {
 	test(`${id} is a private, route-less Loam plugin outside Loam's workflow`, async () => {
 		const { assertAdmission, discoverDistributions, loadInventory } = await import(
 			'./release/control.mjs'
 		);
-		const manifestPath = `endpoints/loam/plugins/${plugin}/app/package.json`;
 		const inventory = loadInventory(repoRoot);
 		const unit = inventory.units.find((entry) => entry.id === id);
 		assert.equal(unit.family, 'loam');

@@ -1,0 +1,101 @@
+manifest_version = 4
+protocol = 1
+afd_contract = "1.0"
+
+[plugin]
+id = "health"
+title = "Health"
+version = "0.1.0"
+description = "Import, validate, and inspect Health report-1.3 audit reports with recomputed verdicts and privacy controls."
+kind = "native"
+domains = ["health"]
+license = "MIT"
+
+[native]
+entry = "dist/native.js"
+
+[app]
+scope_levels = ["workspace", "project"]
+
+[[grants]]
+name = "store"
+reason = "Stores imported Health reports in the active workspace or project scope so they can be listed, inspected, and removed."
+
+[[grants]]
+name = "clock"
+reason = "Stamps each imported Health report using the kernel clock so replays record identical timestamps."
+
+[[grants]]
+name = "random"
+reason = "Generates deterministic Health report identifiers so replays record identical ids."
+
+[[commands]]
+name = "health-report-import"
+title = "Import health report"
+description = "Validate a Health report-1.3 JSON payload, verify its recomputed verdict, apply local-path privacy stripping or flagging, and store it in scope."
+category = "health"
+effects = ["store-write"]
+input_schema = "schemas/health-report-import.input.json"
+errors = ["VALIDATION_ERROR", "HEALTH_VERDICT_MISMATCH", "HEALTH_REPORT_EXISTS", "HEALTH_REPORT_ID_UNAVAILABLE", "APP_GRANT_MISSING"]
+
+[[commands]]
+name = "health-report-list"
+title = "List health reports"
+description = "List stored Health reports in the active scope with id, generated timestamp, target count, verdict status, and blocking/required counts."
+category = "health"
+effects = ["inspect"]
+expose = { apps = true }
+input_schema = "schemas/health-report-list.input.json"
+errors = ["APP_GRANT_MISSING"]
+
+[[commands]]
+name = "health-report-get"
+title = "Read health report"
+description = "Read a stored Health report by id, including targets, check outcomes, trend measures, privacy flags, and recomputed verdict."
+category = "health"
+effects = ["inspect"]
+expose = { apps = true }
+input_schema = "schemas/health-report-get.input.json"
+errors = ["HEALTH_REPORT_NOT_FOUND", "APP_GRANT_MISSING"]
+
+[[commands]]
+name = "health-verdict-get"
+title = "Get health verdict"
+description = "Return the recomputed verdict, failing and warning outcomes, and measures summary for one report by id or the latest report in scope."
+category = "health"
+effects = ["inspect"]
+expose = { apps = true }
+input_schema = "schemas/health-verdict-get.input.json"
+errors = ["HEALTH_REPORT_NOT_FOUND", "APP_GRANT_MISSING"]
+
+[[commands]]
+name = "health-report-remove"
+title = "Remove health report"
+description = "Remove a stored Health report by id from the active scope. Its undo re-imports the removed report with the same id and contents."
+category = "health"
+effects = ["store-write"]
+undoable = true
+input_schema = "schemas/health-report-remove.input.json"
+errors = ["HEALTH_REPORT_NOT_FOUND", "APP_GRANT_MISSING"]
+
+[[agents]]
+id = "triage"
+title = "Health triage"
+description = "Reads stored Health reports to summarize recomputed verdicts, explain blocking checks, and highlight warnings and measures."
+instructions = "Use health-report-list, health-report-get, and health-verdict-get to inspect stored Health audit reports in scope.\nLead with the recomputed verdict status and blocking count, list each blocking required check with its target, message, and remediation guidance, then note advisory warnings and key measures.\nNever fabricate check results or modify stored reports."
+tools = ["health-report-list", "health-report-get", "health-verdict-get"]
+
+[agents.budget]
+calls = 8
+rounds = 4
+inputTokens = 32000
+outputTokens = 2048
+seconds = 60
+
+[ui.surfaces.rail]
+label = "Health"
+icon = "system/checkmark"
+order = 50
+
+[ui.surfaces.main]
+element = "health-dashboard-main"

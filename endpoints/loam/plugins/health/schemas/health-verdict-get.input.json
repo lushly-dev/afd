@@ -1,0 +1,12 @@
+{
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"id": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64,
+			"description": "Optional stored report identifier; omit to evaluate the latest stored report in scope."
+		}
+	}
+}
