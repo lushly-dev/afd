@@ -39,6 +39,7 @@
 		"@lushly-dev/specimen-afd": "workspace:^",
 		"@lushly-dev/afd-core": "workspace:^2.5.0 || ^3.0.0",
 		"@lushly-dev/afd-server": "workspace:^2.5.0 || ^3.0.0",
+		"vite": "^8.3.0",
 		"zod": "^4.6.6"
 	},
 	"repository": {

@@ -270,6 +270,19 @@ test('an approved Specimen release builds and stages every prebuilt host before 
 	}
 });
 
+test('the packed consumer check runs each prebuilt host on the image that releases it', () => {
+	const hosts = (path) =>
+		Object.fromEntries(
+			[...read(path).matchAll(/^ {10}- platform: (\S+)\n {12}os: (\S+)$/gm)].map((match) => [
+				match[1],
+				match[2],
+			])
+		);
+	const released = hosts('.github/workflows/release.yml');
+	assert.equal(Object.keys(released).length, 5);
+	assert.deepEqual(hosts('.github/workflows/specimen.yml'), released);
+});
+
 test('workflow and composite actions are pinned to full commit SHAs', () => {
 	const checkFile = (relativePath) => {
 		for (const line of read(relativePath).split('\n')) {

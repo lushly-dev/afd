@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { missingTestPeer, optionalPeerError, peerInstalled } from './optional-peers.js';
 
 /** The systems and architectures with a prebuilt host; Linux builds link glibc. */
 const HOST_PLATFORMS = new Set([
@@ -231,6 +232,30 @@ export function jsonSafeDetails(value: unknown): Record<string, unknown> | undef
 	}
 }
 
+/**
+ * A page that cannot import a test helper, because the project uses `@lushly-dev/specimen/test`
+ * without its optional peers, fails naming them and how to install them.
+ */
+function withMissingTestPeer(
+	failure: HostFailure,
+	installed: (name: string) => boolean
+): HostFailure {
+	if (failure.code !== undefined) return failure;
+	const missing = missingTestPeer(failure.message, installed);
+	if (missing === undefined) return failure;
+	const peer = optionalPeerError('test', missing);
+	return {
+		...failure,
+		message: `${peer.message} The page reported: ${failure.message}`,
+		causes: failure.causes.map((cause, index) =>
+			index === 0 ? `${peer.message} The page reported: ${cause}` : cause
+		),
+		code: peer.code,
+		suggestion: peer.suggestion,
+		details: peer.details,
+	};
+}
+
 function attachFailureFields<T extends Error>(
 	error: T,
 	failure: HostFailure
@@ -246,7 +271,11 @@ function attachFailureFields<T extends Error>(
 }
 
 /** The host's error, with render and disposal failures kept apart as Playwright's runtime did. */
-export function hostError(failure: HostFailure): SpecimenHostError {
+export function hostError(
+	reported: HostFailure,
+	installed: (name: string) => boolean = peerInstalled
+): SpecimenHostError {
+	const failure = withMissingTestPeer(reported, installed);
 	if (failure.causes.length < 2) return attachFailureFields(new Error(failure.message), failure);
 	const errors = failure.causes.map((cause, index) =>
 		index === 0 ? attachFailureFields(new Error(cause), failure) : new Error(cause)

@@ -15,7 +15,16 @@ npm install @lushly-dev/specimen@preview zod
 npx playwright@<version> install --only-shell chromium
 ```
 
-npm installs the prebuilt native host for your system with it: Linux on glibc (x64 and arm64) or macOS (arm64 and x64). Windows x64 is supported in this checkout; build its host from source until the maintainer first releases `@lushly-dev/specimen-host-win32-x64`. Specimen renders in Chromium's headless shell, so install the one its Playwright names. Specimen pins Playwright to one release (1.64.1), because the host mirrors that release's Chromium switches and finds the shell through its browser registry; a project that overrides it to another release fails at the first render, naming both versions. The first render that cannot find the shell says which version to install. Add `@lushly-dev/specimen-cli@preview` for the `specimen` command, `@lushly-dev/specimen-afd@preview` for AFD commands, and `@lushly-dev/specimen-fast-af@preview` with `@lushly-dev/fast-element@preview` for FAST-AF components.
+npm installs the prebuilt native host for your system with it: Linux on glibc (x64 and arm64) or macOS (arm64 and x64). Windows x64 is supported in this checkout; build its host from source until the maintainer first releases `@lushly-dev/specimen-host-win32-x64`. Specimen renders in Chromium's headless shell, so install the one its Playwright names. Specimen pins Playwright to one release (1.64.1), because the host mirrors that release's Chromium switches and finds the shell through its browser registry; a project that overrides it to another release fails at the first render, naming both versions. The first render that cannot find the shell says which version to install.
+
+Listing, rendering, comparing and every AFD command but `specimen-build` need nothing more. Two parts of Specimen use packages it declares as optional peers, so a project installs them only when it uses that part, at the ranges Specimen's manifest states:
+
+- The [static build](#build-a-review-page) needs Vite: `npm install --save-dev "vite@^8.3.0"`. `@lushly-dev/specimen-cli` depends on it, so `specimen build` needs no install.
+- [`@lushly-dev/specimen/test`](#helpers-and-types), the helpers a retained story's play imports, needs Testing Library, jest-dom, Vitest's `expect` and `spy`, and chai: `npm install --save-dev "@testing-library/dom@^10.4.1" "@testing-library/jest-dom@7.0.1" "@testing-library/user-event@^14.6.13" "@types/chai@^5.2.2" "@vitest/expect@3.2.4" "@vitest/spy@3.2.4" "chai@^5.2.0"`.
+
+Without Vite, a build fails with `OPTIONAL_PEER_MISSING`, naming it and the command that installs it. Without the helpers, rendering a story that imports them fails the same way, and a run's failure names the package and the command. A static build of such a story without the helpers stops on the unresolved import as Vite reports it, not with `OPTIONAL_PEER_MISSING`.
+
+Add `@lushly-dev/specimen-cli@preview` for the `specimen` command, `@lushly-dev/specimen-afd@preview` for AFD commands, and `@lushly-dev/specimen-fast-af@preview` with `@lushly-dev/fast-element@preview` for FAST-AF components.
 
 ## Run the fixtures
 
@@ -371,11 +380,11 @@ Chromium only.
 
 It writes only with `apply: true`, and only to files unchanged since they were read.
 
-With `helpers: true` (`--helpers`) it instead switches helper and type imports to [Specimen's own](#helpers-and-types), one import at a time, and only where Specimen has every name that import uses. Anything else stays, as a manual task. It names no components then, since that gives a story new args and is a separate step. A preview's `setCustomElementsManifest` and `Preview` are not story files, so those two lines are yours to change.
+With `helpers: true` (`--helpers`) it instead switches helper and type imports to [Specimen's own](#helpers-and-types), whose libraries the project then [installs](#install), one import at a time, and only where Specimen has every name that import uses. Anything else stays, as a manual task. It names no components then, since that gives a story new args and is a separate step. A preview's `setCustomElementsManifest` and `Preview` are not story files, so those two lines are yours to change.
 
 ## Helpers and types
 
-A retained story needs no Storybook to run. `@lushly-dev/specimen/test` has the helpers a play uses, and `@lushly-dev/specimen/types` has the types the story is written against:
+A retained story needs no Storybook to run. `@lushly-dev/specimen/test` has the helpers a play uses, and `@lushly-dev/specimen/types` has the types the story is written against. The helpers' libraries are optional peers, which the project [installs](#install) beside Specimen:
 
 ```ts
 import { expect, fn, spyOn, userEvent, waitFor, within } from '@lushly-dev/specimen/test';
@@ -479,7 +488,7 @@ try {
 
 `createSpecimenCommands(bench)` from the separately installed `@lushly-dev/specimen-afd` integration returns MCP-exposed AFD definitions suitable for `createMcpServer({ commands })`. CLI and programmatic command execution validate the same inputs and outputs. The native host process and its browser remain owned by the bench and must be closed by its caller.
 
-Creating or listing a bench loads configuration without starting a browser. The first render starts the [native host](#native-host), which renders outside the caller's process: the caller loads neither Vite, Playwright nor an HTML parser to render, and closing the bench ends the host and its browser. `build()` loads Vite. Operations accepted by one bench run serially; `close()` rejects new work, drains accepted work and releases its backend references. Always await it.
+Creating or listing a bench loads configuration without starting a browser. The first render starts the [native host](#native-host), which renders outside the caller's process: the caller loads neither Vite, Playwright nor an HTML parser to render, and closing the bench ends the host and its browser. `build()` loads Vite, an optional peer the project installs. Operations accepted by one bench run serially; `close()` rejects new work, drains accepted work and releases its backend references. Always await it.
 
 `runtimeIsolation: 'process'` also moves the bench's remaining Node-side work (validation, provenance and observation assembly) into one private Node worker, started on first use; close waits for its exit. Reuse a bench across captures to amortize startup. The compiled package must be built before using this mode, including from source tests; it launches plain JavaScript without inheriting TypeScript loaders.
 

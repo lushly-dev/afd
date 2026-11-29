@@ -1,6 +1,7 @@
 //! The ARIA snapshot of the mount root from Chromium's own accessibility tree
 //! (`Accessibility.getFullAXTree`), written in the indented YAML form of Playwright's ARIA
-//! snapshots: `- role "name" [state]`, with text as `- text:` lines.
+//! snapshots: `- role "name" [state]`, with text as `- text:` lines, as Playwright 1.64 writes
+//! them; `host.test.ts` fails when the pinned release moves without this file.
 //!
 //! Ignored nodes, `generic`, `none` and `presentation` nodes and Chromium's internal roles
 //! (`LabelText` and the like) are flattened into their parent. Adjacent text joins into one
