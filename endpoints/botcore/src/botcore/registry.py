@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING, Any
 
 from afd import (
@@ -19,6 +20,14 @@ _client: DirectClient | None = None
 
 # Plugin middleware (set during startup)
 _plugin_middleware: list[CommandMiddleware] = []
+
+# Whether the global registry holds Botcore's commands and the installed plugins' yet.
+_loaded = False
+_loading = False
+_load_lock = threading.RLock()
+
+#: Why each installed plugin that failed to load was left out of the global registry.
+plugin_failures: dict[str, str] = {}
 
 
 class MiddlewareRegistry:
@@ -67,6 +76,53 @@ def set_plugin_middleware(middleware: list[CommandMiddleware]) -> None:
     _plugin_middleware = middleware
 
 
+def load_registry() -> dict[str, str]:
+    """Fill the global registry, once, with Botcore's core commands and every installed
+    plugin's, through the plugin loader: a plugin that fails is logged and left out (see
+    ``plugin_failures``). ``get_client`` calls it, so nothing loads a plugin until a command
+    calls another through the client; the CLI's own subcommands load none
+    (lushly-dev/afd#1795). A name already registered keeps its registration. A load that
+    raises (an invalid configuration file) leaves it unloaded, so the next call tries again.
+    Returns the failures."""
+    global _loaded, _loading
+    with _load_lock:
+        if _loaded:
+            return plugin_failures
+        if _loading:
+            # A plugin asked for the client while it was being loaded: refuse it, so the
+            # loader records that plugin's failure instead of loading again inside itself.
+            raise RuntimeError(
+                "botcore's command registry is still loading; a plugin may not call "
+                "get_client() from configure() or register()"
+            )
+        _loading = True
+        try:
+            return _load_registry()
+        finally:
+            _loading = False
+
+
+def _load_registry() -> dict[str, str]:
+    global _loaded
+    from botcore import commands
+    from botcore.config import load_config
+    from botcore.plugin import PluginRegistry, load_plugins
+
+    loaded = load_plugins(
+        # The global client is botcore's own: plugins' identity requests do not apply.
+        registry=PluginRegistry(cli_name="botcore", mcp_name="botcore"),
+        configs=lambda plugins: load_config(discovered_plugins=plugins).plugins,
+    )
+    handlers = [getattr(commands, name) for name in commands.__all__]
+    for handler in [*handlers, *loaded.registry.commands]:
+        if not registry.has_command(handler.__name__):
+            registry.register(handler.__name__, handler)
+    _plugin_middleware.extend(loaded.registry.middleware)
+    plugin_failures.update(loaded.failures)
+    _loaded = True
+    return plugin_failures
+
+
 def get_client(
     source: str | None = None,
     debug: bool = False,
@@ -87,27 +143,34 @@ def get_client(
         DirectClient instance.
     """
     global _client
-    if _client is None:
-        mw_registry = MiddlewareRegistry(registry)
-        for mw in default_middleware():
-            mw_registry.add_middleware(mw)
-        # Telemetry middleware (opt-in via config)
-        if config and getattr(config, "telemetry_enabled", False):
-            from afd.core.telemetry import ConsoleTelemetrySink
-            from afd.server.middleware import create_telemetry_middleware
+    with _load_lock:
+        if _client is None:
+            _client = _new_client(source, debug, config)
+        return _client
 
-            sink = ConsoleTelemetrySink(
-                format=getattr(config, "telemetry_format", "text"),
-            )
-            mw_registry.add_middleware(create_telemetry_middleware(sink))
-        for mw in _plugin_middleware:
-            mw_registry.add_middleware(mw)
-        _client = create_direct_client(
-            mw_registry,
-            source=source or "botcore",
-            debug=debug,
+
+def _new_client(source: str | None, debug: bool, config: Any) -> DirectClient:
+    """The global client over the global registry, filled first (see ``load_registry``)."""
+    load_registry()
+    mw_registry = MiddlewareRegistry(registry)
+    for mw in default_middleware():
+        mw_registry.add_middleware(mw)
+    # Telemetry middleware (opt-in via config)
+    if config and getattr(config, "telemetry_enabled", False):
+        from afd.core.telemetry import ConsoleTelemetrySink
+        from afd.server.middleware import create_telemetry_middleware
+
+        sink = ConsoleTelemetrySink(
+            format=getattr(config, "telemetry_format", "text"),
         )
-    return _client
+        mw_registry.add_middleware(create_telemetry_middleware(sink))
+    for mw in _plugin_middleware:
+        mw_registry.add_middleware(mw)
+    return create_direct_client(
+        mw_registry,
+        source=source or "botcore",
+        debug=debug,
+    )
 
 
 def reset_client() -> None:
@@ -180,6 +243,8 @@ __all__ = [
     "batch_execute",
     "registry",
     "get_client",
+    "load_registry",
+    "plugin_failures",
     "reset_client",
     "set_plugin_middleware",
 ]

@@ -157,20 +157,9 @@ def cli(ctx: click.Context, json_mode: bool) -> None:
     ctx.ensure_object(dict)
     ctx.obj["json"] = json_mode
 
-    # Discover plugins and wire middleware into the registry
-    from botcore.plugin import PluginRegistry, discover_plugins
-    from botcore.registry import registry, set_plugin_middleware
-
-    plugins = discover_plugins()
-    plugin_reg = PluginRegistry()
-    for plugin in plugins.values():
-        plugin.register(plugin_reg)
-    # Register plugin commands
-    for cmd_fn in plugin_reg.commands:
-        registry.register(cmd_fn.__name__, cmd_fn)
-    # Wire plugin middleware
-    if plugin_reg.middleware:
-        set_plugin_middleware(plugin_reg.middleware)
+    # No plugin loads here: a subcommand that calls commands through botcore's client loads
+    # them when it first asks for it (botcore.registry.load_registry), and one that fails is
+    # left out, so a broken plugin cannot break `disk-reclaim` (#1795).
 
 
 # ── init ─────────────────────────────────────────────────────────────────────

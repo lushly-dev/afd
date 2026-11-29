@@ -37,11 +37,11 @@
       "path": "README.md",
       "upstream_sha256": "892db189b22b41214ab5637d9601beb0add2f9f2535c358c59cf5757e4d87979",
       "staged_sha256": "8ab2a275fdd389aca8353b3b2608698b30bc662d8a6612ce104319c1ee5fa781",
-      "current_import_sha256": "d1392a1df9f1da8f6324bf2fd2850fef04bf060733998e22514096e70b268b6a",
+      "current_import_sha256": "b319879f8aa372d0cad89002ac60e204a5f431233be158d561c79fa50760b26e",
       "stage_classification": "modified-upstream",
       "stage_reason": "Link the new managed-host compatibility documentation",
       "import_classification": "modified-after-staging",
-      "import_reason": "List the bundled skills that remain; record ownership under metadata; point the release badge and the repository note at AFD; Add the gate-discipline skill and its scripts; list all eleven skills; Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); botcore serve refuses a network transport, since its run tool executes any Python its client sends; tests and README say so; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); The hourly job always ends and says what it waited for (#1902, #1903); skill usage reads what a project holds from its default branch (lushly-dev/afd#1904); Removed references to projects outside this repository: a completed planning record, part of the author note and one example; Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Point the Community links at the repository's root files and drop the ROADMAP.md link the import left without a target (lushly-dev/afd#1257)"
+      "import_reason": "List the bundled skills that remain; record ownership under metadata; point the release badge and the repository note at AFD; Add the gate-discipline skill and its scripts; list all eleven skills; Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); botcore serve refuses a network transport, since its run tool executes any Python its client sends; tests and README say so; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); The hourly job always ends and says what it waited for (#1902, #1903); skill usage reads what a project holds from its default branch (lushly-dev/afd#1904); Removed references to projects outside this repository: a completed planning record, part of the author note and one example; Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Point the Community links at the repository's root files and drop the ROADMAP.md link the import left without a target (lushly-dev/afd#1257); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "SETUP.md",
@@ -1434,10 +1434,21 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "a3fb3c0114b5609721786693e1f6f1ad9273a1fa62f5a754e22027426bf21a2a",
+      "current_import_sha256": "de7c7432b2f41b062a5d6674912ec0bc0a884933b37a0f682811acd484c3ed45",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Unpublished plugins state Development Status 2 - Pre-Alpha, the PyPI classifier of the repository's In development maturity (lushly-dev/afd#2473)"
+      "import_reason": "Unpublished plugins state Development Status 2 - Pre-Alpha, the PyPI classifier of the repository's In development maturity (lushly-dev/afd#2473); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
+    },
+    {
+      "path": "plugins/botcore-factory/src/botcore_factory/__init__.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "d8c31738642005b3e2d17819585f3533103b4e5dd06cba38be209ff620e56158",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/adapter.py",
@@ -2559,11 +2570,11 @@
       "path": "plugins/botcore-teams/src/botcore_teams/commands.py",
       "upstream_sha256": "1465b12dce904f15efbe19c0d69cc5f1e1649fc97c9e50e99be477d38e9f4467",
       "staged_sha256": "1465b12dce904f15efbe19c0d69cc5f1e1649fc97c9e50e99be477d38e9f4467",
-      "current_import_sha256": "0869a66d596616edd17e2f90a25ec8c3d3c42a7f5eefcc4ee7710e07f7e8d7c5",
+      "current_import_sha256": "a80c6d5de693dc6f15ac75e4555f62fa01f752ec4f5f907e442ef055fa2b6e67",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Imported exact frozen staged-input bytes; Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Fix Windows disk-walk words, skill usage record line endings and file-as-folder handling (#2173); Teams task_status passes task_id (#2174); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234)"
+      "import_reason": "Imported exact frozen staged-input bytes; Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Fix Windows disk-walk words, skill usage record line endings and file-as-folder handling (#2173); Teams task_status passes task_id (#2174); Implement team_status, task_list and task_cancel in botcore-agents and pass task_id from botcore-teams (#2234); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "plugins/botcore-teams/src/botcore_teams/config.py",
@@ -2750,11 +2761,11 @@
       "path": "src/botcore/__init__.py",
       "upstream_sha256": "ecdb551f9b9774c5b2335e54eb9c7bf662cdf4e9fdbe4a557f5282cc08543edb",
       "staged_sha256": "44133242b17d6cad7515a5e9c9239ef053848114584c1cc3661b2aef6dc5612e",
-      "current_import_sha256": "2608ef7bb8191f5e711040d6eaf9c0b5c8956500836500c843567a1ac7fb61fd",
+      "current_import_sha256": "776cf0f8c7258b53e57e442dc1d7d3bd6d3b76e1db939fc9f69fb8e9db196487",
       "stage_classification": "modified-upstream",
       "stage_reason": "Export the additive managed-host API",
       "import_classification": "modified-after-staging",
-      "import_reason": "Set additive host API version to 0.7.0; Versioned by pnpm version-track botcore (lushly-botcore 0.8.0); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Versioned by pnpm version-track botcore (lushly-botcore 0.9.0); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Versioned by pnpm version-track botcore (lushly-botcore 0.10.0); Versioned by pnpm version-track botcore (lushly-botcore 0.10.1); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Versioned by pnpm version-track botcore (lushly-botcore 0.11.0); Versioned by pnpm version-track botcore (lushly-botcore 0.12.0); Versioned by pnpm version-track botcore (lushly-botcore 0.13.0)"
+      "import_reason": "Set additive host API version to 0.7.0; Versioned by pnpm version-track botcore (lushly-botcore 0.8.0); Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Versioned by pnpm version-track botcore (lushly-botcore 0.9.0); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Versioned by pnpm version-track botcore (lushly-botcore 0.10.0); Versioned by pnpm version-track botcore (lushly-botcore 0.10.1); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Versioned by pnpm version-track botcore (lushly-botcore 0.11.0); Versioned by pnpm version-track botcore (lushly-botcore 0.12.0); Versioned by pnpm version-track botcore (lushly-botcore 0.13.0); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/__main__.py",
@@ -2802,11 +2813,11 @@
       "path": "src/botcore/cli.py",
       "upstream_sha256": "3f9c4f20694615b01b8edabc920c26662d065e09365161a493b41131a3d4a77f",
       "staged_sha256": "3f9c4f20694615b01b8edabc920c26662d065e09365161a493b41131a3d4a77f",
-      "current_import_sha256": "e137dc20b46d1090fdfee849862603001eb647e5c52c02354b39a8eefefcd493",
+      "current_import_sha256": "86e446e63f10f2b4ff6f731067514a367ad11adf39de41d725f60da9e4d7ea9a",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Describe skill-lint as the shared skill rule set; Add the host-token group for HTTP surface tokens; disk-report: report worktree build output, caches and volumes (lushly-dev/afd#1688); disk-reclaim: carry out tiers 0 and 1 (lushly-dev/afd#1689); disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-reclaim tier 2, disk-keep, disk-unkeep, disk-restore (lushly-dev/afd#1694); Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); botcore serve refuses a network transport, since its run tool executes any Python its client sends; tests and README say so; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, and SK020 openai.yaml skill lint rule; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, SK020 openai.yaml lint, and RunLock label; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Add the botcore docs command, printing the server's docs topics from a shared function (lushly-dev/afd#2479); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829)"
+      "import_reason": "Describe skill-lint as the shared skill rule set; Add the host-token group for HTTP surface tokens; disk-report: report worktree build output, caches and volumes (lushly-dev/afd#1688); disk-reclaim: carry out tiers 0 and 1 (lushly-dev/afd#1689); disk-setup, disk-status, disk-run and the disk-hygiene skill (lushly-dev/afd#1690, #1691); disk-reclaim tier 2, disk-keep, disk-unkeep, disk-restore (lushly-dev/afd#1694); Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); botcore serve refuses a network transport, since its run tool executes any Python its client sends; tests and README say so; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, and SK020 openai.yaml skill lint rule; Add read-only pr_status, pr_wait, pr_drift, dev_snapshot commands, [pr] config, SK020 openai.yaml lint, and RunLock label; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Add the botcore docs command, printing the server's docs topics from a shared function (lushly-dev/afd#2479); Report gate outcomes by check: the checks known at the default branch's tip, a hook group step's commands from Lefthook's summary, verdict workflows left out of the totals, and scenarios 01 and 03 through the scenario runner (#2482); Add the main source of gate-outcome-collect and gate-outcome-report by area: fix commits and reverts on the default branch with their units, test paths, closed issues, Found-by lines and last-edit age; scenarios 02 and 03 through the scenario runner (#2483); Gate outcome collection in the hourly job, the record's fold at 180 days and the lower report limit (lushly-dev/afd#2484); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/cli_cdp.py",
@@ -3745,11 +3756,11 @@
       "path": "src/botcore/host.py",
       "upstream_sha256": null,
       "staged_sha256": "d8ecdd977b3e243f030834d4508e8f60e9dd660d4d0ff9280a1f5b3b75b545ba",
-      "current_import_sha256": "929b5eedc29f96b5959b3c9f26b38e73fefee2473e43a7180b692558be3273e0",
+      "current_import_sha256": "8bc1761596a7bed8db34fa8b5491ab34b16d2fbc553eaa5f8999bd596f2e2d27",
       "stage_classification": "added-in-staging",
       "stage_reason": "Add shared dispatch, effects policy and quality-verdict adapters",
       "import_classification": "modified-after-staging",
-      "import_reason": "Map broken-link failures and typed infrastructure verdicts correctly; merge plugin-declared policies that a host may only narrow, carry input schemas and one-line descriptions in the catalog, refuse wrong argument names; load config as an explicit plugin selection; resolve either spelling of a command name with closest-name refusals, serve kebab-case names on request, validate typed inputs, build a context per call, admit effects by profile; Fix Batch 5 P0/P1 bugs (#1871-#1875); Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Format and type-check botcore after base sync (#1757); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Use afd.direct.DirectContext, not the CommandContext alias afd 0.15.0 removes, with an import test (lushly-dev/afd#2952)"
+      "import_reason": "Map broken-link failures and typed infrastructure verdicts correctly; merge plugin-declared policies that a host may only narrow, carry input schemas and one-line descriptions in the catalog, refuse wrong argument names; load config as an explicit plugin selection; resolve either spelling of a command name with closest-name refusals, serve kebab-case names on request, validate typed inputs, build a context per call, admit effects by profile; Fix Batch 5 P0/P1 bugs (#1871-#1875); Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; Upgrade skill-usage remote projects (#2052), offload sync command bodies and kill subprocess groups (#1794), expose and fix CDP commands (#778); Format Botcore, add mypy type checking and py.typed marker (#1757); Format and type-check botcore after base sync (#1757); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Use afd.direct.DirectContext, not the CommandContext alias afd 0.15.0 removes, with an import test (lushly-dev/afd#2952); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/host_http.py",
@@ -3798,11 +3809,11 @@
       "path": "src/botcore/plugin.py",
       "upstream_sha256": "210c8510c9a303478bfe909dafa0b7e4e60a81c01f6965c9bc058cce53fa1bf4",
       "staged_sha256": "8369caed177c2d75773ca90ecd19290c3fc2cf87f6393bd8c5f71dc70b715d9f",
-      "current_import_sha256": "b6a769c5a96c5c3ee33422f68f1b17120d330bd8c46f6ece3b053b00e04410a4",
+      "current_import_sha256": "b6d0a87a63e8fc10fef5ac1c9a93e459643c51b217ce943f450934553ecf6935",
       "stage_classification": "modified-upstream",
       "stage_reason": "Add explicit plugin allowlists, host identity and collision rejection",
       "import_classification": "modified-after-staging",
-      "import_reason": "Let a plugin declare its command policies (add_policy); Format Botcore, add mypy type checking and py.typed marker (#1757); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505)"
+      "import_reason": "Let a plugin declare its command policies (add_policy); Format Botcore, add mypy type checking and py.typed marker (#1757); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/py.typed",
@@ -3819,21 +3830,21 @@
       "path": "src/botcore/registry.py",
       "upstream_sha256": "44662667db769aae671455275cd538a2250ee7d8eb658fa114bbe7a898b0ceea",
       "staged_sha256": "44662667db769aae671455275cd538a2250ee7d8eb658fa114bbe7a898b0ceea",
-      "current_import_sha256": "b4f0e0bb633ef521c126a402cf10504e4ef9f1dc6354db903755f59a35c301d2",
+      "current_import_sha256": "1c586562b1c891554dd428560e195e4868eaad5f4f41d014eedeefca93f75607",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Register alias schemas through afd's own table and import telemetry from afd.core after afd drops the SDK tool manager and the duplicate telemetry types (lushly-dev/afd#1756, #1760)"
+      "import_reason": "Imported exact frozen staged-input bytes; Format Botcore, add mypy type checking and py.typed marker (#1757); Register alias schemas through afd's own table and import telemetry from afd.core after afd drops the SDK tool manager and the duplicate telemetry types (lushly-dev/afd#1756, #1760); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/server.py",
       "upstream_sha256": "6088aefc9d936a028f7e7f0b7d9b4db3c685868667faad6108c938cf93381b8d",
       "staged_sha256": "23b894e5f71c341ead8dd19c717527500856048d8a622f9e91925c1c14095dd9",
-      "current_import_sha256": "9fea5e353741bd75c6e2e13017b9fd7c4e5d39608d4eee208e9c7b5225337de2",
+      "current_import_sha256": "0b099c37512f2b729d605fb98deccef77cad07558d96d4671d4e8dce728faa87",
       "stage_classification": "modified-upstream",
       "stage_reason": "Reject command/docs replacement while retaining legacy local tools",
       "import_classification": "modified-after-staging",
-      "import_reason": "Preserve legacy tool names and streaming under SDK 1/2 imports; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Format Botcore, add mypy type checking and py.typed marker (#1757); Add the botcore docs command, printing the server's docs topics from a shared function (lushly-dev/afd#2479)"
+      "import_reason": "Preserve legacy tool names and streaming under SDK 1/2 imports; botcore serve refuses a network transport, since its run tool executes any Python its client sends; points to botcore.host_http for HTTP; tests, README and the server docstring say so; Format Botcore, add mypy type checking and py.typed marker (#1757); Add the botcore docs command, printing the server's docs topics from a shared function (lushly-dev/afd#2479); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/skills/__init__.py",
@@ -6104,11 +6115,11 @@
       "path": "src/botcore/skills/plugin-builder/SKILL.md",
       "upstream_sha256": "24bfda6bee3feb2ef7d67de7803618c14cfe1f3fe347effa1f817e4e24fa5bb6",
       "staged_sha256": "24bfda6bee3feb2ef7d67de7803618c14cfe1f3fe347effa1f817e4e24fa5bb6",
-      "current_import_sha256": "b76d8af14bd87f19e2525417dfc8ccfa64196cb6d6eb8bdcfcaf1bb8e25977b1",
+      "current_import_sha256": "c28ebb3ad8fe1d5369f09573c90faa10ac0fc563f09804c8ae6eb7ccf7558c3c",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Rebase on the managed host and the real error() and discovery APIs; Key botcore-memory agent memory on the caller a host verified and refuse host calls that name no one; carry the LLM session's agent name as the tool caller's id; document callers and moving default memories; Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505)"
+      "import_reason": "Rebase on the managed host and the real error() and discovery APIs; Key botcore-memory agent memory on the caller a host verified and refuse host calls that name no one; carry the LLM session's agent name as the tool caller's id; document callers and moving default memories; Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "src/botcore/skills/plugin-builder/references/command-authoring.md",
@@ -7044,11 +7055,11 @@
       "path": "tests/conftest.py",
       "upstream_sha256": "b89f851cf4cf0868f38cf73db9b014a09c42088cc7f27ca2461521780cbf3a3c",
       "staged_sha256": "b89f851cf4cf0868f38cf73db9b014a09c42088cc7f27ca2461521780cbf3a3c",
-      "current_import_sha256": "060835be35050214ebb306bb999c7df28e31afac1ad395472c27f8216ee8b3ed",
+      "current_import_sha256": "c3cc5aee21aa8bc723db2d7593d4309b4c609db4ce92735f23f70c0de82c57bd",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "modified-after-staging",
-      "import_reason": "Clear inherited Git routing for child fixtures without changing caller state; Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Format Botcore, add mypy type checking and py.typed marker (#1757); Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713)"
+      "import_reason": "Clear inherited Git routing for child fixtures without changing caller state; Skill usage on every machine: the hourly job collects, a machine names itself and a shared folder, and the reports read every machine's record (lushly-dev/afd#1818); skill-usage-collect also reads Claude Code's transcripts, for sessions T3 Code did not run (lushly-dev/afd#1820); The hourly job always ends and says what it waited for (#1902, #1903); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Format Botcore, add mypy type checking and py.typed marker (#1757); Add gate-outcome-collect and gate-outcome-report (lushly-dev/afd#2481); Track skill sizes, aliases and quiet list for skills outside default project folders (lushly-dev/afd#1830); Track external skill directories, sizes, aliases, and quiet list for skill usage (#1830); Share the Windows tmp_path fallback with Botcore's core and memory suites (#2713); One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "tests/integration/__init__.py",
@@ -7675,6 +7686,17 @@
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "unchanged-staged",
       "import_reason": "Imported exact frozen staged-input bytes"
+    },
+    {
+      "path": "tests/test_plugin_loader.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "c49ef724d9ec59566e43ea6531e313e1d1d6a3ea7ccb8bb81b1b42383e699ade",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "One plugin loader (load_plugins) with failure containment and BOTCORE_PLUGIN_API; the CLI loads no plugin; the global registry fills lazily (#1795)"
     },
     {
       "path": "tests/test_pr_commands.py",

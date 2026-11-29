@@ -204,6 +204,8 @@ Plugins extend botcore without modifying the core. The contract is a Python Prot
 
 ```python
 class MyPlugin:
+    botcore_plugin_api = 1  # the Botcore plugin API it was written against
+
     def register(self, registry: PluginRegistry) -> None:
         registry.add_commands([my_command])
         registry.add_docs("myplugin", DOCS_STRING)
@@ -222,6 +224,8 @@ myplugin = "myplugin.plugin:MyPlugin"
 ```
 
 The plugin's commands, docs, and skills automatically appear in MCP, CLI, and DirectClient surfaces. No wiring. No hardcoded lists. Add a command to a plugin, and every bot that uses it gains the capability immediately.
+
+Every surface loads plugins through one loader, `botcore.plugin.load_plugins`. It refuses a plugin whose `botcore_plugin_api` is newer than this Botcore's `BOTCORE_PLUGIN_API` (a plugin that declares none is read as API 1), calls `configure()` with the plugin's `[tool.botcore.plugins.<name>]` section, and registers each plugin into a registry of its own that is merged only when `register()` returns. Where every installed plugin loads (`build_namespace`, and the global registry `get_client` fills on first use), a plugin that fails to import, is refused, or raises from `configure()` or `register()` is logged and left out with none of its registrations, and the rest still load; an invalid `botcore.toml` still fails the load. A managed host names its plugins (`build_host(plugins=...)`), so there any failure refuses the host. The `botcore` CLI's own subcommands load no plugin, so a broken one cannot break `botcore disk-reclaim`.
 
 ## Skill Ownership
 

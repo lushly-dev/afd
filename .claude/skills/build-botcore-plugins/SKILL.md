@@ -7,7 +7,7 @@ description: >
   MCP or a CLI.
 metadata:
   source: botcore
-  version: 2.4.0
+  version: 2.5.0
   portable: true
 ---
 
@@ -77,13 +77,16 @@ create_host_mcp_server(host).run()  # afd-* meta-tools; docs topics via the info
 - **Profile.** `ExecutionContext` defaults to `inspection`, which denies every effect except `inspect` before the command runs. Writers and subprocesses need `profile="trusted-local"`.
 - **Paths.** Arguments named in `paths` resolve inside the target, and escapes are rejected. Only arguments the caller passes are resolved, never a parameter's default, so make path parameters required (a default of `"."` would read the process cwd, outside the target). The host never changes the cwd, so commands use `botcore.context.current_context()` or `botcore.utils.workspace.find_workspace()`.
 - **Caller.** A command reads who is calling from `botcore.context.current_call().actor`; outside a host call `current_call()` is `None`. The HTTP surface names the token's actor and the LLM bridge the session's agent name, while the MCP surface gives an agent with no id unless the host sets `CommandHost(actor=...)` or passes `actor=` / `context_hook=` / `auth=` to `create_host_mcp_server`. A command that keys data on the caller must refuse a host call whose actor has no id, never fall back to a shared name. `botcore_memory.access` does this.
-- **Identity.** The host name wins: `set_cli_name`/`set_mcp_name` do nothing under a host. On the legacy path, two plugins that set different names raise.
+- **Identity.** The host name wins: `set_cli_name`/`set_mcp_name` do nothing under a host. In `build_namespace` and `create_mcp_server`, of two plugins that set different names the later one (by entry-point name) is left out; `get_client()`'s registry gives every plugin Botcore's own identity.
+- **API version.** Set `botcore_plugin_api = 1` on the plugin class, the `BOTCORE_PLUGIN_API` it was written against; one that declares none is read as 1. Every surface loads plugins through `botcore.plugin.load_plugins`, which refuses a plugin that needs a newer API. A host that names a plugin refuses to build when that plugin fails to load.
 - **Checking.** `host.catalog()` lists what was admitted. `add_middleware` wraps the handler call, after the effect check and path resolution, so middleware never sees a denied call.
 
 ## Legacy path: trusted local only
 
-`create_mcp_server(name, *, version=..., extra_commands=..., extra_docs: dict[str, str] | None)`, `build_namespace()` and the `botcore` CLI:
+`create_mcp_server(name, *, version=..., extra_commands=..., extra_docs: dict[str, str] | None)`, `build_namespace()` and `botcore.registry.get_client()`:
 - load every installed plugin and ignore both policies and `host_context_safe`;
-- skip, with a log, any plugin that fails to load.
+- leave out, with a log, any plugin that fails to import, is refused or raises from `configure()` or `register()`, and keep none of its registrations.
+
+The `botcore` CLI's own subcommands load no plugin.
 
 `create_mcp_server` also exposes `{name}-run`, which runs unrestricted Python and bypasses plugin middleware. Use these only on your own machine, never to serve an inspection host. The managed alternative is `create_host_mcp_server(host, raw_python=True)`. It requires `trusted-local`, and its command calls still go through policy, but the Python is unconfined.

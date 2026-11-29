@@ -243,3 +243,12 @@ def _isolate_git_routing(monkeypatch):
 def pytest_configure(config: pytest.Config) -> None:
     """On Windows, move ``tmp_path`` off a ``%TEMP%`` the token store refuses (#2713)."""
     configure_pytest_temp(config)
+
+
+@pytest.fixture(autouse=True)
+def _no_global_plugin_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ``get_client()`` from loading every installed plugin into the global registry in
+    unit tests (lushly-dev/afd#1795); tests of that load reset ``_loaded`` themselves."""
+    import importlib
+
+    monkeypatch.setattr(importlib.import_module("botcore.registry"), "_loaded", True)
