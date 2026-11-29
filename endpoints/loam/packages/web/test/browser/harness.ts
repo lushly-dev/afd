@@ -502,16 +502,18 @@ export const CSP_PROBE = () => {
 	);
 };
 
-/** Open a fresh BrowserContext with non-Chromium timeouts matching `vitest.engines.config.ts` (#2760). */
+/**
+ * Open a fresh BrowserContext whose actions and navigations wait 60 s, the test timeout of `vitest.browser.config.ts`
+ * and `vitest.engines.config.ts`: Firefox and WebKit run past Playwright's 30 s (#2760), and so does Chromium on a
+ * loaded Windows host, where `openShell`'s `page.goto` timed out (#3053).
+ */
 export async function newEngineContext(
 	browser: Browser,
 	options: BrowserContextOptions = {}
 ): Promise<BrowserContext> {
 	const context = await browser.newContext(options);
-	if (ENGINE !== 'chromium') {
-		context.setDefaultTimeout(60_000);
-		context.setDefaultNavigationTimeout(60_000);
-	}
+	context.setDefaultTimeout(60_000);
+	context.setDefaultNavigationTimeout(60_000);
 	return context;
 }
 
@@ -526,11 +528,9 @@ export async function openPage(
 		context ??
 		(await newEngineContext(browser, { viewport: { width: 1280, height: 800 }, ...options }));
 	const page = await owned.newPage();
-	// Match `vitest.engines.config.ts` (60 s) even when a caller passes an externally created context (#2760).
-	if (ENGINE !== 'chromium') {
-		page.setDefaultTimeout(60_000);
-		page.setDefaultNavigationTimeout(60_000);
-	}
+	// The same 60 s even when a caller passes an externally created context (#2760, #3053).
+	page.setDefaultTimeout(60_000);
+	page.setDefaultNavigationTimeout(60_000);
 	const watched: ShellPage = {
 		context: owned,
 		page,

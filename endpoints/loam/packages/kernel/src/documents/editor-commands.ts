@@ -170,7 +170,7 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 	const closeInput = strictObject({ tab: id, discard: optional(boolean()) });
 	const pinInput = strictObject({ tab: id, pinned: boolean() });
 	const moveInput = strictObject({ tab: id, group: id });
-	const dirtyInput = strictObject({ tab: id, dirty: boolean() });
+	const dirtyInput = strictObject({ tab: id, dirty: boolean(), document: optional(id) });
 	const selectionInput = strictObject({ tab: id, selection: unknown() });
 
 	/** A tab-and-flag input's JSON Schema. */
@@ -625,7 +625,12 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 		description:
 			"The chrome's, from its editor; to close unsaved work, use editor-close with discard: true",
 		input: dirtyInput,
-		jsonSchema: tabWith('dirty', { type: 'boolean' }, true),
+		jsonSchema: {
+			type: 'object',
+			properties: { tab: ID_JSON, dirty: { type: 'boolean' }, document: ID_JSON },
+			required: ['tab', 'dirty'],
+			additionalProperties: false,
+		},
 		handler: (input, context) =>
 			read(context, (before, project) => {
 				// A tab another's call closed keeps its mark, which the person's page clears, the chrome's save or its
@@ -633,6 +638,25 @@ export function createEditorParts(deps: EditorCommandDeps, kit: DocumentKit): Ed
 				const open = !!findTab(before, input.tab);
 				if (!open && (input.dirty || !(person(context) || editors.dirty(project, input.tab)))) {
 					return refusal(unknownTab(input.tab));
+				}
+				// A clear names the document its editor showed. In `provider` mode a tab id names a different tab in each
+				// person's records, so a leave's clear sent while another person is signed in may meet a tab of theirs
+				// showing another document, the same one, or none: it leaves their mark alone, and while they hold no mark
+				// of it and someone not signed in holds one of that tab and document, it is refused, so the chrome keeps it
+				// until that person is back (#3087).
+				if (!input.dirty) {
+					const found = open ? findTab(before, input.tab) : undefined;
+					const mine = found
+						? found.group.tabs[found.index]?.document
+						: editors.dirtyDocument(project, input.tab);
+					const other =
+						input.document !== undefined && mine !== undefined && mine !== input.document;
+					if (
+						(other || !editors.dirty(project, input.tab)) &&
+						editors.heldElsewhere(project, input.tab, input.document)
+					)
+						return refusal(unknownTab(input.tab));
+					if (other) return success({ tab: input.tab, dirty: false });
 				}
 				// THE OWNER'S DECISION (Status deviation 16): only the person's page marks an unsaved tab saved, as its
 				// editor reports. To let an agent or a server do it too, delete this check; nothing else depends on it.

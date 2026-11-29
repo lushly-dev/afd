@@ -41,7 +41,7 @@ export const CEILINGS = Object.freeze({
 	kernelMinified: 170_500, // D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6).
 	lateMinified: 173_600, // D115: 150,050 (5ade6c0f4); step 10's 9.1 to 150,062, its 9.2 to 163,695, its 9.3 to 171,015; its mounted-ui slot (#2719), 171,002 to 172,785; #2784 (`account-agent-update`'s projects, against `main` at `2462564f`), 173,078 to 173,273; #2781's `agent-member-withdraw` names, 173,280 merged with acd726d0c.
 	lateDocumentsMinified: 13_800,
-	lateEditorMinified: 18_000,
+	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
 	lateIdentityMinified: 70_600, // D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
 	lateCopilotMinified: 49_100, // D115 (measured 48,645 against cdaf8e1ff): #1508 copilot-message-send attachment validation, read, atomic taint and resume
 	lateSettingsMinified: 130_500,
@@ -64,7 +64,7 @@ export const CEILINGS = Object.freeze({
 	switcherColdMinified: 45_163,
 	tooltipMinified: 3_490,
 	sectionsMinified: 52_100,
-	editorMinified: 37_800, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571.
+	editorMinified: 38_200, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941.
 	documentsMinified: 73_000,
 	newMinified: 17_366,
 	embedMinified: 7_000, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 6,334 to 6,838.

@@ -21,13 +21,14 @@ describe('the scaffold test', () => {
 				const dir = join(root, 'demo');
 				const made = await appNew({ id: 'demo', kind, dir });
 				expect(made.report.ok).toBe(true);
-				// The app's own dependencies, as an installed scaffold has them, and this unit itself.
+				// The app's own dependencies, as an installed scaffold has them, and this unit itself. Its test gets
+				// 30 s, not Vitest's 5 s, which a loaded Windows host ran past (#3053).
 				await symlink(join(PACKAGE, 'node_modules'), join(dir, 'node_modules'));
 				await writeFile(
 					join(dir, 'vitest.config.mjs'),
 					`export default {
 	resolve: { alias: { '@lushly-dev/loam-testing': ${JSON.stringify(join(PACKAGE, 'dist/index.js'))} } },
-	test: { include: ['test/**/*.test.ts'], environment: 'node' },
+	test: { include: ['test/**/*.test.ts'], environment: 'node', testTimeout: 30_000 },
 };
 `
 				);

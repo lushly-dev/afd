@@ -351,7 +351,7 @@ describe('P2-E9: the projects section', () => {
 		expect(appErrors(opened)).toEqual([]);
 		expect(opened.violations).toEqual([]);
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 
 	it('P2-E9: following a row link to a home of fast summaries says its count once, after focus reaches the heading', async () => {
 		// tasks alone, whose summary answers at once: the read can end before the sync moves focus (item 3).
@@ -387,7 +387,7 @@ describe('P2-E9: the projects section', () => {
 		} finally {
 			await served.close();
 		}
-	}, 30_000);
+	}, 60_000);
 
 	it('P2-E9: the summary replays from its record with every app handler stopped, whatever the deadline did', async () => {
 		const opened = await openProjects();
@@ -492,7 +492,7 @@ describe('P2-E9: the reviews of step 7 (T1)', () => {
 		expect(await region(page).getAttribute('aria-busy')).toBe('false');
 		expect(await section(page).locator('p.muted', { hasText: 'Loading' }).count()).toBe(0);
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 });
 
 describe("P2-E8: the projects section's shape, under `/` and `/loam/`", () => {
@@ -579,7 +579,7 @@ describe('P2-E12: the projects section under axe, in every theme and density, an
 		await expect.poll(() => section(page).locator('.card').count(), { timeout: 10_000 }).toBe(4);
 		expect(await axe(page), 'compact home').toEqual([]);
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 
 	it('A2, A10: at 320 CSS px, text at its bounds, an empty summary and right-to-left text wrap in their cards, with no violation', async () => {
 		const opened = await openShell(browser, site.root, { viewport: { width: 320, height: 800 } });
@@ -648,7 +648,7 @@ describe('P2-E12: the projects section under axe, in every theme and density, an
 		expect(overflowing).toEqual([]);
 		expect(await axe(page), '320 px home').toEqual([]);
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 });
 
 describe('the accessibility review of step 7 (A3 to A11)', () => {
@@ -692,7 +692,7 @@ describe('the accessibility review of step 7 (A3 to A11)', () => {
 			.poll(() => section(page).locator('p.empty').textContent())
 			.toBe('No active projects. Show archived to see 2.');
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 
 	it('A5, Escape and the toggle: a refused archive says why beside the actions, and Escape or a second press closes a form', async () => {
 		const opened = await openProjects();
@@ -737,7 +737,7 @@ describe('the accessibility review of step 7 (A3 to A11)', () => {
 		expect(await alert.getAttribute('role')).toBe('alert');
 		expect(await alert.isVisible()).toBe(true);
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 
 	it('A11: a sections chunk that fails to load says so in main, not "Choose an app"', async () => {
 		const opened = await openShell(browser, site.root);
@@ -748,5 +748,5 @@ describe('the accessibility review of step 7 (A3 to A11)', () => {
 			.poll(() => page.locator('loam-main h1:visible').textContent())
 			.toBe('Could not load. Reload to try again.');
 		await opened.context.close();
-	}, 30_000);
+	}, 60_000);
 });

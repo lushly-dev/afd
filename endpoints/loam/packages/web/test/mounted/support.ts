@@ -49,7 +49,8 @@ export async function untilInstance(
 	page: Page,
 	instance: string,
 	state: string,
-	timeoutMs = 20_000
+	// Inside the suite's 60 s test timeout: a loaded Windows host settles a mount past 20 s (#3053).
+	timeoutMs = 45_000
 ): Promise<InstanceRow> {
 	const deadline = Date.now() + timeoutMs;
 	for (;;) {

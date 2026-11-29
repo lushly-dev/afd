@@ -100,8 +100,14 @@ export class EditorController implements FrameListener {
 	readonly #closing = new Set<string>();
 	/** Tabs whose person's close is saving or asking, as `<scope> <tab>`: their marks hold meanwhile. */
 	readonly #asking = new Set<string>();
-	/** By `<scope> <tab>`, the tabs a leave may still owe a mark to, a closed one's among them, which no read lists. */
-	readonly #owed = new Map<string, [ScopeOf, string]>();
+	/**
+	 * By `<scope> <tab> <document>`, the tabs a leave may still owe a mark to, a closed one's among them, which no read
+	 * lists. Its document too: in `provider` mode a tab id names another tab, or another document, in the records of
+	 * the person signed in after the one who left it (#3087). Last, the count of changes of person when its leave began.
+	 */
+	readonly #owed = new Map<string, [ScopeOf, string, string, number]>();
+	/** Each change of person the page has heard, a sign-in or a sign-out among them, counted. */
+	#persons = 0;
 	/** The frames whose drafts are kept while the area is away, and the leaves waiting for it to show again. */
 	readonly #kept = new Set<LoamEditorFrame>();
 	readonly #waiting: Array<() => void> = [];
@@ -460,7 +466,9 @@ export class EditorController implements FrameListener {
 		const scopes = new Map([[keyOf(at), at]]);
 		for (const [scope] of this.#owed.values()) scopes.set(keyOf(scope), scope);
 		const sets: [ScopeOf, string][] = [];
-		const clears: [ScopeOf, string, string?][] = [];
+		// Last, whether its success settles what is owed: not a clear of a mark the read showed, of the person signed in,
+		// when the leave that owes one of that tab and document began before a change of person (#3087).
+		const clears: [ScopeOf, string, string?, boolean?][] = [];
 		// By `<scope> <tab>`, the tabs whose mark is known gone: read unmarked, or cleared by this pass.
 		const settled = new Set<string>();
 		const unreachable = this.#stalled;
@@ -475,33 +483,49 @@ export class EditorController implements FrameListener {
 			}
 			const tabs = read.data?.groups.flatMap((group) => group.tabs) ?? [];
 			for (const tab of tabs) {
-				if (key !== keyOf(at) && !this.#owed.has(`${key} ${tab.id}`)) continue;
+				const owed = `${key} ${tab.id} ${tab.document}`;
+				const since = this.#owed.get(owed)?.[3];
+				if (key !== keyOf(at) && since === undefined) continue;
+				// An owed clear from before a change of person is sent even to a tab read unmarked: in `provider` mode the
+				// read may be another person's tab of the same id and document, and the mark is held for the one who left
+				// it (#3087).
+				const across = since !== undefined && since !== this.#persons;
 				const wants = this.#wants(scope, tab.id, tab.document);
-				if (!wants && !tab.dirty) settled.add(`${key} ${tab.id}`);
-				if (wants !== tab.dirty) (wants ? sets : clears).push([scope, tab.id, tab.document]);
+				if (!wants && !tab.dirty && !across) settled.add(owed);
+				if (wants && !tab.dirty) sets.push([scope, tab.id]);
+				else if (!wants && (tab.dirty || across))
+					clears.push([scope, tab.id, tab.document, !(across && tab.dirty)]);
 			}
-			// A closed tab a leave owed: no read lists its mark, which goes once nothing holds it.
-			for (const [own, tab] of this.#owed.values())
-				if (keyOf(own) === key && !tabs.some((each) => each.id === tab)) clears.push([own, tab]);
+			// A closed tab a leave owed, or one whose id the read gives another document: no read lists its mark, which
+			// goes once nothing holds it.
+			for (const [own, tab, document] of this.#owed.values())
+				if (
+					keyOf(own) === key &&
+					!tabs.some((each) => each.id === tab && each.document === document)
+				)
+					clears.push([own, tab, document]);
 		}
-		const set = async (scope: ScopeOf, tab: string, dirty: boolean) => {
-			const done = await this.#kernel.call('editor-dirty-set', { tab, dirty }, { scope });
+		const set = async (scope: ScopeOf, tab: string, dirty: boolean, document?: string) => {
+			// A clear names its document, so it never clears another document's tab of the same id (#3087).
+			const input = dirty || !document ? { tab, dirty } : { tab, dirty, document };
+			const done = await this.#kernel.call('editor-dirty-set', input, { scope });
 			// What the immediate set trusts, true to what was sent: typing straight after a clear marks at once.
 			const shown = done.success && same(scope, this.#at) && tabIn(this.#state, tab);
-			if (shown) shown.dirty = dirty;
+			if (shown && (document === undefined || shown.document === document)) shown.dirty = dirty;
 			return done.success;
 		};
 		for (const [scope, tab] of sets) await set(scope, tab, true);
-		for (const [scope, tab, document] of clears) {
+		for (const [scope, tab, document, settles = true] of clears) {
 			if (this.#wants(scope, tab, document)) continue;
 			// Known gone only once the clear succeeded; a refused one leaves its scope for a later pass.
-			if (await set(scope, tab, false)) settled.add(`${keyOf(scope)} ${tab}`);
-			else unreachable.add(keyOf(scope));
+			if (await set(scope, tab, false, document)) {
+				if (settles) settled.add(`${keyOf(scope)} ${tab} ${document}`);
+			} else unreachable.add(keyOf(scope));
 		}
 		// An owed tab goes only once its mark is known gone. One nothing holds any more, whose clear this pass did
 		// not send, as its leave let go during the pass, has another pass; one of a scope out of reach waits.
-		for (const [key, [scope, tab]] of this.#owed) {
-			if (this.#wants(scope, tab)) continue;
+		for (const [key, [scope, tab, document]] of this.#owed) {
+			if (this.#wants(scope, tab, document)) continue;
 			if (settled.has(key)) this.#owed.delete(key);
 			else if (!unreachable.has(keyOf(scope))) void this.#reconcile();
 		}
@@ -570,6 +594,12 @@ export class EditorController implements FrameListener {
 	// ─── What the kernel says ──────────────────────────────────────────────────────
 
 	#onEvent(event: KernelEvent): void {
+		// A change of person, as the shell counts one (phase 3 specification, 4.4).
+		if (
+			event.actorChanged ||
+			(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'))
+		)
+			this.#persons++;
 		// The person's own move, from the tab's menu or an undo, may save a view editor before it (`editor-move.ts`).
 		if (event.command === 'editor-move' && event.success) {
 			this.#moved = event.interface === 'palette';
@@ -845,7 +875,15 @@ export class EditorController implements FrameListener {
 		const scope = frame.record?.scope;
 		life.busy = true;
 		life.draft = dirty;
-		if (scope) this.#owed.set(`${keyOf(scope)} ${tab}`, [scope, tab]);
+		// The earliest count: another person's leave of the same tab and document must not stamp it as theirs (#3087).
+		const owed = `${keyOf(scope)} ${tab} ${frame.document}`;
+		if (scope)
+			this.#owed.set(owed, [
+				scope,
+				tab,
+				frame.document,
+				this.#owed.get(owed)?.[3] ?? this.#persons,
+			]);
 		let saved = !dirty;
 		if (dirty) {
 			const saving = this.#save(frame);

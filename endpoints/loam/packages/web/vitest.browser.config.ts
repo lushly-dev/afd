@@ -13,7 +13,8 @@ export default defineConfig({
 		environment: 'node',
 		// The suites `vitest.engines.config.ts` runs in Firefox and WebKit launch Chromium here, whatever the shell exports.
 		env: { LOAM_ENGINE: 'chromium' },
-		testTimeout: 30_000,
+		// A loaded Windows host opens a shell past 30 s (#3053); `harness.ts` gives Playwright's waits the same 60 s.
+		testTimeout: 60_000,
 		hookTimeout: 60_000,
 		// `expect.poll` waits on the page, not the clock: a loaded lane host renders past its 1 s default (#2866).
 		expect: { poll: { timeout: 10_000 } },

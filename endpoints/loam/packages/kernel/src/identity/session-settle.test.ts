@@ -399,6 +399,138 @@ describe('P3-E4: a session ends with no command (#854, #864)', () => {
 		expect(read.data?.groups[0]?.tabs).toMatchObject([{ id: bea, dirty: true }]);
 	});
 
+	describe("P3-E4: in `provider` mode, the leave's clear of Bea's closed tab, sent while Olu is signed in, waits for her (#3087)", () => {
+		/** Bea's tab marked and closed by an agent, its mark held for her, and Olu signed in after her. */
+		const left = async () => {
+			const { kernel } = await providerWorkspace({
+				deployment: documentsDeployment(),
+				ports: documentsPorts(),
+			});
+			const draft = async () => {
+				const created = await kernel.call<{ id: string }>('document-create', {
+					type: 'probe',
+					title: 'Draft',
+				});
+				const document = created.data?.id as string;
+				const tab = (await kernel.call<{ tab: string }>('document-open', { document })).data
+					?.tab as string;
+				return { document, tab };
+			};
+			const trash = async (document: string) =>
+				(await kernel.call('document-trash', { document })).error?.code ?? 'trashed';
+			await signIn(kernel, 'bea@example.com');
+			const bea = await draft();
+			const clear = () =>
+				kernel.call('editor-dirty-set', { tab: bea.tab, dirty: false, document: bea.document });
+			expect((await kernel.call('editor-dirty-set', { tab: bea.tab, dirty: true })).success).toBe(
+				true
+			);
+			// An agent's close keeps Bea's mark until the page's leave clears it.
+			expect(
+				(await kernel.agent.call('editor-close', { tab: bea.tab, discard: true })).success
+			).toBe(true);
+			await kernel.call('auth-sign-out');
+			await signIn(kernel, 'olu@example.com');
+			/** Bea back: her mark holds a trash until the clear the chrome kept reaches it. */
+			const back = async () => {
+				await kernel.call('auth-sign-out');
+				await signIn(kernel, 'bea@example.com');
+				expect(await trash(bea.document)).toBe('EDITOR_TAB_DIRTY');
+				expect((await clear()).success).toBe(true);
+				expect(await trash(bea.document)).toBe('trashed');
+			};
+			return { kernel, bea, draft, clear, trash, back };
+		};
+
+		it('Olu has no such tab: refused', async () => {
+			const { clear, back } = await left();
+			expect((await clear()).error?.code).toBe('EDITOR_TAB_UNKNOWN');
+			await back();
+		});
+
+		it("Olu's open tab of that id shows another document: refused, and his tab is left as it is", async () => {
+			const { kernel, bea, draft, clear, back } = await left();
+			const olu = await draft();
+			expect(olu.tab).toBe(bea.tab);
+			expect((await clear()).error?.code).toBe('EDITOR_TAB_UNKNOWN');
+			const read = await kernel.call<{
+				groups: Array<{ tabs: Array<{ id: string; document: string; dirty: boolean }> }>;
+			}>('editor-get');
+			expect(read.data?.groups[0]?.tabs).toMatchObject([
+				{ id: olu.tab, document: olu.document, dirty: false },
+			]);
+			await back();
+		});
+
+		it("Olu's open tab of that id shows the same document, unmarked: refused", async () => {
+			const { kernel, bea, clear, back } = await left();
+			const tab = (await kernel.call<{ tab: string }>('document-open', { document: bea.document }))
+				.data?.tab;
+			expect(tab).toBe(bea.tab);
+			expect((await clear()).error?.code).toBe('EDITOR_TAB_UNKNOWN');
+			await back();
+		});
+
+		it("Olu's closed tab of that id holds his own mark: refused, and his mark still holds", async () => {
+			const { kernel, bea, draft, clear, trash, back } = await left();
+			const olu = await draft();
+			expect(olu.tab).toBe(bea.tab);
+			expect((await kernel.call('editor-dirty-set', { tab: olu.tab, dirty: true })).success).toBe(
+				true
+			);
+			expect(
+				(await kernel.agent.call('editor-close', { tab: olu.tab, discard: true })).success
+			).toBe(true);
+			expect((await clear()).error?.code).toBe('EDITOR_TAB_UNKNOWN');
+			expect(await trash(olu.document)).toBe('EDITOR_TAB_DIRTY');
+			await back();
+		});
+
+		it("Olu's tab of that id, another document, while no one holds Bea's: a clear leaves his mark", async () => {
+			const { kernel, bea, draft, back } = await left();
+			await back();
+			await kernel.call('auth-sign-out');
+			await signIn(kernel, 'olu@example.com');
+			const olu = await draft();
+			expect(olu.tab).toBe(bea.tab);
+			expect((await kernel.call('editor-dirty-set', { tab: olu.tab, dirty: true })).success).toBe(
+				true
+			);
+			// Bea's document is trashed and her mark gone: a late clear of it succeeds, and changes nothing of Olu's.
+			const late = await kernel.call('editor-dirty-set', {
+				tab: bea.tab,
+				dirty: false,
+				document: bea.document,
+			});
+			expect(late.success).toBe(true);
+			const read = await kernel.call<{
+				groups: Array<{ tabs: Array<{ id: string; dirty: boolean }> }>;
+			}>('editor-get');
+			expect(read.data?.groups[0]?.tabs).toMatchObject([{ id: olu.tab, dirty: true }]);
+		});
+	});
+
+	it("P3-E4: in `provider` mode, a closed tab's clear with no one's mark held succeeds", async () => {
+		const { kernel } = await providerWorkspace({
+			deployment: documentsDeployment(),
+			ports: documentsPorts(),
+		});
+		await signIn(kernel, 'bea@example.com');
+		const created = await kernel.call<{ id: string }>('document-create', {
+			type: 'probe',
+			title: 'Draft',
+		});
+		const tab = (
+			await kernel.call<{ tab: string }>('document-open', { document: created.data?.id })
+		).data?.tab as string;
+		expect((await kernel.call('editor-dirty-set', { tab, dirty: true })).success).toBe(true);
+		expect((await kernel.agent.call('editor-close', { tab, discard: true })).success).toBe(true);
+		expect((await kernel.call('editor-dirty-set', { tab, dirty: false })).success).toBe(true);
+		await kernel.call('auth-sign-out');
+		await signIn(kernel, 'olu@example.com');
+		expect((await kernel.call('editor-dirty-set', { tab, dirty: false })).success).toBe(true);
+	});
+
 	it('P3-E4: refuses a call queued across a change of person with SESSION_CHANGED, journaled, and runs one queued behind its interface’s sign-in as the person it signed in', async () => {
 		const auth = new MockAuthAdapter();
 		auth._setUser(user(BEA));

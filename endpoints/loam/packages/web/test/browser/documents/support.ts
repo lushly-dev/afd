@@ -147,7 +147,7 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 					Set<string>,
 					State | null,
 					Set<string>,
-					Map<string, [{ workspace: string; project?: string }, string]>,
+					Map<string, [{ workspace: string; project?: string }, string, string, number]>,
 					Set<string>,
 				];
 				idle: Promise<void>;
@@ -308,18 +308,19 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 		const reads = new Map<string, typeof read>();
 		for (const [scopeKey, scope] of inFlight)
 			reads.set(scopeKey, (await shell.kernel.call('editor-get', {}, { scope })) as typeof read);
-		for (const [owedKey, [scope, tab]] of owed) {
+		for (const [owedKey, [scope, tab, document]] of owed) {
 			// A scope out of reach, its read or a clear refused, keeps what it owes until a later sync (deviation 16).
 			if (stalled.has(keyOf(scope))) continue;
 			if (!(reads.get(keyOf(scope)) as { success?: boolean } | undefined)?.success) continue;
-			if (!wantsOf(scope, tab)) broken.push(`13: ${owedKey} is owed, and wantsMark is false`);
+			if (!wantsOf(scope, tab, document))
+				broken.push(`13: ${owedKey} is owed, and wantsMark is false`);
 		}
 		for (const [scopeKey, scope] of inFlight) {
 			for (const tab of reads.get(scopeKey)?.data?.groups.flatMap((group) => group.tabs) ?? []) {
 				if (
 					tab.dirty &&
 					!wantsOf(scope, tab.id, tab.document) &&
-					!owed.has(`${scopeKey} ${tab.id}`)
+					!owed.has(`${scopeKey} ${tab.id} ${tab.document}`)
 				)
 					broken.push(
 						`13: ${scopeKey} ${tab.id} is marked, with a leave in flight, unwanted and unowed`
