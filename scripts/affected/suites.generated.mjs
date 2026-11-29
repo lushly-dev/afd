@@ -1,7 +1,26 @@
 // Auto-generated from .github/workflows/*.yml by scripts/sync-ci.mjs (#1800).
 // Do not edit by hand; run `pnpm ci:sync` after changing workflow steps or gates.
 
-/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string, tools?: string[] }[], remote?: string }[]} */
+/**
+ * A local step with an `origin` stands in for that workflow step: the job as the workflow file
+ * names it, the job as GitHub names it where it has one leg (null for a matrix), and the step
+ * by its name, or the first line of its command. One without an origin is a check of its own
+ * (scripts/sync-ci.mjs, `stepOf` and `local`).
+ * @typedef {{ job: string, leg: string | null, step: string }} Origin
+ */
+
+/** @type {{ workflow: string, run: string, origin: Origin }} */
+export const CHECK = {
+	"workflow": "ci.yml",
+	"run": "pnpm check",
+	"origin": {
+		"job": "TypeScript (Node ${{ matrix.node-version }})",
+		"leg": null,
+		"step": "Quality gate"
+	}
+};
+
+/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string, tools?: string[], origin?: Origin }[], remote?: string }[]} */
 export const SUITES = [
 	{
 		"workflow": "violet.yml",
@@ -15,11 +34,21 @@ export const SUITES = [
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-runtime -F @lushly-dev/violet-afd -F @lushly-dev/violet-cli -F @lushly-dev/violet-server lint"
+				"run": "pnpm -F @lushly-dev/violet-core -F @lushly-dev/violet-runtime -F @lushly-dev/violet-afd -F @lushly-dev/violet-cli -F @lushly-dev/violet-server lint",
+				"origin": {
+					"job": "Violet full suites, upstream lint and packed consumers",
+					"leg": "Violet full suites, upstream lint and packed consumers",
+					"step": "Violet Biome 2 lint (own configuration)"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm --no-bail -F @lushly-dev/violet-runtime -F @lushly-dev/violet-cli -F @lushly-dev/violet-server test"
+				"run": "pnpm --no-bail -F @lushly-dev/violet-runtime -F @lushly-dev/violet-cli -F @lushly-dev/violet-server test",
+				"origin": {
+					"job": "Violet full suites, upstream lint and packed consumers",
+					"leg": "Violet full suites, upstream lint and packed consumers",
+					"step": "Runtime, CLI and server suites"
+				}
 			}
 		]
 	},
@@ -32,7 +61,12 @@ export const SUITES = [
 		"steps": [
 			{
 				"gate": "runtime",
-				"run": "pnpm -F @lushly-dev/fast-element build"
+				"run": "pnpm -F @lushly-dev/fast-element build",
+				"origin": {
+					"job": "fast-element build, migration rules and browser suites",
+					"leg": "fast-element build, migration rules and browser suites",
+					"step": "Build (exports, types, bundles, API reports)"
+				}
 			},
 			{
 				"gate": "runtime",
@@ -40,15 +74,30 @@ export const SUITES = [
 			},
 			{
 				"gate": "components",
-				"run": "pnpm -F \"@lushly-dev/violet-elements...\" build"
+				"run": "pnpm -F \"@lushly-dev/violet-elements...\" build",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "pnpm -F \"@lushly-dev/violet-elements...\" build"
+				}
 			},
 			{
 				"gate": "components",
-				"run": "pnpm -F @lushly-dev/violet-elements typecheck"
+				"run": "pnpm -F @lushly-dev/violet-elements typecheck",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "Type-check component specs (stories are checked by Specimen)"
+				}
 			},
 			{
 				"gate": "components",
-				"run": "pnpm -F @lushly-dev/violet-elements verify:exports"
+				"run": "pnpm -F @lushly-dev/violet-elements verify:exports",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "Packed package exports, contents and source maps (upstream check:v3 violet scope)"
+				}
 			},
 			{
 				"gate": "components",
@@ -56,19 +105,39 @@ export const SUITES = [
 			},
 			{
 				"gate": "components",
-				"run": "pnpm -F @lushly-dev/violet-elements taxonomy:check"
+				"run": "pnpm -F @lushly-dev/violet-elements taxonomy:check",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "The attribute taxonomy agrees with the custom-elements manifest"
+				}
 			},
 			{
 				"gate": "components",
-				"run": "pnpm -F @lushly-dev/violet-elements lint"
+				"run": "pnpm -F @lushly-dev/violet-elements lint",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "pnpm -F @lushly-dev/violet-elements lint"
+				}
 			},
 			{
 				"gate": "components",
-				"run": "pnpm -F @lushly-dev/violet-elements test:browser"
+				"run": "pnpm -F @lushly-dev/violet-elements test:browser",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "Component browser suite with coverage thresholds (Chromium)"
+				}
 			},
 			{
 				"gate": "components",
-				"run": "node tests/consumers/fast-af/verify-artifacts.mjs --browser chromium"
+				"run": "node tests/consumers/fast-af/verify-artifacts.mjs --browser chromium",
+				"origin": {
+					"job": "violet-elements browser suites, generated artifacts and packed consumers",
+					"leg": "violet-elements browser suites, generated artifacts and packed consumers",
+					"step": "Packed-artifact consumers outside the workspace"
+				}
 			}
 		]
 	},
@@ -91,17 +160,32 @@ export const SUITES = [
 			{
 				"gate": "host",
 				"cwd": "foundations/specimen/host",
-				"run": "cargo fmt --check"
+				"run": "cargo fmt --check",
+				"origin": {
+					"job": "Specimen native host (format, clippy, tests)",
+					"leg": "Specimen native host (format, clippy, tests)",
+					"step": "Format"
+				}
 			},
 			{
 				"gate": "host",
 				"cwd": "foundations/specimen/host",
-				"run": "cargo clippy --locked --all-targets -- -D warnings"
+				"run": "cargo clippy --locked --all-targets -- -D warnings",
+				"origin": {
+					"job": "Specimen native host (format, clippy, tests)",
+					"leg": "Specimen native host (format, clippy, tests)",
+					"step": "Clippy"
+				}
 			},
 			{
 				"gate": "host",
 				"cwd": "foundations/specimen/host",
-				"run": "cargo test --no-fail-fast --locked"
+				"run": "cargo test --no-fail-fast --locked",
+				"origin": {
+					"job": "Specimen native host (format, clippy, tests)",
+					"leg": "Specimen native host (format, clippy, tests)",
+					"step": "Test"
+				}
 			},
 			{
 				"gate": "hosts",
@@ -118,19 +202,39 @@ export const SUITES = [
 		"steps": [
 			{
 				"gate": "run",
-				"run": "pnpm -F \"@lushly-dev/health-dashboard...\" build"
+				"run": "pnpm -F \"@lushly-dev/health-dashboard...\" build",
+				"origin": {
+					"job": "Build, unit, fixtures, Chromium and axe",
+					"leg": "Build, unit, fixtures, Chromium and axe",
+					"step": "Build the dashboard and its FAST-AF dependencies"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/health-dashboard fixtures:check"
+				"run": "pnpm -F @lushly-dev/health-dashboard fixtures:check",
+				"origin": {
+					"job": "Build, unit, fixtures, Chromium and axe",
+					"leg": "Build, unit, fixtures, Chromium and axe",
+					"step": "Committed fixtures match the Health CLI's output"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "node endpoints/health-dashboard/scripts/verify-health-isolation.mjs"
+				"run": "node endpoints/health-dashboard/scripts/verify-health-isolation.mjs",
+				"origin": {
+					"job": "Build, unit, fixtures, Chromium and axe",
+					"leg": "Build, unit, fixtures, Chromium and axe",
+					"step": "Headless Health wheel has no unconditional or frontend dependency"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/health-dashboard test:browser"
+				"run": "pnpm -F @lushly-dev/health-dashboard test:browser",
+				"origin": {
+					"job": "Build, unit, fixtures, Chromium and axe",
+					"leg": "Build, unit, fixtures, Chromium and axe",
+					"step": "Chromium suite (every status, invalid files, keyboard, CSP, axe WCAG 2.2 AA)"
+				}
 			}
 		]
 	},
@@ -144,92 +248,202 @@ export const SUITES = [
 		"steps": [
 			{
 				"gate": "run",
-				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"@lushly-dev/violet-server...\" -F \"!@lushly-dev/loam-host\" build"
+				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"@lushly-dev/violet-server...\" -F \"!@lushly-dev/loam-host\" build",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Build the web host and its dependencies"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F \"./endpoints/loam/packages/*\" -F \"./endpoints/loam/apps/*\" -F \"!@lushly-dev/loam-host\" typecheck"
+				"run": "pnpm -F \"./endpoints/loam/packages/*\" -F \"./endpoints/loam/apps/*\" -F \"!@lushly-dev/loam-host\" typecheck",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Typecheck the packages and apps"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm --no-bail -F \"./endpoints/loam/packages/*\" -F \"./endpoints/loam/apps/*\" -F \"!@lushly-dev/loam-host\" test --coverage --reporter=verbose"
+				"run": "pnpm --no-bail -F \"./endpoints/loam/packages/*\" -F \"./endpoints/loam/apps/*\" -F \"!@lushly-dev/loam-host\" test --coverage --reporter=verbose",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Unit suites with coverage"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/afd-server exec vitest run src/entry-points.test.ts --reporter=verbose"
+				"run": "pnpm -F @lushly-dev/afd-server exec vitest run src/entry-points.test.ts --reporter=verbose",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "AFD's lean path"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "node --test --test-reporter=spec scripts/plugin-manifest.test.mjs"
+				"run": "node --test --test-reporter=spec scripts/plugin-manifest.test.mjs",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "AFD's lean path"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/afd-server exec vitest run src/authorization-cases.test.ts src/mcp-auth.test.ts src/mcp-auth-verifier.test.ts src/mcp-auth-scopes.test.ts src/mcp-auth-host.test.ts src/verified-credentials.test.ts --reporter=verbose"
+				"run": "pnpm -F @lushly-dev/afd-server exec vitest run src/authorization-cases.test.ts src/mcp-auth.test.ts src/mcp-auth-verifier.test.ts src/mcp-auth-scopes.test.ts src/mcp-auth-host.test.ts src/verified-credentials.test.ts --reporter=verbose",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "AFD's identity path"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/afd-auth exec vitest run --reporter=verbose"
+				"run": "pnpm -F @lushly-dev/afd-auth exec vitest run --reporter=verbose",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "AFD's identity path"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-theme theme:check"
+				"run": "pnpm -F @lushly-dev/loam-theme theme:check",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Theme contract against the tree"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-theme -F @lushly-dev/loam-chrome -F @lushly-dev/loam-console -F @lushly-dev/loam-app-hello -F @lushly-dev/loam-app-tally -F @lushly-dev/loam-app-tasks -F @lushly-dev/loam-app-notes -F @lushly-dev/loam-app-checklist lint:tokens"
+				"run": "pnpm -F @lushly-dev/loam-theme -F @lushly-dev/loam-chrome -F @lushly-dev/loam-console -F @lushly-dev/loam-app-hello -F @lushly-dev/loam-app-tally -F @lushly-dev/loam-app-tasks -F @lushly-dev/loam-app-notes -F @lushly-dev/loam-app-checklist lint:tokens",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Token-only lint"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-web test:browser"
+				"run": "pnpm -F @lushly-dev/loam-web test:browser",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Chromium suite against the built shell (phase 0's E1 to E10, phase 1's so far, A1 to A3; the walk is its own job)"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-web test:walk"
+				"run": "pnpm -F @lushly-dev/loam-web test:walk",
+				"origin": {
+					"job": "Editor walk",
+					"leg": "Editor walk",
+					"step": "The editor area's seeded walk, every seed, thirteen invariants after each step"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-web test:firefox"
+				"run": "pnpm -F @lushly-dev/loam-web test:firefox",
+				"origin": {
+					"job": "Firefox suites",
+					"leg": "Firefox suites",
+					"step": "The mount, the view and the chord in Firefox"
+				}
 			},
 			{
 				"gate": "run",
 				"platform": "darwin",
-				"run": "pnpm -F @lushly-dev/loam-web test:webkit"
+				"run": "pnpm -F @lushly-dev/loam-web test:webkit",
+				"origin": {
+					"job": "WebKit suites",
+					"leg": "WebKit suites",
+					"step": "The mount, the view and the chord in WebKit"
+				}
 			},
 			{
 				"gate": "run",
-				"run": "pnpm -F @lushly-dev/loam-web budget"
+				"run": "pnpm -F @lushly-dev/loam-web budget",
+				"origin": {
+					"job": "Build, unit and Chromium",
+					"leg": "Build, unit and Chromium",
+					"step": "Bundle budget"
+				}
 			},
 			{
 				"gate": "mounted",
-				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"!@lushly-dev/loam-host\" build"
+				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"!@lushly-dev/loam-host\" build",
+				"origin": {
+					"job": "Mounted against Umbel",
+					"leg": "Mounted against Umbel",
+					"step": "Build the web host and its dependencies"
+				}
 			},
 			{
 				"gate": "mounted",
-				"run": "pnpm -F @lushly-dev/loam-web test:mounted"
+				"run": "pnpm -F @lushly-dev/loam-web test:mounted",
+				"origin": {
+					"job": "Mounted against Umbel",
+					"leg": "Mounted against Umbel",
+					"step": "E3, E4 and E9's mounted part, through a test-only relay"
+				}
 			},
 			{
 				"gate": "hosted",
-				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"@lushly-dev/loam-host...\" build"
+				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"@lushly-dev/loam-host...\" build",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "Build the web host, the hosted server and their dependencies"
+				}
 			},
 			{
 				"gate": "hosted",
-				"run": "pnpm -F @lushly-dev/loam-host typecheck"
+				"run": "pnpm -F @lushly-dev/loam-host typecheck",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "Typecheck the hosted server and the hosted criterion"
+				}
 			},
 			{
 				"gate": "hosted",
-				"run": "pnpm -F @lushly-dev/loam-web typecheck:hosted"
+				"run": "pnpm -F @lushly-dev/loam-web typecheck:hosted",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "Typecheck the hosted server and the hosted criterion"
+				}
 			},
 			{
 				"gate": "hosted",
-				"run": "pnpm -F @lushly-dev/loam-host test --coverage --reporter=verbose"
+				"run": "pnpm -F @lushly-dev/loam-host test --coverage --reporter=verbose",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "The hosted server's unit suites with coverage"
+				}
 			},
 			{
 				"gate": "hosted",
-				"run": "pnpm -F @lushly-dev/local-db exec vitest run src/sqlite-adapter.test.ts src/entry.test.ts --reporter=verbose"
+				"run": "pnpm -F @lushly-dev/local-db exec vitest run src/sqlite-adapter.test.ts src/entry.test.ts --reporter=verbose",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "AFD's host path"
+				}
 			},
 			{
 				"gate": "hosted",
-				"run": "pnpm -F @lushly-dev/loam-web test:hosted"
+				"run": "pnpm -F @lushly-dev/loam-web test:hosted",
+				"origin": {
+					"job": "Hosted development profile",
+					"leg": "Hosted development profile",
+					"step": "Hosted criterion against the development profile"
+				}
 			}
 		]
 	},
@@ -240,10 +454,20 @@ export const SUITES = [
 		],
 		"steps": [
 			{
-				"run": "pnpm -F \"@lushly-dev/afd-auth...\" build"
+				"run": "pnpm -F \"@lushly-dev/afd-auth...\" build",
+				"origin": {
+					"job": "Better Auth browser lifecycle (Chromium)",
+					"leg": "Better Auth browser lifecycle (Chromium)",
+					"step": "pnpm -F @lushly-dev/afd-auth... build"
+				}
 			},
 			{
-				"run": "pnpm -F @lushly-dev/afd-auth test:browser"
+				"run": "pnpm -F @lushly-dev/afd-auth test:browser",
+				"origin": {
+					"job": "Better Auth browser lifecycle (Chromium)",
+					"leg": "Better Auth browser lifecycle (Chromium)",
+					"step": "pnpm -F @lushly-dev/afd-auth test:browser"
+				}
 			}
 		]
 	},
@@ -255,7 +479,12 @@ export const SUITES = [
 		],
 		"steps": [
 			{
-				"run": "pnpm test:hosted:local"
+				"run": "pnpm test:hosted:local",
+				"origin": {
+					"job": "HTTPS/OAuth, durable REST and Convex fixture checks",
+					"leg": "HTTPS/OAuth, durable REST and Convex fixture checks",
+					"step": "pnpm test:hosted:local"
+				}
 			}
 		]
 	},
@@ -268,27 +497,57 @@ export const SUITES = [
 		"steps": [
 			{
 				"cwd": "python",
-				"run": "uv lock --check"
+				"run": "uv lock --check",
+				"origin": {
+					"job": "Python ${{ matrix.python-version }}",
+					"leg": null,
+					"step": "Check lockfile is up to date"
+				}
 			},
 			{
 				"cwd": "python",
-				"run": "uv sync --frozen --all-extras"
+				"run": "uv sync --frozen --all-extras",
+				"origin": {
+					"job": "Python ${{ matrix.python-version }}",
+					"leg": null,
+					"step": "Install dependencies"
+				}
 			},
 			{
 				"cwd": "python",
-				"run": "uv run ruff check src tests"
+				"run": "uv run ruff check src tests",
+				"origin": {
+					"job": "Python ${{ matrix.python-version }}",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "python",
-				"run": "uv run ruff format --check src tests"
+				"run": "uv run ruff format --check src tests",
+				"origin": {
+					"job": "Python ${{ matrix.python-version }}",
+					"leg": null,
+					"step": "Format check"
+				}
 			},
 			{
 				"cwd": "python",
-				"run": "uv run mypy src"
+				"run": "uv run mypy src",
+				"origin": {
+					"job": "Python ${{ matrix.python-version }}",
+					"leg": null,
+					"step": "Type check"
+				}
 			},
 			{
 				"cwd": "python",
-				"run": "uv run pytest -q"
+				"run": "uv run pytest -q",
+				"origin": {
+					"job": "Python ${{ matrix.python-version }}",
+					"leg": null,
+					"step": "Test"
+				}
 			}
 		]
 	},
@@ -301,27 +560,57 @@ export const SUITES = [
 		"steps": [
 			{
 				"cwd": "alfred",
-				"run": "uv lock --check"
+				"run": "uv lock --check",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Check lock"
+				}
 			},
 			{
 				"cwd": "alfred",
-				"run": "uv sync --all-extras --dev --frozen"
+				"run": "uv sync --all-extras --dev --frozen",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Install development environment"
+				}
 			},
 			{
 				"cwd": "alfred",
-				"run": "uv run --locked ruff check ."
+				"run": "uv run --locked ruff check .",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "alfred",
-				"run": "uv run --locked ruff format --check ."
+				"run": "uv run --locked ruff format --check .",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Format check"
+				}
 			},
 			{
 				"cwd": "alfred",
-				"run": "uv run --locked mypy src"
+				"run": "uv run --locked mypy src",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Type check"
+				}
 			},
 			{
 				"cwd": "alfred",
-				"run": "uv run --locked pytest tests/ -q"
+				"run": "uv run --locked pytest tests/ -q",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Test"
+				}
 			}
 		]
 	},
@@ -333,39 +622,84 @@ export const SUITES = [
 		"remote": "Python 3.11",
 		"steps": [
 			{
-				"run": "pnpm -F \"@lushly-dev/afd-testing...\" build"
+				"run": "pnpm -F \"@lushly-dev/afd-testing...\" build",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Build AFD's scenario runner"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv lock --check"
+				"run": "uv lock --check",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Verify lock and install core development environment"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv sync --frozen --extra dev --extra mcp --extra cdp --group packages"
+				"run": "uv sync --frozen --extra dev --extra mcp --extra cdp --group packages",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Verify lock and install core development environment"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen ruff check src/ tests/ scripts/ packages/ botcore-connectors/src/ botcore-connectors/tests/ plugins/botcore-teams/"
+				"run": "uv run --frozen ruff check src/ tests/ scripts/ packages/ botcore-connectors/src/ botcore-connectors/tests/ plugins/botcore-teams/",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen ruff format --check src/ tests/ scripts/ packages/ botcore-connectors/src/ botcore-connectors/tests/ plugins/botcore-teams/"
+				"run": "uv run --frozen ruff format --check src/ tests/ scripts/ packages/ botcore-connectors/src/ botcore-connectors/tests/ plugins/botcore-teams/",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Format check"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen mypy src"
+				"run": "uv run --frozen mypy src",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Type check"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen pytest tests/ --ignore=tests/integration -q"
+				"run": "uv run --frozen pytest tests/ --ignore=tests/integration -q",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Core tests"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen python scripts/package_tests.py"
+				"run": "uv run --frozen python scripts/package_tests.py",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Sibling packages, plugins and integration scenarios"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore",
-				"run": "uv run --frozen python scripts/package_smoke.py"
+				"run": "uv run --frozen python scripts/package_smoke.py",
+				"origin": {
+					"job": "core-and-package",
+					"leg": null,
+					"step": "Build all distributions and smoke-test isolated wheel assets"
+				}
 			}
 		]
 	},
@@ -377,31 +711,66 @@ export const SUITES = [
 		"remote": "Python 3.11, and the suite on Linux, macOS and Windows",
 		"steps": [
 			{
-				"run": "pnpm -F \"@lushly-dev/afd-testing...\" build"
+				"run": "pnpm -F \"@lushly-dev/afd-testing...\" build",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Build AFD's scenario runner"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
-				"run": "uv lock --check"
+				"run": "uv lock --check",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Verify lock and install the plugin's development environment"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
-				"run": "uv sync --frozen --extra dev"
+				"run": "uv sync --frozen --extra dev",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Verify lock and install the plugin's development environment"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
-				"run": "uv run --frozen ruff check src tests"
+				"run": "uv run --frozen ruff check src tests",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
-				"run": "uv run --frozen ruff format --check src tests"
+				"run": "uv run --frozen ruff format --check src tests",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
-				"run": "uv run --frozen mypy src"
+				"run": "uv run --frozen mypy src",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Type check"
+				}
 			},
 			{
 				"cwd": "endpoints/botcore/plugins/botcore-factory",
-				"run": "uv run --frozen pytest -q"
+				"run": "uv run --frozen pytest -q",
+				"origin": {
+					"job": "Plugin on ${{ matrix.os }}, Python ${{ matrix.python }} (lint, unit tests, jobs through the scenario runner)",
+					"leg": null,
+					"step": "Test (units, and the jobs through AFD's TypeScript scenario runner)"
+				}
 			}
 		]
 	},
@@ -414,31 +783,66 @@ export const SUITES = [
 		"steps": [
 			{
 				"cwd": "endpoints/health",
-				"run": "uv lock --check"
+				"run": "uv lock --check",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Verify lock and install development environment"
+				}
 			},
 			{
 				"cwd": "endpoints/health",
-				"run": "uv sync --frozen --extra dev"
+				"run": "uv sync --frozen --extra dev",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Verify lock and install development environment"
+				}
 			},
 			{
 				"cwd": "endpoints/health",
-				"run": "uv run --frozen ruff check src tests scripts"
+				"run": "uv run --frozen ruff check src tests scripts",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "endpoints/health",
-				"run": "uv run --frozen ruff format --check src tests scripts"
+				"run": "uv run --frozen ruff format --check src tests scripts",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Lint"
+				}
 			},
 			{
 				"cwd": "endpoints/health",
-				"run": "uv run --frozen mypy src"
+				"run": "uv run --frozen mypy src",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Type check"
+				}
 			},
 			{
 				"cwd": "endpoints/health",
-				"run": "uv run --frozen pytest -q"
+				"run": "uv run --frozen pytest -q",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Test"
+				}
 			},
 			{
 				"cwd": "endpoints/health",
-				"run": "uv run --frozen python scripts/package_smoke.py"
+				"run": "uv run --frozen python scripts/package_smoke.py",
+				"origin": {
+					"job": "test-and-package",
+					"leg": null,
+					"step": "Build wheel and sdist, scan contents and smoke-test isolated consumers"
+				}
 			}
 		]
 	},
@@ -451,63 +855,138 @@ export const SUITES = [
 		"steps": [
 			{
 				"cwd": "packages/rust",
-				"run": "cargo fmt --check"
+				"run": "cargo fmt --check",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Format"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo clippy --locked --all-targets -- -D warnings"
+				"run": "cargo clippy --locked --all-targets -- -D warnings",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Clippy (default features)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo clippy --locked --all-targets --no-default-features -- -D warnings"
+				"run": "cargo clippy --locked --all-targets --no-default-features -- -D warnings",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Clippy (no default features)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast"
+				"run": "cargo test --locked --no-fail-fast",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (default features)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --no-default-features"
+				"run": "cargo test --locked --no-fail-fast --no-default-features",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (no default features)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --all-features --lib --test batch_controls_vectors"
+				"run": "cargo test --locked --no-fail-fast --all-features --lib --test batch_controls_vectors",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (all features, library and batch control vectors)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo clippy --locked --all-targets --features server -- -D warnings"
+				"run": "cargo clippy --locked --all-targets --features server -- -D warnings",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Clippy (server feature)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --features server"
+				"run": "cargo test --locked --no-fail-fast --features server",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (server feature)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo clippy --locked --all-targets --no-default-features --features server -- -D warnings"
+				"run": "cargo clippy --locked --all-targets --no-default-features --features server -- -D warnings",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Clippy (server feature without default features)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --no-default-features --features server"
+				"run": "cargo test --locked --no-fail-fast --no-default-features --features server",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (server feature without default features)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo clippy --locked --all-targets --features server-auth -- -D warnings"
+				"run": "cargo clippy --locked --all-targets --features server-auth -- -D warnings",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Clippy (server-auth feature)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --features server-auth"
+				"run": "cargo test --locked --no-fail-fast --features server-auth",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (server-auth feature)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --features journal-file-shared"
+				"run": "cargo test --locked --no-fail-fast --features journal-file-shared",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (journal-file-shared feature)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo clippy --locked --all-targets --no-default-features --features frontmatter -- -D warnings"
+				"run": "cargo clippy --locked --all-targets --no-default-features --features frontmatter -- -D warnings",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Clippy (frontmatter feature alone)"
+				}
 			},
 			{
 				"cwd": "packages/rust",
-				"run": "cargo test --locked --no-fail-fast --no-default-features --features frontmatter"
+				"run": "cargo test --locked --no-fail-fast --no-default-features --features frontmatter",
+				"origin": {
+					"job": "Rust (fmt, clippy, test)",
+					"leg": "Rust (fmt, clippy, test)",
+					"step": "Test (frontmatter feature alone)"
+				}
 			}
 		]
 	},
@@ -523,6 +1002,11 @@ export const SUITES = [
 				"gate": "mail",
 				"cwd": "endpoints/loam/plugins/mail/engine",
 				"run": "cargo fmt --check",
+				"origin": {
+					"job": "Mail engine (fmt, clippy, test)",
+					"leg": "Mail engine (fmt, clippy, test)",
+					"step": "Format"
+				},
 				"tools": [
 					"cargo"
 				]
@@ -531,6 +1015,11 @@ export const SUITES = [
 				"gate": "mail",
 				"cwd": "endpoints/loam/plugins/mail/engine",
 				"run": "cargo clippy --locked --all-targets -- -D warnings",
+				"origin": {
+					"job": "Mail engine (fmt, clippy, test)",
+					"leg": "Mail engine (fmt, clippy, test)",
+					"step": "Clippy"
+				},
 				"tools": [
 					"cargo"
 				]
@@ -539,6 +1028,11 @@ export const SUITES = [
 				"gate": "mail",
 				"cwd": "endpoints/loam/plugins/mail/engine",
 				"run": "cargo clippy --locked --all-targets --features test-doubles -- -D warnings",
+				"origin": {
+					"job": "Mail engine (fmt, clippy, test)",
+					"leg": "Mail engine (fmt, clippy, test)",
+					"step": "Clippy (test-doubles)"
+				},
 				"tools": [
 					"cargo"
 				]
@@ -547,6 +1041,11 @@ export const SUITES = [
 				"gate": "mail",
 				"cwd": "endpoints/loam/plugins/mail/engine",
 				"run": "cargo test --no-fail-fast --locked",
+				"origin": {
+					"job": "Mail engine (fmt, clippy, test)",
+					"leg": "Mail engine (fmt, clippy, test)",
+					"step": "Test"
+				},
 				"tools": [
 					"cargo"
 				]
@@ -555,6 +1054,11 @@ export const SUITES = [
 				"gate": "mail",
 				"cwd": "endpoints/loam/plugins/mail/engine",
 				"run": "cargo test --no-fail-fast --locked --features test-doubles",
+				"origin": {
+					"job": "Mail engine (fmt, clippy, test)",
+					"leg": "Mail engine (fmt, clippy, test)",
+					"step": "Test (test-doubles)"
+				},
 				"tools": [
 					"cargo"
 				]
@@ -562,47 +1066,92 @@ export const SUITES = [
 			{
 				"gate": "mailapp",
 				"tools": [],
-				"run": "pnpm -F \"@lushly-dev/loam-app-mail...\" -F \"!@lushly-dev/loam-host\" build"
+				"run": "pnpm -F \"@lushly-dev/loam-app-mail...\" -F \"!@lushly-dev/loam-host\" build",
+				"origin": {
+					"job": "Mail app (build, typecheck, tests, pack)",
+					"leg": "Mail app (build, typecheck, tests, pack)",
+					"step": "Build the mail app and workspace dependencies"
+				}
 			},
 			{
 				"gate": "mailapp",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-mail typecheck"
+				"run": "pnpm -F @lushly-dev/loam-app-mail typecheck",
+				"origin": {
+					"job": "Mail app (build, typecheck, tests, pack)",
+					"leg": "Mail app (build, typecheck, tests, pack)",
+					"step": "Typecheck"
+				}
 			},
 			{
 				"gate": "mailapp",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-mail lint:tokens"
+				"run": "pnpm -F @lushly-dev/loam-app-mail lint:tokens",
+				"origin": {
+					"job": "Mail app (build, typecheck, tests, pack)",
+					"leg": "Mail app (build, typecheck, tests, pack)",
+					"step": "Lint tokens"
+				}
 			},
 			{
 				"gate": "mailapp",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-mail test"
+				"run": "pnpm -F @lushly-dev/loam-app-mail test",
+				"origin": {
+					"job": "Mail app (build, typecheck, tests, pack)",
+					"leg": "Mail app (build, typecheck, tests, pack)",
+					"step": "Tests"
+				}
 			},
 			{
 				"gate": "mailapp",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-mail run pack"
+				"run": "pnpm -F @lushly-dev/loam-app-mail run pack",
+				"origin": {
+					"job": "Mail app (build, typecheck, tests, pack)",
+					"leg": "Mail app (build, typecheck, tests, pack)",
+					"step": "Pack app"
+				}
 			},
 			{
 				"gate": "violet",
 				"tools": [],
-				"run": "pnpm -F \"@lushly-dev/loam-app-violet...\" -F \"!@lushly-dev/loam-host\" build"
+				"run": "pnpm -F \"@lushly-dev/loam-app-violet...\" -F \"!@lushly-dev/loam-host\" build",
+				"origin": {
+					"job": "Violet plugin (scenarios, Specimen, pack)",
+					"leg": "Violet plugin (scenarios, Specimen, pack)",
+					"step": "Build Violet plugin and workspace dependencies"
+				}
 			},
 			{
 				"gate": "violet",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-violet typecheck"
+				"run": "pnpm -F @lushly-dev/loam-app-violet typecheck",
+				"origin": {
+					"job": "Violet plugin (scenarios, Specimen, pack)",
+					"leg": "Violet plugin (scenarios, Specimen, pack)",
+					"step": "Typecheck"
+				}
 			},
 			{
 				"gate": "violet",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-violet lint:tokens"
+				"run": "pnpm -F @lushly-dev/loam-app-violet lint:tokens",
+				"origin": {
+					"job": "Violet plugin (scenarios, Specimen, pack)",
+					"leg": "Violet plugin (scenarios, Specimen, pack)",
+					"step": "Lint tokens"
+				}
 			},
 			{
 				"gate": "violet",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-violet test"
+				"run": "pnpm -F @lushly-dev/loam-app-violet test",
+				"origin": {
+					"job": "Violet plugin (scenarios, Specimen, pack)",
+					"leg": "Violet plugin (scenarios, Specimen, pack)",
+					"step": "Unit and scenario tests"
+				}
 			},
 			{
 				"gate": "violet",
@@ -610,44 +1159,84 @@ export const SUITES = [
 					"cargo",
 					"chromium"
 				],
-				"run": "pnpm -F @lushly-dev/loam-app-violet test:specimen"
+				"run": "pnpm -F @lushly-dev/loam-app-violet test:specimen",
+				"origin": {
+					"job": "Violet plugin (scenarios, Specimen, pack)",
+					"leg": "Violet plugin (scenarios, Specimen, pack)",
+					"step": "Specimen fixtures"
+				}
 			},
 			{
 				"gate": "violet",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-violet run pack"
+				"run": "pnpm -F @lushly-dev/loam-app-violet run pack",
+				"origin": {
+					"job": "Violet plugin (scenarios, Specimen, pack)",
+					"leg": "Violet plugin (scenarios, Specimen, pack)",
+					"step": "Pack app"
+				}
 			},
 			{
 				"gate": "health",
 				"tools": [],
-				"run": "pnpm -F \"@lushly-dev/loam-app-health...\" -F \"!@lushly-dev/loam-host\" build"
+				"run": "pnpm -F \"@lushly-dev/loam-app-health...\" -F \"!@lushly-dev/loam-host\" build",
+				"origin": {
+					"job": "Health native app (build, parity, axe, pack)",
+					"leg": "Health native app (build, parity, axe, pack)",
+					"step": "Build Health app and workspace dependencies"
+				}
 			},
 			{
 				"gate": "health",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-health typecheck"
+				"run": "pnpm -F @lushly-dev/loam-app-health typecheck",
+				"origin": {
+					"job": "Health native app (build, parity, axe, pack)",
+					"leg": "Health native app (build, parity, axe, pack)",
+					"step": "Typecheck"
+				}
 			},
 			{
 				"gate": "health",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-health lint:tokens"
+				"run": "pnpm -F @lushly-dev/loam-app-health lint:tokens",
+				"origin": {
+					"job": "Health native app (build, parity, axe, pack)",
+					"leg": "Health native app (build, parity, axe, pack)",
+					"step": "Lint tokens"
+				}
 			},
 			{
 				"gate": "health",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-health test"
+				"run": "pnpm -F @lushly-dev/loam-app-health test",
+				"origin": {
+					"job": "Health native app (build, parity, axe, pack)",
+					"leg": "Health native app (build, parity, axe, pack)",
+					"step": "Unit, parity, and manifest tests"
+				}
 			},
 			{
 				"gate": "health",
 				"tools": [
 					"chromium"
 				],
-				"run": "pnpm -F @lushly-dev/loam-app-health test:browser"
+				"run": "pnpm -F @lushly-dev/loam-app-health test:browser",
+				"origin": {
+					"job": "Health native app (build, parity, axe, pack)",
+					"leg": "Health native app (build, parity, axe, pack)",
+					"step": "Browser accessibility tests (light, dark, high contrast)"
+				}
 			},
 			{
 				"gate": "health",
 				"tools": [],
-				"run": "pnpm -F @lushly-dev/loam-app-health run pack"
+				"run": "pnpm -F @lushly-dev/loam-app-health run pack",
+				"origin": {
+					"job": "Health native app (build, parity, axe, pack)",
+					"leg": "Health native app (build, parity, axe, pack)",
+					"step": "Pack app"
+				}
 			}
 		]
 	},
@@ -661,17 +1250,32 @@ export const SUITES = [
 			{
 				"gate": "run",
 				"cwd": "endpoints/loam/packages/desktop/src-tauri",
-				"run": "cargo fmt --check"
+				"run": "cargo fmt --check",
+				"origin": {
+					"job": "Desktop on Linux",
+					"leg": "Desktop on Linux",
+					"step": "Format"
+				}
 			},
 			{
 				"gate": "run",
 				"cwd": "endpoints/loam/packages/desktop/src-tauri",
-				"run": "cargo clippy --locked --all-targets -- -D warnings"
+				"run": "cargo clippy --locked --all-targets -- -D warnings",
+				"origin": {
+					"job": "Desktop on Linux",
+					"leg": "Desktop on Linux",
+					"step": "Clippy"
+				}
 			},
 			{
 				"gate": "run",
 				"cwd": "endpoints/loam/packages/desktop/src-tauri",
-				"run": "cargo test --no-fail-fast --locked"
+				"run": "cargo test --no-fail-fast --locked",
+				"origin": {
+					"job": "Desktop on Linux",
+					"leg": "Desktop on Linux",
+					"step": "Rust tests, with P6-D4's pin on Tauri's ACL exemptions"
+				}
 			},
 			{
 				"gate": "run",
@@ -690,12 +1294,22 @@ export const SUITES = [
 			{
 				"gate": "host",
 				"cwd": "endpoints/umbel",
-				"run": "cargo fmt --all --check"
+				"run": "cargo fmt --all --check",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Format"
+				}
 			},
 			{
 				"gate": "host",
 				"cwd": "endpoints/umbel",
-				"run": "cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings"
+				"run": "cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Clippy"
+				}
 			},
 			{
 				"gate": "host",
@@ -705,12 +1319,22 @@ export const SUITES = [
 			{
 				"gate": "host",
 				"cwd": "endpoints/umbel",
-				"run": "cargo build --locked --release --target wasm32-wasip2 -p umbel-fixture-behaviors -p umbel-fixture-imports -p umbel-fixture-sockets -p umbel-fixture-future -p umbel-fixture-budget -p umbel-plugin-hello -p umbel-plugin-components --features umbel-plugin-hello/component,umbel-plugin-components/component,umbel-fixture-budget/component"
+				"run": "cargo build --locked --release --target wasm32-wasip2 -p umbel-fixture-behaviors -p umbel-fixture-imports -p umbel-fixture-sockets -p umbel-fixture-future -p umbel-fixture-budget -p umbel-plugin-hello -p umbel-plugin-components --features umbel-plugin-hello/component,umbel-plugin-components/component,umbel-fixture-budget/component",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Build the components"
+				}
 			},
 			{
 				"gate": "host",
 				"cwd": "endpoints/umbel",
-				"run": "cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp"
+				"run": "cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp",
+				"origin": {
+					"job": "Umbel (fmt, clippy, test)",
+					"leg": null,
+					"step": "Build hello-mcp"
+				}
 			},
 			{
 				"gate": "host",
@@ -730,65 +1354,140 @@ export const SUITES = [
 			{
 				"gate": "loamos",
 				"cwd": "endpoints/loam-os",
-				"run": "cargo fmt --all --check"
+				"run": "cargo fmt --all --check",
+				"origin": {
+					"job": "Loam OS host (fmt, clippy, test)",
+					"leg": "Loam OS host (fmt, clippy, test)",
+					"step": "Format"
+				}
 			},
 			{
 				"gate": "loamos",
 				"cwd": "endpoints/loam-os",
-				"run": "cargo clippy --locked --all-targets -- -D warnings"
+				"run": "cargo clippy --locked --all-targets -- -D warnings",
+				"origin": {
+					"job": "Loam OS host (fmt, clippy, test)",
+					"leg": "Loam OS host (fmt, clippy, test)",
+					"step": "Clippy"
+				}
 			},
 			{
 				"gate": "loamos",
 				"cwd": "endpoints/loam-os",
-				"run": "cargo test --no-fail-fast --locked"
+				"run": "cargo test --no-fail-fast --locked",
+				"origin": {
+					"job": "Loam OS host (fmt, clippy, test)",
+					"leg": "Loam OS host (fmt, clippy, test)",
+					"step": "Test"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm -F \"@lushly-dev/afd-cli...\" build"
+				"run": "pnpm -F \"@lushly-dev/afd-cli...\" build",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Build the afd CLI"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Todo conformance (umbel-todo)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --mode modern"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Todo conformance (umbel-todo, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite confirmations --mode modern"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite confirmations --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Confirmations (umbel-todo, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Approvals (umbel-todo)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals --mode modern"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Approvals (umbel-todo, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Todo conformance (stock umbel, mounted Rust backend)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --mode modern"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Todo conformance (stock umbel, mounted Rust backend, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite confirmations --mode modern"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite confirmations --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Confirmations (stock umbel, mounted Rust backend, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite approvals"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite approvals",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Approvals (stock umbel, mounted Rust backend)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite approvals --mode modern"
+				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite approvals --mode modern",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "Approvals (stock umbel, mounted Rust backend, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "conformance",
-				"run": "bash endpoints/umbel/tests/scripts/external-clients.sh"
+				"run": "bash endpoints/umbel/tests/scripts/external-clients.sh",
+				"origin": {
+					"job": "Umbel (todo conformance, mounted run, AFD clients)",
+					"leg": "Umbel (todo conformance, mounted run, AFD clients)",
+					"step": "AFD clients (afd validate --surface, afd scenario run)"
+				}
 			}
 		]
 	},
@@ -805,11 +1504,21 @@ export const SUITES = [
 			},
 			{
 				"cwd": "packages/cpp",
-				"run": "cmake --build --preset dev"
+				"run": "cmake --build --preset dev",
+				"origin": {
+					"job": "C++ (${{ matrix.name }})",
+					"leg": null,
+					"step": "Build"
+				}
 			},
 			{
 				"cwd": "packages/cpp",
-				"run": "ctest --preset dev"
+				"run": "ctest --preset dev",
+				"origin": {
+					"job": "C++ (${{ matrix.name }})",
+					"leg": null,
+					"step": "Test"
+				}
 			}
 		]
 	},
@@ -825,7 +1534,12 @@ export const SUITES = [
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm build"
+				"run": "pnpm build",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Build"
+				}
 			},
 			{
 				"gate": "todo",
@@ -833,7 +1547,12 @@ export const SUITES = [
 					"uv"
 				],
 				"cwd": "packages/examples/todo/backends/python",
-				"run": "uv sync --locked"
+				"run": "uv sync --locked",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Install Python backend"
+				}
 			},
 			{
 				"gate": "todo",
@@ -841,7 +1560,12 @@ export const SUITES = [
 					"uv"
 				],
 				"cwd": "packages/examples/todo/backends/python",
-				"run": "uv run --locked ruff check src tests"
+				"run": "uv run --locked ruff check src tests",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Lint (Python backend)"
+				}
 			},
 			{
 				"gate": "todo",
@@ -849,7 +1573,12 @@ export const SUITES = [
 					"uv"
 				],
 				"cwd": "packages/examples/todo/backends/python",
-				"run": "uv run --locked ruff format --check src tests"
+				"run": "uv run --locked ruff format --check src tests",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Lint (Python backend)"
+				}
 			},
 			{
 				"gate": "todo",
@@ -857,7 +1586,12 @@ export const SUITES = [
 					"uv"
 				],
 				"cwd": "packages/examples/todo/backends/python",
-				"run": "uv run --locked pytest -q"
+				"run": "uv run --locked pytest -q",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Python backend tests"
+				}
 			},
 			{
 				"gate": "rust",
@@ -865,145 +1599,260 @@ export const SUITES = [
 					"cargo"
 				],
 				"cwd": "packages/examples/todo/backends/rust",
-				"run": "cargo test --no-fail-fast --locked"
+				"run": "cargo test --no-fail-fast --locked",
+				"origin": {
+					"job": "Todo conformance (Rust)",
+					"leg": "Todo conformance (Rust)",
+					"step": "Rust backend tests"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm --dir packages/examples/todo test:conformance:ts"
+				"run": "pnpm --dir packages/examples/todo test:conformance:ts",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Conformance (TypeScript backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm --dir packages/examples/todo test:conformance:ts --suite protocol"
+				"run": "pnpm --dir packages/examples/todo test:conformance:ts --suite protocol",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Protocol conformance (TypeScript backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "node tests/consumers/afd/verify-artifacts.mjs"
+				"run": "node tests/consumers/afd/verify-artifacts.mjs",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Packed artifacts protocol conformance (TypeScript)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm --dir packages/examples/todo test:conformance:ts --suite approvals"
+				"run": "pnpm --dir packages/examples/todo test:conformance:ts --suite approvals",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Approvals (TypeScript backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm --dir packages/examples/todo test:conformance:ts --suite tasks --mode modern"
+				"run": "pnpm --dir packages/examples/todo test:conformance:ts --suite tasks --mode modern",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Tasks (TypeScript backend, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm --dir packages/examples/todo test:scenarios:ts"
+				"run": "pnpm --dir packages/examples/todo test:scenarios:ts",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Surface and scenarios (TypeScript backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm --dir packages/examples/todo test:page"
+				"run": "pnpm --dir packages/examples/todo test:page",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "The page (Chromium, TypeScript backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [],
-				"run": "pnpm -F @afd/example-todo-directclient-page test:browser"
+				"run": "pnpm -F @afd/example-todo-directclient-page test:browser",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "The copilot page (Chromium, todo-directclient)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [
 					"uv"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:py"
+				"run": "pnpm --dir packages/examples/todo test:conformance:py",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Conformance (Python backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [
 					"uv"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:py --suite protocol"
+				"run": "pnpm --dir packages/examples/todo test:conformance:py --suite protocol",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Protocol conformance (Python backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [
 					"uv"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:py --suite approvals"
+				"run": "pnpm --dir packages/examples/todo test:conformance:py --suite approvals",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Approvals (Python backend)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [
 					"uv"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:py --suite tasks --mode modern"
+				"run": "pnpm --dir packages/examples/todo test:conformance:py --suite tasks --mode modern",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Tasks (Python backend, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "todo",
 				"tools": [
 					"uv"
 				],
-				"run": "pnpm --dir packages/examples/todo test:interop"
+				"run": "pnpm --dir packages/examples/todo test:interop",
+				"origin": {
+					"job": "Todo conformance (TypeScript + Python)",
+					"leg": "Todo conformance (TypeScript + Python)",
+					"step": "Shared database (TypeScript and Python backends)"
+				}
 			},
 			{
 				"gate": "rust",
 				"tools": [
 					"cargo"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:rs"
+				"run": "pnpm --dir packages/examples/todo test:conformance:rs",
+				"origin": {
+					"job": "Todo conformance (Rust)",
+					"leg": "Todo conformance (Rust)",
+					"step": "Conformance (Rust backend)"
+				}
 			},
 			{
 				"gate": "rust",
 				"tools": [
 					"cargo"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite protocol"
+				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite protocol",
+				"origin": {
+					"job": "Todo conformance (Rust)",
+					"leg": "Todo conformance (Rust)",
+					"step": "Protocol conformance (Rust backend)"
+				}
 			},
 			{
 				"gate": "rust",
 				"tools": [
 					"cargo"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite confirmations"
+				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite confirmations",
+				"origin": {
+					"job": "Todo conformance (Rust)",
+					"leg": "Todo conformance (Rust)",
+					"step": "Confirmations (Rust backend)"
+				}
 			},
 			{
 				"gate": "rust",
 				"tools": [
 					"cargo"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite approvals"
+				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite approvals",
+				"origin": {
+					"job": "Todo conformance (Rust)",
+					"leg": "Todo conformance (Rust)",
+					"step": "Approvals (Rust backend)"
+				}
 			},
 			{
 				"gate": "rust",
 				"tools": [
 					"cargo"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite tasks --mode modern"
+				"run": "pnpm --dir packages/examples/todo test:conformance:rs --suite tasks --mode modern",
+				"origin": {
+					"job": "Todo conformance (Rust)",
+					"leg": "Todo conformance (Rust)",
+					"step": "Tasks (Rust backend, MCP 2026-07-28)"
+				}
 			},
 			{
 				"gate": "cpp",
 				"tools": [
 					"cmake"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:cpp"
+				"run": "pnpm --dir packages/examples/todo test:conformance:cpp",
+				"origin": {
+					"job": "Todo conformance (C++)",
+					"leg": "Todo conformance (C++)",
+					"step": "Conformance (C++ backend)"
+				}
 			},
 			{
 				"gate": "cpp",
 				"tools": [
 					"cmake"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:cpp --suite protocol"
+				"run": "pnpm --dir packages/examples/todo test:conformance:cpp --suite protocol",
+				"origin": {
+					"job": "Todo conformance (C++)",
+					"leg": "Todo conformance (C++)",
+					"step": "Protocol conformance (C++ backend)"
+				}
 			},
 			{
 				"gate": "cpp",
 				"tools": [
 					"cmake"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:cpp --suite confirmations"
+				"run": "pnpm --dir packages/examples/todo test:conformance:cpp --suite confirmations",
+				"origin": {
+					"job": "Todo conformance (C++)",
+					"leg": "Todo conformance (C++)",
+					"step": "Confirmations (C++ backend)"
+				}
 			},
 			{
 				"gate": "cpp",
 				"tools": [
 					"cmake"
 				],
-				"run": "pnpm --dir packages/examples/todo test:conformance:cpp --suite approvals"
+				"run": "pnpm --dir packages/examples/todo test:conformance:cpp --suite approvals",
+				"origin": {
+					"job": "Todo conformance (C++)",
+					"leg": "Todo conformance (C++)",
+					"step": "Approvals (C++ backend)"
+				}
 			}
 		]
 	}

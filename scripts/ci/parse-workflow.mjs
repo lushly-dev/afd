@@ -4,7 +4,7 @@
  * Replaces regex-based trigger extraction (`readTrigger`) with an indentation-aware block parser
  * that understands triggers (`push`, `pull_request`, `merge_group`, `schedule`, `workflow_call`,
  * `workflow_dispatch`), path filter lists (block and flow), jobs (`needs`, `if`, `uses`,
- * `timeout-minutes`, `defaults.run.working-directory`), and steps (`id`, `name`, `uses`, `run`,
+ * `timeout-minutes`, `defaults.run.working-directory`, whether `strategy` has a `matrix`), and steps (`id`, `name`, `uses`, `run`,
  * `working-directory`, `if`).
  */
 
@@ -194,6 +194,9 @@ export function parseWorkflow(text) {
 					: undefined,
 				uses: fields.has('uses') ? unquote(fields.get('uses').value) : undefined,
 				runsOn: fields.has('runs-on') ? unquote(fields.get('runs-on').value) : undefined,
+				matrix:
+					fields.has('strategy') &&
+					blockEntries(fields.get('strategy').lines, 6).some((entry) => entry.key === 'matrix'),
 				timeoutMinutes: timeoutRaw !== undefined ? Number(timeoutRaw) : undefined,
 				needs: fields.has('needs')
 					? parseStringList(fields.get('needs').value, fields.get('needs').lines)

@@ -3,6 +3,10 @@
  * Synchronizes CI workflow path filters from `scripts/ci/workflow-graph.mjs` and generates
  * `scripts/affected/suites.generated.mjs` directly from `.github/workflows/*.yml` (#1800).
  *
+ * Each generated local step built from a workflow step names that step as its `origin` (`local`), so
+ * a local run of it is a run of that check; the module's `CHECK` names the `ci.yml` step that
+ * `pnpm verify`'s first step, `pnpm check`, stands in for.
+ *
  * Usage:
  *   node scripts/sync-ci.mjs --check   # exit 1 on any drift between graph, workflows, and suites
  *   node scripts/sync-ci.mjs --write   # rewrite drifted workflow path blocks and suites.generated.mjs
@@ -38,9 +42,13 @@ const SUITE_CONFIG = [
 				/violet-server test$/.test(s.run)
 			);
 			return [
+				// A root script that runs more than one workflow step, so a check of its own
 				{ gate: 'run', run: 'pnpm test:violet' },
-				{ gate: 'run', run: lintStep.run },
-				{ gate: 'run', run: testStep.run.replace(/^pnpm -F /, 'pnpm --no-bail -F ') },
+				local(lintStep, { gate: 'run' }),
+				local(testStep, {
+					gate: 'run',
+					run: testStep.run.replace(/^pnpm -F /, 'pnpm --no-bail -F '),
+				}),
 			];
 		},
 	},
@@ -79,21 +87,24 @@ const SUITE_CONFIG = [
 			);
 			requireStepRun(wf, 'components', 'violet-elements test:browser:firefox');
 			requireStepRun(wf, 'components', 'violet-elements test:browser:webkit');
-			requireStepRun(wf, 'components', 'tests/consumers/fast-af/verify-artifacts.mjs');
+			const artifacts = findStep(wf, 'components', (s) =>
+				s.run.includes('tests/consumers/fast-af/verify-artifacts.mjs')
+			);
 			return [
-				{ gate: 'runtime', run: runtimeBuild.run },
+				local(runtimeBuild, { gate: 'runtime' }),
+				// One script of the step's loop, so a check of its own
 				{ gate: 'runtime', run: 'pnpm -F @lushly-dev/fast-element test:chromium' },
-				{ gate: 'components', run: compBuild.run },
-				{ gate: 'components', run: compTypecheck.run },
-				{ gate: 'components', run: compExports.run },
+				local(compBuild, { gate: 'components' }),
+				local(compTypecheck, { gate: 'components' }),
+				local(compExports, { gate: 'components' }),
 				{ gate: 'components', run: 'node scripts/fast-af-generated.mjs' },
-				{ gate: 'components', run: compTaxonomy.run },
-				{ gate: 'components', run: compLint.run },
-				{ gate: 'components', run: compBrowser.run },
-				{
+				local(compTaxonomy, { gate: 'components' }),
+				local(compLint, { gate: 'components' }),
+				local(compBrowser, { gate: 'components' }),
+				local(artifacts, {
 					gate: 'components',
 					run: 'node tests/consumers/fast-af/verify-artifacts.mjs --browser chromium',
-				},
+				}),
 			];
 		},
 	},
@@ -112,6 +123,7 @@ const SUITE_CONFIG = [
 			requireStepRun(wf, 'host-packages', 'build:host');
 			const hostSteps = extractCargoSteps(wf, 'host', { gate: 'host' });
 			return [
+				// Root scripts that run more than one workflow step, so checks of their own
 				{ gate: 'run', run: 'pnpm test:specimen' },
 				{ gate: 'stories', run: 'pnpm test:stories' },
 				...hostSteps,
@@ -133,7 +145,7 @@ const SUITE_CONFIG = [
 				(s) => s.run.includes('verify-health-isolation.mjs'),
 				(s) => s.run.includes('test:browser'),
 			];
-			return picks.map((pred) => ({ gate: 'run', run: findStep(wf, 'dashboard', pred).run }));
+			return picks.map((pred) => local(findStep(wf, 'dashboard', pred), { gate: 'run' }));
 		},
 	},
 	{
@@ -144,19 +156,30 @@ const SUITE_CONFIG = [
 			requireGate(wf, 'mounted');
 			requireGate(wf, 'hosted');
 			const steps = [];
-			const loamBuild = findStep(wf, 'loam', (s) => s.run.includes('loam-web..."'));
-			steps.push({ gate: 'run', run: loamBuild.run });
-			const typecheck = findStep(wf, 'loam', (s) => s.run.includes('typecheck'));
-			steps.push({ gate: 'run', run: typecheck.run });
-			const unit = findStep(wf, 'loam', (s) => s.run.includes('test --coverage'));
-			steps.push({
-				gate: 'run',
-				run: stripCiReporter(unit.run).replace(/^pnpm -F /, 'pnpm --no-bail -F '),
-			});
+			const find = (job, pred) => findStep(wf, job, pred);
+			steps.push(
+				local(
+					find('loam', (s) => s.run.includes('loam-web..."')),
+					{ gate: 'run' }
+				)
+			);
+			steps.push(
+				local(
+					find('loam', (s) => s.run.includes('typecheck')),
+					{ gate: 'run' }
+				)
+			);
+			const unit = find('loam', (s) => s.run.includes('test --coverage'));
+			steps.push(
+				local(unit, {
+					gate: 'run',
+					run: stripCiReporter(unit.run).replace(/^pnpm -F /, 'pnpm --no-bail -F '),
+				})
+			);
 			for (const name of ["AFD's lean path", "AFD's identity path"]) {
-				const step = findStep(wf, 'loam', (s) => s.name === name);
+				const step = find('loam', (s) => s.name === name);
 				for (const line of splitCommands(step.run)) {
-					steps.push({ gate: 'run', run: stripCiReporter(line) });
+					steps.push(local(step, { gate: 'run', run: stripCiReporter(line) }));
 				}
 			}
 			for (const pred of [
@@ -164,44 +187,65 @@ const SUITE_CONFIG = [
 				(s) => s.run.includes('lint:tokens'),
 				(s) => s.run.includes('test:browser'),
 			]) {
-				steps.push({ gate: 'run', run: findStep(wf, 'loam', pred).run });
+				steps.push(local(find('loam', pred), { gate: 'run' }));
 			}
-			steps.push({
-				gate: 'run',
-				run: findStep(wf, 'walk', (s) => s.run.includes('test:walk')).run,
-			});
-			steps.push({
-				gate: 'run',
-				run: findStep(wf, 'firefox', (s) => s.run.includes('test:firefox')).run,
-			});
-			steps.push({
-				gate: 'run',
-				platform: 'darwin',
-				run: findStep(wf, 'webkit', (s) => s.run.includes('test:webkit')).run,
-			});
-			steps.push({ gate: 'run', run: findStep(wf, 'loam', (s) => s.run.includes('budget')).run });
-			const mountedBuild = findStep(wf, 'mounted', (s) => s.run.includes('loam-web..."'));
-			steps.push({ gate: 'mounted', run: mountedBuild.run });
-			steps.push({
-				gate: 'mounted',
-				run: findStep(wf, 'mounted', (s) => s.run.includes('test:mounted')).run,
-			});
-			const hostedBuild = findStep(wf, 'hosted', (s) => s.run.includes('loam-host..." build'));
-			steps.push({ gate: 'hosted', run: hostedBuild.run });
-			const hostedTypecheck = findStep(wf, 'hosted', (s) => s.run.includes('typecheck:hosted'));
+			steps.push(
+				local(
+					find('walk', (s) => s.run.includes('test:walk')),
+					{ gate: 'run' }
+				)
+			);
+			steps.push(
+				local(
+					find('firefox', (s) => s.run.includes('test:firefox')),
+					{ gate: 'run' }
+				)
+			);
+			steps.push(
+				local(
+					find('webkit', (s) => s.run.includes('test:webkit')),
+					{
+						gate: 'run',
+						platform: 'darwin',
+					}
+				)
+			);
+			steps.push(
+				local(
+					find('loam', (s) => s.run.includes('budget')),
+					{ gate: 'run' }
+				)
+			);
+			steps.push(
+				local(
+					find('mounted', (s) => s.run.includes('loam-web..."')),
+					{ gate: 'mounted' }
+				)
+			);
+			steps.push(
+				local(
+					find('mounted', (s) => s.run.includes('test:mounted')),
+					{ gate: 'mounted' }
+				)
+			);
+			const hostedBuild = find('hosted', (s) => s.run.includes('loam-host..." build'));
+			steps.push(local(hostedBuild, { gate: 'hosted' }));
+			const hostedTypecheck = find('hosted', (s) => s.run.includes('typecheck:hosted'));
 			for (const line of splitCommands(hostedTypecheck.run)) {
-				steps.push({ gate: 'hosted', run: line });
+				steps.push(local(hostedTypecheck, { gate: 'hosted', run: line }));
 			}
-			const hostedUnit = findStep(wf, 'hosted', (s) => s.run.includes('loam-host test --coverage'));
-			steps.push({ gate: 'hosted', run: stripCiReporter(hostedUnit.run) });
-			const hostPath = findStep(wf, 'hosted', (s) => s.name === "AFD's host path");
+			const hostedUnit = find('hosted', (s) => s.run.includes('loam-host test --coverage'));
+			steps.push(local(hostedUnit, { gate: 'hosted', run: stripCiReporter(hostedUnit.run) }));
+			const hostPath = find('hosted', (s) => s.name === "AFD's host path");
 			for (const line of splitCommands(hostPath.run)) {
-				steps.push({ gate: 'hosted', run: stripCiReporter(line) });
+				steps.push(local(hostPath, { gate: 'hosted', run: stripCiReporter(line) }));
 			}
-			steps.push({
-				gate: 'hosted',
-				run: findStep(wf, 'hosted', (s) => s.run.includes('test:hosted')).run,
-			});
+			steps.push(
+				local(
+					find('hosted', (s) => s.run.includes('test:hosted')),
+					{ gate: 'hosted' }
+				)
+			);
 			return steps;
 		},
 	},
@@ -216,8 +260,10 @@ const SUITE_CONFIG = [
 			);
 			const test = findStep(wf, 'browser', (s) => s.run.includes('test:browser'));
 			return [
-				{ run: build.run.replace(/@lushly-dev\/afd-auth\.\.\./, '"@lushly-dev/afd-auth..."') },
-				{ run: test.run },
+				local(build, {
+					run: build.run.replace(/@lushly-dev\/afd-auth\.\.\./, '"@lushly-dev/afd-auth..."'),
+				}),
+				local(test),
 			];
 		},
 	},
@@ -226,7 +272,7 @@ const SUITE_CONFIG = [
 		tools: ['chromium', 'openssl'],
 		extract(wf) {
 			const step = findStep(wf, 'local', (s) => s.run.includes('test:hosted:local'));
-			return [{ run: step.run }];
+			return [local(step)];
 		},
 	},
 	{
@@ -256,11 +302,11 @@ const SUITE_CONFIG = [
 			const buildStep = findStep(wf, 'core-and-package', (s) =>
 				s.run.includes('afd-testing..." build')
 			);
-			const steps = [{ run: buildStep.run }];
+			const steps = [local(buildStep)];
 			steps.push(...extractUvSteps(wf, 'core-and-package', { includeRuffFormat: true }));
 			for (const script of ['scripts/package_tests.py', 'scripts/package_smoke.py']) {
 				const s = findStep(wf, 'core-and-package', (st) => st.run.includes(script));
-				steps.push({ cwd: wf.jobs['core-and-package'].defaultWorkingDirectory, run: s.run });
+				steps.push(local(s, { cwd: wf.jobs['core-and-package'].defaultWorkingDirectory }));
 			}
 			return steps;
 		},
@@ -276,7 +322,7 @@ const SUITE_CONFIG = [
 				includeRuffFormat: true,
 				rewrite: (cmd) => cmd.replace(/ --python \$\{\{[^}]+\}\}/g, ''),
 			});
-			return [{ run: buildLine }, ...uvSteps];
+			return [local(buildStep, { run: buildLine }), ...uvSteps];
 		},
 	},
 	{
@@ -289,7 +335,7 @@ const SUITE_CONFIG = [
 				rewrite: (cmd) => cmd.replace(/ --python \$\{\{[^}]+\}\}/g, ''),
 			});
 			const smoke = findStep(wf, 'test-and-package', (s) => s.run.includes('package_smoke.py'));
-			steps.push({ cwd: wf.jobs['test-and-package'].defaultWorkingDirectory, run: smoke.run });
+			steps.push(local(smoke, { cwd: wf.jobs['test-and-package'].defaultWorkingDirectory }));
 			return steps;
 		},
 	},
@@ -326,15 +372,16 @@ const SUITE_CONFIG = [
 				if (!found) throw new Error(`loam-plugins.yml is missing job "${job}"`);
 				const steps = found.steps
 					.filter((s) => typeof s.run === 'string' && s.run.startsWith('pnpm '))
-					.map((s) => ({
-						gate: job,
-						tools: s.run.includes('test:specimen')
-							? ['cargo', 'chromium']
-							: s.run.includes('test:browser')
-								? ['chromium']
-								: [],
-						run: s.run,
-					}));
+					.map((s) =>
+						local(stepOf(wf, job, s), {
+							gate: job,
+							tools: s.run.includes('test:specimen')
+								? ['cargo', 'chromium']
+								: s.run.includes('test:browser')
+									? ['chromium']
+									: [],
+						})
+					);
 				if (steps.length === 0) throw new Error(`loam-plugins.yml job "${job}" has no pnpm steps`);
 				return steps;
 			};
@@ -356,6 +403,7 @@ const SUITE_CONFIG = [
 			const cargo = extractCargoSteps(wf, 'linux', { gate: 'run' });
 			return [
 				...cargo,
+				// No workflow step runs this build alone, so a check of its own
 				{
 					gate: 'run',
 					cwd: 'endpoints/loam/packages/desktop/src-tauri',
@@ -379,7 +427,7 @@ const SUITE_CONFIG = [
 				findStep(wf, 'loam-os', (s) => s.run === 'cargo fmt --all --check'),
 				findStep(wf, 'loam-os', (s) => s.run.startsWith('cargo clippy --locked')),
 				findStep(wf, 'loam-os', (s) => s.run.startsWith('cargo test --no-fail-fast')),
-			].map((step) => ({ gate: 'loamos', cwd: loamOsCwd, run: step.run }));
+			].map((step) => local(step, { gate: 'loamos', cwd: loamOsCwd }));
 			const fmt = findStep(wf, 'check', (s) => s.run === 'cargo fmt --all --check');
 			const clippy = findStep(wf, 'check', (s) =>
 				s.run.startsWith('cargo clippy --locked --workspace')
@@ -400,25 +448,31 @@ const SUITE_CONFIG = [
 							s.run.includes('external-clients.sh'))
 				)
 				.map((s) => {
+					const step = stepOf(wf, 'conformance', s);
 					if (s.run.includes('afd-cli'))
-						return { gate: 'conformance', run: 'pnpm -F "@lushly-dev/afd-cli..." build' };
+						return local(step, {
+							gate: 'conformance',
+							run: 'pnpm -F "@lushly-dev/afd-cli..." build',
+						});
 					if (s.run.includes('external-clients.sh'))
-						return {
+						return local(step, {
 							gate: 'conformance',
 							run: 'bash endpoints/umbel/tests/scripts/external-clients.sh',
-						};
-					return { gate: 'conformance', run: s.run };
+						});
+					return local(step, { gate: 'conformance' });
 				});
 			return [
-				{ gate: 'host', cwd, run: fmt.run },
-				{ gate: 'host', cwd, run: clippy.run },
+				local(fmt, { gate: 'host', cwd }),
+				local(clippy, { gate: 'host', cwd }),
+				// The rest but the two builds run what several jobs split between them, so they are
+				// checks of their own
 				{
 					gate: 'host',
 					cwd,
 					run: 'cargo clippy --locked --target wasm32-wasip2 -p umbel-plugin-components --features component -- -D warnings',
 				},
-				{ gate: 'host', cwd, run: buildComp.run },
-				{ gate: 'host', cwd, run: buildHello.run },
+				local(buildComp, { gate: 'host', cwd }),
+				local(buildHello, { gate: 'host', cwd }),
 				{
 					gate: 'host',
 					cwd,
@@ -450,9 +504,10 @@ const SUITE_CONFIG = [
 			const cwd = wf.jobs.build.defaultWorkingDirectory;
 			const localPreset = (cmd) => cmd.replaceAll('${{ matrix.preset }}', 'dev').trim();
 			return [
+				// The configure step's script also sets the benchmarks option, so a check of its own
 				{ cwd, run: 'cmake --preset dev' },
-				{ cwd, run: localPreset(buildStep.run) },
-				{ cwd, run: localPreset(testStep.run) },
+				local(buildStep, { cwd, run: localPreset(buildStep.run) }),
+				local(testStep, { cwd, run: localPreset(testStep.run) }),
 			];
 		},
 	},
@@ -469,24 +524,29 @@ const SUITE_CONFIG = [
 			const todoJob = wf.jobs.todo;
 			for (const s of todoJob.steps) {
 				if (!s.run) continue;
+				const step = stepOf(wf, 'todo', s);
 				for (const line of splitCommands(s.run)) {
 					if (line === 'pnpm build') {
-						steps.push({ gate: 'todo', tools: [], run: line });
+						steps.push(local(step, { gate: 'todo', tools: [], run: line }));
 					} else if (
 						s.workingDirectory === 'packages/examples/todo/backends/python' &&
 						/^uv (?:sync|run)\b/.test(line)
 					) {
-						steps.push({ gate: 'todo', tools: ['uv'], cwd: s.workingDirectory, run: line });
+						steps.push(
+							local(step, { gate: 'todo', tools: ['uv'], cwd: s.workingDirectory, run: line })
+						);
 					}
 				}
 			}
 			const rustTest = findStep(wf, 'todo-rust', (s) => s.run.startsWith('cargo test'));
-			steps.push({
-				gate: 'rust',
-				tools: ['cargo'],
-				cwd: rustTest.workingDirectory,
-				run: withNoFailFast(rustTest.run),
-			});
+			steps.push(
+				local(rustTest, {
+					gate: 'rust',
+					tools: ['cargo'],
+					cwd: rustTest.workingDirectory,
+					run: withNoFailFast(rustTest.run),
+				})
+			);
 			for (const s of todoJob.steps) {
 				if (!s.run) continue;
 				const r = s.run.trim();
@@ -498,7 +558,9 @@ const SUITE_CONFIG = [
 					r.startsWith('pnpm -F @afd/example-todo-directclient-page test:browser')
 				) {
 					const needsUv = r.includes(':py') || r.includes('test:interop');
-					steps.push({ gate: 'todo', tools: needsUv ? ['uv'] : [], run: r });
+					steps.push(
+						local(stepOf(wf, 'todo', s), { gate: 'todo', tools: needsUv ? ['uv'] : [], run: r })
+					);
 				}
 			}
 			for (const [jobId, gate, tool] of [
@@ -510,7 +572,7 @@ const SUITE_CONFIG = [
 					const r = s.run.trim();
 					if (!r.startsWith('pnpm --dir packages/examples/todo test:conformance:')) continue;
 					if (r.includes('--mode modern') && !r.includes('--suite tasks')) continue;
-					steps.push({ gate, tools: [tool], run: r });
+					steps.push(local(stepOf(wf, jobId, s), { gate, tools: [tool], run: r }));
 				}
 			}
 			return steps;
@@ -524,12 +586,55 @@ function requireGate(wf, gateId) {
 	}
 }
 
+/**
+ * A workflow step with the check it is, its `origin`:
+ *
+ * - `job`: the job as the workflow file names it, its `name` or its id where it has none, which is
+ *   how Botcore's gate outcome commands key a job (`Job.template` in
+ *   `botcore/commands/gate_outcome/checks.py`).
+ * - `leg`: the job as GitHub names it for the run a local step stands in for, where there is one:
+ *   the job's name when it has no matrix and its name carries no expression. A matrix job is
+ *   null: a local run takes this machine's OS and Python, which is none of its legs, and the legs
+ *   of a matrix an expression decides are known only from the runs a collection has seen.
+ * - `step`: the step by its name, or by the first line of its command where it has none.
+ *
+ * With the workflow's file name, the leg (or a leg of the job) and the step make the check's id
+ * (`ci.yml / <leg> / <step>`).
+ */
+export function stepOf(wf, jobId, step) {
+	const job = wf.jobs[jobId];
+	if (!job) throw new Error(`Workflow "${wf.name}" is missing job "${jobId}"`);
+	// As Botcore's checks.py reads it: the first line that is not blank, a comment included
+	const first = (step.run ?? '')
+		.split('\n')
+		.map((line) => line.trim())
+		.find(Boolean);
+	const name = step.name?.trim() || first;
+	if (!name) throw new Error(`Workflow "${wf.name}" job "${jobId}" has a step with no name or run`);
+	const template = job.name?.trim() || jobId;
+	const leg = job.matrix || template.includes('${{') ? null : template;
+	return { ...step, origin: { job: template, leg, step: name } };
+}
+
+/**
+ * A local step that stands in for a workflow step, or for one of its lines: the step's command,
+ * or `fields.run` when the generator adapts it (a flag added or dropped, a matrix value fixed),
+ * with the step's origin. Where a workflow step's lines run as several local steps, each has its
+ * origin, and together they are that check: it passed only where all of them passed. A local
+ * step that runs more or other than workflow steps' lines (a root script running several steps,
+ * one script of a step's loop, a build no step runs alone) is written without `local`, has no
+ * origin and is a check of its own.
+ */
+function local(step, fields = {}) {
+	return { ...fields, run: fields.run ?? step.run, origin: step.origin };
+}
+
 function findStep(wf, jobId, predicate) {
 	const job = wf.jobs[jobId];
 	if (!job) throw new Error(`Workflow "${wf.name}" is missing job "${jobId}"`);
 	const step = job.steps.find((s) => s.run && predicate(s));
 	if (!step) throw new Error(`Workflow "${wf.name}" job "${jobId}" is missing expected step`);
-	return step;
+	return stepOf(wf, jobId, step);
 }
 
 function requireStepRun(wf, jobId, needle) {
@@ -563,7 +668,13 @@ function extractCargoSteps(wf, jobId, { gate, skip } = {}) {
 			if (!/^cargo (?:fmt|clippy|test)\b/.test(raw)) continue;
 			if (skip?.(raw)) continue;
 			const cmd = withNoFailFast(raw);
-			out.push({ ...(gate ? { gate } : {}), ...(cwd ? { cwd } : {}), run: cmd });
+			out.push(
+				local(stepOf(wf, jobId, step), {
+					...(gate ? { gate } : {}),
+					...(cwd ? { cwd } : {}),
+					run: cmd,
+				})
+			);
 		}
 	}
 	return out;
@@ -585,7 +696,7 @@ function extractUvSteps(wf, jobId, { includeRuffFormat = false, rewrite = (c) =>
 				/^uv run\b.*\bmypy\b/.test(raw) ||
 				/^uv run\b.*\bpytest\b/.test(raw);
 			if (!isUv) continue;
-			out.push({ ...(cwd ? { cwd } : {}), run: rewrite(raw) });
+			out.push(local(stepOf(wf, jobId, step), { ...(cwd ? { cwd } : {}), run: rewrite(raw) }));
 		}
 	}
 	return out;
@@ -665,12 +776,38 @@ export function rewriteWorkflowPaths(text, paths) {
 	return out.join(eol);
 }
 
-export function renderSuitesModule(suites) {
+/**
+ * The step of `ci.yml` that runs `pnpm check`, which `pnpm verify` runs first as
+ * `check (ci.yml)`: the TypeScript job's quality gate.
+ */
+export function checkStep(wf) {
+	const found = Object.keys(wf.jobs).flatMap((jobId) =>
+		wf.jobs[jobId].steps
+			.filter((step) => step.run?.trim() === 'pnpm check')
+			.map((step) => stepOf(wf, jobId, step))
+	);
+	if (found.length !== 1)
+		throw new Error(`ci.yml has ${found.length} steps that run \`pnpm check\`; expected one`);
+	return { workflow: 'ci.yml', run: 'pnpm check', origin: found[0].origin };
+}
+
+export function renderSuitesModule(suites, check) {
 	const header = [
 		'// Auto-generated from .github/workflows/*.yml by scripts/sync-ci.mjs (#1800).',
 		'// Do not edit by hand; run `pnpm ci:sync` after changing workflow steps or gates.',
 		'',
-		'/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string, tools?: string[] }[], remote?: string }[]} */',
+		'/**',
+		' * A local step with an `origin` stands in for that workflow step: the job as the workflow file',
+		' * names it, the job as GitHub names it where it has one leg (null for a matrix), and the step',
+		' * by its name, or the first line of its command. One without an origin is a check of its own',
+		' * (scripts/sync-ci.mjs, `stepOf` and `local`).',
+		' * @typedef {{ job: string, leg: string | null, step: string }} Origin',
+		' */',
+		'',
+		'/** @type {{ workflow: string, run: string, origin: Origin }} */',
+		`export const CHECK = ${JSON.stringify(check, null, '\t')};`,
+		'',
+		'/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string, tools?: string[], origin?: Origin }[], remote?: string }[]} */',
 		`export const SUITES = ${JSON.stringify(suites, null, '\t')};`,
 		'',
 	].join('\n');
@@ -756,7 +893,8 @@ export function syncCi(root, { write = false } = {}) {
 	});
 
 	const suitesPath = join(root, 'scripts/affected/suites.generated.mjs');
-	const expectedSuitesText = renderSuitesModule(generatedSuites);
+	const check = checkStep(parsed.get('ci.yml').wf);
+	const expectedSuitesText = renderSuitesModule(generatedSuites, check);
 	let currentSuitesText = null;
 	try {
 		currentSuitesText = readFileSync(suitesPath, 'utf8').replaceAll('\r\n', '\n');
