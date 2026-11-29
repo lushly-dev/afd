@@ -233,8 +233,10 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   [findings-block.md](../../../operations/findings-block.md); the proof's slot stays `null` until
   #3181, and `prepare-pr` runs the script once #3187 lands.
 
-- The proof, in a worktree of the reviewed state (#3181): `node scripts/findings.mjs prove`, with
-  its record and results in [findings-proof.md](../../../operations/findings-proof.md). On a planted
+- The proof, in a worktree of the reviewed state (#3181): merged in #3252, `node scripts/findings.mjs
+  prove`, with its record and results in [findings-proof.md](../../../operations/findings-proof.md).
+  Since #3235 confined the reader's `--file` to the call's target, the proof gives it the log on
+  standard input, and `ci.yml` installs `uv` so the tests that call Botcore run there (#3260). On a planted
   branch whose two fixes came before their tests, a case added to `scripts/findings.test.mjs` and
   one added to the test module of `packages/rust/src/builtin_names.rs` were both
   `failed-as-expected`, and the working tree's hash was the same before and after; the same check

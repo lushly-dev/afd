@@ -340,9 +340,10 @@ function stopChild(signal) {
 /**
  * Calls the checkout's own Botcore: `uv run --project endpoints/botcore botcore <args>`, in a
  * Python environment of the proof's own (`environment`), so the session's `.venv` is never synced.
+ * `input` goes to its standard input; `extra` adds variables (a test's own disk settings).
  */
-export function botcoreFrom(root, environment) {
-	return (args) =>
+export function botcoreFrom(root, environment, extra = {}) {
+	return (args, { input } = {}) =>
 		new Promise((done) => {
 			const child = spawn(
 				'uv',
@@ -357,10 +358,13 @@ export function botcoreFrom(root, environment) {
 				],
 				{
 					cwd: root,
-					env: { ...stepEnvironment(), UV_PROJECT_ENVIRONMENT: environment },
-					stdio: ['ignore', 'pipe', 'pipe'],
+					env: { ...stepEnvironment(), ...extra, UV_PROJECT_ENVIRONMENT: environment },
+					stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
 				}
 			);
+			// A reader that exits before reading all of it closes the pipe; its answer says why.
+			child.stdin?.on('error', () => {});
+			child.stdin?.end(input);
 			let stdout = '';
 			let stderr = '';
 			child.stdout.on('data', (chunk) => {
@@ -894,7 +898,9 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 				log: file,
 			});
 			if (state.interrupted) throw state.interrupted;
-			const text = readFileSync(file, 'utf8');
+			// Read once: decoded here for the proof's own checks, and given to Botcore's reader whole.
+			const bytes = readFileSync(file);
+			const text = bytes.toString('utf8');
 			if (step.kind === 'test') {
 				for (const name of cargoCasesRun(text)) seen.add(name);
 				for (const job of pending) if (namesFile(text, job.rels)) shown.add(job);
@@ -912,7 +918,7 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 			}
 			if (step.kind === 'setup' || group.command) {
 				const result = group.command
-					? commandResult(ran, await readFailures(botcore, file, ran), text)
+					? commandResult(ran, await readFailures(botcore, bytes, ran), text)
 					: {
 							result: 'failed-otherwise',
 							why: `a setup step failed: ${run.label} exited ${ran.code ?? 'without starting'}`,
@@ -921,7 +927,7 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 				pending.clear();
 				break;
 			}
-			const reader = await readFailures(botcore, file, ran);
+			const reader = await readFailures(botcore, bytes, ran);
 			const errors = pytestErrors(text);
 			for (const job of [...pending]) {
 				const result = classifyFailure(job, reader, { errors });
@@ -977,20 +983,26 @@ const notRun = (job) => ({
 	why: `nothing in the check's output shows that ${list(job.tests)} ran`,
 });
 
-/** Botcore's failing-test reader on a step's log. */
-async function readFailures(botcore, file, ran) {
-	const reply = await botcore([
-		'failing-tests-read',
-		'--file',
-		file,
-		'--exit-code',
-		String(ran.code ?? 1),
-		'--json',
-	]);
+/**
+ * Botcore's failing-test reader on a step's log. The log goes on standard input: the reader's
+ * `--file` reads only inside the call's target, and the log lives outside both trees.
+ */
+async function readFailures(botcore, log, ran) {
+	const reply = await botcore(
+		['failing-tests-read', '--exit-code', String(ran.code ?? 1), '--json'],
+		{ input: log }
+	);
 	if (state.interrupted) throw state.interrupted;
-	const reader = answer(reply)?.data;
-	if (!reader) throw new Error("Botcore's failing-test reader gave no answer");
-	return reader;
+	const parsed = answer(reply);
+	if (!parsed?.success || !parsed.data) {
+		const why = parsed?.error
+			? `${parsed.error.code}: ${parsed.error.message}`
+			: String(reply.stderr || reply.stdout || `exit ${reply.code}`)
+					.trim()
+					.split('\n')[0];
+		throw new Error(`Botcore's failing-test reader gave no answer (${why})`);
+	}
+	return parsed.data;
 }
 
 /** A run that stopped because something it loads is not there, which proves nothing. */

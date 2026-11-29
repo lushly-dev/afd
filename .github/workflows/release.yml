@@ -142,6 +142,8 @@ jobs:
 
       # Publication is irreversible, so run the complete gate over the whole workspace first.
       # Pushes without an approved publication need no gate here: ci.yml checked the change.
+      # This job installs no uv, so the tooling tests that call Botcore skip here; ci.yml runs
+      # them on the same tree in the merge group (AFD_REQUIRE_TOOLS, lushly-dev/afd#3260).
       - name: Quality gate
         if: steps.intent.outputs.publishable == 'true'
         run: pnpm check:all

@@ -56,6 +56,25 @@ import {
 const repository = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hasUv = spawnSync('uv', ['--version'], { stdio: 'ignore' }).status === 0;
 const hasCargo = spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0;
+/**
+ * A test that needs real tools skips without them on a machine that lacks them, but never where
+ * `AFD_REQUIRE_TOOLS=1`: ci.yml sets it and installs uv (its runner has cargo), so there a missing
+ * tool fails the test instead of passing it unrun (lushly-dev/afd#3260).
+ */
+const required = process.env.AFD_REQUIRE_TOOLS === '1';
+const needs = (tools) => {
+	const missing = Object.entries(tools)
+		.filter(([, present]) => !present)
+		.map(([name]) => name);
+	return missing.length && !required ? `needs ${missing.join(' and ')}` : false;
+};
+const assertTools = (tools) => {
+	for (const [name, present] of Object.entries(tools))
+		assert.ok(
+			present,
+			`${name} is missing, and AFD_REQUIRE_TOOLS asks for it (ci.yml installs it)`
+		);
+};
 const temporary = [];
 after(() => {
 	for (const directory of temporary) rmSync(directory, { recursive: true, force: true });
@@ -261,6 +280,8 @@ describe('the check a test file belongs to', () => {
 	it('maps this repository’s files to the steps pnpm verify runs for them', () => {
 		const tooling = checkFor(repository, 'scripts/findings.test.mjs');
 		assert.equal(tooling.id, 'ci.yml (tooling tests)');
+		// node:test before 23 writes TAP to a pipe, which names a case without its file.
+		assert.deepEqual(tooling.steps[0].args, ['--test', '--test-reporter=spec']);
 		const core = checkFor(repository, 'packages/core/src/actor.test.ts');
 		assert.equal(core.id, 'ci.yml (@lushly-dev/afd-core)');
 		assert.deepEqual(
@@ -471,7 +492,7 @@ describe("telling a finding's failures apart", () => {
 
 /** Botcore's two commands as the proof calls them, recording each call. */
 function fakeBotcore(root, calls, { onRemove, keep = false } = {}) {
-	return async (args) => {
+	return async (args, { input } = {}) => {
 		calls.push(args);
 		if (args[0] === 'disk-remove-proof') {
 			if (args[1] === '--repo')
@@ -492,7 +513,19 @@ function fakeBotcore(root, calls, { onRemove, keep = false } = {}) {
 			};
 		}
 		if (args[0] === 'failing-tests-read') {
-			const log = readFileSync(args[2], 'utf8').split('\n');
+			// As Botcore's CLI: --file reads only inside the call's target, so the log comes on stdin.
+			if (args.includes('--file') || input === undefined)
+				return {
+					code: 1,
+					stdout: JSON.stringify({
+						success: false,
+						error: {
+							code: 'PATH_OUTSIDE_TARGET',
+							message: `Path is outside the selected target: ${args[args.indexOf('--file') + 1]}`,
+						},
+					}),
+				};
+			const log = String(input).split('\n');
 			const tests = [];
 			let summary = false;
 			let location = null;
@@ -504,7 +537,7 @@ function fakeBotcore(root, calls, { onRemove, keep = false } = {}) {
 					location = null;
 				}
 			}
-			const code = Number(args[4]);
+			const code = Number(args[args.indexOf('--exit-code') + 1]);
 			const reasons =
 				tests.length || code === 0 ? [] : [`the run exited ${code} and named no failing test`];
 			return {
@@ -952,6 +985,36 @@ describe('prove', () => {
 		assert.ok(!calls.some((args) => args[0] === 'failing-tests-read'), 'nothing was run');
 	});
 
+	it("names the reader's refusal rather than recording a result", async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		const calls = [];
+		const fake = fakeBotcore(fx.root, calls);
+		// A reader that takes the log as a file outside its target, as Botcore's CLI refuses it.
+		const refusing = (args, options) =>
+			args[0] === 'failing-tests-read'
+				? fake([...args, '--file', '/outside.log'], {})
+				: fake(args, options);
+		await assert.rejects(
+			prove([], {
+				root: fx.root,
+				botcore: refusing,
+				stateDir: `${fx.root}-refused-state`,
+				proofRoot: `${fx.root}-refused-proofs`,
+				err: () => {},
+			}),
+			/gave no answer \(PATH_OUTSIDE_TARGET: Path is outside the selected target: \/outside\.log\)/
+		);
+		temporary.push(`${fx.root}-refused-state`, `${fx.root}-refused-proofs`);
+		// The worktree still went.
+		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+	});
+
 	it('reports a worktree Botcore did not remove', async () => {
 		const fx = fixture();
 		reviewed(fx, [
@@ -1020,12 +1083,10 @@ process.exitCode = result.code;
 	});
 
 	it('reads the names Botcore core’s failing-test reader gives', {
-		skip: !hasUv && 'needs uv',
+		skip: needs({ uv: hasUv }),
 	}, () => {
+		assertTools({ uv: hasUv });
 		const read = (log, code = 1) => {
-			const file = join(tmpdir(), `afd-prove-reader-${process.pid}-${Math.random()}.log`);
-			temporary.push(file);
-			writeFileSync(file, log);
 			const out = execFileSync(
 				'uv',
 				[
@@ -1036,14 +1097,13 @@ process.exitCode = result.code;
 					join(repository, 'endpoints/botcore'),
 					'botcore',
 					'failing-tests-read',
-					'--file',
-					file,
 					'--exit-code',
 					String(code),
 					'--json',
 				],
 				{
 					encoding: 'utf8',
+					input: log,
 					env: {
 						...environment,
 						UV_PROJECT_ENVIRONMENT: join(tmpdir(), `afd-prove-reader-env-${process.pid}`),
@@ -1061,7 +1121,7 @@ process.exitCode = result.code;
 		);
 		const ran = spawnSync(
 			process.execPath,
-			['--test', 'scripts/a.test.mjs', 'scripts/b.test.mjs'],
+			['--test', '--test-reporter=spec', 'scripts/a.test.mjs', 'scripts/b.test.mjs'],
 			{ cwd: fx.root, encoding: 'utf8', env: environment }
 		);
 		const node = read(`${ran.stdout}${ran.stderr}`);
@@ -1095,9 +1155,50 @@ process.exitCode = result.code;
 		);
 	});
 
-	it('proves a case added to a Rust test module, apart from the fix', {
-		skip: !(hasUv && hasCargo) && 'needs uv and cargo',
+	it("proves through the checkout's own Botcore, its reader and its worktree removal", {
+		skip: needs({ uv: hasUv }),
 	}, async () => {
+		assertTools({ uv: hasUv });
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds two', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		const before = treeHash(fx.root);
+		const state = `${fx.root}-real-state`;
+		const environment = join(tmpdir(), `afd-prove-reader-env-${process.pid}`);
+		temporary.push(state, `${fx.root}-real-proofs`, environment);
+		// The fixture has no Botcore of its own, so this repository's stands in for its checkout's,
+		// with disk settings and state of the test's own rather than this machine's.
+		const disk = `${fx.root}-real-disk`;
+		temporary.push(disk);
+		mkdirSync(disk);
+		writeFileSync(join(disk, 'disk.toml'), `repos = [${JSON.stringify(fx.root)}]\ncaches = []\n`);
+		const result = await prove([], {
+			root: fx.root,
+			botcore: botcoreFrom(repository, environment, {
+				BOTCORE_DISK_SETTINGS: join(disk, 'disk.toml'),
+				BOTCORE_DISK_STATE: join(disk, 'state'),
+				BOTCORE_DISK_T3_SETTINGS: '',
+			}),
+			stateDir: state,
+			proofRoot: `${fx.root}-real-proofs`,
+			err: () => {},
+		});
+		assert.equal(result.code, 0, result.out);
+		const [line] = readProofs(proofRecordPath(state, 'fixture/repo'));
+		assert.deepEqual(line.items[0].cases, ['scripts/add.test.mjs:5:1: adds two']);
+		assert.equal(line.items[0].result, 'failed-as-expected');
+		assert.equal(before, treeHash(fx.root));
+		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+	});
+
+	it('proves a case added to a Rust test module, apart from the fix', {
+		skip: needs({ uv: hasUv, cargo: hasCargo }),
+	}, async () => {
+		assertTools({ uv: hasUv, cargo: hasCargo });
 		const fx = fixture();
 		// A crate, and the suite pnpm verify would plan for it, as this repository's own tables say.
 		mkdirSync(join(fx.root, 'crate/src'), { recursive: true });
@@ -1150,7 +1251,8 @@ process.exitCode = result.code;
 		);
 		const result = await prove([], {
 			root: fx.root,
-			botcore: (args) => (args[0] === 'failing-tests-read' ? real(args) : fake(args)),
+			botcore: (args, options) =>
+				args[0] === 'failing-tests-read' ? real(args, options) : fake(args, options),
 			stateDir: state,
 			proofRoot: `${fx.root}-rust-proofs`,
 			err: () => {},
