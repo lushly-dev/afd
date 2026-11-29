@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readAppDetail, readMountedViews, readPendingConfirmations } from './capabilities.js';
 
-describe('console capabilities, mounted views, and pending confirmations (P5-B8)', () => {
+describe('P5-B8: console capabilities, mounted views, and pending confirmations', () => {
 	it('reads app-get metadata including grants, contexts, skills, and specialists', () => {
 		const detail = readAppDetail({
 			title: 'Violet',

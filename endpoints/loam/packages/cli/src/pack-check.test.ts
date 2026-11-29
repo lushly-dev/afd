@@ -19,7 +19,7 @@ afterEach(async () => {
 	}
 });
 
-describe('loam pack check CLI', () => {
+describe('P5-B7: loam pack check CLI', () => {
 	it('has CLI-only exposure (never palette, agent, or mcp)', () => {
 		expect(packCheckCommand.expose).toEqual({
 			cli: true,

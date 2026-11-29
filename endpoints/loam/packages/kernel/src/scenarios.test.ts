@@ -107,13 +107,17 @@ const RUNS: Readonly<Record<string, string>> = Object.freeze({
 	'run-list-share-stop': 'now',
 });
 
-/** Milestone B's bus jobs, 10 to 13 (the specification's 18, P5-B4): each file's run is that row's. */
-const MILESTONE_B = [
-	'app-call-needs-grant',
-	'events-since-cursor',
-	'open-what-was-asked',
-	'plugin-catches-up-from-engine',
-];
+/** Milestone B's jobs, 10 to 17 (the specification's section 18): each file's run claims its exit row. */
+const MILESTONE_B_ROWS: Readonly<Record<string, string>> = Object.freeze({
+	'app-call-needs-grant': 'P5-B4: ',
+	'events-since-cursor': 'P5-B4: ',
+	'open-what-was-asked': 'P5-B4: ',
+	'plugin-catches-up-from-engine': 'P5-B4: ',
+	'confirmation-group-answer': 'P5-B5: ',
+	'specialist-delegation-budget': 'P5-B5: ',
+	'agent-pack-loads': 'P5-B7: ',
+	'run-list-share-stop': 'P5-B10: ',
+});
 
 /** Milestone A's jobs (the specification's "The slice"), the files tagged `slice`: P5-A1's, in every place it names. */
 const SLICE_JOBS = [
@@ -164,7 +168,7 @@ afterEach(async () => {
 /**
  * The exit rows the runner's titles claim. Phase 4's (its section 19): every phase 4 file is P4-E16's, and P4-E4's row
  * names the `autonomy-per-command` and `owner-ceiling` cases as its own too. Phase 5's (its section 18): every file
- * tagged `slice` is P5-A1's, milestone A's jobs; the files of milestone B claim no row until its exit check reads them.
+ * tagged `slice` is P5-A1's, milestone A's jobs, and milestone B's jobs 10 to 17 claim their row via {@link MILESTONE_B_ROWS}.
  */
 const P4_ROWS_OF: Readonly<Record<string, string>> = Object.freeze({
 	'autonomy-per-command': 'P4-E4: ',
@@ -193,11 +197,7 @@ for (const [phase, directory, runs, fallback, row] of [
 				? `${row}${P4_ROWS_OF[name] ?? ''}`
 				: SLICE.has(name)
 					? 'P5-A1: '
-					: MILESTONE_B.includes(name)
-						? 'P5-B4: '
-						: name === 'run-list-share-stop'
-							? 'P5-B10: '
-							: '';
+					: (MILESTONE_B_ROWS[name] ?? '');
 			it(`${rows}passes ${name}`, async () => {
 				const { passed, detail } = await runFile(directory, `${name}.scenario.yaml`, fallback);
 				expect(passed, detail).toBe(true);

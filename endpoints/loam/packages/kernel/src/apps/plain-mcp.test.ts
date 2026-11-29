@@ -130,7 +130,7 @@ async function bootPlain(options: {
 	return { kernel, base, deployment, manifest };
 }
 
-describe('P5-B8 / T43: plain-MCP discovery fallback and hardening', () => {
+describe('P5-B8 (T43): plain-MCP discovery fallback and hardening', () => {
 	it('falls back from MOUNT_NOT_AFD to listTools(), normalizes names, detects collisions, and forces firstClass + mutation defaults', async () => {
 		const manifest = plainManifest({
 			tools: [{ tool: 'node.list', effects: ['inspect'] }],

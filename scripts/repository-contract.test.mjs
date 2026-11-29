@@ -691,6 +691,13 @@ test("loam.yml shows the titles Loam phase 2's exit check reads, and manual and 
 			/^\t\treporters: process\.env\.GITHUB_ACTIONS === 'true' \? \['verbose', 'github-actions'\] : \['verbose'\],$/m,
 			config
 		);
+	// Phase 5's P5-B9, in loam-plugins.yml: Health's unit and browser configs name the verbose reporter.
+	for (const config of ['vitest.config.ts', 'vitest.browser.config.ts'])
+		assert.match(
+			read(`endpoints/loam/plugins/health/${config}`),
+			/^\t\treporters: process\.env\.GITHUB_ACTIONS === 'true' \? \['verbose', 'github-actions'\] : \['verbose'\],$/m,
+			`health/${config}`
+		);
 	assert.match(read('packages/server/src/entry-points.test.ts'), /'P2-E2: /);
 	assert.match(read('scripts/plugin-manifest.test.mjs'), /test\("P2-E11: /);
 });
@@ -707,6 +714,9 @@ test("Loam's exit tests cannot pass by retry, expected failure, skip, todo or on
 				'endpoints/loam/apps/*.test.ts',
 				'endpoints/loam/packages/*/vitest*.config.ts',
 				'endpoints/loam/apps/*/vitest*.config.ts',
+				// Phase 5's P5-B9, in loam-plugins.yml: Health's unit, parity, and browser axe suites and configs.
+				':(glob)endpoints/loam/plugins/health/test/**/*.test.ts',
+				'endpoints/loam/plugins/health/vitest*.config.ts',
 				// Phase 3's E9, in "AFD's identity path": afd-auth's whole suite.
 				'packages/auth/src/*.test.ts',
 				'packages/auth/vitest*.config.ts',
@@ -740,6 +750,16 @@ test("Loam's exit tests cannot pass by retry, expected failure, skip, todo or on
 	];
 	assert.ok(files.length > 100, `${files.length} files`);
 	assert.ok(files.includes('packages/local-db/vitest.config.ts'), 'local-db config');
+	assert.ok(files.includes('endpoints/loam/plugins/health/test/app.test.ts'), 'health unit test');
+	assert.ok(
+		files.includes('endpoints/loam/plugins/health/test/browser/accessibility.test.ts'),
+		'health browser test'
+	);
+	assert.ok(files.includes('endpoints/loam/plugins/health/vitest.config.ts'), 'health config');
+	assert.ok(
+		files.includes('endpoints/loam/plugins/health/vitest.browser.config.ts'),
+		'health browser config'
+	);
 	const refused = [
 		// it.skip, test.only, describe.todo, it.fails, describe.skipIf, it.runIf, and their chains.
 		/\b(?:it|test|describe|suite|bench)(?:\.\w+)*\.(?:skip|only|todo|fails|skipIf|runIf)\b/,

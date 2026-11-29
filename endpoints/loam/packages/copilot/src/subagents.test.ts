@@ -121,7 +121,7 @@ describe('specialist context framing and isolation (9.5, T39, T41)', () => {
 	});
 });
 
-describe('openai-compatible SSE runtime round-trip (P5-B6)', () => {
+describe('P5-B6: openai-compatible SSE runtime round-trip', () => {
 	it('executes a full turn with tools through the openai-compatible adapter', async () => {
 		const provider = createTestProvider({
 			format: 'openai',

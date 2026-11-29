@@ -22,7 +22,7 @@
  * cannot be released here. The first test shows that this lane opens it so; the desktop suite runs all nine.
  */
 
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { appPack } from '@lushly-dev/loam-cli';
+import type { ManifestV4 } from '@lushly-dev/loam-manifest';
 import { type Browser, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -69,6 +70,13 @@ const SLICE = namesTagged(PHASE_5, 'slice');
 /** The slice's files whose jobs need a mounted approval, which milestone A gives the desktop alone (7.2). */
 const DESKTOP_ONLY = ['approve-mail-send', 'person-sends-mail'];
 const CHROMIUM = SLICE.filter((name) => !DESKTOP_ONLY.includes(name));
+/** Milestone B's bus scenarios (phase 5 specification, 18, P5-B4): jobs 10 to 13 on `p5-base`. */
+const MILESTONE_B_BUS = [
+	'app-call-needs-grant',
+	'events-since-cursor',
+	'open-what-was-asked',
+	'plugin-catches-up-from-engine',
+] as const;
 
 /** `mailfix` on loopback, given a fresh handler, so a fresh state, for each file. */
 interface MailfixHttp {
@@ -161,12 +169,53 @@ beforeAll(async () => {
 		if (!result.out) throw new Error(JSON.stringify(result.report.refusals));
 		return out;
 	};
+	// Derive the Chromium overlay directly from p5-base.overlay.json so manifest_version, expose.apps,
+	// grants, calls, and agents stay in sync with the kernel scenario runner's p5-base seed.
+	interface AppOverlay {
+		manifest_version?: 3 | 4;
+		expose_apps?: string[];
+		grants?: NonNullable<ManifestV4['grants']>;
+		calls?: NonNullable<ManifestV4['calls']>;
+		agents?: NonNullable<ManifestV4['agents']>;
+	}
+	const overlayFile = JSON.parse(await readFile(join(PHASE_5, 'p5-base.overlay.json'), 'utf8')) as {
+		apps: Record<string, AppOverlay>;
+	};
+	const overlayApp = async (name: 'tally' | 'checklist') => {
+		const change = overlayFile.apps[name];
+		const basePkg = await packApp(name);
+		if (!change) return basePkg;
+		const dir = join(packages, `${name}-package`);
+		await cp(basePkg, dir, { recursive: true });
+		const manifestPath = join(dir, 'app-manifest.json');
+		const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as ManifestV4;
+		const updated: ManifestV4 = {
+			...manifest,
+			...(change.manifest_version !== undefined
+				? { manifest_version: change.manifest_version }
+				: {}),
+			commands: (manifest.commands ?? []).map((command) =>
+				change.expose_apps?.includes(command.name)
+					? { ...command, expose: { ...command.expose, apps: true } }
+					: command
+			),
+			...(change.grants ? { grants: [...(manifest.grants ?? []), ...change.grants] } : {}),
+			...(change.calls ? { calls: [...(manifest.calls ?? []), ...change.calls] } : {}),
+			...(change.agents
+				? { agents: [...(manifest.agents ?? []), ...change.agents] as ManifestV4['agents'] }
+				: {}),
+		};
+		await writeFile(manifestPath, `${JSON.stringify(updated, null, '\t')}\n`);
+		return dir;
+	};
+	const tallyPkg = await overlayApp('tally');
+	const checklistPkg = await overlayApp('checklist');
 	const apps = [
 		deploymentEntry('hello', await packApp('hello')),
 		'',
-		deploymentEntry('tally', await packApp('tally')),
+		deploymentEntry('tally', tallyPkg),
 		'',
-		deploymentEntry('checklist', await packApp('checklist')),
+		deploymentEntry('checklist', checklistPkg),
 		'',
 		...mailfixEntryToml(await pack(written.mailfix), [
 			'transport = "http"',
@@ -308,6 +357,22 @@ describe("P5-A1: the slice's scenarios in Chromium, against the built shell", ()
 
 	for (const name of CHROMIUM) {
 		it(`P5-A1: passes ${name}`, async () => {
+			const scenario = readScenario(PHASE_5, `${name}.scenario.yaml`);
+			const opened = await seeded(seedOf(scenario, 'p5-base'));
+			try {
+				const { passed, detail } = await runScenario(scenario, hostOf(opened.page));
+				expect(passed, detail).toBe(true);
+				expect(opened.violations).toEqual([]);
+			} finally {
+				await opened.context.close();
+			}
+		}, 60_000);
+	}
+});
+
+describe("P5-B4: milestone B's bus scenarios in Chromium, against the built shell", () => {
+	for (const name of MILESTONE_B_BUS) {
+		it(`P5-B4: passes ${name}`, async () => {
 			const scenario = readScenario(PHASE_5, `${name}.scenario.yaml`);
 			const opened = await seeded(seedOf(scenario, 'p5-base'));
 			try {

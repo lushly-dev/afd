@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
  * Loam's exit check: `node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 6
- * --milestone m1]`, or `node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> --phase 5
- * --milestone a`. Phase 2's, by default, as below; `--phase 3` is phase 3's local part, after this comment's list.
+ * --milestone m1]`, `node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> --phase 5
+ * --milestone a`, or `node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id>
+ * <loam-plugins run id> --phase 5 --milestone b`. Phase 2's, by default, as below; `--phase 3` is phase 3's local
+ * part, after this comment's list.
  *
  * Step 14 of the phase 2 specification (endpoints/loam/docs/phases/2-scope-projects/spec.md, section 16)
  * runs `loam.yml` and `ci.yml` by `workflow_dispatch` on `main`, which opens every gate, and then this. It
@@ -72,6 +74,14 @@
  * both logs, a row's place or not. Section 16's `budget` rows, and first paint's, are read under D115, as
  * phase 6's are, though no row's place names the budget. loam-exit-check.p5.minimums.json's `a` holds the
  * counts, and while the file says `placeholder` the check fails: step 8 sets them from its manual runs.
+ *
+ * `--phase 5 --milestone b` is milestone B of the phase 5 specification (endpoints/loam/docs/phases/5-copilot/
+ * spec.md, sections 9, 16 and 18), the table's `'5-b'` entry: milestone B is reached when P5-B1 to P5-B10 pass
+ * in their places (`P5-B-opt` is excluded per D149). It takes a fourth id, a manual run of `loam-plugins.yml`
+ * (for P5-B9's Health native app), and holds all four runs to condition 1, on one commit. Condition 3 reads every
+ * `P5-` title in the loam, desktop and plugins logs, a row's place or not. Section 16's `budget` rows are read
+ * under D115, as in milestone A. loam-exit-check.p5.minimums.json's `b` holds its counts, failing closed while
+ * `placeholder` lists `"b"`.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -111,7 +121,7 @@ export const WORKFLOWS = {
 		],
 	},
 	// Phase 6's steps 11 and 12: the desktop suite and installers (specification, 10.7 and 11.3). Read under
-	// `--phase 5 --milestone a` (phase 5's section 18), and by phase 6's exit, step 13 (its section 19).
+	// `--phase 5 --milestone a` and `--milestone b` (phase 5's section 18), and by phase 6's exit, step 13 (its section 19).
 	desktop: {
 		name: 'Loam desktop',
 		file: 'loam-desktop.yml',
@@ -122,6 +132,20 @@ export const WORKFLOWS = {
 			'Desktop on Linux',
 			'Desktop on Windows',
 			'Desktop on macOS',
+		],
+	},
+	// Phase 5's milestone B (`--phase 5 --milestone b`, section 18, D109): the plugins workflow, where Health (P5-B9) runs.
+	plugins: {
+		name: 'Loam plugins',
+		file: 'loam-plugins.yml',
+		jobAliases: { 'Merge queue paths / Merge queue paths': 'Merge queue paths' },
+		jobs: [
+			'Merge queue paths',
+			'Affected plugins',
+			'Mail engine (fmt, clippy, test)',
+			'Mail app (build, typecheck, tests, pack)',
+			'Violet plugin (scenarios, Specimen, pack)',
+			'Health native app (build, parity, axe, pack)',
 		],
 	},
 	// A manual run's matrix (ci.yml): Node 22, 24 and 26. Pull-request-only jobs are skipped on workflow_dispatch.
@@ -181,13 +205,44 @@ export const LOCATIONS = {
 		job: 'Hosted development profile',
 		step: 'Hosted criterion against the development profile',
 	},
-	// Phase 5's section 18: "Kernel units" is the unit step's kernel package, so another package's titles (the
-	// copilot's, the CLI's) cannot stand in for the kernel's.
+	// Phase 5's section 18: per-package unit places in the unit step, so one package's titles cannot stand in for another's.
 	kernelUnits: {
 		label: 'Kernel units',
 		job: LOAM_JOB,
 		step: 'Unit suites with coverage',
 		within: /^endpoints\/loam\/packages\/kernel test: /,
+	},
+	manifestUnits: {
+		label: 'Manifest units',
+		job: LOAM_JOB,
+		step: 'Unit suites with coverage',
+		within: /^endpoints\/loam\/packages\/manifest test: /,
+	},
+	cliUnits: {
+		label: 'CLI units',
+		job: LOAM_JOB,
+		step: 'Unit suites with coverage',
+		within: /^endpoints\/loam\/packages\/cli test: /,
+	},
+	consoleUnits: {
+		label: 'Console units',
+		job: LOAM_JOB,
+		step: 'Unit suites with coverage',
+		within: /^endpoints\/loam\/packages\/console test: /,
+	},
+	// Phase 5's milestone B (P5-B9, D109): Health native app units and browser accessibility suite in `loam-plugins.yml`.
+	healthPlugin: {
+		label: 'Health plugin units',
+		workflow: 'plugins',
+		job: 'Health native app (build, parity, axe, pack)',
+		step: 'Unit, parity, and manifest tests',
+	},
+	healthPluginBrowser: {
+		label: 'Health plugin browser',
+		workflow: 'plugins',
+		job: 'Health native app (build, parity, axe, pack)',
+		step: 'Browser accessibility tests (light, dark, high contrast)',
+		silent: 'the Health browser accessibility suite printed no result the check can read',
 	},
 	// Phase 5's desktop suite, in `loam-desktop.yml`'s run and log (`workflow`): both jobs run a step of one
 	// name, so a place names its job too. `silent` is what a step that printed no Vitest result line says.
@@ -419,6 +474,23 @@ export const P5_A_ROWS = [
 	// Linux alone: vitest.desktop.config.ts leaves `test/mail.test.ts` out on Windows, where the engine's
 	// `test-world` is refused (the mail plugin's specification, 12.4).
 	{ row: 'A9', in: ['desktopLinux'] },
+];
+
+/**
+ * Milestone B's rows: section 18 of endpoints/loam/docs/phases/5-copilot/spec.md (`P5-B1` to `P5-B10`; `P5-B-opt`
+ * is excluded per D149). Change a row here only with its spec row.
+ */
+export const P5_B_ROWS = [
+	{ row: 'B1', in: ['kernelUnits', 'manifestUnits'] },
+	{ row: 'B2', in: ['kernelUnits', 'chromium'] },
+	{ row: 'B3', in: ['kernelUnits', 'chromium'] },
+	{ row: 'B4', in: ['kernelUnits', 'chromium'] },
+	{ row: 'B5', in: ['kernelUnits', 'manifestUnits', 'chromium'] },
+	{ row: 'B6', in: ['kernelUnits', 'chromium'] },
+	{ row: 'B7', in: ['cliUnits', 'manifestUnits', 'kernelUnits'] },
+	{ row: 'B8', in: ['consoleUnits', 'kernelUnits', 'chromium', 'desktopLinux', 'desktopWindows'] },
+	{ row: 'B9', in: ['healthPlugin', 'healthPluginBrowser'] },
+	{ row: 'B10', in: ['kernelUnits', 'chromium'] },
 ];
 
 /**
@@ -818,6 +890,18 @@ export const PHASES = {
 		desktop: true,
 		line: {},
 	},
+	// Milestone B reads the desktop and plugins runs too (`desktop`, `plugins`), with P5-B-opt excluded (D149).
+	'5-b': {
+		prefix: 'P5',
+		rows: P5_B_ROWS,
+		minimumsFile: P5_MINIMUMS_FILE,
+		minimumsKey: 'b',
+		budgetRows: P5_BUDGET_ROWS,
+		budgetLine: "Section 16's bundle rows",
+		desktop: true,
+		plugins: true,
+		line: {},
+	},
 };
 
 /** A phase's minimums as its file records them (`file`, its committed one by default): the whole file's, or its milestone's object. */
@@ -891,16 +975,27 @@ function resultLines(log, location) {
  */
 function checkPhase(
 	id,
-	{ log, desktopLog, minimumsOf, fileOf = (phase) => PHASES[phase].minimumsFile, reused = false }
+	{
+		log,
+		desktopLog,
+		pluginsLog,
+		minimumsOf,
+		fileOf = (phase) => PHASES[phase].minimumsFile,
+		reused = false,
+	}
 ) {
 	const { prefix, budgetRows, budgetLine } = PHASES[id];
 	const minimumsFile = fileOf(id);
 	const rows = rowsOf(id, reused);
 	const line = reused ? PHASES[id].line : { ...PHASES[id].line, ...PHASES[id].ownLine };
-	const titles = titlesOf(
-		desktopLog === undefined ? { loam: log } : { loam: log, desktop: desktopLog },
-		prefix
-	).filter((title) => !(reused && ranOnlyInOwnPlaces(id, title)));
+	const logs = {
+		loam: log,
+		...(desktopLog === undefined ? {} : { desktop: desktopLog }),
+		...(pluginsLog === undefined ? {} : { plugins: pluginsLog }),
+	};
+	const titles = titlesOf(logs, prefix).filter(
+		(title) => !(reused && ranOnlyInOwnPlaces(id, title))
+	);
 	const titleIssues = titleProblems(titles, prefix);
 	// D115: a ceiling is the one the budget script holds, so phase 2's figures are read only as itself.
 	const budget = budgetRows
@@ -915,7 +1010,14 @@ function checkPhase(
 	const observed = {};
 	for (const { row, in: places, reuse } of rows) {
 		if (reuse) {
-			const inner = checkPhase(reuse, { log, desktopLog, minimumsOf, fileOf, reused: true });
+			const inner = checkPhase(reuse, {
+				log,
+				desktopLog,
+				pluginsLog,
+				minimumsOf,
+				fileOf,
+				reused: true,
+			});
 			titleIssues.push(...inner.titleIssues);
 			nested.push(...inner.problems.map((problem) => `${prefix}-${row}: ${problem}`));
 			report.push(
@@ -973,8 +1075,10 @@ export function checkExit({
 	loam,
 	ci,
 	desktop,
+	plugins,
 	log,
 	desktopLog,
+	pluginsLog,
 	phase = 2,
 	minimums,
 	phase2Minimums,
@@ -990,6 +1094,7 @@ export function checkExit({
 		);
 	}
 	const readsDesktop = PHASES[phase].desktop === true;
+	const readsPlugins = PHASES[phase].plugins === true;
 	const given = { ...minimumsByPhase };
 	if (phase2Minimums !== undefined) given[2] = phase2Minimums;
 	if (minimums !== undefined) given[phase] = minimums;
@@ -1003,11 +1108,17 @@ export function checkExit({
 		...checkRun(ci, WORKFLOWS.ci, { allowRerun }),
 	];
 	const withDesktop = readsDesktop && desktop !== undefined && desktopLog !== undefined;
+	const withPlugins = readsPlugins && plugins !== undefined && pluginsLog !== undefined;
 	if (readsDesktop && !withDesktop)
 		problems.push(
-			`phase ${phase} reads three runs: no ${WORKFLOWS.desktop.file} run and log were given, the third id`
+			`phase ${phase} reads ${readsPlugins ? 'four' : 'three'} runs: no ${WORKFLOWS.desktop.file} run and log were given, the third id`
+		);
+	if (readsPlugins && !withPlugins)
+		problems.push(
+			`phase ${phase} reads four runs: no ${WORKFLOWS.plugins.file} run and log were given, the fourth id`
 		);
 	if (withDesktop) problems.push(...checkRun(desktop, WORKFLOWS.desktop, { allowRerun }));
+	if (withPlugins) problems.push(...checkRun(plugins, WORKFLOWS.plugins, { allowRerun }));
 	if (loam.headSha !== ci.headSha)
 		problems.push(
 			`the runs are of different commits: loam.yml ${loam.headSha}, ci.yml ${ci.headSha}`
@@ -1015,6 +1126,10 @@ export function checkExit({
 	if (withDesktop && desktop.headSha !== loam.headSha)
 		problems.push(
 			`the runs are of different commits: loam.yml ${loam.headSha}, ${WORKFLOWS.desktop.file} ${desktop.headSha}`
+		);
+	if (withPlugins && plugins.headSha !== loam.headSha)
+		problems.push(
+			`the runs are of different commits: loam.yml ${loam.headSha}, ${WORKFLOWS.plugins.file} ${plugins.headSha}`
 		);
 	// Each phase read from its minimums file (its committed one unless `minimumsFiles` names another), a reused one
 	// included: one holding placeholders fails.
@@ -1030,33 +1145,41 @@ export function checkExit({
 
 	const resolvedLog = resolveLogSteps(log, loam);
 	const resolvedDesktopLog = withDesktop ? resolveLogSteps(desktopLog, desktop) : undefined;
+	const resolvedPluginsLog = withPlugins ? resolveLogSteps(pluginsLog, plugins) : undefined;
+	const runsByWorkflow = {
+		loam: { run: loam, log: resolvedLog, workflow: WORKFLOWS.loam },
+		...(withDesktop
+			? { desktop: { run: desktop, log: resolvedDesktopLog, workflow: WORKFLOWS.desktop } }
+			: {}),
+		...(withPlugins
+			? { plugins: { run: plugins, log: resolvedPluginsLog, workflow: WORKFLOWS.plugins } }
+			: {}),
+	};
 	for (const key of new Set(placesOf(phase))) {
 		const location = LOCATIONS[key];
-		if (location.workflow !== 'desktop') {
-			problems.push(...checkStep(loam, location));
-			continue;
-		}
-		if (!withDesktop) continue;
-		const stepProblems = checkStep(desktop, location);
+		const entry = runsByWorkflow[location.workflow ?? 'loam'];
+		if (!entry) continue;
+		const stepProblems = checkStep(entry.run, location);
 		problems.push(...stepProblems);
 		// A step that ran, passed and printed nothing the check reads: said once, naming why, before its rows'
 		// counts. A missing job is condition 1's, and a missing or failed step `checkStep`'s.
-		const ran = desktop.jobs.some((entry) => entry.name === location.job);
+		const ran = entry.run.jobs.some((job) => job.name === location.job);
 		// Only a Vitest step says why it would be silent; a location of another kind is read as its rows say.
 		if (
 			location.silent &&
 			ran &&
 			stepProblems.length === 0 &&
-			resultLines(resolvedDesktopLog, location) === 0
+			resultLines(entry.log, location) === 0
 		)
 			problems.push(
-				`${location.label}: step "${location.step}" of ${WORKFLOWS.desktop.file}'s "${location.job}" printed no Vitest result line; ${location.silent}`
+				`${location.label}: step "${location.step}" of ${entry.workflow.file}'s "${location.job}" printed no Vitest result line; ${location.silent}`
 			);
 	}
 
 	const own = checkPhase(phase, {
 		log: resolvedLog,
 		desktopLog: resolvedDesktopLog,
+		pluginsLog: resolvedPluginsLog,
 		minimumsOf,
 		fileOf,
 	});
@@ -1073,6 +1196,7 @@ export function checkExit({
 			header(loam, WORKFLOWS.loam),
 			header(ci, WORKFLOWS.ci),
 			...(withDesktop ? [header(desktop, WORKFLOWS.desktop)] : []),
+			...(withPlugins ? [header(plugins, WORKFLOWS.plugins)] : []),
 			...report,
 		],
 	};
@@ -1099,8 +1223,8 @@ export function fetchRun(id) {
 	return { ...run, path: api.path.replace(/@.*$/, ''), repository: api.repository };
 }
 
-/** The runs and their logs: the desktop run's only when its id is given, as the third. */
-export function fetchRuns(loamId, ciId, desktopId) {
+/** The runs and their logs: desktop as the third id when given, plugins as the fourth when given. */
+export function fetchRuns(loamId, ciId, desktopId, pluginsId) {
 	return {
 		loam: fetchRun(loamId),
 		ci: fetchRun(ciId),
@@ -1111,21 +1235,29 @@ export function fetchRuns(loamId, ciId, desktopId) {
 					desktop: fetchRun(desktopId),
 					desktopLog: gh(['run', 'view', desktopId, '--repo', REPOSITORY, '--log']),
 				}),
+		...(pluginsId === undefined
+			? {}
+			: {
+					plugins: fetchRun(pluginsId),
+					pluginsLog: gh(['run', 'view', pluginsId, '--repo', REPOSITORY, '--log']),
+				}),
 	};
 }
 
 const USAGE = [
 	'usage: node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 6 --milestone m1] [--allow-rerun] [--print-minimums]',
 	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> --phase 5 --milestone a [--allow-rerun] [--print-minimums]',
+	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> <loam-plugins run id> --phase 5 --milestone b [--allow-rerun] [--print-minimums]',
 ].join('\n');
 
 /** Each phase's milestones the check has rows for; a phase listed here is read only by one of them. */
-export const PHASE_MILESTONES = { 5: ['a'], 6: ['m1'] };
+export const PHASE_MILESTONES = { 5: ['a', 'b'], 6: ['m1'] };
 
 /**
- * The arguments, or null when they are not the usage's: two run ids, or three for a phase that reads the
- * desktop run, and each flag at most once; `--milestone` only with `--phase 5` or `6`, each of which needs one
- * of its own until its exit is written. A milestone is the table's `'<phase>-<milestone>'`.
+ * The arguments, or null when they are not the usage's: two run ids, three for a phase that reads the
+ * desktop run, or four for one that also reads the plugins run, and each flag at most once; `--milestone`
+ * only with `--phase 5` or `6`, each of which needs one of its own until its exit is written. A milestone
+ * is the table's `'<phase>-<milestone>'`.
  */
 export function parseArgs(argv) {
 	// Each flag's value is read where the flag stands in `argv`, before anything is removed, so one flag
@@ -1155,7 +1287,8 @@ export function parseArgs(argv) {
 	const args = rest.filter((arg) => !arg.startsWith('--'));
 	const flags = rest.filter((arg) => arg.startsWith('--'));
 	const unknown = flags.filter((flag) => !['--allow-rerun', '--print-minimums'].includes(flag));
-	const ids = PHASES[phase].desktop === true ? 3 : 2;
+	const ids =
+		2 + (PHASES[phase].desktop === true ? 1 : 0) + (PHASES[phase].plugins === true ? 1 : 0);
 	if (args.length !== ids || args.some((arg) => !/^\d+$/.test(arg)) || unknown.length > 0)
 		return null;
 	if (new Set(flags).size !== flags.length) return null;

@@ -658,7 +658,7 @@ describe('P5-B5: direct copilot-delegate admission, surface and scoping (9.5)', 
 	});
 });
 
-describe('P5-B5 & T39: host-owned child capability, parent pause, depth=1, isolation and sanitization', () => {
+describe('P5-B5 (T39): host-owned child capability, parent pause, depth=1, isolation and sanitization', () => {
 	it('pauses parent agent/model ports while child is active and refuses nested delegate-begin with DELEGATION_DEPTH_EXCEEDED', async () => {
 		const launched: RuntimePortsV1[] = [];
 		const h = await createHarness({
@@ -922,7 +922,7 @@ describe('P5-B5: budget clamping across all 5 dimensions and copilot.turn.delega
 	});
 });
 
-describe('P5-B5 & T39: bidirectional taint flow and atomic persistence (9.5)', () => {
+describe('P5-B5 (T39): bidirectional taint flow and atomic persistence (9.5)', () => {
 	it('propagates taint Specialist -> Parent atomically with nonce-framed output, and Parent -> Specialist with mandatory framing', async () => {
 		const h = await createHarness({
 			scripts: {
@@ -1185,7 +1185,7 @@ describe('P5-B5: waiting & continuation on delegated confirmations (9.5)', () =>
 	});
 });
 
-describe('P5-B5 & T41: agent-member delegation and live revocation across all 6 mutators (#2772, D179)', () => {
+describe('P5-B5 (T41): agent-member delegation and live revocation across all 6 mutators (#2772, D179)', () => {
 	it('enforces admission, executes as the agent member actor, injects nonce-framed workspace guidance, and enforces oracle parity', async () => {
 		const h = await createHarness({
 			scripts: {

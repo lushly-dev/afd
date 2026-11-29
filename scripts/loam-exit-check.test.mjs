@@ -25,6 +25,7 @@ import {
 	P4_MINIMUMS_FILE,
 	P4_ROWS,
 	P5_A_ROWS,
+	P5_B_ROWS,
 	P5_BUDGET_ROWS,
 	P5_MINIMUMS_FILE,
 	P6_BUDGET_ROWS,
@@ -405,7 +406,7 @@ test("P6-E8: the desktop workflow's jobs are loam-desktop.yml's, by name", () =>
 	assert.match(desktop, /^ {6}- name: Desktop suite under tauri-driver$/m);
 });
 
-test("P2-E14: the jobs and steps the check reads are loam.yml's, loam-desktop.yml's and ci.yml's", () => {
+test("P2-E14: the jobs and steps the check reads are loam.yml's, loam-desktop.yml's, loam-plugins.yml's and ci.yml's", () => {
 	const jobsOf = (file) => {
 		const text = readFileSync(join(root, '.github/workflows', file), 'utf8');
 		return text
@@ -423,16 +424,21 @@ test("P2-E14: the jobs and steps the check reads are loam.yml's, loam-desktop.ym
 		WORKFLOWS.loam.jobs
 	);
 	const desktopJobs = jobsOf(WORKFLOWS.desktop.file);
-	// Every place, in the workflow it names: a desktop place is a job and step of loam-desktop.yml.
+	const pluginsJobs = jobsOf(WORKFLOWS.plugins.file);
+	assert.deepEqual(
+		pluginsJobs.map((entry) => entry.name),
+		WORKFLOWS.plugins.jobs
+	);
+	const byWorkflow = { loam: jobs, desktop: desktopJobs, plugins: pluginsJobs };
+	// Every place, in the workflow it names: a desktop place is loam-desktop.yml's, a plugins place loam-plugins.yml's.
 	const workflows = new Set();
 	for (const location of Object.values(LOCATIONS)) {
-		workflows.add(location.workflow ?? 'loam');
-		const owner = (location.workflow === 'desktop' ? desktopJobs : jobs).find(
-			(entry) => entry.name === location.job
-		);
+		const wf = location.workflow ?? 'loam';
+		workflows.add(wf);
+		const owner = byWorkflow[wf].find((entry) => entry.name === location.job);
 		assert.ok(owner?.steps.includes(location.step), `${location.job}: ${location.step}`);
 	}
-	assert.deepEqual([...workflows].sort(), ['desktop', 'loam']);
+	assert.deepEqual([...workflows].sort(), ['desktop', 'loam', 'plugins']);
 	const ci = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
 	assert.match(ci, /^ {4}name: TypeScript \(Node \$\{\{ matrix\.node-version \}\}\)$/m);
 	const manual = /workflow_dispatch'\)\n\s+&& '(\[[^']+\])'/.exec(ci)?.[1];
@@ -1416,9 +1422,11 @@ test('Milestone A: all green passes, each row counted in its places, each in its
 });
 
 test("Milestone A: the committed minimums are a manual run's counts, one for each row's every place", () => {
-	const { a, ...others } = readMinimums(P5_MINIMUMS_FILE);
+	const { a, b, ...others } = readMinimums(P5_MINIMUMS_FILE);
 	assert.deepEqual(Object.keys(others), []);
+	assert.ok(b && typeof b === 'object');
 	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'a'), false);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), true);
 	for (const { row, in: places } of P5_A_ROWS)
 		for (const key of places) assert.ok(a[row]?.[key] >= 1, `P5-${row} ${key}: ${a[row]?.[key]}`);
 	assert.deepEqual(
@@ -1514,10 +1522,11 @@ test('Milestone A: the arguments are three run ids with `--phase 5 --milestone a
 		['1', '2', '--phase', '5', '--milestone', 'a'],
 		['1', '2', '3', '4', '--phase', '5', '--milestone', 'a'],
 		['1', '2', 'x', '--phase', '5', '--milestone', 'a'],
-		// Phase 5 only by a milestone, and only its own.
+		// Phase 5 only by a milestone, and only its own (milestone b requires 4 ids, not 3).
 		['1', '2', '3', '--phase', '5'],
 		['1', '2', '3', '--phase', '5', '--milestone', 'm1'],
 		['1', '2', '3', '--phase', '5', '--milestone', 'b'],
+		['1', '2', '3', '4', '--phase', '5', '--milestone', 'c'],
 		['1', '2', '--phase', '6', '--milestone', 'a'],
 		['1', '2', '3', '--milestone', 'a'],
 		['1', '2', '3', '--phase', '5', '--milestone', 'a', '--milestone', 'a'],
@@ -1528,7 +1537,7 @@ test('Milestone A: the arguments are three run ids with `--phase 5 --milestone a
 	assert.equal(parseArgs(['1', '2', '3']), null);
 	assert.throws(
 		() => checkExit({ ...p5(), phase: 5 }),
-		/no rows for phase 5; phase 5 takes --milestone a/
+		/no rows for phase 5; phase 5 takes --milestone a\|b/
 	);
 });
 
@@ -1826,4 +1835,391 @@ test("Milestone A: the row table is section 18's Place column, and the Place col
 	);
 	// And the milestone's line: the check gains `--phase 5 --milestone a`, with phase 6's shape of file.
 	assert.match(spec, /`scripts\/loam-exit-check\.mjs` gains `--phase 5 --milestone a\|b\|c`/);
+});
+
+// Phase 5's milestone B (`--phase 5 --milestone b`), over four runs on one commit: loam, ci, desktop, and plugins.
+const HEALTH_JOB = LOCATIONS.healthPlugin.job;
+const HEALTH_STEP = LOCATIONS.healthPlugin.step;
+const HEALTH_BROWSER_STEP = LOCATIONS.healthPluginBrowser.step;
+const pkgUnit = (pkg, text) =>
+	line(LOCATIONS.units, `endpoints/loam/packages/${pkg} test: ${text}`);
+const p5bPluginsRun = () => ({
+	databaseId: 42700000004,
+	repository: 'lushly-dev/afd',
+	path: '.github/workflows/loam-plugins.yml',
+	workflowName: 'Loam plugins',
+	event: 'workflow_dispatch',
+	headBranch: 'main',
+	headSha: '0123456789abcdef0123456789abcdef01234567',
+	status: 'completed',
+	conclusion: 'success',
+	attempt: 1,
+	url: 'https://github.com/lushly-dev/afd/actions/runs/42700000004',
+	jobs: WORKFLOWS.plugins.jobs.map((name) => ({
+		name,
+		status: 'completed',
+		conclusion: 'success',
+		steps:
+			name === HEALTH_JOB
+				? [
+						{ name: 'Typecheck', conclusion: 'success' },
+						{ name: HEALTH_STEP, conclusion: 'success' },
+						{ name: HEALTH_BROWSER_STEP, conclusion: 'success' },
+						{ name: 'Pack app', conclusion: 'success' },
+					]
+				: [{ name: 'Run', conclusion: 'success' }],
+	})),
+});
+const p5bMinimums = () =>
+	Object.fromEntries(
+		P5_B_ROWS.map(({ row, in: places }) => [
+			row,
+			Object.fromEntries(places.map((place) => [place, 1])),
+		])
+	);
+const p5b = () => {
+	const base = p5();
+	const loamLines = [
+		pkgUnit('kernel', '✓ src/apps/app-calls.test.ts > P5-B1: runs granted calls 2ms'),
+		pkgUnit('manifest', '✓ src/version-three.test.ts > P5-B1: reads expose.apps 1ms'),
+		pkgUnit('kernel', '✓ src/late/events.test.ts > P5-B2: projects events 2ms'),
+		line(LOCATIONS.chromium, '   ✓ test/browser/apps/bus.test.ts > P5-B2: wakes surfaces 5ms'),
+		pkgUnit('kernel', '✓ src/late/shell-open.test.ts > P5-B3: opens targets 2ms'),
+		line(
+			LOCATIONS.chromium,
+			'   ✓ test/browser/apps/mounted-view.test.ts > P5-B3: mounted view slot 5ms'
+		),
+		pkgUnit('kernel', '✓ src/scenarios.test.ts > P5-B4: passes app-call-needs-grant 5ms'),
+		line(
+			LOCATIONS.chromium,
+			'   ✓ test/browser/scenarios.test.ts > P5-B4: passes bus scenario 5ms'
+		),
+		pkgUnit('kernel', '✓ src/copilot/delegations.test.ts > P5-B5 (T39): specialist budgets 3ms'),
+		pkgUnit('manifest', '✓ src/version-four.test.ts > P5-B5: validates agents[] 1ms'),
+		line(
+			LOCATIONS.chromium,
+			'   ✓ test/browser/copilot-cards.test.ts > P5-B5: confirmation groups 5ms'
+		),
+		pkgUnit('kernel', '✓ src/copilot/delegations.test.ts > P5-B6: provider swap 3ms'),
+		line(
+			LOCATIONS.chromium,
+			'   ✓ test/browser/copilot.test.ts > P5-B6: provider swap in Chromium 5ms'
+		),
+		pkgUnit('cli', '✓ src/pack-check.test.ts > P5-B7: loam pack check CLI > validates pack 2ms'),
+		pkgUnit('manifest', '✓ src/read-pack.test.ts > P5-B7: deployment.v5.json 2ms'),
+		pkgUnit('kernel', '✓ src/late/packs.test.ts > P5-B7 (T42): Agent packs in the kernel 3ms'),
+		pkgUnit('console', '✓ src/capabilities.test.ts > P5-B8: capabilities and views 2ms'),
+		pkgUnit('kernel', '✓ src/apps/plain-mcp.test.ts > P5-B8 (T43): plain-MCP discovery 2ms'),
+		line(
+			LOCATIONS.chromium,
+			'   ✓ test/browser/apps/console-violet.test.ts > P5-B8: stock Violet 5ms'
+		),
+		pkgUnit('kernel', '✓ src/late/runs.test.ts > P5-B10: run-list and run-share 2ms'),
+		line(LOCATIONS.chromium, '   ✓ test/browser/runs.test.ts > P5-B10: runs in Chromium 5ms'),
+	].join('\n');
+	let desktopLog = withSuiteLine(
+		base,
+		'Desktop on Linux',
+		` ${E}[32m✓${E}[39m test/violet-stdio.test.ts > P5-B8: stock Violet over desktop stdio transport 10ms`
+	);
+	desktopLog = withSuiteLine(
+		{ ...base, desktopLog },
+		'Desktop on Windows',
+		` ${E}[32m✓${E}[39m test/violet-stdio.test.ts > P5-B8: stock Violet over desktop stdio transport 10ms`
+	);
+	const pluginsLog = [
+		line(
+			LOCATIONS.healthPlugin,
+			` ${E}[32m✓${E}[39m test/parity.test.ts > P5-B9: Health report-1.3 contract parity > matches schema 4ms`
+		),
+		line(
+			LOCATIONS.healthPluginBrowser,
+			` ${E}[32m✓${E}[39m test/browser/accessibility.test.ts > P5-B9: health-dashboard-main browser accessibility and AFD command wiring > passes axe with zero violations when empty in light theme 45ms`
+		),
+	].join('\n');
+	return {
+		loam: base.loam,
+		ci: base.ci,
+		desktop: base.desktop,
+		plugins: p5bPluginsRun(),
+		log: `${base.log}\n${loamLines}\n`,
+		desktopLog,
+		pluginsLog,
+		phase: '5-b',
+		minimums: p5bMinimums(),
+	};
+};
+
+test('Milestone B: all green passes across all four runs, counting P5-B1 to P5-B10 in every place', () => {
+	const { problems, report, observed } = checkExit(p5b());
+	assert.deepEqual(problems, []);
+	assert.match(
+		report[4],
+		/^loam-plugins\.yml run 42700000004, attempt 1 \(workflow_dispatch on main at 01234567\), https:\/\/github\.com\/lushly-dev\/afd\/actions\/runs\/42700000004: .*Health native app \(build, parity, axe, pack\) success$/
+	);
+	assert.deepEqual(report.slice(5), [
+		'P5-B1: Kernel units 1; Manifest units 1',
+		'P5-B2: Kernel units 1; Chromium 1',
+		'P5-B3: Kernel units 1; Chromium 1',
+		'P5-B4: Kernel units 1; Chromium 1',
+		'P5-B5: Kernel units 1; Manifest units 1; Chromium 1',
+		'P5-B6: Kernel units 1; Chromium 1',
+		'P5-B7: CLI units 1; Manifest units 1; Kernel units 1',
+		'P5-B8: Console units 1; Kernel units 1; Chromium 1; Desktop on Linux 1; Desktop on Windows 1',
+		'P5-B9: Health plugin units 1; Health plugin browser 1',
+		'P5-B10: Kernel units 1; Chromium 1',
+		"Section 16's bundle rows: Bundle budget JavaScript, minified 345700 of 346000, JavaScript, gzip 102898 of 103600, The `copilot-panel` chunk 66021 of 72800, The copilot runtime for `anthropic` and `test`, gzip 95985 of 120000, The copilot runtime for the OpenAI kinds 95847 of 120000",
+	]);
+	assert.deepEqual(observed, p5b().minimums);
+	// Milestone A still reads three runs and never emits loam-plugins.yml.
+	assert.ok(!checkExit(p5()).report.some((entry) => entry.startsWith('loam-plugins.yml')));
+});
+
+test('Milestone B: the arguments are four run ids with `--phase 5 --milestone b`, preserving milestone a at three', () => {
+	assert.deepEqual(
+		parseArgs(['--phase', '5', '--milestone', 'b', '1', '2', '3', '4', '--print-minimums']),
+		{
+			ids: ['1', '2', '3', '4'],
+			phase: '5-b',
+			allowRerun: false,
+			printMinimums: true,
+		}
+	);
+	assert.deepEqual(
+		parseArgs(['1', '2', '3', '4', '--phase', '5', '--milestone', 'b', '--allow-rerun']),
+		{
+			ids: ['1', '2', '3', '4'],
+			phase: '5-b',
+			allowRerun: true,
+			printMinimums: false,
+		}
+	);
+	for (const argv of [
+		['1', '2', '--phase', '5', '--milestone', 'b'],
+		['1', '2', '3', '--phase', '5', '--milestone', 'b'],
+		['1', '2', '3', '4', '5', '--phase', '5', '--milestone', 'b'],
+		['1', '2', '3', 'x', '--phase', '5', '--milestone', 'b'],
+		['1', '2', '3', '4', '--phase', '5', '--milestone', 'b', '--milestone', 'b'],
+		['1', '2', '3', '4', '--phase', '6', '--milestone', 'b'],
+		// Milestone A remains 3 ids, never 4.
+		['1', '2', '3', '4', '--phase', '5', '--milestone', 'a'],
+	])
+		assert.equal(parseArgs(argv), null, argv.join(' '));
+	assert.deepEqual(parseArgs(['1', '2', '3', '--phase', '5', '--milestone', 'a']), {
+		ids: ['1', '2', '3'],
+		phase: '5-a',
+		allowRerun: false,
+		printMinimums: false,
+	});
+});
+
+test('Milestone B: the plugins run is held to condition 1, commit match, queue alias, and Health step', () => {
+	// Missing 4th run or log fails closed.
+	const { plugins: _, ...noPlugins } = p5b();
+	assert.equal(
+		problemsOf(noPlugins)[0],
+		'phase 5-b reads four runs: no loam-plugins.yml run and log were given, the fourth id'
+	);
+	const { pluginsLog: __, ...noPluginsLog } = p5b();
+	assert.equal(problemsOf(noPluginsLog)[0], problemsOf(noPlugins)[0]);
+
+	// Missing 3rd run (desktop) on 5-b names four runs too.
+	const { desktop: ___, ...noDesktop } = p5b();
+	assert.equal(
+		problemsOf(noDesktop)[0],
+		'phase 5-b reads four runs: no loam-desktop.yml run and log were given, the third id'
+	);
+
+	// Commit mismatch fails.
+	const mismatch = p5b();
+	mismatch.plugins.headSha = 'f'.repeat(40);
+	assert.deepEqual(problemsOf(mismatch), [
+		`the runs are of different commits: loam.yml ${'0123456789abcdef'.repeat(2)}01234567, loam-plugins.yml ${'f'.repeat(40)}`,
+	]);
+
+	// Missing or failed job in loam-plugins.yml fails.
+	const missingJob = p5b();
+	missingJob.plugins.jobs = missingJob.plugins.jobs.filter(
+		(entry) => entry.name !== 'Violet plugin (scenarios, Specimen, pack)'
+	);
+	assert.deepEqual(problemsOf(missingJob), [
+		'loam-plugins.yml run 42700000004: job "Violet plugin (scenarios, Specimen, pack)" is missing',
+	]);
+
+	const failedJob = p5b();
+	job(failedJob.plugins, 'Mail engine (fmt, clippy, test)').conclusion = 'failure';
+	assert.deepEqual(problemsOf(failedJob), [
+		'loam-plugins.yml run 42700000004: job "Mail engine (fmt, clippy, test)" is failure, not success',
+	]);
+
+	// Reusable queue alias is accepted.
+	const aliased = p5b();
+	aliased.plugins.jobs[0].name = 'Merge queue paths / Merge queue paths';
+	assert.deepEqual(problemsOf(aliased), []);
+
+	// Missing or failed Health unit or browser accessibility steps fail.
+	const badStep = p5b();
+	job(badStep.plugins, HEALTH_JOB).steps.find((entry) => entry.name === HEALTH_STEP).conclusion =
+		'skipped';
+	assert.deepEqual(problemsOf(badStep), [
+		`Health plugin units: step "${HEALTH_STEP}" is skipped, not success`,
+	]);
+
+	const skippedBrowserStep = p5b();
+	job(skippedBrowserStep.plugins, HEALTH_JOB).steps.find(
+		(entry) => entry.name === HEALTH_BROWSER_STEP
+	).conclusion = 'skipped';
+	assert.deepEqual(problemsOf(skippedBrowserStep), [
+		`Health plugin browser: step "${HEALTH_BROWSER_STEP}" is skipped, not success`,
+	]);
+
+	const failedBrowserStep = p5b();
+	job(failedBrowserStep.plugins, HEALTH_JOB).steps.find(
+		(entry) => entry.name === HEALTH_BROWSER_STEP
+	).conclusion = 'failure';
+	assert.deepEqual(problemsOf(failedBrowserStep), [
+		`Health plugin browser: step "${HEALTH_BROWSER_STEP}" is failure, not success`,
+	]);
+});
+
+test('Milestone B: per-package unit places and plugins run isolate titles, Health browser axe fails closed, and condition 3 checks pluginsLog while excluding P5-B-opt', () => {
+	// Moving a manifest title to kernel does not count for manifestUnits.
+	const wrongPkg = p5b();
+	wrongPkg.log = wrongPkg.log.replace(
+		'endpoints/loam/packages/manifest test: ✓ src/version-three.test.ts',
+		'endpoints/loam/packages/kernel test: ✓ src/version-three.test.ts'
+	);
+	assert.deepEqual(problemsOf(wrongPkg), [
+		'P5-B1: no passing title in Manifest units ("Build, unit and Chromium", step "Unit suites with coverage")',
+	]);
+
+	// Moving a P5-B9 unit title from pluginsLog into loam log does not count for healthPlugin.
+	const wrongRun = p5b();
+	const [unitLine, browserLine] = wrongRun.pluginsLog.split('\n');
+	wrongRun.log += `${unitLine}\n`;
+	wrongRun.pluginsLog = browserLine;
+	assert.deepEqual(problemsOf(wrongRun), [
+		`P5-B9: no passing title in Health plugin units ("${HEALTH_JOB}", step "${HEALTH_STEP}")`,
+	]);
+
+	// Dropping Health browser axe output altogether triggers both the silent-step check and missing P5-B9 browser title.
+	const silentBrowser = p5b();
+	silentBrowser.pluginsLog = unitLine;
+	assert.deepEqual(problemsOf(silentBrowser), [
+		`Health plugin browser: step "${HEALTH_BROWSER_STEP}" of loam-plugins.yml's "${HEALTH_JOB}" printed no Vitest result line; ${LOCATIONS.healthPluginBrowser.silent}`,
+		`P5-B9: no passing title in Health plugin browser ("${HEALTH_JOB}", step "${HEALTH_BROWSER_STEP}")`,
+	]);
+
+	// Moving P5-B9 browser axe titles to the unit step (while leaving another Vitest result line in the browser step)
+	// fails P5-B9 in Health plugin browser without firing the silent-step error.
+	const movedBrowser = p5b();
+	movedBrowser.pluginsLog = [
+		unitLine,
+		browserLine.replace(`\t${HEALTH_BROWSER_STEP}\t`, `\t${HEALTH_STEP}\t`),
+		line(LOCATIONS.healthPluginBrowser, ' ✓ test/browser/smoke.test.ts > harness boots 10ms'),
+	].join('\n');
+	assert.deepEqual(problemsOf(movedBrowser), [
+		`P5-B9: no passing title in Health plugin browser ("${HEALTH_JOB}", step "${HEALTH_BROWSER_STEP}")`,
+	]);
+
+	// A failed or skipped P5 title in pluginsLog fails condition 3 (in either Health step).
+	const badPluginTitle = p5b();
+	badPluginTitle.pluginsLog += `\n${line(LOCATIONS.healthPlugin, ' ↓ test/app.test.ts > P5-B9: skipped health test')}`;
+	badPluginTitle.pluginsLog += `\n${line(LOCATIONS.healthPluginBrowser, ' × test/browser/accessibility.test.ts > P5-B9: axe dark theme 20ms')}`;
+	assert.deepEqual(problemsOf(badPluginTitle), [
+		`P5-B9 is marked skip in "${HEALTH_JOB}", step "${HEALTH_STEP}": ↓ test/app.test.ts > P5-B9: skipped health test`,
+		`P5-B9 is marked fail in "${HEALTH_JOB}", step "${HEALTH_BROWSER_STEP}": × test/browser/accessibility.test.ts > P5-B9: axe dark theme 20ms`,
+	]);
+
+	// P5-B-opt is excluded per D149: not in P5_B_ROWS, and even a skipped P5-B-opt title is ignored by condition 3.
+	assert.ok(!P5_B_ROWS.some(({ row }) => /opt/i.test(row)));
+	const withOpt = p5b();
+	withOpt.log += `${line(LOCATIONS.chromium, '   ↓ test/browser/webmcp.test.ts > P5-B-opt: optional WebMCP projection')}\n`;
+	assert.deepEqual(problemsOf(withOpt), []);
+});
+
+test("Milestone B: committed minimums fail closed for 5-b via placeholder ['b'] while 5-a passes, and P5_B_ROWS matches spec Section 18 Place column", () => {
+	const { b } = readMinimums(P5_MINIMUMS_FILE);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), true);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'a'), false);
+	assert.deepEqual(
+		Object.keys(b),
+		P5_B_ROWS.map(({ row }) => row)
+	);
+	assert.deepEqual(
+		Object.fromEntries(Object.entries(b).map(([row, places]) => [row, Object.keys(places)])),
+		Object.fromEntries(P5_B_ROWS.map(({ row, in: places }) => [row, places]))
+	);
+	for (const { row, in: places } of P5_B_ROWS)
+		for (const key of places) assert.ok(b[row]?.[key] >= 1, `P5-${row} ${key}: ${b[row]?.[key]}`);
+	assert.deepEqual(minimumsShape('5-b', { B9: { healthPlugin: 10, healthPluginBrowser: 7 } }), {
+		b: { B9: { healthPlugin: 10, healthPluginBrowser: 7 } },
+	});
+
+	// End-to-end: omitting `minimums` reads committed P5_MINIMUMS_FILE and fails 5-b on placeholder, while 5-a passes
+	// when given committed file counts with `placeholder: ["b"]`.
+	const { minimums: _, ...withoutMinimums } = p5b();
+	assert.deepEqual(problemsOf(withoutMinimums), [
+		`${P5_MINIMUMS_FILE} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`,
+	]);
+
+	// Bidirectional row + per-row Place parity against Section 18 (excluding P5-B-opt) and places table coverage.
+	const spec = readFileSync(join(root, 'endpoints/loam/docs/phases/5-copilot/spec.md'), 'utf8');
+	const rows = spec
+		.split('\n')
+		.filter((entry) => /^\| P5-B\d+ \|/.test(entry))
+		.map((entry) => entry.split(' | '));
+	assert.equal(rows.length, 10);
+	const keyOf = {
+		'Kernel units': 'kernelUnits',
+		'Manifest units': 'manifestUnits',
+		'CLI units': 'cliUnits',
+		'Console units': 'consoleUnits',
+		Chromium: 'chromium',
+		'Desktop on Linux': 'desktopLinux',
+		'Desktop on Windows': 'desktopWindows',
+		'Health plugin units': 'healthPlugin',
+		'Health plugin browser': 'healthPluginBrowser',
+	};
+	const placed = rows.map(([id, , , place]) => [
+		id.slice(5),
+		place
+			.split('; ')
+			.map((name) => keyOf[name.replace(/ \(.*\)$/, '')])
+			.sort(),
+	]);
+	assert.ok(
+		placed.every(([, keys]) => keys.every(Boolean)),
+		JSON.stringify(placed)
+	);
+	assert.deepEqual(
+		P5_B_ROWS.map(({ row, in: places }) => [row, [...places].sort()]),
+		placed
+	);
+	for (const key of [
+		'manifestUnits',
+		'cliUnits',
+		'consoleUnits',
+		'healthPlugin',
+		'healthPluginBrowser',
+	]) {
+		assert.ok(spec.includes(`\`${LOCATIONS[key].step}\``), key);
+		assert.ok(spec.includes(`\`${LOCATIONS[key].job}\``), key);
+	}
+	assert.match(spec, /^\| P5-B-opt \|.*excluded from `--milestone b` exit check/m);
+	for (const [key, pkg] of [
+		['manifestUnits', 'manifest'],
+		['cliUnits', 'cli'],
+		['consoleUnits', 'console'],
+	]) {
+		assert.ok(spec.includes(`\`endpoints/loam/packages/${pkg}\` package`), pkg);
+		assert.ok(
+			LOCATIONS[key].within.test(`endpoints/loam/packages/${pkg} test: ✓ src/a.test.ts > x`),
+			key
+		);
+		assert.ok(
+			!LOCATIONS[key].within.test(`endpoints/loam/packages/${pkg}-x test: ✓ src/a.test.ts > x`),
+			key
+		);
+	}
 });
