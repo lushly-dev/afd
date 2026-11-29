@@ -125,6 +125,9 @@ const bounded = (names) =>
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** A path in git's `/` form. */
+const gitPath = (path) => path.replaceAll('\\', '/');
+
 /** The test's own name in a reader's line: what follows `<binary>: ` for cargo. */
 const testName = (name) => {
 	const at = name.indexOf(': ');
@@ -136,8 +139,9 @@ export function loadFailure(name, rel) {
 	if (/\(the file failed to run\)(?: \[[^\]]*\])?$/.test(name)) return true;
 	// pytest's ERROR row for a file it could not collect names the file alone, with no "::".
 	if (name === rel || name.endsWith(`/${rel}`)) return true;
-	// node:test names a file that would not load by its own path: "<path>:1:1: <path>".
-	const own = new RegExp(`(?:^|/)${escapeRegExp(rel)}:\\d+:\\d+: (?:.*/)?${escapeRegExp(rel)}$`);
+	// node:test names a file that would not load by its own path, at its start: "<path>:1:1:
+	// <path>". A case elsewhere titled with that path is a case.
+	const own = new RegExp(`(?:^|/)${escapeRegExp(rel)}:1:1: (?:.*/)?${escapeRegExp(rel)}$`);
 	return own.test(name);
 }
 
@@ -184,15 +188,16 @@ export function wasThere(title, reviewed) {
  */
 export function classifyFailure(job, reader, { errors = new Set() } = {}) {
 	// A Rust module's added cases are known by name and crate, so only they count; elsewhere a file's.
-	const own = reader.tests.filter((name) =>
-		job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)
-	);
+	const own = reader.tests
+		.map(slashed)
+		.filter((name) => (job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)));
+	const setup = [...errors].map(slashed);
 	const loads = job.cases
 		? []
 		: own.filter(
 				(name) =>
 					job.rels.some((rel) => loadFailure(name, rel)) ||
-					[...errors].some((error) => name === error || name.endsWith(`/${error}`))
+					setup.some((error) => name === error || name.endsWith(`/${error}`))
 			);
 	const failed = own.filter((name) => !loads.includes(name));
 	// A case the reviewed file held failing shows the check saw it before; it is not the added case.
@@ -258,7 +263,7 @@ export function cargoCasesRun(log) {
 	let binary = null;
 	for (const line of log.split('\n')) {
 		const running = CARGO_RUNNING.exec(line);
-		if (running) binary = `${running[2]} ${running[1]}`;
+		if (running) binary = `${running[2]} ${gitPath(running[1])}`;
 		else if (/^\s*Doc-tests /.test(line)) binary = null;
 		const ran = /^test (\S+) \.\.\. (?:ok|FAILED)\b/.exec(line);
 		if (ran && binary) seen.add(`${binary}: ${ran[1]}`);
@@ -620,7 +625,8 @@ async function removeWorktree(worktree, context) {
 	const { botcore, err, git } = context;
 	const listed = (() => {
 		try {
-			return git(['worktree', 'list', '--porcelain']).includes(`worktree ${worktree}\n`);
+			// Git for Windows lists a worktree with `/`, and `join` made this one with `\`.
+			return git(['worktree', 'list', '--porcelain']).includes(`worktree ${gitPath(worktree)}\n`);
 		} catch {
 			return true;
 		}
@@ -786,10 +792,15 @@ function restore(written, { worktree, wtGit, base }) {
 	}
 }
 
-/** Whether a step's output names one of the files, as a whole path and not inside a longer one. */
+/**
+ * Whether a step's output names one of the files, as a whole path and not inside a longer one, read
+ * in git's `/` form: on Windows node:test names a file with `\`, and a case that timed out has no
+ * stack line to name it otherwise.
+ */
 export function namesFile(text, rels) {
+	const named = gitPath(text);
 	return rels.some((rel) =>
-		new RegExp(`(?:^|[\\s/(])${escapeRegExp(rel)}(?=[\\s:)]|$)`, 'm').test(text)
+		new RegExp(`(?:^|[\\s/(])${escapeRegExp(rel)}(?=[\\s:)]|$)`, 'm').test(named)
 	);
 }
 
@@ -1003,6 +1014,39 @@ async function readFailures(botcore, log, ran) {
 		throw new Error(`Botcore's failing-test reader gave no answer (${why})`);
 	}
 	return parsed.data;
+}
+
+/**
+ * A reader's name with its file in git's `/` form, as a finding names it. On Windows node:test
+ * names a case's file with `\` (`test at scripts\add.test.mjs:5:1`), and cargo its source
+ * (`Running unittests src\lib.rs`), so no case would be the finding's. What changes: node:test's
+ * `file:line:column: ` prefix, a title that is that file (a file that did not load:
+ * `✖ scripts\missing.test.mjs`), and cargo's `<binary> <source>.rs: `. A case's title keeps its `\`.
+ */
+export function slashed(name) {
+	// A file as a name starts with one: no space and no `:` but a drive's (a path may hold
+	// brackets). So a pytest parameter holding `:1:2: ` or `.js`, past the id's `::`, or a vitest
+	// title, is never read as a location.
+	const file = String.raw`((?:[A-Za-z]:)?[^\s:]+?`;
+	// node:test's location, as Botcore's reader takes it (`test at (\S+)`): a script's.
+	const node = new RegExp(String.raw`^${file}\.[cm]?[jt]sx?)(:\d+:\d+: )(.*)$`, 's').exec(name);
+	if (node) {
+		const path = gitPath(node[1]);
+		// A title is a file that did not load only where node:test wrote its location with `\`;
+		// a case's own title (even one that reads as a path) is kept.
+		const title = gitPath(node[3]);
+		const isFile =
+			node[1].includes('\\') &&
+			node[2] === ':1:1: ' &&
+			(title === path || path.endsWith(`/${title}`) || title.endsWith(`/${path}`));
+		return `${path}${node[2]}${isFile ? title : node[3]}`;
+	}
+	// pytest's node id, or a file that did not collect: pytest writes `\` on Windows when it runs
+	// below its root. Only the file changes; the id after `::` keeps its `\`.
+	const pytest = new RegExp(String.raw`^${file}\.py)((?:::.*)?)$`, 's').exec(name);
+	if (pytest) return `${gitPath(pytest[1])}${pytest[2]}`;
+	const cargo = new RegExp(String.raw`^([\w-]+ )${file}\.rs)(: .*)$`, 's').exec(name);
+	return cargo ? `${cargo[1]}${gitPath(cargo[2])}${cargo[3]}` : name;
 }
 
 /** A run that stopped because something it loads is not there, which proves nothing. */
