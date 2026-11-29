@@ -11,6 +11,7 @@ import { resolveScope } from './affected/scope.mjs';
 import { SUITES } from './affected/suites.generated.mjs';
 import { readWorkspace } from './affected/workspace.mjs';
 import { planSuites, pnpmArgs } from './affected.mjs';
+import { cmakeTestTarget } from './findings-cpp.mjs';
 import { modulePath } from './findings-rust.mjs';
 
 /** Whether `path` is `dir` or inside it; the empty folder is the repository. */
@@ -104,14 +105,14 @@ function crateOf(worktree, path) {
 }
 
 /**
- * The check `path` belongs to in `worktree`: `{ id, cwd, steps, rust? }`, where each step is
+ * The check `path` belongs to in `worktree`: `{ id, cwd, steps, rust?, cpp? }`, where each step is
  * `{ label, kind, file, args }` or `{ label, kind, shell }` with `cwd` relative to the worktree,
  * or `{ reason }` when no check `pnpm verify` plans runs it.
  */
 export function checkFor(
 	worktree,
 	path,
-	{ suites = SUITES, platform = process.platform, tooling = null } = {}
+	{ suites = SUITES, platform = process.platform, tooling = null, overrides = null } = {}
 ) {
 	const workspace = existsSync(join(worktree, 'pnpm-workspace.yaml'));
 	const workflows = existsSync(join(worktree, '.github/workflows'));
@@ -185,10 +186,19 @@ export function checkFor(
 			};
 		return { ...check, python: true };
 	}
-	if (/\.(?:c|cc|cpp|cxx|h|hh|hpp)$/.test(path))
-		return {
-			reason: `${path} is a C++ test: CTest names its tests by target, not by file, so its cases cannot be told apart yet (lushly-dev/afd#3249)`,
-		};
+	if (/\.(?:c|cc|cpp|cxx|h|hh|hpp)$/.test(path)) {
+		const check = fromSuite(
+			plan(),
+			(step) => step.cwd && inside(path, step.cwd) && /\bctest\b/.test(step.run)
+		);
+		if (!check) return { reason: `no ctest step pnpm verify plans runs ${path}` };
+		const target = cmakeTestTarget(worktree, check.cwd, path, { overrides });
+		if (!target)
+			return {
+				reason: `${path} is not a source of any CTest test target under ${check.cwd} (if it is a new test file, add its CMakeLists.txt with --with)`,
+			};
+		return { ...check, cpp: target };
+	}
 	if (!JS.test(path)) return { reason: `${path} is not a test file a proof can run` };
 	if (TOOLING.test(path)) {
 		// The tooling gate runs the files its list names, so an unlisted file proves nothing.

@@ -323,7 +323,14 @@ describe('the check a test file belongs to', () => {
 		assert.deepEqual(checkFor(repository, 'packages/rust/src/builtin_names.rs').rust.binaries, [
 			'afd',
 		]);
-		assert.match(checkFor(repository, 'packages/cpp/tests/command_test.cpp').reason, /#3249/);
+		const cpp = checkFor(repository, 'packages/cpp/tests/command_test.cpp');
+		assert.equal(cpp.id, 'cpp.yml (packages/cpp)');
+		assert.equal(cpp.cpp.target, 'afd_tests');
+		assert.deepEqual(cpp.cpp.ctests, ['afd_tests']);
+		assert.match(
+			checkFor(repository, 'packages/cpp/src/command.cpp').reason,
+			/not a source of any CTest test target/
+		);
 		// The tooling gate runs only the files it lists.
 		assert.match(
 			checkFor(repository, 'scripts/unlisted.test.mjs', { tooling: ['scripts/a.test.mjs'] }).reason,

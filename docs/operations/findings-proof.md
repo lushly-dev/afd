@@ -67,13 +67,15 @@ script's own failure.
    | A lane package's file | the workflow whose steps name it | its setup and build steps, then the test steps that name the package |
    | A Python test | the suite whose step folder holds it | its setup and build steps (a build in another folder too), then the `pytest` step that collects the file (its paths and `--ignore`s read) |
    | A Rust file | the suite whose step folder holds it | its setup and build steps, then its `cargo test` steps |
+   | A C++ test file | the suite whose `ctest` step folder holds it | its configure and build on the reviewed state, then a targeted rebuild (`cmake --build ... --target <target>`) and `ctest` filtered to that target |
 
    Lints, format checks and type checks are not run: they would fail for other reasons than the
    defect. A file no planned step runs is `could-not-replay`, with why: a tooling test the gate's
    list leaves out, which no gate would run; a Python test only a driver runs
    (`python scripts/package_tests.py` runs each package's pytest from its own folder, so its output
-   names a case by a path that cannot be told from another package's); and a C++ test, whose CTest names cannot be told apart
-   by file yet (lushly-dev/afd#3249).
+   names a case by a path that cannot be told from another package's); and a C++ file that is not
+   a source of any CTest test target under the suite's CMake project (for a newly added C++ test
+   file, pass its `CMakeLists.txt` with `--with`).
 4. All of a tree's findings whose tests belong to one check are proven in one run. A finding
    whose tests belong to two checks is `failed-otherwise`: prove each as its own finding.
 5. In the worktree it installs the dependencies (`pnpm install --frozen-lockfile --prefer-offline
@@ -87,7 +89,9 @@ script's own failure.
 6. The steps run in order. A finding is answered at the first step where its own case fails, its
    file fails to load, or the step fails naming no test; a finding whose cases that step did not run
    goes on to the next. A case counts as run only when the output shows it: cargo's `test <name> ...
-   ok|FAILED` row under the `Running` line of one of the crate's own test binaries, the test file named in a vitest or pytest step's output (`-rA` is added to
+   ok|FAILED` row under the `Running` line of one of the crate's own test binaries, the C++ test
+   target's active case list (`ctest --show-only=json-v1` and `--list-test-cases` / `--list-tests` /
+   `--gtest_list_tests`) with a completed run, the test file named in a vitest or pytest step's output (`-rA` is added to
    `pytest` so it lists the cases that passed), or the file given to `node --test`. A finding whose
    cases no step showed running is `failed-otherwise`.
 7. Botcore's failing-test reader (`botcore failing-tests-read --exit-code <n> --json`, given the
@@ -123,16 +127,37 @@ folder, and `CARGO_BUILD_BUILD_DIR={workspace-root}/target`), so a machine whose
 configuration or environment puts it elsewhere neither keeps a cold build for every proof nor
 writes the reviewed state's binaries over a shared folder.
 
+### C++ test files
+
+A C++ test source file is mapped through the suite's `CMakeLists.txt` tree (`add_executable`,
+`target_sources`, `add_test` and `*_discover_tests`) to the CTest target that builds it; if a new
+test file was added to `CMakeLists.txt`, supply that `CMakeLists.txt` with `--with` so the target
+resolves and CMake reconfigures after the overlay. The added cases are the file's new or changed
+test definitions (`TEST_CASE`, `TEST_CASE_FIXTURE`, `TEST_CASE_TEMPLATE`, `SCENARIO`,
+`TEMPLATE_TEST_CASE`, `TEST`, `TEST_F`, `TEST_P`), compared by full body against the reviewed file
+(or every case in the reviewed file for a `covered` reason).
+
+The planned configure and build steps run on the reviewed state first (`could-not-replay` if the
+reviewed state does not build). After the overlay, only the affected target is rebuilt
+(`cmake --build ... --target <target>`; a compile error here is `failed-otherwise`, since the
+reviewed state built cleanly), and `ctest` runs filtered to that target with `--output-on-failure`.
+Failing case names are read from the framework's output (doctest, Catch2, GoogleTest, or per-case
+CTest discovery) and matched against the finding's added cases, so pre-existing failures in the same
+target do not prove a new case. When none of the added cases failed, the target's active case list
+(via `ctest --show-only=json-v1` and `--list-test-cases`, `--list-tests` or `--gtest_list_tests`) confirms the added
+cases were compiled in and unskipped; a skipped or compiled-out case, or a binary that stopped
+before printing its summary, is `failed-otherwise`.
+
 ## The results
 
 | Result | When |
 | --- | --- |
-| `failed-as-expected` | A case of the finding's test files fails that the reviewed file did not hold (a Rust module's added case; for a `covered` reason, any of its cases), or the command exits non-zero |
+| `failed-as-expected` | A case of the finding's test files fails that the reviewed file did not hold (a Rust module's or C++ test file's added case; for a `covered` reason, any of its cases), or the command exits non-zero |
 | `passed-without-the-change` | The check passes on the reviewed state with the finding's cases shown running, or only cases that are not the finding's fail (or that the reviewed file held, when the check left the file as it was) |
 | `failed-otherwise` | The finding's test file does not load or set up (a name it imports is missing there; pytest's `ERROR` rows), the check fails naming no test (a build error inside the test step, a missing name), the disk is full, the dependencies or a setup step fail, the command is not found (126, 127) or fails for want of a module or file (`Cannot find module`, `ENOENT`), or no step shows the finding's cases running |
 | `could-not-replay` | The reviewed state's objects are gone, it does not build, no check runs the file, a Rust module's cases cannot be told from the fix, another finding in the run names the same test file, only cases the reviewed file held failed in a file the check changed, a write would follow a link in the reviewed state, a command names a file the reviewed state lacks (add it with `--with`), or `covered_by` names no test files of the reviewed tree |
 
-Outside Rust, the cases are told apart by file and title: a failure in the finding's test file is its
+Outside Rust and C++, the cases are told apart by file and title: a failure in the finding's test file is its
 own unless the reviewed file already held a case of that title (quoted in a `test`, `it` or `describe`
 call, or a pytest `def`). Such a case failing is not the added case: when the check changed the file
 it may be that case made stricter, which cannot be told from one that failed before, so the result
@@ -182,7 +207,7 @@ An item:
 | `tests` / `command` | The test files, or the command |
 | `with` | The `--with` files, when given |
 | `covered` | `true` for a `covered` reason |
-| `cases` | The failing cases the reader named that are the finding's (a Rust module's added cases when they passed), at most 50 names of at most 200 characters |
+| `cases` | The failing cases the reader named that are the finding's (a Rust module's or C++ test file's added cases when they passed), at most 50 names of at most 200 characters |
 | `result` | From the proof results |
 | `why` | For any result but `failed-as-expected`: the proof's own sentence, naming only the commands it ran and the files the finding named |
 

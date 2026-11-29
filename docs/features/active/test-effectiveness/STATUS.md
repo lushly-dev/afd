@@ -248,6 +248,15 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   `failed-as-expected`, and the working tree's hash was the same before and after; the same check
   on the fix's parent commit, as a class's example, was `failed-as-expected` too.
 
+- Proving checks added in C++ test files (#3249): merged in #3346. `scripts/findings-cpp.mjs` maps a
+  C++ test source through `CMakeLists.txt` to its CTest target, diffs added or changed cases
+  (doctest, Catch2, GoogleTest), rebuilds only the affected target after the overlay, runs `ctest`
+  filtered to that target with `--output-on-failure`, and verifies active cases via
+  `ctest --show-only=json-v1` and `--list-test-cases` / `--gtest_list_tests`. On a planted
+  `packages/cpp` defect (`version.cpp` fixed before `smoke_test.cpp`), an added failing case
+  returned `failed-as-expected` (`afd_tests: planted library version check`), and an added tautology
+  returned `passed-without-the-change` even when a pre-existing case in `smoke_test.cpp` failed.
+
 - The failing-test reader in Botcore's core (#3182): merged in #3238. `botcore.failures` holds
   the reader the factory imports, and `botcore failing-tests-read` gives the proof a log's
   failing tests and why else the run failed, through `uv run --project endpoints/botcore`.
