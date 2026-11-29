@@ -24,7 +24,10 @@ The proposal lists six under "For the owner to decide". Each has its own line he
 
 - Who approves a narrower trigger or a move to daily (3): open. Needed before phase 4.
 
-- What every session does that it does not do today (4): open. Needed before phase 2.
+- What every session does that it does not do today (4): accepted by the owner on 2026-11-28,
+  all three as recommended. Every session records each finding through a script, runs the proof
+  for a check it adds (one more build of that check), and ends the commit that lands a fix with a
+  `Found-by:` line, which the fold refuses to go without.
 
 - Whether the report may point (5): open. Either answer keeps the listing #2482 builds; a rule
   that names checks to move would be added to it.
@@ -218,7 +221,43 @@ The proposal lists six under "For the owner to decide". Each has its own line he
 
 ## Phase 2. Findings to checks
 
-- Not broken into pieces yet. Waits on the owner's decision 4.
+Order: #3180, #3182, #3183 and #3184 have no dependency on each other. #3185 and #3186 take
+their lists from #3180. #3181 follows #3180, #3182 and #3183, and calls the checkout's own
+Botcore, so it waits on no release. #3187 follows #3180, #3181 and #3186; #3188 follows #3180,
+#3181, #3184 and #3186. The failing-test reader is listed under phase 3 in the proposal; it is
+built here because the proof needs it, and phase 3 wires CI's runs to it.
+
+- The class in the reviewer's brief, and `scripts/findings.mjs` with its snapshot, findings, block
+  and body check (#3180): in progress.
+
+- The proof, in a worktree of the reviewed state (#3181): not started.
+
+- The failing-test reader in Botcore's core (#3182): in progress.
+
+- The disk commands removing a proof's worktree (#3183): in progress.
+
+- `pnpm verify` recording its plan, results and the hook group's summary, and each local step's
+  origin (#3184): in progress.
+
+- The `Found-by:` line in the fold, then in `ci-ok` (#3185): in progress (the fold first).
+
+- Decision files for a finding, a `Found-by:` line and a check added for a class (#3186): in
+  progress.
+
+- The findings script in `prepare-pr`, the lane and `ci-ok` (#3187): not started.
+
+- The collector reading findings, proofs and decisions, and the report by class (#3188): not
+  started.
+
+- The Botcore release that carries #3182, #3183 and #3188, installed on each machine, so the
+  hourly collection reads findings, proofs and decisions, and raising botcore-factory's Botcore
+  floor to it (the maintainer's): not started; after #3188.
+
+- The exit walk: the `valid` findings of pull requests merged after the block lands, walked to the
+  end in order, at least ten and until one is `check-added` with a `recorded`
+  `failed-as-expected` and one is `no-check` with its reason, each with the tree id of its
+  reviewed state, what the checks had done, a disposition and a decision: not started; after
+  #3187 and #3188.
 
 ## Phase 3. What changed after a failure, and what review did
 

@@ -953,7 +953,7 @@ Every scenario tagged `slice` passes for phase 1, and each other after its phase
 4. **What every session does that it does not do today.** It records each finding through a
    script, runs the proof for a check it adds, which costs one more build of that check, and
    ends the commit that lands a fix with a `Found-by:` line, which the fold refuses to go
-   without. Recommended: accept all three.
+   without. Recommended: accept all three. On 2026-11-28 the owner accepted all three.
 5. **Whether the report may point.** It lists checks with the costliest first and marks the
    quiet ones, with what it could not see. It never says which to move. Recommended: keep it to
    that. The first draft's rule for nominating checks would have named a gate that agents
