@@ -11,6 +11,9 @@
  * is explicitly passed, so a broken coverage artifact fails loudly rather than silently
  * writing empty measures.
  *
+ * The parsers are exported: `parseCoverageFiles` gives the same artifacts file by file, which
+ * `check-coverage-ratchets.mjs` grades in groups, so there is one reader for each format.
+ *
  * Needs only Node. Usage:
  *   node report-coverage-measures.mjs [--root <dir>] [--input [<unit>=]<path>]...
  *                                     [--scan] [--target <id>] [--allow-empty]
@@ -29,6 +32,8 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MEASURES_SCHEMA_VERSION = '1.0';
+/** The metrics every parser returns, in the order Istanbul prints them. */
+export const METRICS = ['statements', 'branches', 'functions', 'lines'];
 const IDENTIFIER = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const SKIP_SCAN_DIRS = new Set([
 	'.git',
@@ -43,7 +48,7 @@ const SKIP_SCAN_DIRS = new Set([
 	'.vitest',
 	'vendor',
 ]);
-const COVERAGE_FILENAMES = [
+export const COVERAGE_FILENAMES = [
 	'coverage-summary.json',
 	'coverage-final.json',
 	'coverage.json',
@@ -86,86 +91,153 @@ function addMetric(target, delta) {
 	target.total += delta.total;
 }
 
-/** Parse Istanbul `coverage-summary.json` (`total.{lines,statements,branches,functions}`). */
-function parseIstanbulSummary(data) {
-	const t = data.total;
-	const metric = (row, name) =>
-		row && typeof row === 'object' && 'total' in row && 'covered' in row
-			? validatedMetric(row.covered, row.total, name)
+function emptyMetrics() {
+	return {
+		lines: emptyMetric(),
+		statements: emptyMetric(),
+		branches: emptyMetric(),
+		functions: emptyMetric(),
+	};
+}
+
+/** The four metrics summed over per-file records. */
+function sumFiles(files) {
+	const total = emptyMetrics();
+	for (const file of files) for (const metric of METRICS) addMetric(total[metric], file[metric]);
+	return total;
+}
+
+/** Istanbul summary rows: `{ lines, statements, branches, functions }` each `{ total, covered }`. */
+function istanbulSummaryRow(row, label) {
+	const metric = (value, name) =>
+		value && typeof value === 'object' && 'total' in value && 'covered' in value
+			? validatedMetric(value.covered, value.total, `${label}${name}`)
 			: emptyMetric();
 	return {
-		format: 'istanbul-summary',
-		lines: metric(t.lines, 'lines'),
-		statements: metric(t.statements, 'statements'),
-		branches: metric(t.branches, 'branches'),
-		functions: metric(t.functions, 'functions'),
+		lines: metric(row?.lines, 'lines'),
+		statements: metric(row?.statements, 'statements'),
+		branches: metric(row?.branches, 'branches'),
+		functions: metric(row?.functions, 'functions'),
 	};
+}
+
+const hasCounters = (value) =>
+	value !== null && typeof value === 'object' && 'total' in value && 'covered' in value;
+const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+/** Per-file rows of an Istanbul `coverage-summary.json`: every key but `total`. */
+function istanbulSummaryFiles(data) {
+	return Object.entries(data)
+		.filter(([key, row]) => key !== 'total' && row && typeof row === 'object')
+		.map(([path, row]) => ({
+			path,
+			...istanbulSummaryRow(row, `${path}.`),
+			missing: METRICS.filter((metric) => !hasCounters(row[metric])),
+		}));
+}
+
+/** Parse Istanbul `coverage-summary.json` (`total.{lines,statements,branches,functions}`). */
+function parseIstanbulSummary(data) {
+	return { format: 'istanbul-summary', ...istanbulSummaryRow(data.total, '') };
+}
+
+/** One file of an Istanbul/Vitest `coverage-final.json`, counted as Istanbul's summary counts it. */
+function istanbulFinalFile(entry) {
+	const { lines, statements, branches, functions } = emptyMetrics();
+	const s = entry.s ?? {};
+	const sMap = entry.statementMap ?? {};
+	const lineHits = new Map();
+	for (const [id, count] of Object.entries(s)) {
+		if (typeof count !== 'number') continue;
+		validateCounter(count, `statement[${id}]`);
+		statements.total += 1;
+		if (count > 0) statements.covered += 1;
+		const line = sMap[id]?.start?.line;
+		if (typeof line === 'number') {
+			lineHits.set(line, Math.max(lineHits.get(line) ?? 0, count));
+		}
+	}
+	for (const hits of lineHits.values()) {
+		lines.total += 1;
+		if (hits > 0) lines.covered += 1;
+	}
+	const f = entry.f ?? {};
+	for (const [id, count] of Object.entries(f)) {
+		if (typeof count !== 'number') continue;
+		validateCounter(count, `function[${id}]`);
+		functions.total += 1;
+		if (count > 0) functions.covered += 1;
+	}
+	const b = entry.b ?? {};
+	for (const [id, counts] of Object.entries(b)) {
+		if (!Array.isArray(counts)) continue;
+		for (const count of counts) {
+			if (typeof count !== 'number') continue;
+			validateCounter(count, `branch[${id}]`);
+			branches.total += 1;
+			if (count > 0) branches.covered += 1;
+		}
+	}
+	return { lines, statements, branches, functions };
+}
+
+/** Per-file records of an Istanbul/Vitest `coverage-final.json`, keyed by the entry's own path. */
+function istanbulFinalFiles(data) {
+	return Object.entries(data)
+		.filter(([, entry]) => entry && typeof entry === 'object')
+		.map(([key, entry]) => ({
+			path: typeof entry.path === 'string' ? entry.path : key,
+			...istanbulFinalFile(entry),
+			missing: METRICS.filter((metric) =>
+				metric === 'functions'
+					? !isMap(entry.f)
+					: metric === 'branches'
+						? !isMap(entry.b)
+						: !isMap(entry.s) || !isMap(entry.statementMap)
+			),
+		}));
 }
 
 /** Parse Istanbul/Vitest `coverage-final.json` (per-file statement/fn/branch maps). */
 function parseIstanbulFinal(data) {
-	const lines = emptyMetric();
-	const statements = emptyMetric();
-	const branches = emptyMetric();
-	const functions = emptyMetric();
-	for (const entry of Object.values(data)) {
-		if (!entry || typeof entry !== 'object') continue;
-		const s = entry.s ?? {};
-		const sMap = entry.statementMap ?? {};
-		const lineHits = new Map();
-		for (const [id, count] of Object.entries(s)) {
-			if (typeof count !== 'number') continue;
-			validateCounter(count, `statement[${id}]`);
-			statements.total += 1;
-			if (count > 0) statements.covered += 1;
-			const line = sMap[id]?.start?.line;
-			if (typeof line === 'number') {
-				lineHits.set(line, Math.max(lineHits.get(line) ?? 0, count));
-			}
-		}
-		for (const hits of lineHits.values()) {
-			lines.total += 1;
-			if (hits > 0) lines.covered += 1;
-		}
-		const f = entry.f ?? {};
-		for (const [id, count] of Object.entries(f)) {
-			if (typeof count !== 'number') continue;
-			validateCounter(count, `function[${id}]`);
-			functions.total += 1;
-			if (count > 0) functions.covered += 1;
-		}
-		const b = entry.b ?? {};
-		for (const [id, counts] of Object.entries(b)) {
-			if (!Array.isArray(counts)) continue;
-			for (const count of counts) {
-				if (typeof count !== 'number') continue;
-				validateCounter(count, `branch[${id}]`);
-				branches.total += 1;
-				if (count > 0) branches.covered += 1;
-			}
-		}
-	}
-	return { format: 'istanbul-final', lines, statements, branches, functions };
+	return { format: 'istanbul-final', ...sumFiles(istanbulFinalFiles(data)) };
+}
+
+/** coverage.py `totals` or a file's `summary`: statements, lines (the same) and branches. */
+function coveragePyRow(t, label) {
+	const statements =
+		'num_statements' in t && 'covered_lines' in t
+			? validatedMetric(t.covered_lines, t.num_statements, `${label}statements`)
+			: emptyMetric();
+	const branches =
+		'num_branches' in t && 'covered_branches' in t
+			? validatedMetric(t.covered_branches, t.num_branches, `${label}branches`)
+			: emptyMetric();
+	return { lines: { ...statements }, statements, branches, functions: emptyMetric() };
+}
+
+/** Per-file records of a coverage.py JSON report (`files.<path>.summary`). */
+function coveragePyFiles(data) {
+	const files = data.files && typeof data.files === 'object' ? data.files : {};
+	return Object.entries(files)
+		.filter(([, entry]) => entry?.summary && typeof entry.summary === 'object')
+		.map(([path, entry]) => {
+			const t = entry.summary;
+			const statements = !('num_statements' in t && 'covered_lines' in t);
+			const branches = !('num_branches' in t && 'covered_branches' in t);
+			return {
+				path,
+				...coveragePyRow(t, `${path}.`),
+				missing: METRICS.filter((metric) =>
+					metric === 'branches' ? branches : metric !== 'functions' && statements
+				),
+			};
+		});
 }
 
 /** Parse Python `coverage.py` JSON (`totals.{covered_lines,num_statements,num_branches,...}`). */
 function parseCoveragePy(data) {
-	const t = data.totals;
-	const statements =
-		'num_statements' in t && 'covered_lines' in t
-			? validatedMetric(t.covered_lines, t.num_statements, 'statements')
-			: emptyMetric();
-	const branches =
-		'num_branches' in t && 'covered_branches' in t
-			? validatedMetric(t.covered_branches, t.num_branches, 'branches')
-			: emptyMetric();
-	return {
-		format: 'coverage-py',
-		lines: { ...statements },
-		statements,
-		branches,
-		functions: emptyMetric(),
-	};
+	return { format: 'coverage-py', ...coveragePyRow(data.totals, '') };
 }
 
 function parseLcovInt(raw, label) {
@@ -173,17 +245,21 @@ function parseLcovInt(raw, label) {
 	return validateCounter(Number(raw.trim()), label);
 }
 
-/** Parse LCOV (`lcov.info`), using summary counters when present or deriving from DA/FNDA/BRDA. */
-export function parseLcov(text) {
-	const lines = emptyMetric();
-	const branches = emptyMetric();
-	const functions = emptyMetric();
+/**
+ * LCOV records, one per `SF:` block, using summary counters when present or deriving from
+ * DA/FNDA/BRDA. `recorded` names the metrics any record carries data for: LCOV has no
+ * statements, and a generator may leave out branches or functions.
+ */
+function lcovRecords(text) {
+	const files = [];
+	const recorded = new Set();
 	let sawRecord = false;
 
 	let rec = null;
-	const startRecord = () => {
+	const startRecord = (path) => {
 		sawRecord = true;
 		rec = {
+			path,
 			lf: null,
 			lh: null,
 			brf: null,
@@ -198,25 +274,35 @@ export function parseLcov(text) {
 	};
 	const flushRecord = () => {
 		if (!rec) return;
+		const { lines, statements, branches, functions } = emptyMetrics();
 		if (rec.lf !== null || rec.lh !== null) {
 			addMetric(lines, validatedMetric(rec.lh ?? 0, rec.lf ?? 0, 'lcov.lines'));
+			recorded.add('lines');
 		} else if (rec.da.size > 0) {
 			let covered = 0;
 			for (const hits of rec.da.values()) if (hits > 0) covered += 1;
 			addMetric(lines, { covered, total: rec.da.size });
+			recorded.add('lines');
 		}
 		if (rec.brf !== null || rec.brh !== null) {
 			addMetric(branches, validatedMetric(rec.brh ?? 0, rec.brf ?? 0, 'lcov.branches'));
+			recorded.add('branches');
 		} else if (rec.brdaTotal > 0) {
 			addMetric(branches, { covered: rec.brdaCovered, total: rec.brdaTotal });
+			recorded.add('branches');
 		}
 		if (rec.fnf !== null || rec.fnh !== null) {
 			addMetric(functions, validatedMetric(rec.fnh ?? 0, rec.fnf ?? 0, 'lcov.functions'));
+			recorded.add('functions');
 		} else if (rec.fnda.size > 0) {
 			let covered = 0;
 			for (const hits of rec.fnda.values()) if (hits > 0) covered += 1;
 			addMetric(functions, { covered, total: rec.fnda.size });
+			recorded.add('functions');
 		}
+		// LCOV writers leave out a metric's lines when a file has none of it (coverage.py writes no
+		// LF for an empty `__init__.py`), so an absent counter is zero items, never missing evidence.
+		files.push({ path: rec.path, lines, statements, branches, functions, missing: [] });
 		rec = null;
 	};
 
@@ -225,7 +311,7 @@ export function parseLcov(text) {
 		if (!line) continue;
 		if (line.startsWith('SF:')) {
 			flushRecord();
-			startRecord();
+			startRecord(line.slice(3));
 		} else if (line === 'end_of_record') {
 			flushRecord();
 		} else if (rec) {
@@ -261,16 +347,20 @@ export function parseLcov(text) {
 	}
 	flushRecord();
 	if (!sawRecord) throw new Error('Input is not a valid LCOV file (no SF: records found).');
+	return { files, recorded: METRICS.filter((metric) => recorded.has(metric)) };
+}
+
+/** Parse LCOV (`lcov.info`), using summary counters when present or deriving from DA/FNDA/BRDA. */
+export function parseLcov(text) {
+	const { lines, branches, functions } = sumFiles(lcovRecords(text).files);
 	return { format: 'lcov', lines, statements: emptyMetric(), branches, functions };
 }
 
-/** Parse one coverage artifact file (JSON or LCOV). */
-export function parseCoverageFile(filePath) {
+/** Read a coverage artifact: LCOV text, or JSON in one of the three recognized shapes. */
+function readCoverageArtifact(filePath) {
 	const text = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
 	const name = basename(filePath).toLowerCase();
-	if (name.endsWith('.info') || name.endsWith('.lcov')) {
-		return parseLcov(text);
-	}
+	if (name.endsWith('.info') || name.endsWith('.lcov')) return { kind: 'lcov', text };
 	let data;
 	try {
 		data = JSON.parse(text);
@@ -281,16 +371,64 @@ export function parseCoverageFile(filePath) {
 		throw new Error(`Coverage file ${filePath} must contain a JSON object.`);
 	}
 	if (data.total && typeof data.total === 'object' && 'lines' in data.total) {
-		return parseIstanbulSummary(data);
+		return { kind: 'istanbul-summary', data };
 	}
 	if (data.totals && typeof data.totals === 'object' && 'num_statements' in data.totals) {
-		return parseCoveragePy(data);
+		return { kind: 'coverage-py', data };
 	}
 	const values = Object.values(data);
 	if (values.length > 0 && values.every((v) => v && typeof v === 'object' && 's' in v)) {
-		return parseIstanbulFinal(data);
+		return { kind: 'istanbul-final', data };
 	}
 	throw new Error(`Unrecognized coverage JSON format in ${filePath}.`);
+}
+
+/** Parse one coverage artifact file (JSON or LCOV) into its totals. */
+export function parseCoverageFile(filePath) {
+	const artifact = readCoverageArtifact(filePath);
+	if (artifact.kind === 'lcov') return parseLcov(artifact.text);
+	if (artifact.kind === 'istanbul-summary') return parseIstanbulSummary(artifact.data);
+	if (artifact.kind === 'coverage-py') return parseCoveragePy(artifact.data);
+	return parseIstanbulFinal(artifact.data);
+}
+
+/**
+ * Parse one coverage artifact into per-file records, for a check that grades groups of files
+ * (`check-coverage-ratchets.mjs`). Each record is `{ path, lines, statements, branches,
+ * functions, missing }` with the path as the artifact wrote it (absolute, or relative to the
+ * run's directory); `missing` names the metrics the record carries no counters for, which a
+ * grader must not read as zero of zero, that is, as fully covered. `recorded` lists the metrics the format measures at all, so a floor on one it
+ * does not (statements in LCOV, functions in coverage.py) can be refused rather than passed.
+ */
+export function parseCoverageFiles(filePath) {
+	const artifact = readCoverageArtifact(filePath);
+	if (artifact.kind === 'lcov') {
+		const { files, recorded } = lcovRecords(artifact.text);
+		return { format: 'lcov', recorded, files };
+	}
+	if (artifact.kind === 'istanbul-summary') {
+		return {
+			format: 'istanbul-summary',
+			recorded: METRICS.filter((metric) => artifact.data.total[metric]),
+			files: istanbulSummaryFiles(artifact.data),
+		};
+	}
+	if (artifact.kind === 'coverage-py') {
+		const branch = 'num_branches' in artifact.data.totals;
+		return {
+			format: 'coverage-py',
+			recorded: METRICS.filter(
+				(metric) =>
+					metric === 'statements' || metric === 'lines' || (branch && metric === 'branches')
+			),
+			files: coveragePyFiles(artifact.data),
+		};
+	}
+	return {
+		format: 'istanbul-final',
+		recorded: [...METRICS],
+		files: istanbulFinalFiles(artifact.data),
+	};
 }
 
 /** Derive a stable Health identifier slug for a unit from its path relative to `root`. */
@@ -305,7 +443,8 @@ export function unitSlug(root, filePath) {
 	return slug || 'unit';
 }
 
-function resolveCoverageTarget(resolvedRoot, inputPath) {
+/** The artifact a `--input` names: the file itself, or the first recognized one in a directory or its `coverage/`. */
+export function resolveCoverageTarget(resolvedRoot, inputPath) {
 	const full = resolve(resolvedRoot, inputPath);
 	if (!existsSync(full)) throw new Error(`Coverage input not found: ${inputPath}`);
 	if (statSync(full).isDirectory()) {

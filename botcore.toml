@@ -202,6 +202,8 @@ gate_paths = [
     "scripts/check-*.mjs",
     "scripts/discovery-parsers.mjs",
     "scripts/report-test-changes.mjs",
+    # The coverage ratchet reads its reports through this one's parsers.
+    "scripts/report-coverage-measures.mjs",
     "scripts/policy/**",
     "scripts/gate-discipline.test.mjs",
     ".claude/skills/maintain-gates/scripts/**",

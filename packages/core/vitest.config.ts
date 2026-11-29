@@ -9,12 +9,8 @@ export default defineConfig({
 			reporter: ['text', 'json', 'html'],
 			include: ['src/**/*.ts'],
 			exclude: ['src/**/*.test.ts', 'src/index.ts'],
-			thresholds: {
-				statements: 80,
-				branches: 75,
-				functions: 80,
-				lines: 80,
-			},
+			// Floors live in scripts/policy/coverage-ratchets.json, which check-coverage-ratchets.mjs
+			// applies to this report: one place for a floor, per group of files.
 		},
 	},
 });

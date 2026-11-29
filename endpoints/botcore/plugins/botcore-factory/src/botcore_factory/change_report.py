@@ -55,6 +55,7 @@ FINDING_LABELS: dict[str, str] = {
     "matchers-loosened": "loosens matchers",
     "snapshot-changed": "removes snapshot lines",
     "config-changed": "changes test config",
+    "ratchet-loosened": "lowers a coverage floor",
 }
 
 

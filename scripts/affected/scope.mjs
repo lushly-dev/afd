@@ -57,6 +57,25 @@ const PROSE = /\.md$/;
  * `ownTests`, only the listed package's own tests read them, so its dependents are not selected.
  */
 export const EXTRA_INPUTS = [
+	// The coverage ratchets grade these packages' coverage after `pnpm check` tests them
+	// (scripts/check-coverage-ratchets.mjs, #2831): a changed floor or grader tests them again, so
+	// the change is graded against a real report. The list matches the config's units
+	// (check-coverage-ratchets.test.mjs).
+	...[
+		'scripts/policy/coverage-ratchets.json',
+		'scripts/check-coverage-ratchets.mjs',
+		'scripts/report-coverage-measures.mjs',
+		'scripts/discovery-parsers.mjs',
+	].map((prefix) => ({
+		prefix,
+		packages: [
+			'@lushly-dev/afd-cli',
+			'@lushly-dev/afd-client',
+			'@lushly-dev/afd-core',
+			'@lushly-dev/afd-server',
+		],
+		ownTests: true,
+	})),
 	// afd-testing's todo-example test runs the todo example's real commands, scenarios and relative
 	// fixtures, which it reads by path rather than as a dependency; no dependent reads them.
 	...[

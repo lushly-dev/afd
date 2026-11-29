@@ -23,7 +23,7 @@
 		"lint:fix": "biome check --write .",
 		"format": "biome format --write .",
 		"test": "pnpm -r test",
-		"test:coverage": "pnpm -r --no-bail test --coverage",
+		"test:coverage": "pnpm -r --no-bail test --coverage && node scripts/check-coverage-ratchets.mjs",
 		"test:watch": "pnpm -r --parallel test:watch",
 		"typecheck": "pnpm -r typecheck",
 		"check": "lefthook run check",
