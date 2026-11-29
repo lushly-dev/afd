@@ -20,7 +20,11 @@
  *   node check-portability.mjs [--root <dir>] [--config <file>] [<file>...]
  * The root defaults to the current directory. Without files it scans every file git lists (tracked,
  * and untracked but not ignored), or every file under the root outside git, and refuses a scan
- * that finds none. The config, JSON, defaults to `scripts/policy/portability.json` under the root
+ * that finds none. Inside a git work tree a listing git cannot give fails the check, with git's
+ * reason, instead of falling back to the directory walk. Git runs without the caller's location
+ * variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like), so a hook's environment
+ * cannot point it at another repository; `GIT_CONFIG_*` still reaches it. A named file that is not
+ * there is a bad argument. The config, JSON, defaults to `scripts/policy/portability.json` under the root
  * when that exists:
  *   include          path prefixes (or files) to scan; every path when absent
  *   exclude          path prefixes (or files) never scanned
@@ -34,12 +38,12 @@
  * Explicit files take the same filters, so a hook can pass its staged files.
  *
  * Needs only Node, and git for the default scan. Exit 0 clean (warnings allowed), 1 an error
- * found or nothing to scan, 2 a bad argument or config.
+ * found, nothing to scan or a work tree git cannot list, 2 a bad argument or config.
  */
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -153,7 +157,36 @@ function walk(root, dir = root, out = []) {
 	return out;
 }
 
-/** Every file git lists under the root, tracked or untracked but not ignored; null outside git. */
+/** Whether the root or a folder above it holds `.git` (a folder, or a worktree's file). */
+export function insideGitWorkTree(root) {
+	for (let dir = resolve(root); ; dir = dirname(dir)) {
+		if (existsSync(join(dir, '.git'))) return true;
+		if (dirname(dir) === dir) return false;
+	}
+}
+
+// The variables that move where git looks, which a hook sets for its own repository. Others, such
+// as `GIT_CONFIG_*` carrying a caller's `safe.directory`, still reach git.
+const GIT_LOCATION = new Set([
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_INDEX_FILE',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_COMMON_DIR',
+	'GIT_NAMESPACE',
+	'GIT_PREFIX',
+]);
+
+/** The environment without git's location variables, so git finds the repository from `cwd`. */
+function gitEnvironment() {
+	return Object.fromEntries(Object.entries(process.env).filter(([key]) => !GIT_LOCATION.has(key)));
+}
+
+/**
+ * Every file git lists under the root, tracked or untracked but not ignored, as `{ files }`; when
+ * git cannot list them, `{ reason }` with git's own message.
+ */
 function gitFiles(root) {
 	try {
 		const out = execFileSync(
@@ -162,13 +195,17 @@ function gitFiles(root) {
 			{
 				cwd: root,
 				encoding: 'utf8',
+				env: gitEnvironment(),
 				maxBuffer: 256 * 1024 * 1024,
-				stdio: ['ignore', 'pipe', 'ignore'],
+				stdio: ['ignore', 'pipe', 'pipe'],
 			}
 		);
-		return out.split('\0').filter(Boolean);
-	} catch {
-		return null;
+		return { files: out.split('\0').filter(Boolean) };
+	} catch (problem) {
+		const said = String(problem.stderr ?? '')
+			.trim()
+			.split(/\r?\n/)[0];
+		return { reason: said || problem.code || problem.message };
 	}
 }
 
@@ -409,13 +446,25 @@ export function main(argv, { log = console.log, warn = console.warn, error = con
 		return 2;
 	}
 	const { root, files: given } = options;
-	const listed =
-		given.length > 0
-			? given
-					.map((file) => resolve(root, file))
-					.filter((file) => existsSync(file) && statSync(file).isFile())
-					.map((file) => posix(relative(root, file)))
-			: (gitFiles(root) ?? walk(root));
+	const missing = given.filter((file) => {
+		const full = resolve(root, file);
+		return !existsSync(full) || !statSync(full).isFile();
+	});
+	if (missing.length > 0) {
+		error(`check-portability: not a file: ${missing.join(', ')}`);
+		return 2;
+	}
+	let listed = given.map((file) => posix(relative(root, resolve(root, file))));
+	if (given.length === 0) {
+		const fromGit = gitFiles(root);
+		if (fromGit.reason && insideGitWorkTree(root)) {
+			error(
+				`check-portability: Unable to enumerate tracked files with git under ${root} (${fromGit.reason}); refusing to scan without git's list`
+			);
+			return 1;
+		}
+		listed = fromGit.files ?? walk(root);
+	}
 	const paths = listed.filter((path) => !isAbsolute(path) && !path.startsWith('../'));
 	const scanned = paths.filter((path) => isScanned(path, config));
 	if (given.length === 0 && scanned.length === 0) {

@@ -272,7 +272,9 @@ and takes `// portability-ok: <reason>` on the line or the one before. The repos
 (`include`, `exclude`, `skipSegments`, `extensions`, whether Markdown and comment lines are
 scanned, the localhost allowlist, the helper its spawn finding names) lives in
 `scripts/policy/portability.json` (`--config <path>` for another). A full scan that finds no
-file fails; a hook can pass its staged files.
+file fails, and so does one in a work tree git cannot list: it never falls back to walking the
+folder there, and a hook's `GIT_DIR` and other location variables are ignored. A hook can pass its staged files; a
+named file that is not there is a bad argument.
 
 If a software factory or another agent loop may repair a failing branch, list the
 scripts, the registers and the ratchets config among the paths a repair may not edit, or the repair can pass
