@@ -1,4 +1,4 @@
-//! Console messages, log entries and uncaught page errors, reported as Playwright 1.64 reports
+//! Console messages, log entries and uncaught page errors, reported as Playwright 1.65 reports
 //! them; `host.test.ts` fails when the pinned release moves without this file.
 
 use crate::cdp::Event;

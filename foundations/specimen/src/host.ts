@@ -87,7 +87,7 @@ export function browserRuntimePath(moduleUrl = import.meta.url): string {
  * (`playwright-core/browsers.json`) to find the shell, so another release could launch a
  * browser build the host was never checked against.
  */
-export const PLAYWRIGHT_VERSION = '1.64.1';
+export const PLAYWRIGHT_VERSION = '1.65.1';
 
 /** Throw unless `name`, found at `directory`, is the pinned Playwright release. */
 export function checkPlaywrightVersion(name: string, version: string, directory: string): void {

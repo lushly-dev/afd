@@ -1,5 +1,5 @@
 //! Chromium driven directly over CDP. Each render gets a fresh browser context, and pages get
-//! the environment Playwright 1.64 gives headless Chromium pages: the same launch switches,
+//! the environment Playwright 1.65 gives headless Chromium pages: the same launch switches,
 //! default font families, locale, media and metrics emulation. Scenario actions use real
 //! input after Playwright's actionability checks. The ARIA snapshot comes from Chromium's own
 //! accessibility tree. Unlike Playwright's defaults, Chromium keeps its sandbox where it can
@@ -27,24 +27,23 @@ use tokio::time::{Instant, sleep, timeout};
 const DISABLED_FEATURES: &[&str] = &[
     "AvoidUnnecessaryBeforeUnloadCheckSync",
     "DestroyProfileOnBrowserClose",
-    "DialMediaRouteProvider",
-    "GlobalMediaControls",
     "HttpsUpgrades",
+    "HttpsFirstBalancedModeAutoEnable",
     "LensOverlay",
     "MediaRouter",
     "PaintHolding",
     "ThirdPartyStoragePartitioning",
-    "BlockOriginHeaderModificationOnRedirect",
-    "Translate",
-    "AutoDeElevate",
+    "AvoidCorsURLLoaderRestartOnRedirect",
+    "TcpPortRandomizationWin",
     "OptimizationHints",
     "NetworkTimeServiceQuerying",
     "AimEnabled",
+    "PreconnectToSearch",
     "msForceBrowserSignIn",
     "msEdgeUpdateLaunchServicesPreferredVersion",
 ];
 
-/// Playwright 1.64's headless Chromium switches, so pages see the same browser environment,
+/// Playwright 1.65's headless Chromium switches, so pages see the same browser environment,
 /// with two exceptions: `--no-sandbox` only when the sandbox is off, and WebRTC kept to the
 /// context's proxy, which refuses it, so UDP cannot reach a host the proxy would block.
 fn switches(user_data: &str, sandbox: bool) -> Vec<String> {
@@ -55,7 +54,6 @@ fn switches(user_data: &str, sandbox: bool) -> Vec<String> {
         "--disable-backgrounding-occluded-windows",
         "--disable-back-forward-cache",
         "--disable-breakpad",
-        "--disable-client-side-phishing-detection",
         "--disable-component-extensions-with-background-pages",
         "--disable-component-update",
         "--no-default-browser-check",
@@ -72,7 +70,7 @@ fn switches(user_data: &str, sandbox: bool) -> Vec<String> {
     ));
     args.extend(
         [
-            "--enable-features=CDPScreenshotNewSurface",
+            "--enable-features=CDPScreenshotNewSurface,SkipListAccountsWithoutGaiaCookies",
             "--allow-pre-commit-input",
             "--disable-hang-monitor",
             "--disable-ipc-flooding-protection",
@@ -86,13 +84,14 @@ fn switches(user_data: &str, sandbox: bool) -> Vec<String> {
             "--password-store=basic",
             "--use-mock-keychain",
             "--no-service-autorun",
-            "--export-tagged-pdf",
             "--disable-search-engine-choice-screen",
             "--unsafely-disable-devtools-self-xss-warnings",
+            "--enable-unsafe-swiftshader",
             "--edge-skip-compat-layer-relaunch",
+            "--disable-stack-profiler",
             "--disable-infobars",
             "--disable-sync",
-            "--enable-unsafe-swiftshader",
+            "--do-not-de-elevate",
             "--headless",
             "--hide-scrollbars",
             "--mute-audio",

@@ -1,5 +1,5 @@
 {
-	"source": "Generated data. The US layout and macOS editing commands are from playwright-core 1.64.1 (Apache-2.0); the key map and pressed keys from @vitest/browser and @vitest/browser-playwright 4.1.12 (MIT).",
+	"source": "Generated data. The US layout and macOS editing commands are from playwright-core 1.65.1 (Apache-2.0); the key map and pressed keys from @vitest/browser and @vitest/browser-playwright 4.1.12 (MIT).",
 	"layout": [
 		{
 			"code": "Escape",

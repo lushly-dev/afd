@@ -22,7 +22,9 @@ afterAll(async () => {
 });
 
 /** The budgets of 8.2, in milliseconds. */
-const BUDGETS = { a1P95: 8, a2Total: 2_000, a3Total: 500, a4Total: 500 };
+// A4 was 500 ms until Chromium 159 (Playwright 1.65.1, #901), whose IndexedDB took it from about
+// 160 ms to about 680 ms; the owner raised it on 2026-11-29 while #3371 finds out why.
+const BUDGETS = { a1P95: 8, a2Total: 2_000, a3Total: 500, a4Total: 1_000 };
 
 describe('P2-E13: E9: the accelerator operations A1 to A4', () => {
 	it('P2-E2: P2-D9: P2-E13: A1 to A3, and A4 for 2,000 documents and 20,000 links, stay within budget on the reference workspace', async () => {

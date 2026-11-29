@@ -87,7 +87,7 @@
 		"convex": "1.51.0",
 		"esbuild": "0.28.2",
 		"jsdom": "^31.0.1",
-		"playwright": "1.64.1",
+		"playwright": "1.65.1",
 		"react": "^19.3.0",
 		"react-dom": "^19.3.0",
 		"typescript": "^7.0.2",

@@ -188,7 +188,7 @@ describe('the pinned Playwright release', () => {
 			'src/browser/locate.ts',
 		]) {
 			const text = readFileSync(join(specimen, copy), 'utf8');
-			// `playwright-core 1.64.1` counts; `@vitest/browser-playwright 4.1.12` is another package.
+			// `playwright-core 1.65.1` counts; `@vitest/browser-playwright 4.1.12` is another package.
 			const named = [...text.matchAll(/(?<![\w/-])playwright(?:-core)? (\d+\.\d+)/gi)].map(
 				(match) => match[1]
 			);

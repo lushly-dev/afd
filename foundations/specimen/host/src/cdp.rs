@@ -30,6 +30,107 @@ pub struct Event {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
 type Subscribers = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Event>>>>;
+/// A session that auto-attaches its targets: the commands each attached worker or frame receives
+/// before it runs, and the session that attached it (`None` for a page).
+#[derive(Clone)]
+struct Attaching {
+    commands: Vec<(String, Value)>,
+    parent: Option<String>,
+}
+type WorkerSetup = Arc<Mutex<HashMap<String, Attaching>>>;
+
+/// What `Target.setAutoAttach` attaches: dedicated workers, and out-of-process frames, whose
+/// own workers would otherwise be missed. Service and shared workers are left alone, as before:
+/// a service worker paused at its start stalls the page's `register()`.
+fn auto_attach() -> Value {
+    json!({
+        "autoAttach": true,
+        "waitForDebuggerOnStart": true,
+        "flatten": true,
+        "filter": [{ "type": "worker" }, { "type": "iframe" }],
+    })
+}
+
+/// Drop a session and every session it attached, however deep: Chromium may not report the
+/// detach of a nested worker when its page's context goes.
+fn forget(setup: &WorkerSetup, session: &str) {
+    let mut setup = setup.lock().unwrap();
+    let mut gone = vec![session.to_string()];
+    while let Some(session) = gone.pop() {
+        setup.remove(&session);
+        gone.extend(
+            setup
+                .iter()
+                .filter(|(_, entry)| entry.parent.as_deref() == Some(session.as_str()))
+                .map(|(child, _)| child.clone()),
+        );
+    }
+}
+
+/// What the reader sends when a session that auto-attaches its targets reports a new one, as
+/// Playwright 1.65 does for a page's workers: the target gets the session's setup commands,
+/// auto-attaches its own targets, and is then resumed. A frame gets the same, so a worker it
+/// starts gets them too. Any other target is resumed and let go. The commands are written in
+/// order on one pipe, and Chromium applies a session's commands in order, so a target runs only
+/// after its setup.
+fn attach_replies(
+    parent: &str,
+    params: &Value,
+    setup: &WorkerSetup,
+) -> Vec<(Option<String>, String, Value)> {
+    let Some(child) = params.get("sessionId").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let child = child.to_string();
+    let attached = matches!(
+        params.pointer("/targetInfo/type").and_then(Value::as_str),
+        Some("worker" | "iframe")
+    );
+    // One lock from the parent's lookup to the child's entry, so a page forgotten meanwhile
+    // (`forget`) cannot leave the child behind.
+    let commands = {
+        let mut setup = setup.lock().unwrap();
+        let Some(commands) = setup.get(parent).map(|entry| entry.commands.clone()) else {
+            return Vec::new();
+        };
+        if attached {
+            setup.insert(
+                child.clone(),
+                Attaching {
+                    commands: commands.clone(),
+                    parent: Some(parent.to_string()),
+                },
+            );
+        }
+        commands
+    };
+    let resume = (
+        Some(child.clone()),
+        "Runtime.runIfWaitingForDebugger".to_string(),
+        json!({}),
+    );
+    if !attached {
+        return vec![
+            resume,
+            (
+                (!parent.is_empty()).then(|| parent.to_string()),
+                "Target.detachFromTarget".to_string(),
+                json!({ "sessionId": child }),
+            ),
+        ];
+    }
+    let mut replies: Vec<_> = commands
+        .into_iter()
+        .map(|(method, params)| (Some(child.clone()), method, params))
+        .collect();
+    replies.push((
+        Some(child.clone()),
+        "Target.setAutoAttach".to_string(),
+        auto_attach(),
+    ));
+    replies.push(resume);
+    replies
+}
 
 pub struct Cdp {
     writer: mpsc::UnboundedSender<Vec<u8>>,
@@ -38,8 +139,11 @@ pub struct Cdp {
     /// Calls from the page to a `Runtime.addBinding` name, which a play waits on, so they must
     /// be handled while it runs rather than collected with its console messages.
     bindings: Subscribers,
+    workers: WorkerSetup,
     closed: Arc<AtomicBool>,
-    next: AtomicU64,
+    /// Command ids, shared with the reader for the commands it sends itself: Chromium refuses an
+    /// id past its integer range (`2^52` fails), so both take the next one from one sequence.
+    next: Arc<AtomicU64>,
 }
 
 #[cfg(unix)]
@@ -280,8 +384,12 @@ fn connect(
     let pending: Pending = Arc::default();
     let subscribers: Subscribers = Arc::default();
     let bindings: Subscribers = Arc::default();
+    let workers: WorkerSetup = Arc::default();
     let closed = Arc::new(AtomicBool::new(false));
     let (writer, mut outgoing) = mpsc::unbounded_channel::<Vec<u8>>();
+    let next = Arc::new(AtomicU64::new(1));
+    let (reader_writer, reader_workers, reader_next) =
+        (writer.clone(), workers.clone(), next.clone());
     tokio::spawn(async move {
         while let Some(mut message) = outgoing.recv().await {
             message.push(0);
@@ -331,6 +439,25 @@ fn connect(
                     }
                 } else if let Some(method) = value.get("method").and_then(Value::as_str) {
                     let session = value.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                    if method == "Target.attachedToTarget" {
+                        let params = value.get("params").cloned().unwrap_or(Value::Null);
+                        for (target, method, params) in
+                            attach_replies(session, &params, &reader_workers)
+                        {
+                            let mut command = json!({ "id": reader_next.fetch_add(1, Ordering::Relaxed), "method": method, "params": params });
+                            if let Some(target) = target {
+                                command["sessionId"] = Value::String(target);
+                            }
+                            if let Ok(bytes) = serde_json::to_vec(&command) {
+                                let _ = reader_writer.send(bytes);
+                            }
+                        }
+                    } else if method == "Target.detachedFromTarget"
+                        && let Some(child) =
+                            value.pointer("/params/sessionId").and_then(Value::as_str)
+                    {
+                        forget(&reader_workers, child);
+                    }
                     let subscribers = if method == "Runtime.bindingCalled" {
                         &reader_bindings
                     } else {
@@ -358,8 +485,9 @@ fn connect(
         pending,
         subscribers,
         bindings,
+        workers,
         closed,
-        next: AtomicU64::new(1),
+        next,
     }
 }
 
@@ -406,15 +534,88 @@ impl Cdp {
         receiver
     }
 
+    /// Auto-attach the session's dedicated workers and out-of-process frames: each receives
+    /// `commands` before it runs, as Playwright 1.65 gives a page's workers its context's
+    /// locale (`attach_replies`).
+    pub async fn attach_workers(
+        &self,
+        session: &str,
+        commands: Vec<(String, Value)>,
+    ) -> Result<()> {
+        self.workers.lock().unwrap().insert(
+            session.to_string(),
+            Attaching {
+                commands,
+                parent: None,
+            },
+        );
+        self.send(Some(session), "Target.setAutoAttach", auto_attach())
+            .await?;
+        Ok(())
+    }
+
     pub fn unsubscribe(&self, session: &str) {
         self.bindings.lock().unwrap().remove(session);
         self.subscribers.lock().unwrap().remove(session);
+        forget(&self.workers, session);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_lossy, repair_surrogates};
+    use super::{Attaching, WorkerSetup, attach_replies, forget, parse_lossy, repair_surrogates};
+    use serde_json::json;
+
+    #[test]
+    fn a_dedicated_worker_runs_only_after_its_setup_and_other_targets_are_let_go() {
+        let setup = WorkerSetup::default();
+        let worker = json!({ "sessionId": "w", "targetInfo": { "type": "worker" } });
+        // A session that auto-attaches nothing sends nothing.
+        assert!(attach_replies("page", &worker, &setup).is_empty());
+        setup.lock().unwrap().insert(
+            "page".into(),
+            Attaching {
+                commands: vec![(
+                    "Emulation.setUserAgentOverride".into(),
+                    json!({ "userAgent": "", "acceptLanguage": "fr-FR" }),
+                )],
+                parent: None,
+            },
+        );
+        let methods = |replies: Vec<(Option<String>, String, serde_json::Value)>| {
+            replies
+                .into_iter()
+                .map(|(session, method, _)| format!("{}:{method}", session.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            methods(attach_replies("page", &worker, &setup)),
+            [
+                "w:Emulation.setUserAgentOverride",
+                "w:Target.setAutoAttach",
+                "w:Runtime.runIfWaitingForDebugger",
+            ]
+        );
+        // The worker's own workers get the same setup.
+        let nested = json!({ "sessionId": "n", "targetInfo": { "type": "worker" } });
+        assert_eq!(methods(attach_replies("w", &nested, &setup)).len(), 3);
+        // An out-of-process frame gets the setup too, so a worker it starts is attached.
+        let frame = json!({ "sessionId": "f", "targetInfo": { "type": "iframe" } });
+        assert_eq!(methods(attach_replies("page", &frame, &setup)).len(), 3);
+        let framed = json!({ "sessionId": "fw", "targetInfo": { "type": "worker" } });
+        assert_eq!(methods(attach_replies("f", &framed, &setup)).len(), 3);
+        let other = json!({ "sessionId": "s", "targetInfo": { "type": "service_worker" } });
+        assert_eq!(
+            methods(attach_replies("page", &other, &setup)),
+            [
+                "s:Runtime.runIfWaitingForDebugger",
+                "page:Target.detachFromTarget"
+            ]
+        );
+        // The page's going takes every session it attached, however deep.
+        forget(&setup, "page");
+        assert!(setup.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn repairs_lone_surrogates_and_keeps_pairs() {

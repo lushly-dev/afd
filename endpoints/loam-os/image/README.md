@@ -25,11 +25,14 @@ says where.
 | uv | 0.13.10, by index digest | CI does not pin uv; the newest release when the image was written |
 | Git | 2.53 | Ubuntu 26.04's archive; prints `%aI` in UTC as `Z`, as CI's Git does |
 | C and C++ | GCC 15, CMake 4.2, OpenSSL 3.5 headers | `packages/cpp` needs CMake 3.25 and C++20 |
-| Playwright | 1.64.1 Chromium and Firefox in `~/.cache/ms-playwright`, with their system libraries | `pnpm-lock.yaml`; Firefox for loam-web's `test:firefox` |
+| Playwright | 1.65.1 Chromium and Firefox in `~/.cache/ms-playwright`, with their system libraries | `pnpm-lock.yaml`; Firefox for loam-web's `test:firefox` |
 | WebKitGTK | 2.52.6 (4.1 API), with WebKitWebDriver, xvfb and dbus-x11 | `loam-desktop.yml`'s Linux packages |
 
 It does not carry NASM (only `aws-lc-sys`'s Windows build needs it), Rust MSRV 1.97 or nightly,
-`tauri-driver` or Playwright's WebKit, which are remote-only legs of `pnpm verify`.
+`tauri-driver` or Playwright's WebKit, which are remote-only legs of `pnpm verify`. Botcore's
+CDP commands use the Python `playwright` its own `uv.lock` resolves, whose Chromium build may
+differ from the npm one above; install it from `endpoints/botcore` with
+`uv run --frozen --extra cdp python -m playwright install chromium`.
 
 ## What the host adds to it
 

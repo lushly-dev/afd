@@ -7,6 +7,18 @@
 			"exportName": "FrameUpdated"
 		},
 		{
+			"id": "actionable",
+			"title": "Feasibility/Actionable",
+			"module": "./probe.stories.ts",
+			"exportName": "Actionable"
+		},
+		{
+			"id": "worker-locale",
+			"title": "Feasibility/WorkerLocale",
+			"module": "./probe.stories.ts",
+			"exportName": "WorkerLocale"
+		},
+		{
 			"id": "baseline",
 			"title": "Feasibility/Baseline",
 			"module": "./probe.stories.ts",
