@@ -126,6 +126,7 @@ struct Fx {
 
 impl Fx {
     fn new(entries: Vec<MemoryWrite>) -> Self {
+        let _blocking = umbel_store::blocking::enter();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("umbel.toml"), CONFIG).unwrap();
         std::fs::create_dir_all(dir.path().join("spaces/alpha/notes")).unwrap();
@@ -145,6 +146,7 @@ impl Fx {
     }
 
     fn store_at(root: &std::path::Path) -> SqliteMemoryStore {
+        let _blocking = umbel_store::blocking::enter();
         SqliteMemoryStore::open(
             &root.join("state/spaces/alpha"),
             "alpha",
@@ -156,6 +158,7 @@ impl Fx {
 
     /// The records `human:local` can read, as the curator's `memory` grant reads them.
     fn readable(&self, ids: &[String]) -> Vec<MemoryRecord> {
+        let _blocking = umbel_store::blocking::enter();
         let reader = ReaderFilter::tokens(["space", "principal:human:local"]).unwrap();
         let store = Self::store_at(self.dir.path());
         ids.iter()

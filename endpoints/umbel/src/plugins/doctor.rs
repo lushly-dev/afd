@@ -568,8 +568,10 @@ async fn run_plugin_check<T: Send + 'static>(
         .name("umbel-doctor-check".into())
         .spawn(move || {
             let _runtime = runtime.enter();
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| ());
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                umbel_store::blocking::in_blocking(run)
+            }))
+            .map_err(|_| ());
             let finished = Instant::now();
             drop(running);
             drop(turn);

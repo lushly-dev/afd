@@ -29,7 +29,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Transaction, params_from_iter};
 use umbel_store::lane::{
     Affirmation, AffirmationSeen, Decided, Decision, Evidence, LabelSource, Marked, OwnBasis,
     OwnInfo, OwnMark, RecordDecision, RecordDecl, SourceSeen, Standing, StandingLabel,
@@ -518,8 +518,7 @@ impl SqliteStore {
         let mut found = super::find::select(super::RECORD_COLUMNS, ns, kind);
         found.push(" AND l.id = ").bind(id);
         found.and_readable("record_access", LANE_ACCESS, reader);
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             require_ready(&tx, ns, decl)?;
             let mut select = Sql::new("SELECT l.lane, l.wording_hash, l.affirmed_seq, ");
             push_affirmed(&mut select, view);
@@ -621,8 +620,7 @@ impl SqliteStore {
     ) -> Result<Marked, StoreError> {
         refuse_derivation(reader)?;
         mark.check()?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             // 1. Readable, else not found: absent and unreadable alike.
             let Some(current) = readable_document(&tx, &mark.doc, reader)? else {
                 return Err(StoreError::NotFound.into());
@@ -697,8 +695,7 @@ impl SqliteStore {
     ) -> Result<Rev, StoreError> {
         refuse_derivation(reader)?;
         check_identifier("a document id", doc)?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             if readable_document(&tx, doc, reader)?.is_none() {
                 return Err(StoreError::NotFound.into());
             }

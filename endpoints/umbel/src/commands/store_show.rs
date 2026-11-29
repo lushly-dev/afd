@@ -8,17 +8,27 @@
 use super::store_common::{is_cli_human, space_property, view};
 use super::{Builtin, blocking, expose_everywhere_but_the_palette, returns_object};
 use crate::store::{Hub, command_error};
-use crate::versions::STORE_VERSION;
 use crate::workspace::Workspace;
 use afd::{CommandContext, CommandDefinition, CommandHandler, CommandResult, failure, success};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use umbel_store::ReaderFilter;
+use umbel_store::SpaceCounts;
 
 struct Handler {
     workspace: Arc<Workspace>,
     stores: Hub,
+}
+
+fn counts_json(counts: &SpaceCounts) -> Value {
+    json!({
+        "documents": counts.documents,
+        "records": counts.records,
+        "changes": counts.changes,
+        "chunks": counts.chunks,
+        "nodes": counts.nodes,
+        "edges": counts.edges,
+    })
 }
 
 #[async_trait]
@@ -38,45 +48,36 @@ impl CommandHandler for Handler {
         let shown = blocking(move || {
             let stores = stores.space(&space).map_err(|e| command_error(&e))?;
             let fail = |e: umbel_store::StoreError| command_error(&e);
-            let counts = |reader: &ReaderFilter| -> Result<Value, afd::CommandError> {
-                let rows = stores.sqlite.counts(reader).map_err(fail)?;
-                let chunks = stores.tantivy.count_readable(reader).map_err(fail)?;
-                Ok(json!({
-                    "documents": rows.documents,
-                    "records": rows.records,
-                    "changes": rows.changes,
-                    "chunks": chunks,
-                    "nodes": rows.nodes,
-                    "edges": rows.edges,
-                }))
-            };
-            let head = stores.documents.head().map_err(fail)?;
-            let info = stores.sqlite.info().map_err(fail)?;
-            let index = stores.tantivy.info().map_err(fail)?;
+            let show = stores.admin.show(&filter, totals).map_err(fail)?;
             let mut data = json!({
-                "space": space,
-                "backend": "embedded",
-                "storeVersion": STORE_VERSION,
-                "schemaVersion": info.schema_version,
-                "head": head,
-                "counts": counts(&filter)?,
+                "space": show.space,
+                "backend": show.backend.as_str(),
+                "storeVersion": show.store_version,
+                "schemaVersion": show.schema_version,
+                "head": show.head,
+                "counts": counts_json(&show.counts),
                 "index": {
-                    "applied": stores.index.applied().map_err(fail)?,
-                    "schema": index.schema_version,
-                    "segments": index.segments,
+                    "applied": show.index.applied,
+                    "schema": show.index.schema,
+                    "segments": show.index.segments,
                 },
-                "graph": { "applied": stores.graph.applied().map_err(fail)? },
+                "graph": { "applied": show.graph_applied },
                 "files": {
-                    "databaseBytes": info.database_bytes,
-                    "walBytes": info.wal_bytes,
-                    "indexBytes": index.bytes,
+                    "databaseBytes": show.database_bytes,
+                    "walBytes": show.wal_bytes,
+                    "indexBytes": show.index.bytes,
                 },
             });
-            if totals {
-                data["totals"] = counts(&ReaderFilter::derivation())?;
+            if let Some(ref all) = show.totals {
+                data["totals"] = counts_json(all);
             }
-            data["memory"] =
-                super::store_memory::show(&stores.sqlite_memory, &filter, totals, now)?;
+            data["memory"] = super::store_memory::show(
+                stores.memory.as_ref(),
+                &show.memory,
+                &filter,
+                totals,
+                now,
+            )?;
             Ok(data)
         })
         .await;

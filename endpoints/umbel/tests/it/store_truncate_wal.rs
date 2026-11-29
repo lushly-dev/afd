@@ -155,19 +155,26 @@ async fn forgetting_a_records_history_needs_records_write_and_its_own_namespace(
     );
     // The change log keeps the revisions, and the hash of the current version only.
     use umbel_store::{DocumentStore, ReaderFilter};
-    let store = umbel_store_embedded::SqliteStore::open(
-        &dir.path().join("state/spaces/main"),
-        "main",
-        umbel_store_embedded::StoreOptions::default(),
-    )
+    let space_dir = dir.path().join("state/spaces/main");
+    let hashes: Vec<bool> = tokio::task::spawn_blocking(move || {
+        umbel_store::blocking::in_blocking(|| {
+            let store = umbel_store_embedded::SqliteStore::open(
+                &space_dir,
+                "main",
+                umbel_store_embedded::StoreOptions::default(),
+            )
+            .unwrap();
+            store
+                .changes(0, 100, &ReaderFilter::derivation(), None)
+                .unwrap()
+                .into_iter()
+                .filter(|change| change.target == "sp/note/r1")
+                .map(|change| change.content_hash.is_some())
+                .collect()
+        })
+    })
+    .await
     .unwrap();
-    let hashes: Vec<bool> = store
-        .changes(0, 100, &ReaderFilter::derivation(), None)
-        .unwrap()
-        .into_iter()
-        .filter(|change| change.target == "sp/note/r1")
-        .map(|change| change.content_hash.is_some())
-        .collect();
     assert_eq!(hashes, [false, false, true]);
     // The call names only a kind and an id: the namespace is the instance's own, and an absent
     // record is NOT_FOUND.

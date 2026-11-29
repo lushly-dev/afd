@@ -229,13 +229,15 @@ impl CompiledPlugin for Raw {
     }
 }
 
-/// A handler that answers what its closure builds.
+/// A handler that answers what its closure builds. The closure calls host services, which are
+/// synchronous store calls, so it runs under the blocking guard as the SDK's handler does
+/// (`store_blocking`); a test's runtime has nothing else to stall.
 pub struct Closure(pub Box<dyn Fn(Value, CommandContext) -> CommandResult<Value> + Send + Sync>);
 
 #[async_trait]
 impl CommandHandler for Closure {
     async fn execute(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
-        (self.0)(input, context)
+        umbel_store::blocking::in_blocking(|| (self.0)(input, context))
     }
 }
 

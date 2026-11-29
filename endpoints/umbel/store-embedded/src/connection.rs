@@ -36,6 +36,7 @@ impl Default for StoreOptions {
 /// statement or one short transaction and never wait on a writer (WAL), writes use
 /// `BEGIN IMMEDIATE` and wait at most the lock timeout.
 pub(crate) struct Pool {
+    space_dir: PathBuf,
     path: PathBuf,
     timeout: Duration,
     idle: Mutex<Vec<Connection>>,
@@ -47,17 +48,21 @@ impl Pool {
     /// Open (creating when new) the database at `path` for `space`: WAL, the schema, the version
     /// check. Several processes may do this at once.
     pub(crate) fn open(
+        space_dir: PathBuf,
         path: PathBuf,
         space: &str,
         options: StoreOptions,
         limit: Option<crate::ConnectionLimit>,
     ) -> Result<Self, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&space_dir)?;
         let timeout = Duration::from_millis(options.lock_timeout_ms);
         let turn = crate::limit::enter(limit.as_ref(), timeout)?;
         let mut conn = connect(&path, timeout).map_err(StoreError::from)?;
-        initialise(&mut conn, &path, space, timeout).map_err(StoreError::from)?;
+        initialise(&mut conn, &space_dir, &path, space, timeout).map_err(StoreError::from)?;
         drop(turn);
         Ok(Self {
+            space_dir,
             path,
             timeout,
             idle: Mutex::new(vec![conn]),
@@ -65,11 +70,41 @@ impl Pool {
         })
     }
 
-    /// Run `work` on a pooled connection.
+    /// Run `work` on a pooled connection after checking blocking context and retirement.
     pub(crate) fn with<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        self.with_raw(|conn| {
+            crate::move_state::check_not_retired(conn, &self.space_dir)?;
+            work(conn)
+        })
+    }
+
+    /// Run a write closure inside a `BEGIN IMMEDIATE` transaction, verifying blocking context,
+    /// retirement, and freeze mark both before and inside the transaction.
+    pub(crate) fn write_tx<T>(
+        &self,
+        work: impl FnOnce(rusqlite::Transaction<'_>) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(&self.space_dir)?;
+        self.with_raw(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            crate::move_state::check_writable(&tx, &self.space_dir)?;
+            work(tx)
+        })
+    }
+
+    /// Run `work` on a pooled connection without checking move state (for `StoreAdmin` freeze,
+    /// thaw, retire, and import which inspect move state inside their own transactions).
+    pub(crate) fn with_raw<T>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
+    ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
         let pooled = self.idle.lock().ok().and_then(|mut idle| idle.pop());
         let mut conn = match pooled {
@@ -84,6 +119,11 @@ impl Pool {
             idle.push(conn);
         }
         result.map_err(StoreError::from)
+    }
+
+    /// The space directory (`state/spaces/<space>`).
+    pub(crate) fn space_dir(&self) -> &Path {
+        &self.space_dir
     }
 
     /// The database file.
@@ -142,6 +182,7 @@ fn connect(path: &Path, timeout: Duration) -> Result<Connection, Fail> {
 /// (D214); when the copy fails, nothing is migrated and the open fails.
 fn initialise(
     conn: &mut Connection,
+    space_dir: &Path,
     path: &Path,
     space: &str,
     timeout: Duration,
@@ -240,13 +281,21 @@ fn initialise(
         })
         .optional()?;
     match stored {
-        Some(stored) if stored == space => Ok(()),
-        Some(stored) => Err(StoreError::invalid(format!(
-            "this store belongs to space `{stored}`, not `{space}`"
-        ))
-        .into()),
-        None => Err(StoreError::Corrupt("the store has no space recorded".to_owned()).into()),
+        Some(stored) if stored == space => {}
+        Some(stored) => {
+            return Err(StoreError::invalid(format!(
+                "this store belongs to space `{stored}`, not `{space}`"
+            ))
+            .into());
+        }
+        None => {
+            return Err(StoreError::Corrupt("the store has no space recorded".to_owned()).into());
+        }
     }
+    crate::move_state::check_not_retired(conn, space_dir)?;
+    crate::move_state::ensure_store_id(conn)?;
+    crate::move_state::sync_freeze_marker(conn, space_dir)?;
+    Ok(())
 }
 
 fn user_version(conn: &Connection) -> Result<u32, Fail> {

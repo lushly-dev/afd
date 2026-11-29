@@ -192,8 +192,11 @@ async fn knowledge_index_as_a_task() {
     // ── Cancelled while it waits for the index writer, it commits nothing.
     let cancelled = workspace(&kit, &clock, true).await;
     let index_dir = cancelled.dir.path().join("state/spaces/alpha");
-    let held = TantivyIndex::open(&index_dir, "alpha", StoreOptions::default()).unwrap();
-    let writer = held.writer().unwrap();
+    let (held, writer) = umbel_store::blocking::in_blocking(|| {
+        let held = TantivyIndex::open(&index_dir, "alpha", StoreOptions::default()).unwrap();
+        let writer = held.writer().unwrap();
+        (held, writer)
+    });
     let (given, refused) = umbel::testkit::task_services("knowledge-index");
     let created = index(&cancelled.client, &token, true).await;
     let id = created["taskId"].as_str().unwrap().to_owned();
@@ -213,7 +216,11 @@ async fn knowledge_index_as_a_task() {
     drop(writer);
     eventually(|| umbel::testkit::task_services("knowledge-index").1 > refused).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(held.applied().unwrap(), 0, "nothing was committed");
+    assert_eq!(
+        umbel_store::blocking::in_blocking(|| held.applied()).unwrap(),
+        0,
+        "nothing was committed"
+    );
 }
 
 async fn call_as_task(client: &Client, token: &str, command: &str, input: Value) -> Value {

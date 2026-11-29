@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
-use umbel_store::{DocumentStore, ReaderFilter};
+use umbel_store::{CheckFinding, CheckSeverity, DocumentStore, ReaderFilter};
 
 /// A change newer than this has not necessarily had its journal entry appended yet: the entry is
 /// written after the handler returns (specification section 3.5).
@@ -104,6 +104,15 @@ fn missing_from_journal(
     Ok(missing)
 }
 
+fn finding_to_check(finding: CheckFinding) -> Check {
+    let suggestion = finding.suggestion.unwrap_or_default();
+    match finding.severity {
+        CheckSeverity::Pass => Check::pass(&finding.id, finding.message),
+        CheckSeverity::Warn => Check::warn(&finding.id, finding.message, &suggestion),
+        CheckSeverity::Fail => Check::fail(&finding.id, finding.message, &suggestion),
+    }
+}
+
 pub(super) fn run(
     workspace: &Workspace,
     stores: &Hub,
@@ -123,90 +132,30 @@ pub(super) fn run(
             return Ok(checks);
         }
     };
-    match opened.sqlite.integrity_check() {
-        Ok(findings) if findings.is_empty() => {
-            checks.push(Check::pass(
-                "store.sqlite",
-                "SQLite's integrity check passed",
-            ));
-        }
-        Ok(findings) => checks.push(Check::fail(
-            "store.sqlite",
-            format!("SQLite reports: {}", findings.join("; ")),
-            "Restore the store from a store-backup.",
-        )),
-        Err(error) => checks.push(Check::fail(
-            "store.sqlite",
-            format!("SQLite's integrity check could not run: {error}"),
-            "Restore the store from a store-backup.",
-        )),
-    }
-    match opened.tantivy.check() {
-        Ok(check) if check.damaged.is_empty() => {
-            checks.push(Check::pass(
-                "store.index",
-                "every index segment's checksum is valid",
-            ));
-        }
-        Ok(check) => checks.push(Check::fail(
-            "store.index",
-            format!(
-                "the index files {} fail their checksum",
-                check.damaged.join(", ")
-            ),
-            "The index is derived data: run knowledge-index rebuild=true.",
-        )),
-        Err(error) => checks.push(Check::fail(
-            "store.index",
-            format!("the index cannot be checked: {error}"),
-            "The index is derived data: run knowledge-index rebuild=true.",
-        )),
-    }
-    match opened.sqlite.access_problems() {
-        Ok(problems) if problems.is_empty() => checks.push(Check::pass(
-            "store.access",
-            "every document, record and change has an access token",
-        )),
-        Ok(problems) => checks.push(Check::fail(
-            "store.access",
-            format!("rows without an access token: {}", problems.join(", ")),
-            "Restore the store from a store-backup.",
-        )),
-        Err(error) => checks.push(Check::fail(
-            "store.access",
-            format!("the access tables cannot be read: {error}"),
-            "Restore the store from a store-backup.",
-        )),
-    }
-    match (
-        opened.documents.head(),
-        opened.index.applied(),
-        opened.graph.applied(),
-    ) {
-        (Ok(head), Ok(index), Ok(graph)) if index > head || graph > head => {
+    let report = match opened.admin.check() {
+        Ok(report) => report,
+        Err(error) => {
             checks.push(Check::fail(
-                "store.revisions",
-                format!("the index ({index}) or the graph ({graph}) is ahead of the head ({head})"),
-                "Run knowledge-index rebuild=true; if it persists, restore from a store-backup.",
+                "store.open",
+                format!("the stores of `{space}` cannot be checked: {error}"),
+                STORE_OPEN_SUGGESTION,
             ));
+            return Ok(checks);
         }
-        (Ok(head), Ok(index), Ok(graph)) if index < head || graph < head => {
-            checks.push(Check::warn(
-                "store.revisions",
-                format!("the index ({index}) or the graph ({graph}) is behind the head ({head})"),
-                "Run knowledge-index (or knowledge-refresh) to catch up.",
-            ));
+    };
+    let mut memory_checked_rows = false;
+    let mut memory_checks = Vec::new();
+    for finding in report.findings {
+        if finding.id == "store.memory_rows" {
+            memory_checked_rows = true;
         }
-        (Ok(head), Ok(_), Ok(_)) => checks.push(Check::pass(
-            "store.revisions",
-            format!("the index and the graph reflect the head ({head})"),
-        )),
-        _ => checks.push(Check::fail(
-            "store.revisions",
-            "the head or an applied revision cannot be read",
-            "Run knowledge-index rebuild=true.",
-        )),
+        if finding.id.starts_with("store.memory") {
+            memory_checks.push(finding_to_check(finding));
+        } else {
+            checks.push(finding_to_check(finding));
+        }
     }
+    // Host-level journal cross-check for documents/records.
     match journaled
         .clone()
         .and_then(|journaled| missing_from_journal(&journaled, opened.documents.as_ref(), now_ms))
@@ -220,7 +169,12 @@ pub(super) fn run(
             format!(
                 "{} store change(s) older than a minute have no journal entry (trace ids: {})",
                 missing.len(),
-                missing.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ")
+                missing
+                    .iter()
+                    .take(NAMED)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             "A crash between a store write and its journal entry leaves this; the journal is fail-open, so nothing is lost but the audit line.",
         )),
@@ -230,20 +184,14 @@ pub(super) fn run(
             "Run workspace-doctor.",
         )),
     }
-    // The last step: reclaim the write-ahead log. Best effort, as after an index run.
-    if let Err(error) = opened.documents.checkpoint() {
-        checks.push(Check::warn(
-            "store.checkpoint",
-            format!("the checkpoint failed: {error}"),
-            "Retry store-check later.",
+    checks.extend(memory_checks);
+    if memory_checked_rows {
+        checks.push(super::store_memory::journal_check(
+            opened.admin.as_ref(),
+            journaled.as_ref().map_err(String::as_str),
+            now_ms,
         ));
     }
-    // The memory store (phase 3 section 5.4), whose checkpoint settles finished erasures.
-    checks.extend(super::store_memory::checks(
-        &opened.sqlite_memory,
-        journaled.as_ref().map_err(String::as_str),
-        now_ms,
-    ));
     Ok(checks)
 }
 

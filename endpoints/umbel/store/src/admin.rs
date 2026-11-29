@@ -270,6 +270,17 @@ pub trait SpaceSnapshot: Send {
     }
 }
 
+/// Minimal memory change trace projection for operator journal cross-checks (`store-check`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryChangeTrace {
+    /// Memory change revision.
+    pub rev: Rev,
+    /// Writing call trace id, if any.
+    pub trace_id: Option<String>,
+    /// Epoch milliseconds when the change was recorded.
+    pub at: i64,
+}
+
 /// Per-space backend-neutral administration (phase 6 specification, section 3.1).
 pub trait StoreAdmin: Send + Sync {
     /// Operator statistics for `store-show`.
@@ -344,4 +355,16 @@ pub trait StoreAdmin: Send + Sync {
     /// # Errors
     /// `Unsupported` on backends without epochs, `Unavailable`, `Io`.
     fn keys(&self) -> Result<Box<dyn KeyAdmin>>;
+
+    /// Page memory change trace ids after `after` for operator journal cross-checks without
+    /// reading document payloads or decrypting memory content.
+    ///
+    /// # Errors
+    /// `NotProvisioned`, `Retired`, `Unsupported`, `Busy`, `Unavailable`, `Io`.
+    fn memory_change_traces(&self, after: Rev, limit: u32) -> Result<Vec<MemoryChangeTrace>> {
+        let _ = (after, limit);
+        Err(crate::StoreError::Unsupported(
+            "this backend does not expose memory change traces".to_owned(),
+        ))
+    }
 }

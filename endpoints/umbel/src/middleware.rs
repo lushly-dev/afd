@@ -447,7 +447,7 @@ pub(crate) fn plugin_gate(
                         &input,
                         &context,
                         config,
-                        gate.decisions.as_deref(),
+                        gate.decisions.as_ref().map(Arc::clone),
                         gate.local.as_ref(),
                     )
                     .await
@@ -467,7 +467,7 @@ pub(crate) fn plugin_gate(
                 }
                 sanitize(&mut result, &entry, &spaces, record);
                 if caller.seals_positions() {
-                    present_sealed(&mut result, &gate, &caller);
+                    present_sealed(&mut result, &gate, &caller).await;
                 }
                 result
             })
@@ -494,7 +494,7 @@ async fn drain(
 ) -> crate::plugins::Drained {
     let erasure = Arc::clone(erasure);
     let spaces = spaces.to_vec();
-    tokio::task::spawn_blocking(move || erasure.drain(instance.as_deref(), Some(&spaces)))
+    crate::store::store_blocking(move || erasure.drain(instance.as_deref(), Some(&spaces)))
         .await
         .unwrap_or(crate::plugins::Drained {
             swept: 0,
@@ -519,7 +519,7 @@ async fn person_gate(
     input: &Value,
     context: &CommandContext,
     config: &crate::workspace::Config,
-    ledger: Option<&dyn crate::person::DecisionLedger>,
+    ledger: Option<Arc<dyn crate::person::DecisionLedger>>,
     local: Option<&LocalArm>,
 ) -> Result<Option<crate::person::HeldMark>, CommandError> {
     use crate::plugins::Assurance;
@@ -571,14 +571,17 @@ async fn person_gate(
         return Ok(Some(held));
     }
     match interface {
-        Some(CommandInterface::Cli) if person.cli == Assurance::Verified => crate::person::admit(
-            config,
-            name,
-            input,
-            context,
-            crate::person::Surface::Cli,
-            ledger,
-        ),
+        Some(CommandInterface::Cli) if person.cli == Assurance::Verified => {
+            crate::person::admit(
+                config,
+                name,
+                input,
+                context,
+                crate::person::Surface::Cli,
+                ledger,
+            )
+            .await
+        }
         Some(CommandInterface::Cli) => {
             if confirmed_by_a_person(name, context) {
                 Ok(())
@@ -595,6 +598,7 @@ async fn person_gate(
                 crate::person::Surface::Mcp,
                 ledger,
             )
+            .await
         }
         _ if person.needs_preview() => Err(crate::person::not_decided(name)),
         _ => Err(require_human_refusal(name)),
@@ -774,7 +778,7 @@ pub(crate) const JOURNAL_REF_KEY: &str = "dev.umbel/journal-ref";
 /// when that cannot be read). The changes and the version are kept in the stash under a fresh
 /// random reference the result carries, which the journal's last look takes back, so the
 /// journal and every event stream record them whole; nothing about them reaches the caller.
-fn present_sealed(result: &mut CommandResult<Value>, gate: &GateContext, caller: &Caller) {
+async fn present_sealed(result: &mut CommandResult<Value>, gate: &GateContext, caller: &Caller) {
     let journaled = result.success || gate.workspace.config().journal.record_failures;
     let Some(metadata) = result.metadata.as_mut() else {
         return;
@@ -788,10 +792,16 @@ fn present_sealed(result: &mut CommandResult<Value>, gate: &GateContext, caller:
     {
         raw.insert("version".to_owned(), version);
     }
-    if let Some(index) = metadata.extra.remove(INDEX_KEY)
-        && let Some(sealed) = sealed_index(&index, gate, caller)
-    {
-        metadata.extra.insert(INDEX_KEY.to_owned(), sealed);
+    if let Some(index) = metadata.extra.remove(INDEX_KEY) {
+        let workspace = Arc::clone(&gate.workspace);
+        let stores = Arc::clone(&gate.stores);
+        let caller = caller.clone();
+        if let Ok(Some(sealed)) =
+            crate::store::store_blocking(move || sealed_index(&index, &workspace, &stores, &caller))
+                .await
+        {
+            metadata.extra.insert(INDEX_KEY.to_owned(), sealed);
+        }
     }
     // Only for a result the journal records: a failure is journaled only when the workspace
     // records failures, and nothing else would take the entry back.
@@ -806,13 +816,18 @@ fn present_sealed(result: &mut CommandResult<Value>, gate: &GateContext, caller:
 
 /// `{ <space>: { applied, head, schema } }` with `applied` and `head` sealed for `caller`;
 /// `None` when a store or a filter cannot be read.
-fn sealed_index(index: &Value, gate: &GateContext, caller: &Caller) -> Option<Value> {
-    let presenter = crate::positions::Presenter::of(&gate.workspace, caller).ok()?;
-    let config = gate.workspace.config();
+fn sealed_index(
+    index: &Value,
+    workspace: &Workspace,
+    stores_hub: &crate::store::Hub,
+    caller: &Caller,
+) -> Option<Value> {
+    let presenter = crate::positions::Presenter::of(workspace, caller).ok()?;
+    let config = workspace.config();
     let mut out = Map::new();
     for (space, state) in index.as_object()? {
         let filter = reader_filter(config, space, caller).ok()?;
-        let stores = gate.stores.space(space).ok()?;
+        let stores = stores_hub.space(space).ok()?;
         let mut shown = state.as_object()?.clone();
         for field in ["applied", "head"] {
             let rev = shown.get(field)?.as_u64()?;

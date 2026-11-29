@@ -566,7 +566,7 @@ impl PersonPage {
         for (login, value) in cookies {
             let store = Arc::clone(&self.service.store);
             let (decision_id, login_id, hash) = (id.to_owned(), login.clone(), sha256_hex(&value));
-            let verified = tokio::task::spawn_blocking(move || {
+            let verified = crate::store::store_blocking(move || {
                 store.verified_login(&decision_id, &login_id, &hash, now)
             })
             .await;
@@ -606,7 +606,7 @@ impl PersonPage {
                 created_ms: now,
                 expires_ms: now.saturating_add(LOGIN_START_TTL_MS),
             };
-            tokio::task::spawn_blocking(move || store.start_login(&row, now)).await
+            crate::store::store_blocking(move || store.start_login(&row, now)).await
         };
         match started {
             Ok(Ok(LoginStart::Started)) => {}
@@ -738,7 +738,7 @@ impl PersonPage {
                 created_ms: now,
                 expires_ms: now.saturating_add(LIST_LOGIN_TTL_MS),
             };
-            tokio::task::spawn_blocking(move || store.start_list_login(&row, now)).await
+            crate::store::store_blocking(move || store.start_list_login(&row, now)).await
         };
         match started {
             Ok(Ok(LoginStart::Started)) => {}
@@ -852,7 +852,7 @@ impl PersonPage {
         let taken = {
             let store = Arc::clone(&self.service.store);
             let (login, hash) = (login.to_owned(), sha256_hex(&cookie));
-            tokio::task::spawn_blocking(move || store.take_login(&login, &hash, now)).await
+            crate::store::store_blocking(move || store.take_login(&login, &hash, now)).await
         };
         let row = match taken {
             Ok(Ok(Some(row))) => row,
@@ -866,7 +866,7 @@ impl PersonPage {
             log_refusal(code);
             let store = Arc::clone(&page.service.store);
             let login = row.id.clone();
-            tokio::task::spawn_blocking(move || {
+            crate::store::store_blocking(move || {
                 let _ = store.finish_login(&login, None);
             });
             response
@@ -962,7 +962,7 @@ impl PersonPage {
                     preview_hash: format!("sha256:{}", sha256_hex("")),
                     preview_ok: false,
                 };
-                tokio::task::spawn_blocking(move || store.finish_login(&login, Some(&verified)))
+                crate::store::store_blocking(move || store.finish_login(&login, Some(&verified)))
                     .await
             };
             if !matches!(finished, Ok(Ok(true))) {
@@ -994,7 +994,7 @@ impl PersonPage {
         let finished = {
             let store = Arc::clone(&self.service.store);
             let login = row.id.clone();
-            tokio::task::spawn_blocking(move || store.finish_login(&login, Some(&verified))).await
+            crate::store::store_blocking(move || store.finish_login(&login, Some(&verified))).await
         };
         if !matches!(finished, Ok(Ok(true))) {
             return self.unavailable_now();
@@ -1009,7 +1009,7 @@ impl PersonPage {
         let found = {
             let store = Arc::clone(&self.service.store);
             let (namespace, subject) = (namespace.to_owned(), subject.to_owned());
-            tokio::task::spawn_blocking(move || store.pending_for(&namespace, &subject, now)).await
+            crate::store::store_blocking(move || store.pending_for(&namespace, &subject, now)).await
         };
         let Ok(Ok(decisions)) = found else {
             return self.unavailable_now();
@@ -1076,7 +1076,7 @@ impl PersonPage {
                 let cleared = {
                     let store = Arc::clone(&self.service.store);
                     let id = decision.id.clone();
-                    tokio::task::spawn_blocking(move || store.clear_pages(&id)).await
+                    crate::store::store_blocking(move || store.clear_pages(&id)).await
                 };
                 if !matches!(cleared, Ok(Ok(()))) {
                     return self.unavailable_now();
@@ -1100,7 +1100,7 @@ impl PersonPage {
                     ttl_ms: self.service.ttl_ms(),
                 };
                 let now = self.service.now();
-                tokio::task::spawn_blocking(move || store.render(&render, now)).await
+                crate::store::store_blocking(move || store.render(&render, now)).await
             };
             match rendered {
                 Ok(Ok(Rendered::Recorded(now))) => {
@@ -1377,7 +1377,7 @@ impl PersonPage {
                 hash: shown_hash,
                 max_age_ms: self.service.ttl_ms(),
             };
-            tokio::task::spawn_blocking(move || match cookie {
+            crate::store::store_blocking(move || match cookie {
                 Some(cookie) => store.decide(&id, &login, &sha256_hex(&cookie), &choice, now),
                 None => store.decide_local(&id, &choice, now),
             })

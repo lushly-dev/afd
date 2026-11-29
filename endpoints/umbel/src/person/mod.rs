@@ -534,13 +534,13 @@ pub(crate) trait DecisionLedger: Send + Sync {
 /// for this command, surface and validated input, on a caller whose `for` the decision names, and
 /// the ledger admits it once. `None` for `ledger` (a build without the `auth` feature, or mode
 /// `none`) admits nothing.
-pub(crate) fn admit(
+pub(crate) async fn admit(
     config: &Config,
     command: &str,
     input: &Value,
     context: &CommandContext,
     surface: Surface,
-    ledger: Option<&dyn DecisionLedger>,
+    ledger: Option<std::sync::Arc<dyn DecisionLedger>>,
 ) -> Result<(), CommandError> {
     let refuse = || not_decided(command);
     let interface = match surface {
@@ -578,10 +578,20 @@ pub(crate) fn admit(
     if who.namespace != mark.namespace {
         return Err(refuse());
     }
-    match ledger {
-        Some(ledger) => ledger.admit(&mark, &who, command, &digest),
-        None => Err(refuse()),
-    }
+    let Some(ledger) = ledger else {
+        return Err(refuse());
+    };
+    let command_owned = command.to_owned();
+    crate::store::store_blocking(move || ledger.admit(&mark, &who, &command_owned, &digest))
+        .await
+        .map_err(|_| {
+            CommandError::new(
+                "INTERNAL_ERROR",
+                "the decision ledger task did not complete",
+            )
+            .with_suggestion("Retry the command.")
+            .with_retryable(true)
+        })?
 }
 
 /// The plugin gate's local arm (the Ideas host-review specification, section 6.2): for a call
@@ -859,43 +869,61 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_mark_admits_only_its_command_input_surface_and_caller_once_the_ledger_agrees() {
+    #[tokio::test]
+    async fn a_mark_admits_only_its_command_input_surface_and_caller_once_the_ledger_agrees() {
         let config = config();
-        let ledger = fake(true);
+        let ledger = std::sync::Arc::new(fake(true));
+        let shared: std::sync::Arc<dyn DecisionLedger> = ledger.clone();
         let admitted = |context: &CommandContext, command: &str, input: &Value, surface| {
-            admit(&config, command, input, context, surface, Some(&ledger)).is_ok()
+            let (config, context, command, input, ledger) = (
+                config.clone(),
+                context.clone(),
+                command.to_owned(),
+                input.clone(),
+                std::sync::Arc::clone(&shared),
+            );
+            async move {
+                admit(&config, &command, &input, &context, surface, Some(ledger))
+                    .await
+                    .is_ok()
+            }
         };
         let good = context("gate-approve", &input(), true);
-        assert!(admitted(&good, "gate-approve", &input(), Surface::Mcp));
+        assert!(admitted(&good, "gate-approve", &input(), Surface::Mcp).await);
         let asked = ledger.asked.lock().unwrap().pop().unwrap();
         assert_eq!(asked.0.subject, "ada");
         assert_eq!(asked.0.client_id.as_deref(), Some("client"));
         // Another command, another input, another surface: refused before the ledger.
-        assert!(!admitted(&good, "gate-reject", &input(), Surface::Mcp));
-        assert!(!admitted(
-            &good,
-            "gate-approve",
-            &serde_json::json!({ "proposal": "p-2" }),
-            Surface::Mcp
-        ));
-        assert!(!admitted(&good, "gate-approve", &input(), Surface::Cli));
+        assert!(!admitted(&good, "gate-reject", &input(), Surface::Mcp).await);
+        assert!(
+            !admitted(
+                &good,
+                "gate-approve",
+                &serde_json::json!({ "proposal": "p-2" }),
+                Surface::Mcp
+            )
+            .await
+        );
+        assert!(!admitted(&good, "gate-approve", &input(), Surface::Cli).await);
         // No humanPresent, no mark, or the CLI interface: refused.
-        assert!(!admitted(
-            &context("gate-approve", &input(), false),
-            "gate-approve",
-            &input(),
-            Surface::Mcp
-        ));
+        assert!(
+            !admitted(
+                &context("gate-approve", &input(), false),
+                "gate-approve",
+                &input(),
+                Surface::Mcp
+            )
+            .await
+        );
         let mut unmarked = good.clone();
         unmarked.extra.remove(PERSON_DECISION_KEY);
-        assert!(!admitted(&unmarked, "gate-approve", &input(), Surface::Mcp));
+        assert!(!admitted(&unmarked, "gate-approve", &input(), Surface::Mcp).await);
         let mut cli = good.clone();
         cli.interface = Some(CommandInterface::Cli);
-        assert!(!admitted(&cli, "gate-approve", &input(), Surface::Mcp));
+        assert!(!admitted(&cli, "gate-approve", &input(), Surface::Mcp).await);
         assert!(ledger.asked.lock().unwrap().is_empty());
         // A ledger that refuses (another for, not approved, already run), or none: refused.
-        let refusing = fake(false);
+        let refusing: std::sync::Arc<dyn DecisionLedger> = std::sync::Arc::new(fake(false));
         assert!(
             admit(
                 &config,
@@ -903,11 +931,16 @@ mod tests {
                 &input(),
                 &good,
                 Surface::Mcp,
-                Some(&refusing)
+                Some(refusing)
             )
+            .await
             .is_err()
         );
-        assert!(admit(&config, "gate-approve", &input(), &good, Surface::Mcp, None).is_err());
+        assert!(
+            admit(&config, "gate-approve", &input(), &good, Surface::Mcp, None)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

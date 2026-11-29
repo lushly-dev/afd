@@ -1,9 +1,7 @@
 //! `DocumentStore` over SQLite: documents, plugin records and the change log. The record lane's
 //! methods are in [`crate::lane`].
 
-use rusqlite::{
-    OptionalExtension, Row, Transaction, TransactionBehavior, params, params_from_iter,
-};
+use rusqlite::{OptionalExtension, Row, Transaction, params, params_from_iter};
 use serde::de::DeserializeOwned;
 use serde_json::Value as Json;
 use umbel_store::lane::{
@@ -159,8 +157,7 @@ impl SqliteStore {
             .map_err(|e| StoreError::Corrupt(format!("flags would not serialise: {e}")))?;
         let status = enum_text(&doc.status)?;
         let sensitivity = enum_text(&doc.sensitivity)?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let current: Option<String> = tx
                 .query_row("SELECT content_hash FROM documents WHERE doc = ?1", [&doc.id], |r| r.get(0))
                 .optional()?;
@@ -210,8 +207,7 @@ impl DocumentStore for SqliteStore {
 
     fn hold_document(&self, doc: &str, hash: &ContentHash) -> Result<bool, StoreError> {
         check_identifier("a document id", doc)?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             // Only for the content the document has now: the fact is of that content.
             let held = tx.execute(
                 "INSERT INTO doc_held (doc, doc_hash)
@@ -244,8 +240,7 @@ impl DocumentStore for SqliteStore {
     ) -> Result<Rev, StoreError> {
         check_identifier("a document id", id)?;
         envelope.check(self.space())?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let current: Option<String> = tx
                 .query_row(
                     "SELECT content_hash FROM documents WHERE doc = ?1",
@@ -430,8 +425,7 @@ impl DocumentStore for SqliteStore {
         let body_text = umbel_store::canonical_json(&body);
         let envelope_text = serde_json::to_string(&envelope)
             .map_err(|e| StoreError::Corrupt(format!("an envelope would not serialise: {e}")))?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let current: Option<String> = tx
                 .query_row(
                     "SELECT content_hash FROM records WHERE ns = ?1 AND kind = ?2 AND id = ?3",
@@ -653,8 +647,7 @@ impl DocumentStore for SqliteStore {
 
     fn forget_record_history(&self, ns: &str, kind: &str, id: &str) -> Result<u64, StoreError> {
         let target = record_target(ns, kind, id);
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let current: Option<i64> = tx
                 .query_row(
                     "SELECT rev FROM records WHERE ns = ?1 AND kind = ?2 AND id = ?3",

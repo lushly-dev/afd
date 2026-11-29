@@ -83,8 +83,9 @@ impl SqliteStore {
         })
     }
 
-    /// Rows that must carry at least one access token but carry none: documents, records and
-    /// changes. Each entry names the kind and the key.
+    /// Rows that must carry at least one access token but carry none, or whose access join table
+    /// disagrees with the stored document metadata / record envelope. Each entry names the kind
+    /// and the key.
     ///
     /// # Errors
     /// `Busy`, `Corrupt` or `Io`.
@@ -111,6 +112,88 @@ impl SqliteStore {
                 "SELECT CAST(c.rev AS TEXT) FROM changes c WHERE NOT EXISTS (SELECT 1 FROM change_access a WHERE a.rev = c.rev)",
                 "change",
             )?;
+            // Verify doc_access mirrors documents.record's access set.
+            {
+                let mut doc_stmt = conn.prepare("SELECT doc, record FROM documents ORDER BY doc")?;
+                let mut tok_stmt = conn.prepare(
+                    "SELECT token FROM doc_access WHERE doc = ?1 ORDER BY token",
+                )?;
+                let mut rows = doc_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    if found.len() >= 100 {
+                        break;
+                    }
+                    let doc_id: String = row.get(0)?;
+                    let record_json: String = row.get(1)?;
+                    let actual: Vec<String> = tok_stmt
+                        .query_map([&doc_id], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    if actual.is_empty() {
+                        continue;
+                    }
+                    let expected: Option<Vec<String>> = serde_json::from_str::<serde_json::Value>(
+                        &record_json,
+                    )
+                    .ok()
+                    .and_then(|v| v.get("access")?.as_array().cloned())
+                    .and_then(|arr| {
+                        arr.into_iter()
+                            .map(|t| t.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .map(|mut v| {
+                        v.sort();
+                        v.dedup();
+                        v
+                    });
+                    if expected.as_deref() != Some(actual.as_slice()) {
+                        found.push(format!("document {doc_id} (access mirror mismatch)"));
+                    }
+                }
+            }
+            // Verify record_access mirrors records.envelope's access set.
+            {
+                let mut rec_stmt = conn.prepare(
+                    "SELECT ns, kind, id, envelope FROM records ORDER BY ns, kind, id",
+                )?;
+                let mut tok_stmt = conn.prepare(
+                    "SELECT token FROM record_access WHERE ns = ?1 AND kind = ?2 AND id = ?3 ORDER BY token",
+                )?;
+                let mut rows = rec_stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    if found.len() >= 100 {
+                        break;
+                    }
+                    let ns: String = row.get(0)?;
+                    let kind: String = row.get(1)?;
+                    let id: String = row.get(2)?;
+                    let env_json: String = row.get(3)?;
+                    let actual: Vec<String> = tok_stmt
+                        .query_map(rusqlite::params![&ns, &kind, &id], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    if actual.is_empty() {
+                        continue;
+                    }
+                    let expected: Option<Vec<String>> = serde_json::from_str::<serde_json::Value>(
+                        &env_json,
+                    )
+                    .ok()
+                    .and_then(|v| v.get("access")?.as_array().cloned())
+                    .and_then(|arr| {
+                        arr.into_iter()
+                            .map(|t| t.as_str().map(str::to_owned))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .map(|mut v| {
+                        v.sort();
+                        v.dedup();
+                        v
+                    });
+                    if expected.as_deref() != Some(actual.as_slice()) {
+                        found.push(format!("record {ns}/{kind}/{id} (access mirror mismatch)"));
+                    }
+                }
+            }
             Ok(found)
         })
     }

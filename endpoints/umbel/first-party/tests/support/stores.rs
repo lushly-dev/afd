@@ -102,6 +102,7 @@ pub fn ordered(documents: &[usize], memories: &[u64]) -> Ws {
 }
 
 fn write(dir: &Path, documents: &[usize], memories: &[u64]) {
+    let _blocking = umbel_store::blocking::enter();
     let space_dir = dir.join("state/spaces/alpha");
     {
         let store = SqliteStore::open(&space_dir, "alpha", StoreOptions::default()).unwrap();

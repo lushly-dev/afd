@@ -154,6 +154,8 @@ impl SqliteMemoryStore {
         instance: &str,
         limit: u32,
     ) -> Result<Vec<ErasureNotice>, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_space(self.pool.space_dir())?;
         // With no memory database, nothing was ever erased; the read opens the store, and its key
         // file's identity.
         if !self.pool.path().exists() {
@@ -162,6 +164,10 @@ impl SqliteMemoryStore {
         match self.pool.read(|_| Ok(())) {
             Err(StoreError::NotProvisioned) => return Ok(Vec::new()),
             other => other?,
+        }
+        let frozen = crate::move_state::is_frozen_dir(self.pool.space_dir())?;
+        if frozen {
+            return self.do_erasures_after_readonly(instance, limit);
         }
         // A removal a crash interrupted is finished first, and the log is not read without it: a
         // roll-forward the lock kept from running answers `Busy`, which fails the drain closed.
@@ -172,6 +178,51 @@ impl SqliteMemoryStore {
             }
         }
         self.seed_log()?;
+        self.pool.read(|conn| {
+            if !has_log(conn)? {
+                return Ok(Vec::new());
+            }
+            let after: i64 = conn
+                .query_row(
+                    "SELECT seq FROM erasure_swept WHERE instance = ?1",
+                    [instance],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0);
+            let mut stmt = conn.prepare(
+                "SELECT seq, ids, at FROM erasure_log WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![after, limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Millis>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (seq, ids, at) = row?;
+                let ids: Vec<String> = serde_json::from_str(&ids)
+                    .map_err(|error| Fail::Store(StoreError::Corrupt(error.to_string())))?;
+                out.push(ErasureNotice { seq, ids, at });
+            }
+            Ok(out)
+        })
+    }
+
+    /// `erasures_after` while the space is frozen: the log's own rows after this instance's
+    /// sweep, read without a write. Nothing is synthesized and no interrupted forget is rolled
+    /// forward (that is a write); a freeze finishes those first, and `erasure_swept` is refused
+    /// until the thaw, so the next drain after it sees whatever the log gains then.
+    fn do_erasures_after_readonly(
+        &self,
+        instance: &str,
+        limit: u32,
+    ) -> Result<Vec<ErasureNotice>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         self.pool.read(|conn| {
             if !has_log(conn)? {
                 return Ok(Vec::new());

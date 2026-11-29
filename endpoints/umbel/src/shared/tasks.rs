@@ -570,7 +570,7 @@ impl SqliteTasks {
         work: impl FnOnce(&Inner, &mut Connection) -> Result<T, TaskStoreError> + Send + 'static,
     ) -> Result<T, TaskStoreError> {
         let inner = Arc::clone(&self.0);
-        tokio::task::spawn_blocking(move || inner.with(|connection| work(&inner, connection)))
+        crate::store::store_blocking(move || inner.with(|connection| work(&inner, connection)))
             .await
             .map_err(|error| unavailable(&error))?
     }

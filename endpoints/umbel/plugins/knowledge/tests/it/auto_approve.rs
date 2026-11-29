@@ -176,6 +176,7 @@ fn untouched(fx: &Fx, id: &str, bytes: &str) {
 /// `derived`, and write the file alike: a writer other than the knowledge plugin, as any plugin
 /// holding `documents_write` could.
 fn forge(fx: &Fx, bytes: &str, derived: Option<Vec<DerivedFrom>>) {
+    let _blocking = umbel_store::blocking::enter();
     let store = records::store(fx, "main");
     let stored = store
         .get_document("handbook/old", &ReaderFilter::derivation())
@@ -251,10 +252,11 @@ async fn a_declared_deprecate_is_applied_as_the_areas_policy_decision() {
     let text = file(&fx, "old.md");
     assert!(text.contains("status: \"deprecated\""), "{text}");
     assert!(text.contains("superseded_by: \"handbook/new\""), "{text}");
-    let document = records::store(&fx, "main")
-        .get_document("handbook/old", &ReaderFilter::derivation())
-        .unwrap()
-        .unwrap();
+    let document = umbel_store::blocking::in_blocking(|| {
+        records::store(&fx, "main").get_document("handbook/old", &ReaderFilter::derivation())
+    })
+    .unwrap()
+    .unwrap();
     let lineage = document.write.envelope.derived_from.unwrap();
     assert_eq!(lineage.len(), 1);
     assert_eq!(lineage[0].id, id);
@@ -351,13 +353,14 @@ async fn an_envelope_naming_a_proposal_proves_nothing_the_proposal_record_does_n
     let fx = fixture(RULE).await;
     declare(&fx).await;
     let forged = format!("{DECLARED}\nA paragraph the person never approved.\n");
-    let keep = records::store(&fx, "main")
-        .get_document("handbook/old", &ReaderFilter::derivation())
-        .unwrap()
-        .unwrap()
-        .write
-        .envelope
-        .derived_from;
+    let keep = umbel_store::blocking::in_blocking(|| {
+        records::store(&fx, "main").get_document("handbook/old", &ReaderFilter::derivation())
+    })
+    .unwrap()
+    .unwrap()
+    .write
+    .envelope
+    .derived_from;
     forge(&fx, &forged, keep);
     let id = draft(&fx).await;
     let result = auto(&fx).await;

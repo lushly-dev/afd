@@ -4,9 +4,10 @@
 - Area: phase 6, backends
 - Issue: [#3284](https://github.com/lushly-dev/afd/issues/3284)
 
-Work is split into three sequential pull requests following section 11's order:
+Work is split into four sequential pull requests following section 11's order (three at first; the
+fourth was split off on 2026-11-29 so that each host-state file keeps one implementation):
 
-1. **PR 1 (`t3/umbel-store-traits-v4-phase6`):** Extract `umbel-store-lexical` (`LexicalIndex` generic
+1. **PR 1 ([#3328](https://github.com/lushly-dev/afd/pull/3328), merged 2026-11-29):** Extract `umbel-store-lexical` (`LexicalIndex` generic
    over tantivy `Directory` and `MetaLock`, D139), bump `STORE_TRAITS_VERSION = 4` and
    `SUITE_VERSION = 4` (under D170, because records lane B1 took version 3; D133 amended), split
    `store/src/memory.rs` under the 1,500-line ceiling, fold `ErasureOutbox` into `MemoryStore`, add
@@ -16,10 +17,18 @@ Work is split into three sequential pull requests following section 11's order:
    traits (`NonceStore`, `LimitStore`, `PersonStore`, `EventLog`, `CursorStore`, `TaskStore`,
    `UsageStore`, `KeyStore`). Stays clear of `#1931` (D200/D213) by leaving `SCHEMA_SURFACES` and
    `store-traits-1` untouched.
-2. **PR 2 (pending):** Embedded backend traits v4 (`EmbeddedBackend`, `StoreAdmin`, durable freeze/retire
-   marks, snapshots/export/import, blocking guard, and all eight `umbel_store::state` implementations)
-   plus host wiring (`store_blocking`, `store-show`/`store-check` via `StoreAdmin`, host state via
-   `umbel_store::state`).
-3. **PR 3 (pending):** Conformance suite v4 (38 groups), non-ASCII/mixed-case fixtures, `assert_certified`
+2. **PR 2 (`t3/umbel-store-traits-v4-embedded`):** The embedded backend on traits v4:
+   `EmbeddedBackend`, `StoreAdmin` (show, check, digests, snapshot, freeze and thaw, export and
+   import, retire and its roll-forward; `keys` answers `Unsupported`), the blocking guard at every
+   store entry, and `SqliteNonces`, `SqliteLimits`, `SqlitePerson` and `SqliteUsage`, which the host's
+   `src/shared/` now delegates to. `store-show` and `store-check` go through `StoreAdmin`. Its review
+   (Opus 5.5 and GPT-6.2 Astra, both `high`) changed the draft: imports all or nothing, the archive
+   carries the records lane's and memory's own state, retire destroys only what its store recorded and
+   never through a link, and `move.lock` waits are bounded. The draft's task, event, cursor and key
+   stores were taken out: unwired, the event log wrote another format to the host's own files.
+3. **PR 3 (pending):** `TaskStore`, `EventLog`, `CursorStore` and `KeyStore` in `umbel-store-embedded`
+   over the host's existing files and formats, with the host's `src/shared/tasks.rs`, `src/events/`
+   and host keys going through them, so that the `state_*` groups certify the code the host runs.
+4. **PR 4 (pending):** Conformance suite v4 (38 groups), non-ASCII/mixed-case fixtures, `assert_certified`
    and `certification.v1.json` report builder, `store/tests/conformance_v4.rs`, and embedded backend
-   certification (0 failures, 0 skips).
+   certification (0 failures, 0 skips). It closes #3284.

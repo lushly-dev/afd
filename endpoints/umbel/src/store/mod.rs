@@ -13,12 +13,51 @@ mod embedded;
 #[cfg(feature = "store-embedded")]
 pub(crate) use embedded::Stores;
 
-/// One space's stores as the services use them: the three traits, and under the embedded backend
-/// its concrete types, which `store-show`, `store-check` and `store-backup` need.
+/// Run synchronous store or host-state I/O on Tokio's blocking pool with
+/// [`umbel_store::blocking::in_blocking`] set so `umbel_store::blocking::check()` admits it.
+pub(crate) fn store_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    tokio::task::spawn_blocking(move || umbel_store::blocking::in_blocking(work))
+}
+
+/// Run synchronous store or host-state setup off any active Tokio worker thread (spawning a
+/// scoped OS thread with [`umbel_store::blocking::in_blocking`] when called from a Tokio task, or
+/// running directly otherwise).
+///
+/// On a multi-thread runtime it runs `work` under `block_in_place`, so the worker hands its other
+/// tasks to the rest of the pool instead of stalling them; on a current-thread runtime (a test,
+/// a CLI command), where that is not allowed, it runs on a scoped thread and waits for it.
+pub(crate) fn run_off_runtime<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let handle = tokio::runtime::Handle::try_current();
+    if let Ok(handle) = &handle
+        && !umbel_store::blocking::is_in_blocking()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        return tokio::task::block_in_place(|| umbel_store::blocking::in_blocking(work));
+    }
+    if handle.is_ok() && !umbel_store::blocking::is_in_blocking() {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| umbel_store::blocking::in_blocking(work))
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    } else {
+        umbel_store::blocking::in_blocking(work)
+    }
+}
+
+/// One space's stores as the services use them: the trait handles, and under the embedded backend
+/// its concrete types, which `store-backup`, `store-doctor` and WAL truncation need.
 pub(crate) struct SpaceStores {
     pub(crate) documents: Arc<dyn umbel_store::DocumentStore>,
     pub(crate) graph: Arc<dyn umbel_store::GraphStore>,
     pub(crate) index: Arc<dyn umbel_store::SearchIndex>,
+    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    pub(crate) memory: Arc<dyn umbel_store::MemoryStore>,
+    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    pub(crate) admin: Arc<dyn umbel_store::StoreAdmin>,
     #[cfg(feature = "store-embedded")]
     pub(crate) sqlite: Arc<umbel_store_embedded::SqliteStore>,
     #[cfg(feature = "store-embedded")]

@@ -119,8 +119,12 @@ async fn a_reader_holding_the_log_makes_the_runs_checkpoint_pending() {
     let mut fx = Fx::new();
     drafted(&mut fx, 1).await;
     fx.forget(&mem(1), "human:ada");
-    let store = SqliteStore::open(&fx.space_dir("main"), "main", StoreOptions::default()).unwrap();
-    let hold = store.hold_reader().unwrap();
+    let (_store, hold) = umbel_store::blocking::in_blocking(|| {
+        let store =
+            SqliteStore::open(&fx.space_dir("main"), "main", StoreOptions::default()).unwrap();
+        let hold = store.hold_reader().unwrap();
+        (store, hold)
+    });
     let report = fx.report().await;
     assert_eq!(report["checkpoint"], "pending", "{report}");
     drop(hold);

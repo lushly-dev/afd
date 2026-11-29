@@ -83,8 +83,54 @@ fn meta_lock(dir: &Path) -> Arc<dyn MetaLock> {
 
 /// One space's embedded lexical index.
 pub struct TantivyIndex {
+    space_dir: PathBuf,
     dir: PathBuf,
     inner: LexicalIndex,
+    lock_timeout: Duration,
+}
+
+/// A writer session that checks the space's freeze and retire marks before each change and holds
+/// `move.lock` shared across its commit. Reads check `moved.json` only: retire writes it before
+/// it destroys anything, and a read opens no database for it (D204's connection cap).
+struct CheckedWriterSession {
+    space_dir: PathBuf,
+    inner: Box<dyn IndexWriterSession>,
+    lock_timeout: Duration,
+}
+
+impl IndexWriterSession for CheckedWriterSession {
+    fn applied(&self) -> Result<Rev, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
+        self.inner.applied()
+    }
+
+    fn replace(
+        &mut self,
+        doc: &umbel_store::DocId,
+        chunks: Vec<IndexChunk>,
+    ) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_space(&self.space_dir)?;
+        self.inner.replace(doc, chunks)
+    }
+
+    fn clear(&mut self) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_space(&self.space_dir)?;
+        self.inner.clear()
+    }
+
+    fn commit(&mut self, applied: Rev) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.lock_timeout)?;
+        crate::move_state::check_writable_space(&self.space_dir)?;
+        self.inner.commit(applied)
+    }
+
+    fn abort(&mut self) {
+        self.inner.abort();
+    }
 }
 
 impl TantivyIndex {
@@ -93,13 +139,18 @@ impl TantivyIndex {
     ///
     /// # Errors
     /// `Busy` when the lock wait ran past the timeout, `VersionUnsupported` when the index is a
-    /// newer schema, `Corrupt` when it is not the index this build writes, `Io` otherwise.
+    /// newer schema, `Corrupt` when it is not the index this build writes, `Retired` when moved,
+    /// `Io` otherwise.
     pub fn open(space_dir: &Path, space: &str, options: StoreOptions) -> Result<Self, StoreError> {
+        umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
+        let lock_timeout = Duration::from_millis(options.lock_timeout_ms);
+        let _move_lock = crate::move_state::lock_space_shared(space_dir, lock_timeout)?;
+        crate::move_state::check_not_retired_space(space_dir)?;
         let dir = space_dir.join(INDEX_DIR).join(INDEX_SCHEMA_DIR);
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
@@ -115,7 +166,6 @@ impl TantivyIndex {
         }
         let directory = MmapDirectory::open(&dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
-        let lock_timeout = Duration::from_millis(options.lock_timeout_ms);
         let meta = meta_lock(&dir);
         #[cfg(windows)]
         let inner = LexicalIndex::open(
@@ -125,7 +175,12 @@ impl TantivyIndex {
         )?;
         #[cfg(not(windows))]
         let inner = LexicalIndex::open(directory, lock_timeout, meta)?;
-        Ok(Self { dir, inner })
+        Ok(Self {
+            space_dir: space_dir.to_path_buf(),
+            dir,
+            inner,
+            lock_timeout,
+        })
     }
 
     /// The index directory (`index/v2/`).
@@ -137,8 +192,10 @@ impl TantivyIndex {
     /// The index's revision, schema, segments, chunk count and size, for `store-show`.
     ///
     /// # Errors
-    /// `Io` or `Corrupt` if the index cannot be read.
+    /// `Retired`, `Io` or `Corrupt` if the index cannot be read.
     pub fn info(&self) -> Result<IndexInfo, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         let bytes = std::fs::read_dir(&self.dir)
             .map_err(|e| StoreError::Io(e.to_string()))?
             .filter_map(Result::ok)
@@ -152,16 +209,20 @@ impl TantivyIndex {
     /// The number of chunks `reader` can read (all of them for a derivation read).
     ///
     /// # Errors
-    /// `Io` or `Corrupt` if the index cannot be read.
+    /// `Retired`, `Io` or `Corrupt` if the index cannot be read.
     pub fn count_readable(&self, reader: &ReaderFilter) -> Result<u64, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.inner.count_readable(reader)
     }
 
     /// Validate the checksum of every file of every live segment (`store-check`).
     ///
     /// # Errors
-    /// `Io` or `Corrupt` if the index's metadata cannot be read.
+    /// `Retired`, `Io` or `Corrupt` if the index's metadata cannot be read.
     pub fn check(&self) -> Result<IndexCheck, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.inner.check()
     }
 
@@ -169,26 +230,41 @@ impl TantivyIndex {
     /// is consistent only while the caller holds the writer.
     ///
     /// # Errors
-    /// `Io` or `Corrupt` if the index's metadata cannot be read.
+    /// `Retired`, `Io` or `Corrupt` if the index's metadata cannot be read.
     pub fn live_files(&self) -> Result<Vec<PathBuf>, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.inner.live_files()
     }
 }
 
 impl SearchIndex for TantivyIndex {
     fn writer(&self) -> Result<Box<dyn IndexWriterSession>, StoreError> {
-        self.inner.writer()
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_space(&self.space_dir)?;
+        let inner = self.inner.writer()?;
+        Ok(Box::new(CheckedWriterSession {
+            space_dir: self.space_dir.clone(),
+            inner,
+            lock_timeout: self.lock_timeout,
+        }))
     }
 
     fn applied(&self) -> Result<Rev, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.inner.applied()
     }
 
     fn search(&self, q: &IndexQuery, reader: &ReaderFilter) -> Result<Vec<ChunkHit>, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.inner.search(q, reader)
     }
 
     fn chunks(&self, doc: &str, reader: &ReaderFilter) -> Result<Vec<IndexChunk>, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         self.inner.chunks(doc, reader)
     }
 }

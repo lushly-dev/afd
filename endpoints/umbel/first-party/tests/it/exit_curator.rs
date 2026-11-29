@@ -245,6 +245,7 @@ impl Exit {
 
     /// How many run records the curator keeps.
     fn runs(&self) -> usize {
+        let _blocking = umbel_store::blocking::enter();
         let store = SqliteStore::open(&self.space(), "alpha", StoreOptions::default()).unwrap();
         store
             .list_records("curator", "run", None, 500, &ReaderFilter::derivation())
@@ -255,6 +256,7 @@ impl Exit {
 
     /// Every curator record, every kind, as JSON text.
     fn curator_records(&self) -> String {
+        let _blocking = umbel_store::blocking::enter();
         let store = SqliteStore::open(&self.space(), "alpha", StoreOptions::default()).unwrap();
         let mut text = String::new();
         for kind in ["candidate", "consent", "review", "run", "state"] {
@@ -329,6 +331,7 @@ steps = [
 /// The curator's own drafting of `record` for `human:local` at `now`, with the code the binary
 /// runs: the batch item `curator-run` submitted.
 fn rendered(exit: &Exit, record: &str, now: i64) -> Value {
+    let _blocking = umbel_store::blocking::enter();
     let store = SqliteMemoryStore::open(&exit.space(), "alpha", StoreOptions::default())
         .unwrap()
         .with_machine_backup_exclusion(false);

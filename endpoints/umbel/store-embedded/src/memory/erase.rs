@@ -224,7 +224,7 @@ fn index_rows(
 /// is indexed. Writes nothing to the key file and removes no orphan key. Another process that
 /// rebuilt first leaves nothing to do. Every tombstone, the rows it removed included, goes to the
 /// erasure log in the same transaction, since the copy's documents may predate a sweep.
-pub(super) fn rebuild(conn: &mut Connection, space: &str, kc: &mut Connection) -> Result<(), Fail> {
+pub(crate) fn rebuild(conn: &mut Connection, space: &str, kc: &mut Connection) -> Result<(), Fail> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if super::pool::has_index(&tx)? {
         return Ok(());
@@ -255,7 +255,7 @@ pub(super) fn rebuild(conn: &mut Connection, space: &str, kc: &mut Connection) -
 /// `wal_checkpoint(TRUNCATE)` outside any transaction (section 5.4, step 4). Without `wait` it
 /// takes no lock wait at all. Answers whether the WAL is now empty; a reader holding it, or a
 /// lock that was not free, answers `false`.
-pub(super) fn truncate(
+pub(crate) fn truncate(
     conn: &Connection,
     wait: bool,
     timeout: std::time::Duration,
@@ -330,12 +330,25 @@ fn unsettled_gone(conn: &Connection, kc: &Connection) -> Result<Vec<String>, Fai
 }
 
 impl SqliteMemoryStore {
+    /// Finish any forget or purge a crash interrupted, as the next writer would, without
+    /// provisioning a store that has none. A freeze runs it first, so a frozen space holds no
+    /// record whose key is gone but whose rows remain, and its digest can be taken.
+    pub(crate) fn finish_interrupted(&self) -> Result<(), StoreError> {
+        if !self.pool.path().exists() {
+            return Ok(());
+        }
+        self.roll_forward()
+    }
+
     /// Roll forward every unsettled marker (section 5.4), at the start of each writer: remove the
     /// rows that remain (a tombstone `forget-recovered` and an `Erased` change for a forget, a
     /// `Purged` change for a purge, nothing when the row is gone), commit, then with no wait
     /// compact the index and truncate the WAL, and settle the markers only when both succeeded.
     /// A `Busy` anywhere is left for the next writer.
     pub(super) fn roll_forward(&self) -> Result<(), StoreError> {
+        if crate::move_state::is_frozen_dir(self.pool.space_dir())? {
+            return Ok(());
+        }
         let timeout = self.pool.timeout();
         let result = self.pool.write(|conn| {
             self.pool.keys(|kc| {
@@ -452,6 +465,8 @@ impl SqliteMemoryStore {
     }
 
     pub(super) fn do_forget(&self, req: Forget) -> Result<ForgetReceipt, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
@@ -478,6 +493,8 @@ impl SqliteMemoryStore {
     }
 
     pub(super) fn do_sweep(&self, req: Sweep) -> Result<SweepReceipt, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         check_limit("sweep", req.limit, MAX_SWEEP_LIMIT)?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
@@ -494,6 +511,8 @@ impl SqliteMemoryStore {
     /// Then truncate the WAL and settle the markers whose rows are gone. Recreating the table is
     /// what clears the token prefixes FTS5's `secure-delete` leaves.
     pub(super) fn do_reindex(&self, remove_orphans: bool) -> Result<ReindexReceipt, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
         let timeout = self.pool.timeout();

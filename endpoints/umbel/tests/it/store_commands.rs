@@ -517,15 +517,23 @@ async fn store_restore_refuses_a_damaged_backup_and_writes_nothing() {
 async fn store_backup_holds_the_index_writer_and_waits_for_a_running_indexer() {
     let dir = support::workspace(&config("", "[store]\nlock_timeout_ms = 100\n", ALLOW_ALL));
     let host = seeded(dir.path(), T0).await;
-    let outside = umbel_store_embedded::TantivyIndex::open(
-        &dir.path().join("state/spaces/main"),
-        "main",
-        umbel_store_embedded::StoreOptions {
-            lock_timeout_ms: 100,
-        },
-    )
+    let space_dir = dir.path().join("state/spaces/main");
+    let (outside, indexer) = tokio::task::spawn_blocking(move || {
+        umbel_store::blocking::in_blocking(|| {
+            let outside = umbel_store_embedded::TantivyIndex::open(
+                &space_dir,
+                "main",
+                umbel_store_embedded::StoreOptions {
+                    lock_timeout_ms: 100,
+                },
+            )
+            .unwrap();
+            let indexer = umbel_store::SearchIndex::writer(&outside).unwrap();
+            (outside, indexer)
+        })
+    })
+    .await
     .unwrap();
-    let indexer = umbel_store::SearchIndex::writer(&outside).unwrap();
     let busy = call(
         &host,
         human(),
@@ -548,7 +556,11 @@ async fn store_backup_holds_the_index_writer_and_waits_for_a_running_indexer() {
     )
     .await;
     assert!(ok.success, "{ok:?}");
-    let again = umbel_store::SearchIndex::writer(&outside);
+    let again = tokio::task::spawn_blocking(move || {
+        umbel_store::blocking::in_blocking(|| umbel_store::SearchIndex::writer(&outside))
+    })
+    .await
+    .unwrap();
     assert!(again.is_ok());
 }
 

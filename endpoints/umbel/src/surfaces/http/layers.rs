@@ -414,7 +414,7 @@ impl SlidingLimit {
             };
             let store = Arc::clone(&self.store);
             let per_minute = self.per_minute;
-            drop(tokio::task::spawn_blocking(move || {
+            drop(crate::store::store_blocking(move || {
                 drain(&mut guard, store.as_ref(), per_minute);
             }));
         }

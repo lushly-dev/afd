@@ -57,7 +57,7 @@ pub(super) async fn run(
     let runtime = Arc::clone(runtime);
     let name = name.to_owned();
     let handle = tokio::runtime::Handle::current();
-    let joined = tokio::task::spawn_blocking(move || {
+    let joined = crate::store::store_blocking(move || {
         handle.block_on(execute(
             &runtime,
             &name,

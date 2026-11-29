@@ -150,7 +150,7 @@ pub(crate) fn read_limit(
             Box::pin(async move {
                 let checked = tokio::time::timeout(
                     lock_timeout.saturating_add(Duration::from_secs(1)),
-                    tokio::task::spawn_blocking(move || {
+                    crate::store::store_blocking(move || {
                         let (store, key) = limits.get()?;
                         let name = super::keyed_name("read", &key, &[&principal]);
                         let admitted = store.bytes_admit(&name, per_minute, MINUTE_MS, now_ms())?;
@@ -183,7 +183,7 @@ pub(crate) fn read_limit(
                 let result = next(context).await;
                 let bytes = serde_json::to_vec(&result).map_or(0, |bytes| bytes.len());
                 let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-                let counted = tokio::task::spawn_blocking(move || {
+                let counted = crate::store::store_blocking(move || {
                     store.bytes_add(&name, bytes, MINUTE_MS, now_ms())
                 })
                 .await;

@@ -190,7 +190,8 @@ impl Ws {
     /// Close the host, so no connection holds the stores' files, run `f`, and reopen.
     pub fn closed<T>(&mut self, f: impl FnOnce(&Path) -> T) -> T {
         self.host = None;
-        let out = f(&self.dir);
+        // The host is closed, so the store calls `f` makes block no runtime worker.
+        let out = umbel_store::blocking::in_blocking(|| f(&self.dir));
         self.reopen();
         out
     }

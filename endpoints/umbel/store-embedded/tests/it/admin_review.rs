@@ -1,0 +1,492 @@
+//! The embedded `StoreAdmin`'s refusals and round trips that its first review asked for (#3284):
+//! an import writes all of an archive or nothing, an archive carries the records lane's and
+//! memory's own state, retire destroys only what its store recorded, and `store-check` passes a
+//! populated store and finds a change log entry with another hash.
+
+use rusqlite::Connection;
+use serde_json::json;
+use tempfile::tempdir;
+use umbel_store::archive::ArchiveItem;
+use umbel_store::conformance::samples;
+use umbel_store::lane::{
+    Decision, LaneWrite, Pointer, RecordDecision, RecordDecl, Standing, StandingView,
+};
+use umbel_store::{Assurance, Backend, Expect, FreezeMark, ReaderFilter, RetiredMark, StoreError};
+use umbel_store_embedded::{EmbeddedBackend, StoreOptions};
+
+const NS: &str = "notes";
+const AT: &str = "2026-11-02T10:00:00.000Z";
+const PERSON: &str = "human:local";
+
+fn opts() -> StoreOptions {
+    StoreOptions {
+        lock_timeout_ms: 2_000,
+    }
+}
+
+fn everyone() -> ReaderFilter {
+    ReaderFilter::tokens(["space"]).unwrap()
+}
+
+fn note() -> RecordDecl {
+    RecordDecl {
+        kind: "note".to_owned(),
+        standing: true,
+        text: vec![Pointer::parse("/statement").unwrap()],
+        keys: Vec::new(),
+        matched: Some(0),
+    }
+}
+
+fn all() -> StandingView {
+    StandingView {
+        own: Vec::new(),
+        command_writable: Vec::new(),
+        person: vec![PERSON.to_owned()],
+        admit: vec![Standing::Unverified, Standing::Attested, Standing::Affirmed],
+        levels: Vec::new(),
+    }
+}
+
+fn export_all(space: &umbel_store::SpaceHandle) -> Vec<ArchiveItem> {
+    let mut items = Vec::new();
+    space
+        .admin
+        .export(&mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .unwrap();
+    items
+}
+
+/// A space holding a document the host held to its file, an affirmed declared record, a memory
+/// record written with an idempotency key, and a capture erasure.
+fn populated(dir: &std::path::Path) -> umbel_store::SpaceHandle {
+    let backend = EmbeddedBackend::new(dir, opts());
+    let space = backend.open_space("main").unwrap();
+    let doc = samples::document("notes/held", &["space"], "held text", "tr-1");
+    let hash = doc.content_hash.clone();
+    space.documents.put_document(doc, Expect::Any).unwrap();
+    assert!(space.documents.hold_document("notes/held", &hash).unwrap());
+    space
+        .documents
+        .put_declared_record(
+            NS,
+            &note(),
+            "n-1",
+            json!({ "statement": "Tea is better than coffee" }),
+            samples::envelope(&["space"], "capture", AT),
+            Expect::Absent,
+            LaneWrite {
+                evidence: None,
+                flags: Vec::new(),
+                model: None,
+                quota: None,
+            },
+            &everyone(),
+        )
+        .unwrap();
+    space
+        .documents
+        .decide_record(
+            NS,
+            &note(),
+            "n-1",
+            RecordDecision {
+                decision: Decision::Affirm,
+                by: PERSON.to_owned(),
+                at: AT.to_owned(),
+                assurance: Assurance::terminal(),
+                trace_id: None,
+            },
+            &all(),
+            &everyone(),
+        )
+        .unwrap();
+    let mut batch = samples::memory_batch(
+        samples::MEMORY_AT,
+        vec![samples::memory_entry(
+            1,
+            "human:ada",
+            &["space"],
+            "tea",
+            "Ada drinks tea",
+        )],
+    );
+    batch.idempotency = Some("write-1".to_owned());
+    space.memory.write(batch).unwrap();
+    let memory = Connection::open(backend.space_dir("main").join("store/memory.sqlite3")).unwrap();
+    memory
+        .execute(
+            "INSERT INTO capture_erasures (owner, key_prefix, erased_at, trace_id)
+             VALUES ('human:ada', 'chat/s1/', 1764000000000, NULL)",
+            [],
+        )
+        .unwrap();
+    space
+}
+
+fn standing_of(space: &umbel_store::SpaceHandle) -> Standing {
+    space
+        .documents
+        .read_record(NS, &note(), "n-1", &all(), &everyone())
+        .unwrap()
+        .unwrap()
+        .label
+        .unwrap()
+        .standing
+}
+
+#[test]
+fn an_archive_carries_lane_standing_holds_erasures_and_receipts() {
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+    let src = populated(src_dir.path());
+    assert_eq!(standing_of(&src), Standing::Affirmed);
+    let items = export_all(&src);
+    let kinds: Vec<&str> = items.iter().map(ArchiveItem::file_name).collect();
+    assert!(kinds.contains(&"memory.jsonl"));
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, ArchiveItem::MemoryErasure { .. }))
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, ArchiveItem::MemoryReceipt { .. }))
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, ArchiveItem::Document { held: Some(_), .. }))
+    );
+    assert!(items.iter().any(|i| matches!(
+        i,
+        ArchiveItem::Record {
+            standing: Some(_),
+            ..
+        }
+    )));
+
+    let dst = EmbeddedBackend::new(dst_dir.path(), opts())
+        .provision_space("main")
+        .unwrap();
+    let mut iter = items.clone().into_iter().map(Ok);
+    dst.admin.import(&mut iter).unwrap();
+    // The deployer places the key file beside the restored store (D82, section 6.2).
+    let backend = |dir: &std::path::Path| EmbeddedBackend::new(dir, opts());
+    std::fs::copy(
+        backend(src_dir.path())
+            .space_dir("main")
+            .join("store/memory.keys"),
+        backend(dst_dir.path())
+            .space_dir("main")
+            .join("store/memory.keys"),
+    )
+    .unwrap();
+    assert_eq!(standing_of(&dst), Standing::Affirmed);
+    assert_eq!(
+        export_all(&dst),
+        items,
+        "a second export gives the same items"
+    );
+    assert_eq!(
+        src.admin.digest().unwrap().archive,
+        dst.admin.digest().unwrap().archive
+    );
+}
+
+#[test]
+fn an_archive_that_names_one_thing_twice_or_lacks_recorded_access_writes_nothing() {
+    let src_dir = tempdir().unwrap();
+    let src = populated(src_dir.path());
+    let items = export_all(&src);
+    let duplicate_change = items
+        .iter()
+        .find(|i| matches!(i, ArchiveItem::MemoryChange { .. }))
+        .cloned()
+        .unwrap();
+    let mut no_access = items.clone();
+    for item in &mut no_access {
+        if let ArchiveItem::Change { access, .. } = item {
+            *access = None;
+        }
+    }
+    let mut twice = items.clone();
+    twice.push(duplicate_change);
+    for bad in [twice, no_access] {
+        let dst_dir = tempdir().unwrap();
+        let dst = EmbeddedBackend::new(dst_dir.path(), opts())
+            .provision_space("main")
+            .unwrap();
+        let mut iter = bad.into_iter().map(Ok);
+        assert!(matches!(
+            dst.admin.import(&mut iter).unwrap_err(),
+            StoreError::Invalid(_)
+        ));
+        assert!(
+            dst.documents
+                .get_document("notes/held", &everyone())
+                .unwrap()
+                .is_none()
+        );
+        // The refusal left the target empty, so the sound archive imports.
+        let mut iter = items.clone().into_iter().map(Ok);
+        dst.admin.import(&mut iter).unwrap();
+    }
+}
+
+#[test]
+fn a_snapshot_taken_before_a_retire_exports_nothing_after_it() {
+    let dir = tempdir().unwrap();
+    let space = populated(dir.path());
+    let snapshot = space.admin.snapshot().unwrap();
+    space
+        .admin
+        .retire(RetiredMark {
+            move_id: "mv-snap".into(),
+            target_backend: "pg".into(),
+            retired_at: "2026-11-29T13:00:00.000Z".into(),
+            completed: false,
+        })
+        .unwrap();
+    let mut emitted = 0;
+    let refused = snapshot.export(&mut |_| {
+        emitted += 1;
+        Ok(())
+    });
+    assert!(matches!(refused, Err(StoreError::Retired { .. })));
+    assert_eq!(emitted, 0);
+}
+
+#[test]
+fn resume_destroys_nothing_on_a_moved_file_the_store_never_recorded() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space = backend.open_space("main").unwrap();
+    space
+        .documents
+        .put_document(
+            samples::document("notes/keep", &["space"], "keep me", "tr-k"),
+            Expect::Any,
+        )
+        .unwrap();
+    let space_dir = backend.space_dir("main");
+    let stale = RetiredMark {
+        move_id: "mv-stale".into(),
+        target_backend: "pg".into(),
+        retired_at: "2026-11-29T13:00:00.000Z".into(),
+        completed: false,
+    };
+    std::fs::write(
+        space_dir.join("moved.json"),
+        serde_json::to_vec(&stale).unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        space.admin.retire_resume(),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(space_dir.join("store/store.sqlite3").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn retire_refuses_a_linked_store_directory_and_changes_nothing() {
+    let dir = tempdir().unwrap();
+    let elsewhere = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space_dir = backend.space_dir("main");
+    {
+        let space = backend.open_space("main").unwrap();
+        space
+            .documents
+            .put_document(
+                samples::document("notes/linked", &["space"], "linked", "tr-l"),
+                Expect::Any,
+            )
+            .unwrap();
+    }
+    let target = elsewhere.path().join("store");
+    std::fs::rename(space_dir.join("store"), &target).unwrap();
+    std::os::unix::fs::symlink(&target, space_dir.join("store")).unwrap();
+    let space = backend.open_space("main").unwrap();
+    assert!(matches!(
+        space.admin.retire(RetiredMark {
+            move_id: "mv-link".into(),
+            target_backend: "pg".into(),
+            retired_at: "2026-11-29T13:00:00.000Z".into(),
+            completed: false,
+        }),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(target.join("store.sqlite3").is_file());
+    assert!(!space_dir.join("moved.json").exists());
+}
+
+#[test]
+fn check_passes_a_populated_store_and_finds_a_change_with_another_hash() {
+    let dir = tempdir().unwrap();
+    let space = populated(dir.path());
+    let report = space.admin.check().unwrap();
+    assert!(report.healthy(), "findings: {:?}", report.findings);
+    let db = EmbeddedBackend::new(dir.path(), opts())
+        .space_dir("main")
+        .join("store/store.sqlite3");
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "UPDATE changes SET content_hash = ?1 WHERE target = 'notes/held'",
+        [format!("sha256:{}", "0".repeat(64))],
+    )
+    .unwrap();
+    let report = space.admin.check().unwrap();
+    assert!(!report.healthy(), "a change with another hash passed");
+}
+
+#[test]
+fn freeze_refuses_record_deletion_hold_and_memory_writes() {
+    let dir = tempdir().unwrap();
+    let space = populated(dir.path());
+    space
+        .admin
+        .freeze(FreezeMark {
+            move_id: "mv-freeze".into(),
+            target_backend: "pg".into(),
+            frozen_at: "2026-11-29T13:00:00.000Z".into(),
+        })
+        .unwrap();
+    let doc = samples::document("notes/held", &["space"], "held text", "tr-1");
+    let frozen = |result: Result<(), StoreError>| {
+        assert!(matches!(result, Err(StoreError::Frozen)), "{result:?}");
+    };
+    frozen(
+        space
+            .documents
+            .put_record(
+                NS,
+                "plain",
+                "r-1",
+                json!({ "a": 1 }),
+                samples::envelope(&["space"], "tr-r", AT),
+                Expect::Any,
+            )
+            .map(|_| ()),
+    );
+    frozen(
+        space
+            .documents
+            .hold_document("notes/held", &doc.content_hash)
+            .map(|_| ()),
+    );
+    frozen(
+        space
+            .documents
+            .delete_document(
+                "notes/held",
+                Expect::Any,
+                samples::envelope(&["space"], "tr-d", AT),
+            )
+            .map(|_| ()),
+    );
+    frozen(
+        space
+            .memory
+            .write(samples::memory_batch(
+                samples::MEMORY_AT,
+                vec![samples::memory_entry(2, "human:ada", &["space"], "x", "y")],
+            ))
+            .map(|_| ()),
+    );
+    // Reads still answer.
+    assert!(
+        space
+            .documents
+            .get_document("notes/held", &everyone())
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_retire_killed_after_its_store_database_went_is_finished_from_memorys_mark() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space_dir = backend.space_dir("main");
+    let mark = RetiredMark {
+        move_id: "mv-step3".into(),
+        target_backend: "pg".into(),
+        retired_at: "2026-11-29T13:00:00.000Z".into(),
+        completed: false,
+    };
+    {
+        let space = populated(dir.path());
+        drop(space);
+    }
+    // Step 1 wrote the decision to both databases and `moved.json`; step 3 removed
+    // `store.sqlite3` first and was killed before `memory.sqlite3`.
+    let text = serde_json::to_string(&mark).unwrap();
+    for db in ["store/store.sqlite3", "store/memory.sqlite3"] {
+        Connection::open(space_dir.join(db))
+            .unwrap()
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('move_retired', ?1)",
+                [&text],
+            )
+            .unwrap();
+    }
+    std::fs::write(space_dir.join("moved.json"), &text).unwrap();
+    std::fs::remove_file(space_dir.join("store/store.sqlite3")).unwrap();
+    assert!(matches!(
+        backend.open_space("main").err(),
+        Some(StoreError::Retired { .. })
+    ));
+    assert!(!space_dir.join("store/memory.sqlite3").exists());
+    let done: RetiredMark =
+        serde_json::from_str(&std::fs::read_to_string(space_dir.join("moved.json")).unwrap())
+            .unwrap();
+    assert!(done.completed);
+}
+
+#[test]
+fn a_memory_database_without_its_schema_records_nothing_and_resume_finishes() {
+    let dir = tempdir().unwrap();
+    let backend = EmbeddedBackend::new(dir.path(), opts());
+    let space_dir = backend.space_dir("main");
+    {
+        let space = backend.open_space("main").unwrap();
+        space
+            .documents
+            .put_document(
+                samples::document("notes/doc", &["space"], "text", "tr-1"),
+                Expect::Any,
+            )
+            .unwrap();
+    }
+    let mark = RetiredMark {
+        move_id: "mv-schemaless".into(),
+        target_backend: "pg".into(),
+        retired_at: "2026-11-29T13:00:00.000Z".into(),
+        completed: false,
+    };
+    // A provision cut short: the file exists, its schema never committed.
+    Connection::open(space_dir.join("store/memory.sqlite3"))
+        .unwrap()
+        .execute_batch("PRAGMA journal_mode = WAL")
+        .unwrap();
+    std::fs::write(
+        space_dir.join("moved.json"),
+        serde_json::to_string(&mark).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(space_dir.join("store/store.sqlite3")).unwrap();
+    assert!(matches!(
+        backend.open_space("main").err(),
+        Some(StoreError::Retired { .. })
+    ));
+    let done: RetiredMark =
+        serde_json::from_str(&std::fs::read_to_string(space_dir.join("moved.json")).unwrap())
+            .unwrap();
+    assert!(done.completed);
+}

@@ -32,6 +32,7 @@ pub const CALLER: &str = "human:local";
 
 /// `main`'s memory store.
 pub fn store(fx: &Fx) -> SqliteMemoryStore {
+    let _blocking = umbel_store::blocking::enter();
     SqliteMemoryStore::open(&fx.state_dir("main"), "main", StoreOptions::default())
         .unwrap()
         .with_machine_backup_exclusion(false)
@@ -63,6 +64,7 @@ pub fn id(n: u64) -> String {
 
 /// Write `entries` at [`T0`], each in its own batch (a batch has one principal and authority).
 pub fn write(fx: &Fx, entries: Vec<MemoryWrite>) {
+    let _blocking = umbel_store::blocking::enter();
     let store = store(fx);
     for entry in entries {
         store.write(samples::memory_batch(T0, vec![entry])).unwrap();
@@ -83,6 +85,7 @@ fn everyone() -> ReaderFilter {
 
 /// Record `id` as the store holds it at [`NOW`], flagged and expired included.
 pub fn record(fx: &Fx, id: &str) -> MemoryRecord {
+    let _blocking = umbel_store::blocking::enter();
     let flags = ReadFlags {
         include_flagged: true,
         include_expired: true,
@@ -96,6 +99,7 @@ pub fn record(fx: &Fx, id: &str) -> MemoryRecord {
 
 /// Invalidate `id` as its owner, from a day before [`NOW`].
 pub fn invalidate(fx: &Fx, id: &str, owner: &str) {
+    let _blocking = umbel_store::blocking::enter();
     store(fx)
         .invalidate(
             Invalidate {
@@ -115,6 +119,7 @@ pub fn invalidate(fx: &Fx, id: &str, owner: &str) {
 
 /// Forget `id` as its owner.
 pub fn forget(fx: &Fx, id: &str, owner: &str) {
+    let _blocking = umbel_store::blocking::enter();
     store(fx)
         .forget(Forget {
             owner: owner.to_owned(),

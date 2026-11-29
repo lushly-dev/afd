@@ -1523,6 +1523,8 @@ question 2.
 | 2026-11-09 | Phase 5's prefix-timing follow-up (4.8): measure how a prefix's expansion time grows with hidden terms on the exit's corpus and the eval's, and add per-filter term lists if it is measurable | Step 4d |
 | 2026-11-09 | The proposal names a git-backed knowledge store as the second backend; the architecture says only "a second backend". Amend the proposal's sentence once question 1 is answered, whichever the answer | Owner, with question 1 |
 | 2026-11-09 | `scripts/affected/suites.mjs` needs PostgreSQL and SoftHSM binaries for the `backends` entry; `SETUP.md` lists the tooling each suite needs | Step 3 |
+| 2026-11-29 | The embedded import and both digests hold the whole archive in memory; stream by kind and fold the digests as the items pass, before `store-backup` and `store-restore` write archives | Step 6 |
+| 2026-11-29 | `src/shared/{nonces,limits,person,usage}.rs` keep their own SQLite code for builds without `store-embedded`, so those formats have two implementations; give the no-default build the embedded state stores behind their own feature and delete the host copies | Step 2, PR 3 |
 
 ## Amendments from step 1
 
@@ -1544,9 +1546,11 @@ parsing and rules. Nothing acts on the new keys: every space is still served fro
 
 ## Amendments from step 2
 
-Step 2 ([#3284](https://github.com/lushly-dev/afd/issues/3284), 2026-11-29) lands in three pull requests:
-(1) `umbel-store-lexical` extraction and store traits version 4; (2) embedded backend v4 and host wiring;
-(3) conformance suite version 4 and embedded certification.
+Step 2 ([#3284](https://github.com/lushly-dev/afd/issues/3284), 2026-11-29) lands in four pull requests:
+(1) `umbel-store-lexical` extraction and store traits version 4; (2) the embedded backend on version 4,
+its nonce, limit, person and usage stores, and the host's `store-*` built-ins through `StoreAdmin`; (3) the
+task, event, cursor and key stores with the host's wiring to them; (4) conformance suite version 4 and
+embedded certification.
 
 | Section | Was | Now | Why |
 | --- | --- | --- | --- |
@@ -1555,7 +1559,11 @@ Step 2 ([#3284](https://github.com/lushly-dev/afd/issues/3284), 2026-11-29) land
 | 3.1 | Phase 5's erasure outbox (`store/src/outbox.rs`) | `ErasureOutbox`'s `erasures_after` and `erasure_swept` fold into `MemoryStore`; `outbox.rs` retains `ErasureNotice` and `MAX_NOTICE_IDS` | Closes phase 5 step 11's 2026-11-29 hand-off |
 | 3.1, 4.8 | Tantivy index inside `umbel-store-embedded` | Extracted into `endpoints/umbel/store-lexical` (`umbel-store-lexical`, `sublayer: "base"` in `architecture.json`), generic over tantivy `Directory` + `MetaLock`; `TantivyIndex` wraps `LexicalIndex` over `MmapDirectory` | D139: embedded and PostgreSQL share one exact indexing, query and scoring implementation |
 | 3.1, 5.3 | Eight host-state traits under `umbel_store::state` | `NonceStore`, `LimitStore`, `PersonStore`, `EventLog`, `CursorStore`, `TaskStore`, `UsageStore` and `KeyStore` defined in `umbel_store::state` with `StateError` / `StateResult`; `TaskStore` uses `umbel_store`-owned types so `umbel-store` stays free of `afd` and builds for `wasm32-wasip2` | Preserves `umbel-store`'s `wasm32-wasip2` build and boundary layering |
-| 3.3 | 34 conformance groups | 38 conformance groups once PR 3 lands (13 existing knowledge/records groups + 9 existing memory groups + 16 new phase 6 groups) | Records host lane (B1) added four groups (`lane`, `standing`, `matching`, `quota`) after the phase 6 spec was written |
+| 3.3 | 34 conformance groups | 38 conformance groups once PR 4 lands (13 existing knowledge/records groups + 9 existing memory groups + 16 new phase 6 groups) | Records host lane (B1) added four groups (`lane`, `standing`, `matching`, `quota`) after the phase 6 spec was written |
+| 2.2 | Seven item kinds; a record's body an object; a change's access implied by its target | A document item may carry `own` (its `doc_own` mark) and `held` (its `doc_held` hash); a record item `standing` (its declaration, first revision and time, flags, affirmation, evidence, vectors and decisions; terms, keys and charges are derived again on import); a record's body is any JSON its write accepted; a change item carries its recorded `access`, and a memory change its `access`, `owner`, `agent` and `bytes`, which import requires; two kinds join `memory.jsonl`: `memory-erasure` (a capture key prefix a forget erased) and `memory-receipt` (an idempotency receipt) | Without them a restore read differently from its source, recaptured what a forget erased, or widened who could read a change |
+| 3.1, 6.2 | `StoreAdmin::import` into an empty space | The embedded import holds `move.lock` exclusively, checks the archive across items (one thing named twice, a record both live and erased, a change without its recorded access) and the key file's identity before it writes, and returns both databases to empty if the second fails after the first committed. It builds neither the index nor the graph's applied revision: `store-restore` rebuilds both (6.2) | "Import refuses … writing nothing" (3.3, `archive`) |
+| 3.1, 6.3 | Freeze and retire marks | On embedded the decision is `store.sqlite3`'s `meta` (`move_frozen`, `move_retired`), mirrored in `memory.sqlite3`'s `meta` and in `frozen.json` and `moved.json` beside the store; `move.lock` (0600) serialises freeze, thaw, retire, its roll-forward and import against memory writes, index commits and exports, waiting at most `store.lock_timeout_ms` (`Busy`); opening a space narrows its directory to 0700 and gives `store.sqlite3` a `meta.store_id`. Retire's roll-forward finishes only a retirement the store recorded (or one whose databases are already gone), never through a symbolic link; a freeze first finishes an interrupted forget. Index and memory reads check `moved.json`, writers the recorded decision | A stale `moved.json` would otherwise destroy an intact store, and an unfinished forget would leave a frozen space without a digest |
+| 3.1 | The blocking guard | Every embedded entry point calls `umbel_store::blocking::check`. A raw `CompiledPlugin` handler (not the SDK's, which runs under `store_blocking`) that calls host services from its async body now gets `Invalid("store called from an async task")`; tests that call a store from `#[tokio::test]` hold the guard | Section 3.1's rule, applied to every caller |
 
 ## Amendments from step 3
 

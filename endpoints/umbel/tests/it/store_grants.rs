@@ -715,15 +715,22 @@ async fn store_errors_map_to_the_sdks_host_error() {
     .await;
     assert_eq!(code(&invalid), "INVALID");
     // Busy: another holder has the index writer and the wait runs out.
-    let outside = umbel_store_embedded::TantivyIndex::open(
-        &dir.path().join("state/spaces/main"),
-        "main",
-        umbel_store_embedded::StoreOptions {
-            lock_timeout_ms: 100,
-        },
-    )
+    let space_dir = dir.path().join("state/spaces/main");
+    let held = tokio::task::spawn_blocking(move || {
+        umbel_store::blocking::in_blocking(|| {
+            let outside = umbel_store_embedded::TantivyIndex::open(
+                &space_dir,
+                "main",
+                umbel_store_embedded::StoreOptions {
+                    lock_timeout_ms: 100,
+                },
+            )
+            .unwrap();
+            umbel_store::SearchIndex::writer(&outside).unwrap()
+        })
+    })
+    .await
     .unwrap();
-    let held = umbel_store::SearchIndex::writer(&outside).unwrap();
     let busy = run(&host, "sp-write", "main", "index-writer", json!({})).await;
     assert_eq!(code(&busy), "BUSY");
     drop(held);

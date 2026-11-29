@@ -19,19 +19,19 @@
 mod backup;
 mod blind;
 mod change;
-mod erase;
+pub(crate) mod erase;
 mod exclusion;
 mod filters;
 mod inspect;
-mod keys;
+pub(crate) mod keys;
 mod outbox;
-mod points;
-mod pool;
+pub(crate) mod points;
+pub(crate) mod pool;
 mod rank;
 mod read;
 mod rows;
-mod schema;
-mod seal;
+pub(crate) mod schema;
+pub(crate) mod seal;
 mod write;
 
 use std::path::{Path, PathBuf};
@@ -108,12 +108,18 @@ impl SqliteMemoryStore {
         Ok(Self {
             space: space.to_owned(),
             pool: pool::MemoryPool::new(
+                space_dir.to_path_buf(),
                 path,
                 space,
                 Duration::from_millis(options.lock_timeout_ms),
             ),
             recall_ceiling: umbel_store::memory::MAX_RECALL_MATCHES,
         })
+    }
+
+    /// Clear cached pooled connections and open flags after an out-of-band `StoreAdmin::import`.
+    pub(crate) fn reset_cached(&self) {
+        self.pool.reset_cached();
     }
 
     /// Lower the recall ceiling, for tests that show `MEMORY_QUERY_TOO_BROAD` without writing
@@ -163,6 +169,8 @@ impl SqliteMemoryStore {
     /// # Errors
     /// `KeysMissing` when it does not exist; `KeysMismatch` when it is not a key file.
     pub fn keys_info(&self) -> Result<MemoryKeysInfo, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(self.pool.space_dir())?;
         self.pool.key_file().info().map_err(StoreError::from)
     }
 
@@ -184,6 +192,8 @@ impl SqliteMemoryStore {
     /// # Errors
     /// `NotProvisioned` before the first write; `Busy` or `Io` if it cannot be queried.
     pub fn info(&self) -> Result<MemoryInfo, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(self.pool.space_dir())?;
         // The fresh connection below counts against the host's cap too.
         let _turn = self.pool.turn()?;
         // A read first, so an unprovisioned store answers as every read does.

@@ -177,12 +177,14 @@ impl Fx {
     }
 
     fn memory(&self) -> SqliteMemoryStore {
+        let _blocking = umbel_store::blocking::enter();
         SqliteMemoryStore::open(&self.space(), "alpha", StoreOptions::default())
             .unwrap()
             .with_machine_backup_exclusion(false)
     }
 
     fn remember(&mut self, entries: Vec<MemoryWrite>) {
+        let _blocking = umbel_store::blocking::enter();
         let store = self.memory();
         for entry in entries {
             store.write(samples::memory_batch(T0, vec![entry])).unwrap();
@@ -192,6 +194,7 @@ impl Fx {
     }
 
     fn forget(&mut self, id: &str, owner: &str) {
+        let _blocking = umbel_store::blocking::enter();
         self.memory()
             .forget(Forget {
                 owner: owner.to_owned(),
@@ -210,6 +213,7 @@ impl Fx {
         text: &str,
         edit: impl FnOnce(&mut umbel_store::DocumentWrite),
     ) {
+        let _blocking = umbel_store::blocking::enter();
         let store = SqliteStore::open(&self.space(), "alpha", StoreOptions::default()).unwrap();
         let mut write = samples::document(id, &["space"], text, "seed");
         write.space = "alpha".to_owned();
@@ -279,6 +283,7 @@ impl Fx {
     }
 
     fn store_bytes(&self) -> String {
+        let _blocking = umbel_store::blocking::enter();
         let store = SqliteStore::open(&self.space(), "alpha", StoreOptions::default()).unwrap();
         let dir = store.database_path().parent().unwrap().to_path_buf();
         let mut text = String::new();
@@ -427,19 +432,19 @@ async fn a_forgotten_source_is_redacted_by_the_next_run() {
     fx.at(day(8));
     let report = fx.run().await;
     let id = report["proposals"][0].as_str().unwrap().to_owned();
-    let hash = fx
-        .memory()
-        .get(
+    let hash = umbel_store::blocking::in_blocking(|| {
+        fx.memory().get(
             &samples::memory_id(1),
             umbel_store::AsOf::at(day(8)),
             umbel_store::ReadFlags::at(day(8)),
             &umbel_store::ReaderFilter::tokens(["space"]).unwrap(),
         )
-        .unwrap()
-        .unwrap()
-        .content_hash
-        .as_str()
-        .to_owned();
+    })
+    .unwrap()
+    .unwrap()
+    .content_hash
+    .as_str()
+    .to_owned();
     fx.forget(&samples::memory_id(1), "human:ada");
     let report = fx.run().await;
     // Since phase 5's step 11 the host sweeps the draft (section 8.5) before the run's batch,
@@ -584,16 +589,18 @@ async fn a_successor_a_person_declared_is_deprecated_by_the_areas_rule() {
     assert_eq!(proposal["state"], "applied", "{proposal}");
     let text = std::fs::read_to_string(fx.dir.path().join("spaces/alpha/notes/old.md")).unwrap();
     assert!(text.contains("status: \"deprecated\""), "{text}");
-    let record = SqliteStore::open(&fx.space(), "alpha", StoreOptions::default())
-        .unwrap()
-        .get_record(
-            "knowledge",
-            "proposal",
-            &id,
-            &umbel_store::ReaderFilter::derivation(),
-        )
-        .unwrap()
-        .unwrap();
+    let record = umbel_store::blocking::in_blocking(|| {
+        SqliteStore::open(&fx.space(), "alpha", StoreOptions::default())
+            .unwrap()
+            .get_record(
+                "knowledge",
+                "proposal",
+                &id,
+                &umbel_store::ReaderFilter::derivation(),
+            )
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(record.body["decision"]["channel"], "policy");
     assert_eq!(record.body["decision"]["by"]["id"], "policy:notes");
     assert_eq!(record.body["policy"]["rule"], "auto:deprecate-declared");

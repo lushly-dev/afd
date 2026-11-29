@@ -340,6 +340,7 @@ pub fn propose_input(space: &str, key: &str, doc: &str, base: &str, content: &st
 
 /// The stored record of proposal `id` in `space`, read without a filter (the embedder's view).
 pub fn stored(dir: &Path, space: &str, id: &str) -> Record {
+    let _blocking = umbel_store::blocking::enter();
     SqliteStore::open(
         &dir.join("state/spaces").join(space),
         space,

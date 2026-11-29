@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use afd::ActorKind;
+use rusqlite::{Connection, params};
+use std::path::Path;
 
 fn store(dir: &Path) -> SqlitePerson {
     SqlitePerson::new(&dir.join("shared").join("person.sqlite3"), 1_000)

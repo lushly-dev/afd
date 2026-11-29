@@ -522,6 +522,27 @@ pub(crate) fn remove_live(conn: &mut Connection, ids: &[&str]) -> Result<u64, Fa
     Ok(removed)
 }
 
+/// Destroy every live key in `memory.keys` at `path` during space retirement (phase 6 section 6.3,
+/// step 2) under `synchronous=EXTRA` and `secure_delete=ON`.
+pub(crate) fn destroy_all_live(path: &Path, timeout: Duration) -> Result<(), Fail> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let mut conn = match connect(path, timeout) {
+        Ok(conn) => conn,
+        Err(Fail::Store(StoreError::KeysMissing)) => return Ok(()),
+        Err(other) => return Err(other),
+    };
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE record_keys SET key = NULL, destroyed_at = 0, kind = 'forget', settled = 1
+         WHERE key IS NOT NULL",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Orphans: live keys of ids with no row in `rows`.
 pub(crate) fn orphans<'a>(keys: &'a Keys, rows: &HashSet<String>) -> Vec<&'a str> {
     let mut out: Vec<&str> = keys.live_ids().filter(|id| !rows.contains(*id)).collect();

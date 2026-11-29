@@ -235,6 +235,22 @@ impl ArchiveManifest {
     }
 }
 
+fn check_access_list(label: &str, access: &[String]) -> Result<()> {
+    if access.is_empty() {
+        return Err(StoreError::invalid(format!("{label} must not be empty")));
+    }
+    let mut seen = BTreeSet::new();
+    for token in access {
+        validate_token(token)?;
+        if !seen.insert(token.as_str()) {
+            return Err(StoreError::invalid(format!(
+                "{label} repeats token `{token}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl ArchiveItem {
     /// Validate every v1 schema constraint (`schemas/archive-item.v1.json`).
     ///
@@ -251,8 +267,16 @@ impl ArchiveItem {
                 access,
                 sensitivity,
                 flags,
+                own,
+                held,
             } => {
                 check_document_id(id)?;
+                if let Some(own) = own {
+                    check_object("document own mark", own)?;
+                }
+                if let Some(held) = held {
+                    ContentHash::parse(held)?;
+                }
                 if *rev < 1 {
                     return Err(StoreError::invalid(
                         "document archive item rev must be >= 1",
@@ -299,6 +323,7 @@ impl ArchiveItem {
                 rev,
                 body,
                 envelope,
+                standing,
             } => {
                 if ns.is_empty() || record_kind.is_empty() || id.is_empty() {
                     return Err(StoreError::invalid(
@@ -308,8 +333,12 @@ impl ArchiveItem {
                 if *rev < 1 {
                     return Err(StoreError::invalid("record archive item rev must be >= 1"));
                 }
-                check_object("record body", body)?;
+                // A record's body is any JSON value its write accepted (`check_record`).
+                let _ = body;
                 check_object("record envelope", envelope)?;
+                if let Some(standing) = standing {
+                    check_object("record standing", standing)?;
+                }
             }
             Self::Change {
                 rev,
@@ -317,6 +346,7 @@ impl ArchiveItem {
                 target,
                 content_hash,
                 at,
+                access,
                 ..
             } => {
                 if *rev < 1 {
@@ -336,6 +366,9 @@ impl ArchiveItem {
                     ContentHash::parse(hash)?;
                 }
                 check_utc_ms("change archive item at", at)?;
+                if let Some(access) = access {
+                    check_access_list("change access", access)?;
+                }
             }
             Self::Graph {
                 origin,
@@ -404,6 +437,9 @@ impl ArchiveItem {
                 id,
                 record_version,
                 at,
+                access,
+                owner,
+                agent,
                 ..
             } => {
                 if *rev < 1 {
@@ -427,6 +463,59 @@ impl ArchiveItem {
                     ));
                 }
                 check_utc_ms("memory-change archive item at", at)?;
+                if let Some(access) = access {
+                    check_access_list("memory-change access", access)?;
+                }
+                if let Some(owner) = owner
+                    && owner.is_empty()
+                {
+                    return Err(StoreError::invalid(
+                        "memory-change archive item owner must be non-empty",
+                    ));
+                }
+                if let Some(agent) = agent
+                    && agent.is_empty()
+                {
+                    return Err(StoreError::invalid(
+                        "memory-change archive item agent must be non-empty",
+                    ));
+                }
+            }
+            Self::MemoryErasure {
+                owner,
+                key_prefix,
+                erased_at,
+                ..
+            } => {
+                if owner.is_empty() || key_prefix.is_empty() {
+                    return Err(StoreError::invalid(
+                        "memory-erasure archive item owner and keyPrefix must be non-empty",
+                    ));
+                }
+                check_utc_ms("memory-erasure archive item erasedAt", erased_at)?;
+            }
+            Self::MemoryReceipt {
+                owner,
+                authority,
+                key,
+                rev,
+                at,
+                receipt,
+            } => {
+                if owner.is_empty() || authority.is_empty() || key.is_empty() {
+                    return Err(StoreError::invalid(
+                        "memory-receipt archive item owner, authority and key must be non-empty",
+                    ));
+                }
+                if *rev < 1 {
+                    return Err(StoreError::invalid(
+                        "memory-receipt archive item rev must be >= 1",
+                    ));
+                }
+                check_utc_ms("memory-receipt archive item at", at)?;
+                serde_json::from_str::<Value>(receipt).map_err(|_| {
+                    StoreError::invalid("memory-receipt archive item receipt must be JSON text")
+                })?;
             }
         }
         Ok(())

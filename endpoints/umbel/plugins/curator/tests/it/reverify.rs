@@ -23,6 +23,7 @@ fn stub_for(fx: &Fx, doc: &str) -> Option<Value> {
 }
 
 fn doc_hash(fx: &Fx, doc: &str) -> String {
+    let _blocking = umbel_store::blocking::enter();
     use umbel_store::DocumentStore;
     let store = umbel_store_embedded::SqliteStore::open(
         &fx.space_dir("main"),

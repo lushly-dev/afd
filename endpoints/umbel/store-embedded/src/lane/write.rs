@@ -1,7 +1,7 @@
 //! `put_declared_record`: a declared record and its lane rows in one transaction (records host
 //! specification, section 4.2, step 7).
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter};
+use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use serde_json::Value as Json;
 use umbel_store::lane::{DeclaredPut, Extracted, LaneWrite, RecordDecl, extract};
 use umbel_store::{
@@ -294,8 +294,7 @@ impl SqliteStore {
         let body_text = canonical_json(&body);
         let flags = flags_text(&lane.flags);
         let target = record_target(ns, kind, id);
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             claim_kind(&tx, ns, decl)?;
             let stored = stored_record(&tx, ns, kind, id, writer)?;
             if matches!(stored, Some((_, false))) {
@@ -457,8 +456,7 @@ impl SqliteStore {
             StoreError::invalid("a record vector must be non-empty, finite and non-zero")
         })?;
         let blob = encode_vector(&unit);
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             require_ready(&tx, ns, decl)?;
             let row = lane_row(&tx, ns, &decl.kind, id)?;
             let Some(row) = row else {
@@ -476,4 +474,54 @@ impl SqliteStore {
             Ok(true)
         })
     }
+}
+
+/// Restore a record's lane metadata and derived index tables (`record_kinds`, `record_lane`,
+/// `record_terms`, `record_keys`, `record_postings`, `record_charges`) inside an archive import
+/// transaction. Returns the newly inserted `lane` id.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn import_lane_row(
+    tx: &Transaction<'_>,
+    ns: &str,
+    decl: &RecordDecl,
+    id: &str,
+    body: &Json,
+    principal: Option<&str>,
+    created_rev: Rev,
+    created_at: &str,
+    flags_json: &str,
+    affirmed_seq: Option<i64>,
+) -> Result<i64, Fail> {
+    let hash = decl.hash();
+    tx.execute(
+        "INSERT OR IGNORE INTO record_kinds (ns, kind, decl_hash, decl) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            ns,
+            decl.kind,
+            hash.as_str(),
+            canonical_json(&decl.to_json())
+        ],
+    )?;
+    let found = extract(decl, body)?;
+    let values = LaneValues::of(&found);
+    let lane_id = insert_lane(
+        tx,
+        ns,
+        &decl.kind,
+        id,
+        created_rev,
+        created_at,
+        &values,
+        flags_json,
+    )?;
+    if let Some(seq) = affirmed_seq {
+        tx.execute(
+            "UPDATE record_lane SET affirmed_seq = ?2 WHERE lane = ?1",
+            params![lane_id, seq],
+        )?;
+    }
+    write_terms(tx, ns, &decl.kind, lane_id, &found)?;
+    write_keys(tx, ns, &decl.kind, lane_id, &found)?;
+    set_charge(tx, lane_id, ns, &decl.kind, principal)?;
+    Ok(lane_id)
 }
