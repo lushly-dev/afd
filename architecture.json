@@ -479,7 +479,7 @@
 				"base": ["base"],
 				"host": ["base", "fixture"],
 				"plugin": ["base", "host", "plugin", "fixture"],
-				"bundle": ["base", "host", "plugin", "adapter"],
+				"bundle": ["base", "host", "plugin", "adapter", "fixture"],
 				"adapter": ["base", "host"],
 				"fixture": ["base"]
 			},

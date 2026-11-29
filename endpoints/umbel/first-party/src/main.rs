@@ -12,8 +12,10 @@ use umbel::cli::{Environment, is_serve, run};
 #[tokio::main]
 async fn main() {
     let environment = Environment::from_process();
+    // In a test build (`umbel`'s `testkit` feature), the hold plugin too, which only a workspace
+    // that enables it serves (phase 5 step 12's exit test).
     let catalog = |builder: umbel::HostBuilder| {
-        builder
+        umbel::cli::with_test_plugins(builder)
             .with_compiled(umbel::plugins::sdk(
                 umbel_plugin_sources_filesystem::plugin(),
             ))

@@ -5,6 +5,7 @@
 //! `plugins.enabled = [<id>]`. Every call runs on a fixed clock (2026-01-01T00:00:00Z by default),
 //! on every surface, so results compare.
 
+pub mod hold;
 pub mod mcp;
 
 #[cfg(feature = "cli")]

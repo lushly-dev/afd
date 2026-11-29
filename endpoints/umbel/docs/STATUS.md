@@ -180,7 +180,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 - **Steps** ([plan](phases/5-auth-hosted/spec.md#16-implementation-plan); one line each, so parallel pull requests touch different lines):
   - 11, the erasure sweep: merged 2026-11-29 in [#3226](https://github.com/lushly-dev/afd/pull/3226) ([#3195](https://github.com/lushly-dev/afd/issues/3195)); the choices it made are in the [specification's amendments](phases/5-auth-hosted/spec.md#amendments-from-step-11).
 
-  - 12, the exit: not started. It needs every other step.
+  - 12, the exit: tests built 2026-11-29 ([#3196](https://github.com/lushly-dev/afd/issues/3196)): `exit_hosted/` passes all ten points of section 14 as step 12 amended them (points 6 and 9) and the `hosted` job runs it; the leak probes found four leaks, ignored cases naming [#3295](https://github.com/lushly-dev/afd/issues/3295), [#3296](https://github.com/lushly-dev/afd/issues/3296) and [#3297](https://github.com/lushly-dev/afd/issues/3297), so phase 5 is not done until they are fixed or accepted. The choices are in the [specification's amendments](phases/5-auth-hosted/spec.md#amendments-from-step-12).
 - **Build notes:** heavy steps follow the plan's build note. Steps 5 to 12 take `umbel-testkit-idp` from
   `[dev-dependencies]`.
 - **Waiting on the owner:** nothing (the review of D158 to D188 finished 2026-11-23 in [#2270](https://github.com/lushly-dev/afd/pull/2270), D203). The gateway question was decided 2026-11-09 (a separate direct address), and

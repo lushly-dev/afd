@@ -398,7 +398,9 @@ jobs:
         env:
           UMBEL_EXIT_REPORT: ${{ runner.temp }}/memory-exit-report.json
           UMBEL_CURATOR_EXIT_REPORT: ${{ runner.temp }}/curator-exit-report.json
-        run: cargo test --locked --no-fail-fast -p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook
+        # The hosted exit's tests (phase 5 step 12) run in the `hosted` job, on Linux alone.
+        run: |
+          cargo test --locked --no-fail-fast -p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook -- --skip exit_hosted:: --skip hosted_leaks:: --skip hosted_not_request_path::
       - name: Upload the exit reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -414,6 +416,34 @@ jobs:
       - name: Check (MSRV 1.97)
         if: matrix.os == 'ubuntu-latest'
         run: cargo +1.97.0 check --locked -p umbel-plugin-memory -p umbel-plugin-context -p umbel-plugin-components -p umbel-plugin-ideas -p umbel-plugin-curator -p umbel-first-party -p umbel-hook --all-targets
+
+  # The phase 5 exit (its specification's section 14, step 12): two real `umbel-first-party serve
+  # --http` processes with TLS behind a TCP balancer, `umbel-testkit-idp` in its three roles on
+  # 127.0.0.1, the hosted leak probes and the request path. No external service or credential.
+  hosted:
+    name: Umbel hosted exit
+    needs: scope
+    if: needs.scope.outputs.host == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: endpoints/umbel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/umbel
+          key: hosted
+      - name: Test
+        run: |
+          cargo test --locked --no-fail-fast -p umbel-first-party --test it -- exit_hosted:: hosted_leaks:: hosted_not_request_path::
 
   # The todo example's conformance suite against Umbel, and AFD's own clients (specification
   # section 13, exit runs 3 and 4 and the external client check).

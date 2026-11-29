@@ -167,6 +167,15 @@ pub trait Forward: Send + Sync {
     ) -> Forwarded<'a, Result<Value, CommandResult<Value>>>;
 }
 
+/// The test build's own compiled plugins, added to a binary's catalog: in a build with the
+/// `testkit` feature, [`crate::testkit::hold::Hold`] (phase 5 step 12's exit test), which a
+/// workspace serves only when it enables `hold`; in any other build, nothing.
+pub fn with_test_plugins(builder: HostBuilder) -> HostBuilder {
+    #[cfg(feature = "testkit")]
+    let builder = builder.with_compiled(crate::plugins::sdk(crate::testkit::hold::Hold));
+    builder
+}
+
 /// Run the `umbel` command line and return its exit code: 0 on success, 1 when the command
 /// failed, the command line was invalid or the workspace could not be opened, 2 when `batch`
 /// completed with failed commands.
