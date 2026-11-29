@@ -43,6 +43,7 @@ export const TS_SUPPORTED_PROFILES: Readonly<Record<string, string>> = /*#__PURE
 	contexts: '1.0',
 	http: '1.0',
 	idempotency: '1.0',
+	journal: '1.0',
 	'output-budgets': '1.0',
 	'resources-and-skills': '1.0',
 	streaming: '1.0',
