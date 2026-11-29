@@ -836,6 +836,21 @@ test('pnpm arguments, gates and options follow the scope', (t) => {
 	);
 	const all = resolveScope({ root, all: true });
 	assert.deepEqual(pnpmArgs(all, 'build'), ['-r', 'run', '--if-present', 'build']);
+	// A loaded machine runs the packages one at a time (#3055).
+	const { concurrency } = parseArgs(['run', 'test'], { AFD_WORKSPACE_CONCURRENCY: '1' });
+	assert.deepEqual(pnpmArgs(all, 'test', { concurrency }), [
+		'-r',
+		'--workspace-concurrency=1',
+		'run',
+		'--if-present',
+		'test',
+	]);
+	assert.equal(parseArgs(['run', 'test'], {}).concurrency, undefined);
+	for (const value of ['0', '-1', 'two', '1.5'])
+		assert.throws(
+			() => parseArgs(['run', 'test'], { AFD_WORKSPACE_CONCURRENCY: value }),
+			/must be a positive integer/
+		);
 	const none = resolveScope({ root, files: ['docs/a.md'], git: () => '' });
 	assert.equal(pnpmArgs(none, 'test'), null);
 

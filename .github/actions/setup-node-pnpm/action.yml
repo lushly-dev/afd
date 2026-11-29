@@ -1,5 +1,5 @@
 name: Setup Node.js and pnpm
-description: Install pnpm, configure Node.js with pnpm caching, and optionally run a frozen lockfile install.
+description: Install pnpm, configure Node.js, restore the pnpm store (saved only from main), and optionally run a frozen lockfile install.
 
 inputs:
   node-version:
@@ -31,7 +31,7 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
         registry-url: ${{ inputs.registry-url }}
-        cache: pnpm
+        package-manager-cache: false
 
     - name: Setup Node.js (from version file)
       if: inputs.node-version == ''
@@ -39,7 +39,31 @@ runs:
       with:
         node-version-file: ${{ inputs.node-version-file }}
         registry-url: ${{ inputs.registry-url }}
-        cache: pnpm
+        package-manager-cache: false
+
+    # The pnpm store is saved only from main. A pull request or merge group restores main's entry
+    # (or the nearest by prefix when its lockfile differs) and saves none under its own ref, which
+    # nothing else can restore and which pushes main's entries out of the repository's 10 GB (#1683).
+    - name: Locate the pnpm store
+      id: pnpm-store
+      shell: bash
+      run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore and save the pnpm store (main)
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Restore the pnpm store
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install dependencies
       if: inputs.install == 'true'

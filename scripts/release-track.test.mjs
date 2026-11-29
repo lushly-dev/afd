@@ -1098,3 +1098,60 @@ test('default versionTrack invoke runs Changesets directly under pnpm 12 without
 	assert.equal(JSON.parse(f.read('python/package.json')).version, '0.11.1');
 	assert.equal(readFileSync(join(nm, '.sentinel'), 'utf8'), 'intact\n');
 });
+
+test('a fragment that ties a held package to an admitted one is refused, naming both', (t) => {
+	const f = fixture(t);
+	const inventory = JSON.parse(f.read('scripts/release/inventory.json'));
+	const [admitted] = inventory.units;
+	const unit = (id, name, state) => ({
+		...admitted,
+		id,
+		state,
+		distributions: [
+			{ ...admitted.distributions[0], name, manifest: `packages/${id}/package.json` },
+		],
+	});
+	inventory.units.push(
+		unit('q', '@fixture/q', 'quarantined'),
+		unit('b', '@fixture/b', 'admitted'),
+		unit('i', '@fixture/i', 'admitted'),
+		{ ...unit('p', '@fixture/p', 'admitted'), routes: ['npm-prerelease'], distTag: 'preview' }
+	);
+	f.write('scripts/release/inventory.json', inventory);
+	const config = JSON.parse(f.read('.changeset/config.json'));
+	f.write('.changeset/config.json', {
+		...config,
+		ignore: [...(config.ignore ?? []), '@fixture/i', '@fixture/unowned'],
+	});
+	const pair = (a, b) => `---\n"${a}": patch\n"${b}": patch\n---\n\nShared.\n`;
+	f.write('.changeset/quarantined.md', pair('@fixture/a', '@fixture/q'));
+	f.write('.changeset/ignored.md', pair('@fixture/i', '@fixture/a'));
+	f.write('.changeset/prerelease.md', pair('@fixture/a', '@fixture/p'));
+	// Two admitted units on one route and tag release together, so that is allowed.
+	f.write('.changeset/admitted.md', pair('@fixture/a', '@fixture/b'));
+	const tied = (root) =>
+		check(root).filter((problem) => /^\.changeset\/\w+\.md names /.test(problem.message));
+	const problems = tied(f.root);
+	assert.deepEqual(
+		problems.map((problem) => problem.message),
+		[
+			'.changeset/ignored.md names the held @fixture/i (i) beside the admitted @fixture/a (a), so the release holds them all',
+			'.changeset/prerelease.md names @fixture/a (a) on npm-main latest, @fixture/p (p) on npm-prerelease preview, which release on different routes or npm tags, so no release takes them',
+			'.changeset/quarantined.md names the held @fixture/q (q) beside the admitted @fixture/a (a), so the release holds them all',
+		]
+	);
+	assert.ok(problems.every((problem) => problem.suggestion.startsWith('Split it')));
+
+	// An ignored package the inventory does not know is named too, beside the unknown-owner refusal
+	// that stops every other fragment rule.
+	for (const name of ['ignored', 'prerelease', 'quarantined', 'admitted'])
+		rmSync(join(f.root, `.changeset/${name}.md`));
+	f.write('.changeset/unowned.md', pair('@fixture/a', '@fixture/unowned'));
+	assert.deepEqual(
+		check(f.root).map((problem) => problem.message),
+		[
+			'.changeset/unowned.md names the held @fixture/unowned (ignored) beside the admitted @fixture/a (a), so the release holds them all',
+			'Unknown or ambiguous fragment ownership: .changeset/unowned.md',
+		]
+	);
+});

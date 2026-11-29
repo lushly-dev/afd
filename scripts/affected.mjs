@@ -29,6 +29,9 @@
  *   --all            the whole workspace (also AFD_SCOPE=all)
  *   --base <ref>     diff against the merge base with <ref> (also AFD_BASE); default origin/main
  *   --files <f>...   treat these files as the change, compared with HEAD (pre-commit)
+ *
+ * AFD_WORKSPACE_CONCURRENCY=<n> runs `run`'s package scripts n at a time instead of pnpm's
+ * default: 1 on a loaded machine, where parallel suites time out (#3055).
  */
 import { execFileSync, execSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
@@ -50,6 +53,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = process.platform === 'win32';
 const git = (args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
 
+/** AFD_WORKSPACE_CONCURRENCY as a positive integer, or undefined when unset. */
+function concurrencyOf(value) {
+	if (value === undefined || value === '') return undefined;
+	if (!/^[1-9]\d*$/.test(value))
+		throw new Error(`AFD_WORKSPACE_CONCURRENCY must be a positive integer, not "${value}"`);
+	return Number(value);
+}
+
 export function parseArgs(argv, env = process.env) {
 	const options = {
 		command: argv[0],
@@ -67,6 +78,7 @@ export function parseArgs(argv, env = process.env) {
 		skipCheck: false,
 		keepGoing: false,
 		passthrough: [],
+		concurrency: concurrencyOf(env.AFD_WORKSPACE_CONCURRENCY),
 	};
 	for (let index = 1; index < argv.length; index++) {
 		const arg = argv[index];
@@ -127,7 +139,7 @@ const leftToLanes = (scope) => (scope.mode === 'all' ? new Set() : lanePackages(
  * scope leaves its lane packages out, even as a dependency of a selected package (a devDependency
  * the lane's own paths use): the lane's job builds and tests them (Loam's hosted lane, D162).
  */
-export function pnpmArgs(scope, script, { noBail = false, passthrough = [] } = {}) {
+export function pnpmArgs(scope, script, { noBail = false, passthrough = [], concurrency } = {}) {
 	const lane = leftToLanes(scope);
 	const selected = (script === 'build' ? scope.build : scope.affected).filter(
 		(name) => !lane.has(name)
@@ -139,6 +151,7 @@ export function pnpmArgs(scope, script, { noBail = false, passthrough = [] } = {
 			: selected.flatMap((name) => ['--filter', script === 'build' ? `${name}...` : name]);
 	return [
 		'-r',
+		...(concurrency ? [`--workspace-concurrency=${concurrency}`] : []),
 		...filters,
 		...[...lane].sort().flatMap((name) => ['--filter', `!${name}`]),
 		...(noBail ? ['--no-bail'] : []),

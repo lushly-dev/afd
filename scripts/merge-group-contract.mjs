@@ -21,6 +21,10 @@
  *     number;
  *   - `AFD_BASE` and `AFD_SCOPE`, where set, are the expressions that give a merge group its base.
  *
+ * It reads only `.github/workflows`, not the composite actions in `.github/actions`.
+ * `setup-node-pnpm` reads the ref only to save the pnpm store from main alone, as SAVE_IF does
+ * (#1683). Any other ref read added to an action is not seen here.
+ *
  *   node scripts/merge-group-contract.mjs      check .github/workflows; exit 1 with each problem
  */
 
