@@ -303,7 +303,7 @@ from afd.core.result import (
     is_success,
     success,
 )
-from afd.core.running_command import CommandDispatch, open_dispatch
+from afd.core.running_command import CommandDispatch, continued_dispatch, open_dispatch
 from afd.core.similarity import (
     MAX_SIMILARITY_INPUT_LENGTH,
     calculate_similarity,
@@ -450,6 +450,7 @@ __all__ = [
     "CommandContext",
     "CommandDispatch",
     "open_dispatch",
+    "continued_dispatch",
     "CommandExecutor",
     "CommandMiddleware",
     "CommandRegistry",

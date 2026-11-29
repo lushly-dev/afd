@@ -325,3 +325,64 @@ async def test_a_secret_call_beside_a_recorded_one_on_one_context_reaches_no_tap
     assert entry.tape.random == [0.27]
     assert not entry.tape.truncated
     assert context.random is random
+
+
+async def test_a_redacting_journal_on_the_mcp_server_and_in_the_host_both_keep_a_secret_calls_reads(
+    tmp_path,
+):
+    # afd#3095: one secret call, two dispatches (AFD's, then the host's) on one context; the
+    # host's continues AFD's, so neither journal marks the other's entry for it.
+    pytest.importorskip("mcp")
+    from botcore.host_surfaces import create_host_mcp_server
+
+    random = _CountingRandom()
+    afd_sink, host_sink = MemoryJournalSink(), MemoryJournalSink()
+    host = make_host(tmp_path, create_journal_middleware(host_sink, redact=lambda r: r))
+
+    async def token_mint():
+        """Mint a token from random values."""
+        return success({"token": f"T-{current_call().random.next()}"})
+
+    host.register("token-mint", token_mint, CommandPolicy(secret=True))
+    mcp = create_host_mcp_server(
+        host, random=random, middleware=[create_journal_middleware(afd_sink, redact=lambda r: r)]
+    )
+    assert (await mcp.afd_server.execute("token-mint", {})).success
+    [afd_entry], [host_entry] = await afd_sink.read(), await host_sink.read()
+    for entry in (afd_entry, host_entry):
+        assert entry.tape is not None and entry.tape.random == [0.26]
+        assert entry.tape.truncated is not True
+
+
+async def test_a_secret_call_the_host_nests_on_current_call_stays_off_both_tapes(tmp_path):
+    # afd#3095: a call the served command runs in turn on `current_call()` is nested, not continued.
+    pytest.importorskip("mcp")
+    from botcore.host_surfaces import create_host_mcp_server
+
+    random = _CountingRandom()
+    afd_sink, host_sink = MemoryJournalSink(), MemoryJournalSink()
+    host = make_host(tmp_path, create_journal_middleware(host_sink, redact=lambda r: r))
+
+    async def vault_key():
+        """Draw the vault's key."""
+        return success({"key": f"K-{current_call().random.next()}"})
+
+    async def token_mint():
+        """Mint a token, unlocking the vault first."""
+        salt = current_call().random.next()
+        await host.execute("vault-key", {}, current_call())
+        return success({"token": f"T-{salt}"})
+
+    host.register("vault-key", vault_key, CommandPolicy(secret=True))
+    host.register("token-mint", token_mint, CommandPolicy(secret=True))
+    mcp = create_host_mcp_server(
+        host, random=random, middleware=[create_journal_middleware(afd_sink, redact=lambda r: r)]
+    )
+    assert (await mcp.afd_server.execute("token-mint", {})).success
+    [afd_entry] = await afd_sink.read()
+    nested, host_entry = await host_sink.read()
+    assert nested.command == "vault-key"
+    assert nested.tape is not None and nested.tape.random == [0.27]
+    for entry in (afd_entry, host_entry):
+        assert entry.tape is not None and entry.tape.random == [0.26]
+        assert entry.tape.truncated is True

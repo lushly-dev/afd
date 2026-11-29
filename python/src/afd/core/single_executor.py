@@ -73,7 +73,7 @@ from afd.core.result import (
     execution_failure,
     failure,
 )
-from afd.core.running_command import bind_continuation, open_running_command
+from afd.core.running_command import bind_continuation, handling, open_running_command
 from afd.core.secret_scope import current as current_scope
 from afd.core.secret_scope import deeper as deeper_scope
 from afd.core.secret_scope import entered as entered_scope
@@ -861,7 +861,7 @@ async def _execute_command_inner(
     with scope as admission_record:
 
         async def run_handler() -> Any:
-            with entered_scope(running.scope):
+            with entered_scope(running.scope), handling(running):
                 return await handle()
 
         async def handle() -> Any:

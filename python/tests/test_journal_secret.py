@@ -6,14 +6,17 @@ Mirrors the ``secret`` cases of ``packages/server/src/journal.test.ts``.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
+import contextvars
+import threading
 from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
 from afd import JournalRecord, MemoryJournalSink, serialize_journal, success
-from afd.core import open_dispatch
+from afd.core import continued_dispatch, open_dispatch
 from afd.core.commands import CommandContext, CommandDefinition, create_command_registry
 from afd.core.journal import JournalEntry
 from afd.core.running_command import running_command_secret
@@ -1105,7 +1108,6 @@ async def test_run_off_tape_runs_on_a_context_that_takes_no_attributes(context: 
 async def test_a_step_starting_on_a_bare_thread_is_never_taken_for_a_secret_calls_child() -> None:
     # Both chains move to worker threads that carry no context variables; the recorded call's step
     # starts there while the secret one runs, so it must count as a sibling, not as nested in it.
-    import threading
 
     random = _CountingRandom()
     sink = MemoryJournalSink()
@@ -1344,6 +1346,139 @@ async def test_two_redacting_journals_in_an_engine_of_its_own_both_keep_a_secret
         assert not entry.tape.truncated
 
 
+def _served_by_a_host(random: _CountingRandom, served: Any) -> tuple[Any, Any, Any]:
+    """An AFD server with a redacting journal whose secret command a host serves by running it
+    again in an engine of its own with a redacting journal of its own (Botcore's
+    `create_host_mcp_server`), inside `continued_dispatch` (#3095)."""
+    afd_sink, host_sink = MemoryJournalSink(), MemoryJournalSink()
+    server = create_server(
+        "s", random=random, middleware=[create_journal_middleware(afd_sink, redact=_keep)]
+    )
+    host = _own_engine(create_journal_middleware(host_sink, redact=_keep))
+
+    @server.command(name="token-mint", description="Mint", input_schema=Empty, secret=True)
+    async def mint(input: Empty, context: CommandContext) -> Any:
+        with continued_dispatch():
+            return await host("token-mint", {}, context, lambda: served(host, context), secret=True)
+
+    return server, afd_sink, host_sink
+
+
+async def test_a_host_continuing_an_afd_call_keeps_both_journals_reads() -> None:
+    # #3095: one secret call, two dispatches (AFD's, then the host's) on one context.
+    random = _CountingRandom()
+
+    async def mint(host: Any, context: CommandContext) -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    server, afd_sink, host_sink = _served_by_a_host(random, mint)
+    await server.execute("token-mint", {})
+    [afd_entry], [host_entry] = await afd_sink.read(), await host_sink.read()
+    for entry in (afd_entry, host_entry):
+        assert entry.tape is not None and entry.tape.random == [0.26]
+        assert not entry.tape.truncated
+
+
+async def test_a_secret_call_a_continuing_host_nests_stays_off_its_parents_tapes() -> None:
+    # #3095: the call the host runs in turn on `current_call()` (the same context) is nested, not
+    # continued: its values reach neither the host's entry nor AFD's.
+    random = _CountingRandom()
+
+    async def unlock(host: Any, context: CommandContext) -> Any:
+        context.random.next()  # The served call's own read.
+
+        async def nested() -> Any:
+            return success({"token": f"T-{context.random.next()}"})
+
+        await host("vault-key", {}, context, nested, secret=True)
+        return success({"unlocked": True})
+
+    server, afd_sink, host_sink = _served_by_a_host(random, unlock)
+    await server.execute("token-mint", {})
+    [afd_entry] = await afd_sink.read()
+    nested_entry, host_entry = await host_sink.read()
+    assert nested_entry.command == "vault-key"
+    assert nested_entry.tape is not None and nested_entry.tape.random == [0.27]
+    for entry in (afd_entry, host_entry):
+        assert entry.tape is not None and entry.tape.random == [0.26]
+        assert entry.tape.truncated is True
+
+
+async def test_continued_dispatch_lets_one_dispatch_continue_the_call_once() -> None:
+    # #3095: a copy of the context taken in the block (a task or thread started there) cannot
+    # continue the AFD call a second time, inside the block or after it.
+    from afd.core.running_command import same_call
+
+    server = create_server("s")
+    seen: dict[str, Any] = {}
+
+    @server.command(name="token-mint", description="Mint", input_schema=Empty, secret=True)
+    async def mint(input: Empty, context: CommandContext) -> Any:
+        with continued_dispatch():
+            saved = contextvars.copy_context()
+            first = open_dispatch(context, secret=True)
+            again = saved.run(lambda: open_dispatch(context, secret=True))
+            seen["first"], seen["again"] = first._entry, again._entry
+        seen["after"] = saved.run(lambda: open_dispatch(context, secret=True))._entry
+        # A block in which nothing opened: its end spends the claim all the same.
+        with continued_dispatch():
+            late = contextvars.copy_context()
+        seen["late"] = late.run(lambda: open_dispatch(context, secret=True))._entry
+        return success({})
+
+    await server.execute("token-mint", {})
+    assert seen["first"].continues is not None
+    assert same_call(seen["first"], seen["first"].continues)
+    assert seen["again"].continues is None
+    assert seen["after"].continues is None
+    assert seen["late"].continues is None
+
+
+async def test_a_dispatch_whose_secret_differs_never_continues_the_call() -> None:
+    # A non-secret AFD call cannot continue into a secret one: the secret call stays nested and
+    # off the AFD entry's tape.
+    random = _CountingRandom()
+    afd_sink, host_sink = MemoryJournalSink(), MemoryJournalSink()
+    server = create_server("s", random=random, middleware=[create_journal_middleware(afd_sink)])
+    host = _own_engine(create_journal_middleware(host_sink, redact=_keep))
+
+    @server.command(name="session-open", description="Open", input_schema=Empty)
+    async def open_session(input: Empty, context: CommandContext) -> Any:
+        async def mint() -> Any:
+            return success({"token": f"T-{context.random.next()}"})
+
+        with continued_dispatch():
+            await host("vault-key", {}, context, mint, secret=True)
+        return success({"opened": True})
+
+    await server.execute("session-open", {})
+    [entry] = await afd_sink.read()
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+
+
+async def test_continued_dispatch_outside_an_afd_handler_continues_nothing() -> None:
+    random = _CountingRandom()
+    outer, inner = MemoryJournalSink(), MemoryJournalSink()
+    recorded = _own_engine(create_journal_middleware(outer))
+    host = _own_engine(create_journal_middleware(inner, redact=_keep))
+    context = CommandContext(random=random)
+
+    async def mint() -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    async def open_session() -> Any:
+        # Inside an engine of its own, not AFD's executor: there is no AFD call to continue.
+        with continued_dispatch():
+            await host("token-mint", {}, context, mint, secret=True)
+        return success({"opened": True})
+
+    await recorded("session-open", {}, context, open_session, secret=False)
+    [entry] = await outer.read()
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+
+
 async def test_a_secret_call_a_secret_parent_runs_on_its_own_context_stays_off_its_tape() -> None:
     # Another secret call on the same context object (Botcore's `current_call()`): the parent's
     # recorder is not this call's, so the child's values reach neither the parent's tape nor any
@@ -1469,6 +1604,159 @@ async def test_an_off_tape_calls_read_through_work_its_parent_started_stays_off_
     assert entry.tape is not None and entry.tape.random == []
     assert entry.tape.truncated is True
     assert random.draws == 1
+
+
+async def test_a_secret_call_started_on_a_bare_thread_keeps_its_parents_ancestry() -> None:
+    # #3096: the nested secret call starts on a thread without context variables, so its engine
+    # sees no view; a worker the parent started earlier reads for it in the parent's dispatch.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink))
+    context = CommandContext(random=random)
+
+    async def open_session() -> Any:
+        loop = asyncio.get_running_loop()
+        requests: asyncio.Queue[concurrent.futures.Future[float]] = asyncio.Queue()
+
+        async def worker() -> None:
+            while True:
+                reply = await requests.get()
+                reply.set_result(context.random.next())
+
+        task = asyncio.create_task(worker())
+
+        async def mint() -> Any:
+            reply: concurrent.futures.Future[float] = concurrent.futures.Future()
+            loop.call_soon_threadsafe(requests.put_nowait, reply)
+            return success({"token": f"T-{await asyncio.wrap_future(reply)}"})
+
+        def on_bare_thread() -> Any:
+            return asyncio.run(execute("token-mint", {}, context, mint, secret=True))
+
+        try:
+            # `run_in_executor` copies no context variables.
+            minted = await loop.run_in_executor(None, on_bare_thread)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        assert minted.data == {"token": "T-0.26"}
+        return success({"opened": True})
+
+    await execute("session-open", {}, context, open_session, secret=False)
+    [entry] = await sink.read()
+    assert entry.command == "session-open"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 1
+
+
+async def test_a_bare_thread_running_a_sibling_still_keeps_a_secret_calls_ancestry() -> None:
+    # #3096: the thread the nested secret call starts on already runs an unrelated recorded step,
+    # which must not make the call count as that thread's own.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink))
+    context = CommandContext(random=random)
+    other = asyncio.new_event_loop()
+    thread = threading.Thread(target=other.run_forever, daemon=True)
+    thread.start()
+    rolling, rolled = threading.Event(), threading.Event()
+
+    def on_other(start: Any) -> Any:
+        # Runs `start()` on the other loop with no context variables at all, as a bare thread has.
+        done: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+        def begin() -> None:
+            task = other.create_task(start())
+            task.add_done_callback(
+                lambda t: (
+                    done.set_exception(e) if (e := t.exception()) else done.set_result(t.result())
+                )
+            )
+
+        other.call_soon_threadsafe(begin, context=contextvars.Context())
+        return asyncio.wrap_future(done)
+
+    async def roll() -> Any:
+        rolling.set()
+        await asyncio.to_thread(rolled.wait, 5)
+        return success({"value": 4})
+
+    sibling = on_other(lambda: execute("dice-roll", {}, context, roll, secret=False))
+
+    async def open_session() -> Any:
+        loop = asyncio.get_running_loop()
+        requests: asyncio.Queue[concurrent.futures.Future[float]] = asyncio.Queue()
+
+        async def worker() -> None:
+            while True:
+                reply = await requests.get()
+                reply.set_result(context.random.next())
+
+        task = asyncio.create_task(worker())
+
+        async def mint() -> Any:
+            reply: concurrent.futures.Future[float] = concurrent.futures.Future()
+            loop.call_soon_threadsafe(requests.put_nowait, reply)
+            return success({"token": f"T-{await asyncio.wrap_future(reply)}"})
+
+        try:
+            await asyncio.to_thread(rolling.wait, 5)
+            # Started on the sibling's thread, with no context variables of the parent's.
+            minted = await on_other(lambda: execute("token-mint", {}, context, mint, secret=True))
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        assert minted.data == {"token": "T-0.26"}
+        return success({"opened": True})
+
+    try:
+        await execute("session-open", {}, context, open_session, secret=False)
+        rolled.set()
+        await sibling
+    finally:
+        other.call_soon_threadsafe(other.stop)
+        thread.join(5)
+        other.close()
+    session = next(entry for entry in await sink.read() if entry.command == "session-open")
+    assert session.tape is not None and session.tape.random == []
+    assert session.tape.truncated is True
+
+
+async def test_a_secret_call_started_on_a_bare_thread_counts_as_nested_in_each_recording() -> None:
+    # #3096's price: whether the secret call, started where no context variables say whose it is,
+    # is a sibling or a child of the recording running cannot be told. So while it runs, a read in
+    # that recording's dispatch reaches no tape, and the recording is marked `truncated`.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink))
+    context = CommandContext(random=random)
+    started, read = threading.Event(), threading.Event()
+
+    async def mint() -> Any:
+        started.set()
+        read.wait(5)
+        return success({"token": f"T-{context.random.next()}"})
+
+    def on_bare_thread() -> Any:
+        return asyncio.run(execute("token-mint", {}, context, mint, secret=True))
+
+    async def roll() -> Any:
+        minting = asyncio.get_running_loop().run_in_executor(None, on_bare_thread)
+        await asyncio.to_thread(started.wait, 5)
+        value = context.random.next()
+        read.set()
+        assert (await minting).data == {"token": "T-0.27"}
+        return success({"value": value})
+
+    await execute("dice-roll", {}, context, roll, secret=False)
+    [entry] = await sink.read()
+    assert entry.command == "dice-roll"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 2
 
 
 async def test_a_middleware_that_moves_the_chain_to_a_thread_keeps_the_handler_in_its_scope() -> (

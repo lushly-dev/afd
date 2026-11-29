@@ -17,15 +17,20 @@ in ``packages/server/src/approval-admission.ts``. No field of a context binds a 
 An engine of its own that runs AFD middleware outside this executor (Botcore's ``CommandHost``)
 opens the same entry through the public :func:`open_dispatch`, exported from ``afd.core``. The
 binding guards against accidents (a recorder handed a ``next`` of its own, a context kept past its
-call), not against hostile in-process code, which could as well write to a sink itself.
+call), not against hostile in-process code, which could as well write to a sink itself. An engine
+that serves an AFD call by running it again in its own chain says so with
+:func:`continued_dispatch` around that run, so its entry counts as the AFD call's for the journal
+(#3095).
 """
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, TypeVar, cast
 
@@ -41,6 +46,7 @@ class RunningCommand:
 
     __slots__ = (
         "context",
+        "continues",
         "has_key",
         "idempotency",
         "idempotency_reserved",
@@ -66,6 +72,83 @@ class RunningCommand:
         self.open = True
         # The secret scope its chain runs in, taken again by each continuation (#2891).
         self.scope: Scope = ()
+        # The entry of the AFD call this dispatch serves by running it again (#3095), if any.
+        self.continues: RunningCommand | None = None
+
+
+def same_call(first: RunningCommand | None, second: RunningCommand | None) -> bool:
+    """Whether two entries are one call: the same entry, or one continues the other."""
+    if first is None or second is None:
+        return False
+    for start, other in ((first, second), (second, first)):
+        at: RunningCommand | None = start
+        seen: set[int] = set()
+        while at is not None and id(at) not in seen:
+            if at is other:
+                return True
+            seen.add(id(at))
+            at = at.continues
+    return False
+
+
+# The entry whose handler runs here, set by AFD's executor around the handler.
+_HANDLING: ContextVar[RunningCommand | None] = ContextVar("afd_handling_entry", default=None)
+
+
+class _Claim:
+    """The AFD call a `continued_dispatch` block lets one `open_dispatch` continue. One object,
+    shared by every copy of the context variable (a task or thread started in the block), so it is
+    taken once; the block's end spends it."""
+
+    __slots__ = ("entry", "lock")
+
+    def __init__(self, entry: RunningCommand | None) -> None:
+        self.entry = entry
+        self.lock = threading.Lock()
+
+    def take(self) -> RunningCommand | None:
+        with self.lock:
+            entry, self.entry = self.entry, None
+        return entry if entry is not None and entry.open else None
+
+    def spend(self) -> None:
+        with self.lock:
+            self.entry = None
+
+
+# What the next `open_dispatch` may continue, set by `continued_dispatch`.
+_CONTINUES: ContextVar[_Claim | None] = ContextVar("afd_continued_entry", default=None)
+
+
+@contextlib.contextmanager
+def handling(entry: RunningCommand) -> Iterator[None]:
+    """``entry`` is the dispatch whose handler runs in the block (AFD's executor)."""
+    token = _HANDLING.set(entry)
+    try:
+        yield
+    finally:
+        _HANDLING.reset(token)
+
+
+@contextlib.contextmanager
+def continued_dispatch() -> Iterator[None]:
+    """Say that the next :func:`open_dispatch` in the block serves the AFD call whose handler
+    runs here, by running that call again in an engine of its own (#3095).
+
+    Botcore's AFD adapter wraps ``host.execute`` in it, so with a redacting journal on both the
+    AFD server and the host, the host's off-tape step leaves AFD's entry for that same call whole.
+    Only the first dispatch opened in the block continues it: a call that dispatch runs in turn,
+    on the same context, is nested in it and stays off its tape. Outside an AFD handler, or once
+    that dispatch has ended, it does nothing.
+    """
+    entry = _HANDLING.get()
+    claim = _Claim(entry if entry is not None and entry.open else None)
+    token = _CONTINUES.set(claim)
+    try:
+        yield
+    finally:
+        claim.spend()
+        _CONTINUES.reset(token)
 
 
 # Each engine-built continuation, by identity, to its dispatch's entry. Weak, so a continuation
@@ -225,6 +308,11 @@ def open_dispatch(context: Any, *, secret: bool, mutation: bool | None = None) -
     ``mutation`` says whether the command changes state, for the retry middleware; left out, it
     reads unknown there, as outside any dispatch, so nothing is retried on a guess.
 
+    Inside :func:`continued_dispatch`, the first dispatch opened continues the AFD call whose
+    handler opened it, when both declare the same ``secret``: the journal counts the two as one
+    call. A first dispatch whose ``secret`` differs uses the chance up, so a later one is nested,
+    which only marks a tape ``truncated`` that need not be.
+
     Raises:
         TypeError: When ``secret`` is not a ``bool``, or ``mutation`` is neither a ``bool`` nor
             ``None``.
@@ -233,4 +321,13 @@ def open_dispatch(context: Any, *, secret: bool, mutation: bool | None = None) -
         raise TypeError(f"secret must be a bool, got {type(secret).__name__}")
     if mutation is not None and not isinstance(mutation, bool):
         raise TypeError(f"mutation must be a bool or None, got {type(mutation).__name__}")
-    return CommandDispatch(RunningCommand(context, secret, mutation))
+    entry = RunningCommand(context, secret, mutation)
+    claim = _CONTINUES.get()
+    if claim is not None:
+        # Taken once, by whichever copy of the context asks first, and only while the AFD call is
+        # still open: a dispatch this one runs in turn is nested in it. A dispatch whose `secret`
+        # differs is another call, never the same one.
+        continued = claim.take()
+        if continued is not None and continued.secret == secret:
+            entry.continues = continued
+    return CommandDispatch(entry)

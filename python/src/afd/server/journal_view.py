@@ -18,7 +18,12 @@ A read on a thread that carries no context variables (``loop.run_in_executor`` w
 ``contextvars.copy_context``, a middleware that moves the chain to such a thread) cannot name its
 dispatch. When the steps running on the context form one chain, each entered inside the view of
 the one before, the read is the innermost's: no other call is running. A step that starts on such
-a thread names no parent, so it counts as a sibling. A secret call kept off tape always counts as
+a thread names no parent, so it counts as a sibling, but it may as well run inside a step then
+running on another thread: a secret call kept off tape there counts as nested in each of those, so
+a read in their dispatches while it runs reaches no tape and marks their recordings ``truncated``
+(#3096). A step on its own thread is not counted, so concurrent calls on one loop keep their own
+tapes; a secret call that a bare thread hands back to its parent's own loop, with no context
+variables, is not told apart from such a sibling. A secret call kept off tape always counts as
 a step, so beside it, as beside any sibling, the read cannot be told apart from a sibling's. It then
 reads the context's own source, never another call's, and the tape of every recording running on
 the context is marked ``truncated``, so their replays say they cannot restore every value.
@@ -66,7 +71,7 @@ class _Step:
     each router and the step it is nested in there, and what to do when a read it may have missed
     happens on a thread without context variables."""
 
-    __slots__ = ("missed", "off_tape", "parents", "sources", "thread")
+    __slots__ = ("missed", "off_tape", "orphan", "parents", "sources", "thread")
 
     def __init__(self, missed: Callable[[], None] | None, off_tape: bool = False) -> None:
         self.thread = threading.get_ident()
@@ -75,6 +80,9 @@ class _Step:
         self.missed = missed
         # A step that keeps its call off tape: a read through it must reach no recording.
         self.off_tape = off_tape
+        # On each router where the step started with no view of its own, the steps then running on
+        # other threads: it may run inside any of them, which cannot be told (#3096).
+        self.orphan: dict[_SourceRouter, tuple[_Step, ...]] = {}
 
 
 class _SourceRouter:
@@ -111,7 +119,9 @@ class _SourceRouter:
             # cannot be told, so it reaches no tape, and this step's tape says it may be missing
             # one (#2891, as `packages/server/src/journal-view.ts` does).
             for other in steps:
-                if other.off_tape and _within(self, other, step):
+                if other.off_tape and (
+                    _within(self, other, step) or _maybe_within(self, other, step)
+                ):
                     if mark and step.missed is not None:
                         step.missed()
                     return other
@@ -172,6 +182,23 @@ def _within(router: _SourceRouter, step: _Step, ancestor: _Step) -> bool:
     return False
 
 
+def _maybe_within(router: _SourceRouter, step: _Step, reader: _Step) -> bool:
+    """Whether ``step``, whose place on ``router`` is unknown, may run inside ``reader``'s
+    dispatch: ``reader``, or a step it runs inside, was running on another thread when ``step``
+    started, and ``reader`` does not run inside ``step``."""
+    possible = step.orphan.get(router)
+    if not possible or reader is step or _within(router, reader, step):
+        return False
+    seen: set[int] = set()
+    at: _Step | None = reader
+    while at is not None and id(at) not in seen:
+        if any(at is candidate for candidate in possible):
+            return True
+        seen.add(id(at))
+        at = at.parents.get(router)
+    return False
+
+
 def _innermost(router: _SourceRouter, steps: list[_Step]) -> _Step | None:
     """The innermost of ``steps`` when they form one chain, each nested in the one before."""
     nested_in = {id(step.parents.get(router)) for step in steps}
@@ -218,8 +245,15 @@ def _enter(context: Any, attr: str, step: _Step, source: Any) -> _SourceRouter:
         if isinstance(current, _SourceRouter):
             router = current
             # Only this dispatch's own view names the step it is nested in. A guess on a thread
-            # without context variables could make a concurrent sibling its parent.
+            # without context variables could make a concurrent sibling its parent, so such a step
+            # names none; whether it is a sibling or runs inside one of the steps then running on
+            # other threads cannot be told, so an off-tape step counts as nested in each (#3096).
             parent = _VIEWS.get().get(router)
+            if parent is None:
+                here = threading.get_ident()
+                elsewhere = tuple(running for running in router.steps if running.thread != here)
+                if elsewhere:
+                    step.orphan[router] = elsewhere
         else:
             router = _ROUTERS[attr](context, attr, current)
             parent = None

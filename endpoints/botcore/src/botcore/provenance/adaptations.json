@@ -3777,11 +3777,11 @@
       "path": "src/botcore/host_surfaces.py",
       "upstream_sha256": null,
       "staged_sha256": "9c9daa261ede670474aff53168b4d4095ad6a1b1b7371c46e595904fac0a806a",
-      "current_import_sha256": "3812ac994f974c2a10e9913f0ac140913f857d78cecf8c15f05453e2aee45193",
+      "current_import_sha256": "84a4afaa5e7bb549471de48bc24991e45a38d2b750da8e0627990e40d3089f2e",
       "stage_classification": "added-in-staging",
       "stage_reason": "Expose managed CLI/MCP through the shared host dispatcher",
       "import_classification": "modified-after-staging",
-      "import_reason": "Support both SDKs and safe Python aliases for canonical kebab IDs; resolve raw-Python aliases through the host; call over MCP as an agent; Format Botcore, add mypy type checking and py.typed marker (#1757); serve each host command as its own MCP tool with the host as the only validator (factory gateway change 3); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve managed host MCP through afd.create_server (#2499); Register alias schemas through afd's own table and import telemetry from afd.core after afd drops the SDK tool manager and the duplicate telemetry types (lushly-dev/afd#1756, #1760); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695)"
+      "import_reason": "Support both SDKs and safe Python aliases for canonical kebab IDs; resolve raw-Python aliases through the host; call over MCP as an agent; Format Botcore, add mypy type checking and py.typed marker (#1757); serve each host command as its own MCP tool with the host as the only validator (factory gateway change 3); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve managed host MCP through afd.create_server (#2499); Register alias schemas through afd's own table and import telemetry from afd.core after afd drops the SDK tool manager and the duplicate telemetry types (lushly-dev/afd#1756, #1760); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); afd#3095: the AFD adapter's host dispatch continues the AFD call it serves, for the journal"
     },
     {
       "path": "src/botcore/host_tokens.py",
@@ -7579,10 +7579,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "74ae1d819a3125c6402f6d2a266411f8f420190f0df78d0a8bf8f675d00ae22c",
+      "current_import_sha256": "2b99bbeb5ea14fb0f97c0a2cfd01f4e6b101b31b6604fb3f30dfd02e0c258ee7",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Test that a secret host call beside a recorded one on one context reaches no tape, and say the race is fixed after afd 0.14.0 (lushly-dev/afd#2703)"
+      "import_reason": "CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Test that a secret host call beside a recorded one on one context reaches no tape, and say the race is fixed after afd 0.14.0 (lushly-dev/afd#2703); afd#3095: the AFD adapter's host dispatch continues the AFD call it serves, for the journal"
     },
     {
       "path": "tests/test_host_skills.py",
