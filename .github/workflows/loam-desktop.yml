@@ -29,6 +29,7 @@ on:
       - 'endpoints/loam/plugins/mail/app/**'
       - 'foundations/violet/**'
       - 'integrations/violet-afd/**'
+      - 'endpoints/violet-server/**'
       - '.github/workflows/loam-desktop.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
@@ -58,6 +59,7 @@ on:
       - 'endpoints/loam/plugins/mail/app/**'
       - 'foundations/violet/**'
       - 'integrations/violet-afd/**'
+      - 'endpoints/violet-server/**'
       - '.github/workflows/loam-desktop.yml'
       - '.github/workflows/queue.yml'
       - '.github/actions/setup-node-pnpm/**'
@@ -103,7 +105,7 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - id: run
-        run: node scripts/affected.mjs gate --package @lushly-dev/loam-desktop --path endpoints/loam/packages/desktop/ --path endpoints/loam/plugins/mail/engine/ --path endpoints/loam/plugins/mail/mount/ --path endpoints/loam/plugins/mail/app/ --path packages/rust/ --path .cargo/config.toml --path .github/workflows/loam-desktop.yml --path .github/actions/setup-node-pnpm/
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-desktop --package @lushly-dev/violet-server --path endpoints/loam/packages/desktop/ --path endpoints/loam/plugins/mail/engine/ --path endpoints/loam/plugins/mail/mount/ --path endpoints/loam/plugins/mail/app/ --path packages/rust/ --path .cargo/config.toml --path .github/workflows/loam-desktop.yml --path .github/actions/setup-node-pnpm/
 
   linux:
     name: Desktop on Linux
@@ -146,7 +148,7 @@ jobs:
       # hosted server, the frozen lane's (Loam's D162), which the web host lists only for its hosted criterion.
       # And the mail app, which P5-A9 (`test/mail.test.ts`) mounts beside the real mail engine.
       - name: Build the web host and its dependencies
-        run: pnpm -F "@lushly-dev/loam-desktop..." -F "@lushly-dev/loam-app-mail..." -F "!@lushly-dev/loam-host" build
+        run: pnpm -F "@lushly-dev/loam-desktop..." -F "@lushly-dev/loam-app-mail..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
       - name: Build the bundled empty shell
         run: pnpm -F @lushly-dev/loam-desktop build:site
       - name: Format
@@ -268,7 +270,7 @@ jobs:
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo install tauri-driver --version 2.1.0 --locked
       - name: Build the web host and its dependencies
-        run: pnpm -F "@lushly-dev/loam-desktop..." -F "!@lushly-dev/loam-host" build
+        run: pnpm -F "@lushly-dev/loam-desktop..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
       - name: Build the bundled empty shell
         run: pnpm -F @lushly-dev/loam-desktop build:site
       - name: Format

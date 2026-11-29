@@ -192,10 +192,19 @@ export interface KernelEnvironment {
 /** A tool as MCP lists it, as far as a mounted instance's discovery reads one. */
 export interface McpTool {
 	name: string;
+	title?: string;
 	description?: string;
 	inputSchema?: unknown;
 	_meta?: Record<string, unknown>;
+	/** Set by a transport when the raw `inputSchema` exceeded `PLAIN_MCP_DISCOVERY_LIMITS` and was dropped before leaving the transport. */
+	schemaUnusable?: true;
 }
+
+/** A list of MCP tools returned by `listTools`, optionally carrying a transport truncation marker. */
+export type McpToolList = McpTool[] & {
+	/** Set by a transport when `PLAIN_MCP_DISCOVERY_LIMITS` (`commands` or `pages`) truncated the catalog. */
+	truncated?: boolean;
+};
 
 /** A tool's result as MCP returns it. */
 export interface McpToolCallResult {
@@ -212,7 +221,7 @@ export interface MountTransport {
 	 * opened on MCP 2026-07-28 say it.
 	 */
 	connect(signal?: AbortSignal): Promise<{ protocolVersion: string; approvals?: true }>;
-	listTools(signal?: AbortSignal): Promise<McpTool[]>;
+	listTools(signal?: AbortSignal): Promise<McpToolList>;
 	callTool(
 		name: string,
 		args: unknown,
@@ -570,6 +579,8 @@ export interface AppInstance {
 	state: AppBaseState;
 	protocolVersion?: string;
 	toolStrategy?: string;
+	plainMcp?: true;
+	views?: Array<{ uri: string; mimeType?: string }>;
 	commands: number;
 	hidden: number;
 	discoveredAt?: string;

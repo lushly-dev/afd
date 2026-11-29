@@ -95,17 +95,103 @@ describe('createMountTransport', () => {
 		});
 	});
 
-	it('follows pages of tools/list, and stops however many a server offers', async () => {
+	it('follows pages of tools/list, stops at PLAIN_MCP_TRANSPORT_LIMITS.pages, halts duplicate cursors, and throws on abort (T43)', async () => {
 		let pages = 0;
 		const { Fake } = fakeTransport({
 			send: async () => {
 				pages++;
-				return { result: { tools: [{ name: `tool-${pages}` }], nextCursor: 'more' } };
+				return { result: { tools: [{ name: `tool-${pages}` }], nextCursor: `page-${pages + 1}` } };
 			},
 		});
 		const tools = await createMountTransport('u', Fake).listTools();
-		expect(pages).toBe(20);
-		expect(tools).toHaveLength(20);
+		expect(pages).toBe(5);
+		expect(tools).toHaveLength(5);
+		expect(tools.truncated).toBe(true);
+
+		// Duplicate cursor stops immediately rather than looping to the page cap.
+		let dupPages = 0;
+		const { Fake: DupFake } = fakeTransport({
+			send: async () => {
+				dupPages++;
+				return { result: { tools: [{ name: `dup-${dupPages}` }], nextCursor: 'stuck' } };
+			},
+		});
+		const dupTools = await createMountTransport('u', DupFake).listTools();
+		expect(dupPages).toBe(2);
+		expect(dupTools).toHaveLength(2);
+		expect(dupTools.truncated).toBeUndefined();
+
+		// Pre-aborted or mid-pagination abort throws instead of returning partial tools.
+		const ac = new AbortController();
+		const { Fake: AbortFake } = fakeTransport({
+			send: async () => {
+				ac.abort();
+				return { result: { tools: [{ name: 'partial' }], nextCursor: 'p-2' } };
+			},
+		});
+		await expect(createMountTransport('u', AbortFake).listTools(ac.signal)).rejects.toMatchObject({
+			code: 'MOUNT_TIMEOUT',
+		});
+	});
+
+	it('T43: strips outputSchema and annotations, marks oversized/deep schemas schemaUnusable, caps commands with truncated=true, and matches kernel PLAIN_MCP_DISCOVERY_LIMITS', async () => {
+		const { PLAIN_MCP_DISCOVERY_LIMITS } = await import('@lushly-dev/loam-kernel/mounted');
+		const { PLAIN_MCP_TRANSPORT_LIMITS } = await import('./mount.js');
+		expect(PLAIN_MCP_TRANSPORT_LIMITS).toEqual({
+			commands: PLAIN_MCP_DISCOVERY_LIMITS.commands,
+			pages: PLAIN_MCP_DISCOVERY_LIMITS.pages,
+			schemaBytes: PLAIN_MCP_DISCOVERY_LIMITS.schemaBytes,
+			depth: PLAIN_MCP_DISCOVERY_LIMITS.depth,
+		});
+
+		let deep: Record<string, unknown> = { type: 'string' };
+		for (let i = 0; i < 18; i++) deep = { type: 'object', properties: { n: deep } };
+		const huge = {
+			type: 'object',
+			properties: { a: { type: 'string', description: 'x'.repeat(35_000) } },
+		};
+		const { Fake } = fakeTransport({
+			send: async () => ({
+				result: {
+					tools: [
+						{
+							name: 'safe.tool',
+							description: 'Safe',
+							inputSchema: { type: 'object', properties: {} },
+							outputSchema: {
+								type: 'object',
+								properties: { x: { type: 'string', pattern: '^(a+)+$' } },
+							},
+							annotations: { readOnlyHint: true },
+						},
+						{ name: 'deep.tool', inputSchema: deep },
+						{ name: 'huge.tool', inputSchema: huge },
+						...Array.from({ length: 210 }, (_, i) => ({
+							name: `extra-${i}`,
+							inputSchema: { type: 'object' },
+						})),
+					],
+				},
+			}),
+		});
+		const tools = await createMountTransport('u', Fake).listTools();
+		expect(tools).toHaveLength(200);
+		expect(tools.truncated).toBe(true);
+		expect(tools[0]).toEqual({
+			name: 'safe.tool',
+			description: 'Safe',
+			inputSchema: { type: 'object', properties: {} },
+		});
+		expect('outputSchema' in (tools[0] as unknown as Record<string, unknown>)).toBe(false);
+		expect('annotations' in (tools[0] as unknown as Record<string, unknown>)).toBe(false);
+		expect(tools.find((t) => t.name === 'deep.tool')).toEqual({
+			name: 'deep.tool',
+			schemaUnusable: true,
+		});
+		expect(tools.find((t) => t.name === 'huge.tool')).toEqual({
+			name: 'huge.tool',
+			schemaUnusable: true,
+		});
 	});
 
 	it('sends a tool call by name, and takes a JSON-RPC error as no result, without its text', async () => {

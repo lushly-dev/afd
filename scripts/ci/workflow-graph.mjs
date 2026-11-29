@@ -240,6 +240,7 @@ export const WORKFLOW_GRAPH = {
 			'endpoints/loam/plugins/mail/app/**',
 			'foundations/violet/**',
 			'integrations/violet-afd/**',
+			'endpoints/violet-server/**',
 		],
 	},
 	'loam-plugins.yml': {
@@ -302,6 +303,7 @@ export const WORKFLOW_GRAPH = {
 			'foundations/specimen/**',
 			'integrations/specimen-afd-runner/**',
 			'integrations/violet-afd/**',
+			'endpoints/violet-server/**',
 			'architecture.json',
 			// The web host's ceiling-raises unit reads the decision log (#2926); the rest of the docs folder is prose.
 			'endpoints/loam/docs/decisions.md',

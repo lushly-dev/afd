@@ -985,9 +985,22 @@ export class AppSurfaces implements ShellApps {
 			registry,
 			element: CONSOLE_ELEMENT,
 			// All the console reads of a surface's context, and a client with no `caller`.
+			// `palette-open` with a non-empty query goes through `shell.openPalette(query)` so the palette opens pre-filled.
 			context: {
 				instance: detail.instance,
-				client: { call: (name, input, options) => kernel.call(name, input, options) },
+				client: {
+					call: (name, input, options) => {
+						if (name === 'palette-open') {
+							const query = (input as { query?: unknown } | undefined)?.query;
+							if (typeof query === 'string' && query !== '') {
+								return this.#shell
+									.openPalette(query)
+									.then(() => ({ success: true, data: { open: true } }) as never);
+							}
+						}
+						return kernel.call(name, input, options);
+					},
+				},
 			} as AppContextV1,
 			selection: null,
 		});

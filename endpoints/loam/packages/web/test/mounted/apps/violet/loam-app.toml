@@ -1,0 +1,33 @@
+# Headless mounted manifest for stock `@lushly-dev/violet-server` (`violet-mcp`, P5-B8).
+# Zero Loam-specific code lives in `foundations/violet/` or `endpoints/violet-server/`.
+manifest_version = 4
+protocol = 1
+afd_contract = "1.0"
+
+[plugin]
+id = "violet"
+title = "Violet"
+version = "0.3.0"
+description = "Stock Violet Design Token MCP server mounted through Loam's console."
+kind = "mounted"
+domains = ["violet"]
+homepage = "https://afd.dev"
+
+[mount]
+prefix = "violet"
+transport = "http"
+
+[[mount.tools]]
+tool = "node.list"
+effects = ["inspect"]
+
+[[mount.tools]]
+tool = "tokens.resolve"
+effects = ["inspect"]
+
+[[mount.tools]]
+tool = "export"
+effects = ["inspect"]
+
+[app]
+scope_levels = ["workspace", "project"]

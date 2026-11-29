@@ -162,6 +162,7 @@ export {
 	type LocalWorkspaceBackup,
 	type McpTool,
 	type McpToolCallResult,
+	type McpToolList,
 	type MountedUiSlotV1,
 	type MountTransport,
 	type OverlayAnchors,

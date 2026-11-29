@@ -3,6 +3,10 @@
  * for, and `readForm`, what they entered as the input to send. Pure, so no DOM. A schema is a server's
  * or a package's, so it is untrusted: a keyword of the wrong type is ignored, and a property it names
  * stays data, whatever the name.
+ *
+ * This `./form` entry stays lean for `@lushly-dev/loam-chrome`'s `settings` chunk (`setting-field.ts`),
+ * rendering only phase 1/4 controls (`lines` for string arrays, `json` for nested/union schemas).
+ * Structured `object`, `array`, and `union` controls live in `form-rich.ts` for `loam-console`.
  */
 
 export type FormControl =
@@ -12,6 +16,9 @@ export type FormControl =
 	| 'checkbox'
 	| 'number'
 	| 'lines'
+	| 'object'
+	| 'array'
+	| 'union'
 	| 'json';
 
 export interface FormOption {
@@ -25,11 +32,36 @@ export interface FormRules {
 	maxLength?: number;
 	minimum?: number;
 	maximum?: number;
+	minItems?: number;
+	maxItems?: number;
 	pattern?: string;
 	integer?: boolean;
 	/** A number's `enum`. A string's is a select's options. */
 	oneOf?: number[];
 }
+
+export interface FormBranch {
+	id: string;
+	label: string;
+	field: FormField;
+}
+
+export type FormPrimitiveValue = string | boolean | undefined;
+
+export interface FormUnionValue {
+	readonly branch: number;
+	readonly value: FormValue;
+}
+
+export interface FormObjectValue {
+	readonly [key: string]: FormValue;
+}
+
+export type FormValue =
+	| FormPrimitiveValue
+	| FormObjectValue
+	| readonly FormValue[]
+	| FormUnionValue;
 
 export interface FormField {
 	/** The property's name. */
@@ -41,12 +73,19 @@ export interface FormField {
 	help: string;
 	required: boolean;
 	control: FormControl;
-	/** The control's first value: text for every control but `checkbox`. */
-	initial: string | boolean | undefined;
+	/** The control's first value: text for every primitive control but `checkbox`. */
+	initial: FormValue;
 	/** `checkbox` only: shown checked, from a default, whether or not it is sent. */
 	checked?: boolean;
 	/** `select` only, in order. An optional select starts with an empty one. */
 	options?: FormOption[];
+	/** `object` only: nested child fields (up to depth 3). */
+	fields?: FormField[];
+	/** `array` only: item field schema for each row. */
+	itemField?: FormField;
+	/** `union` only: selectable `oneOf`/`anyOf` branches. */
+	unionKind?: 'oneOf' | 'anyOf';
+	branches?: FormBranch[];
 	rules: FormRules;
 }
 
@@ -54,34 +93,43 @@ export interface FormModel {
 	fields: FormField[];
 }
 
+export interface RenderFormOptions {
+	/**
+	 * Enable structured `object`, `array`, and `union` controls (`loam-console`). Defaults to `false` so
+	 * native callers such as `setting-field.ts` keep phase 1/4 controls (`lines` for string arrays, `json`
+	 * for nested/union schemas).
+	 */
+	readonly richControls?: boolean;
+}
+
 /** What a person entered, by field name. An unchanged optional checkbox is `undefined`. */
-export type FormValues = Readonly<Record<string, string | boolean | undefined>>;
+export type FormValues = Readonly<Record<string, FormValue>>;
 
 export type FormReading =
 	| { ok: true; input: Record<string, unknown> }
 	| { ok: false; errors: Record<string, string> };
 
-type Schema = Readonly<Record<string, unknown>>;
+export type Schema = Readonly<Record<string, unknown>>;
 
-const isObject = (value: unknown): value is Schema =>
+export const isSchemaObject = (value: unknown): value is Schema =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+export const schemaText = (value: unknown): string => (typeof value === 'string' ? value : '');
 
-const number = (value: unknown): number | undefined =>
+export const schemaNumber = (value: unknown): number | undefined =>
 	typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-const isStrings = (value: unknown): value is string[] =>
+export const isStringList = (value: unknown): value is string[] =>
 	Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string');
 
 /** A select's values. The empty string means no choice, so an enum holding it is not one (it is the JSON row). */
-const isChoices = (value: unknown): value is string[] => isStrings(value) && !value.includes('');
+const isChoices = (value: unknown): value is string[] => isStringList(value) && !value.includes('');
 
 /** A text area when a string may run past one line's worth (7.7's first row). */
 const TEXT_AREA_OVER = 200;
 
 /** A string's choices: `enum`, or `anyOf` of `const` strings, the title naming each when it has one. */
-function choicesOf(schema: Schema): FormOption[] | null {
+export function choicesOf(schema: Schema): FormOption[] | null {
 	if (schema.type === 'string' && isChoices(schema.enum)) {
 		return schema.enum.map((value) => ({ value, label: value }));
 	}
@@ -89,18 +137,19 @@ function choicesOf(schema: Schema): FormOption[] | null {
 	if (!Array.isArray(anyOf) || anyOf.length === 0) return null;
 	const options: FormOption[] = [];
 	for (const branch of anyOf) {
-		if (!isObject(branch) || typeof branch.const !== 'string' || branch.const === '') return null;
-		options.push({ value: branch.const, label: text(branch.title) || branch.const });
+		if (!isSchemaObject(branch) || typeof branch.const !== 'string' || branch.const === '')
+			return null;
+		options.push({ value: branch.const, label: schemaText(branch.title) || branch.const });
 	}
 	return options;
 }
 
-function rulesOf(schema: Schema): FormRules {
+export function rulesOf(schema: Schema): FormRules {
 	const rules: FormRules = {};
-	const minLength = number(schema.minLength);
-	const maxLength = number(schema.maxLength);
-	const minimum = number(schema.minimum);
-	const maximum = number(schema.maximum);
+	const minLength = schemaNumber(schema.minLength);
+	const maxLength = schemaNumber(schema.maxLength);
+	const minimum = schemaNumber(schema.minimum);
+	const maximum = schemaNumber(schema.maximum);
 	if (minLength !== undefined) rules.minLength = minLength;
 	if (maxLength !== undefined) rules.maxLength = maxLength;
 	if (minimum !== undefined) rules.minimum = minimum;
@@ -114,7 +163,8 @@ function rulesOf(schema: Schema): FormRules {
 
 /** What a value must be, in words, so a person need not fail to learn it (WCAG 3.3.2). */
 function hintsOf(control: FormControl, rules: FormRules): string {
-	const { minLength, maxLength, minimum, maximum, pattern, integer, oneOf } = rules;
+	const { minLength, maxLength, minimum, maximum, minItems, maxItems, pattern, integer, oneOf } =
+		rules;
 	const hints: string[] = [];
 	if (control === 'lines') hints.push('One per line.');
 	if (minLength !== undefined) hints.push(`At least ${minLength} characters.`);
@@ -123,27 +173,27 @@ function hintsOf(control: FormControl, rules: FormRules): string {
 	if (integer) hints.push('A whole number.');
 	if (minimum !== undefined) hints.push(`${minimum} or more.`);
 	if (maximum !== undefined) hints.push(`${maximum} or less.`);
+	if (minItems !== undefined)
+		hints.push(`At least ${minItems} ${minItems === 1 ? 'item' : 'items'}.`);
+	if (maxItems !== undefined)
+		hints.push(`At most ${maxItems} ${maxItems === 1 ? 'item' : 'items'}.`);
 	if (oneOf !== undefined) hints.push(`One of ${oneOf.join(', ')}.`);
 	return hints.join(' ');
 }
 
-const withHints = (field: FormField): FormField => {
+export const withHints = (field: FormField): FormField => {
 	const hints = hintsOf(field.control, field.rules);
 	return hints === '' ? field : { ...field, help: field.help ? `${field.help} ${hints}` : hints };
 };
 
-function fieldOf(name: string, schema: unknown, required: boolean): FormField {
-	return withHints(bareField(name, schema, required));
-}
-
-function bareField(name: string, schema: unknown, required: boolean): FormField {
+export function barePrimitiveField(name: string, schema: unknown, required: boolean): FormField {
 	const common = {
 		name,
-		label: (isObject(schema) && text(schema.title)) || name,
-		help: isObject(schema) ? text(schema.description) : '',
+		label: (isSchemaObject(schema) && schemaText(schema.title)) || name,
+		help: isSchemaObject(schema) ? schemaText(schema.description) : '',
 		required,
 	};
-	if (!isObject(schema)) {
+	if (!isSchemaObject(schema)) {
 		return {
 			...common,
 			label: `${common.label} (JSON)`,
@@ -198,15 +248,15 @@ function bareField(name: string, schema: unknown, required: boolean): FormField 
 			return {
 				...common,
 				control: 'number',
-				initial: number(fallback)?.toString(),
+				initial: schemaNumber(fallback)?.toString(),
 				rules: { ...rules, ...(schema.type === 'integer' ? { integer: true } : {}) },
 			};
 		case 'array':
-			if (isObject(schema.items) && schema.items.type === 'string') {
+			if (isSchemaObject(schema.items) && schema.items.type === 'string') {
 				return {
 					...common,
 					control: 'lines',
-					initial: isStrings(fallback) ? fallback.join('\n') : undefined,
+					initial: isStringList(fallback) ? fallback.join('\n') : undefined,
 					rules: {},
 				};
 			}
@@ -224,17 +274,22 @@ function bareField(name: string, schema: unknown, required: boolean): FormField 
 /** A root that says what it takes some other way than `properties`, so "No input" would be untrue. */
 const OTHER_WAYS = ['anyOf', 'oneOf', 'allOf', '$ref', 'not', 'if', 'patternProperties'];
 
-const takesInputSomeOtherWay = (schema: Schema): boolean =>
+export const takesInputSomeOtherWay = (schema: Schema): boolean =>
 	OTHER_WAYS.some((keyword) => Object.hasOwn(schema, keyword)) ||
-	(isObject(schema.additionalProperties) && Object.keys(schema.additionalProperties).length > 0);
+	(isSchemaObject(schema.additionalProperties) &&
+		Object.keys(schema.additionalProperties).length > 0);
 
-/** The form for one command's input schema. No fields means "No input", which sends `{}`. */
+/** The phase 1/4 schema form (primitives, enums, string-array lines, and JSON). */
 export function renderForm(schema: unknown): FormModel {
-	if (!isObject(schema)) return { fields: [] };
+	if (!isSchemaObject(schema)) return { fields: [] };
 	const required = Array.isArray(schema.required) ? schema.required : [];
-	const properties = isObject(schema.properties) ? Object.entries(schema.properties) : [];
+	const properties = isSchemaObject(schema.properties) ? Object.entries(schema.properties) : [];
 	if (properties.length > 0) {
-		return { fields: properties.map(([name, sub]) => fieldOf(name, sub, required.includes(name))) };
+		return {
+			fields: properties.map(([name, sub]) =>
+				withHints(barePrimitiveField(name, sub, required.includes(name)))
+			),
+		};
 	}
 	if (takesInputSomeOtherWay(schema)) {
 		return {
@@ -256,7 +311,7 @@ export function renderForm(schema: unknown): FormModel {
 }
 
 /** What a field shows and sends first; `undefined` for an unchanged optional checkbox. */
-export function initialValues(model: FormModel): Record<string, string | boolean | undefined> {
+export function initialValues(model: FormModel): Record<string, FormValue> {
 	return Object.fromEntries(model.fields.map((field) => [field.name, field.initial]));
 }
 
@@ -324,11 +379,11 @@ function checkNumber(value: number, rules: FormRules): string | null {
 	return null;
 }
 
-const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
+const NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
 
-type Reading = { value: unknown } | { error: string } | { omit: true };
+export type PrimitiveReading = { value: unknown } | { error: string } | { omit: true };
 
-function readField(field: FormField, raw: string | boolean | undefined): Reading {
+export function readPrimitiveField(field: FormField, raw: FormValue): PrimitiveReading {
 	if (field.control === 'checkbox') {
 		return typeof raw === 'boolean' ? { value: raw } : { omit: true };
 	}
@@ -373,13 +428,21 @@ export function readForm(model: FormModel, values: FormValues): FormReading {
 	const entries: [string, unknown][] = [];
 	const errors: [string, string][] = [];
 	for (const field of model.fields) {
-		const reading = readField(
+		const reading = readPrimitiveField(
 			field,
 			Object.hasOwn(values, field.name) ? values[field.name] : undefined
 		);
 		if ('error' in reading) errors.push([field.name, reading.error]);
 		else if ('value' in reading) {
-			if (field.whole) return { ok: true, input: reading.value as Record<string, unknown> };
+			if (field.whole) {
+				const value = reading.value;
+				return {
+					ok: true,
+					input: isSchemaObject(value)
+						? Object.fromEntries(Object.entries(value))
+						: (value as Record<string, unknown>),
+				};
+			}
 			entries.push([field.name, reading.value]);
 		}
 	}

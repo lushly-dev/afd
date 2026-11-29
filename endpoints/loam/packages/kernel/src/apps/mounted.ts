@@ -38,7 +38,16 @@ import {
 	withoutTokens,
 } from './mounted-release.js';
 import type { AppRecord } from './operations.js';
+import {
+	discoverMountedViews,
+	discoverPlainMcp,
+	type MountedViewEntry,
+	PLAIN_MCP_DISCOVERY_LIMITS,
+	parsePlainMcpResult,
+} from './plain-mcp.js';
 import type { AppsHost } from './types.js';
+
+export { PLAIN_MCP_DISCOVERY_LIMITS };
 
 export const DISCOVERY_DEADLINE_MS = 10_000;
 export const MOUNTED_CALL_DEADLINE_MS = 60_000;
@@ -523,6 +532,10 @@ export interface InstanceCatalogV1 {
 	/** The transport's word that its lane carries a person's approval (phase 5 specification, 7.2). */
 	approvals?: true;
 	toolStrategy?: string;
+	/** Set when discovery fell back to plain MCP `tools/list` (phase 5 specification, 9.7, T43). */
+	plainMcp?: true;
+	/** Discovered `ui://` views when the deployer enabled `views = true` (phase 5 specification, 9.7). */
+	views?: MountedViewEntry[];
 	commands: CatalogCommandV1[];
 	warnings: MountWarningV1[];
 }
@@ -595,16 +608,55 @@ export const isMetaTool = (name: string): boolean => /^\s*afd[^a-z0-9]/i.test(na
  * stalls the tab at every boot, and `afd-help` already says the strategy and the first-class tools (9.9).
  */
 export async function discoverInstance(
-	entry: Pick<ProjectionAppV1, 'instance' | 'prefix' | 'expose' | 'commands'>,
+	entry: Pick<ProjectionAppV1, 'instance' | 'prefix' | 'expose' | 'commands'> & {
+		labels?: unknown;
+		views?: unknown;
+	},
 	manifest: ManifestV4,
 	transport: MountTransport,
 	signal?: AbortSignal
 ): Promise<InstanceCatalogV1> {
 	const { protocolVersion, approvals } = await transport.connect(signal);
-	const help = await metaTool(transport, 'afd-help', { format: 'full' }, signal);
+	let help: Readonly<Record<string, unknown>>;
+	try {
+		help = await metaTool(transport, 'afd-help', { format: 'full' }, signal);
+	} catch (cause) {
+		if (cause instanceof MountFailure && cause.failure === 'MOUNT_NOT_AFD') {
+			return discoverPlainMcp(
+				entry,
+				manifest,
+				transport,
+				protocolVersion,
+				approvals,
+				{
+					isMetaTool,
+					flagsOf,
+					failureOf,
+					mountFailure: (code) => new MountFailure(code),
+				},
+				signal
+			);
+		}
+		throw cause;
+	}
 	const data = isRecord(help.data) ? help.data : {};
 	const rows = Array.isArray(data.commands) ? data.commands : undefined;
-	if (!rows) throw new MountFailure('MOUNT_NOT_AFD');
+	if (!rows) {
+		return discoverPlainMcp(
+			entry,
+			manifest,
+			transport,
+			protocolVersion,
+			approvals,
+			{
+				isMetaTool,
+				flagsOf,
+				failureOf,
+				mountFailure: (code) => new MountFailure(code),
+			},
+			signal
+		);
+	}
 	// A tool is first-class only on a `hybrid` server, the only strategy whose `afd-help` reports such tools and routes
 	// them by name: the hosted relay forwards a bare name on the same rule, so the two agree (phase 6 specification, 8.2).
 	const firstClass = new Set(
@@ -753,10 +805,12 @@ export async function discoverInstance(
 			});
 		}
 	}
+	const views = await discoverMountedViews(entry, transport, signal);
 	return {
 		protocolVersion,
 		...(approvals === true ? { approvals: true as const } : {}),
 		...(typeof data.toolStrategy === 'string' ? { toolStrategy: data.toolStrategy } : {}),
+		...(views !== undefined ? { views } : {}),
 		commands,
 		warnings: warnings.slice(0, DISCOVERY_LIMITS.warnings),
 	};
@@ -770,6 +824,8 @@ export interface MountedReading {
 	/** The transport's word that this lane carries a person's approval (7.2); never listed. */
 	approvals?: true;
 	toolStrategy?: string;
+	plainMcp?: true;
+	views?: readonly MountedViewEntry[];
 	discoveredAt?: string;
 	warnings: readonly MountWarningV1[];
 }
@@ -828,6 +884,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 	/** The instance's hold, and each command the shell may release with the read that previews it (7.2). */
 	const held = createInstanceHold();
 	const releases = new Map<string, MountReleaseV1>();
+	let plainMcp = false;
 
 	const reading: MountedReading = { warnings: [] };
 
@@ -908,7 +965,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 						command: read.name,
 						input: narrowed,
 						data: result.data,
-						labels: structured ? labelsOf(entry) : 'whole',
+						labels: !plainMcp && structured ? labelsOf(entry) : 'whole',
 					},
 				};
 			},
@@ -1011,7 +1068,11 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 			}
 			// The token, from the answer alone: the result below has none, and nothing keeps the answer.
 			const token = takeToken(resultBody(answer));
-			result = parseMountedResult(answer, instance);
+			const parseAnswer = (raw: McpToolCallResult) =>
+				plainMcp
+					? parsePlainMcpResult(raw, instance, parseMountedResult)
+					: parseMountedResult(raw, instance);
+			result = parseAnswer(answer);
 			if (result.error?.code === 'APPROVAL_REQUIRED') {
 				const release = releases.get(command.name);
 				const blocked = release ? release.blocked() : 'entry';
@@ -1028,7 +1089,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				} catch (cause) {
 					return failed(cause);
 				}
-				const again = parseMountedResult(retried, instance);
+				const again = parseAnswer(retried);
 				return again.error?.code === 'APPROVAL_REQUIRED' ? unreleased('refused') : again;
 			}
 		} finally {
@@ -1082,6 +1143,7 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 
 	/** Conflicts, then the registries (7.3, step 8). What conflicts becomes a warning, and is unregistered. */
 	function install(catalog: InstanceCatalogV1): InstanceCatalogV1 {
+		plainMcp = catalog.plainMcp === true;
 		for (const name of record.commands) owners.delete(name);
 		const previous = new Set(record.commands);
 		const kept = commands.filter((command) => !previous.has(command.name));
@@ -1126,8 +1188,9 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 				recorded: true,
 				tool: command.tool,
 				...(command.replaced ? { replaced: true as const } : {}),
-				// Whose word decides its result's labels: the entry's, `whole` by default (phase 5 specification, 5.1).
-				labels: labelsOf(entry),
+				// Whose word decides its result's labels: plain-MCP instances stay forced `whole` (9.7, T43);
+				// AFD instances use the entry's `labels` (`whole` by default, phase 5 specification, 5.1).
+				labels: plainMcp ? 'whole' : labelsOf(entry),
 				...(entry.commands && Object.hasOwn(entry.commands, name) ? { named: true as const } : {}),
 				...(command.expose.apps === true ? { apps: true as const } : {}),
 				...(command.approval ? { approval: command.approval } : {}),
@@ -1147,6 +1210,10 @@ export function createMountedHost(options: MountedHostOptions): MountedHost {
 		commands.push(...definitions);
 		record.commands = admitted.map((command) => command.name);
 		reading.warnings = warnings;
+		if (plainMcp) reading.plainMcp = true;
+		else delete reading.plainMcp;
+		if (Array.isArray(catalog.views)) reading.views = catalog.views;
+		else delete reading.views;
 		host.setCommands(commands);
 		return { ...catalog, commands: admitted, warnings };
 	}

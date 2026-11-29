@@ -6,8 +6,9 @@
  * words, never the host's.
  */
 
-import type { McpTool, McpToolCallResult, MountTransport } from '@lushly-dev/loam-kernel';
+import type { McpToolCallResult, MountTransport } from '@lushly-dev/loam-kernel';
 import { captureDesktopInvoke, type DesktopInvoke } from './desktop-ipc.js';
+import { collectListedTools } from './mount-list-tools.js';
 
 /** The version the handshake offers; the server answers with the one it speaks. */
 export const DESKTOP_PROTOCOL_VERSION = '2025-06-18';
@@ -35,9 +36,6 @@ export interface DesktopMountOptions {
 	 */
 	invoke?: DesktopInvoke | null;
 }
-
-/** Pages of `tools/list` read, so a server cannot keep a discovery in a loop. */
-const TOOL_PAGES_MAX = 20;
 
 type Failure =
 	| 'MOUNT_UNAUTHORIZED'
@@ -198,20 +196,15 @@ export function createDesktopMountTransport(
 			}
 			return { protocolVersion };
 		},
-		async listTools(signal) {
-			const tools: McpTool[] = [];
-			let cursor: unknown;
-			for (let page = 0; page < TOOL_PAGES_MAX; page++) {
-				const listed = (await request(
-					'tools/list',
-					typeof cursor === 'string' ? { cursor } : {},
-					signal
-				)) as { tools?: McpTool[]; nextCursor?: unknown } | null;
-				tools.push(...(Array.isArray(listed?.tools) ? listed.tools : []));
-				cursor = listed?.nextCursor;
-				if (typeof cursor !== 'string') break;
-			}
-			return tools;
+		listTools(signal) {
+			return collectListedTools(
+				(cursor) =>
+					request('tools/list', cursor !== undefined ? { cursor } : {}, signal) as Promise<{
+						tools?: unknown;
+						nextCursor?: unknown;
+					} | null>,
+				signal
+			);
 		},
 		/** A command's call carries the kernel's `_meta`, its scope, which the host forwards untouched (10.4). */
 		async callTool(name, args, signal, meta) {
