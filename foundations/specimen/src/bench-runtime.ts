@@ -33,6 +33,7 @@ import { JOBS_COVERAGE_OBLIGATIONS, readJobCoverageFromSet } from './job-coverag
 import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { readA11yFromSet, readObservationFromSet } from './jobs.js';
 import * as noteRun from './note-run.js';
+import { prepareBuildSite } from './optional-peers.js';
 import { caseCaptureOptions, type PackHost, runPack } from './pack-run.js';
 import {
 	checkImplementationContexts,
@@ -977,8 +978,7 @@ export async function createInProcessBench(
 		},
 		async build(outDir) {
 			ensureOpen();
-			const { prepareBenchSite } = await import('./vite.js');
-			const site = await prepareBenchSite(config);
+			const site = await prepareBuildSite(config);
 			try {
 				return await site.build(outDir);
 			} finally {

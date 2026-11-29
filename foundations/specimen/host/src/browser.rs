@@ -4,6 +4,7 @@
 //! input after Playwright's actionability checks. The ARIA snapshot comes from Chromium's own
 //! accessibility tree. Unlike Playwright's defaults, Chromium keeps its sandbox where it can
 //! start, and a context reaches only the origins `isolation::Network` lets through.
+//! `host.test.ts` fails when the pinned Playwright release moves without this file.
 
 use crate::aria;
 use crate::cdp::{self, Cdp};

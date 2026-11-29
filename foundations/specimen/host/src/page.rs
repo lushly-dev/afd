@@ -1,5 +1,6 @@
 //! One page's CDP session: its environment, scenario targets and actions with Playwright's
-//! actionability checks, and evaluation.
+//! actionability checks, and evaluation. The checks, fill and retry intervals are
+//! Playwright 1.64's; `host.test.ts` fails when the pinned release moves without them.
 
 use crate::a11y_expect::check_a11y_node;
 use crate::aria;

@@ -31,7 +31,8 @@ const specimenFields = new Set([
 	'contexts',
 ]);
 const metaFields = new Set(['title', 'description', 'component', 'args', 'render']);
-// Playwright 1.64's getByRole contract; abstract/unknown roles are not accepted.
+// Playwright 1.64's getByRole contract; abstract/unknown roles are not accepted. `host.test.ts`
+// fails when the pinned release moves without this list.
 const roles = new Set([
 	'alert',
 	'alertdialog',

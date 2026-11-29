@@ -1,6 +1,7 @@
 /**
  * Selector targets: CSS whose descendant and child combinators cross open shadow boundaries, as
- * Playwright's CSS engine does. `violet-alert button` matches a button in the alert's shadow
+ * Playwright 1.64's CSS engine does (`host.test.ts` fails when the pinned release moves without
+ * this file). `violet-alert button` matches a button in the alert's shadow
  * tree, or in a shadow tree nested inside it. Each compound is checked with the browser's own
  * `Element.matches`; sibling combinators stay within one tree. `:scope` is the mount root, as
  * in a scoped Playwright locator. Playwright's own selector engines are not CSS and are

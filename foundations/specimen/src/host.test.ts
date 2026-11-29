@@ -172,6 +172,31 @@ describe('the pinned Playwright release', () => {
 		expect(read(join(core, 'package.json')).version).toBe(PLAYWRIGHT_VERSION);
 	});
 
+	// The host and the browser runtime copy what Playwright does at that release. A bump to another
+	// minor release that leaves one of them naming the old one fails here, so each copy is
+	// rechecked against the new one.
+	it('is the release every copy of Playwright behaviour names', () => {
+		const release = PLAYWRIGHT_VERSION.split('.').slice(0, 2).join('.');
+		for (const copy of [
+			'host/src/browser.rs',
+			'host/src/page.rs',
+			'host/src/aria.rs',
+			'host/src/console.rs',
+			'host/src/keyboard.rs',
+			'host/src/keyboard_data.json',
+			'src/browser/validate.ts',
+			'src/browser/locate.ts',
+		]) {
+			const text = readFileSync(join(specimen, copy), 'utf8');
+			// `playwright-core 1.64.1` counts; `@vitest/browser-playwright 4.1.12` is another package.
+			const named = [...text.matchAll(/(?<![\w/-])playwright(?:-core)? (\d+\.\d+)/gi)].map(
+				(match) => match[1]
+			);
+			expect(named.length, `${copy} names the release it copies`).toBeGreaterThan(0);
+			expect(new Set(named), copy).toEqual(new Set([release]));
+		}
+	});
+
 	it('refuses another release, naming it and what to install', () => {
 		expect(() =>
 			checkPlaywrightVersion('playwright', PLAYWRIGHT_VERSION, '/somewhere')

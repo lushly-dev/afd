@@ -123,7 +123,8 @@ jobs:
 
   host-packages:
     # The prebuilt hosts @lushly-dev/specimen installs as optional dependencies. Each is built on
-    # the oldest image Playwright supports for its platform (Linux links glibc 2.35), packed
+    # the oldest image Playwright supports for its platform (Linux links glibc 2.35), the image
+    # release.yml builds the published host on (repository-contract.test.mjs holds them equal), packed
     # through its package's prepack check and installed by every packed consumer, with no
     # SPECIMEN_HOST_BINARY. The tarballs are the candidates a release route would publish; this
     # job publishes nothing.
@@ -143,7 +144,7 @@ jobs:
           - platform: darwin-x64
             os: macos-15-intel
           - platform: win32-x64
-            os: windows-latest
+            os: windows-2022
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
