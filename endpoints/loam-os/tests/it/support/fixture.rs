@@ -402,6 +402,7 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         ended_at: None,
         // A test's own fixture may name the call that made it; the scenarios' do not.
         dispatch_id: text(&run["dispatchId"]),
+        stop_unconfirmed: None,
     }
 }
 

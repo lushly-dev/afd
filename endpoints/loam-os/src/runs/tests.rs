@@ -52,6 +52,7 @@ fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (V
             started_at: None,
             ended_at: None,
             dispatch_id: None,
+            stop_unconfirmed: None,
         })
         .unwrap();
     let (supervision, _supervisor) = crate::supervisor::supervision(Arc::default());

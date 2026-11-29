@@ -29,23 +29,41 @@ struct Handler {
     stores: Hub,
 }
 
-/// Changes older than [`RECENT_SECONDS`] whose trace id the journal does not hold.
-/// The trace ids the journal holds.
-fn journaled_traces(workspace: &Workspace) -> Result<HashSet<String>, String> {
-    let text = match std::fs::read_to_string(workspace.layout().journal_file()) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(format!("the journal cannot be read: {error}")),
-    };
-    Ok(afd::parse_journal(&text)
-        .map_err(|error| format!("the journal cannot be read: {error}"))?
-        .into_iter()
-        .filter_map(|entry| entry.trace_id)
-        .collect())
+/// Trace ids held by the retained journal segments, plus the retention floor timestamp if
+/// older segments have been pruned (`first_seq > 1`).
+#[derive(Clone, Default)]
+pub(super) struct JournalTraceWindow {
+    pub(super) traces: HashSet<String>,
+    pub(super) retained_since_ms: Option<i64>,
+}
+
+/// Stream the retained journal segments to gather trace ids and retention floor.
+fn journaled_traces(workspace: &Workspace) -> Result<JournalTraceWindow, String> {
+    let mut traces = HashSet::new();
+    let stats = crate::journal::stream_entries_after(
+        workspace.layout(),
+        0,
+        |entry| {
+            if let Some(trace) = entry.trace_id {
+                traces.insert(trace);
+            }
+            Ok::<(), String>(())
+        },
+        |_path, error| format!("the journal cannot be read: {error}"),
+        |_path, error| format!("the journal cannot be read: {error}"),
+    )?;
+    let retained_since_ms = stats
+        .first_seq
+        .filter(|first| *first > 1)
+        .and(stats.earliest_timestamp_ms);
+    Ok(JournalTraceWindow {
+        traces,
+        retained_since_ms,
+    })
 }
 
 fn missing_from_journal(
-    journaled: &HashSet<String>,
+    journaled: &JournalTraceWindow,
     documents: &dyn DocumentStore,
     now_ms: i64,
 ) -> Result<Vec<String>, String> {
@@ -61,10 +79,21 @@ fn missing_from_journal(
             let Some(trace) = &change.trace_id else {
                 continue;
             };
-            let old_enough = chrono::DateTime::parse_from_rfc3339(&change.at)
-                .map(|at| now_ms - at.timestamp_millis() > RECENT_SECONDS * 1000)
-                .unwrap_or(false);
-            if old_enough && !journaled.contains(trace) && !missing.contains(trace) {
+            let Some(at_ms) = chrono::DateTime::parse_from_rfc3339(&change.at)
+                .ok()
+                .map(|at| at.timestamp_millis())
+            else {
+                continue;
+            };
+            let old_enough = now_ms - at_ms > RECENT_SECONDS * 1000;
+            let within_retention = journaled
+                .retained_since_ms
+                .is_none_or(|floor| at_ms >= floor);
+            if old_enough
+                && within_retention
+                && !journaled.traces.contains(trace)
+                && !missing.contains(trace)
+            {
                 missing.push(trace.clone());
             }
         }
@@ -212,7 +241,7 @@ pub(super) fn run(
     // The memory store (phase 3 section 5.4), whose checkpoint settles finished erasures.
     checks.extend(super::store_memory::checks(
         &opened.sqlite_memory,
-        &journaled.unwrap_or_default(),
+        journaled.as_ref().map_err(String::as_str),
         now_ms,
     ));
     Ok(checks)

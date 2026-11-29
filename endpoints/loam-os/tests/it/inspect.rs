@@ -506,3 +506,264 @@ async fn a_mount_with_no_measure_is_null_and_an_old_one_says_so() {
         warnings(&result)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_get_and_run_start_read_only_the_machines_own_runs() {
+    use loam_os_host::LoamOs;
+    use loam_os_host::records::{
+        FileRecords, RECORD_VERSION, Records, RunRecord, RunState, StepRecord,
+    };
+    use loam_os_host::supervisor::supervision;
+    use std::sync::Arc;
+
+    let (_dir, root) = crate::support::workspace(crate::support::EXAMPLE);
+    let records = Arc::new(FileRecords::in_state(&root.join("state")));
+    let runtime = Arc::new(crate::support::fakes::FakeRuntime::reachable(
+        "docker", "29.0",
+    ));
+    let source = Arc::new(crate::support::fakes::FakeSource::default());
+    let head = "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3";
+    source.branch("afd", "main", head);
+    let (sup, supervisor) = supervision(Arc::new(loam_os_host::network::Proxy::default()));
+    let plugin = LoamOs::default()
+        .with_runtime(Arc::clone(&runtime) as Arc<dyn loam_os_host::runtime::Runtime>)
+        .with_source(Arc::clone(&source) as Arc<dyn loam_os_host::source::Source>)
+        .with_records(Arc::clone(&records) as Arc<dyn Records>)
+        .with_supervision(sup);
+    let host = Arc::new(crate::support::host(&root, plugin, None, None));
+
+    // Seed 120 retained finished runs across 12 other machines on disk.
+    for m_idx in 0..12 {
+        let m_id = format!("m-other{m_idx:02}");
+        for r_idx in 0..10 {
+            let r = RunRecord {
+                v: RECORD_VERSION,
+                id: format!("r-old{m_idx:02}-{r_idx:02}"),
+                machine: m_id.clone(),
+                head: head.to_owned(),
+                base: Some(head.to_owned()),
+                tree: None,
+                state: RunState::Passed,
+                fault: None,
+                failed: None,
+                limit: None,
+                usage: None,
+                reason: None,
+                recovered: None,
+                steps: vec![StepRecord {
+                    label: "validate".to_owned(),
+                    args: vec!["pnpm".to_owned(), "verify".to_owned()],
+                    env: None,
+                    timeout_seconds: Some(600),
+                    network: "none".to_owned(),
+                    code: Some(0),
+                    timed_out: None,
+                    duration_ms: Some(10),
+                    log_start: None,
+                    log_end: None,
+                    host_env: None,
+                    connections: None,
+                }],
+                branch: Some(format!("fix/old-{m_idx}")),
+                size: Some("standard".to_owned()),
+                image: None,
+                outputs: Vec::new(),
+                log: None,
+                started_at: Some("2030-02-03T10:00:00Z".to_owned()),
+                ended_at: Some("2030-02-03T10:01:00Z".to_owned()),
+                dispatch_id: None,
+                stop_unconfirmed: None,
+            };
+            records.put_run(&r).unwrap();
+        }
+    }
+
+    // Also create a busy sibling machine on the same repository with 50 retained finished runs + 1
+    // running run under policy `none`: `run-start` on another machine must read only its 1 active
+    // run, not its 50 finished runs (#3247, #3240).
+    let sibling = ok(
+        &host,
+        "machine-create",
+        json!({ "repository": "afd", "for": "fix/busy-sibling" }),
+    )
+    .await
+    .data
+    .unwrap()["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for r_idx in 0..50 {
+        let r = RunRecord {
+            v: RECORD_VERSION,
+            id: format!("r-sib-{r_idx:02}"),
+            machine: sibling.clone(),
+            head: head.to_owned(),
+            base: Some(head.to_owned()),
+            tree: None,
+            state: RunState::Passed,
+            fault: None,
+            failed: None,
+            limit: None,
+            usage: None,
+            reason: None,
+            recovered: None,
+            steps: vec![StepRecord {
+                label: "validate".to_owned(),
+                args: vec!["pnpm".to_owned(), "verify".to_owned()],
+                env: None,
+                timeout_seconds: Some(600),
+                network: "none".to_owned(),
+                code: Some(0),
+                timed_out: None,
+                duration_ms: Some(10),
+                log_start: None,
+                log_end: None,
+                host_env: None,
+                connections: None,
+            }],
+            branch: Some("fix/busy-sibling".to_owned()),
+            size: Some("standard".to_owned()),
+            image: None,
+            outputs: Vec::new(),
+            log: None,
+            started_at: Some("2030-02-03T10:00:00Z".to_owned()),
+            ended_at: Some("2030-02-03T10:01:00Z".to_owned()),
+            dispatch_id: None,
+            stop_unconfirmed: None,
+        };
+        records.put_run(&r).unwrap();
+    }
+    // Seed `sibling`'s single active `Running` record directly (instead of keeping a live
+    // background supervisor thread polling `FileRecords`) so record-read counts are deterministic.
+    let active_sib = RunRecord {
+        v: RECORD_VERSION,
+        id: "r-sib-active".to_owned(),
+        machine: sibling.clone(),
+        head: head.to_owned(),
+        base: Some(head.to_owned()),
+        tree: None,
+        state: RunState::Running,
+        fault: None,
+        failed: None,
+        limit: None,
+        usage: None,
+        reason: None,
+        recovered: None,
+        steps: vec![StepRecord {
+            label: "validate".to_owned(),
+            args: vec!["pnpm".to_owned(), "verify".to_owned()],
+            env: None,
+            timeout_seconds: Some(600),
+            network: "none".to_owned(),
+            code: None,
+            timed_out: None,
+            duration_ms: None,
+            log_start: None,
+            log_end: None,
+            host_env: None,
+            connections: None,
+        }],
+        branch: Some("fix/busy-sibling".to_owned()),
+        size: Some("standard".to_owned()),
+        image: None,
+        outputs: Vec::new(),
+        log: None,
+        started_at: Some("2030-02-03T10:02:00Z".to_owned()),
+        ended_at: None,
+        dispatch_id: None,
+        stop_unconfirmed: None,
+    };
+    records.put_run(&active_sib).unwrap();
+    let mut sib_machine = records.machine(&sibling).unwrap().unwrap();
+    sib_machine.state = loam_os_host::records::MachineState::Busy;
+    records.put_machine(&sib_machine).unwrap();
+
+    let created = ok(
+        &host,
+        "machine-create",
+        json!({ "repository": "afd", "for": "fix/bounded" }),
+    )
+    .await
+    .data
+    .unwrap();
+    let id = created["machine"]["id"].as_str().unwrap().to_owned();
+
+    // `machine-inspect`: 1 machine record read, 0 run record reads (bounded, far below 170).
+    let before = records.record_reads();
+    let inspected = ok(&host, "machine-inspect", json!({ "id": id })).await;
+    let reads = records.record_reads() - before;
+    assert!(inspected.success);
+    assert!(reads <= 4, "machine-inspect did {reads} record reads");
+
+    // `machine-get`: 1 machine record read, 0 run record reads.
+    let before = records.record_reads();
+    let got = ok(&host, "machine-get", json!({ "id": id })).await;
+    let reads = records.record_reads() - before;
+    assert_eq!(got.data.unwrap()["machine"]["runsTotal"], 0);
+    assert!(reads <= 4, "machine-get did {reads} record reads");
+
+    // A conflicting policy on `id` must see `sibling`'s 1 active run and reject with
+    // `POLICY_CONFLICT` without scanning its 50 finished runs or the 120 other runs.
+    let before = records.record_reads();
+    let conflict = call(
+        &host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": head,
+            "steps": [{ "label": "install", "args": ["pnpm", "install"], "network": "registries" }],
+        }),
+    )
+    .await;
+    let reads = records.record_reads() - before;
+    assert!(!conflict.success);
+    assert_eq!(conflict.error.unwrap().code, "POLICY_CONFLICT");
+    assert!(
+        reads <= 6,
+        "conflicting run-start did {reads} record reads (should read only sibling's 1 active run)"
+    );
+
+    // `run-start` with matching policy while `sibling` is busy with 50 retained finished runs + 1
+    // running run: must read only `sibling`'s 1 active run, never scanning its 50 finished runs or
+    // the 120 other runs. The supervisor starts AFTER sampling so background polling cannot perturb
+    // the read count.
+    let before = records.record_reads();
+    let started = ok(
+        &host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": head,
+            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none" }],
+        }),
+    )
+    .await;
+    let reads = records.record_reads() - before;
+    assert!(started.success);
+    assert!(
+        reads <= 12,
+        "run-start did {reads} record reads (should not scan busy sibling's 50 finished runs)"
+    );
+    let run_id = started.data.unwrap()["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _worker = tokio::spawn({
+        let host = Arc::clone(&host);
+        async move { supervisor.run(&host).await }
+    });
+    let waited = ok(
+        &host,
+        "run-wait",
+        json!({ "id": run_id, "timeoutMs": 10_000 }),
+    )
+    .await;
+    assert_eq!(waited.data.unwrap()["run"]["state"], "passed");
+
+    // After 1 run on this machine, `machine-get` reads only its 1 run (not the 170 others).
+    let before = records.record_reads();
+    let got = ok(&host, "machine-get", json!({ "id": id })).await;
+    let reads = records.record_reads() - before;
+    assert_eq!(got.data.unwrap()["machine"]["runsTotal"], 1);
+    assert!(reads <= 4, "machine-get after 1 run did {reads} reads");
+}

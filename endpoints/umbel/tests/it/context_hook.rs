@@ -264,7 +264,23 @@ fn journal_so_far(dir: &Path) -> Vec<afd::JournalEntry> {
 
 #[tokio::test]
 async fn the_journal_keeps_the_expected_actor_and_a_digest_of_the_expected_context() {
-    let (dir, host) = whoami_host("");
+    let dir = workspace(
+        "config_version = 9\n\n[mcp]\nfirst_class_tools = [\"workspace-show\", \"fixture-whoami\"]\n\n[journal]\nreads = \"all\"\n",
+    );
+    let host = HostBuilder::open(dir.path())
+        .unwrap()
+        .register(fixture("fixture-whoami", |_, context| {
+            let mut keys: Vec<&String> = context.extra.keys().collect();
+            keys.sort();
+            success(json!({
+                "actor": context.actor,
+                "interface": context.interface.map(|interface| interface.as_str().to_owned()),
+                "principal": context.extra.get("dev.umbel/principal"),
+                "extraKeys": keys,
+            }))
+        }))
+        .seal()
+        .unwrap();
 
     for (transport, actor, principal_transport, authentication) in [
         (

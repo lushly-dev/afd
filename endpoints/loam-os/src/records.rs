@@ -9,7 +9,7 @@
 //!
 //! [The record]: ../../docs/features/active/loam-os/loam-os.proposal.md#the-record
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -405,6 +405,18 @@ pub struct RunRecord {
     /// record written before M1 step 9, which reads as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch_id: Option<String>,
+    /// True when `run-stop` cancelled this run's record without runtime confirmation that its
+    /// processes stopped (`STOP_UNCONFIRMED`). While true on a live machine, `run-start` retains
+    /// the repository's shared-cache policy guard (#3240).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_unconfirmed: Option<bool>,
+}
+
+/// Whether `run` still constrains its repository's shared-cache network policy: either still
+/// running or cancelled without runtime stop confirmation.
+#[must_use]
+pub fn is_policy_active(run: &RunRecord) -> bool {
+    run.state == RunState::Running || run.stop_unconfirmed == Some(true)
 }
 
 /// The run that the call with dispatch id `dispatch` made, if any: how an unsettled `run-start`
@@ -464,6 +476,19 @@ pub trait Records: Send + Sync {
     /// A [`RecordsError`] when they cannot be read.
     fn runs(&self) -> Result<Vec<RunRecord>, RecordsError>;
 
+    /// Every run of machine `machine`, by id, without reading other machines' run records (#3247).
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when they cannot be read.
+    fn machine_runs(&self, machine: &str) -> Result<Vec<RunRecord>, RecordsError>;
+
+    /// Policy-active runs of `machine` (`Running` or `stop_unconfirmed == Some(true)`), reading
+    /// only those runs without scanning retained finished history (#3247, #3240).
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when they cannot be read.
+    fn active_machine_runs(&self, machine: &str) -> Result<Vec<RunRecord>, RecordsError>;
+
     /// The run `id`'s record, if there is one.
     ///
     /// # Errors
@@ -486,6 +511,8 @@ pub struct FileRecords {
     /// race and a read never holds a file a rename replaces. Callers reach the one running host
     /// (step 10), so there is one process.
     lock: RwLock<()>,
+    /// How many individual record files this instance has read from disk (machines and runs).
+    reads: AtomicU64,
 }
 
 /// Each temporary file's own number in this process.
@@ -493,6 +520,22 @@ static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 const MACHINES: &str = "machines";
 const RUNS: &str = "runs";
+const BY_MACHINE: &str = "by-machine";
+const ACTIVE_BY_MACHINE: &str = "active";
+const INDEX_READY: &str = ".ready";
+/// Versioned readiness marker content: bumped whenever the index layout gains a directory (v2
+/// covers both `by-machine/` and `active/`), forcing a full backfill from `runs/*.json`.
+const INDEX_READY_CONTENT: &[u8] = b"v2\n";
+
+/// The per-machine index of run ids, stored at `by-machine/<machine-id>.json`, and the separate
+/// active-only index stored at `active/<machine-id>.json` (removed when empty so policy checks
+/// never deserialize retained run history).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachineRunsIndex {
+    v: u32,
+    runs: Vec<String>,
+}
 
 impl FileRecords {
     /// The records under `root`, which is made at the first write.
@@ -500,6 +543,7 @@ impl FileRecords {
         Self {
             root: root.into(),
             lock: RwLock::new(()),
+            reads: AtomicU64::new(0),
         }
     }
 
@@ -513,6 +557,11 @@ impl FileRecords {
         &self.root
     }
 
+    /// How many machine and run record files this instance has read from disk.
+    pub fn record_reads(&self) -> u64 {
+        self.reads.load(Ordering::Relaxed)
+    }
+
     fn file(&self, kind: &str, id: &str) -> Result<PathBuf, RecordsError> {
         check_id(id)?;
         Ok(self.root.join(kind).join(format!("{id}.json")))
@@ -520,12 +569,7 @@ impl FileRecords {
 
     fn write<T: Serialize>(&self, kind: &str, id: &str, record: &T) -> Result<(), RecordsError> {
         let path = self.file(kind, id)?;
-        let mut bytes = serde_json::to_vec_pretty(record).map_err(|error| {
-            RecordsError::new(format!(
-                "the {kind} record `{id}` cannot be written: {error}"
-            ))
-        })?;
-        bytes.push(b'\n');
+        let bytes = serialize_record(kind, id, record)?;
         let _guard = self
             .lock
             .write()
@@ -544,8 +588,15 @@ impl FileRecords {
             .lock
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match fs::read(&path) {
-            Ok(bytes) => parse(&path, &bytes).map(Some),
+        self.read_unlocked(&path)
+    }
+
+    fn read_unlocked<T: DeserializeOwned>(&self, path: &Path) -> Result<Option<T>, RecordsError> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                self.reads.fetch_add(1, Ordering::Relaxed);
+                parse(path, &bytes).map(Some)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(RecordsError::new(format!(
                 "{} cannot be read: {error}",
@@ -555,11 +606,15 @@ impl FileRecords {
     }
 
     fn read_all<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, RecordsError> {
-        let dir = self.root.join(kind);
         let _guard = self
             .lock
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.read_all_unlocked(kind)
+    }
+
+    fn read_all_unlocked<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, RecordsError> {
+        let dir = self.root.join(kind);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -590,10 +645,172 @@ impl FileRecords {
                 let bytes = fs::read(path).map_err(|error| {
                     RecordsError::new(format!("{} cannot be read: {error}", path.display()))
                 })?;
+                self.reads.fetch_add(1, Ordering::Relaxed);
                 parse(path, &bytes)
             })
             .collect()
     }
+
+    fn index_ready_path(&self) -> PathBuf {
+        self.root.join(BY_MACHINE).join(INDEX_READY)
+    }
+
+    fn is_index_ready(&self) -> bool {
+        fs::read(self.index_ready_path()).is_ok_and(|bytes| bytes == INDEX_READY_CONTENT)
+    }
+
+    fn write_index_ready_locked(&self) -> Result<(), RecordsError> {
+        let ready = self.index_ready_path();
+        write_atomically(&ready, INDEX_READY_CONTENT).map_err(|error| {
+            RecordsError::new(format!(
+                "the machine runs index marker was not written to {}: {error}",
+                ready.display()
+            ))
+        })
+    }
+
+    /// Ensure the `by-machine/` and `active/` indexes are complete and current (signalled by
+    /// `by-machine/.ready` carrying [`INDEX_READY_CONTENT`]), backfilling both from `runs/*.json`
+    /// if the marker is absent or from an older layout version. Hold `self.lock.write()`.
+    fn ensure_index_locked(&self) -> Result<(), RecordsError> {
+        if self.is_index_ready() {
+            return Ok(());
+        }
+        let index_dir = self.root.join(BY_MACHINE);
+        let runs: Vec<RunRecord> = self.read_all_unlocked(RUNS)?;
+        fs::create_dir_all(&index_dir).map_err(|error| {
+            RecordsError::new(format!("{} cannot be made: {error}", index_dir.display()))
+        })?;
+        self.write_index_map_locked(&runs)?;
+        self.write_index_ready_locked()
+    }
+
+    /// Rebuild every `by-machine/<machine>.json` file from `runs/*.json`: reconciles after a
+    /// crash or manual edit (step 7 recovery).
+    ///
+    /// # Errors
+    /// A [`RecordsError`] when runs cannot be read or the index cannot be written.
+    pub fn rebuild_index(&self) -> Result<(), RecordsError> {
+        let _guard = self
+            .lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let runs: Vec<RunRecord> = self.read_all_unlocked(RUNS)?;
+        let index_dir = self.root.join(BY_MACHINE);
+        fs::create_dir_all(&index_dir).map_err(|error| {
+            RecordsError::new(format!("{} cannot be made: {error}", index_dir.display()))
+        })?;
+        let mut live: BTreeSet<String> = BTreeSet::new();
+        let mut live_active: BTreeSet<String> = BTreeSet::new();
+        for run in &runs {
+            live.insert(run.machine.clone());
+            if is_policy_active(run) {
+                live_active.insert(run.machine.clone());
+            }
+        }
+        self.write_index_map_locked(&runs)?;
+        for (dir, keep) in [
+            (index_dir, &live),
+            (self.root.join(ACTIVE_BY_MACHINE), &live_active),
+        ] {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if let Some(stem) = name.strip_suffix(".json")
+                        && !name.starts_with('.')
+                        && !keep.contains(stem)
+                    {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+        self.write_index_ready_locked()
+    }
+
+    fn write_index_map_locked(&self, runs: &[RunRecord]) -> Result<(), RecordsError> {
+        let mut grouped: BTreeMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
+        for run in runs {
+            let entry = grouped.entry(run.machine.as_str()).or_default();
+            entry.0.insert(run.id.as_str());
+            if is_policy_active(run) {
+                entry.1.insert(run.id.as_str());
+            }
+        }
+        for (machine, (ids, active)) in grouped {
+            let path = self.file(BY_MACHINE, machine)?;
+            let index = MachineRunsIndex {
+                v: RECORD_VERSION,
+                runs: ids.into_iter().map(str::to_owned).collect(),
+            };
+            let bytes = serialize_record(BY_MACHINE, machine, &index)?;
+            write_atomically(&path, &bytes).map_err(|error| {
+                RecordsError::new(format!(
+                    "the machine runs index `{machine}` was not written to {}: {error}",
+                    path.display()
+                ))
+            })?;
+            let active_path = self.file(ACTIVE_BY_MACHINE, machine)?;
+            if active.is_empty() {
+                let _ = fs::remove_file(&active_path);
+            } else {
+                let active_index = MachineRunsIndex {
+                    v: RECORD_VERSION,
+                    runs: active.into_iter().map(str::to_owned).collect(),
+                };
+                let active_bytes = serialize_record(ACTIVE_BY_MACHINE, machine, &active_index)?;
+                write_atomically(&active_path, &active_bytes).map_err(|error| {
+                    RecordsError::new(format!(
+                        "the active runs index `{machine}` was not written to {}: {error}",
+                        active_path.display()
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_ready_for_read(&self) -> Result<(), RecordsError> {
+        if !self.is_index_ready() && self.root.join(RUNS).is_dir() {
+            let _guard = self
+                .lock
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.ensure_index_locked()?;
+        }
+        Ok(())
+    }
+
+    fn read_index_unlocked(
+        &self,
+        kind: &str,
+        machine: &str,
+    ) -> Result<Option<MachineRunsIndex>, RecordsError> {
+        let path = self.file(kind, machine)?;
+        match fs::read(&path) {
+            Ok(bytes) => parse(&path, &bytes).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(RecordsError::new(format!(
+                "{} cannot be read: {error}",
+                path.display()
+            ))),
+        }
+    }
+}
+
+fn serialize_record<T: Serialize>(
+    kind: &str,
+    id: &str,
+    record: &T,
+) -> Result<Vec<u8>, RecordsError> {
+    let mut bytes = serde_json::to_vec_pretty(record).map_err(|error| {
+        RecordsError::new(format!(
+            "the {kind} record `{id}` cannot be written: {error}"
+        ))
+    })?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 impl Records for FileRecords {
@@ -613,12 +830,145 @@ impl Records for FileRecords {
         self.read_all(RUNS)
     }
 
+    fn machine_runs(&self, machine: &str) -> Result<Vec<RunRecord>, RecordsError> {
+        check_id(machine)?;
+        self.ensure_ready_for_read()?;
+        let _guard = self
+            .lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = self.read_index_unlocked(BY_MACHINE, machine)? else {
+            return Ok(Vec::new());
+        };
+        let mut runs = Vec::with_capacity(index.runs.len());
+        for id in &index.runs {
+            let path = self.file(RUNS, id)?;
+            // A crash between writing the index and writing the run file, or a pruned run file,
+            // leaves an absent file: skip it cleanly.
+            if let Some(run) = self.read_unlocked::<RunRecord>(&path)?
+                && run.machine == machine
+            {
+                runs.push(run);
+            }
+        }
+        runs.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(runs)
+    }
+
+    fn active_machine_runs(&self, machine: &str) -> Result<Vec<RunRecord>, RecordsError> {
+        check_id(machine)?;
+        self.ensure_ready_for_read()?;
+        let _guard = self
+            .lock
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = self.read_index_unlocked(ACTIVE_BY_MACHINE, machine)? else {
+            return Ok(Vec::new());
+        };
+        let mut runs = Vec::with_capacity(index.runs.len());
+        for id in &index.runs {
+            let path = self.file(RUNS, id)?;
+            if let Some(run) = self.read_unlocked::<RunRecord>(&path)?
+                && run.machine == machine
+                && is_policy_active(&run)
+            {
+                runs.push(run);
+            }
+        }
+        runs.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(runs)
+    }
+
     fn run(&self, id: &str) -> Result<Option<RunRecord>, RecordsError> {
         self.read(RUNS, id)
     }
 
     fn put_run(&self, record: &RunRecord) -> Result<(), RecordsError> {
-        self.write(RUNS, &record.id, record)
+        let run_path = self.file(RUNS, &record.id)?;
+        let index_path = self.file(BY_MACHINE, &record.machine)?;
+        let active_path = self.file(ACTIVE_BY_MACHINE, &record.machine)?;
+        let run_bytes = serialize_record(RUNS, &record.id, record)?;
+        let _guard = self
+            .lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.ensure_index_locked()?;
+        let mut ids: BTreeSet<String> = self
+            .read_index_unlocked(BY_MACHINE, &record.machine)?
+            .map_or_else(BTreeSet::new, |index| index.runs.into_iter().collect());
+        let mut active: BTreeSet<String> = self
+            .read_index_unlocked(ACTIVE_BY_MACHINE, &record.machine)?
+            .map_or_else(BTreeSet::new, |index| index.runs.into_iter().collect());
+        let now_active = is_policy_active(record);
+        // Index additions BEFORE writing the run record so a crash never leaves a durable run
+        // unindexed.
+        if ids.insert(record.id.clone()) {
+            let index = MachineRunsIndex {
+                v: RECORD_VERSION,
+                runs: ids.iter().cloned().collect(),
+            };
+            let index_bytes = serialize_record(BY_MACHINE, &record.machine, &index)?;
+            write_atomically(&index_path, &index_bytes).map_err(|error| {
+                RecordsError::new(format!(
+                    "the machine runs index `{}` was not written to {}: {error}",
+                    record.machine,
+                    index_path.display()
+                ))
+            })?;
+        }
+        if now_active && active.insert(record.id.clone()) {
+            let active_index = MachineRunsIndex {
+                v: RECORD_VERSION,
+                runs: active.iter().cloned().collect(),
+            };
+            let active_bytes = serialize_record(ACTIVE_BY_MACHINE, &record.machine, &active_index)?;
+            write_atomically(&active_path, &active_bytes).map_err(|error| {
+                RecordsError::new(format!(
+                    "the active runs index `{}` was not written to {}: {error}",
+                    record.machine,
+                    active_path.display()
+                ))
+            })?;
+        }
+        write_atomically(&run_path, &run_bytes).map_err(|error| {
+            RecordsError::new(format!(
+                "the {RUNS} record `{}` was not written to {}: {error}",
+                record.id,
+                run_path.display()
+            ))
+        })?;
+        // Deactivating a run updates `active/` AFTER the finished run record is durable so a crash
+        // in between never prematurely drops an active run from the policy guard.
+        if !now_active && active.remove(&record.id) {
+            if active.is_empty() {
+                match fs::remove_file(&active_path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(RecordsError::new(format!(
+                            "the active runs index `{}` was not removed at {}: {error}",
+                            record.machine,
+                            active_path.display()
+                        )));
+                    }
+                }
+            } else {
+                let active_index = MachineRunsIndex {
+                    v: RECORD_VERSION,
+                    runs: active.iter().cloned().collect(),
+                };
+                let active_bytes =
+                    serialize_record(ACTIVE_BY_MACHINE, &record.machine, &active_index)?;
+                write_atomically(&active_path, &active_bytes).map_err(|error| {
+                    RecordsError::new(format!(
+                        "the active runs index `{}` was not written to {}: {error}",
+                        record.machine,
+                        active_path.display()
+                    ))
+                })?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -793,6 +1143,7 @@ mod tests {
             started_at: Some("2030-02-03T10:00:00Z".to_owned()),
             ended_at: None,
             dispatch_id: None,
+            stop_unconfirmed: None,
         }
     }
 
@@ -953,5 +1304,123 @@ mod tests {
         assert!(MachineState::Broken.is_active());
         assert!(RunState::Lost.is_final());
         assert!(!RunState::Running.is_final());
+    }
+
+    #[test]
+    fn machine_runs_reads_only_that_machines_runs_with_many_retained_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = FileRecords::new(dir.path());
+        for machine_idx in 0..20 {
+            let m = format!("m-other{machine_idx:02}");
+            for run_idx in 0..10 {
+                let mut r = run(
+                    &format!("r-o{machine_idx:02}-{run_idx:02}"),
+                    RunState::Passed,
+                );
+                r.machine.clone_from(&m);
+                records.put_run(&r).unwrap();
+            }
+        }
+        let mut mine_a = run("r-mine01", RunState::Passed);
+        mine_a.machine = "m-target".to_owned();
+        let mut mine_b = run("r-mine02", RunState::Running);
+        mine_b.machine = "m-target".to_owned();
+        records.put_run(&mine_a).unwrap();
+        records.put_run(&mine_b).unwrap();
+
+        // Reading `m-target` reads only its 2 runs, not the 200 retained runs on other machines.
+        let before = records.record_reads();
+        let found = records.machine_runs("m-target").unwrap();
+        let after = records.record_reads();
+        assert_eq!(found, vec![mine_a, mine_b]);
+        assert_eq!(after - before, 2);
+
+        // Reading a machine with no runs does 0 run record reads.
+        let before = records.record_reads();
+        assert!(records.machine_runs("m-empty").unwrap().is_empty());
+        assert_eq!(records.record_reads() - before, 0);
+    }
+
+    #[test]
+    fn an_unindexed_workspace_backfills_once_and_skips_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // Write raw run files without a `by-machine/` directory (upgraded workspace).
+        let runs_dir = dir.path().join("runs");
+        fs::create_dir_all(&runs_dir).unwrap();
+        let mut r1 = run("r-legacy1", RunState::Passed);
+        r1.machine = "m-01".to_owned();
+        let mut r2 = run("r-legacy2", RunState::Passed);
+        r2.machine = "m-02".to_owned();
+        fs::write(
+            runs_dir.join("r-legacy1.json"),
+            serde_json::to_vec_pretty(&r1).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            runs_dir.join("r-legacy2.json"),
+            serde_json::to_vec_pretty(&r2).unwrap(),
+        )
+        .unwrap();
+
+        let records = FileRecords::new(dir.path());
+        assert_eq!(records.machine_runs("m-01").unwrap(), vec![r1.clone()]);
+        assert!(dir.path().join("by-machine").is_dir());
+
+        // Subsequent look reads only m-01's 1 run.
+        let before = records.record_reads();
+        assert_eq!(records.machine_runs("m-01").unwrap(), vec![r1]);
+        assert_eq!(records.record_reads() - before, 1);
+
+        // Removing a run file (as host-prune or a mid-write crash does) is skipped cleanly.
+        fs::remove_file(runs_dir.join("r-legacy1.json")).unwrap();
+        assert!(records.machine_runs("m-01").unwrap().is_empty());
+        records.rebuild_index().unwrap();
+        assert!(!dir.path().join("by-machine").join("m-01.json").exists());
+        assert_eq!(records.machine_runs("m-02").unwrap(), vec![r2]);
+    }
+
+    #[test]
+    fn an_interrupted_backfill_retries_until_ready_marker_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs_dir = dir.path().join("runs");
+        fs::create_dir_all(&runs_dir).unwrap();
+        // Simulate a crash right after creating `by-machine/` before writing its `.ready` marker.
+        fs::create_dir_all(dir.path().join("by-machine")).unwrap();
+        let mut r1 = run("r-legacy1", RunState::Running);
+        r1.machine = "m-01".to_owned();
+        let mut r2 = run("r-legacy2", RunState::Passed);
+        r2.machine = "m-02".to_owned();
+        fs::write(
+            runs_dir.join("r-legacy1.json"),
+            serde_json::to_vec_pretty(&r1).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            runs_dir.join("r-legacy2.json"),
+            serde_json::to_vec_pretty(&r2).unwrap(),
+        )
+        .unwrap();
+
+        let records = FileRecords::new(dir.path());
+        assert_eq!(records.machine_runs("m-01").unwrap(), vec![r1.clone()]);
+        assert_eq!(
+            records.active_machine_runs("m-01").unwrap(),
+            vec![r1.clone()]
+        );
+        assert_eq!(records.machine_runs("m-02").unwrap(), vec![r2]);
+        assert!(records.active_machine_runs("m-02").unwrap().is_empty());
+        assert_eq!(
+            fs::read(dir.path().join("by-machine").join(".ready")).unwrap(),
+            b"v2\n"
+        );
+
+        // An older v1 `.ready` marker (`1\n`) without `active/` also triggers a full backfill.
+        let _ = fs::remove_dir_all(dir.path().join("active"));
+        fs::write(dir.path().join("by-machine").join(".ready"), b"1\n").unwrap();
+        assert_eq!(records.active_machine_runs("m-01").unwrap(), vec![r1]);
+        assert_eq!(
+            fs::read(dir.path().join("by-machine").join(".ready")).unwrap(),
+            b"v2\n"
+        );
     }
 }

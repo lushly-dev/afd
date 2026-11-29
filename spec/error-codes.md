@@ -302,7 +302,7 @@ three constants, and every language's engine sends them.
 | --- | --- | --- | --- |
 | `IDEMPOTENCY_KEY_REUSED` | The idempotency key is already held for a call with another input or declared context. `details.meta` names the `_meta` key | No | Server engine (the idempotency step) |
 | `IDEMPOTENCY_IN_PROGRESS` | An earlier call with the same idempotency key and input is still running, within its lease | Yes | Server engine (the idempotency step) |
-| `OUTCOME_UNKNOWN` | An earlier call with the same idempotency key and input started, and nobody can say whether it was applied: its handler returned `TIMEOUT` or threw, or its lease ran out unsettled. A client sends the same code for a lost answer ([MCP client](#mcp-client)) | No | Server engine (the idempotency step); TypeScript and Python clients |
+| `OUTCOME_UNKNOWN` | An earlier call with the same idempotency key and input started, and nobody can say whether it was applied: its handler returned `TIMEOUT` or threw, or its lease ran out unsettled. A client sends the same code for a lost answer ([MCP client](#mcp-client)) | No | Server engine (the idempotency step); TypeScript, Python and Loam OS CLI clients; Umbel (compiled-plugin calls) |
 
 ## Host-defined error codes
 
@@ -361,7 +361,7 @@ does not define them.
 | Code | Meaning | Retryable | Implementations |
 | --- | --- | --- | --- |
 | `NOT_CONNECTED` | `connect()` was not called, or the connection closed | No | TypeScript |
-| `HTTP_<status>` | The server answered with an HTTP error status | Yes for 5xx and 429 | TypeScript, Python |
+| `HTTP_<status>` | The server answered with an HTTP error status | Yes for 5xx and 429 | TypeScript, Python, Loam OS CLI |
 | `PARSE_ERROR` | JSON-RPC `-32700`, or a batch result the client could not parse | No | TypeScript |
 | `INVALID_REQUEST` | JSON-RPC `-32600` | No | TypeScript |
 | `METHOD_NOT_FOUND` | JSON-RPC `-32601` | No | TypeScript |
@@ -369,9 +369,9 @@ does not define them.
 | `SESSION_NOT_FOUND` | JSON-RPC `-32001`: the MCP session is unknown or expired; reconnect | Yes | TypeScript |
 | `SESSION_LIMIT_REACHED` | HTTP 503 whose JSON-RPC `-32000` error carries `data.code: "SESSION_LIMIT_REACHED"`: the server refused `initialize` because its session store is full and the caller holds no session. Neither a bare `-32000` nor `-32002` is read as this | Yes (retry after `Retry-After`) | TypeScript |
 | `MISSING_CLIENT_CAPABILITY` | JSON-RPC `-32021`: the server requires a client capability (such as `io.modelcontextprotocol/tasks`) the request did not declare | No | TypeScript, Python |
-| `JSON_RPC_ERROR` | Any other JSON-RPC error code | No | TypeScript |
-| `OUTCOME_UNKNOWN` | A call (not positively marked read-only), batch or pipeline request got no result after it may have reached the server, so the command or commands may have run. A server may send it too, for a command it stopped waiting for that may still run: Umbel does for a compiled-plugin call past its deadline. Also in the shared catalog, in the `idempotency` profile, as the idempotency step's code | No | TypeScript, Python (`call()`, `afd batch`); Umbel (server, compiled-plugin calls) |
-| `TOOL_ERROR` | The tool failed and its content is not a `CommandResult` | No | TypeScript, Python |
+| `JSON_RPC_ERROR` | Any other JSON-RPC error code | No | TypeScript, Loam OS CLI |
+| `OUTCOME_UNKNOWN` | A call (not positively marked read-only), batch or pipeline request got no result after it may have reached the server, so the command or commands may have run. A server may send it too, for a command it stopped waiting for that may still run: Umbel does for a compiled-plugin call past its deadline. Also in the shared catalog, in the `idempotency` profile, as the idempotency step's code | No | TypeScript, Python (`call()`, `afd batch`), Loam OS CLI; Umbel (server, compiled-plugin calls) |
+| `TOOL_ERROR` | The tool failed and its content is not a `CommandResult` | No | TypeScript, Python, Loam OS CLI |
 | `BATCH_ERROR`, `PIPELINE_ERROR` | `afd-batch` or `afd-pipe` failed and its content is not a result | No | TypeScript |
 | `STREAM_CANCELLED` | The caller, `disconnect()` or the transport cancelled the stream | No | TypeScript |
 | `STREAM_TRUNCATED` | The connection closed before a complete or error chunk. The command may have run | No | TypeScript |

@@ -784,3 +784,39 @@ async fn sizes_are_capped() {
         .await;
     assert_eq!(code(&refused), "PROPOSAL_TOO_LARGE", "{refused}");
 }
+
+#[tokio::test]
+async fn knowledge_reads_never_put_document_content_in_the_journal() {
+    let canary = "KNOWLEDGE_CANARY_BODY_7741";
+    let config = format!(
+        "{}\n[journal]\nreads = \"all\"\n",
+        CONFIG.replace("config_version = 3", "config_version = 9")
+    );
+    let fx = Fx::with(&config);
+    fx.handbook(
+        "secret.md",
+        &format!("---\ntitle: Secret doc\n---\n# Secret\n\nBody mentions {canary}.\n"),
+    );
+    fx.refresh("main").await;
+
+    let search = fx.search(human("local"), json!({ "query": canary })).await;
+    assert_eq!(search["success"], true, "{search}");
+    let open = fx
+        .as_actor(
+            human("local"),
+            "knowledge-open",
+            json!({ "doc": "handbook/secret" }),
+        )
+        .await;
+    assert_eq!(open["success"], true, "{open}");
+    assert!(open.to_string().contains(canary));
+
+    let journal = std::fs::read_to_string(fx.dir.path().join("state/journal.jsonl")).unwrap();
+    assert!(
+        !journal.contains(canary),
+        "knowledge reads must be digest-journaled without document content: {journal}"
+    );
+    let entries = afd::parse_journal(&journal).unwrap();
+    assert!(entries.iter().any(|e| e.command == "knowledge-search"));
+    assert!(entries.iter().any(|e| e.command == "knowledge-open"));
+}

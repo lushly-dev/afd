@@ -158,7 +158,12 @@ async fn no_route_writes_a_digest_commands_text_to_the_journal() {
 
 #[tokio::test]
 async fn a_plain_afd_pipe_step_journals_what_it_was_passed() {
-    let dir = support::workspace(&config("", ""));
+    // Opt into `journal.reads = "all"` so read steps in `afd-pipe` are journaled and we exercise
+    // the stated digest-to-plain boundary when read journaling is enabled.
+    let raw_cfg = config("", "")
+        .replace("config_version = 4", "config_version = 9")
+        .replace("config_version = 3", "config_version = 9");
+    let dir = support::workspace(&format!("{raw_cfg}\n[journal]\nreads = \"all\"\n"));
     let host = seal(dir.path(), |b| {
         b.with_compiled(sdk(MemoryProbe::new()))
             .with_clock(afd::fixed_clock(NOW))

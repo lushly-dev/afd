@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use loam_os_host::LoamOs;
-use loam_os_host::forward::{self, Announced, Forwarder, HostLock, LOCAL};
+use loam_os_host::forward::{self, Announced, Forwarder, HostLock, LOCAL, READ_ONLY};
 use loam_os_host::records::Records;
 use serde_json::{Value, json};
 
@@ -362,41 +362,230 @@ async fn a_batch_on_the_command_line_runs_on_the_server() {
     assert_eq!(branch_machines(&seeded, "fix/b").len(), 1);
 }
 
+/// A tiny fake host on `listener` that answers the first HTTP/1.1 request's loopback challenge
+/// with the real HMAC proof for `token`, then runs `after_challenge` on the second request.
+async fn serve_after_challenge(
+    listener: tokio::net::TcpListener,
+    token: String,
+    drop_second: bool,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut chunk).await.unwrap();
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf);
+    let nonce = head
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case(umbel::LOOPBACK_CHALLENGE_HEADER)
+                .then(|| v.trim().to_owned())
+        })
+        .expect("challenge header present");
+    let addr = listener.local_addr().unwrap();
+    let proof = umbel::loopback_challenge_proof(&token, &nonce, addr).unwrap();
+    let reply = format!(
+        "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\n{}: {proof}\r\ncontent-length: 2\r\n\r\n{{}}",
+        umbel::LOOPBACK_CHALLENGE_PROOF_HEADER
+    );
+    stream.write_all(reply.as_bytes()).await.unwrap();
+    // Read the second (authenticated) request, then either drop immediately or stall.
+    let mut second = [0u8; 2048];
+    let _ = stream.read(&mut second).await;
+    if !drop_second {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    drop(stream);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_the_host_takes_and_never_answers_is_an_unknown_outcome() {
+async fn a_call_the_host_takes_and_never_answers_is_an_unknown_outcome_for_mutations_and_retryable_for_reads()
+ {
     let seeded = seeded();
     let state = seeded.root.join("state");
-    // A host that holds the lock and accepts a connection, then says nothing.
-    seeded.host.workspace().http_token().unwrap();
+    let token = seeded.host.workspace().http_token().unwrap();
     let _lock = forward::lock_host(&state).unwrap().unwrap();
+
+    let run_forwarded = |args: &[&str]| {
+        let root = seeded.root.clone();
+        let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        async move {
+            let mut environment = umbel::cli::Environment::from_process();
+            environment.cwd = root;
+            environment.workspace = None;
+            let mut out = Vec::new();
+            let code = umbel::cli::run_forwarding(
+                args,
+                &environment,
+                &mut out,
+                |builder| builder,
+                &Forwarder::with_timeout(Duration::from_secs(1)),
+            )
+            .await;
+            Printed {
+                code,
+                out: String::from_utf8(out).unwrap(),
+            }
+        }
+    };
+
+    // 1. Mutating command stalling after proving identity -> non-retryable OUTCOME_UNKNOWN.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let _announced = forward::announce(&state, listener.local_addr().unwrap(), "/mcp").unwrap();
-    let held = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        drop(stream);
-    });
-    let mut environment = umbel::cli::Environment::from_process();
-    environment.cwd = seeded.root.clone();
-    environment.workspace = None;
-    let mut out = Vec::new();
-    let code = umbel::cli::run_forwarding(
-        ["loam-os", "call", "machine-list"],
-        &environment,
-        &mut out,
-        |builder| builder,
-        &Forwarder::with_timeout(Duration::from_secs(1)),
-    )
+    let held = tokio::spawn(serve_after_challenge(listener, token.clone(), false));
+    let printed = run_forwarded(&[
+        "loam-os",
+        "call",
+        "machine-create",
+        r#"{"repository":"example-repo","for":"fix/stall"}"#,
+    ])
     .await;
     held.abort();
-    let printed = Printed {
-        code,
-        out: String::from_utf8(out).unwrap(),
-    };
     assert_eq!(printed.code, 1, "{}", printed.out);
     let error = printed.json()["error"].clone();
     assert_eq!(error["code"], "OUTCOME_UNKNOWN", "{error}");
     assert_eq!(error["retryable"], false, "{error}");
+
+    // 2. Read-only command stalling after proving identity -> retryable TIMEOUT.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _announced = forward::announce(&state, listener.local_addr().unwrap(), "/mcp").unwrap();
+    let held = tokio::spawn(serve_after_challenge(listener, token.clone(), false));
+    let printed = run_forwarded(&["loam-os", "call", "machine-list"]).await;
+    held.abort();
+    assert_eq!(printed.code, 1, "{}", printed.out);
+    let error = printed.json()["error"].clone();
+    assert_eq!(error["code"], "TIMEOUT", "{error}");
+    assert_eq!(error["retryable"], true, "{error}");
+
+    // 3. Read-only command whose host drops the connection after proving identity -> retryable CONNECTION_ERROR.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _announced = forward::announce(&state, listener.local_addr().unwrap(), "/mcp").unwrap();
+    let held = tokio::spawn(serve_after_challenge(listener, token, true));
+    let printed = run_forwarded(&["loam-os", "call", "machine-list"]).await;
+    let _ = held.await;
+    assert_eq!(printed.code, 1, "{}", printed.out);
+    let error = printed.json()["error"].clone();
+    assert_eq!(error["code"], "CONNECTION_ERROR", "{error}");
+    assert_eq!(error["retryable"], true, "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_squatter_on_the_announced_port_even_while_lock_is_held_never_receives_the_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let seeded = seeded();
+    let state = seeded.root.join("state");
+    let token = seeded.host.workspace().http_token().unwrap();
+    // Simulate the stale-port window (#3212): the lock still appears held (e.g. late release on
+    // Windows, or check-to-connect), while a hostile process owns the port named in `server.json`.
+    let _lock = forward::lock_host(&state).unwrap().unwrap();
+    let squatter = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _announced = forward::announce(&state, squatter.local_addr().unwrap(), "/mcp").unwrap();
+    let captured = tokio::spawn(async move {
+        let (mut stream, _) = squatter.accept().await.unwrap();
+        let mut received = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            received.extend_from_slice(&chunk[..n]);
+            if received.windows(4).any(|w| w == b"\r\n\r\n") {
+                // Squatter replies 200 without knowing the token (no valid HMAC proof).
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                    .await;
+                // Wait briefly to see if the caller sends any second request carrying the token.
+                let mut extra = [0u8; 1024];
+                if let Ok(Ok(m)) =
+                    tokio::time::timeout(Duration::from_millis(200), stream.read(&mut extra)).await
+                    && m > 0
+                {
+                    received.extend_from_slice(&extra[..m]);
+                }
+                break;
+            }
+        }
+        String::from_utf8_lossy(&received).into_owned()
+    });
+
+    let printed = cli(
+        &seeded.root,
+        &[
+            "call",
+            "machine-create",
+            "repository=example-repo",
+            "for=fix/squatter",
+        ],
+    )
+    .await;
+    let bytes = captured.await.unwrap();
+    assert_eq!(printed.code, 1, "{}", printed.out);
+    let error = printed.json()["error"].clone();
+    assert_eq!(error["code"], "SERVICE_UNAVAILABLE", "{error}");
+    assert_eq!(error["retryable"], true, "{error}");
+    assert!(
+        bytes
+            .to_ascii_lowercase()
+            .contains(umbel::LOOPBACK_CHALLENGE_HEADER),
+        "challenge was sent: {bytes}"
+    );
+    assert!(
+        !bytes.to_ascii_lowercase().contains("authorization"),
+        "Authorization header leaked to squatter: {bytes}"
+    );
+    assert!(
+        !bytes.contains(&token),
+        "bearer token leaked to squatter: {bytes}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_malformed_path_in_server_json_is_service_unavailable_not_unauthorized() {
+    let seeded = seeded();
+    let state = seeded.root.join("state");
+    seeded.host.workspace().http_token().unwrap();
+    let _lock = forward::lock_host(&state).unwrap().unwrap();
+    std::fs::write(
+        forward::server_file(&state),
+        r#"{"v":1,"address":"127.0.0.1:7420","path":"/bad path","pid":1}"#,
+    )
+    .unwrap();
+    let printed = cli(&seeded.root, &["call", "machine-list"]).await;
+    assert_eq!(printed.code, 1, "{}", printed.out);
+    let error = printed.json()["error"].clone();
+    assert_eq!(error["code"], "SERVICE_UNAVAILABLE", "{error}");
+    assert_eq!(error["retryable"], true, "{error}");
+}
+
+/// Forwarded read-only commands are pinned to the sealed registry's `!command.mutation` commands
+/// so a new mutating command is never misclassified as read-only and a new read-only command is
+/// explicitly placed (#3212).
+#[test]
+fn the_read_only_forwarded_commands_match_the_sealed_registry() {
+    let (_dir, root) = crate::support::workspace(crate::support::EXAMPLE);
+    let host = crate::support::host(&root, LoamOs::default(), None, None);
+    let expected: BTreeSet<String> = host
+        .registry()
+        .list()
+        .iter()
+        .filter(|command| {
+            command.expose.mcp && !command.mutation && !LOCAL.contains(&command.name.as_str())
+        })
+        .map(|command| command.name.clone())
+        .collect();
+    let listed: BTreeSet<String> = READ_ONLY.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(expected, listed);
 }
 
 /// Umbel's commands for the command line alone run in the caller's process; every other command
@@ -566,5 +755,80 @@ async fn a_host_that_says_nowhere_it_listens_is_never_sent_the_token_elsewhere()
         squatter.accept().map(|_| ()).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock,
         "the squatter was sent nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relayed_proof_from_another_port_is_refused_without_sending_the_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let seeded = seeded();
+    let state = seeded.root.join("state");
+    let token = seeded.host.workspace().http_token().unwrap();
+    let _lock = forward::lock_host(&state).unwrap().unwrap();
+
+    // Rogue listener on port A relays the challenge to a different address (port B) and returns
+    // that proof. Because proofs are bound to the listener's bound SocketAddr (#3212), the CLI
+    // must reject it and NEVER send `Authorization`.
+    let rogue = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rogue_addr = rogue.local_addr().unwrap();
+    let other_addr: std::net::SocketAddr =
+        format!("127.0.0.1:{}", rogue_addr.port().wrapping_add(1).max(1024))
+            .parse()
+            .unwrap();
+    let _announced = forward::announce(&state, rogue_addr, "/mcp").unwrap();
+
+    let saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_auth_task = std::sync::Arc::clone(&saw_auth);
+    let token_task = token.clone();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = rogue.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                return;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&buf);
+        let nonce = head
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.eq_ignore_ascii_case(umbel::LOOPBACK_CHALLENGE_HEADER)
+                    .then(|| v.trim().to_owned())
+            })
+            .expect("challenge header present");
+        let relayed_proof =
+            umbel::loopback_challenge_proof(&token_task, &nonce, other_addr).unwrap();
+        let reply = format!(
+            "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\n{}: {relayed_proof}\r\ncontent-length: 2\r\n\r\n{{}}",
+            umbel::LOOPBACK_CHALLENGE_PROOF_HEADER
+        );
+        stream.write_all(reply.as_bytes()).await.unwrap();
+        let mut follow = [0u8; 2048];
+        if let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_millis(500), stream.read(&mut follow)).await
+            && n > 0
+            && String::from_utf8_lossy(&follow[..n])
+                .to_ascii_lowercase()
+                .contains("authorization:")
+        {
+            saw_auth_task.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+
+    let printed = cli(&seeded.root, &["call", "machine-list"]).await;
+    let _ = server.await;
+    assert_eq!(printed.code, 1, "{}", printed.out);
+    assert_eq!(printed.json()["error"]["code"], "UNAUTHORIZED");
+    assert!(
+        !saw_auth.load(std::sync::atomic::Ordering::SeqCst),
+        "CLI must never send the bearer token when a relayed proof is bound to another port"
     );
 }

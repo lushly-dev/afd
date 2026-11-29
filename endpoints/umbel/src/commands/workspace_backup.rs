@@ -92,9 +92,10 @@ fn kind_of(relative: &Path) -> Option<&'static str> {
         return None;
     }
     match parts.as_slice() {
-        ["lock"] | ["keys", ..] => None,
+        ["lock"] | ["keys", ..] | ["spaces", _, "projection.lock"] => None,
         ["journal.jsonl"] => Some("journal"),
-        ["projection.pending"] => Some("pending"),
+        ["journal", name] if crate::journal::parse_segment_name(name).is_some() => Some("journal"),
+        ["projection.pending"] | ["spaces", _, "pending", _] => Some("pending"),
         ["spaces", _, "events.jsonl"] => Some("events"),
         ["spaces", _, "events.idx"] => None,
         ["spaces", _, "cursors", ..] => Some("cursors"),
@@ -210,9 +211,25 @@ fn write_backup(
         Ok(())
     };
     let mut everything = Vec::new();
-    // The journal, the marker, events and cursors: one cut, under the lock their appends take.
+    // The journal, closed segments, pending markers, events and cursors: one cut, under the
+    // workspace lock and every declared space's projection lock (in sorted order).
     {
         let _lock = workspace.lock().map_err(|e| e.to_command_error())?;
+        let mut sorted_spaces: Vec<SpaceId> = workspace
+            .config()
+            .spaces
+            .iter()
+            .map(|space| space.id.clone())
+            .collect();
+        sorted_spaces.sort();
+        let timeout_ms = workspace.config().journal.lock_timeout_ms;
+        let mut _space_locks = Vec::with_capacity(sorted_spaces.len());
+        for space in &sorted_spaces {
+            _space_locks.push(
+                crate::events::lock_space(layout, space, timeout_ms)
+                    .map_err(|e| e.to_command_error())?,
+            );
+        }
         walk(&state, &state, &mut everything)?;
         for relative in &everything {
             if let Some(kind @ ("journal" | "pending" | "events" | "cursors")) = kind_of(relative) {
@@ -352,7 +369,11 @@ fn merge_journal(workspace: &Workspace) -> Result<Option<Vec<u8>>, CommandError>
     let staged = layout.state_dir().join(JOURNAL_STAGED);
     let journal = layout.journal_file();
     let outcome = (|| {
-        let restored = fs::read(&staged).map_err(|e| io_error(&staged, e))?;
+        let restored = match fs::read(&staged) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(io_error(&staged, error)),
+        };
         let previous = match fs::read(&journal) {
             Ok(since) => Some(since),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -366,7 +387,10 @@ fn merge_journal(workspace: &Workspace) -> Result<Option<Vec<u8>>, CommandError>
             _ => None,
         };
         let mut bytes = Vec::with_capacity(restored.len());
-        let mut next = 0;
+        let mut next = crate::journal::closed_segments(layout)
+            .map_err(|e| io_error(&layout.journal_segments_dir(), e))?
+            .last()
+            .map_or(0, |seg| seg.last_seq);
         for line in restored.split(|b| *b == b'\n') {
             if let Some(found) = entry(line) {
                 next = next.max(found["seq"].as_u64().unwrap_or(0));
@@ -395,9 +419,9 @@ fn merge_journal(workspace: &Workspace) -> Result<Option<Vec<u8>>, CommandError>
 }
 
 /// Put the journal back as [`merge_journal`] found it, when a later step of the restore fails.
-fn unmerge_journal(workspace: &Workspace, previous: Option<Vec<u8>>) {
+/// Caller must hold `workspace.lock()`.
+fn unmerge_journal_locked(workspace: &Workspace, previous: Option<Vec<u8>>) {
     let journal = workspace.layout().journal_file();
-    let Ok(_lock) = workspace.lock() else { return };
     match previous {
         Some(bytes) => {
             let _ = write_journal(&journal, &bytes);
@@ -497,11 +521,17 @@ fn restore(
         {
             return Err(damaged(name, "is a file a workspace backup never holds"));
         }
-        // The journal is restored beneath what the workspace has journaled since it was made
-        // (a failed restore included): staged here, merged under the lock below.
+        // The active journal is restored beneath what the workspace has journaled since it was
+        // made (a failed restore included): staged here, merged under the lock below. Closed
+        // segments are restored straight into `state/journal/` and still trigger `merge_journal`
+        // so workspace-local entries are renumbered past them.
         let to = if kind == Some("journal") {
             journal = true;
-            layout.state_dir().join(JOURNAL_STAGED)
+            if relative == "journal.jsonl" {
+                layout.state_dir().join(JOURNAL_STAGED)
+            } else {
+                root.join(name)
+            }
         } else {
             root.join(name)
         };
@@ -542,9 +572,47 @@ fn restore(
         ids.push((id, plan.index_retired));
     }
     let state = layout.state_dir();
-    // The workspace lock, which every journal and event append takes, is held while files are put
-    // in place and the journal merged, so no append lands between them.
+    // Hold the workspace journal lock and projection locks (in sorted SpaceId order, matching
+    // `Projector::rebuild`) across destination emptiness verification, file placement, journal
+    // merge, store validation, and any rollback. When restoring the journal (which renumbers the
+    // destination workspace's journal globally), lock every declared destination space so no
+    // omitted space's projector can consume a renumbered entry before validation/rollback finishes.
     let lock = workspace.lock().map_err(|e| e.to_command_error())?;
+    let timeout_ms = workspace.config().journal.lock_timeout_ms;
+    let mut lock_ids: BTreeSet<SpaceId> = ids.iter().map(|(id, _)| id.clone()).collect();
+    if journal {
+        for space in workspace.spaces() {
+            lock_ids.insert(space.id.clone());
+        }
+    }
+    let mut space_locks = Vec::with_capacity(lock_ids.len());
+    for id in &lock_ids {
+        space_locks.push(
+            crate::events::lock_space(layout, id, timeout_ms).map_err(|e| e.to_command_error())?,
+        );
+    }
+    // Re-check destination state under lock so a concurrent rotation or store creation cannot slip
+    // between pre-flight checks and placement.
+    for (id, _) in &ids {
+        let dir = layout.space_state_dir(id);
+        if let Some(present) = occupied(&dir) {
+            return Err(refusal(
+                codes::STORE_RESTORE_NOT_EMPTY,
+                format!("{} already exists", present.display()),
+                "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
+            ));
+        }
+    }
+    if let Some(present) = crate::journal::closed_segments(layout)
+        .map_err(|e| io_error(&layout.journal_segments_dir(), e))?
+        .first()
+    {
+        return Err(refusal(
+            codes::STORE_RESTORE_NOT_EMPTY,
+            format!("{} already exists", present.path.display()),
+            "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
+        ));
+    }
     let bytes = place(&planned, &backup, &state, &state.join(".restore-staging"))?;
     // Merged before the checks, which read the journal, so they see the restored entries.
     let previous = if journal {
@@ -558,9 +626,8 @@ fn restore(
     } else {
         None
     };
-    drop(lock);
-    // Past this point a failure removes what was put in place and puts the journal back, so the
-    // restore can be retried.
+    // Past this point a failure removes what was put in place and puts the journal back under the
+    // still-held locks, so no concurrent append can be overwritten by rollback.
     let mut checked = Vec::new();
     let mut warnings = Vec::new();
     for (id, index_retired) in &ids {
@@ -581,7 +648,7 @@ fn restore(
             Err(error) => {
                 undo(&planned);
                 if let Some(previous) = previous {
-                    unmerge_journal(workspace, previous);
+                    unmerge_journal_locked(workspace, previous);
                 }
                 return Err(error);
             }
@@ -602,6 +669,8 @@ fn restore(
         warnings.extend(restore_warnings(&data, id.as_str()));
         checked.push(data);
     }
+    drop(space_locks);
+    drop(lock);
     let config = digest(&layout.config_file())?.0;
     if manifest["config"]["sha256"].as_str() != Some(config.as_str()) {
         warnings.push(Warning::new(

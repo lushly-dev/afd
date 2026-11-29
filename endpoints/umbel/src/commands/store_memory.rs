@@ -1,7 +1,6 @@
 //! The memory store in `store-show`, `store-check` and `store-backup` (phase 3 specification,
 //! sections 5.3 and 5.4). Counts, ids, sizes and states only: no text.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -9,6 +8,7 @@ use umbel_store::memory::{ClassCounts, KeyFileState, MemoryClass};
 use umbel_store::{MemoryStore, ReaderFilter, StoreError};
 use umbel_store_embedded::SqliteMemoryStore;
 
+use super::store_check::JournalTraceWindow;
 use crate::doctor::Check;
 use crate::store::{KEYS_MISMATCH_SUGGESTION, KEYS_MISSING_SUGGESTION, codes, command_error};
 
@@ -86,7 +86,7 @@ pub(super) fn show(
 /// and settles markers whose rows are gone, then reads; it changes nothing else.
 pub(super) fn checks(
     memory: &SqliteMemoryStore,
-    journal: &HashSet<String>,
+    journal: Result<&JournalTraceWindow, &str>,
     now: i64,
 ) -> Vec<Check> {
     let mut checks = Vec::new();
@@ -241,7 +241,21 @@ pub(super) fn checks(
 
 /// D66's cross-check for memory changes: those older than a minute whose trace id the journal
 /// does not hold.
-fn journal_check(memory: &SqliteMemoryStore, journal: &HashSet<String>, now: i64) -> Check {
+fn journal_check(
+    memory: &SqliteMemoryStore,
+    journal: Result<&JournalTraceWindow, &str>,
+    now: i64,
+) -> Check {
+    let journal = match journal {
+        Ok(journal) => journal,
+        Err(message) => {
+            return Check::warn(
+                "store.memory_journal",
+                message.to_owned(),
+                "Run workspace-doctor.",
+            );
+        }
+    };
     let mut missing: Vec<String> = Vec::new();
     let mut after = 0;
     loop {
@@ -258,9 +272,11 @@ fn journal_check(memory: &SqliteMemoryStore, journal: &HashSet<String>, now: i64
         let Some(last) = page.last() else { break };
         after = last.0;
         for (_, trace, at) in &page {
+            let within_retention = journal.retained_since_ms.is_none_or(|floor| *at >= floor);
             if let Some(trace) = trace
                 && now - at > RECENT_MS
-                && !journal.contains(trace)
+                && within_retention
+                && !journal.traces.contains(trace)
                 && !missing.contains(trace)
             {
                 missing.push(trace.clone());

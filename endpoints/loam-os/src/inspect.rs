@@ -88,7 +88,7 @@ impl Inspect<'_> {
             )
             .with_error_details(json!({ "machineId": record.id, "state": state }));
         }
-        let runs = match self.records.runs() {
+        let runs = match self.records.machine_runs(&record.id) {
             Ok(runs) => runs,
             Err(error) => return records_unreadable(&error),
         };

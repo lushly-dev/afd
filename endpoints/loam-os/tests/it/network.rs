@@ -520,3 +520,370 @@ fn the_dialer_of_a_test_reaches_only_its_own_listener() {
     let stream = dialer.dial("registry.npmjs.org", 443).unwrap();
     assert!(stream.peer_addr().unwrap().ip().is_loopback());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_machines_of_one_repository_cannot_run_under_different_policies_at_once() {
+    // Seed a workspace with two repositories so we test both same-repo and cross-repo concurrency.
+    let mut fx = fixture::load("fixtures/host.json", None);
+    let mut other = fx["repositories"][0].clone();
+    other["name"] = json!("other-repo");
+    fx["repositories"].as_array_mut().unwrap().push(other);
+    fx["capacity"]["machines"]["max"] = json!(4);
+    let seeded = fixture::seed(&fx);
+    seeded.source.commit("other-repo", HEAD);
+
+    let m1 = machine(&seeded, "fix/a").await;
+    let m2 = machine(&seeded, "fix/b").await;
+    let m_other = ok(
+        &seeded.host,
+        "machine-create",
+        json!({ "repository": "other-repo", "for": "fix/c" }),
+    )
+    .await["machine"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Hold steps so m1's run stays active while we try to start runs on m2 and m_other.
+    seeded.runtime.hold_steps();
+    let started = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m1, "head": HEAD, "steps": [step("install", "registries")] }),
+    )
+    .await;
+    let r1 = started["run"]["id"].as_str().unwrap().to_owned();
+
+    // Same repository, narrower policy (`none`) -> refused with retryable POLICY_CONFLICT.
+    let conflict = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert!(!conflict.success, "{conflict:?}");
+    let err = conflict.error.unwrap();
+    assert_eq!(err.code, "POLICY_CONFLICT");
+    assert_eq!(err.retryable, Some(true));
+    assert_eq!(err.details.as_ref().unwrap()["repository"], "example-repo");
+    assert_eq!(err.details.as_ref().unwrap()["runs"], json!([r1]));
+
+    // Same repository, multi-step `[registries, none]` -> also refused (steps could overlap across policies).
+    let multi = call(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": m2,
+            "head": HEAD,
+            "steps": [step("install", "registries"), step("validate", "none")],
+        }),
+    )
+    .await;
+    assert!(!multi.success, "{multi:?}");
+    assert_eq!(multi.error.unwrap().code, "POLICY_CONFLICT");
+
+    // Different repository (`other-repo`, separate `downloads` volume) under `none` -> allowed!
+    let other_run = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m_other, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(other_run["run"]["state"], "running");
+
+    // Same repository, identical policy (`registries`) -> allowed!
+    let same_policy = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("install", "registries")] }),
+    )
+    .await;
+    assert_eq!(same_policy["run"]["state"], "running");
+
+    // Once all active runs finish, m2 can run under `none`.
+    seeded.runtime.release_steps();
+    for id in [
+        r1.as_str(),
+        same_policy["run"]["id"].as_str().unwrap(),
+        other_run["run"]["id"].as_str().unwrap(),
+    ] {
+        let waited = ok(
+            &seeded.host,
+            "run-wait",
+            json!({ "id": id, "timeoutMs": 10_000 }),
+        )
+        .await;
+        assert_eq!(waited["waitExpired"], false, "{waited}");
+    }
+    let after = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(after["run"]["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfirmed_run_stop_retains_policy_conflict_until_stop_is_confirmed() {
+    let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
+    let m1 = machine(&seeded, "fix/stop-a").await;
+    let m2 = machine(&seeded, "fix/stop-b").await;
+
+    seeded.runtime.hold_steps();
+    let r1 = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m1, "head": HEAD, "steps": [step("install", "registries")] }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Make stop_steps fail so `run-stop` cannot confirm termination while the runtime stays
+    // reachable (preventing `#3340`'s background `host-recover` from confirming the stop early).
+    seeded.runtime.fail_stops(Some("stop refused"));
+    let stopped = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(stopped.success, "{stopped:?}");
+    assert!(
+        stopped
+            .warnings
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|w| w.code == "STOP_UNCONFIRMED"),
+        "expected STOP_UNCONFIRMED warning: {stopped:?}"
+    );
+    // A conflicting policy on m2 must STILL be refused while termination is unconfirmed!
+    let conflict = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert!(!conflict.success, "{conflict:?}");
+    assert_eq!(conflict.error.unwrap().code, "POLICY_CONFLICT");
+
+    // Repeating `run-stop` once stop_steps succeeds confirms termination and releases the guard.
+    seeded.runtime.fail_stops(None);
+    let confirmed = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(confirmed.success, "{confirmed:?}");
+    assert!(
+        !confirmed
+            .warnings
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .any(|w| w.code == "STOP_UNCONFIRMED"),
+        "expected confirmed stop with no STOP_UNCONFIRMED warning: {confirmed:?}"
+    );
+
+    seeded.runtime.release_steps();
+    let admitted = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(admitted["run"]["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkout_timeout_with_unconfirmed_stop_and_failed_cancel_write_retains_policy_conflict()
+{
+    let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
+    let m1 = machine(&seeded, "fix/checkout-a").await;
+    let m2 = machine(&seeded, "fix/checkout-b").await;
+
+    // Hold checkout and script it to time out with an unconfirmed stop.
+    seeded
+        .runtime
+        .hold_checkouts(Some(loam_os_host::runtime::StepExit {
+            code: None,
+            timed_out: true,
+            duration: std::time::Duration::from_secs(1),
+            stop_error: Some("stop timed out".to_owned()),
+        }));
+    let r1 = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m1, "head": HEAD, "steps": [step("install", "registries")] }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.wait_for_held_checkouts(1);
+
+    // Fail BOTH runtime stop_steps AND records put_run on `run-stop`: cancellation is signalled in
+    // memory, yet the final record is NOT persisted. Using `fail_stops` keeps the runtime
+    // reachable so `#3340`'s background `host-recover` cannot confirm the stop early either.
+    seeded.runtime.fail_stops(Some("stop refused"));
+    seeded.records.set_runs_unwritable(Some("disk full"));
+    let stop_failed = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(!stop_failed.success, "{stop_failed:?}");
+    assert_eq!(stop_failed.error.unwrap().code, "RECORDS_UNWRITABLE");
+
+    // Allow settlement writes again while stop_steps keeps failing, then release checkout so it
+    // exits on the checkout error path with unpersisted cancellation.
+    seeded.records.set_runs_unwritable(None);
+    seeded.runtime.release_checkouts();
+    let waited = ok(
+        &seeded.host,
+        "run-wait",
+        json!({ "id": r1, "timeoutMs": 10_000 }),
+    )
+    .await;
+    assert_eq!(waited["run"]["state"], "cancelled", "{waited}");
+
+    // While termination remains unconfirmed, the policy guard MUST still be active on `m1`!
+    let conflict = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert!(!conflict.success, "{conflict:?}");
+    assert_eq!(conflict.error.unwrap().code, "POLICY_CONFLICT");
+
+    // Allowing stop_steps to succeed and confirming the stop on `r1` now releases the guard.
+    seeded.runtime.fail_stops(None);
+    let confirmed = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(confirmed.success, "{confirmed:?}");
+    let admitted = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(admitted["run"]["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkout_timeout_with_unconfirmed_stop_clears_policy_conflict_when_cancel_retry_succeeds()
+ {
+    let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
+    let m1 = machine(&seeded, "fix/checkout-retry-a").await;
+    let m2 = machine(&seeded, "fix/checkout-retry-b").await;
+
+    // Hold checkout and script it to time out with an unconfirmed stop (sets `stop_unconfirmed`).
+    seeded
+        .runtime
+        .hold_checkouts(Some(loam_os_host::runtime::StepExit {
+            code: None,
+            timed_out: true,
+            duration: std::time::Duration::from_secs(1),
+            stop_error: Some("stop timed out".to_owned()),
+        }));
+    let r1 = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m1, "head": HEAD, "steps": [step("install", "registries")] }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seeded.runtime.wait_for_held_checkouts(1);
+
+    // Fail `run-stop`'s runtime stop and cancellation persistence so `!persisted_final` holds.
+    seeded.runtime.set_version(None);
+    seeded.records.set_runs_unwritable(Some("disk full"));
+    let stop_failed = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(!stop_failed.success, "{stop_failed:?}");
+    assert_eq!(stop_failed.error.unwrap().code, "RECORDS_UNWRITABLE");
+
+    // Restore BOTH records and runtime BEFORE releasing checkout: the supervisor's common-path
+    // `stop_steps` retry now succeeds and must clear `stop_unconfirmed`.
+    seeded.records.set_runs_unwritable(None);
+    seeded.runtime.set_version(Some("27.0"));
+    seeded.runtime.release_checkouts();
+    let waited = ok(
+        &seeded.host,
+        "run-wait",
+        json!({ "id": r1, "timeoutMs": 10_000 }),
+    )
+    .await;
+    assert_eq!(waited["run"]["state"], "cancelled", "{waited}");
+
+    // Because termination was confirmed by the retry, a conflicting policy on `m2` is admitted.
+    let admitted = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(admitted["run"]["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_machine_with_pending_stop_clears_policy_conflict_after_machine_write_retry() {
+    use loam_os_host::records::{MachineState, Records};
+
+    let seeded = fixture::seed(&fixture::load("fixtures/host.json", None));
+    let m1 = machine(&seeded, "fix/broken-stop-a").await;
+    let m2 = machine(&seeded, "fix/broken-stop-b").await;
+
+    seeded.runtime.hold_steps();
+    let r1 = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m1, "head": HEAD, "steps": [step("install", "registries")] }),
+    )
+    .await["run"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Unconfirmed stop leaves `r1` cancelled with `stop_unconfirmed = true` and `m1` with
+    // `stop_pending = true`.
+    seeded.runtime.fail_stops(Some("stop refused"));
+    let stopped = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(stopped.success, "{stopped:?}");
+
+    // Simulate recovery marking `m1` `Broken` while `stop_pending` is still true.
+    let mut rec = seeded.records.machine(&m1).unwrap().unwrap();
+    rec.state = MachineState::Broken;
+    rec.stop_pending = true;
+    rec.last_run = Some(r1.clone());
+    seeded.records.put_machine(&rec).unwrap();
+
+    // First retry confirms stop and clears `r1.stop_unconfirmed`, then fails `put_machine`:
+    // `m1.stop_pending` stays set, so the upgrade policy guard still blocks `m2`.
+    seeded.runtime.fail_stops(None);
+    seeded.records.set_machines_unwritable(Some("disk full"));
+    let failed_retry = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(!failed_retry.success, "{failed_retry:?}");
+    assert_eq!(failed_retry.error.unwrap().code, "RECORDS_UNWRITABLE");
+    assert_eq!(
+        seeded.records.run(&r1).unwrap().unwrap().stop_unconfirmed,
+        None
+    );
+    assert!(seeded.records.machine(&m1).unwrap().unwrap().stop_pending);
+
+    let still_blocked = call(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert!(!still_blocked.success, "{still_blocked:?}");
+    assert_eq!(still_blocked.error.unwrap().code, "POLICY_CONFLICT");
+
+    // Once machines are writable again, retrying `run-stop` on the `Broken` machine MUST clear
+    // `m1.stop_pending` even though `r1.stop_unconfirmed` was already cleared, admitting `m2`.
+    seeded.records.set_machines_unwritable(None);
+    let cleaned = call(&seeded.host, "run-stop", json!({ "id": r1 })).await;
+    assert!(cleaned.success, "{cleaned:?}");
+    assert!(!seeded.records.machine(&m1).unwrap().unwrap().stop_pending);
+
+    seeded.runtime.release_steps();
+    let admitted = ok(
+        &seeded.host,
+        "run-start",
+        json!({ "machine": m2, "head": HEAD, "steps": [step("validate", "none")] }),
+    )
+    .await;
+    assert_eq!(admitted["run"]["state"], "running");
+}

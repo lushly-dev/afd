@@ -143,6 +143,8 @@ struct SettleInput {
     limit: Option<String>,
     usage: Option<crate::records::UsageRecord>,
     reason: Option<String>,
+    #[serde(default, rename = "stopUnconfirmed")]
+    stop_unconfirmed: Option<bool>,
     tree: Option<String>,
     #[serde(default)]
     steps: Vec<SettleStep>,
@@ -484,7 +486,7 @@ impl Runs<'_> {
         }
         let runs = self
             .records
-            .runs()
+            .machine_runs(&machine.id)
             .map_err(|error| records_unreadable(&error))?;
         let active = |runs: &[RunRecord], id: &str| {
             runs.iter()
@@ -654,12 +656,14 @@ impl Runs<'_> {
         };
         let runs = self
             .records
-            .runs()
+            .machine_runs(&machine.id)
             .map_err(|error| records_unreadable(&error))?;
         let running = active(&runs, &machine.id);
         if !running.is_empty() {
             return Err(run_active(&machine.id, &running));
         }
+        let step_policies: Vec<&str> = input.steps.iter().map(|s| s.network.as_str()).collect();
+        crate::policy_guard::check(self.config, self.records.as_ref(), &machine, &step_policies)?;
         // A machine whose container the runtime no longer has (someone's own removal, or a
         // runtime that lost it) runs nothing: destroy it and make it again. One its engine's
         // restart left stopped, as a restart of the runtime's own computer leaves every one, is
@@ -698,15 +702,25 @@ impl Runs<'_> {
             )
             .with_error_details(json!({ "machine": machine.id, "state": broken.state, "container": "missing" })));
         }
-        let replace_work = runs.iter().any(|run| run.machine == machine.id);
+        let replace_work = !runs.is_empty();
         let mut id = draw(cx, "r-")?;
         for _ in 1..4 {
-            if !runs.iter().any(|run| run.id == id) {
+            if self
+                .records
+                .run(&id)
+                .map_err(|error| records_unreadable(&error))?
+                .is_none()
+            {
                 break;
             }
             id = draw(cx, "r-")?;
         }
-        if runs.iter().any(|run| run.id == id) {
+        if self
+            .records
+            .run(&id)
+            .map_err(|error| records_unreadable(&error))?
+            .is_some()
+        {
             return Err(failure(
                 "INTERNAL_ERROR",
                 "the host drew only run ids its records already hold",
@@ -765,6 +779,7 @@ impl Runs<'_> {
             started_at: Some(iso(now)),
             ended_at: None,
             dispatch_id: cx.call().dispatch_id.clone(),
+            stop_unconfirmed: None,
         };
         let mut busy = machine.clone();
         busy.state = MachineState::Busy;
@@ -885,12 +900,94 @@ impl Runs<'_> {
             Err(refusal) => return refusal,
         };
         if run.state.is_final() {
-            // A stop whose machine write failed before is finished here.
-            if let Err(error) = self.free_machine(&run.machine) {
-                return records_unwritable(
-                    &error,
-                    "the run has ended and its machine still says it is busy",
-                );
+            // Read machine once so read failures surface as `RECORDS_UNREADABLE` while machine
+            // write failures surface as `RECORDS_UNWRITABLE`.
+            let machine = match self.records.machine(&run.machine) {
+                Ok(machine) => machine,
+                Err(error) => return records_unreadable(&error),
+            };
+            if let Some(mut machine) = machine {
+                // A stop whose machine write failed before is finished here when no pending stop
+                // holds the machine.
+                if machine.state == MachineState::Busy && !machine.stop_pending {
+                    let running = match self.records.active_machine_runs(&machine.id) {
+                        Ok(runs) => runs
+                            .iter()
+                            .any(|r| r.machine == machine.id && r.state == RunState::Running),
+                        Err(error) => return records_unreadable(&error),
+                    };
+                    if !running {
+                        machine.state = MachineState::Ready;
+                        if let Err(error) = self.records.put_machine(&machine) {
+                            return records_unwritable(
+                                &error,
+                                "the run has ended and its machine still says it is busy",
+                            );
+                        }
+                    }
+                }
+                // Retry an unconfirmed stop when the machine is idle, broken, or held for this
+                // stop (#3240). Entering whenever either `run.stop_unconfirmed` OR
+                // `machine.stop_pending` (for this run, including on a `Broken` machine) is still
+                // set keeps cleanup retryable if either record write fails.
+                if (run.stop_unconfirmed == Some(true)
+                    || (machine.stop_pending
+                        && machine
+                            .last_run
+                            .as_deref()
+                            .is_none_or(|last| last == run.id)))
+                    && (matches!(machine.state, MachineState::Ready | MachineState::Broken)
+                        || (machine.state == MachineState::Busy && machine.stop_pending))
+                    && let Some(container) = machine.container.clone()
+                {
+                    match self.runtime.stop_steps(&container) {
+                        Ok(()) => {
+                            let still_running = if machine.stop_pending {
+                                match self.records.active_machine_runs(&machine.id) {
+                                    Ok(runs) => runs.iter().any(|r| !r.state.is_final()),
+                                    Err(error) => return records_unreadable(&error),
+                                }
+                            } else {
+                                false
+                            };
+                            let mut confirmed = run;
+                            if confirmed.stop_unconfirmed == Some(true) {
+                                confirmed.stop_unconfirmed = None;
+                                if let Err(error) = self.records.put_run(&confirmed) {
+                                    return records_unwritable(
+                                        &error,
+                                        "the run's processes are now stopped and its record still marks the stop unconfirmed",
+                                    );
+                                }
+                            }
+                            if machine.stop_pending && !still_running {
+                                machine.stop_pending = false;
+                                machine.settling = None;
+                                if machine.state == MachineState::Busy {
+                                    machine.state = MachineState::Ready;
+                                }
+                                if let Err(error) = self.records.put_machine(&machine) {
+                                    return records_unwritable(
+                                        &error,
+                                        "the run's processes are now stopped and its machine still holds a pending stop",
+                                    );
+                                }
+                            }
+                            return success(
+                                json!({ "run": self.view_of(&confirmed), "changed": false }),
+                            )
+                            .with_no_change();
+                        }
+                        Err(error) => {
+                            return success(json!({ "run": self.view_of(&run), "changed": false }))
+                                .with_no_change()
+                                .with_warning(
+                                    "STOP_UNCONFIRMED",
+                                    &format!("the runtime did not confirm the stop ({error}); the supervisor stops the run's processes again when it can"),
+                                );
+                        }
+                    }
+                }
             }
             return success(json!({ "run": self.view_of(&run), "changed": false }))
                 .with_no_change();
@@ -922,6 +1019,7 @@ impl Runs<'_> {
                 .unwrap_or_else(|| "stopped by run-stop".to_owned()),
         );
         ended.ended_at = Some(iso(now));
+        ended.stop_unconfirmed = unconfirmed.then_some(true);
         if unconfirmed {
             // The run's supervisor, told of the stop above, settles it as one whose cleanup is
             // not confirmed, so its machine is held even if the write below does not take.
@@ -967,7 +1065,7 @@ impl Runs<'_> {
                 "STOP_UNCONFIRMED",
                 &format!("the runtime did not confirm the stop ({error}); the machine stays busy until the host stops what is left in it, once the runtime answers"),
             ),
-            _ => outcome,
+            None | Some(Ok(())) => outcome,
         }
     }
 
@@ -1068,6 +1166,7 @@ impl Runs<'_> {
         // whose hold is not yet on its machine's record, holds the machine whatever the settle
         // the supervisor built before the stop failed says.
         let unstopped = input.unstopped
+            || input.stop_unconfirmed.unwrap_or(false)
             || self
                 .supervision
                 .is_some_and(|supervision| supervision.is_unconfirmed(&run.id));
@@ -1107,16 +1206,29 @@ impl Runs<'_> {
                     Ok(None) => false,
                     Err(error) => return records_unreadable(&error),
                 };
-            if unstopped && let Err(error) = self.hold_for_stop(&kept.machine, None) {
-                return records_unwritable(&error, "the supervisor tries again");
-            }
-            if unstopped && let Some(supervision) = self.supervision {
-                supervision.stop_held(&kept.id);
+            if unstopped {
+                kept.stop_unconfirmed = Some(true);
+                if let Err(error) = self.hold_for_stop(&kept.machine, None) {
+                    return records_unwritable(&error, "the supervisor tries again");
+                }
+                if let Some(supervision) = self.supervision {
+                    supervision.stop_held(&kept.id);
+                }
             }
             if kept != run
                 && let Err(error) = self.records.put_run(&kept)
             {
                 return records_unwritable(&error, "the supervisor tries again");
+            }
+            if !unstopped
+                && kept.stop_unconfirmed != Some(true)
+                && input.stop_unconfirmed == Some(false)
+                && let Err(error) = self.clear_stop_pending(&kept.machine, &kept.id)
+            {
+                return records_unwritable(
+                    &error,
+                    "the run has ended and its machine still holds a pending stop; the supervisor tries again",
+                );
             }
             if let Err(error) = self.release(&kept.machine, unstopped) {
                 return records_unwritable(
@@ -1133,6 +1245,7 @@ impl Runs<'_> {
         run.limit = input.limit;
         run.usage = input.usage;
         run.reason = input.reason;
+        run.stop_unconfirmed = unstopped.then_some(true);
         run.tree = input.tree.or(run.tree);
         if input.log.is_some() {
             run.log = input.log;
@@ -1181,8 +1294,19 @@ impl Runs<'_> {
         if let Some(supervision) = self.supervision {
             supervision.ended();
         }
-        // The run's end is recorded; a machine still busy is freed by the supervisor's next try,
-        // which finds the run ended and finishes this.
+        // The run's end is recorded; if the supervisor's cancel retry just confirmed termination,
+        // clear any earlier `stop_pending` left by an interrupted `run-stop` for this run.
+        if !unstopped
+            && input.stop_unconfirmed == Some(false)
+            && let Err(error) = self.clear_stop_pending(&run.machine, &run.id)
+        {
+            return records_unwritable(
+                &error,
+                "the run's end is recorded and its machine still holds a pending stop; the supervisor tries again",
+            );
+        }
+        // A machine still busy is freed by the supervisor's next try, which finds the run ended
+        // and finishes this.
         if let Err(error) = self.release(&run.machine, unstopped) {
             return records_unwritable(
                 &error,
@@ -1194,6 +1318,24 @@ impl Runs<'_> {
             "run",
             &run.id,
         )
+    }
+
+    /// Clear `stop_pending` and `settling` on `machine` when the supervisor explicitly confirmed
+    /// termination for `run_id` (the machine's latest run).
+    fn clear_stop_pending(
+        &self,
+        machine: &str,
+        run_id: &str,
+    ) -> Result<(), crate::records::RecordsError> {
+        if let Some(mut record) = self.records.machine(machine)?
+            && record.stop_pending
+            && record.last_run.as_deref().is_none_or(|last| last == run_id)
+        {
+            record.stop_pending = false;
+            record.settling = None;
+            self.records.put_machine(&record)?;
+        }
+        Ok(())
     }
 
     /// After a run's end: free `machine` (`free_machine`), or, when what the run left running
@@ -1244,7 +1386,7 @@ impl Runs<'_> {
         }
         let running = self
             .records
-            .runs()?
+            .active_machine_runs(machine)?
             .iter()
             .any(|run| run.machine == machine && run.state == RunState::Running);
         if running {

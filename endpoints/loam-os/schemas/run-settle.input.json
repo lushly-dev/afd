@@ -20,6 +20,7 @@
 			"additionalProperties": false
 		},
 		"reason": { "type": "string", "maxLength": 2000 },
+		"stopUnconfirmed": { "type": "boolean" },
 		"tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
 		"log": { "type": "string", "maxLength": 4096 },
 		"unstopped": {

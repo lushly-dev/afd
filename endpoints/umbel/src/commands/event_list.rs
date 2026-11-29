@@ -210,7 +210,9 @@ fn list(
         // Who may read the space, and which of its events (phase 2 specification, section 2.2):
         // `SPACE_NOT_READABLE` before anything is read.
         let reader = reader_filter(workspace.config(), space.as_str(), &reader)?;
-        projector.catch_up_if_pending().map_err(events_error)?;
+        projector
+            .catch_up_if_pending_space(&space)
+            .map_err(events_error)?;
         let head = projector.tail(&space).map_err(events_error)?.seq;
 
         let acknowledged = match &caller {

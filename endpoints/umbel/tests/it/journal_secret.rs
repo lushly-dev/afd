@@ -53,8 +53,10 @@ input_schema = {INPUT}
 
 #[tokio::test]
 async fn a_secret_command_never_reaches_the_journal() {
+    // Enable `journal.reads = "all"` so the plain read control (`vault-peek`) is journaled while
+    // `vault-unlock` (marked `secret`) is still dropped.
     let dir = support::workspace(
-        "config_version = 7\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"vault\"]\n\n[journal]\nrecord_failures = true\n",
+        "config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n\n[plugins]\nenabled = [\"vault\"]\n\n[journal]\nrecord_failures = true\nreads = \"all\"\n",
     );
     let vault = Raw::new(manifest(), |_| {
         let schema = json!({ "type": "object", "properties": {}, "additionalProperties": false });

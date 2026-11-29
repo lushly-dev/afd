@@ -33,6 +33,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use umbel::cli::{Forward, Forwarded};
 use umbel::workspace::Layout;
+use umbel::{
+    LOOPBACK_CHALLENGE_HEADER, LOOPBACK_CHALLENGE_PROOF_HEADER, loopback_challenge_nonce,
+    loopback_challenge_verify,
+};
 
 /// The commands that run in the caller's process: `workspace-doctor`, which an operator needs most
 /// when the host does not start, and the commands Umbel registers for the command line and not for
@@ -55,9 +59,41 @@ pub const LOCAL: [&str; 14] = [
     "workspace-restore",
 ];
 
+/// Forwarded commands positively known to be read-only (`!command.mutation`): a lost answer on one
+/// returns retryable `TIMEOUT` or `CONNECTION_ERROR` instead of `OUTCOME_UNKNOWN`
+/// (`spec/error-codes.md`, #3212). Any other command (mutations, batches, unknown names) fails
+/// closed to `OUTCOME_UNKNOWN`. A test pins this list to the sealed host's registry.
+pub const READ_ONLY: [&str; 19] = [
+    "afd-docs",
+    "afd-help",
+    "afd-schema",
+    "auth-show",
+    "event-list",
+    "host-status",
+    "machine-get",
+    "machine-inspect",
+    "machine-list",
+    "plugin-list",
+    "plugin-show",
+    "run-get",
+    "run-log",
+    "run-wait",
+    "skill-list",
+    "space-list",
+    "store-show",
+    "usage-list",
+    "workspace-show",
+];
+
 /// How long a forwarded call may take, end to end. A compiled call's deadline is 25 s and
 /// `run-wait` answers within 20 s, so this is only for a server that stopped answering.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long the pre-token identity challenge may take on the loopback connection.
+const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most bytes read from the challenge response body (a small 401 JSON object).
+const CHALLENGE_MAX_BYTES: usize = 64 * 1024;
 
 /// The most of an answer a call reads: a bounded result is far smaller.
 const ANSWER_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -214,9 +250,24 @@ pub fn announce(state: &Path, address: SocketAddr, path: &str) -> std::io::Resul
     Ok(Announced { file, text })
 }
 
+/// Whether `path` is a well-formed origin-form HTTP path with no query, fragment, whitespace or
+/// control characters: checked in [`listening`] so a malformed path in `server.json` is refused as
+/// `SERVICE_UNAVAILABLE` rather than `UNAUTHORIZED` (#3212).
+fn valid_http_path(path: &str) -> bool {
+    if !path.starts_with('/')
+        || path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || path.contains('?')
+        || path.contains('#')
+    {
+        return false;
+    }
+    hyper::http::uri::PathAndQuery::try_from(path)
+        .is_ok_and(|pq| pq.query().is_none() && pq.path() == path)
+}
+
 /// Where the host serving the workspace whose state is `state` listens: `None` when no host has
-/// said so, or what it said cannot be read or names no loopback address and absolute path, so
-/// the token is never sent off this computer.
+/// said so, or what it said cannot be read or names no loopback address and valid absolute path,
+/// so the token is never sent off this computer.
 pub fn listening(state: &Path) -> Option<Listening> {
     let text = std::fs::read_to_string(server_file(state)).ok()?;
     serde_json::from_str::<Listening>(&text)
@@ -224,7 +275,7 @@ pub fn listening(state: &Path) -> Option<Listening> {
         .filter(|listening| {
             listening.v == 1
                 && listening.address.ip().is_loopback()
-                && listening.path.starts_with('/')
+                && valid_http_path(&listening.path)
         })
 }
 
@@ -268,7 +319,15 @@ impl Forward for Forwarder {
                 // `--yes`: the acknowledgement `mcp.confirmations = "enforce"` takes.
                 arguments["confirm"] = json!(true);
             }
-            match self.send(workspace, "afd-call", arguments).await {
+            match self
+                .send(
+                    workspace,
+                    "afd-call",
+                    arguments,
+                    READ_ONLY.contains(&command),
+                )
+                .await
+            {
                 Ok(value) => serde_json::from_value::<CommandResult<Value>>(value.clone())
                     .unwrap_or_else(|_| failure(*not_a_result(&value))),
                 Err(error) => failure(*error),
@@ -282,7 +341,8 @@ impl Forward for Forwarder {
         request: Value,
     ) -> Forwarded<'a, Result<Value, CommandResult<Value>>> {
         Box::pin(async move {
-            self.send(workspace, "afd-batch", request)
+            // A batch always fails closed to `OUTCOME_UNKNOWN` on lost answer (spec/error-codes.md).
+            self.send(workspace, "afd-batch", request, false)
                 .await
                 .map_err(|error| failure(*error))
         })
@@ -294,7 +354,13 @@ type Refused = Box<CommandError>;
 
 impl Forwarder {
     /// `tool` with `arguments` on the host serving `workspace`: the result it carries.
-    async fn send(&self, workspace: &Path, tool: &str, arguments: Value) -> Result<Value, Refused> {
+    async fn send(
+        &self,
+        workspace: &Path,
+        tool: &str,
+        arguments: Value,
+        read_only: bool,
+    ) -> Result<Value, Refused> {
         let layout = Layout::new(workspace);
         let state = layout.state_dir();
         // The lock first: only the host holding it may have written the announcement.
@@ -327,7 +393,7 @@ impl Forwarder {
                 CommandError::new(
                     "SERVICE_UNAVAILABLE",
                     format!(
-                        "A loam-os host holds {} but {} names no loopback address it listens on: it is still starting or stopping, or it serves over stdio, TLS or a hosted mode, which the command line cannot reach",
+                        "A loam-os host holds {} but {} names no loopback address and valid path it listens on: it is still starting or stopping, or it serves over stdio, TLS or a hosted mode, which the command line cannot reach",
                         lock_file(&state).display(),
                         server_file(&state).display()
                     ),
@@ -342,6 +408,34 @@ impl Forwarder {
                 unauthorized(format!(
                     "The host's token {} cannot be read: {error}",
                     layout.http_token().display()
+                ))
+            })?;
+        let auth_header = hyper::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|error| {
+                unauthorized(format!(
+                    "The token in {} is not a valid HTTP authorization header value: {error}",
+                    layout.http_token().display()
+                ))
+            })?;
+        let nonce = loopback_challenge_nonce().map_err(|error| {
+            Box::new(
+                CommandError::new(
+                    "INTERNAL_ERROR",
+                    format!("Could not draw a challenge nonce to verify the host: {error}"),
+                )
+                .with_suggestion("Retry the command.")
+                .with_retryable(true),
+            )
+        })?;
+        let host_header = listening.address.to_string();
+        let challenge_request = hyper::Request::get("/health")
+            .header("host", &host_header)
+            .header(LOOPBACK_CHALLENGE_HEADER, &nonce)
+            .body(Full::new(Bytes::new()))
+            .map_err(|error| {
+                not_running(format!(
+                    "Could not form a host verification request for {}: {error}",
+                    listening.address
                 ))
             })?;
         let body = json!({
@@ -359,18 +453,17 @@ impl Forwarder {
         });
         // Built before connecting: a request that cannot be formed has sent nothing.
         let request = hyper::Request::post(listening.path.as_str())
-            .header("host", listening.address.to_string())
+            .header("host", &host_header)
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
-            .header("authorization", format!("Bearer {token}"))
+            .header("authorization", auth_header)
             .header("mcp-protocol-version", PROTOCOL_VERSION)
             .header("mcp-method", "tools/call")
             .header("mcp-name", tool)
             .body(Full::new(Bytes::from(body.to_string())))
             .map_err(|error| {
-                unauthorized(format!(
-                    "No request can be formed from the token in {} and the path in {} ({error})",
-                    layout.http_token().display(),
+                not_running(format!(
+                    "No request can be formed for the path in {} ({error})",
                     server_file(&state).display()
                 ))
             })?;
@@ -393,38 +486,65 @@ impl Forwarder {
                 server_file(&state).display()
             ))
         })?;
-        let (status, text) =
-            tokio::time::timeout(self.timeout, exchange(stream, listening.address, request))
+        let peer_addr = stream.peer_addr().unwrap_or(listening.address);
+        // Handshake once and verify the peer holds the workspace's bearer token bound to
+        // `peer_addr` BEFORE sending the token on the same live TCP connection (#3212).
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
                 .await
-                .map_err(|_| {
-                    lost(&format!(
-                        "the host at {} did not answer within {} s",
-                        listening.address,
-                        self.timeout.as_secs()
+                .map_err(|error| {
+                    not_running(format!(
+                        "The connection to {} failed before verification ({error})",
+                        listening.address
                     ))
-                })??;
+                })?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        verify_peer(
+            &mut sender,
+            peer_addr,
+            challenge_request,
+            &token,
+            &nonce,
+            &layout.http_token(),
+        )
+        .await?;
+
+        let (status, text) = match tokio::time::timeout(
+            self.timeout,
+            send_authenticated(&mut sender, listening.address, request),
+        )
+        .await
+        {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(reason)) => {
+                return Err(answer_lost(read_only, false, &reason));
+            }
+            Err(_) => {
+                let reason = format!(
+                    "the host at {} did not answer within {} s",
+                    listening.address,
+                    self.timeout.as_secs()
+                );
+                return Err(answer_lost(read_only, true, &reason));
+            }
+        };
         if status == 401 {
-            return Err(Box::new(
-                CommandError::new(
-                    "UNAUTHORIZED",
-                    format!(
-                        "The host at {} refused the token in {}",
-                        listening.address,
-                        layout.http_token().display()
-                    ),
-                )
-                .with_suggestion("The token changed since the host started: restart the host's service so it reads the token again, and check --workspace names the host's workspace.")
-                .with_retryable(false),
-            ));
+            return Err(token_refused(listening.address, &layout.http_token()));
         }
         if status != 200 {
             return Err(refused_by_http(status, &text, &listening));
         }
         let message = json_rpc(&text).ok_or_else(|| {
-            lost(&format!(
-                "the host at {} answered with no JSON-RPC message",
-                listening.address
-            ))
+            answer_lost(
+                read_only,
+                false,
+                &format!(
+                    "the host at {} answered with no JSON-RPC message",
+                    listening.address
+                ),
+            )
         })?;
         if let Some(error) = message.get("error") {
             return Err(Box::new(
@@ -453,32 +573,101 @@ impl Forwarder {
     }
 }
 
-/// One request and its whole answer, at most [`ANSWER_MAX_BYTES`]: the status and the body as
-/// text.
-async fn exchange(
-    stream: tokio::net::TcpStream,
+/// Prove the peer on `sender` holds `token` before the caller sends `Authorization` (#3212).
+/// Drains the challenge response body so the same HTTP/1.1 connection stays reusable.
+async fn verify_peer(
+    sender: &mut hyper::client::conn::http1::SendRequest<Full<Bytes>>,
     address: SocketAddr,
     request: hyper::Request<Full<Bytes>>,
-) -> Result<(u16, String), Refused> {
-    let (mut sender, connection) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
-            .await
-            .map_err(|error| lost(&format!("the connection to {address} failed: {error}")))?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    token: &str,
+    nonce: &str,
+    token_file: &Path,
+) -> Result<(), Refused> {
+    let response = tokio::time::timeout(CHALLENGE_TIMEOUT, sender.send_request(request))
+        .await
+        .map_err(|_| {
+            not_running(format!(
+                "The listener at {address} did not answer the host challenge within {} s, so the token was not sent",
+                CHALLENGE_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|error| {
+            not_running(format!(
+                "The listener at {address} closed before answering the host challenge, so the token was not sent ({error})"
+            ))
+        })?;
+    let status = response.status();
+    let proof = response
+        .headers()
+        .get(LOOPBACK_CHALLENGE_PROOF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    // Drain the body before issuing the next request on this keep-alive connection.
+    let _ = tokio::time::timeout(
+        CHALLENGE_TIMEOUT,
+        Limited::new(response.into_body(), CHALLENGE_MAX_BYTES).collect(),
+    )
+    .await
+    .map_err(|_| {
+        not_running(format!(
+            "The listener at {address} stalled while answering the host challenge, so the token was not sent"
+        ))
+    })?
+    .map_err(|error| {
+        not_running(format!(
+            "The listener at {address} broke off the host challenge, so the token was not sent ({error})"
+        ))
+    })?;
+    if status != hyper::StatusCode::UNAUTHORIZED {
+        return Err(not_running(format!(
+            "The listener at {address} answered the host challenge with HTTP {} instead of 401, so the token was not sent",
+            status.as_u16()
+        )));
+    }
+    let Some(proof) = proof
+        .filter(|p| p.len() == 64 && p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    else {
+        return Err(not_running(format!(
+            "The process listening at {address} did not prove it is the loam-os host for this workspace, so the token was not sent"
+        )));
+    };
+    if !loopback_challenge_verify(token, nonce, address, &proof) {
+        return Err(token_refused(address, token_file));
+    }
+    tokio::time::timeout(CHALLENGE_TIMEOUT, sender.ready())
+        .await
+        .map_err(|_| {
+            not_running(format!(
+                "The host at {address} stalled right after verification, before the call was sent"
+            ))
+        })?
+        .map_err(|error| {
+            not_running(format!(
+                "The host at {address} closed the connection right after verification, before the call was sent ({error})"
+            ))
+        })?;
+    Ok(())
+}
+
+/// One authenticated request and its whole answer on an already-verified keep-alive connection,
+/// at most [`ANSWER_MAX_BYTES`]: the status and the body as text.
+async fn send_authenticated(
+    sender: &mut hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    address: SocketAddr,
+    request: hyper::Request<Full<Bytes>>,
+) -> Result<(u16, String), String> {
     let response = sender
         .send_request(request)
         .await
-        .map_err(|error| lost(&format!("the host at {address} did not answer: {error}")))?;
+        .map_err(|error| format!("the host at {address} did not answer: {error}"))?;
     let status = response.status().as_u16();
     let bytes = Limited::new(response.into_body(), ANSWER_MAX_BYTES)
         .collect()
         .await
         .map_err(|error| {
-            lost(&format!(
+            format!(
                 "the host at {address} broke off its answer, or sent more than {ANSWER_MAX_BYTES} bytes: {error}"
-            ))
+            )
         })?
         .to_bytes();
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
@@ -514,6 +703,40 @@ fn unauthorized(message: String) -> Refused {
         CommandError::new("UNAUTHORIZED", message)
             .with_suggestion("Run as the account that owns the workspace, which can read state/keys/http.token, and check --workspace names the host's workspace; the command line reaches a host only in auth.mode = \"none\".")
             .with_retryable(false),
+    )
+}
+
+/// The host holds a different token than `token_file`.
+fn token_refused(address: SocketAddr, token_file: &Path) -> Refused {
+    Box::new(
+        CommandError::new(
+            "UNAUTHORIZED",
+            format!(
+                "The host at {address} did not match the token in {}",
+                token_file.display()
+            ),
+        )
+        .with_suggestion("The token changed since the host started: restart the host's service so it reads the token again, and check --workspace names the host's workspace.")
+        .with_retryable(false),
+    )
+}
+
+/// A call got no usable answer after reaching the verified host: retryable `TIMEOUT` or
+/// `CONNECTION_ERROR` for commands positively known to be read-only, non-retryable
+/// `OUTCOME_UNKNOWN` for everything else (`spec/error-codes.md`, #3212).
+fn answer_lost(read_only: bool, timed_out: bool, reason: &str) -> Refused {
+    if !read_only {
+        return lost(reason);
+    }
+    let code = if timed_out {
+        "TIMEOUT"
+    } else {
+        "CONNECTION_ERROR"
+    };
+    Box::new(
+        CommandError::new(code, format!("The read-only call got no answer: {reason}"))
+            .with_suggestion("This command is read-only and safe to retry; call host-status if the failure repeats.")
+            .with_retryable(true),
     )
 }
 
@@ -614,6 +837,10 @@ mod tests {
             r#"{"v":1,"address":"192.0.2.1:7420","path":"/mcp","pid":1}"#,
             r#"{"v":1,"address":"127.0.0.1:7420","path":"mcp","pid":1}"#,
             r#"{"v":2,"address":"127.0.0.1:7420","path":"/mcp","pid":1}"#,
+            r#"{"v":1,"address":"127.0.0.1:7420","path":"/mcp bad","pid":1}"#,
+            r#"{"v":1,"address":"127.0.0.1:7420","path":"/mcp?x=1","pid":1}"#,
+            r#"{"v":1,"address":"127.0.0.1:7420","path":"/mcp#frag","pid":1}"#,
+            r#"{"v":1,"address":"127.0.0.1:7420","path":"/mcp\r\n","pid":1}"#,
         ] {
             std::fs::write(server_file(dir.path()), text).unwrap();
             assert!(listening(dir.path()).is_none(), "{text}");

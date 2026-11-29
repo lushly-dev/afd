@@ -8,17 +8,17 @@
 //! In a hosted mode the report also holds the hosted profile's checks ([`AUTH_CHECKS`], phase 5
 //! section 6.1), after `http.config`; they ask each issuer over the network.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use afd::{CommandError, CommandResult, ResultOptions, Warning};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::events::{INDEX_STRIDE, index_agrees};
+use crate::events::{INDEX_STRIDE, IndexChecker};
 use crate::plugins::CompiledCatalog;
 use crate::workspace::{
     ConfigFile, FoundBy, Layout, Located, RootProblem, SpaceId, WorkspaceError, codes,
@@ -350,7 +350,7 @@ pub(crate) fn inspect_with(
     checks.push(state_writable(&layout, &space_ids));
     checks.push(state_lock(&layout, lock_timeout_ms));
     checks.push(keys_present(&layout));
-    let journal = read_journal(&layout.journal_file());
+    let journal = read_journal(&layout);
     checks.push(journal_readable(&journal));
     checks.push(events_consistent(&layout, spaces.as_ref(), &journal));
     checks.push(http_config(file.as_ref()));
@@ -635,45 +635,45 @@ fn keys_present(layout: &Layout) -> Check {
     )
 }
 
-/// What the journal file holds.
+/// What the journal segments hold, computed by streaming in O(1) memory.
 struct JournalRead {
-    entries: Vec<afd::JournalEntry>,
-    bytes: usize,
+    entries: u64,
+    last_seq: u64,
+    bytes: u64,
     torn: bool,
     error: Option<String>,
 }
 
-fn read_journal(path: &Path) -> JournalRead {
-    let mut read = JournalRead {
-        entries: Vec::new(),
-        bytes: 0,
-        torn: false,
-        error: None,
-    };
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return read,
-        Err(error) => {
-            read.error = Some(format!("{} cannot be read: {error}", path.display()));
-            return read;
-        }
-    };
-    read.bytes = text.len();
-    match afd::parse_journal(&text) {
-        Ok(entries) => read.entries = entries,
-        Err(error) => {
-            // An append in flight, or a crash mid-append, leaves a last line with no newline.
-            let complete = text.rfind('\n').map_or("", |end| &text[..=end]);
-            match (text.ends_with('\n'), afd::parse_journal(complete)) {
-                (false, Ok(entries)) => {
-                    read.entries = entries;
-                    read.torn = true;
-                }
-                _ => read.error = Some(error),
-            }
-        }
+#[derive(Deserialize)]
+struct EventSeqHeader {
+    seq: u64,
+    #[serde(rename = "journalSeq")]
+    journal_seq: u64,
+}
+
+fn read_journal(layout: &Layout) -> JournalRead {
+    match crate::journal::stream_entries_after(
+        layout,
+        0,
+        |_entry| Ok::<(), String>(()),
+        |path, error| format!("{} cannot be read: {error}", path.display()),
+        |path, message| format!("{}: {message}", path.display()),
+    ) {
+        Ok(stats) => JournalRead {
+            entries: stats.entries,
+            last_seq: stats.last_seq,
+            bytes: stats.bytes,
+            torn: stats.torn,
+            error: None,
+        },
+        Err(error) => JournalRead {
+            entries: 0,
+            last_seq: 0,
+            bytes: 0,
+            torn: false,
+            error: Some(error),
+        },
     }
-    read
 }
 
 fn journal_readable(journal: &JournalRead) -> Check {
@@ -681,14 +681,12 @@ fn journal_readable(journal: &JournalRead) -> Check {
         return Check::fail(
             "journal.readable",
             error.clone(),
-            "Repair or remove the unparsable line in state/journal.jsonl; AFD journals are JSON Lines.",
+            "Repair or remove the unparsable line in the reported journal file; AFD journals are JSON Lines.",
         );
     }
-    let last = journal.entries.last().map_or(0, |entry| entry.seq);
     let summary = format!(
-        "{} entries, last seq {last}, {} bytes",
-        journal.entries.len(),
-        journal.bytes
+        "{} entries, last seq {}, {} bytes",
+        journal.entries, journal.last_seq, journal.bytes
     );
     if journal.torn {
         return Check::warn(
@@ -715,20 +713,95 @@ fn stream_dirs(layout: &Layout, spaces: Option<&SpaceRules>) -> Vec<SpaceId> {
     ids
 }
 
+/// O(1)-memory streaming cursor over one space's `events.jsonl` in ascending `journalSeq` order.
+struct SpaceEventCursor {
+    reader: Option<BufReader<File>>,
+    buf: Vec<u8>,
+    current: Option<u64>,
+}
+
+impl SpaceEventCursor {
+    fn open(path: &Path) -> Self {
+        let Ok(file) = File::open(path) else {
+            return Self {
+                reader: None,
+                buf: Vec::new(),
+                current: None,
+            };
+        };
+        let mut cursor = Self {
+            reader: Some(BufReader::with_capacity(64 * 1024, file)),
+            buf: Vec::with_capacity(4_096),
+            current: None,
+        };
+        cursor.advance();
+        cursor
+    }
+
+    fn advance(&mut self) {
+        let Some(reader) = self.reader.as_mut() else {
+            self.current = None;
+            return;
+        };
+        loop {
+            self.buf.clear();
+            let Ok(read) = reader.read_until(b'\n', &mut self.buf) else {
+                self.reader = None;
+                self.current = None;
+                return;
+            };
+            if read == 0 {
+                self.reader = None;
+                self.current = None;
+                return;
+            }
+            let mut trimmed: &[u8] = &self.buf;
+            if trimmed.ends_with(b"\n") {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            if trimmed.ends_with(b"\r") {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            if trimmed.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            if let Ok(header) = serde_json::from_slice::<EventSeqHeader>(trimmed) {
+                self.current = Some(header.journal_seq);
+                return;
+            }
+            // Torn final line: end of readable events.
+            self.reader = None;
+            self.current = None;
+            return;
+        }
+    }
+
+    /// Return true if `journal_seq` appears in this stream (strictly ascending queries).
+    fn contains_ascending(&mut self, journal_seq: u64) -> bool {
+        while let Some(cur) = self.current {
+            if cur < journal_seq {
+                self.advance();
+            } else {
+                return cur == journal_seq;
+            }
+        }
+        false
+    }
+}
+
 fn events_consistent(layout: &Layout, spaces: Option<&SpaceRules>, journal: &JournalRead) -> Check {
     const REBUILD: &str = "Run umbel event rebuild to rebuild the streams from the journal.";
-    let mut held: BTreeMap<SpaceId, BTreeSet<u64>> = BTreeMap::new();
+    const STREAM_BUF_BYTES: usize = 64 * 1024;
+    let space_list = stream_dirs(layout, spaces);
     let mut torn = Vec::new();
     let mut stale = Vec::new();
     let mut total = 0usize;
-    for space in stream_dirs(layout, spaces) {
-        let path = layout.events_file(&space);
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                held.insert(space, BTreeSet::new());
-                continue;
-            }
+    let mut line_buf = Vec::with_capacity(4_096);
+    for space in &space_list {
+        let path = layout.events_file(space);
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => {
                 return Check::fail(
                     "events.consistent",
@@ -737,87 +810,123 @@ fn events_consistent(layout: &Layout, spaces: Option<&SpaceRules>, journal: &Jou
                 );
             }
         };
-        let lines: Vec<&str> = text.split('\n').collect();
-        let last_index = lines.len() - 1;
-        let mut seen = BTreeSet::new();
+        let mut reader = BufReader::with_capacity(STREAM_BUF_BYTES, file);
+        let mut index_checker = IndexChecker::open(&path);
         let (mut expect_seq, mut last_journal) = (1u64, 0u64);
-        // Where every `INDEX_STRIDE`th event's line starts, to check the index against (D209).
-        let (mut offset, mut strides) = (0u64, Vec::new());
-        for (index, line) in lines.iter().enumerate() {
+        let mut offset = 0u64;
+        let mut line_no = 0usize;
+        loop {
+            line_buf.clear();
+            let read = match reader.read_until(b'\n', &mut line_buf) {
+                Ok(read) => read,
+                Err(error) => {
+                    return Check::fail(
+                        "events.consistent",
+                        format!("{} cannot be read: {error}", path.display()),
+                        REBUILD,
+                    );
+                }
+            };
+            if read == 0 {
+                break;
+            }
             let at = offset;
-            offset += line.len() as u64 + 1;
-            if line.trim().is_empty() {
+            offset += read as u64;
+            line_no += 1;
+            let terminated = line_buf.last() == Some(&b'\n');
+            let mut trimmed: &[u8] = &line_buf;
+            if trimmed.ends_with(b"\n") {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            if trimmed.ends_with(b"\r") {
+                trimmed = &trimmed[..trimmed.len() - 1];
+            }
+            if trimmed.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let parsed: Option<(u64, u64)> =
-                serde_json::from_str::<Value>(line).ok().and_then(|value| {
-                    Some((
-                        value.get("seq")?.as_u64()?,
-                        value.get("journalSeq")?.as_u64()?,
-                    ))
-                });
-            let Some((seq, journal_seq)) = parsed else {
+            let parsed = serde_json::from_slice::<EventSeqHeader>(trimmed).ok();
+            let Some(header) = parsed else {
                 // The final segment has no newline after it: an append in flight.
-                if index == last_index {
+                if !terminated {
                     torn.push(space.to_string());
-                    continue;
+                    break;
                 }
                 return Check::fail(
                     "events.consistent",
-                    format!("{} line {} is not an event", path.display(), index + 1),
+                    format!("{} line {} is not an event", path.display(), line_no),
                     REBUILD,
                 );
             };
-            if seq != expect_seq || journal_seq <= last_journal {
+            if header.seq != expect_seq || header.journal_seq <= last_journal {
                 return Check::fail(
                     "events.consistent",
                     format!(
-                        "{} line {}: seq {seq} (expected {expect_seq}) and journalSeq {journal_seq} (after {last_journal}) are out of order",
+                        "{} line {}: seq {} (expected {expect_seq}) and journalSeq {} (after {last_journal}) are out of order",
                         path.display(),
-                        index + 1
+                        line_no,
+                        header.seq,
+                        header.journal_seq
                     ),
                     REBUILD,
                 );
             }
-            if seq.is_multiple_of(INDEX_STRIDE) {
-                strides.push((seq, at));
+            if header.seq.is_multiple_of(INDEX_STRIDE) {
+                index_checker.check(header.seq, at);
             }
             expect_seq += 1;
-            last_journal = journal_seq;
+            last_journal = header.journal_seq;
             total += 1;
-            seen.insert(journal_seq);
         }
-        if !index_agrees(&path, &strides) {
+        if !index_checker.agrees() {
             stale.push(space.to_string());
         }
-        held.insert(space, seen);
     }
 
     let mut behind = 0usize;
     if journal.error.is_none() {
-        for entry in &journal.entries {
-            let Some(metadata) = entry
-                .result
-                .metadata
-                .as_ref()
-                .filter(|_| entry.result.success)
-            else {
-                continue;
-            };
-            if metadata.extra.get(MUTATION_KEY) != Some(&Value::Bool(true)) {
-                continue;
-            }
-            let Some(space) = metadata.extra.get(SPACE_KEY).and_then(Value::as_str) else {
-                continue;
-            };
-            if let Some(seen) = SpaceId::parse(space).ok().and_then(|id| held.get(&id))
-                && !seen.contains(&entry.seq)
-            {
-                behind += 1;
-            }
-        }
+        // Streaming merge-join in O(spaces) memory: both the journal and each space's event
+        // stream are in strictly ascending `journalSeq` order.
+        let mut cursors: BTreeMap<SpaceId, SpaceEventCursor> = space_list
+            .iter()
+            .map(|space| {
+                (
+                    space.clone(),
+                    SpaceEventCursor::open(&layout.events_file(space)),
+                )
+            })
+            .collect();
+        let _ = crate::journal::stream_entries_after(
+            layout,
+            0,
+            |entry| {
+                let Some(metadata) = entry
+                    .result
+                    .metadata
+                    .as_ref()
+                    .filter(|_| entry.result.success)
+                else {
+                    return Ok(());
+                };
+                if metadata.extra.get(MUTATION_KEY) != Some(&Value::Bool(true)) {
+                    return Ok(());
+                }
+                let Some(space) = metadata.extra.get(SPACE_KEY).and_then(Value::as_str) else {
+                    return Ok(());
+                };
+                if let Some(cursor) = SpaceId::parse(space)
+                    .ok()
+                    .and_then(|id| cursors.get_mut(&id))
+                    && !cursor.contains_ascending(entry.seq)
+                {
+                    behind += 1;
+                }
+                Ok::<(), ()>(())
+            },
+            |_, _| (),
+            |_, _| (),
+        );
     }
-    let marker = layout.pending_marker().exists();
+    let marker = layout.pending_marker().exists() || crate::journal::any_space_pending(layout);
     if marker || behind > 0 || !torn.is_empty() || !stale.is_empty() {
         let mut why = Vec::new();
         if marker {
@@ -841,7 +950,7 @@ fn events_consistent(layout: &Layout, spaces: Option<&SpaceRules>, journal: &Jou
         "events.consistent",
         format!(
             "{total} event(s) in {} stream(s), caught up with the journal",
-            held.len()
+            space_list.len()
         ),
     )
 }
