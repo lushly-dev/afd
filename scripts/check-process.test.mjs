@@ -313,6 +313,24 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 		// Quotes paired across two commands cannot lend the first the second's GET.
 		'run("gh api -X PATCH repos/o/r/issues/1"); run("gh api -X GET repos/o/r/issues")',
 		"x('gh api -X DELETE repos/o/r/git/refs/heads/x'); y('-X GET')",
+		// Quoted method flag names and method flags after backticks or unquoted $(...;...) / ${...} (#3125).
+		'gh api repos/o/r/issues/1 "-X" PATCH',
+		"gh api repos/o/r/issues/1 -X GET '--method' PATCH",
+		'gh api repos/o/r/issues/1 -X GET `cmd` -X PATCH',
+		'gh api repos/o/r/issues/1 -X GET -f q=$(a;b) -X PATCH',
+		'gh api repos/o/r/issues/1 -X GET -H $(a;b) -X PATCH',
+		'gh api repos/o/r/issues/1 -X GET -H ${x:-a;b} -X PATCH',
+		'gh api repos/o/r/issues/1 "--method=PATCH"',
+		'gh api repos/o/r/issues/1 "-XPATCH"',
+		'"run": "gh api repos/o/r/issues/1 \\"-X\\" PATCH"',
+		'gh api -H $(a;b) repos/o/r/issues/1 -X PATCH',
+		'gh api -X PATCH repos/o/r/issues/1 -f body="see \'-X\' GET"',
+		'Run ``gh api repos/o/r/issues/1 -X GET `cmd` -X PATCH`` in shell.',
+		'```sh\ngh api repos/o/r/issues/1 -X GET `cmd` -X PATCH\n```',
+		// Escaped backticks followed by closing backticks or fences, and POSIX `\gh`, must never blind later writes (#3125).
+		'const msg = `Run \\`${cmd}\\``;\ngh api -X PATCH repos/o/r/issues/1 -f state=closed',
+		'Use \\```sh to escape fences.\n\ngh api -X PATCH repos/o/r/issues/1 -f state=closed',
+		'\\gh api -X PATCH repos/o/r/issues/1 -f state=closed',
 		"run('gh', ['pr', 'update-branch', n])",
 		"run('gh', ['repo', 'sync', fork])",
 		"run('gh', ['issue', 'edit', n])",
@@ -368,6 +386,17 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 		'gh repo sync --branch $(git branch --show-current)',
 		// A method flag inside a quoted value after the last GET, past a `|`, is not a later flag.
 		"gh api -X GET repos/o/r/issues -f q='a | -X PATCH'",
+		// A Markdown code span or JS template literal holding a GET read followed by another span mentioning -X PATCH (#3125).
+		'gh api repos/o/r/issues -X GET "--method" GET -f state=open',
+		'gh api repos/o/r/issues -X GET "--method=GET" -f state=open',
+		'Read with `gh api -X GET repos/o/r/issues -f state=open` and write with `use -X PATCH`.',
+		'See `docs` and `gh api -X GET repos/o/r/issues -f state=open`, never `use -X PATCH`.',
+		'Read with ``gh api -X GET repos/o/r/issues -f state=open`` and write with `use -X PATCH`.',
+		'Read with ``gh api -X GET repos/o/r/issues -f state=open`` and write with ``use -X PATCH``.',
+		'const a = `gh api -X GET repos/o/r/issues -f state=open`; const b = `use -X PATCH`;',
+		'const a = `gh api -X GET repos/o/r/issues -f q=${id}`; const b = `use -X PATCH`;',
+		'const a = `hello\ngh api -X GET repos/o/r/issues -f state=open`; const b = `use -X PATCH`;',
+		'const a = `hello \\` world\ngh api -X GET repos/o/r/issues -f state=open`; const b = `use -X PATCH`;',
 		// A joined -f that assigns nothing is no field: --template's value here.
 		"gh api repos/o/r/issues/1 --template 'status -followup'",
 		'gh api -X GET repos/o/r/issues -f state=open\n-X is the method flag.',
@@ -377,6 +406,18 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 	];
 	for (const read of reads)
 		assert.deepEqual(writesIn(read, expressions), [], `refused a read: ${read}`);
+	// Substitution diagnostics include the decisive -X PATCH rather than truncating at the substitution (#3125).
+	for (const cmd of [
+		'gh api repos/o/r/issues/1 -X GET `cmd` -X PATCH',
+		'gh api repos/o/r/issues/1 -X GET -f q=$(a;b) -X PATCH',
+		'gh api repos/o/r/issues/1 -X GET -H ${x:-a;b} -X PATCH',
+	]) {
+		const [hit] = writesIn(cmd, expressions);
+		assert.ok(
+			hit?.text.includes('-X PATCH'),
+			`expected -X PATCH in diagnostic for ${cmd}: ${hit?.text}`
+		);
+	}
 });
 
 test('a run of joined flag values reads one way only, so a long line stays fast (#3039)', () => {
@@ -387,6 +428,9 @@ test('a run of joined flag values reads one way only, so a long line stays fast 
 		`gh repo sync${' -b="a b"'.repeat(40)} -b "unclosed`,
 		`gh repo sync${' -b $(a b)'.repeat(40)} -b $(unclosed`,
 		`gh api -X GET repos/o/r/issues${` -f q='a' -f r="b"`.repeat(40)} -f s='open`,
+		`gh api -X GET repos/o/r/issues${' -f q=$(a;b)'.repeat(40)} -f s=$(unclosed`,
+		`${'`x` '.repeat(80)}gh api -X GET repos/o/r/issues${' `cmd`'.repeat(40)} \`unclosed`,
+		`${'\\``'.repeat(80)}gh api -X GET repos/o/r/issues${' `cmd`'.repeat(40)} \`unclosed`,
 	];
 	const script = [
 		`const { DOOR_PATTERNS, writesIn } = await import(${JSON.stringify(pathToFileURL(join(here, 'check-process.mjs')).href)});`,

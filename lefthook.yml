@@ -41,9 +41,10 @@ pre-commit:
       run: node scripts/check-tailnet-literals.mjs {staged_files}
 
     typecheck:
-      glob: "*.ts"
-      # Only the packages owning the staged files, and their dependents (scripts/affected.mjs).
-      run: node scripts/affected.mjs run typecheck --files {staged_files}
+      # Outside a merge, --pre-commit filters staged files to *.ts so non-TS commits do no work.
+      # During an open merge of origin/main, it runs regardless of staged extensions, scopes to
+      # staged changes vs MERGE_HEAD and builds affected dependencies first (#3228).
+      run: node scripts/affected.mjs run typecheck --pre-commit --files {staged_files}
 
 commit-msg:
   commands:

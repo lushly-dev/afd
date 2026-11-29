@@ -31,6 +31,8 @@
  *   --all            the whole workspace (also AFD_SCOPE=all)
  *   --base <ref>     diff against the merge base with <ref> (also AFD_BASE); default origin/main
  *   --files <f>...   treat these files as the change, compared with HEAD (pre-commit)
+ *   --pre-commit     in an open merge of the base, scope to staged changes vs MERGE_HEAD and build
+ *                    affected dependencies before typecheck (#3228)
  *
  * AFD_WORKSPACE_CONCURRENCY=<n> runs `run`'s package scripts n at a time instead of pnpm's
  * default: 1 on a loaded machine, where parallel suites time out (#3055).
@@ -39,7 +41,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_BASES, resolveScope } from './affected/scope.mjs';
+import { DEFAULT_BASES, gitPath, resolveScope } from './affected/scope.mjs';
 import { CHECK } from './affected/suites.generated.mjs';
 import { matchesFilters, readSuiteTrigger, SUITES } from './affected/suites.mjs';
 import { readWorkspace } from './affected/workspace.mjs';
@@ -88,6 +90,7 @@ export function parseArgs(argv, env = process.env) {
 		noBail: false,
 		json: false,
 		list: false,
+		preCommit: false,
 		skipCheck: false,
 		keepGoing: false,
 		retryFailed: false,
@@ -103,6 +106,7 @@ export function parseArgs(argv, env = process.env) {
 		else if (arg === '--json') options.json = true;
 		else if (arg === '--no-bail') options.noBail = true;
 		else if (arg === '--list') options.list = true;
+		else if (arg === '--pre-commit') options.preCommit = true;
 		else if (arg === '--skip-check') options.skipCheck = true;
 		else if (arg === '--keep-going') options.keepGoing = true;
 		else if (arg === '--retry-failed') options.retryFailed = true;
@@ -608,22 +612,156 @@ function runRatchets(scope) {
 	});
 }
 
+/**
+ * Resolves the scope for `lefthook`'s pre-commit `typecheck` hook. Outside a merge, only staged
+ * `*.ts` files trigger typecheck (retaining the ordinary commit filter). During an open merge
+ * (`MERGE_HEAD` exists):
+ * - Ancestry is checked only against the first resolvable configured base (`origin/main`, else
+ *   `main`), matching `mergeBase` in `scope.mjs` so an unpublished local `main` never masks
+ *   `origin/main`.
+ * - When `MERGE_HEAD` is an ancestor of that base, it has already passed CI, so all staged files
+ *   differing from `MERGE_HEAD` (any extension) are scoped — a `scripts/`-only branch no longer
+ *   typechecks every package `origin/main` changed, while a branch with committed TS edits still
+ *   typechecks even when `origin/main` changed only `tsconfig.json` (#3228).
+ * - Whenever packages are still selected during any open merge, `buildFirst` is true so stale
+ *   `dist/` from the merged side is built before `typecheck` runs.
+ */
+export function resolvePreCommitScope({
+	root: dir = root,
+	all = false,
+	bases = DEFAULT_BASES,
+	files,
+	git: runGit = git,
+} = {}) {
+	const rev = (ref) => {
+		try {
+			return runGit(['rev-parse', '-q', '--verify', `${ref}^{commit}`]).trim();
+		} catch {
+			return null;
+		}
+	};
+	const mergeHead = rev('MERGE_HEAD');
+	if (!mergeHead) {
+		const tsFiles = Array.isArray(files) ? files.filter((file) => file.endsWith('.ts')) : files;
+		return {
+			scope: resolveScope({ root: dir, all, bases, files: tsFiles, git: runGit }),
+			mergeHead: null,
+			mergeOfBase: false,
+			buildFirst: false,
+		};
+	}
+	const baseRef = bases.find((ref) => rev(ref) !== null);
+	let mergeOfBase = false;
+	if (baseRef) {
+		try {
+			runGit(['merge-base', '--is-ancestor', mergeHead, baseRef]);
+			mergeOfBase = true;
+		} catch {
+			mergeOfBase = false;
+		}
+	}
+	if (mergeOfBase) {
+		const mergeFiles = runGit(['diff', '--cached', '--name-only', '--no-renames', 'MERGE_HEAD'])
+			.split('\n')
+			.filter(Boolean)
+			.map(gitPath);
+		const scope = resolveScope({
+			root: dir,
+			all,
+			bases,
+			files: mergeFiles,
+			filesBase: 'MERGE_HEAD',
+			git: runGit,
+		});
+		return { scope, mergeHead, mergeOfBase: true, buildFirst: true };
+	}
+	const scope = resolveScope({ root: dir, all, bases, files, git: runGit });
+	return { scope, mergeHead, mergeOfBase: false, buildFirst: true };
+}
+
+function lockfileStaged(runGit) {
+	try {
+		runGit(['diff', '--cached', '--quiet', 'HEAD', '--', 'pnpm-lock.yaml']);
+		return false;
+	} catch {
+		return true;
+	}
+}
+
+/**
+ * Runs a workspace package script over `scope`, honoring pre-commit merge pre-build and lockfile
+ * failure hints (#3228). Injectable `runPnpm` / `runGit` / `log` keep the entry point testable.
+ */
+export function runAffectedScript({
+	scope,
+	script,
+	options = {},
+	preCommit = null,
+	root: dir = root,
+	git: runGit = git,
+	runPnpm = (args) => execFileSync('pnpm', args, { cwd: dir, stdio: 'inherit', shell: windows }),
+	log = (line) => console.error(line),
+}) {
+	const args = pnpmArgs(scope, script, options);
+	const selected = script === 'build' ? scope.build : scope.affected;
+	if (preCommit?.mergeOfBase && !args) {
+		log(
+			`[affected] ${script} (merge of ${preCommit.mergeHead.slice(0, 12)}): no packages affected beyond MERGE_HEAD`
+		);
+		return false;
+	}
+	log(`[affected] ${script}: ${describeRun(scope, selected)}`);
+	if (!args) return false;
+	try {
+		if (preCommit?.buildFirst && script === 'typecheck') {
+			const buildArgs = pnpmArgs(scope, 'build', {
+				noBail: options.noBail,
+				concurrency: options.concurrency,
+			});
+			if (buildArgs) {
+				log(`[affected] build (merge dependencies): ${describeRun(scope, scope.build)}`);
+				runPnpm(buildArgs);
+			}
+		}
+		runPnpm(args);
+	} catch (error) {
+		if (preCommit?.mergeHead && lockfileStaged(runGit)) {
+			log(
+				'[affected] pnpm-lock.yaml changed in this merge: run pnpm install --frozen-lockfile first'
+			);
+		}
+		throw error;
+	}
+	return true;
+}
+
 async function main(argv) {
 	const options = parseArgs(argv);
 	// The lefthook steps diff the branch themselves; a narrower --files scope would disagree.
 	if (
-		options.files &&
+		(options.files || options.preCommit) &&
 		(options.command === 'check' || (options.command === 'verify' && !options.list))
 	)
 		throw new Error(
 			`${options.command} uses the branch diff; --files is for list, run, gate and verify --list`
 		);
-	const scope = resolveScope({
-		root,
-		all: options.all,
-		bases: options.bases,
-		files: options.files,
-	});
+	const preCommit = options.preCommit
+		? resolvePreCommitScope({
+				root,
+				all: options.all,
+				bases: options.bases,
+				files: options.files,
+				git,
+			})
+		: null;
+	const scope = preCommit
+		? preCommit.scope
+		: resolveScope({
+				root,
+				all: options.all,
+				bases: options.bases,
+				files: options.files,
+			});
 	switch (options.command) {
 		case 'list': {
 			if (!options.json) {
@@ -640,11 +778,7 @@ async function main(argv) {
 		case 'run': {
 			const [script] = options.positional;
 			if (!script) throw new Error('run needs a package script name');
-			const args = pnpmArgs(scope, script, options);
-			const selected = script === 'build' ? scope.build : scope.affected;
-			console.error(`[affected] ${script}: ${describeRun(scope, selected)}`);
-			if (!args) return;
-			execFileSync('pnpm', args, { cwd: root, stdio: 'inherit', shell: windows });
+			if (!runAffectedScript({ scope, script, options, preCommit })) return;
 			// The coverage floors live in the ratchets config, not in Vitest's thresholds, so the
 			// run that wrote the reports grades them, over the same scope (#2831).
 			if (script === 'test' && options.passthrough.includes('--coverage')) runRatchets(scope);

@@ -35,8 +35,10 @@
  * endpoint or with a method the patterns do not name, a GraphQL mutation named without `mutation`,
  * `gh api graphql` or its `(input:` beside it, a regular expression literal that follows a keyword
  * such as `return`, which reads as a division, a tracked link whose target is missing, which
- * is skipped like a file deleted from the working tree, and a `gh repo sync` flag value whose
- * spaces sit inside backticks or an escaped quote inside double quotes (`"a\"b c"`).
+ * is skipped like a file deleted from the working tree, a flag split across partial quotes
+ * (`-"X"`), substitutions nested past two levels or with backticks inside an odd-backtick span,
+ * and a `gh repo sync` flag value whose spaces sit inside backticks or an escaped quote inside
+ * double quotes (`"a\"b c"`).
  *
  * Usage: node scripts/check-process.mjs [--manifest <path>]
  *   (paths resolve from the cwd, which is the repository's root; the manifest defaults to AFD's)
@@ -59,12 +61,17 @@ const COMMAND = '(?:\\\\\\n|[^\\n;&|`])*';
 const SPACE = '(?:[^\\S\\n]|\\\\\\n)';
 /** The space between two arguments. */
 const GAP = `${SPACE}+`;
-/** A method flag before its value: `-X GET`, `-XGET`, `-X=GET`, `--method GET`, `--method=GET`. */
-const METHOD = `${SPACE}(?:-X|--method\\b)${SPACE}*(?:=${SPACE}*)?`;
-/** A method flag, wherever its value is. */
-const METHOD_FLAG = `${SPACE}(?:-X|--method\\b)`;
-/** A write method after its flag, quoted or not. */
-const WRITE_METHOD = `${METHOD}(?:\\\\?["'])?(?:[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])\\b`;
+/** A quote around a flag or value, plain or JSON-escaped. */
+const QUOTE = `(?:\\\\?["'])`;
+/** A method flag before its value: `-X GET`, `-XGET`, `-X=GET`, `"-X" GET`, `'--method' GET`. */
+const METHOD = `${SPACE}${QUOTE}?(?:-X|--method\\b)${QUOTE}?${SPACE}*(?:=${QUOTE}?${SPACE}*)?`;
+/** A method flag, bare or quoted (`-X`, `"-X"`, `'--method'`), wherever its value is. */
+const METHOD_FLAG = `${SPACE}${QUOTE}?(?:-X|--method\\b)`;
+/**
+ * A write method flag and its value, bare or quoted (`-X POST`, `"-X" PATCH`, `'--method' PATCH`,
+ * `"--method=PATCH"`, `"-XPATCH"`, `-X 'PUT'`).
+ */
+const WRITE_METHOD = `${METHOD}${QUOTE}?(?:[Pp][Oo][Ss][Tt]|[Pp][Aa][Tt][Cc][Hh]|[Pp][Uu][Tt]|[Dd][Ee][Ll][Ee][Tt][Ee])\\b`;
 /** A field or an input file, which makes gh send a POST: `-f k=v`, `-fk=v`, `--field=k=v`. */
 const FIELD = `${SPACE}(?:(?:-[fF]|--field|--raw-field|--input)[\\s=]|-[fF][^\\s;&|\`=]+=)`;
 /**
@@ -74,10 +81,19 @@ const FIELD = `${SPACE}(?:(?:-[fF]|--field|--raw-field|--input)[\\s=]|-[fF][^\\s
  * and a run of these cannot backtrack exponentially.
  */
 const QUOTED = `"[^"\\n\`]*"|'[^'\\n\`]*'|"(?![^"\\n\`]*")|'(?![^'\\n\`]*')`;
-/** A substitution after its `$`: `$(git branch --show-current)`, `${{ inputs.branch }}`. */
-const SUBSTITUTION = `\\((?:[^()\\n\`]|\\([^()\\n\`]*\\))*\\)|\\{\\{[^{}$\\n\`]*\\}\\}`;
+/** A substitution after its `$`: `$(git branch --show-current)`, `${{ inputs.branch }}`, `${x:-a;b}`. */
+const SUBSTITUTION = `\\((?:[^()\\n\`]|\\([^()\\n\`]*\\))*\\)|\\{\\{[^{}$\\n\`]*\\}\\}|\\{[^{}\\n\`]*\\}`;
 /** A substitution, read as one piece, or a `$` that starts none, read as a character. */
 const DOLLAR = `\\$(?:${SUBSTITUTION})|\\$(?!${SUBSTITUTION})`;
+/**
+ * A shell backtick substitution, read as one piece when not inside a single-backtick span. Only
+ * lone backticks wrapping non-empty text match, so double-backtick Markdown closes (` `` `) stop it.
+ */
+const BACKTICK = '(?<!`)`[^`\\n]+`(?!`)';
+/** Text containing no unescaped lone single backtick (multi-backtick runs like `` or ``` stay whole). */
+const NON_LONE_BT = '(?:[^`\\\\]|\\\\[`\\\\]|\\\\(?![`\\\\])|`{2,}(?!`))*';
+/** An unescaped lone single backtick; paired with NON_LONE_BT to partition every prefix disjointly. */
+const LONE_BT = '`(?!`)';
 /**
  * One argument whose quoted parts and substitutions may hold spaces: `"$(git branch
  * --show-current)"`, `${{ inputs.branch }}`, `-b'a b'c`. As JSON or JavaScript reads it, `\"` is a
@@ -87,10 +103,13 @@ const VALUE = `(?:${QUOTED}|${DOLLAR}|[^\\s;&|\`"'$])+`;
 /** The same, as the shell reads it: a backslash escapes the character after it (`it\'s`). */
 const SHELL_VALUE = `(?:\\\\[^\\n]|${QUOTED}|${DOLLAR}|[^\\s;&|\`"'$\\\\])+`;
 /**
- * The rest of a shell command, reading each quoted string as one piece, so that a method flag or
- * a `;`, `&` or `|` inside a field's value (`-f body="see -X GET | here"`) is not the call's.
+ * The rest of a shell command, reading each quoted string and `$(…)` / `${…}` substitution as one
+ * piece, so that a method flag or a `;`, `&` or `|` inside a field's value (`-f body="see -X GET |
+ * here"`) or substitution (`-f q=$(a;b)`) does not hide or split the call.
  */
-const ARGS = `(?:\\\\\\n|${QUOTED}|[^\\n;&|\`"'])*`;
+const ARGS = `(?:\\\\\\n|${QUOTED}|${DOLLAR}|[^\\n;&|\`"'$])*`;
+/** The same, also reading paired lone-backtick substitutions (`` `cmd` ``) outside a single-backtick span. */
+const ARGS_BACKTICK = `(?:\\\\\\n|${QUOTED}|${DOLLAR}|${BACKTICK}|[^\\n;&|\`"'$])*`;
 
 /**
  * `gh repo sync` with a repository, reading each flag's value as `value` does. `=` after a short
@@ -100,12 +119,17 @@ const repoSync = (value) =>
 	`\\bgh[\\s\\\\]+repo[\\s\\\\]+sync\\b(?:${GAP}(?:(?:-[bs](?:${GAP}|=|(?![=\\s]))|--(?:branch|source)(?:${GAP}|=))${value}|(?:-[bs]|--(?:branch|source))=(?![^\\s;&|\`]))|${GAP}(?!-[bs]|--(?:branch|source)(?![\\w-]))-[\\w-]+(?:=${value})?)*${GAP}(?:\\\\?["'$%]|[\\w.:@][\\w.:@-]*/)[^\\s;&|\`]*`;
 
 /**
- * The call's last method flag is `GET`, reading the rest of the command as `rest` does. A `GET`
- * that ends a field's quoted value (`-f body="use -X GET"`) is not a flag. `group` names the
- * quote, since one pattern asks this twice.
+ * The call's last method flag is `GET`, reading the rest of the command as `rest` does. Accepts
+ * bare or quoted flag names (`-X GET`, `"--method" GET`, `"--method=GET"`, `"-XGET"`), while a
+ * `GET` that ends a field's quoted value (`-f body="use -X GET"`) is still not a flag. `group`
+ * names the quote groups, since one pattern asks this twice.
  */
 const lastGet = (rest, group) =>
-	`${rest}${METHOD}(?<${group}>\\\\?["'])?[Gg][Ee][Tt]\\k<${group}>(?![^\\s;&|\`])(?!${rest}${METHOD_FLAG})`;
+	`${rest}${SPACE}(?:(?:(?<${group}f>\\\\?["'])(?:-X|--method\\b)\\k<${group}f>|(?:-X|--method\\b))${SPACE}*(?:=${SPACE}*)?(?<${group}>\\\\?["'])?[Gg][Ee][Tt]\\k<${group}>|(?<${group}w>\\\\?["'])(?:-X|--method\\b)=?[Gg][Ee][Tt]\\k<${group}w>)(?![^\\s;&|\`])(?!${rest}${METHOD_FLAG})`;
+
+/** A `gh api` write pattern reading quoted strings and substitutions as `args` does. */
+const ghApi = (args) =>
+	`\\bgh[\\s\\\\]+api\\b(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(args, 'r')}))(?=(?:${COMMAND}|${args})/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=(?:${COMMAND}|${args})(?:${WRITE_METHOD}|${FIELD}))${args}`;
 
 /**
  * The GitHub writes the gateway serves, as text: the CLI's (`gh issue edit`, with `--repo`, any
@@ -136,7 +160,12 @@ export const DOOR_PATTERNS = [
 	// its `GET` (`"gh api ... -X GET"`) is refused, as is a `GET` call whose quoted value names a
 	// later method flag: loud misses, where the other way round would be silent ones. A write
 	// method or field is looked for both ways too, so that one hidden either way is still refused.
-	`\\bgh[\\s\\\\]+api\\b(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(ARGS, 'r')}))(?=${COMMAND}/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=(?:${COMMAND}|${ARGS})(?:${WRITE_METHOD}|${FIELD}))${COMMAND}`,
+	// Track unescaped lone single backticks across lines (multi-backtick runs like `` or ``` stay
+	// whole): an even count before `gh api` means it is outside a single-backtick Markdown code span
+	// or JS template literal, so paired lone backticks (`cmd`) are read as shell substitutions while
+	// double-backtick closes (``) stop the scan; an odd count means the next lone backtick closes it.
+	`(?<=^${NON_LONE_BT}(?:${LONE_BT}${NON_LONE_BT}${LONE_BT}${NON_LONE_BT})*)${ghApi(ARGS_BACKTICK)}`,
+	`(?<=^${NON_LONE_BT}(?:${LONE_BT}${NON_LONE_BT}${LONE_BT}${NON_LONE_BT})*${LONE_BT}${NON_LONE_BT})${ghApi(ARGS)}`,
 	'(?:\\bmutation\\b|\\bgh[\\s\\\\]+api[\\s\\\\]+graphql\\b)(?:\\\\\\n|[^\\n])*\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\b|\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\s*\\(\\s*input\\s*:',
 ];
 

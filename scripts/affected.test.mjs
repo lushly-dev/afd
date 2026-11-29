@@ -18,6 +18,8 @@ import {
 	planSuites,
 	pnpmArgs,
 	preflightRustVerify,
+	resolvePreCommitScope,
+	runAffectedScript,
 	stepExecution,
 	suiteRemoteOnly,
 	workflowTrigger,
@@ -1645,4 +1647,214 @@ test('scripts/affected.mjs and its local imports use only node: built-ins so que
 		}
 	}
 	assert.deepEqual(external, []);
+});
+
+test('resolvePreCommitScope scopes an open base merge to staged changes vs MERGE_HEAD (#3228)', (t) => {
+	assert.equal(parseArgs(['run', 'typecheck', '--pre-commit', '--files', 'a.ts']).preCommit, true);
+	assert.equal(parseArgs(['run', 'typecheck', '--files', 'a.ts']).preCommit, false);
+
+	const { root, write } = fixture(t);
+	const cleanEnv = Object.fromEntries(
+		Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))
+	);
+	const git = (args) =>
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
+			cwd: root,
+			encoding: 'utf8',
+			env: cleanEnv,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+	write('scripts/tool.mjs', 'base\n');
+	write('packages/core/src/a.ts', 'export const a = 1;\n');
+	write('packages/server/src/b.ts', 'export const b = 1;\n');
+	write('packages/cli/src/c.ts', 'export const c = 1;\n');
+	write('foundations/violet/packages/core/src/v.ts', 'export const v = 1;\n');
+	git(['init', '-q', '-b', 'main']);
+	git(['add', '-A']);
+	git(['commit', '-q', '-m', 'base']);
+
+	// Branch only edits scripts/tool.mjs; main edits scripts/tool.mjs + TS packages.
+	git(['checkout', '-q', '-b', 'scripts-only']);
+	write('scripts/tool.mjs', 'branch\n');
+	git(['add', '-A']);
+	git(['commit', '-q', '-m', 'branch edits script']);
+
+	git(['checkout', '-q', 'main']);
+	write('scripts/tool.mjs', 'main\n');
+	write('packages/core/src/a.ts', 'export const a = 2;\n');
+	write('foundations/violet/packages/core/src/v.ts', 'export const v = 2;\n');
+	git(['add', '-A']);
+	git(['commit', '-q', '-m', 'main edits script and packages']);
+	const mainSha = git(['rev-parse', 'main']).trim();
+	git(['update-ref', 'refs/remotes/origin/main', mainSha]);
+
+	// Outside a merge: filters passed files to *.ts (retaining ordinary pre-commit behavior) and does not pre-build.
+	git(['checkout', '-q', 'scripts-only']);
+	const normal = resolvePreCommitScope({
+		root,
+		files: ['packages/core/src/a.ts', 'foundations/violet/packages/core/README.md'],
+		git,
+	});
+	assert.equal(normal.mergeHead, null);
+	assert.equal(normal.mergeOfBase, false);
+	assert.equal(normal.buildFirst, false);
+	assert.deepEqual(normal.scope.affected, ['@x/cli', '@x/core', '@x/server']);
+	const normalNonTs = resolvePreCommitScope({
+		root,
+		files: ['packages/core/package.json', 'tsconfig.json'],
+		git,
+	});
+	assert.deepEqual(normalNonTs.scope.affected, []);
+
+	// Open merge of origin/main on a scripts-only branch: staged files contain main's TS edits,
+	// so naive resolveScope selects 5 packages, while --pre-commit selects 0.
+	assert.throws(() => git(['merge', '--no-edit', 'origin/main']));
+	write('scripts/tool.mjs', 'resolved\n');
+	git(['add', 'scripts/tool.mjs']);
+	const stagedTs = git(['diff', '--cached', '--name-only', 'HEAD'])
+		.split('\n')
+		.filter((f) => f.endsWith('.ts'));
+	assert.ok(stagedTs.includes('packages/core/src/a.ts'));
+	assert.ok(resolveScope({ root, files: stagedTs, git }).affected.length > 0);
+	const mergedScriptsOnly = resolvePreCommitScope({ root, files: stagedTs, git });
+	assert.equal(mergedScriptsOnly.mergeHead, mainSha);
+	assert.equal(mergedScriptsOnly.mergeOfBase, true);
+	assert.equal(mergedScriptsOnly.buildFirst, true);
+	assert.deepEqual(mergedScriptsOnly.scope.affected, []);
+	git(['merge', '--abort']);
+
+	// Branch touching packages/cli merging origin/main: selects only @x/cli (not unrelated Violet),
+	// includes its build dependencies (@x/core, @x/server, @x/cli), and requests buildFirst.
+	// Also verifies a branch with committed TS edits merging a non-TS upstream change (tsconfig.json)
+	// still selects @x/cli because lefthook invokes --pre-commit without a *.ts glob filter.
+	git(['checkout', '-q', '-b', 'ts-branch', 'main~1']);
+	write('scripts/tool.mjs', 'ts-branch\n');
+	write('packages/cli/src/c.ts', 'export const c = 2;\n');
+	git(['add', '-A']);
+	git(['commit', '-q', '-m', 'branch edits cli']);
+	assert.throws(() => git(['merge', '--no-edit', 'origin/main']));
+	write('scripts/tool.mjs', 'resolved\n');
+	git(['add', 'scripts/tool.mjs']);
+	const mergedTs = resolvePreCommitScope({ root, files: ['tsconfig.json'], git });
+	assert.equal(mergedTs.mergeOfBase, true);
+	assert.equal(mergedTs.buildFirst, true);
+	assert.deepEqual(mergedTs.scope.affected, ['@x/cli']);
+	assert.deepEqual(mergedTs.scope.build, ['@x/cli', '@x/core', '@x/server']);
+	git(['merge', '--abort']);
+
+	// Divergent unpublished local `main` must NOT qualify as a verified base when `origin/main`
+	// exists and does not contain MERGE_HEAD.
+	git(['checkout', '-q', '-b', 'topic', 'main~1']);
+	write('scripts/tool.mjs', 'topic\n');
+	write('foundations/violet/packages/core/src/v.ts', 'export const v = 9;\n');
+	git(['add', '-A']);
+	git(['commit', '-q', '-m', 'topic edits violet']);
+	const topicSha = git(['rev-parse', 'topic']).trim();
+	// Point local `main` at topic while `origin/main` stays at mainSha.
+	git(['branch', '-f', 'main', topicSha]);
+	git(['checkout', '-q', 'scripts-only']);
+	assert.throws(() => git(['merge', '--no-edit', 'topic']));
+	write('scripts/tool.mjs', 'resolved\n');
+	git(['add', 'scripts/tool.mjs']);
+	const mergedTopic = resolvePreCommitScope({
+		root,
+		files: ['foundations/violet/packages/core/src/v.ts'],
+		git,
+	});
+	assert.equal(mergedTopic.mergeOfBase, false);
+	assert.equal(mergedTopic.buildFirst, true);
+	assert.deepEqual(mergedTopic.scope.affected, ['@x/violet-core', '@x/violet-runtime']);
+	git(['merge', '--abort']);
+	git(['branch', '-f', 'main', mainSha]);
+});
+
+test('runAffectedScript handles empty base-merge, stale-dist buildFirst without passthrough leak, and lockfile hint (#3228)', (t) => {
+	const { root, write } = fixture(t);
+	const cleanEnv = Object.fromEntries(
+		Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))
+	);
+	const git = (args) =>
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], {
+			cwd: root,
+			encoding: 'utf8',
+			env: cleanEnv,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+	write('pnpm-lock.yaml', lockfile());
+	write('scripts/tool.mjs', 'base\n');
+	write('packages/core/src/a.ts', 'export const a = 1;\n');
+	write('packages/cli/src/c.ts', 'export const c = 1;\n');
+	git(['init', '-q', '-b', 'main']);
+	git(['add', '-A']);
+	git(['commit', '-q', '-m', 'base']);
+
+	// 1. Empty-scope base merge logs early return and never calls pnpm.
+	const emptyCalls = [];
+	const emptyLogs = [];
+	const emptyScope = resolveScope({ root, files: ['scripts/tool.mjs'], git });
+	runAffectedScript({
+		scope: emptyScope,
+		script: 'typecheck',
+		options: {},
+		preCommit: { mergeHead: 'abcdef1234567890', mergeOfBase: true, buildFirst: true },
+		root,
+		git,
+		runPnpm: (args) => emptyCalls.push(args),
+		log: (line) => emptyLogs.push(line),
+	});
+	assert.deepEqual(emptyCalls, []);
+	assert.match(emptyLogs.join('\n'), /no packages affected beyond MERGE_HEAD/);
+
+	// 2. Stale dist/ in an open merge: buildFirst runs build BEFORE typecheck (without passthrough flags),
+	// so typecheck succeeds only because build populated dist/.
+	const tsScope = resolveScope({ root, files: ['packages/cli/src/c.ts'], git });
+	let distBuilt = false;
+	const calls = [];
+	runAffectedScript({
+		scope: tsScope,
+		script: 'typecheck',
+		options: { passthrough: ['--pretty', 'false'] },
+		preCommit: { mergeHead: 'abcdef1234567890', mergeOfBase: true, buildFirst: true },
+		root,
+		git,
+		runPnpm: (args) => {
+			calls.push(args);
+			if (args.includes('build')) {
+				assert.ok(!args.includes('--pretty'), 'passthrough flags must not leak into build');
+				distBuilt = true;
+			} else if (args.includes('typecheck')) {
+				assert.ok(distBuilt, 'build must run before typecheck to refresh stale dist/');
+				assert.ok(args.includes('--pretty'));
+			}
+		},
+		log: () => {},
+	});
+	assert.equal(calls.length, 2);
+	assert.ok(calls[0].includes('build'));
+	assert.ok(calls[1].includes('typecheck'));
+
+	// 3. Failed typecheck during a merge with staged pnpm-lock.yaml emits the install hint.
+	write('pnpm-lock.yaml', lockfile({ zod: '4.7.0' }));
+	git(['add', 'pnpm-lock.yaml']);
+	const failLogs = [];
+	assert.throws(
+		() =>
+			runAffectedScript({
+				scope: tsScope,
+				script: 'typecheck',
+				options: {},
+				preCommit: { mergeHead: 'abcdef1234567890', mergeOfBase: true, buildFirst: true },
+				root,
+				git,
+				runPnpm: () => {
+					throw new Error('Cannot find module');
+				},
+				log: (line) => failLogs.push(line),
+			}),
+		/Cannot find module/
+	);
+	assert.match(
+		failLogs.join('\n'),
+		/pnpm-lock\.yaml changed in this merge: run pnpm install --frozen-lockfile first/
+	);
 });
