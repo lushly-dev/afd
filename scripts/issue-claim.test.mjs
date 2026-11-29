@@ -370,6 +370,48 @@ test('release restores the status the claim replaced', () => {
 	assert.deepEqual(w.labels(24), ['execution:bounded', 'status:deferred']);
 });
 
+test("releasing another session's stale claim restores the status it saved", () => {
+	const stale = (status) =>
+		claimBody(
+			{ branch: 'fleet/25', machine: 'random', session: 'thread-z' },
+			iso(NOW - HOUR),
+			status
+		);
+	// Released outright from another session: no claim of the caller's saved a status.
+	const w = world({
+		issues: { 25: { labels: [IN_PROGRESS], comments: [stale('status:deferred')] } },
+	});
+	assert.equal(run(['release', '25'], w.deps), 0);
+	assert.deepEqual(w.labels(25), ['status:deferred']);
+	assert.equal(standingClaims(w.store[25].comments).length, 0);
+
+	// Claimed over the stale claim first: the caller's claim saved no status of its own.
+	const v = world({
+		issues: { 26: { labels: [IN_PROGRESS], comments: [stale('status:deferred')] } },
+	});
+	assert.equal(run(['claim', '26'], v.deps), 0);
+	assert.equal(run(['release', '26'], v.deps), 0);
+	assert.deepEqual(v.labels(26), ['status:deferred']);
+
+	// A claim set that fails after taking over a stale claim puts the carried status back too.
+	const u = world({
+		issues: { 27: { labels: [IN_PROGRESS], comments: [stale('status:deferred')] }, 28: {} },
+		failOn: (args) => args[1] === 'comment' && args[2] === '28',
+	});
+	assert.equal(run(['claim', '27', '28'], u.deps), 1);
+	assert.deepEqual(u.labels(27), ['status:deferred']);
+
+	// Forcing off another session's live claim restores the status that holder saved.
+	const live = claimBody(
+		{ branch: 'fleet/29', machine: 'random', session: 'thread-z' },
+		iso(NOW + HOUR),
+		'status:deferred'
+	);
+	const f = world({ issues: { 29: { labels: [IN_PROGRESS], comments: [live] } } });
+	assert.equal(run(['release', '29', '--force'], f.deps), 0);
+	assert.deepEqual(f.labels(29), ['status:deferred']);
+});
+
 test('release clears only the claim label on a closed issue, once', () => {
 	const w = world({
 		issues: {

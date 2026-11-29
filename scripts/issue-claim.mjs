@@ -374,7 +374,13 @@ function runClaim(ctx, numbers) {
 			const statuses = issue.labels
 				.map((l) => l.name)
 				.filter((x) => x.startsWith('status:') && x !== IN_PROGRESS);
-			const status = (e.state === 'mine' && e.holder.status) || statuses[0] || null;
+			// Taking over a stale claim carries forward the status the latest one saved. An older
+			// claim's is not read: a claim saved with none (the factory's) replaced planned.
+			const status =
+				(e.state === 'mine' && e.holder.status) ||
+				statuses[0] ||
+				(e.state === 'stale' && e.holder?.status) ||
+				null;
 			step = { n, status, renewal: e.state === 'mine', commented: false };
 			// Label first: the factory refuses any labelled issue, so a cell stops seeing it as
 			// free before the claim comment lands.
@@ -444,12 +450,16 @@ function undo(ctx, steps, reason) {
  * stands, which is returned: the label is then that holder's and stays.
  */
 function release(ctx, n, reason, issue, also = []) {
-	const own = standingClaims(issue.comments ?? []).filter((c) => mineOf(c, ctx.me));
+	const standing = standingClaims(issue.comments ?? []);
+	const own = standing.filter((c) => mineOf(c, ctx.me));
 	const branches = new Set([ctx.me.branch, ...own.map((c) => c.branch), ...also]);
 	const beside = heldBeside(ctx, issue, branches);
 	if (!beside) {
+		// The latest status saved by a claim this ends: the caller's own, or the holder's when
+		// another session ends that holder's claim.
+		const ended = standing.filter((c) => branches.has(c.branch));
 		const profiled = issue.labels.some((l) => l.name.startsWith('execution:'));
-		const status = own.findLast((c) => c.status)?.status ?? (profiled ? PLANNED : TRIAGE);
+		const status = ended.findLast((c) => c.status)?.status ?? (profiled ? PLANNED : TRIAGE);
 		ctx.edit(n, status, [IN_PROGRESS]);
 	}
 	for (const branch of branches) ctx.comment(n, releaseBody(branch, reason));
