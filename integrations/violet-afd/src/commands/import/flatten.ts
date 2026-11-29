@@ -85,6 +85,7 @@ export function findDuplicateTokenIds(tokens: FlatToken[]): string[] {
  *
  * DTCG `$type` is inherited from the nearest group that sets it. Other `$`-prefixed
  * keys (`$schema`, `$extensions`, group `$description`) are not tokens and are skipped.
+ * Non-`$` child objects nested under a DTCG `$value` token are also flattened as child tokens.
  *
  * Output: [{ id: "color.primary", value: "#0078D4", metadata: { type: "color", category: "color" } }]
  */
@@ -114,6 +115,9 @@ function flattenTokenTree(
 				metadata: readDtcgMetadata(node, groupType),
 				...(reason !== undefined ? { reason } : {}),
 			});
+			// A DTCG token may also hold nested child tokens (e.g. `color.field.border` with
+			// child `focus`); flatten any non-`$` child objects instead of dropping them (#2698).
+			result.push(...flattenTokenTree(node, prefix, path, groupType));
 		} else if (isStyleDictionaryLeaf(node)) {
 			const reason = readDtcgReason(node);
 			result.push({

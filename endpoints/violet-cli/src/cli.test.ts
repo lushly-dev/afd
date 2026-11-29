@@ -16,10 +16,23 @@ import {
 	registry,
 } from '@lushly-dev/violet-afd';
 import { generateTools } from '@lushly-dev/violet-server';
+import chalk from 'chalk';
 import type { Command } from 'commander';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { closeDatabases, createCLI, parseSpecimenAssignment } from './cli.js';
+
+// Keep CLI output assertions deterministic in TTY shells and under FORCE_COLOR (#2668).
+let previousChalkLevel: typeof chalk.level;
+
+beforeAll(() => {
+	previousChalkLevel = chalk.level;
+	chalk.level = 0;
+});
+
+afterAll(() => {
+	chalk.level = previousChalkLevel;
+});
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CLI STRUCTURE TESTS
