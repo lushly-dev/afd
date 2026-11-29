@@ -847,9 +847,10 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   issues stay as written, by the owner's decision. `FACTORY_GATEWAY_URL` is set in `~/.zshenv`
   on the always-on Mac and the laptop; `gateway-status` answered through it on the always-on
   Mac.
-  - **Open:** `FACTORY_GATEWAY_URL` on the Windows machine; the old values stay in public git
-    history; the factory's host readiness refs on origin are still named after each machine
-    ([#3288](https://github.com/lushly-dev/afd/issues/3288)).
+  - **Open:** ~~`FACTORY_GATEWAY_URL` on the Windows machine~~ (done 2026-11-29: the owner set
+    it as a user variable, and the gateway answered through it from there); the old values stay
+    in public git history; the factory's host readiness refs on origin are still named after
+    each machine ([#3288](https://github.com/lushly-dev/afd/issues/3288)).
 
 ## Follow-ups not yet issues
 
