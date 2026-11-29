@@ -84,6 +84,20 @@ export async function validateScenario(
 		}
 	}
 
+	if (scenario.clock !== undefined) {
+		const validClock =
+			typeof scenario.clock === 'number'
+				? Number.isFinite(scenario.clock)
+				: typeof scenario.clock === 'string' &&
+					scenario.clock.trim() !== '' &&
+					Number.isFinite(Date.parse(scenario.clock));
+		if (!validClock) {
+			errors.push("'clock' must be a valid ISO timestamp string or finite epoch milliseconds");
+		}
+	}
+
+	const validActorKinds = new Set(['human', 'agent', 'service', 'script', 'test']);
+
 	// Validate each step
 	for (const [index, step] of (scenario.steps ?? []).entries()) {
 		const stepNum = index + 1;
@@ -92,10 +106,37 @@ export async function validateScenario(
 			errors.push(`Step ${stepNum}: Missing required field 'command'`);
 		}
 
+		if (step.actor !== undefined) {
+			const validActor =
+				typeof step.actor === 'string'
+					? validActorKinds.has(step.actor)
+					: typeof step.actor === 'object' &&
+						step.actor !== null &&
+						!Array.isArray(step.actor) &&
+						validActorKinds.has(step.actor.kind) &&
+						(step.actor.id === undefined || typeof step.actor.id === 'string') &&
+						(step.actor.label === undefined || typeof step.actor.label === 'string') &&
+						(step.actor.onBehalfOf === undefined || typeof step.actor.onBehalfOf === 'string');
+			if (!validActor) {
+				errors.push(`Step ${stepNum}: 'actor' must be a valid ActorKind or Actor object`);
+			}
+		}
+
+		if (
+			step.advanceClockMs !== undefined &&
+			!(
+				typeof step.advanceClockMs === 'number' &&
+				Number.isFinite(step.advanceClockMs) &&
+				step.advanceClockMs >= 0
+			)
+		) {
+			errors.push(`Step ${stepNum}: 'advanceClockMs' must be a non-negative number`);
+		}
+
 		if (!step.expect) {
 			warnings.push(`Step ${stepNum}: Missing 'expect' - step result won't be validated`);
 		} else {
-			for (const problem of findExpectationProblems(step.expect)) {
+			for (const problem of findExpectationProblems(step.expect, { allowStepReferences: true })) {
 				errors.push(`Step ${stepNum}: ${problem}`);
 			}
 		}
@@ -110,27 +151,32 @@ export async function validateScenario(
 				['follow.expect', step.follow.expect],
 				['follow.retry', step.follow.retry],
 			] as const) {
-				for (const problem of expectation ? findExpectationProblems(expectation) : []) {
+				for (const problem of expectation
+					? findExpectationProblems(expectation, { allowStepReferences: true })
+					: []) {
 					errors.push(`Step ${stepNum} '${field}': ${problem}`);
 				}
 			}
 		}
 
-		// Check for invalid step references, in the input and in what a follow supplies
-		if (step.input || step.follow?.input) {
-			const refs = JSON.stringify([step.input, step.follow?.input]).match(
-				/\$\{\{\s*steps\[(\d+)\]/g
-			);
-			if (refs) {
-				for (const ref of refs) {
-					const match = ref.match(/steps\[(\d+)\]/);
-					if (match?.[1]) {
-						const refIndex = parseInt(match[1], 10);
-						if (refIndex >= index) {
-							errors.push(
-								`Step ${stepNum}: Invalid reference to step ${refIndex} (can only reference earlier steps)`
-							);
-						}
+		// Check for invalid step references across input, expect and follow blocks
+		const serialized = JSON.stringify([
+			step.input,
+			step.expect,
+			step.follow?.input,
+			step.follow?.expect,
+			step.follow?.retry,
+		]);
+		const refs = serialized.match(/\$\{\{\s*steps\[(\d+)\]/g);
+		if (refs) {
+			for (const ref of refs) {
+				const match = ref.match(/steps\[(\d+)\]/);
+				if (match?.[1]) {
+					const refIndex = parseInt(match[1], 10);
+					if (refIndex >= index) {
+						errors.push(
+							`Step ${stepNum}: Invalid reference to step ${refIndex} (can only reference earlier steps)`
+						);
 					}
 				}
 			}

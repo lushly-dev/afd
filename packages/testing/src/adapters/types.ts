@@ -236,6 +236,25 @@ export interface AdapterContext {
 
 	/** Environment variables */
 	env?: Record<string, string>;
+
+	/** Optional hook for seeding `pluginRecords` directly into a host/store */
+	onPluginRecords?: (
+		pluginKey: string,
+		records: Record<string, unknown>[],
+		kind?: string
+	) => Promise<CommandResult<unknown> | AppliedCommand[] | undefined>;
+
+	/** Optional hook for seeding `collections` directly into a workspace */
+	onCollections?: (
+		collectionName: string,
+		collection: Record<string, unknown>
+	) => Promise<CommandResult<unknown> | AppliedCommand[] | undefined>;
+
+	/** Command name used by the generic adapter fallback for `pluginRecords` */
+	pluginRecordsCommand?: string;
+
+	/** Command name used by the generic adapter fallback for `collections` */
+	collectionsCommand?: string;
 }
 
 /**

@@ -11,7 +11,13 @@ import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ScenarioResult } from '../types/report.js';
 import { createStepError } from '../types/report.js';
 import type { Scenario, Step } from '../types/scenario.js';
-import { applyFixture, type FixtureData, loadFixture } from './fixture-loader.js';
+import {
+	applyFixture,
+	type CollectionSeedingHook,
+	type FixtureData,
+	loadFixture,
+	type PluginRecordSeedingHook,
+} from './fixture-loader.js';
 import {
 	type ExecutedStepResult,
 	type ExecuteScenarioOptions,
@@ -19,6 +25,7 @@ import {
 	runScenario,
 	type ScenarioHooks,
 	type SetupOutcome,
+	type StepExecutionContext,
 } from './scenario-runner.js';
 
 /**
@@ -77,6 +84,24 @@ export interface InProcessExecutorConfig extends ScenarioHooks {
 		appliedCommands: Array<{ command: string; input?: unknown }>,
 		warnings: string[]
 	) => void;
+
+	/** Optional hook for seeding `fixture.pluginRecords` directly */
+	onPluginRecords?: PluginRecordSeedingHook;
+
+	/** Optional hook for seeding `fixture.collections` directly */
+	onCollections?: CollectionSeedingHook;
+
+	/** Fallback command name for `fixture.pluginRecords` */
+	pluginRecordsCommand?: string;
+
+	/** Fallback command name for `fixture.collections` */
+	collectionsCommand?: string;
+
+	/**
+	 * Whether the handler honours per-step `actor` and `clock` (default: `true`).
+	 * Remote MCP adapters set this to `false` so scenarios declaring them fail closed.
+	 */
+	supportsActorAndClock?: boolean;
 }
 
 /**
@@ -86,6 +111,7 @@ export interface InProcessExecutorConfig extends ScenarioHooks {
  * Supports:
  * - Fixture loading and application (a failed fixture command fails the scenario)
  * - Step references (${{ steps[0].data.id }}); unresolved references are errors
+ * - Per-step `actor`, deterministic scenario `clock`, and `advanceClockMs`
  * - Scenario `timeout` and cancellation through `execute(scenario, { signal })`
  * - Dry run mode for validation without execution
  */
@@ -107,6 +133,11 @@ export class InProcessExecutor {
 			onScenarioStart: config.onScenarioStart,
 			onScenarioComplete: config.onScenarioComplete,
 			onFixtureLoaded: config.onFixtureLoaded,
+			onPluginRecords: config.onPluginRecords,
+			onCollections: config.onCollections,
+			pluginRecordsCommand: config.pluginRecordsCommand,
+			collectionsCommand: config.collectionsCommand,
+			supportsActorAndClock: config.supportsActorAndClock,
 		};
 	}
 
@@ -120,29 +151,39 @@ export class InProcessExecutor {
 			stopOnFailure: this.config.stopOnFailure ?? true,
 			dryRun: this.config.dryRun,
 			signal: options.signal,
+			clock: this.config.context?.clock,
+			actor: this.config.context?.actor ?? { kind: 'test' },
+			supportsActorAndClock: this.config.supportsActorAndClock,
 			beforeStep: this.config.beforeStep,
 			afterStep: this.config.afterStep,
 			onStepComplete: this.config.onStepComplete,
 			onScenarioStart: this.config.onScenarioStart,
 			onScenarioComplete: this.config.onScenarioComplete,
-			setup: fixture ? (signal) => this.setupFixture(scenario, signal) : undefined,
-			runStep: (step, stepId, signal) => this.runStep(step, stepId, signal),
+			setup: fixture
+				? (signal, setupContext) => this.setupFixture(scenario, signal, setupContext)
+				: undefined,
+			runStep: (step, stepId, signal, stepContext) =>
+				this.runStep(step, stepId, signal, stepContext),
 		});
 	}
 
 	private async runStep(
 		step: Step,
 		stepId: string,
-		signal: AbortSignal
+		signal: AbortSignal,
+		stepContext?: StepExecutionContext
 	): Promise<ExecutedStepResult> {
 		const startTime = Date.now();
 		let commandResult: CommandResult<unknown>;
+		const context: CommandContext = {
+			actor: { kind: 'test' },
+			...this.config.context,
+			...(stepContext?.actor !== undefined ? { actor: stepContext.actor } : {}),
+			...(stepContext?.clock !== undefined ? { clock: stepContext.clock } : {}),
+			signal,
+		};
 		try {
-			commandResult = await this.handler(step.command, step.input, {
-				actor: { kind: 'test' },
-				...this.config.context,
-				signal,
-			});
+			commandResult = await this.handler(step.command, step.input, context);
 		} catch (err) {
 			return {
 				stepId,
@@ -159,7 +200,11 @@ export class InProcessExecutor {
 	/**
 	 * Load the scenario's fixture and, unless this is a dry run, apply it.
 	 */
-	private async setupFixture(scenario: Scenario, signal: AbortSignal): Promise<SetupOutcome> {
+	private async setupFixture(
+		scenario: Scenario,
+		signal: AbortSignal,
+		setupContext?: StepExecutionContext
+	): Promise<SetupOutcome> {
 		if (!scenario.fixture) {
 			return {};
 		}
@@ -175,7 +220,18 @@ export class InProcessExecutor {
 			return {};
 		}
 
-		const applyResult = await applyFixture(loadResult.data, this.handler, { signal });
+		const applyResult = await applyFixture(loadResult.data, this.handler, {
+			signal,
+			...(setupContext?.clock !== undefined ? { clock: setupContext.clock } : {}),
+			...(this.config.onPluginRecords ? { onPluginRecords: this.config.onPluginRecords } : {}),
+			...(this.config.onCollections ? { onCollections: this.config.onCollections } : {}),
+			...(this.config.pluginRecordsCommand
+				? { pluginRecordsCommand: this.config.pluginRecordsCommand }
+				: {}),
+			...(this.config.collectionsCommand
+				? { collectionsCommand: this.config.collectionsCommand }
+				: {}),
+		});
 		const warnings = applyResult.warnings ?? [];
 		if (!applyResult.success) {
 			return { error: applyResult.error ?? 'Fixture failed to apply', warnings };

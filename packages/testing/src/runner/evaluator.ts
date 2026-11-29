@@ -75,7 +75,7 @@ export function evaluateResult(
 
 	// If expecting failure, check error assertions
 	if (!expected.success && expected.error) {
-		if (expected.error.code) {
+		if (expected.error.code !== undefined) {
 			const codeAssertion = evaluateAssertion(
 				'error.code',
 				(actual.error as Record<string, unknown> | undefined)?.code,
@@ -88,7 +88,7 @@ export function evaluateResult(
 			}
 		}
 
-		if (expected.error.message) {
+		if (expected.error.message !== undefined) {
 			const messageAssertion = evaluateAssertion(
 				'error.message',
 				(actual.error as Record<string, unknown> | undefined)?.message,
@@ -118,6 +118,22 @@ export function evaluateResult(
 			}
 		}
 
+		const expectedDetails = expected.error.details;
+		if (expectedDetails !== undefined) {
+			const actualDetails = (actual.error as Record<string, unknown> | undefined)?.details;
+			const detailsAssertions = isAssertionMatcher(expectedDetails, 'error.details')
+				? evaluateMatcherAssertions('error.details', actualDetails, expectedDetails)
+				: actualDetails == null
+					? [evaluateAssertion('error.details', actualDetails, true, 'exists')]
+					: evaluateDataAssertions(actualDetails, expectedDetails, 'error.details');
+			for (const assertion of detailsAssertions) {
+				assertions.push(assertion);
+				if (!assertion.passed) {
+					allPassed = false;
+				}
+			}
+		}
+
 		const expectedSuggestion = expected.error.suggestion;
 		if (expectedSuggestion !== undefined) {
 			const actualSuggestion = (actual.error as Record<string, unknown> | undefined)?.suggestion;
@@ -134,7 +150,7 @@ export function evaluateResult(
 	}
 
 	// Check reasoning assertion (if specified)
-	if (expected.reasoning) {
+	if (expected.reasoning !== undefined) {
 		const reasoningAssertion = evaluateAssertion(
 			'reasoning',
 			(actual as unknown as Record<string, unknown>).reasoning,
@@ -158,6 +174,21 @@ export function evaluateResult(
 		assertions.push(confidenceAssertion);
 		if (!confidenceAssertion.passed) {
 			allPassed = false;
+		}
+	}
+
+	// Check collection result fields (alternatives, warnings, sources)
+	const actualRecord = actual as unknown as Record<string, unknown>;
+	for (const field of ['alternatives', 'warnings', 'sources'] as const) {
+		const expectedCollection = expected[field];
+		if (expectedCollection !== undefined) {
+			const collectionAssertions = evaluateValue(field, actualRecord[field], expectedCollection);
+			for (const assertion of collectionAssertions) {
+				assertions.push(assertion);
+				if (!assertion.passed) {
+					allPassed = false;
+				}
+			}
 		}
 	}
 

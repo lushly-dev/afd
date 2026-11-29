@@ -29,7 +29,14 @@ import { printError, printInfo, printSuccess, printWarning } from '../output.js'
 import { sanitizeDeep, terminalText } from '../terminal.js';
 import { CLI_VERSION } from '../version.js';
 import { headerOption, transportOption } from './options.js';
+import {
+	evaluateScenarioCoverage,
+	evaluateScenarioValidation,
+	loadExpectedCommands,
+	parseFailUnder,
+} from './scenario-coverage.js';
 import { findScenarioFiles, SAMPLE_SCENARIO } from './scenario-files.js';
+import { collectSurfaceCommands } from './surface-commands.js';
 
 interface RunOptions extends ConnectFlags {
 	server?: string;
@@ -39,6 +46,22 @@ interface RunOptions extends ConnectFlags {
 	color: boolean;
 	stopOnFailure: boolean;
 	timeout: string;
+}
+
+interface ValidateScenarioOptions {
+	commands?: string;
+	requireCoverage?: boolean;
+	json?: boolean;
+}
+
+interface CoverageScenarioOptions extends ConnectFlags {
+	commands?: string;
+	server?: string;
+	transport?: CliTransport;
+	timeout: string;
+	json?: boolean;
+	failUnder?: string;
+	requireFull?: boolean;
 }
 
 /**
@@ -72,54 +95,43 @@ export function registerScenarioCommand(program: Command): void {
 	scenarioCmd
 		.command('validate <path>')
 		.description('Validate scenario files without running them')
-		.action(async (path: string) => {
-			const cwd = process.cwd();
-			const spinner = ora('Finding scenarios...').start();
+		.option(
+			'--commands <list-or-file>',
+			'Expected command names (comma-separated list or path to JSON/text file) for coverage checking'
+		)
+		.option(
+			'--require-coverage',
+			'Fail if any expected command is uncovered or any scenario references an unknown command'
+		)
+		.option('--json', 'Output validation results as JSON')
+		.action(async (path: string, options: ValidateScenarioOptions) => {
+			await validateScenariosCommand(path, options);
+		});
 
-			try {
-				const files = await findScenarioFiles(resolve(cwd, path));
-
-				if (files.length === 0) {
-					spinner.fail('No scenario files found');
-					process.exit(1);
-				}
-
-				spinner.text = `Validating ${files.length} scenario(s)...`;
-
-				let validCount = 0;
-				let invalidCount = 0;
-
-				for (const file of files) {
-					const result = await parseScenarioFile(file);
-					const relativePath = terminalText(relative(cwd, file));
-
-					if (result.success) {
-						validCount++;
-						console.log(chalk.green('✓'), relativePath);
-					} else {
-						invalidCount++;
-						console.log(chalk.red('✗'), relativePath);
-						console.log(chalk.dim(`  ${terminalText(result.error)}`));
-					}
-				}
-
-				spinner.stop();
-				console.log();
-
-				if (invalidCount > 0) {
-					printWarning(`${invalidCount} scenario(s) failed validation`);
-					process.exit(1);
-				} else {
-					printSuccess(`All ${validCount} scenario(s) are valid!`);
-				}
-			} catch (error) {
-				spinner.fail('Validation failed');
-				printError(
-					'Unexpected error during validation',
-					error instanceof Error ? error : undefined
-				);
-				process.exit(1);
-			}
+	// afd scenario coverage <path>
+	scenarioCmd
+		.command('coverage <path>')
+		.description('Analyze command coverage across scenario files')
+		.option(
+			'--commands <list-or-file>',
+			'Expected command names (comma-separated list or path to JSON/text file)'
+		)
+		.option('-s, --server <url>', 'MCP server URL to fetch the expected command list from')
+		.addOption(
+			transportOption(
+				'Transport type (default: sse for a /sse URL, http for a /message URL, streamable-http otherwise)'
+			)
+		)
+		.option('--timeout <ms>', 'Connection timeout in milliseconds when using --server', '30000')
+		.option('--json', 'Output coverage report as JSON')
+		.option('--fail-under <pct>', 'Exit non-zero if command coverage percentage is below <pct>')
+		.option(
+			'--require-full',
+			'Exit non-zero if any expected command is uncovered or any unknown command is referenced'
+		)
+		.addOption(headerOption())
+		.action(async (path: string, options: CoverageScenarioOptions) => {
+			await coverageScenariosCommand(path, options);
 		});
 
 	// afd scenario init
@@ -244,6 +256,7 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		// rest of a scenario after a failed step; --no-stop-on-failure only
 		// decides whether later scenarios still run.
 		const executor = new InProcessExecutor({
+			supportsActorAndClock: false,
 			handler: async (
 				command: string,
 				input?: Record<string, unknown>
@@ -330,6 +343,257 @@ async function runScenarios(path: string, options: RunOptions): Promise<void> {
 		spinner.fail('Scenario execution failed');
 		printError(
 			'Unexpected error during scenario execution',
+			error instanceof Error ? error : undefined
+		);
+		process.exit(1);
+	}
+}
+
+async function validateScenariosCommand(
+	path: string,
+	options: ValidateScenarioOptions
+): Promise<void> {
+	if (options.requireCoverage && !options.commands) {
+		printError('--require-coverage requires --commands <list-or-file>');
+		process.exit(1);
+		return;
+	}
+
+	const cwd = process.cwd();
+	const spinner = options.json ? null : ora('Validating scenarios...').start();
+
+	try {
+		const expectedCommands = options.commands
+			? await loadExpectedCommands(options.commands, cwd)
+			: undefined;
+
+		const summary = await evaluateScenarioValidation(path, {
+			cwd,
+			expectedCommands,
+			requireCoverage: options.requireCoverage,
+		});
+
+		spinner?.stop();
+
+		if (options.json) {
+			console.log(
+				JSON.stringify(
+					{
+						passed: summary.passed,
+						validCount: summary.validCount,
+						invalidCount: summary.invalidCount,
+						entries: summary.entries.map(({ path: entryPath, valid, errors }) => ({
+							path: entryPath,
+							valid,
+							errors,
+						})),
+						...(summary.coverage ? { coverage: summary.coverage } : {}),
+						failureReasons: summary.failureReasons,
+					},
+					null,
+					2
+				)
+			);
+			if (!summary.passed) {
+				process.exitCode = 1;
+			}
+			return;
+		}
+
+		if (summary.entries.length === 0) {
+			printError('No scenario files found');
+			process.exit(1);
+			return;
+		}
+
+		for (const entry of summary.entries) {
+			const relPath = terminalText(entry.path);
+			if (entry.valid) {
+				console.log(chalk.green('✓'), relPath);
+			} else {
+				console.log(chalk.red('✗'), relPath);
+				for (const err of entry.errors) {
+					console.log(chalk.dim(`  ${terminalText(err)}`));
+				}
+			}
+		}
+
+		if (summary.coverage) {
+			const cov = summary.coverage;
+			console.log();
+			console.log(
+				chalk.bold('Command Coverage:'),
+				`${cov.covered.length}/${cov.totalExpected} (${cov.coveragePercent}%) across ${cov.totalSteps} step(s)`
+			);
+			if (cov.uncovered.length > 0) {
+				printWarning(`Uncovered commands (${cov.uncovered.length}): ${cov.uncovered.join(', ')}`);
+			}
+			if (cov.unknown.length > 0) {
+				printWarning(
+					`Unknown commands referenced (${cov.unknown.length}): ${cov.unknown.join(', ')}`
+				);
+			}
+		}
+
+		console.log();
+		if (!summary.passed) {
+			for (const reason of summary.failureReasons) {
+				printWarning(terminalText(reason));
+			}
+			process.exit(1);
+		} else {
+			printSuccess(`All ${summary.validCount} scenario(s) are valid!`);
+		}
+	} catch (error) {
+		spinner?.fail('Validation failed');
+		printError(
+			error instanceof Error ? error.message : 'Unexpected error during validation',
+			error instanceof Error ? error : undefined
+		);
+		process.exit(1);
+	}
+}
+
+async function coverageScenariosCommand(
+	path: string,
+	options: CoverageScenarioOptions
+): Promise<void> {
+	if (options.commands && options.server) {
+		printError('Cannot combine --commands and --server; choose one source of expected commands.');
+		process.exit(1);
+		return;
+	}
+	if (
+		(options.failUnder !== undefined || options.requireFull) &&
+		!options.commands &&
+		!options.server
+	) {
+		printError(
+			'--fail-under and --require-full require --commands <list-or-file> or --server <url>.'
+		);
+		process.exit(1);
+		return;
+	}
+
+	let failUnder: number | undefined;
+	if (options.failUnder !== undefined) {
+		try {
+			failUnder = parseFailUnder(options.failUnder);
+		} catch (error) {
+			printError(error instanceof Error ? error.message : String(error));
+			process.exit(1);
+			return;
+		}
+	}
+
+	const headers = headersOrExit(options.header);
+	const cwd = process.cwd();
+	const spinner = options.json ? null : ora('Analyzing scenario coverage...').start();
+
+	try {
+		let expectedCommands: string[] | undefined;
+		let discoveryWarnings: string[] = [];
+		if (options.commands) {
+			expectedCommands = await loadExpectedCommands(options.commands, cwd);
+		} else if (options.server) {
+			if (spinner) spinner.text = 'Fetching command list from MCP server...';
+			const connected = await connectWithAuth({
+				url: options.server,
+				transport: options.transport ?? inferTransport(options.server),
+				timeout: Number.parseInt(options.timeout, 10),
+				autoReconnect: false,
+				headers,
+			});
+			const client = connected.client;
+			setClient(client);
+			try {
+				const tools = await client.refreshTools();
+				const surface = await collectSurfaceCommands(tools, client);
+				expectedCommands = surface.commands.map((c) => c.name);
+				discoveryWarnings = surface.warnings;
+			} finally {
+				await client.disconnect();
+				setClient(null);
+			}
+		}
+
+		const result = await evaluateScenarioCoverage(path, {
+			cwd,
+			expectedCommands,
+			failUnder,
+			requireFull: options.requireFull,
+			discoveryWarnings,
+		});
+
+		spinner?.stop();
+
+		if (options.json) {
+			console.log(JSON.stringify(result, null, 2));
+			if (!result.passed) {
+				process.exitCode = 1;
+			}
+			return;
+		}
+
+		if (discoveryWarnings.length > 0) {
+			for (const warning of discoveryWarnings) {
+				printWarning(terminalText(warning));
+			}
+		}
+
+		if (result.parseErrors.length > 0) {
+			for (const err of result.parseErrors) {
+				printWarning(`${terminalText(err.path)}: ${terminalText(err.error)}`);
+			}
+		}
+
+		const cov = result.coverage;
+		console.log(chalk.bold('Scenario Coverage Report'));
+		console.log(`  Scenarios: ${cov.totalScenarios}`);
+		console.log(`  Steps:     ${cov.totalSteps}`);
+		if (result.hasExpectedCommands) {
+			console.log(
+				`  Commands:  ${cov.covered.length}/${cov.totalExpected} covered (${cov.coveragePercent}%)`
+			);
+		} else {
+			console.log(`  Commands:  ${cov.commands.length} unique command(s) exercised`);
+		}
+
+		if (cov.commands.length > 0) {
+			console.log();
+			console.log(chalk.bold('Per-Command Step Counts:'));
+			for (const entry of cov.commands) {
+				const errFlag = entry.hasErrorTests ? chalk.dim(' (includes error tests)') : '';
+				console.log(
+					`  ${terminalText(entry.command)}: ${entry.stepCount} step(s) across ${entry.scenarioCount} scenario(s)${errFlag}`
+				);
+			}
+		}
+
+		if (result.hasExpectedCommands && cov.uncovered.length > 0) {
+			console.log();
+			printWarning(`Uncovered commands (${cov.uncovered.length}): ${cov.uncovered.join(', ')}`);
+		}
+		if (result.hasExpectedCommands && cov.unknown.length > 0) {
+			console.log();
+			printWarning(
+				`Unknown commands referenced (${cov.unknown.length}): ${cov.unknown.join(', ')}`
+			);
+		}
+
+		console.log();
+		if (!result.passed) {
+			for (const reason of result.failureReasons) {
+				printWarning(terminalText(reason));
+			}
+			process.exit(1);
+		} else {
+			printSuccess('Coverage check passed!');
+		}
+	} catch (error) {
+		spinner?.fail('Coverage analysis failed');
+		printError(
+			error instanceof Error ? error.message : 'Unexpected error during coverage analysis',
 			error instanceof Error ? error : undefined
 		);
 		process.exit(1);

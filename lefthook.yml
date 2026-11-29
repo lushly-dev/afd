@@ -93,6 +93,10 @@ pre-push-checks:
     doc-lines:
       run: node scripts/check-doc-lines.mjs
 
+    # Every tracked *.scenario.yaml under docs/ and endpoints/**/docs/ parses and validates cleanly (#2009).
+    doc-scenarios:
+      run: node scripts/check-doc-scenarios.mjs
+
     # Every relative Markdown link names a file that exists (#1257): moving a feature folder
     # between stages or importing files leaves links pointing nowhere.
     doc-links:
@@ -182,6 +186,10 @@ check:
     # docs/features/complete/merge-conflicts/ says why).
     doc-lines:
       run: node scripts/check-doc-lines.mjs
+
+    # Every tracked *.scenario.yaml under docs/ and endpoints/**/docs/ parses and validates cleanly (#2009).
+    doc-scenarios:
+      run: node scripts/check-doc-scenarios.mjs
 
     # Every relative Markdown link names a file that exists (#1257): moving a feature folder
     # between stages or importing files leaves links pointing nowhere.

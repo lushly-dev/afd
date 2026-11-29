@@ -95,10 +95,17 @@ export type {
 	AppliedCommand,
 	ApplyFixtureOptions,
 	ApplyFixtureResult,
+	CollectionEntrySeed,
+	CollectionFixture,
+	CollectionSeedingHook,
 	FixtureCommandHandler,
 	FixtureData,
 	LoadFixtureOptions,
 	LoadFixtureResult,
+	PluginRecordSeed,
+	PluginRecordSeedingHook,
+	PluginRecordsFixture,
+	WorkspaceCollectionsFixture,
 } from './runner/fixture-loader.js';
 export { applyFixture, loadFixture } from './runner/fixture-loader.js';
 // Reporter
@@ -116,20 +123,25 @@ export type {
 	RunConfig,
 	ScenarioHooks,
 	SetupOutcome,
+	StepExecutionContext,
 } from './runner/scenario-runner.js';
 export {
 	createTimeoutReason,
 	determineOutcome,
 	evaluateStep,
+	normalizeStepActor,
 	runScenario,
 } from './runner/scenario-runner.js';
 // Step references
 export {
 	getValueAtPath,
+	resolveExpectationReferences,
 	resolveStepReferences,
+	resolveStepReferencesInValue,
 	StepReferenceError,
 } from './runner/step-references.js';
 export {
+	type FindExpectationProblemsOptions,
 	findExpectationProblems,
 	InvalidExpectationError,
 	isAssertionMatcher,
@@ -160,11 +172,13 @@ export {
 export type {
 	AssertionMatcher,
 	AssertionValue,
+	CollectionExpectation,
 	Expectation,
 	FixtureConfig,
 	FollowExpectation,
 	Scenario,
 	Step,
+	StepActor,
 	Verification,
 } from './types/scenario.js';
 export { isScenario, UNSUPPORTED_SCENARIO_FIELDS } from './types/scenario.js';
@@ -227,6 +241,11 @@ export type {
 	ScenarioCoverageOutput,
 } from './commands/coverage.js';
 export { scenarioCoverage } from './commands/coverage.js';
+export type {
+	ScenarioCommandReference,
+	ScenarioCoverageCheckResult,
+} from './commands/coverage-check.js';
+export { checkScenarioCoverage } from './commands/coverage-check.js';
 export { formatCoverageMarkdown, formatCoverageTerminal } from './commands/coverage-format.js';
 // scenario-create
 export type {

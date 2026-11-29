@@ -65,6 +65,13 @@ export {
 	todoAdapter,
 } from './adapters/index.js';
 
+// Command coverage helper (browser-safe)
+export type {
+	ScenarioCommandReference,
+	ScenarioCoverageCheckResult,
+} from './commands/coverage-check.js';
+export { checkScenarioCoverage } from './commands/coverage-check.js';
+
 // Evaluator
 export type { EvaluationResult } from './runner/evaluator.js';
 export { evaluateResult } from './runner/evaluator.js';
@@ -74,8 +81,15 @@ export type {
 	AppliedCommand,
 	ApplyFixtureOptions,
 	ApplyFixtureResult,
+	CollectionEntrySeed,
+	CollectionFixture,
+	CollectionSeedingHook,
 	FixtureCommandHandler,
 	FixtureData,
+	PluginRecordSeed,
+	PluginRecordSeedingHook,
+	PluginRecordsFixture,
+	WorkspaceCollectionsFixture,
 } from './runner/fixture-applier.js';
 export { applyFixture } from './runner/fixture-applier.js';
 
@@ -87,23 +101,28 @@ export type {
 	RunConfig,
 	ScenarioHooks,
 	SetupOutcome,
+	StepExecutionContext,
 } from './runner/scenario-runner.js';
 export {
 	createTimeoutReason,
 	determineOutcome,
 	evaluateStep,
+	normalizeStepActor,
 	runScenario,
 } from './runner/scenario-runner.js';
 
 // Step references
 export {
 	getValueAtPath,
+	resolveExpectationReferences,
 	resolveStepReferences,
+	resolveStepReferencesInValue,
 	StepReferenceError,
 } from './runner/step-references.js';
 
 // Matchers
 export {
+	type FindExpectationProblemsOptions,
 	findExpectationProblems,
 	InvalidExpectationError,
 	isAssertionMatcher,
@@ -136,11 +155,13 @@ export {
 export type {
 	AssertionMatcher,
 	AssertionValue,
+	CollectionExpectation,
 	Expectation,
 	FixtureConfig,
 	FollowExpectation,
 	Scenario,
 	Step,
+	StepActor,
 	Verification,
 } from './types/scenario.js';
 export { isScenario, UNSUPPORTED_SCENARIO_FIELDS } from './types/scenario.js';

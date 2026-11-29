@@ -72,6 +72,7 @@ export class ScenarioExecutor {
 	async execute(scenario: Scenario, options: ExecuteScenarioOptions = {}): Promise<ScenarioResult> {
 		return runScenario(scenario, {
 			stopOnFailure: this.config.stopOnFailure ?? true,
+			supportsActorAndClock: false,
 			signal: options.signal,
 			beforeStep: this.config.beforeStep,
 			afterStep: this.config.afterStep,

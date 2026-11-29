@@ -6,7 +6,15 @@
  * scenario outcome all behave the same whichever way steps are executed.
  */
 
-import type { CommandResult, Recovery } from '@lushly-dev/afd-core';
+import type {
+	Actor,
+	ActorKind,
+	Clock,
+	ClockInstant,
+	CommandResult,
+	ManualClock,
+	Recovery,
+} from '@lushly-dev/afd-core';
 import { isCommandRecovery } from '@lushly-dev/afd-core/errors';
 import { InvalidExpectationError } from '../types/matchers.js';
 import type {
@@ -19,10 +27,20 @@ import type {
 	StepResult,
 } from '../types/report.js';
 import { createStepError } from '../types/report.js';
-import type { Expectation, FollowExpectation, Scenario, Step } from '../types/scenario.js';
+import type {
+	Expectation,
+	FollowExpectation,
+	Scenario,
+	Step,
+	StepActor,
+} from '../types/scenario.js';
 import { UNSUPPORTED_SCENARIO_FIELDS } from '../types/scenario.js';
 import { evaluateResult } from './evaluator.js';
-import { resolveStepReferences, StepReferenceError } from './step-references.js';
+import {
+	resolveExpectationReferences,
+	resolveStepReferences,
+	StepReferenceError,
+} from './step-references.js';
 
 // ============================================================================
 // Types
@@ -68,6 +86,14 @@ export interface ScenarioHooks {
 	onScenarioComplete?: (result: ScenarioResult) => void;
 }
 
+/** Per-step execution context (actor and clock) resolved by `runScenario`. */
+export interface StepExecutionContext {
+	/** Resolved actor for this step (from `step.actor` or `RunConfig.actor`). */
+	actor?: Actor;
+	/** Scenario clock (seeded from `scenario.clock`, `RunConfig.clock`, or `step.advanceClockMs`). */
+	clock?: Clock;
+}
+
 /** Result of preparing a scenario (fixture setup). */
 export interface SetupOutcome {
 	/** When set, setup failed and no step runs */
@@ -81,8 +107,96 @@ export interface RunConfig extends ScenarioHooks {
 	stopOnFailure: boolean;
 	dryRun?: boolean;
 	signal?: AbortSignal;
-	setup?: (signal: AbortSignal) => Promise<SetupOutcome>;
-	runStep: (step: Step, stepId: string, signal: AbortSignal) => Promise<ExecutedStepResult>;
+	/** Optional base clock (overridden when `scenario.clock` is declared). */
+	clock?: Clock;
+	/** Optional default actor when a step does not specify `step.actor`. */
+	actor?: Actor;
+	/**
+	 * Whether this executor can honour `scenario.clock`, `step.actor` and
+	 * `step.advanceClockMs` (default: `true`). Remote/subprocess transports set
+	 * this to `false` so scenarios declaring them fail closed before dispatch.
+	 */
+	supportsActorAndClock?: boolean;
+	setup?: (signal: AbortSignal, context?: StepExecutionContext) => Promise<SetupOutcome>;
+	runStep: (
+		step: Step,
+		stepId: string,
+		signal: AbortSignal,
+		context?: StepExecutionContext
+	) => Promise<ExecutedStepResult>;
+}
+
+const VALID_ACTOR_KINDS: ReadonlySet<string> = new Set<ActorKind>([
+	'human',
+	'agent',
+	'service',
+	'script',
+	'test',
+]);
+
+function toClockEpochMs(at: ClockInstant): number {
+	const ms = at instanceof Date ? at.getTime() : typeof at === 'string' ? Date.parse(at) : at;
+	if (!Number.isFinite(ms)) {
+		throw new RangeError(`Invalid clock instant: ${String(at)}`);
+	}
+	return ms;
+}
+
+function isValidClockInstant(value: unknown): value is string | number {
+	if (typeof value === 'number') return Number.isFinite(value);
+	if (typeof value === 'string') return value.trim() !== '' && Number.isFinite(Date.parse(value));
+	return false;
+}
+
+/** Browser-safe manual clock compatible with `@lushly-dev/afd-core`'s `ManualClock`. */
+function createScenarioClock(initial: string | number): ManualClock {
+	let current = toClockEpochMs(initial);
+	return {
+		now: () => current,
+		set(next: ClockInstant) {
+			current = toClockEpochMs(next);
+		},
+		advance(ms: number) {
+			if (!Number.isFinite(ms)) {
+				throw new RangeError(`Invalid clock advance: ${String(ms)}`);
+			}
+			current += ms;
+		},
+	};
+}
+
+function isManualClock(clock: Clock): clock is ManualClock {
+	return (
+		typeof (clock as Partial<ManualClock>).advance === 'function' &&
+		typeof (clock as Partial<ManualClock>).set === 'function'
+	);
+}
+
+/** Normalize a step's `actor` shorthand or object into a fresh `Actor` copy. */
+export function normalizeStepActor(actor: StepActor): Actor {
+	if (typeof actor === 'string') {
+		return { kind: actor };
+	}
+	return { ...actor };
+}
+
+function isValidStepActor(actor: unknown): actor is StepActor {
+	if (typeof actor === 'string') {
+		return VALID_ACTOR_KINDS.has(actor);
+	}
+	if (typeof actor !== 'object' || actor === null || Array.isArray(actor)) {
+		return false;
+	}
+	const obj = actor as Record<string, unknown>;
+	if (typeof obj.kind !== 'string' || !VALID_ACTOR_KINDS.has(obj.kind)) {
+		return false;
+	}
+	for (const key of ['id', 'label', 'onBehalfOf'] as const) {
+		if (obj[key] !== undefined && typeof obj[key] !== 'string') {
+			return false;
+		}
+	}
+	return true;
 }
 
 // ============================================================================
@@ -242,7 +356,8 @@ async function followRecovery(
 	stepId: string,
 	result: StepResult,
 	signal: AbortSignal,
-	config: RunConfig
+	config: RunConfig,
+	stepContext?: StepExecutionContext
 ): Promise<StepResult> {
 	const refusal = result.commandResult;
 	const recovery: unknown = refusal?.error?.recovery;
@@ -289,30 +404,43 @@ async function followRecovery(
 		);
 	}
 
+	const followActor = step.actor !== undefined ? { actor: step.actor } : {};
 	const calls: Step[] = [];
 	if (recovery.kind === 'call') {
 		calls.push({
 			command: recovery.command,
 			input: { ...recoveryInput, ...follow.input },
 			expect: follow.expect ?? SUCCEEDS,
+			...followActor,
 		});
 		if (recovery.thenRetry) {
-			calls.push({ command: step.command, input: step.input, expect: follow.retry ?? SUCCEEDS });
+			calls.push({
+				command: step.command,
+				input: step.input,
+				expect: follow.retry ?? SUCCEEDS,
+				...followActor,
+			});
 		}
 	} else if (recovery.kind === 'fix-input') {
 		calls.push({
 			command: step.command,
 			input: { ...step.input, ...recoveryInput, ...follow.input },
 			expect: follow.expect ?? SUCCEEDS,
+			...followActor,
 		});
 	} else {
-		calls.push({ command: step.command, input: step.input, expect: follow.expect ?? SUCCEEDS });
+		calls.push({
+			command: step.command,
+			input: step.input,
+			expect: follow.expect ?? SUCCEEDS,
+			...followActor,
+		});
 	}
 
 	const made: StepResult[] = [];
 	for (const [index, call] of calls.entries()) {
 		const outcome = await runWithAbort(
-			() => config.runStep(call, `${stepId}.follow.${index + 1}`, signal),
+			() => config.runStep(call, `${stepId}.follow.${index + 1}`, signal, stepContext),
 			signal
 		);
 		made.push(outcome);
@@ -448,7 +576,10 @@ function runWithAbort<T>(fn: () => Promise<T> | T, signal: AbortSignal): Promise
 /**
  * Report scenario fields the runner cannot honour instead of ignoring them.
  */
-function configurationError(scenario: Scenario): ScenarioError | undefined {
+function configurationError(
+	scenario: Scenario,
+	options: { supportsActorAndClock?: boolean } = {}
+): ScenarioError | undefined {
 	const declared: Record<string, unknown> = {
 		verify: scenario.verify,
 		isolation: scenario.isolation,
@@ -459,14 +590,88 @@ function configurationError(scenario: Scenario): ScenarioError | undefined {
 			return { type: 'unsupported', message };
 		}
 	}
-	const { timeout } = scenario;
+	const { timeout, clock } = scenario;
 	if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) {
 		return {
 			type: 'unsupported',
 			message: "'timeout' must be a positive number of milliseconds",
 		};
 	}
+	if (clock !== undefined && !isValidClockInstant(clock)) {
+		return {
+			type: 'unsupported',
+			message: "'clock' must be a valid ISO timestamp string or finite epoch milliseconds",
+		};
+	}
+	if (options.supportsActorAndClock === false && clock !== undefined) {
+		return {
+			type: 'unsupported',
+			message:
+				"Scenario declares 'clock', which this transport cannot apply; run with an in-process executor instead",
+		};
+	}
+	for (const [index, step] of (scenario.steps ?? []).entries()) {
+		const stepNum = index + 1;
+		if (step.actor !== undefined && !isValidStepActor(step.actor)) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} 'actor' must be a valid ActorKind or Actor object`,
+			};
+		}
+		if (options.supportsActorAndClock === false && step.actor !== undefined) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} declares 'actor', which this transport cannot apply; run with an in-process executor instead`,
+			};
+		}
+		if (
+			step.advanceClockMs !== undefined &&
+			!(
+				typeof step.advanceClockMs === 'number' &&
+				Number.isFinite(step.advanceClockMs) &&
+				step.advanceClockMs >= 0
+			)
+		) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} 'advanceClockMs' must be a non-negative number of milliseconds`,
+			};
+		}
+		if (options.supportsActorAndClock === false && step.advanceClockMs !== undefined) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} declares 'advanceClockMs', which this transport cannot apply; run with an in-process executor instead`,
+			};
+		}
+	}
 	return undefined;
+}
+
+/**
+ * Initialize the clock for a scenario run.
+ *
+ * - If `scenario.clock` is declared, creates a fresh `ManualClock` at that instant.
+ * - Else if any step advances the clock (`advanceClockMs`), uses `config.clock` when it is
+ *   already a `ManualClock`, or wraps its initial instant (or `Date.now()`) in a `ManualClock`.
+ * - Otherwise preserves `config.clock` verbatim (may be `undefined`).
+ */
+function initializeScenarioClock(
+	scenario: Scenario,
+	configuredClock: Clock | undefined
+): { clock?: Clock; mutable?: ManualClock } {
+	if (scenario.clock !== undefined) {
+		const mutable = createScenarioClock(scenario.clock);
+		return { clock: mutable, mutable };
+	}
+	const needsAdvance = (scenario.steps ?? []).some((step) => step.advanceClockMs !== undefined);
+	if (needsAdvance) {
+		if (configuredClock && isManualClock(configuredClock)) {
+			return { clock: configuredClock, mutable: configuredClock };
+		}
+		const mutable = createScenarioClock(configuredClock ? configuredClock.now() : Date.now());
+		return { clock: mutable, mutable };
+	}
+	return { clock: configuredClock };
 }
 
 async function executeStep(
@@ -474,25 +679,44 @@ async function executeStep(
 	stepId: string,
 	stepOutputs: ReadonlyArray<CommandResult<unknown>>,
 	signal: AbortSignal,
-	config: RunConfig
+	config: RunConfig,
+	stepContext?: StepExecutionContext
 ): Promise<StepResult> {
 	const startTime = Date.now();
 
 	let input: Record<string, unknown> | undefined;
-	let followInput: Record<string, unknown> | undefined;
+	let expect: Expectation;
+	let follow: FollowExpectation | undefined;
 	try {
 		input = resolveStepReferences(step.input, stepOutputs);
-		followInput = resolveStepReferences(step.follow?.input, stepOutputs);
+		expect = resolveExpectationReferences(step.expect, stepOutputs);
+		if (step.follow) {
+			const followInput = resolveStepReferences(step.follow.input, stepOutputs);
+			const followExpect = step.follow.expect
+				? resolveExpectationReferences(step.follow.expect, stepOutputs)
+				: undefined;
+			const followRetry = step.follow.retry
+				? resolveExpectationReferences(step.follow.retry, stepOutputs)
+				: undefined;
+			follow = {
+				...step.follow,
+				...(followInput !== undefined ? { input: followInput } : {}),
+				...(followExpect !== undefined ? { expect: followExpect } : {}),
+				...(followRetry !== undefined ? { retry: followRetry } : {}),
+			};
+		}
 	} catch (err) {
 		const type = err instanceof StepReferenceError ? 'reference_error' : 'unknown';
 		return errorStep(step, stepId, startTime, type, messageOf(err));
 	}
 
 	// Always pass a shallow copy so hooks or executors cannot mutate the parsed Scenario.
-	const resolvedStep: Step = input !== undefined ? { ...step, input } : { ...step };
-	if (step.follow && followInput !== undefined) {
-		resolvedStep.follow = { ...step.follow, input: followInput };
-	}
+	const resolvedStep: Step = {
+		...step,
+		...(input !== undefined ? { input } : {}),
+		expect,
+		...(follow !== undefined ? { follow } : {}),
+	};
 
 	const abortOrError = (
 		err: unknown,
@@ -528,7 +752,10 @@ async function executeStep(
 
 	let result: StepResult;
 	try {
-		result = await runWithAbort(() => config.runStep(resolvedStep, stepId, signal), signal);
+		result = await runWithAbort(
+			() => config.runStep(resolvedStep, stepId, signal, stepContext),
+			signal
+		);
 	} catch (err) {
 		if (signal.aborted) {
 			return abortOrError(err);
@@ -550,7 +777,8 @@ async function executeStep(
 				stepId,
 				result,
 				signal,
-				config
+				config,
+				stepContext
 			);
 		} catch (err) {
 			return abortOrError(err, result);
@@ -585,15 +813,28 @@ export async function runScenario(scenario: Scenario, config: RunConfig): Promis
 	let passedSteps = 0;
 	let failedSteps = 0;
 	let skippedSteps = 0;
-	let scenarioError = configurationError(scenario);
+	let scenarioError = configurationError(scenario, {
+		supportsActorAndClock: config.supportsActorAndClock,
+	});
 	let skipReason = scenarioError?.message;
 	let warnings: string[] | undefined;
+
+	const clockState = scenarioError
+		? { clock: config.clock }
+		: initializeScenarioClock(scenario, config.clock);
 
 	try {
 		if (!scenarioError && config.setup) {
 			const setupFn = config.setup;
+			const setupContext: StepExecutionContext | undefined =
+				clockState.clock !== undefined || config.actor !== undefined
+					? {
+							...(config.actor !== undefined ? { actor: { ...config.actor } } : {}),
+							...(clockState.clock !== undefined ? { clock: clockState.clock } : {}),
+						}
+					: undefined;
 			try {
-				const setup = await runWithAbort(() => setupFn(run.signal), run.signal);
+				const setup = await runWithAbort(() => setupFn(run.signal, setupContext), run.signal);
 				warnings = setup.warnings && setup.warnings.length > 0 ? setup.warnings : undefined;
 				if (setup.error) {
 					scenarioError = { type: 'fixture_failed', message: setup.error };
@@ -626,7 +867,23 @@ export async function runScenario(scenario: Scenario, config: RunConfig): Promis
 			} else if (config.dryRun) {
 				result = { stepId, command: step.command, outcome: 'pass', durationMs: 0, assertions: [] };
 			} else {
-				result = await executeStep(step, stepId, stepOutputs, run.signal, config);
+				if (step.advanceClockMs !== undefined && step.advanceClockMs > 0) {
+					clockState.mutable?.advance(step.advanceClockMs);
+				}
+				const stepActor =
+					step.actor !== undefined
+						? normalizeStepActor(step.actor)
+						: config.actor !== undefined
+							? { ...config.actor }
+							: undefined;
+				const stepContext: StepExecutionContext | undefined =
+					stepActor !== undefined || clockState.clock !== undefined
+						? {
+								...(stepActor !== undefined ? { actor: stepActor } : {}),
+								...(clockState.clock !== undefined ? { clock: clockState.clock } : {}),
+							}
+						: undefined;
+				result = await executeStep(step, stepId, stepOutputs, run.signal, config, stepContext);
 				if (run.signal.aborted) {
 					scenarioError = describeAbort(run.signal);
 					skipReason = scenarioError.message;
