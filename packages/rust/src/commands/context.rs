@@ -244,6 +244,10 @@ pub(crate) struct ServerCall {
     pub(crate) approver: Option<Arc<crate::approval::approver::ApproverCall>>,
     /// Where a task's progress goes ([`CommandContext::report_progress`]): only the server sets it.
     pub(crate) task_progress: Option<Arc<crate::cancellation::TaskProgress>>,
+    /// A task's input as validated before the task was recorded (`spec/tasks.md`): only the task
+    /// runner sets it, and the registry takes it once, for the task's own command, in place of
+    /// validating the input again, so the command runs on the value its store saw.
+    pub(crate) task_input: Option<Arc<(String, serde_json::Value)>>,
     /// Multi-instance middleware guard (`ServerInstances::Multiple`): checked atomically against
     /// the exact middleware snapshot `CommandRegistry::execute` runs.
     pub(crate) instance_guard: Option<InstanceGuard>,
@@ -285,6 +289,7 @@ static NO_SERVER_CALL: ServerCall = ServerCall {
     up_front_approval: None,
     approver: None,
     task_progress: None,
+    task_input: None,
     instance_guard: None,
     idempotency_caller: None,
 };

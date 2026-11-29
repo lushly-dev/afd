@@ -39,6 +39,7 @@ from afd.server.principal import (
     sdk_access_token,
     sdk_credentials,
 )
+from afd.server.relay_evidence import attach_task_validated_input
 from afd.server.session_context import is_modern_protocol
 from afd.server.tasks import (
     TASKS_EXTENSION_ID,
@@ -465,6 +466,7 @@ class TaskRuntime:
         *,
         get_exposed_commands: Callable[[], Sequence[CommandDefinition]],
         execute_command: Callable[[str, Any, CommandContext | None], Awaitable[Any]],
+        validate_input: Callable[[CommandDefinition, Any], tuple[bool, Any]],
         store: TaskStore | None = None,
         options: TaskOptions | None = None,
         clock: Clock | None = None,
@@ -476,6 +478,7 @@ class TaskRuntime:
     ) -> None:
         self._get_exposed_commands = get_exposed_commands
         self._execute_command = execute_command
+        self._validate_input = validate_input
         self.store: TaskStore = store if store is not None else InMemoryTaskStore()
         self.options: TaskOptions = options if options is not None else TaskOptions()
         self._clock: Clock = clock if clock is not None else system_clock
@@ -562,6 +565,13 @@ class TaskRuntime:
         context: CommandContext,
         slot: _TaskCallSlot,
     ) -> Any:
+        # Validated once, as the inline call would be, before anything is recorded: an input the
+        # command refuses is answered inline and gets no task. The store sees the validated
+        # fields, and the runner hands the command that same validated value, so a default
+        # computed at validation is the one both see (``spec/tasks.md``).
+        valid, checked = self._validate_input(command, command_input)
+        if not valid:
+            return checked
         outcome = current_hook_outcome()
         admitted = self._admitted_credentials()
         default_actor = (
@@ -616,12 +626,18 @@ class TaskRuntime:
         task_credentials: Credentials | None = None
         try:
             try:
+                # The store's own copy of the very value the command runs with (a model stays a
+                # model), built here, so a value that cannot be copied fails the call as a store
+                # that cannot record it does: nothing ran.
                 await self.store.create(
-                    record, TaskCall(command=command, input=command_input, context=context)
+                    record, TaskCall(command=command, input=copy.deepcopy(checked), context=context)
                 )
             except TaskStoreError as exc:
                 if exc.kind in ("owner-limit", "total-limit"):
                     return failure(task_limit_error())
+                # The host's own refusal, answered as the inline call's failure.
+                if exc.kind == "refused" and exc.error is not None:
+                    return failure(exc.error)
                 return failure(
                     CommandError(
                         code=ErrorCodes.INTERNAL_ERROR,
@@ -688,6 +704,8 @@ class TaskRuntime:
                 # the idempotency step nor the retry middleware (spec/idempotency.md, S11).
                 **{**idempotency_fields(context), "_task_run": True},
             )
+            # The input validated above, taken by the executor in place of validating it again.
+            attach_task_validated_input(task_context, command.name, checked)
             token_deadline_ms = (
                 expires_at_seconds * 1000 if expires_at_seconds is not None else None
             )

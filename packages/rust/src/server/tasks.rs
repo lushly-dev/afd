@@ -424,6 +424,11 @@ pub enum TaskStoreError {
     },
     /// The store failed. The message is for the host's logs; callers get a generic error.
     Unavailable(String),
+    /// `create_for` only: the host refuses this call as a task, for a reason of its own such as
+    /// a caller who may not read the space it runs in. The call fails inline with the error, as
+    /// though the command had refused it: nothing is recorded and nothing runs
+    /// (`spec/tasks.md`, "The store").
+    Refused(Box<crate::CommandError>),
 }
 
 impl fmt::Display for TaskStoreError {
@@ -432,6 +437,7 @@ impl fmt::Display for TaskStoreError {
             Self::OwnerLimit { limit } => write!(f, "the owner already holds {limit} tasks"),
             Self::TotalLimit { limit } => write!(f, "the store already holds {limit} tasks"),
             Self::Unavailable(message) => write!(f, "the task store failed: {message}"),
+            Self::Refused(error) => write!(f, "the host refused the task: {}", error.message),
         }
     }
 }
@@ -439,8 +445,9 @@ impl fmt::Display for TaskStoreError {
 impl std::error::Error for TaskStoreError {}
 
 /// The call a task is created for, as [`TaskStore::create_for`] sees it: the command, the input
-/// as the request gave it (validated later, when the task runs), and the context the command will
-/// run with (after the context hook, with the verified credentials and the host's own `extra`).
+/// as its schema validated it (defaults filled in, what the command runs with), and the context
+/// the command will run with (after the context hook, with the verified credentials and the
+/// host's own `extra`).
 ///
 /// It is for a host's store to keep **its own** fields beside the record (who the caller is by
 /// its own mapping, which of its spaces the call names). A store must never keep the input, the
@@ -450,7 +457,8 @@ impl std::error::Error for TaskStoreError {}
 pub struct TaskCall<'a> {
     /// The command the task runs.
     pub command: &'a CommandDefinition,
-    /// The input as the request gave it; the registry validates it when the task runs.
+    /// The input as the command's schema validated it, its defaults filled in: what the command
+    /// runs with. A call whose input the schema refuses gets no task.
     pub input: &'a Value,
     /// The context the command will run with.
     pub context: &'a CommandContext,
@@ -506,7 +514,8 @@ pub trait TaskStore: Send + Sync {
 
     /// Record a new task for `call`, durably, before returning, as [`Self::create`] does: the
     /// method the server calls. A host's store overrides it to keep its own fields from the call
-    /// ([`TaskCall`]); the default ignores the call.
+    /// ([`TaskCall`]), or to refuse the call as a task with [`TaskStoreError::Refused`], which
+    /// the server answers inline as the command's own failure; the default ignores the call.
     async fn create_for(
         &self,
         record: TaskRecord,

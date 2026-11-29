@@ -60,7 +60,7 @@ const MAX_EXACT_WHOLE_FLOAT: f64 = 9_007_199_254_740_991.0;
 /// assert!(Recovery::call("").is_err());
 /// # Ok::<(), afd::InvalidRecovery>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", try_from = "RawRecovery")]
 #[non_exhaustive]
 pub enum Recovery {
@@ -471,7 +471,7 @@ where
 ///     .with_retryable(true);
 /// assert_eq!(error.to_string(), "RATE_LIMITED: API rate limit exceeded");
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct CommandError {

@@ -255,21 +255,35 @@ def task_failure_result(error: CommandError) -> dict[str, Any]:
 # STORE CONTRACT & DEFAULT IN-MEMORY STORE
 # ═══════════════════════════════════════════════════════════════════════════════
 
-TaskStoreErrorKind = Literal["owner-limit", "total-limit", "duplicate-id", "unavailable"]
+TaskStoreErrorKind = Literal["owner-limit", "total-limit", "duplicate-id", "unavailable", "refused"]
 """Failure kind raised by a :class:`TaskStore`."""
 
 
 class TaskStoreError(Exception):
-    """Error raised by a :class:`TaskStore` when an operation cannot be completed."""
+    """Error raised by a :class:`TaskStore` when an operation cannot be completed.
 
-    def __init__(self, kind: TaskStoreErrorKind, message: str) -> None:
+    ``"refused"``, from ``create`` only, carries ``error``: the host refuses the call as a task
+    for a reason of its own, such as a caller who may not read the space it runs in. The call
+    then fails inline with that error, as though the command had refused it; nothing is recorded
+    and nothing runs (``spec/tasks.md``, "The store").
+    """
+
+    def __init__(
+        self, kind: TaskStoreErrorKind, message: str, error: CommandError | None = None
+    ) -> None:
         super().__init__(message)
         self.kind: TaskStoreErrorKind = kind
+        self.error: CommandError | None = error
 
 
 @dataclass(frozen=True)
 class TaskCall:
-    """The call that created a task, passed to :meth:`TaskStore.create`."""
+    """The call that created a task, passed to :meth:`TaskStore.create`.
+
+    ``input`` is the store's own copy (``copy.deepcopy``) of the input as the command's schema
+    validated it (defaults applied): the value the command runs with, a Pydantic model as a model.
+    A call whose input the schema refuses gets no task.
+    """
 
     command: CommandDefinition
     input: Any = field(repr=False)

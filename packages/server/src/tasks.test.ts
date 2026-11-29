@@ -33,9 +33,11 @@ import {
 	InMemoryTaskStore,
 	resolveTaskOptions,
 	TASKS_EXTENSION_ID,
+	type TaskCall,
 	type TaskOptions,
 	type TaskRecord,
 	type TaskStore,
+	TaskStoreError,
 	taskTtlFor,
 } from './tasks.js';
 import {
@@ -1419,6 +1421,258 @@ describe('MCP Tasks over HTTP', () => {
 		}
 	});
 
+	it("validates a task's input before recording it, and records it as validated", async () => {
+		const runs = { echo: 0, wait: 0, list: 0, aborted: 0 };
+		const inputs: unknown[] = [];
+		let stamps = 0;
+		class RecordsInputs extends InMemoryTaskStore {
+			override async create(record: TaskRecord, call: TaskCall) {
+				inputs.push(structuredClone(call.input));
+				// A store that edits what it is given, as it prepares its record.
+				(call.input as { note?: string }).note = 'edited by the store';
+				return super.create(record, call);
+			}
+		}
+		const jobDefaulted = defineCommand({
+			name: 'job-defaulted',
+			description: 'Echo its input, a note defaulted',
+			expose: { mcp: true },
+			task: 'optional',
+			input: z.object({
+				note: z.string().default('filled'),
+				n: z.number().int().optional(),
+				// A default computed each time the input is validated: the store and the handler
+				// must see one value.
+				stamp: z.string().default(() => {
+					stamps += 1;
+					return `stamp-${stamps}`;
+				}),
+			}),
+			async handler(input) {
+				runs.echo += 1;
+				return success({ input });
+			},
+		});
+		const http = await listenHandler(
+			createMcpHandler({
+				name: 'validates-first',
+				version: '1.0.0',
+				commands: [...makeCommands({ runs }), jobDefaulted],
+				toolStrategy: 'individual',
+				createContext: makeActorContext,
+				taskStore: new RecordsInputs(),
+				taskOptions: defaultTaskOptions,
+			})
+		);
+		try {
+			const headers = { 'x-test-user': 'bob' };
+			const bad = { name: 'job-defaulted', arguments: { n: 'not a number' } };
+			const asTask = await rpc(http.url, 'tools/call', bad, { tasks: true, headers });
+			const inline = await rpc(http.url, 'tools/call', bad, { headers });
+			const refused = asTask.body.result as {
+				resultType?: string;
+				isError: boolean;
+				structuredContent: { error: { code: string } };
+			};
+			expect(refused.resultType).not.toBe('task');
+			expect(refused.isError).toBe(true);
+			expect(refused.structuredContent.error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+			// The inline call's answer, envelope and text included.
+			expect(asTask.body.result).toEqual(inline.body.result);
+			expect(inputs).toEqual([]);
+			expect(runs.echo).toBe(0);
+			const created = await rpc(
+				http.url,
+				'tools/call',
+				{ name: 'job-defaulted', arguments: { n: 2 } },
+				{ tasks: true, headers }
+			);
+			const id = String((created.body.result as { taskId: string }).taskId);
+			expect(inputs).toHaveLength(1);
+			const recorded = inputs[0] as { note: string; n: number; stamp: string };
+			expect(recorded).toMatchObject({ note: 'filled', n: 2 });
+			// The store edited its copy; the handler runs on the validated value itself.
+			const done = await pollUntilSettled(http.url, id, headers);
+			expect(
+				(done.result as { structuredContent: { data: { input: unknown } } }).structuredContent.data
+					.input
+			).toEqual(recorded);
+		} finally {
+			await http.close();
+		}
+	});
+
+	it.each([
+		{ devMode: false, maxValidationIssues: undefined },
+		{ devMode: true, maxValidationIssues: undefined },
+		{ devMode: false, maxValidationIssues: 1 },
+	])(
+		'answers a task whose validation throws or overflows as the inline call does (%o)',
+		async (options) => {
+			const runs = { echo: 0, wait: 0, list: 0, aborted: 0 };
+			const reported: string[] = [];
+			const jobThrows = defineCommand({
+				name: 'job-throws',
+				description: 'Its schema throws a string on `boom`',
+				expose: { mcp: true },
+				task: 'optional',
+				input: z.object({
+					boom: z
+						.boolean()
+						.optional()
+						.refine((value) => {
+							if (value) throw 'boom';
+							return true;
+						}),
+					a: z.number().optional(),
+					b: z.number().optional(),
+				}),
+				async handler() {
+					runs.echo += 1;
+					return success({});
+				},
+			});
+			const http = await listenHandler(
+				createMcpHandler({
+					name: 'validation-parity',
+					version: '1.0.0',
+					commands: [...makeCommands({ runs }), jobThrows],
+					toolStrategy: 'individual',
+					createContext: makeActorContext,
+					taskOptions: defaultTaskOptions,
+					devMode: options.devMode,
+					...(options.maxValidationIssues !== undefined
+						? { maxValidationIssues: options.maxValidationIssues }
+						: {}),
+					// An observer that rejects: neither path may let it change the answer.
+					onError: async (error: Error) => {
+						reported.push(error.message);
+						throw new Error('observer failed');
+					},
+				})
+			);
+			try {
+				const headers = { 'x-test-user': 'bob' };
+				for (const args of [{ boom: true }, { a: 'x', b: 'y' }]) {
+					const call = { name: 'job-throws', arguments: args };
+					const asTask = await rpc(http.url, 'tools/call', call, { tasks: true, headers });
+					const inline = await rpc(http.url, 'tools/call', call, { headers });
+					expect(asTask.body.result).toEqual(inline.body.result);
+					expect((asTask.body.result as { isError: boolean }).isError).toBe(true);
+				}
+				expect(reported).toEqual(['boom', 'boom']);
+				expect(runs.echo).toBe(0);
+			} finally {
+				await http.close();
+			}
+		}
+	);
+
+	it('records no task whose validated input has no JSON form, and runs nothing', async () => {
+		const runs = { echo: 0, wait: 0, list: 0, aborted: 0 };
+		let ran = 0;
+		const jobVoid = defineCommand({
+			name: 'job-void',
+			description: 'Its input transforms to nothing',
+			expose: { mcp: true },
+			task: 'required',
+			input: z.object({}).transform(() => undefined),
+			async handler() {
+				ran += 1;
+				return success({});
+			},
+		});
+		const store = new InMemoryTaskStore();
+		const http = await listenHandler(
+			createMcpHandler({
+				name: 'no-json',
+				version: '1.0.0',
+				commands: [...makeCommands({ runs }), jobVoid],
+				toolStrategy: 'individual',
+				createContext: makeActorContext,
+				taskStore: store,
+				taskOptions: defaultTaskOptions,
+			})
+		);
+		try {
+			const headers = { 'x-test-user': 'bob' };
+			const answer = await rpc(
+				http.url,
+				'tools/call',
+				{ name: 'job-void', arguments: {} },
+				{ tasks: true, headers }
+			);
+			const result = answer.body.result as {
+				resultType?: string;
+				isError: boolean;
+				structuredContent: { error: { code: string } };
+			};
+			expect(result.resultType).not.toBe('task');
+			expect(result.isError).toBe(true);
+			expect(result.structuredContent.error.code).toBe(ErrorCodes.INTERNAL_ERROR);
+			expect(ran).toBe(0);
+			expect(await store.expire(Number.MAX_SAFE_INTEGER)).toBe(0);
+		} finally {
+			await http.close();
+		}
+	});
+
+	it("answers a store's refusal of a task inline with its error, and records nothing", async () => {
+		const runs = { echo: 0, wait: 0, list: 0, aborted: 0 };
+		let refuse = true;
+		class Refuses extends InMemoryTaskStore {
+			override async create(record: TaskRecord, call: TaskCall) {
+				if (refuse) {
+					refuse = false;
+					throw new TaskStoreError('refused', 'The space is not readable', {
+						code: 'SPACE_NOT_READABLE',
+						message: 'The space is not readable',
+						suggestion: 'Ask for access.',
+						retryable: false,
+					});
+				}
+				return super.create(record, call);
+			}
+		}
+		const store = new Refuses();
+		const http = await listenHandler(
+			createMcpHandler({
+				name: 'refuses',
+				version: '1.0.0',
+				commands: makeCommands({ runs }),
+				toolStrategy: 'individual',
+				createContext: makeActorContext,
+				taskStore: store,
+				taskOptions: defaultTaskOptions,
+			})
+		);
+		try {
+			const headers = { 'x-test-user': 'bob' };
+			const call = { name: 'job-echo', arguments: {} };
+			const answer = await rpc(http.url, 'tools/call', call, { tasks: true, headers });
+			const result = answer.body.result as {
+				resultType?: string;
+				isError: boolean;
+				structuredContent: { error: { code: string; suggestion: string; retryable: boolean } };
+			};
+			expect(result.resultType).not.toBe('task');
+			expect(result.isError).toBe(true);
+			expect(result.structuredContent.error).toMatchObject({
+				code: 'SPACE_NOT_READABLE',
+				suggestion: 'Ask for access.',
+				retryable: false,
+			});
+			expect(runs.echo).toBe(0);
+			expect(await store.expire(Number.MAX_SAFE_INTEGER)).toBe(0);
+			// Nothing was held back: the next call is a task as usual.
+			const created = await rpc(http.url, 'tools/call', call, { tasks: true, headers });
+			const id = String((created.body.result as { taskId: string }).taskId);
+			expect((await pollUntilSettled(http.url, id, headers)).status).toBe('completed');
+		} finally {
+			await http.close();
+		}
+	});
+
 	it('keeps a getter-backed actor id in the binding a store is asked with (#3011)', async () => {
 		const runs = { echo: 0, wait: 0, list: 0, aborted: 0 };
 		const seen: unknown[] = [];
@@ -1581,6 +1835,7 @@ describe('MCP Tasks over HTTP', () => {
 		const commands = makeCommands({ runs });
 		const taskRuntime = new TaskRuntime({
 			commands,
+			validateCommand: async (_name, _command, input) => ({ ok: true, data: input }),
 			executeCommand: async (name, input, ctx) => {
 				const cmd = commands.find((c) => c.name === name);
 				if (!cmd) return failure({ code: 'COMMAND_NOT_FOUND', message: 'Not found' });

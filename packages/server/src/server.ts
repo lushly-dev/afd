@@ -68,6 +68,7 @@ import type { ZodCommandDefinition } from './schema.js';
 import { listedCommands, scopeViewOf, shownOnly } from './scope-view.js';
 import type { McpHandler, McpHandlerOptions, McpServer, McpServerOptions } from './server-types.js';
 import { isStdinPiped } from './server-types.js';
+import { checkTaskInput } from './task-input.js';
 import { assertValidTaskCommands } from './tasks.js';
 import { TaskRuntime } from './tasks-runtime.js';
 import { createToolRouter } from './tool-router.js';
@@ -305,6 +306,23 @@ function createServerCore(options: McpHandlerOptions) {
 
 	const remoteCommands = registeredCommands.filter((command) => isMcpExposed(command));
 	const remoteCommandMap = new Map(remoteCommands.map((command) => [command.name, command]));
+	const serverValidated: NonNullable<ExecutionDeps['validated']> = async (
+		commandName,
+		input,
+		context
+	) => {
+		// A host-verified call already validated its input before calling `HumanRelay`, so
+		// it runs on that exact validated object even when a schema default is non-deterministic.
+		const prevalidated = takeRelayValidatedInput(context, commandName);
+		if (prevalidated) return { success: true, data: prevalidated.data, errors: [] };
+		const command = remoteCommandMap.get(commandName);
+		const approved = command && (await upFrontApproval(context)?.validated(commandName, input));
+		if (!approved) return undefined;
+		const checked = validateInputEnhanced(command.inputSchema, input, maxValidationIssues);
+		if (!checked.success) return checked;
+		const ran = checkApprovedAtRun(command, approved.input, maxValidationIssues);
+		return ran.success ? { ...checked, data: approved.input } : ran;
+	};
 	const remoteDeps: ExecutionDeps = {
 		commandMap: remoteCommandMap,
 		// MCP authorization (spec/authorization.md, M6): a resolver decides every command again at
@@ -322,19 +340,7 @@ function createServerCore(options: McpHandlerOptions) {
 		// is random or reads the clock differs). The step is still validated when it runs, as sent
 		// and on the approved value itself (#1511), since a schema may check state an earlier
 		// step changed; only the value is kept.
-		validated: async (commandName, input, context) => {
-			// A host-verified call already validated its input before calling `HumanRelay`, so
-			// it runs on that exact validated object even when a schema default is non-deterministic.
-			const prevalidated = takeRelayValidatedInput(context, commandName);
-			if (prevalidated) return { success: true, data: prevalidated.data, errors: [] };
-			const command = remoteCommandMap.get(commandName);
-			const approved = command && (await upFrontApproval(context)?.validated(commandName, input));
-			if (!approved) return undefined;
-			const checked = validateInputEnhanced(command.inputSchema, input, maxValidationIssues);
-			if (!checked.success) return checked;
-			const ran = checkApprovedAtRun(command, approved.input, maxValidationIssues);
-			return ran.success ? { ...checked, data: approved.input } : ran;
-		},
+		validated: serverValidated,
 		devMode,
 		onCommand,
 		onError,
@@ -435,6 +441,15 @@ function createServerCore(options: McpHandlerOptions) {
 	const taskRuntime = new TaskRuntime({
 		commands: remoteCommands,
 		executeCommand: remoteEngine.executeCommand,
+		// A task's input, judged as its call's is before the task is recorded (`spec/tasks.md`).
+		validateCommand: (name, command, input, context) =>
+			checkTaskInput(
+				{ validated: serverValidated, maxValidationIssues, devMode, onError },
+				name,
+				command,
+				input,
+				context
+			),
 		store: options.taskStore,
 		options: options.taskOptions,
 		clock,

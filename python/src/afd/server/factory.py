@@ -21,6 +21,7 @@ from typing import (
     Any,
     Literal,
     TypeVar,
+    cast,
 )
 
 from pydantic import BaseModel
@@ -204,6 +205,7 @@ from afd.server.relay_evidence import (
     pop_relay_dispatch_admission,
     take_relay_context_validated,
     take_relay_validated_input,
+    take_task_validated_input,
     transfer_relay_state,
 )
 from afd.server.relay_wire import (
@@ -422,6 +424,7 @@ class MCPServer:
                 interface="mcp", include_bootstrap=False, context_filtered=False
             ),
             execute_command=self._execute_command,
+            validate_input=self._check_input,
             store=config.task_store,
             options=config.task_options,
             clock=config.clock,
@@ -1030,43 +1033,14 @@ class MCPServer:
                 belongs_to=command.contexts,
             )
 
-        metadata = get_command_metadata(command.handler)
-        input_schema = metadata.input_schema if metadata is not None else command.input_schema
-        try:
-            data = validate_command_input(
-                input_schema, input, max_issues=self._max_validation_issues
-            )
-        except (PydanticValidationError, SchemaValidationError) as exc:
-            if input_schema is None:
-                raise
-            return _input_validation_failure(
-                input_schema,
-                {} if input is None else input,
-                exc,
-                max_issues=self._max_validation_issues,
-            )
-        except Exception as exc:
-            # A validator that raises something other than ValueError or
-            # AssertionError: the input is still what failed, as in TypeScript.
-            logger.error("Input validation for '%s' raised", command.name, exc_info=exc)
-            return error(
-                "VALIDATION_ERROR",
-                "Input validation failed",
-                suggestion=(
-                    f"Input validation threw: {exc}"
-                    if self.config.dev_mode
-                    else f"Check the input against the input schema of '{command.name}' "
-                    "(afd-detail returns it) and retry"
-                ),
-            )
+        valid, data = self._check_input(command, input)
+        if not valid:
+            return cast("CommandResult[Any]", data)
         return command, data
 
-    async def _validate_for_execution(
-        self,
-        command: CommandDefinition,
-        input: Any,
-        context: CommandContext,
-    ) -> tuple[bool, Any]:
+    def _check_input(self, command: CommandDefinition, input: Any) -> tuple[bool, Any]:
+        """The input ``command`` runs with (defaults applied), or the call's ``VALIDATION_ERROR``:
+        execution's first check, which a task's input also meets before it is recorded."""
         metadata = get_command_metadata(command.handler)
         input_schema = metadata.input_schema if metadata is not None else command.input_schema
         try:
@@ -1086,6 +1060,8 @@ class MCPServer:
                 ),
             )
         except Exception as exc:
+            # A validator that raises something other than ValueError or
+            # AssertionError: the input is still what failed, as in TypeScript.
             logger.error("Input validation for '%s' raised", command.name, exc_info=exc)
             report_error_sync(self.config.on_error, exc)
             return (
@@ -1101,10 +1077,29 @@ class MCPServer:
                     ),
                 ),
             )
+        return True, data
 
-        prevalidated = take_relay_validated_input(context, command.name)
-        if prevalidated is not None:
-            data = prevalidated[0]
+    async def _validate_for_execution(
+        self,
+        command: CommandDefinition,
+        input: Any,
+        context: CommandContext,
+    ) -> tuple[bool, Any]:
+        metadata = get_command_metadata(command.handler)
+        input_schema = metadata.input_schema if metadata is not None else command.input_schema
+        # A task's input, validated before the task was recorded, is taken in place of validating
+        # it again, so a default factory or a validator runs once (``spec/tasks.md``). Any other
+        # call validates the input as sent, and a host-verified one then runs on the relay's.
+        task_validated = take_task_validated_input(context, command.name)
+        if task_validated is not None:
+            data = task_validated[0]
+        else:
+            valid, data = self._check_input(command, input)
+            if not valid:
+                return False, data
+            prevalidated = take_relay_validated_input(context, command.name)
+            if prevalidated is not None:
+                data = prevalidated[0]
 
         up_front = current_up_front_approval()
         approved = None if up_front is None else await up_front.validated(command.name, input)
