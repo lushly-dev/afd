@@ -5,6 +5,9 @@
  * clear the leave owes may come while the next person is signed in, whose tab of the same id shows another document:
  * the chrome keeps it, and it reaches the mark once its person is back. Through a test-only auth host: a real Better
  * Auth server behind the shell's own HTTPS origin, as `identity/` runs it.
+ *
+ * #3157: a leaving person's editors end at the change of person. Each waits for its person, its draft unsaved, so no
+ * draft of one person is saved as another's, and it saves as them once they sign in again in the page.
  */
 
 import type { Browser, Page } from 'playwright';
@@ -13,6 +16,7 @@ import {
 	agentCall,
 	type DeploymentSite,
 	deploymentEntry,
+	journal,
 	kernelCall,
 	launchForDevHost,
 	openShell,
@@ -168,4 +172,117 @@ describe('P3-E4: in `provider` mode, a closed tab’s mark waits for its person 
 		},
 		120_000
 	);
+});
+
+describe('P3-E4: in `provider` mode, a leaving person’s editors end at the change of person (#3157)', () => {
+	it("P3-E4: Bea's unsaved draft is never saved as Olu, marks none of his tabs, and saves as Bea when she is back", async () => {
+		const first = await openShell(browser, site.root);
+		await signIn(first.page, 'bea@example.com');
+		await first.page.close();
+		const opened = await openShell(browser, site.root, {}, first.context);
+		const { page } = opened;
+		await editorIdle(page);
+		const alpha = await createNote(page, 'Alpha');
+		await open(page, alpha);
+		const [bea] = await tabsOf(page);
+		const from = (await journal(page)).length;
+		// Typed, and signed out before its autosave.
+		await typeInto(page, bea?.id as string, 'Draft');
+		await signOut(page);
+		await signIn(page, 'olu@example.com');
+		await open(page, alpha);
+		await editorIdle(page);
+		const [olu] = await tabsOf(page);
+		expect([olu?.id, olu?.document, olu?.dirty]).toEqual([bea?.id, alpha, false]);
+		const saves = async () =>
+			(await journal(page))
+				.slice(from)
+				.filter((entry) => entry.command === 'notes-content-set')
+				.map((entry) => [
+					entry.actor?.label,
+					entry.success,
+					(entry.input as { text?: string }).text,
+				]);
+		expect(await saves()).toEqual([]);
+		// The editor Olu sees is his, of the saved note: Bea's draft is off the page.
+		await expect
+			.poll(() =>
+				page.locator(`loam-editor-frame[data-tab="${olu?.id}"]:not([hidden]) textarea`).inputValue()
+			)
+			.toBe('');
+		await signOut(page);
+		await signIn(page, 'bea@example.com');
+		await editorIdle(page);
+		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
+		expect((await tabsOf(page)).map((tab) => [tab.id, tab.document, tab.dirty])).toEqual([
+			[bea?.id, alpha, false],
+		]);
+		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
+			success: boolean;
+			error?: { code: string };
+		};
+		expect(trash.error).toBeUndefined();
+		await opened.context.close();
+	}, 120_000);
+
+	it("P3-E4: Bea's leave whose save was under way at her sign-out is refused while Olu is signed in, and saves as Bea when she is back", async () => {
+		const first = await openShell(browser, site.root);
+		await signIn(first.page, 'bea@example.com');
+		await first.page.close();
+		const opened = await openShell(browser, site.root, {}, first.context);
+		const { page } = opened;
+		await editorIdle(page);
+		const alpha = await createNote(page, 'Alpha');
+		await open(page, alpha);
+		const [bea] = await tabsOf(page);
+		// Its first save is held, then sent for real; any later one is sent at once.
+		await page.evaluate((tab) => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				editor: { lifecycle: [unknown, Map<string, { save(): Promise<void> }>] };
+			};
+			const frame = shell.editor.lifecycle[1].get(tab);
+			if (!frame) throw new Error(`No frame for ${tab}`);
+			const real = frame.save.bind(frame);
+			const held = window as HeldSaves;
+			held.released ??= [];
+			let first = true;
+			frame.save = () => {
+				if (!first) return real();
+				first = false;
+				return new Promise<void>((resolve, reject) =>
+					held.released?.push(() => void real().then(resolve, reject))
+				);
+			};
+		}, bea?.id as string);
+		const from = (await journal(page)).length;
+		await typeInto(page, bea?.id as string, 'Draft');
+		await editorIdle(page);
+		// An agent's close: the leave's save starts now, while Bea is signed in, and is sent only after the change.
+		await agentCall(page, 'editor-close', { tab: bea?.id, discard: true });
+		await frameGone(page, bea?.id as string);
+		await signOut(page);
+		await signIn(page, 'olu@example.com');
+		await releaseSaves(page);
+		await editorIdle(page);
+		const saves = async () =>
+			(await journal(page))
+				.slice(from)
+				.filter((entry) => entry.command === 'notes-content-set')
+				.map((entry) => [
+					entry.actor?.label,
+					entry.success,
+					(entry.input as { text?: string }).text,
+				]);
+		expect(await saves()).toEqual([]);
+		await signOut(page);
+		await signIn(page, 'bea@example.com');
+		await editorIdle(page);
+		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
+		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
+			success: boolean;
+			error?: { code: string };
+		};
+		expect(trash.error).toBeUndefined();
+		await opened.context.close();
+	}, 120_000);
 });

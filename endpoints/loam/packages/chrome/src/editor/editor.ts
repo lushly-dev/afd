@@ -108,6 +108,23 @@ export class EditorController implements FrameListener {
 	readonly #owed = new Map<string, [ScopeOf, string, string, number]>();
 	/** Each change of person the page has heard, a sign-in or a sign-out among them, counted. */
 	#persons = 0;
+	/**
+	 * In `provider` mode, the person signed in as last read, whose frames the area shows (4.5; #3157), and the read,
+	 * which `#sync` waits for; `#reading` while the one after a change of person runs, when no save starts.
+	 */
+	#person: string | null | undefined;
+	#personRead: Promise<void> | undefined;
+	#reading = false;
+	/** The count of changes of person the sync under way began after: a render of an earlier one is dropped (#3157). */
+	#syncedFor = -1;
+	/** The count of changes of person `#state` was read after: a reopen reads no other person's tabs (#3157). */
+	#stateFor = -1;
+	/** The unsaved frames of people not signed in, off the page and unsaved, each until its person is back (#3157). */
+	readonly #away = new Set<LoamEditorFrame>();
+	/** The parked frames whose leave was under way at a change of person: parked again when their person is back. */
+	readonly #parkedAway = new Set<LoamEditorFrame>();
+	/** The leaves of a person not signed in, each waiting for them to sign in again in this page (#3157). */
+	readonly #returns: Array<[string | null | undefined, () => void]> = [];
 	/** The frames whose drafts are kept while the area is away, and the leaves waiting for it to show again. */
 	readonly #kept = new Set<LoamEditorFrame>();
 	readonly #waiting: Array<() => void> = [];
@@ -146,7 +163,12 @@ export class EditorController implements FrameListener {
 		this.#area = shell.ownerDocument.createElement(editorAreaDefinition.name) as LoamEditorArea;
 		const view = shell.ownerDocument.defaultView ?? window;
 		this.#kernel.subscribe((event) => this.#onEvent(event));
-		view.addEventListener('pagehide', () => saveAll([...this.#frames.values(), ...this.#kept]));
+		// Never another person's draft, which waits for them (4.5; #3157).
+		view.addEventListener('pagehide', () => {
+			// Nor while who is signed in is being read again: the person last read may not be the one now.
+			if (this.#reading) return;
+			saveAll([...this.#frames.values(), ...this.#kept].filter((frame) => this.#theirs(frame)));
+		});
 		shell.addEventListener(
 			EDITOR_GROUP_EVENT,
 			(event) =>
@@ -204,6 +226,8 @@ export class EditorController implements FrameListener {
 			this.#owed,
 			this.#stalled,
 			this.#kept,
+			this.#away,
+			this.#person,
 		] as const;
 	}
 
@@ -218,6 +242,11 @@ export class EditorController implements FrameListener {
 	async #sync(): Promise<void> {
 		const main = this.#main();
 		if (!main) return;
+		// In `provider` mode, who is signed in: nothing renders for a person until the last one's frames are gone.
+		if (this.#shell.identity) {
+			await (this.#personRead ?? this.#readPerson());
+			this.#syncedFor = this.#persons;
+		}
 		const state = await this.#shell.readState();
 		const key = `${state.workspace.id} ${state.scope.project ?? ''}`;
 		if (this.#scopeKey !== null && key !== this.#scopeKey) await this.#dropAll();
@@ -230,8 +259,10 @@ export class EditorController implements FrameListener {
 			// No render while an app shows, yet a tab another's call closes leaves now, its editor saving at once,
 			// and the marks still follow the editors.
 			const read = await this.#kernel.call<EditorReadV1>('editor-get');
+			if (this.#stale()) return;
 			if (read.success && read.data) {
 				this.#state = read.data;
+				this.#stateFor = this.#syncedFor;
 				this.#prune(read.data.groups.flatMap((group) => group.tabs));
 			}
 			void this.#reconcile();
@@ -252,8 +283,9 @@ export class EditorController implements FrameListener {
 		this.#area.hidden = false;
 		if (!this.#area.isConnected) main.append(this.#area);
 		const read = await this.#kernel.call<EditorReadV1>('editor-get');
-		if (!read.success || !read.data) return;
+		if (!read.success || !read.data || this.#stale()) return;
 		this.#state = read.data;
+		this.#stateFor = this.#syncedFor;
 		await this.#render(read.data);
 		// The first frame held main busy for a persisted documents section (6): it shows what it shows now.
 		this.#shell.releaseMain();
@@ -273,6 +305,8 @@ export class EditorController implements FrameListener {
 				)
 			)
 		);
+		// Read for a person since gone: the sync the change of person queued renders the next one's (#3157).
+		if (this.#stale()) return;
 		const titleOf = (document: string) => {
 			const held = records.get(document);
 			return held && 'title' in held ? held.title : 'Unavailable document';
@@ -421,6 +455,7 @@ export class EditorController implements FrameListener {
 			this.#asking.has(`${keyOf(scope)} ${tab}`) ||
 			[...this.#leaving].some(
 				(each) =>
+					this.#theirs(each) &&
 					each.tab === tab &&
 					(document ?? each.document) === each.document &&
 					same(each.record?.scope, scope) &&
@@ -544,9 +579,10 @@ export class EditorController implements FrameListener {
 		// close, with its draft, taken by its document's new tab.
 		const parking = this.#parking.get(tab.id);
 		const adopted = this.#adopt.get(tab.document);
-		if (!frame && parking) frame = this.#take(parking, tab.id, group);
-		// Never a draft the person discarded: the tab its reopen opened draws its own editor, and closes.
-		else if (!frame && adopted && !this.#discarded(adopted)) {
+		if (!frame && parking && this.#theirs(parking)) frame = this.#take(parking, tab.id, group);
+		// Never a draft the person discarded: the tab its reopen opened draws its own editor, and closes. Never another
+		// person's, whose reopen waits for them (#3157).
+		else if (!frame && adopted && !this.#discarded(adopted) && this.#theirs(adopted)) {
 			this.#adopt.delete(tab.document);
 			frame = this.#take(adopted, tab.id, group, true);
 		}
@@ -559,7 +595,12 @@ export class EditorController implements FrameListener {
 			frame.document = tab.document;
 			frame.listener = this;
 			frame.dirty = tab.dirty;
-			this.#lives.set(frame, { visit: this.#visit, place: 'leaving', edits: 0 });
+			this.#lives.set(frame, {
+				visit: this.#visit,
+				place: 'leaving',
+				edits: 0,
+				...(this.#shell.identity ? { person: this.#person } : {}),
+			});
 			group.append(frame);
 			this.#move(frame, 'shown');
 			void openFrame(
@@ -598,8 +639,10 @@ export class EditorController implements FrameListener {
 		if (
 			event.actorChanged ||
 			(event.success && (event.command === 'auth-sign-in' || event.command === 'auth-sign-out'))
-		)
+		) {
 			this.#persons++;
+			if (this.#shell.identity) void this.#readPerson();
+		}
 		// The person's own move, from the tab's menu or an undo, may save a view editor before it (`editor-move.ts`).
 		if (event.command === 'editor-move' && event.success) {
 			this.#moved = event.interface === 'palette';
@@ -697,11 +740,17 @@ export class EditorController implements FrameListener {
 		// Its editor, shown or parked while it saves: the person's Discard is the one way its draft goes.
 		const frame = this.#frames.get(tab) ?? this.#parking.get(tab);
 		const life = frame && (this.#lives.get(frame) as Life);
+		// A close a change of person overtakes ends: it never saves one person's draft or closes another's tab (#3157).
+		const persons = this.#persons;
+		const overtaken = () =>
+			!!this.#shell.identity &&
+			(this.#reading || persons !== this.#persons || (!!frame && !this.#theirs(frame)));
 		if (frame?.dirty === true || tabIn(this.#state, tab)?.dirty === true) {
 			const asking = `${keyOf(at)} ${tab}`;
 			this.#asking.add(asking);
 			try {
 				let saved = false;
+				if (overtaken()) return false;
 				if (answered === undefined && frame?.autosaveMs !== undefined) {
 					try {
 						await frame.save();
@@ -720,7 +769,7 @@ export class EditorController implements FrameListener {
 							scope: at,
 							document: tabIn(this.#state, tab)?.document,
 						}));
-					if (answer === 'cancel') return false;
+					if (answer === 'cancel' || overtaken()) return false;
 					if (answer === 'save') {
 						if (!frame) return false;
 						try {
@@ -736,6 +785,7 @@ export class EditorController implements FrameListener {
 				void this.#reconcile();
 			}
 		}
+		if (overtaken()) return false;
 		const hadFocus = this.#area.matches(':focus-within');
 		// Its own editor goes; so does one a reopen gave the discarded draft to, with the tab it opened for it.
 		const mine = !!frame && (this.#frames.get(tab) ?? this.#parking.get(tab)) === frame;
@@ -831,6 +881,99 @@ export class EditorController implements FrameListener {
 		return this.#lives.get(frame)?.visit === this.#visit;
 	}
 
+	/** Whether `frame` is the signed-in person's: always in `local` mode, where the page's editors are everyone's. */
+	#theirs(frame: LoamEditorFrame): boolean {
+		const life = this.#lives.get(frame);
+		return !this.#shell.identity || !life || life.person === this.#person;
+	}
+
+	/** Once `frame`'s person is known to be signed in, at once when they are (#3157). */
+	#back(frame: LoamEditorFrame): Promise<void> {
+		if (!this.#shell.identity || (!this.#reading && this.#theirs(frame))) return Promise.resolve();
+		const person = this.#lives.get(frame)?.person;
+		return new Promise((go) => this.#returns.push([person, go]));
+	}
+
+	/** In `provider` mode, whether `frame` is not its signed-in person's, or the tabs read are not theirs (#3157). */
+	#elsewhere(frame: LoamEditorFrame): boolean {
+		return (
+			!!this.#shell.identity &&
+			(this.#reading || !this.#theirs(frame) || this.#stateFor !== this.#persons)
+		);
+	}
+
+	/** In `provider` mode, whether this sync's reads may be of a person since gone (#3157). */
+	#stale(): boolean {
+		return !!this.#shell.identity && (this.#reading || this.#persons !== this.#syncedFor);
+	}
+
+	/**
+	 * Who is signed in, read again after a change of person (4.4). The last person's frames, shown or parked, then
+	 * go off the page with no save: a clean one goes, an unsaved one is set aside, its draft and its mark held for its
+	 * person. A person back finds theirs parked again in the visit they were made in, for their tabs to take back as
+	 * any parked frame is, saving as them; one of a scope since left leaves as a change of scope's does (4.5; #3157).
+	 */
+	#readPerson(): Promise<void> {
+		this.#reading = true;
+		const read: Promise<void> = this.#kernel
+			.call<{ status: string; user?: { id?: string } }>('auth-session-get')
+			// A read that throws is no one signed in: every save waits for its own person, never for the read.
+			.catch(() => undefined)
+			.then((result) => {
+				if (this.#personRead !== read) return;
+				const session = result?.success ? result.data : undefined;
+				this.#person = session?.status === 'authenticated' ? (session.user?.id ?? null) : null;
+				this.#reading = false;
+				for (const frame of [...this.#frames.values(), ...this.#parking.values()]) {
+					if (this.#theirs(frame)) continue;
+					this.#stopTimer(frame);
+					frame.show(false);
+					// A parked one's leave goes on, and saves once its person is back; a clean one with none goes.
+					if (this.#leaving.has(frame)) {
+						// Its leave goes on, and ends set aside for its person, never parked again here (#3157).
+						const life = this.#lives.get(frame) as Life;
+						life.queued = undefined;
+						if (life.place === 'parked') this.#parkedAway.add(frame);
+						void this.#move(frame, 'leaving');
+					} else if (frame.dirty) {
+						void this.#move(frame, 'leaving');
+						this.#away.add(frame);
+					} else void this.#move(frame, 'disposed');
+				}
+				// A reopen waiting for its tab is its own person's to finish, once they are back.
+				for (const [document, frame] of this.#adopt)
+					if (!this.#theirs(frame)) this.#adopt.delete(document);
+				// A parked one whose leave is still under way goes back into its tab's slot, which takes it back with its
+				// draft, so a save rejected on its return keeps it there as any parked editor's does.
+				for (const frame of [...this.#parkedAway]) {
+					if (!this.#theirs(frame)) continue;
+					this.#parkedAway.delete(frame);
+					// One its leave's end set aside comes back with the rest of `#away`, below.
+					if (this.#away.has(frame)) continue;
+					const free = !this.#frames.has(frame.tab) && !this.#parking.has(frame.tab);
+					const place = this.#lives.get(frame)?.place;
+					if (this.#leaving.has(frame) && place === 'leaving' && this.#here(frame) && free)
+						void this.#move(frame, 'parked');
+				}
+				for (const frame of [...this.#away]) {
+					if (!this.#theirs(frame)) continue;
+					this.#away.delete(frame);
+					const free = !this.#frames.has(frame.tab) && !this.#parking.has(frame.tab);
+					this.#retire(frame, this.#here(frame) && free ? 'parked' : 'left');
+				}
+				// In the order they began to wait.
+				const back = this.#returns.filter(([person]) => person === this.#person);
+				this.#returns.splice(
+					0,
+					this.#returns.length,
+					...this.#returns.filter(([person]) => person !== this.#person)
+				);
+				for (const [, go] of back) go();
+			});
+		this.#personRead = read;
+		return read;
+	}
+
 	/**
 	 * A frame leaving (5.5, 5.6): parked, it waits in `#parking`, where its tab can take it back; else it leaves
 	 * both maps. One leave at a time: asked again while one runs, it runs once that settles, unless its tab has
@@ -858,6 +1001,7 @@ export class EditorController implements FrameListener {
 				const again = life.queued;
 				life.queued = undefined;
 				if (life.place === 'shown') return;
+				if (this.#away.has(frame) || this.#aside(frame)) return;
 				if (again) this.#retire(frame, again);
 				else void this.#move(frame, 'disposed');
 			});
@@ -871,7 +1015,10 @@ export class EditorController implements FrameListener {
 	 */
 	async #leave(frame: LoamEditorFrame, how: How, shown: boolean): Promise<void> {
 		const life = this.#lives.get(frame) as Life;
+		// Another person's frame waits for them, its draft unsaved and its mark held with their drafts (4.5; #3157).
+		await this.#back(frame);
 		const { tab, dirty } = frame;
+		const began = life.edits;
 		const scope = frame.record?.scope;
 		life.busy = true;
 		life.draft = dirty;
@@ -890,6 +1037,12 @@ export class EditorController implements FrameListener {
 			this.#leaveSaves.set(frame, saving);
 			saved = await saving;
 			if (this.#leaveSaves.get(frame) === saving) this.#leaveSaves.delete(frame);
+			// Refused as its person left (`SESSION_CHANGED`), or not sent: saved once they are back, never as the next person.
+			while (!saved && this.#reading) await this.#personRead;
+			if (!saved && !this.#theirs(frame)) {
+				await this.#back(frame);
+				saved = await this.#save(frame);
+			}
 		}
 		if (saved) life.draft = false;
 		// A parked frame whose tab another's call closed meanwhile ends as a close's.
@@ -899,21 +1052,69 @@ export class EditorController implements FrameListener {
 			// Rejected while an app or another section shows: kept, it waits for the documents area.
 			this.#kept.add(frame);
 			await this.#whenShown();
+			// Its person gone meanwhile, it is theirs to reopen or save once they are back (#3157).
+			await this.#back(frame);
+			// And the area shows again, in its own visit: a reopen's `stay` is refused while an app shows. A scope left
+			// meanwhile saves once more at once, below.
+			if (this.#here(frame)) await this.#whenShown();
+			// Who is signed in, settled after that wait, which a change of person may have crossed.
+			while (this.#reading) await this.#personRead;
 			this.#kept.delete(frame);
 			// Discarded meanwhile, nothing comes back. Its scope gone first, its save is tried once more, in its own
 			// scope; rejected, after its toast, the draft is lost (7.6).
 			if (this.#discarded(frame)) life.draft = false;
 			else if (!this.#here(frame)) await this.#save(frame);
-			else if (closed) await this.#reopen(frame, shown);
-			else if (how === 'parked' && !this.#frames.has(tab)) {
+			else if (closed) {
+				// A change of person during its reopen: tried again once its person is back, never in another's tab (#3157).
+				for (let read = 0; !(await this.#reopen(frame, shown)); ) {
+					// Taken back meanwhile by its own tab, or discarded: nothing is left to reopen.
+					if (this.#discarded(frame) || life.place === 'shown') break;
+					if (this.#reading || !this.#theirs(frame)) {
+						// Kept meanwhile, so the page's `pagehide` saves it once its person is back.
+						this.#kept.add(frame);
+						await this.#back(frame);
+						if (this.#here(frame)) await this.#whenShown();
+						this.#kept.delete(frame);
+						continue;
+					}
+					// Its scope left while it waited: its save is tried once more there, as a change of scope's (7.6).
+					if (!this.#here(frame)) {
+						await this.#save(frame);
+						break;
+					}
+					// The tabs read are another person's: read its person's, a few times at most.
+					if (this.#shell.identity && this.#stateFor !== this.#persons && read++ < 3)
+						await this.sync();
+					else break;
+				}
+			} else if (how === 'parked' && !this.#frames.has(tab) && this.#theirs(frame)) {
+				// Only its own person's tab takes it back: one whose person changed during the wait above is set aside below
+				// (#3157).
 				life.kept = life.edits;
 				this.#move(frame, 'shown');
 			}
 		}
 		// Kept, or gone after its toast, a draft that could not be kept taking its mark with it.
 		life.busy = life.draft = false;
-		if (life.place !== 'shown' && !life.queued) await this.#move(frame, 'disposed');
+		// Unsaved, or typed into while it saved: set aside if its person is gone.
+		const unsaved = !saved || life.edits !== began;
+		if (life.place !== 'shown' && !life.queued && !this.#aside(frame, unsaved))
+			await this.#move(frame, 'disposed');
 		await this.#reconcile();
+	}
+
+	/**
+	 * A leave that ends while another person is signed in: its frame, still unsaved, is set aside for its person
+	 * rather than parked or disposed on the next person's watch (#3157). Whether it was.
+	 */
+	#aside(frame: LoamEditorFrame, unsaved = frame.dirty): boolean {
+		// Never a draft its person discarded, which no save brings back.
+		if (this.#theirs(frame) || !unsaved || this.#discarded(frame)) return false;
+		const life = this.#lives.get(frame) as Life;
+		if (life.place === 'disposed') return false;
+		if (life.place !== 'leaving') void this.#move(frame, 'leaving');
+		this.#away.add(frame);
+		return true;
 	}
 
 	/**
@@ -948,6 +1149,8 @@ export class EditorController implements FrameListener {
 	 * closed tab's mark goes, so a trash or a move meets one throughout (Status deviation 16).
 	 */
 	async #reopen(frame: LoamEditorFrame, shown: boolean): Promise<boolean> {
+		// Only into its own person's tabs: the state read may be another's, whose tab ids repeat (#3157).
+		if (!this.#here(frame) || this.#elsewhere(frame)) return false;
 		const { document } = frame;
 		const at = { scope: frame.record?.scope as ScopeOf };
 		const life = this.#lives.get(frame) as Life;
@@ -987,7 +1190,7 @@ export class EditorController implements FrameListener {
 		if (opened.undoCommand === 'editor-close') life.opened = tab;
 		await this.idle;
 		if (this.#adopt.get(document) === frame) this.#adopt.delete(document);
-		if (!opened.success || !this.#here(frame)) return false;
+		if (!opened.success || !this.#here(frame) || this.#elsewhere(frame)) return false;
 		if (this.#discarded(frame)) {
 			// Discarded while its tab opened: nothing takes it, and the tab it opened closes, while its own editor
 			// holds nothing typed since.
@@ -1081,6 +1284,10 @@ export class EditorController implements FrameListener {
 	/** An editor's `save()`; a rejection keeps the tab dirty and is a `danger` toast with its code (5.5). */
 	async #save(frame: LoamEditorFrame): Promise<boolean> {
 		this.#stopTimer(frame);
+		// Only ever as its own person: never as the next one signed in (4.5; #3157). It never waits for their return,
+		// which a call in the queue would wait on forever; a leave waits for it before it saves.
+		while (this.#reading) await this.#personRead;
+		if (!this.#theirs(frame)) return false;
 		try {
 			await frame.save();
 			return true;

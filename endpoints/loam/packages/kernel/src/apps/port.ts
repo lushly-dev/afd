@@ -341,11 +341,27 @@ export function createAppPort(options: AppPortOptions): {
 					: {}),
 			};
 			const readOnly = surfaceOptions.readOnly === true;
+			// A person's editor, in `provider` mode: none of its calls runs as another person, a save that waited inside
+			// the editor until after a change of person among them (phase 3 specification, 4.5; #3157).
+			// One made while no one is signed in is no one's: it calls as no person who signs in later.
+			const owner =
+				surfaceOptions.person === true && host.person ? (host.person() ?? null) : undefined;
+			const away = (): Promise<CommandResult<never>> | undefined =>
+				owner !== undefined && (host.person?.() ?? null) !== owner
+					? Promise.resolve(
+							failure({
+								code: 'SESSION_CHANGED',
+								message: 'The person signed in changed since this editor opened',
+								suggestion: 'Its person signs in again in this page to save or read it',
+								retryable: true,
+							})
+						)
+					: undefined;
 			const surfaceCall: SurfacePort['call'] = (name, input, callOptions) =>
-				checkedCall(name, input, callOptions, { scope, readOnly });
+				away() ?? checkedCall(name, input, callOptions, { scope, readOnly });
 			// The view's frame, through its broker: the surface's binding, never another app's command (9.1's step 5).
 			const frameCall: SurfacePort['call'] = (name, input, callOptions) =>
-				checkedCall(name, input, callOptions, { scope, readOnly, frame: true });
+				away() ?? checkedCall(name, input, callOptions, { scope, readOnly, frame: true });
 			return Object.freeze({
 				scope,
 				readOnly,

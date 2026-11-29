@@ -64,7 +64,7 @@ export const CEILINGS = Object.freeze({
 	switcherColdMinified: 45_163,
 	tooltipMinified: 3_490,
 	sectionsMinified: 52_100,
-	editorMinified: 38_200, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941.
+	editorMinified: 41_000, // D115: #3074's view drafts kept with no `moveBefore` (group order, take-back), 37,571; #3087's owed clears by document and person, 37,941; #3157's editors held for their person, 40,652.
 	documentsMinified: 73_000,
 	newMinified: 17_366,
 	embedMinified: 7_000, // D115: phase 5 step 10's 9.3 (ResourceLinkV2's links): 6,334 to 6,838.

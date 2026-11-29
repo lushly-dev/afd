@@ -1094,6 +1094,25 @@ describe("P3-E4: the review of step 2's blockers (B1 to B4)", () => {
 		await expect(waited).resolves.toMatchObject({ result: 'dismissed', reason: 'person' });
 		expect(sticky.success).toBe(true);
 	});
+
+	it('P3-E4: #3157: a tab editor’s surface calls as no one but its person, and is theirs again once they are back', async () => {
+		const made = await providerWorkspace();
+		const { kernel } = made;
+		await signIn(kernel, 'bea@example.com');
+		const scope = (await kernel.call<{ scope: ScopeV1 }>('scope-get')).data?.scope as ScopeV1;
+		const editor = kernel.appPort('dual').surface({ scope, person: true });
+		const other = kernel.appPort('dual').surface({ scope });
+		const toast = (surface: typeof editor) => surface.call('toast-show', { message: 'Saved' });
+		expect((await toast(editor)).success).toBe(true);
+		await kernel.call('auth-sign-out');
+		await signIn(kernel, 'olu@example.com');
+		// A save Bea's editor sends now, one that waited inside it past the change among them, never runs as Olu.
+		expect((await toast(editor)).error).toMatchObject({ code: 'SESSION_CHANGED', retryable: true });
+		expect((await toast(other)).success).toBe(true);
+		await kernel.call('auth-sign-out');
+		await signIn(kernel, 'bea@example.com');
+		expect((await toast(editor)).success).toBe(true);
+	});
 });
 
 describe("P3-E4: the review of step 2's improvements (I1 to I5)", () => {

@@ -124,6 +124,7 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 			edits?: number;
 			kept?: number;
 			moving?: boolean;
+			person?: string | null;
 		};
 		type State = {
 			groups: Array<{ id: string; active: string | null; tabs: Array<{ id: string }> }>;
@@ -159,7 +160,27 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 		if (!lifecycle) return { broken: [], moved: false };
 		const [visit, frames, parking, leaving, lives, closing, rendered, asking, owed, stalled] =
 			lifecycle;
+		// The frames set aside for a person not signed in (#3157): off every map, never disposed, never theirs.
+		const away = (lifecycle as unknown as unknown[])[11] as Set<Frame> | undefined;
 		const broken: string[] = [];
+		// In `provider` mode a frame is its person's: one of a person not signed in waits for them, unsaved, and no tab
+		// of the person signed in is its (phase 3 specification, 4.5; #3157).
+		// The person as the controller last read them, so the moment between the kernel's change and that read is
+		// never read as a broken frame; the kernel's, where the controller has read none yet.
+		const session = (await shell.kernel.call('auth-session-get')) as unknown as {
+			data?: { status?: string; user?: { id?: string } };
+		};
+		const controllerPerson = (lifecycle as unknown as unknown[])[12] as string | null | undefined;
+		const person =
+			controllerPerson !== undefined
+				? controllerPerson
+				: session.data?.status === 'authenticated'
+					? (session.data.user?.id ?? null)
+					: null;
+		const theirs = (frame: Frame) => {
+			const own = lives.get(frame);
+			return !own || !('person' in own) || own.person === person;
+		};
 		const parked = new Set(parking.values());
 		const main = shell.shadowRoot?.querySelector('loam-main');
 		// An app's main keeps the editors off the page, with their drafts (Status, deviation 13).
@@ -176,6 +197,7 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 		const leavingHere = (tab: string) =>
 			[...leaving].some(
 				(frame) =>
+					theirs(frame) &&
 					frame.tab === tab &&
 					(lives.get(frame)?.visit === visit ||
 						(frame.record?.scope.workspace === active?.workspace &&
@@ -192,17 +214,33 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 					broken.push(`1: ${name} ${tab} is of visit ${own?.visit}, not ${visit}`);
 				if (own?.place !== place) broken.push(`1: ${name} ${tab} is ${own?.place}`);
 				if (frame.tab !== tab) broken.push(`1: ${name} ${tab} holds the frame of ${frame.tab}`);
+				if (!theirs(frame))
+					broken.push(`1: ${name} ${tab} holds a frame of a person not signed in`);
 				if (name === 'frames' && parked.has(frame)) broken.push(`2: ${tab} is in both maps`);
 				if (showing && !frame.isConnected) broken.push(`3: ${name} ${tab} is off the page`);
 				if (rendered && !tabs.has(tab))
 					broken.push(`7: ${name} ${tab} is no tab of the state rendered`);
 			}
 		}
+		for (const frame of away ?? []) {
+			const own = lives.get(frame);
+			if (own?.place === 'disposed')
+				broken.push(`16: a set-aside frame of ${frame.tab} is disposed`);
+			if (frames.get(frame.tab) === frame || parking.get(frame.tab) === frame)
+				broken.push(`16: a set-aside frame of ${frame.tab} is in a map`);
+			if (theirs(frame))
+				broken.push(`16: a set-aside frame of ${frame.tab} is the signed-in person's`);
+		}
 		const mounted = [...(main?.querySelectorAll('loam-editor-frame') ?? [])] as Frame[];
 		for (const frame of mounted) {
 			const own = lives.get(frame);
 			if (own?.place === 'disposed') broken.push(`3: a disposed frame of ${frame.tab} is mounted`);
-			if (frames.get(frame.tab) !== frame && parking.get(frame.tab) !== frame && !own?.busy) {
+			if (
+				frames.get(frame.tab) !== frame &&
+				parking.get(frame.tab) !== frame &&
+				!own?.busy &&
+				theirs(frame)
+			) {
 				broken.push(
 					`4: a mounted frame of ${frame.tab} is in no map, with no save or reopen under way`
 				);
@@ -253,6 +291,7 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 				asking.has(`${keyOf(scope)} ${tab}`) ||
 				[...leaving].some(
 					(each) =>
+						theirs(each) &&
 						each.tab === tab &&
 						(document ?? each.document) === each.document &&
 						!!lives.get(each)?.draft &&
@@ -267,7 +306,7 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 			const ofScope =
 				frame.record?.scope.workspace === active?.workspace &&
 				frame.record?.scope.project === active?.project;
-			if (tab && own?.busy && frame.dirty && ofScope && !tab.dirty) {
+			if (tab && own?.busy && frame.dirty && ofScope && !tab.dirty && theirs(frame)) {
 				broken.push(
 					`10: ${tab.id} has a leaving editor still saving it unsaved, and is not marked`
 				);
@@ -285,6 +324,7 @@ function checkFrames(page: Page): Promise<{ broken: string[]; moved: boolean }> 
 			const older = [...leaving].some(
 				(each) =>
 					each !== frame &&
+					theirs(each) &&
 					each.tab === tab &&
 					each.document === frame.document &&
 					!!lives.get(each)?.busy &&

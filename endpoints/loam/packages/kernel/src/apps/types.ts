@@ -67,6 +67,8 @@ export interface AppsHost {
 		fields: KernelCallFields
 	): Promise<CommandResult<T>>;
 	clock(): number;
+	/** In `provider` mode, the person signed in now, which a person's surface is bound to (4.5; #3157). */
+	person?(): string | undefined;
 	/**
 	 * The limits the kernel enforces from boot (phase 4 specification, section 11). `loadApps` makes its own with the
 	 * defaults when none is given, so an app is never unbounded.
