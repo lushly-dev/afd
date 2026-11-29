@@ -6,7 +6,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { analyzeDeployment, type DeploymentAnalysis } from '@lushly-dev/loam-cli/deployment';
+import { analyzeDeployment, type DeploymentAnalysis } from '@lushly-dev/loam-deployment';
 import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import type { HostFinding } from './errors.js';
 import { metaPolicy } from './headers.js';

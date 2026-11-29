@@ -5,7 +5,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { parseManifestToml } from '@lushly-dev/loam-cli/check';
+import { parseManifestToml } from '@lushly-dev/loam-deployment/toml';
 import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import type { HostFinding } from './errors.js';
 

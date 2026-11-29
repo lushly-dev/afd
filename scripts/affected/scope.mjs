@@ -121,6 +121,7 @@ export const EXTRA_INPUTS = [
 		'endpoints/loam/apps/tally/',
 		'endpoints/loam/apps/checklist/',
 		'endpoints/loam/packages/cli/src/',
+		'endpoints/loam/packages/deployment/src/',
 	].map((prefix) => ({
 		prefix,
 		except: PROSE,

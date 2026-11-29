@@ -517,6 +517,7 @@
 				{ "match": "@lushly-dev/loam-kernel", "sublayer": "kernel" },
 				{ "match": "@lushly-dev/loam-console", "sublayer": "kernel" },
 				{ "match": "@lushly-dev/loam-copilot", "sublayer": "kernel" },
+				{ "match": "@lushly-dev/loam-deployment", "sublayer": "kernel" },
 				{ "prefix": "@lushly-dev/loam-app-", "sublayer": "app" },
 				{ "match": "@lushly-dev/loam-chrome", "sublayer": "surface" },
 				{ "match": "@lushly-dev/loam-identity", "sublayer": "surface" },

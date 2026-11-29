@@ -17,7 +17,7 @@ import type { AddressInfo } from 'node:net';
 import { extname, join } from 'node:path';
 import { getRequestListener, type HttpBindings } from '@hono/node-server';
 import { RESPONSE_ALREADY_SENT } from '@hono/node-server/utils/response';
-import type { MountAccess } from '@lushly-dev/loam-cli/deployment';
+import type { MountAccess } from '@lushly-dev/loam-deployment';
 import {
 	readServerConfig,
 	type ServerConfigV1,

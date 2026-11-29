@@ -6,9 +6,9 @@
  */
 
 import { defaultExpose } from '@lushly-dev/afd-server/define';
+import { parseManifestToml } from '@lushly-dev/loam-deployment/toml';
 import { type ManifestV3, NOTICES_V1, TRUST_LINES_V1 } from '@lushly-dev/loam-manifest';
 import { fromJsonSchema, keyOf, readManifest } from '@lushly-dev/loam-manifest/validate';
-import { parse as parseToml } from 'smol-toml';
 import type { z } from 'zod';
 import { type AppTree, builtFileFindings, type FileFinding, inlineSchemas } from './file-rules.js';
 
@@ -205,10 +205,8 @@ function surfaceFindings(
 	return { refusals, warnings };
 }
 
-/** Parses TOML the way every reader here wants it: JSON values only, so a date is a string. */
-export function parseManifestToml(text: string): Record<string, unknown> {
-	return JSON.parse(JSON.stringify(parseToml(text)));
-}
+/** Parses TOML the way every reader here wants it: JSON values only, so a date is a string (#1780). */
+export { parseManifestToml };
 
 /**
  * The checks of `app check` that need only the files: the TOML, `path-inside-root` and `files`, the

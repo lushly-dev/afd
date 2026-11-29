@@ -529,9 +529,12 @@ test("this repository's hosted lane is gated apart from Loam's local lane (D162)
 		// What the hosted server imports runs both.
 		['endpoints/loam/packages/kernel/src/kernel.ts', true, true],
 		['endpoints/loam/packages/identity/src/a.ts', true, true],
+		['endpoints/loam/packages/deployment/src/a.ts', true, true],
+		// The CLI and what it imports, named by the hosted gate: the criterion's harness packs apps with the
+		// CLI, whose check runs the theme's token lint, which reads Violet's runtime (#1780).
 		['endpoints/loam/packages/cli/src/a.ts', true, true],
-		// The theme too, through the CLI the server imports.
 		['endpoints/loam/packages/theme/src/a.ts', true, true],
+		['foundations/violet/packages/runtime/src/a.ts', true, true],
 		['packages/server/src/a.ts', true, true],
 		['.github/workflows/loam.yml', true, true],
 	];

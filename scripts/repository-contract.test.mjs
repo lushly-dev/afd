@@ -511,6 +511,7 @@ test('Loam is private, route-less endpoints under endpoints/loam/packages and ap
 		'sdk',
 		'testing',
 		'cli',
+		'deployment',
 		'theme',
 		'kernel',
 		'console',
@@ -595,7 +596,11 @@ test('Loam is private, route-less endpoints under endpoints/loam/packages and ap
 	assert.ok(!dependencies['@lushly-dev/loam-console'].includes('@lushly-dev/loam-kernel'));
 	const workflow = read('.github/workflows/loam.yml');
 	assert.match(workflow, /permissions:\n {2}contents: read/);
-	assert.doesNotMatch(workflow, /publish|deploy|pages|id-token|secrets\./);
+	// The deployment package's name is the one "deploy" allowed: it reads a deployment file and publishes nothing (#1780).
+	assert.doesNotMatch(
+		workflow.replaceAll('@lushly-dev/loam-deployment', ''),
+		/publish|deploy|pages|id-token|secrets\./
+	);
 });
 
 test('a workflow reads the one output its affected.mjs gate writes', () => {

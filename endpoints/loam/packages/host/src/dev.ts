@@ -14,7 +14,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyzeDeployment } from '@lushly-dev/loam-cli/deployment';
+import { analyzeDeployment } from '@lushly-dev/loam-deployment';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { environmentFindings } from './check.js';
 import {

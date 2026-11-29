@@ -261,6 +261,7 @@ export const WORKFLOW_GRAPH = {
 		extra: [
 			'endpoints/loam/packages/cli/**',
 			'endpoints/loam/packages/copilot/**',
+			'endpoints/loam/packages/deployment/**',
 			'endpoints/loam/packages/kernel/**',
 			'endpoints/loam/packages/manifest/**',
 			'endpoints/loam/packages/sdk/**',

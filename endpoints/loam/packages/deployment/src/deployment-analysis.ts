@@ -24,7 +24,7 @@ import {
 	readDeployment,
 	readManifest,
 } from '@lushly-dev/loam-manifest/validate';
-import { parseManifestToml } from './check.js';
+import { parseManifestToml } from './toml.js';
 import { isWithin, realish } from './tree.js';
 
 export interface DeploymentFinding {

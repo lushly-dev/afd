@@ -23,7 +23,7 @@ export type HostErrorCode =
 
 /** A refusal or warning, keyed as `loam deployment check` keys its findings. */
 export interface HostFinding {
-	/** A host code, or a deployment code from `@lushly-dev/loam-cli`'s analysis. */
+	/** A host code, or a deployment code from `@lushly-dev/loam-deployment`'s analysis. */
 	code: string;
 	/** The key or path the finding is about: `origin`, `sandbox.origin`, `--dist`, a file. */
 	key: string;

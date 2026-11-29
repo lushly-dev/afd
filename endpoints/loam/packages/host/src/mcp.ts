@@ -27,7 +27,7 @@ import {
 	type McpHandler,
 	type ZodCommandDefinition,
 } from '@lushly-dev/afd-server';
-import type { MountAccess } from '@lushly-dev/loam-cli/deployment';
+import type { MountAccess } from '@lushly-dev/loam-deployment';
 import {
 	createServerKernel,
 	type McpProviderV1,
