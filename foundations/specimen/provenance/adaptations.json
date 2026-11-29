@@ -4984,11 +4984,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "fcb028ee2916c46424fd3b22ff3b060668e9277382d955c9a85a280f455c3dff",
+      "current_import_sha256": "6a4155eb121919380bcdf962089d2962636cdc20d68444552f22483a79e72278",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step A1: the component pack format, version 0 (schemas, check, catalog writer, JSON Schema files, description and fixture packs); Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments"
+      "import_reason": "Component Briefs step A1: the component pack format, version 0 (schemas, check, catalog writer, JSON Schema files, description and fixture packs); Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments; checkPack reports unlisted catalog records in path order, whatever order the files are read in (#3208)"
     },
     {
       "path": "foundations/specimen/src/pack.ts",
@@ -4996,11 +4996,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "fdb917f50e141f9126ba6ffaad0fb76f5cccf1c96600d73e43bc00c8436da417",
+      "current_import_sha256": "3a106553905c24e4900ad150b3dd086213b9f072e1c6513370e528e6da349cfa",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Component Briefs step A1: the component pack format, version 0 (schemas, check, catalog writer, JSON Schema files, description and fixture packs); Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments"
+      "import_reason": "Component Briefs step A1: the component pack format, version 0 (schemas, check, catalog writer, JSON Schema files, description and fixture packs); Declared and observed theme support (#1001): light-only, dark-only and high-contrast-only tags and a native specimen's themes, specimen-themes and specimen themes with a pixel comparison, the review page's tag and notice, the pack's themes fact and its build, and the shell ceiling at 52,000 bytes; Component Briefs C4: the pack format is version 1 and fixed (fixtures, JSON Schema files, description); a catalog lists its components by tag; a guide gives one role per state; the FAST-AF plugin takes what the manifest says of a linked attribute over its property; pack tests for a failed claim, a component change and a story edit; Patterns B5 Slice 1 (#2147): Pack Format 2 for patterns, PATTERN_SETUP_MISSING, and per-error suggestions; Agent-First Design Phase B2: copied patterns (approvalStatus, derivedFrom, waivedKeep, compiled patternBindings, WAIVER_REASON_REQUIRED, specimen-pattern-fork/compare/merge) (#2559); Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments; checkPack reports unlisted catalog records in path order, whatever order the files are read in (#3208)"
     },
     {
       "path": "foundations/specimen/fixtures/pack/committed/data/example/components/example-dropdown.json",
@@ -7534,11 +7534,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "116f5aea713a84e9c6cd17e8e2bca084bcb768f6699368e2327211bd6154fcc6",
+      "current_import_sha256": "012cd25a59f5eefe84e9484178082b3bde195b25750445049cd5aa5d9e09e5ce",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments"
+      "import_reason": "Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments; Share one conformance corpus generation between the corpus and verdict tests and size their timeout to the measured work (#3208)"
     },
     {
       "path": "foundations/specimen/fixtures/pack/conformance/cases.json",
@@ -7774,11 +7774,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "f19d54f0ed68b6b73a2c925c9885961cf8a2be1759765efeb7da782e0b275871",
+      "current_import_sha256": "0ca6012bfb87cd28e1b297689e7b6ea98b34e4eb48c6610e3c04ebe397e5803c",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments"
+      "import_reason": "Pack format from one schema (#1788): generated JSON Schema files and conformance corpus, IDENTIFIER_INVALID for map keys and qualified-pattern segments; Share one conformance corpus generation between the corpus and verdict tests and size their timeout to the measured work (#3208)"
     },
     {
       "path": "foundations/specimen/src/optional-peers.test.ts",
