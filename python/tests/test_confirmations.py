@@ -20,6 +20,12 @@ from afd.server.confirmations import (  # noqa: E402
 MCP = ExposeOptions(mcp=True)
 
 
+def _tampered(state: str) -> str:
+    """``state`` with its last two characters changed: ``"xx"`` would leave a state that
+    already ends in ``"xx"`` unchanged (about one in 4096), and the retry would succeed."""
+    return state[:-2] + ("yy" if state.endswith("xx") else "xx")
+
+
 def _server(calls, **options):
     server = create_server(
         "confirm-test",
@@ -259,7 +265,9 @@ async def test_a_state_is_bound_to_the_actor_it_was_issued_to():
     # the same refusal, before any handler runs.
     tampered = _refusal(
         await _retry(
-            _server(calls, confirmation_key=KEY, actor=issued_to), {"scope": "a"}, state[:-2] + "xx"
+            _server(calls, confirmation_key=KEY, actor=issued_to),
+            {"scope": "a"},
+            _tampered(state),
         )
     )
     assert tampered[0] == -32602
@@ -310,7 +318,7 @@ async def test_a_state_is_bound_to_the_verified_token_issuer_subject_and_client(
     reset = as_token(*issued)
     try:
         state = await _ask(server, {"scope": "a"})
-        tampered = _refusal(await _retry(server, {"scope": "a"}, state[:-2] + "xx"))
+        tampered = _refusal(await _retry(server, {"scope": "a"}, _tampered(state)))
     finally:
         auth_context_var.reset(reset)
     for other in [
@@ -346,7 +354,7 @@ async def test_a_state_from_before_the_principal_binding_does_not_verify():
     old._request_principal = lambda: None  # what bind_principal gave before #532
     state = await _ask(old, {"scope": "a"})
     server = _server(calls, confirmation_key=KEY)
-    tampered = _refusal(await _retry(server, {"scope": "a"}, state[:-2] + "xx"))
+    tampered = _refusal(await _retry(server, {"scope": "a"}, _tampered(state)))
     assert _refusal(await _retry(server, {"scope": "a"}, state)) == tampered
     assert calls == []
 

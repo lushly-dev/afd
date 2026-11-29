@@ -70,6 +70,12 @@ class Scope(BaseModel):
     project: str
 
 
+def _tampered(state: str) -> str:
+    """``state`` with its last two characters changed: ``"xx"`` would leave a state that
+    already ends in ``"xx"`` unchanged (about one in 4096), and the retry would succeed."""
+    return state[:-2] + ("yy" if state.endswith("xx") else "xx")
+
+
 def body(result: Any) -> dict[str, Any]:
     return json.loads(result.content[0].text)
 
@@ -724,7 +730,7 @@ async def test_confirmation_state_binds_hook_actor_on_one_shared_server():
             http,
             "todo-clear",
             headers=alice,
-            request_state=state[:-2] + "xx",
+            request_state=_tampered(state),
             input_responses=accept,
             expected_status=400,
         )
@@ -800,7 +806,7 @@ async def test_hook_actor_and_sdk_token_both_bind_principal_and_incomplete_token
                     "todo-clear",
                     {},
                     input_responses=ACCEPT_CONFIRM,
-                    request_state=state[:-2] + "xx",
+                    request_state=_tampered(state),
                     allow_input_required=True,
                 )
             # Same token, different hook actor -> rejected as tampered.
