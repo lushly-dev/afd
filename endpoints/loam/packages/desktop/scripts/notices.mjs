@@ -337,7 +337,8 @@ export function moduleRecordMismatches(record) {
 
 /**
  * The npm packages and repository folders the given module records' files come from. `records` are
- * `{ resolveFrom, modules }`; `extra` are package directories shipped outside a bundle.
+ * `{ resolveFrom, modules }`; `extra` are package directories shipped outside a bundle. Throws, naming each, when a
+ * recorded file is missing, outside the repository and any `node_modules`, or in no package.
  */
 export function npmPackages(records, { repoRoot, extra = [] }) {
 	const root = realpathSync(resolve(repoRoot));
@@ -357,12 +358,18 @@ export function npmPackages(records, { repoRoot, extra = [] }) {
 				external.add(from);
 				continue;
 			}
+			// A record is written from the files a build read, so a file it names that is gone means the record is stale;
+			// and a missing path cannot be made real to compare with the repository's real path (#3127).
+			if (!existsSync(id)) {
+				problems.push(`a recorded module that is missing: ${id}`);
+				continue;
+			}
 			const pkg = packageRootOf(posix(resolve(id)));
 			if (pkg) {
 				external.add(realpathSync(pkg));
 				continue;
 			}
-			const path = existsSync(id) ? realpathSync(id) : resolve(id);
+			const path = realpathSync(id);
 			if (path !== root && !path.startsWith(root + sep)) {
 				problems.push(`a module outside the repository and any node_modules: ${id}`);
 				continue;
@@ -382,7 +389,7 @@ export function npmPackages(records, { repoRoot, extra = [] }) {
 	}
 	if (problems.length > 0) {
 		throw new Error(
-			`The module records name files with no package (#2808):\n- ${problems.join('\n- ')}`
+			`The module records name files that are missing or in no package (#2808, #3127):\n- ${problems.join('\n- ')}`
 		);
 	}
 	const out = [];
