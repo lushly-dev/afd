@@ -1,9 +1,9 @@
 # Explicit host composition
 
 `CommandHost` is an opt-in composition API for repository hosts such as Alfred.
-Existing `create_mcp_server`, `build_namespace`, global `get_client`, and the
-`botcore` CLI retain their trusted local compatibility behavior. They do not
-provide restricted execution profiles. In particular, the legacy MCP factory
+Existing `create_mcp_server`, `build_namespace` and global `get_client` retain
+their trusted local compatibility behavior. They do not provide restricted
+execution profiles. In particular, the legacy MCP factory
 still exposes its unrestricted Python `-run` tool. Do not use that factory to
 serve an inspection profile.
 
@@ -57,6 +57,30 @@ exit status also rejects nonpassing quality verdicts. Use `aggregate_quality`
 for required check plans; empty plans and required skipped/unavailable checks
 never pass.
 
+Every core command has an audited policy. `CORE_POLICIES` is `build_host`'s
+default `core_commands`; `TOOL_POLICIES` (the dev analysis, disk, docs, gate
+outcome, pull request, research, skill and undo commands) and `CDP_POLICIES`
+(browser automation) are admitted only when named, so a host's catalog does not
+grow without its owner choosing it:
+`core_commands=(*CORE_POLICIES, *TOOL_POLICIES, *CDP_POLICIES)` admits them all.
+The `disk_*` paths and repositories, the `skill_usage_*` checkouts and stores
+and `skill_lint`'s skills-directory-relative path legitimately lie outside the
+target and are not confined, so a host that must keep a caller inside its
+target leaves those commands out. `research_stream` is declared but yields
+chunks, so a host call to it fails with `INVALID_COMMAND_RESULT` until a
+surface serves streams.
+
+The `botcore` CLI is such a host. It builds one per call with every core
+command, `trusted-local`, on the workspace (the nearest folder above the working
+directory with a workspace marker), and generates each subcommand from that
+host's catalog (`botcore.host_cli`): options from the input schema, required
+inputs as arguments, and a `CliShape` for a spelling a schema cannot give (a
+kept flag name, a positional argument, a terminal-only input such as
+`pr-wait`'s event printer). So every call enters `host.execute`, and a path
+argument is resolved from the shell's working directory and refused outside the
+workspace. `init`, `serve`, `host-token` and `docs` stay hand-written: none is a
+command.
+
 Host plugins are explicitly selected by entry-point name (`plugins=("alfred",)`).
 Missing, duplicate, or failing selections reject construction. Registration
 rejects duplicate command names and documentation topics, including collisions
@@ -69,9 +93,11 @@ host discovers, and every GitHub command declares only the `service` effect
 `remote-caller` or `trusted-local` host admits its calls. `build_host` keeps the
 selected plugin instances on `host.plugins`, and `await host.aclose()` calls each
 one's `close()` (the connectors' HTTP clients). The bundled optional LLM, agents, memory and Teams
-distributions remain preserved; this change does not claim their stateful
-implementations are admitted to a managed multi-worktree host. In particular,
-their module-global configuration needs adapters before such admission. The LLM
+plugins declare `host_context_safe = False`, each saying why in its docstring:
+the first three keep configuration, stores, sessions or an orchestrator in
+module globals, and Teams dispatches through the process-global `get_client()`,
+which skips the host's policy. They need per-host adapters before a managed
+multi-worktree host admits them. The LLM
 plugin is not itself served by a host, but the tools it bridges into a model's
 session are: every tool call enters a managed host's `execute` (see
 `botcore_llm`'s README). No optional plugin is auto-installed or

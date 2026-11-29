@@ -12,7 +12,15 @@ if TYPE_CHECKING:
 
 
 class MemoryPlugin:
-    """Persistent memory for agents across tasks and sessions."""
+    """Persistent memory for agents across tasks and sessions.
+
+    Not host-context-safe: ``configure`` sets the module globals ``commands._config`` and
+    ``_store``, so two hosts in one process would read and write one store with the last
+    host's configuration. A managed host needs a per-host adapter owning its store before
+    admitting it.
+    """
+
+    host_context_safe = False
 
     def configure(self, config: MemoryConfig) -> None:
         """Inject validated plugin config into command runtime."""

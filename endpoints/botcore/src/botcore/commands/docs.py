@@ -135,9 +135,9 @@ def _record_issue(
 def _link_boundary(ws: Path | None) -> Path | None:
     """The directory a link may not leave: the worktree, not only the selected unit.
 
-    Under a managed host that is the context's worktree. From the command line it is the
-    nearest directory above the workspace that holds ``.git``, so links between a
-    repository's units are still checked.
+    Under a managed host (``botcore``'s CLI included) that is the context's worktree.
+    Outside one it is the nearest directory above the workspace that holds ``.git``, so
+    links between a repository's units are still checked.
     """
     from botcore.context import current_context
 
@@ -754,8 +754,16 @@ async def docs_check_agents() -> CommandResult[dict]:
 
 
 async def docs_preflight() -> CommandResult[dict]:
-    """Run docs release-readiness checks via an AFD DirectClient pipeline."""
-    client = get_client(source="docs_preflight")
+    """Run docs release-readiness checks via an AFD DirectClient pipeline.
+
+    Under a managed host the pipeline runs through that host, so its policy and middleware
+    see each check and the host must serve docs_check_changelog and docs_check_agents too;
+    outside one it runs through the global registry.
+    """
+    from botcore.host import _serving
+
+    host = _serving()
+    client = host.direct_client() if host is not None else get_client(source="docs_preflight")
     pipeline = await client.pipe(
         [
             {"command": "docs_check_changelog", "input": {}, "as": "changelog"},

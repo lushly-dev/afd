@@ -1,6 +1,7 @@
 """Botcore command re-exports."""
 
 # Dev commands re-exported from subpackage
+from botcore.commands import skill as _skill
 from botcore.commands.cdp import (
     cdp_attach,
     cdp_click,
@@ -92,6 +93,10 @@ from botcore.commands.skill_usage import (
 )
 from botcore.commands.spec import spec_create, spec_delete, spec_status, spec_validate
 from botcore.commands.undo import undo_clear, undo_status
+
+# Importing the module botcore.commands.skill_lint (for skill_lint_spec) binds its name on
+# this package over the skill_lint command imported above, so bind the command again.
+skill_lint = _skill.skill_lint  # noqa: F811
 
 __all__ = [
     # Info

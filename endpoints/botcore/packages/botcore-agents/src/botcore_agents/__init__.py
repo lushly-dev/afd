@@ -16,7 +16,15 @@ from ._docs import AGENTS_DOCS
 
 
 class AgentsPlugin:
-    """BotCorePlugin implementation for agent orchestration."""
+    """BotCorePlugin implementation for agent orchestration.
+
+    Not host-context-safe: ``configure`` sets module globals (``commands._config`` and
+    ``_backend``) and the orchestrator is a process singleton (``orchestrator._orchestrator``),
+    so two hosts in one process would share agents, state and configuration. A managed host
+    needs a per-host adapter that owns its own orchestrator before admitting it.
+    """
+
+    host_context_safe = False
 
     def configure(self, config: AgentsPluginConfig) -> None:
         from .commands import set_config

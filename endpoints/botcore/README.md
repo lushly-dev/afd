@@ -148,7 +148,7 @@ graph LR
     style Seed fill:#1a1a2e,stroke:#8B5CF6,color:#eee
 ```
 
-Core commands and plugin commands merge into a single namespace. That namespace powers three surfaces — MCP, CLI, and DirectClient — from the same source. Skills are managed separately through the skill registry, which handles seeding, version tracking, linting, and ownership.
+Core commands and plugin commands merge into a single namespace. That namespace powers three surfaces — MCP, CLI, and DirectClient — from the same source. Every core command has an audited effect policy, and the `botcore` CLI is generated from the catalog of a managed host that admits them all, so each subcommand (`botcore disk-reclaim`, `botcore docs-lint`, `botcore cdp launch` ...) runs through that host's policy ([host composition](docs/host-composition.md)). Skills are managed separately through the skill registry, which handles seeding, version tracking, linting, and ownership.
 
 Language detection is automatic. botcore inspects workspace markers (`Cargo.toml`, `pyproject.toml`, `package.json`) and dispatches to the right tools — ruff for Python, biome for TypeScript, clippy for Rust. No configuration required for the common case.
 
@@ -162,7 +162,7 @@ Language detection is automatic. botcore inspects workspace markers (`Cargo.toml
 | **Skills** | `skill_seed`, `skill_list`, `skill_status`, `skill_lint`, `skill_adopt`, `skill_index`, `skill_usage_collect`, `skill_usage_report`, `skill_usage_triggers`, `skill_usage_effect` | Seed, track, lint, and manage skill ownership across repos; report which skills agents load |
 | **Gate outcomes** | `gate_outcome_collect`, `gate_outcome_report` | Read a repository's workflow runs, attempts, jobs, steps and hook group summaries from GitHub; report each workflow's or each check's runs by event, how they ended and what they cost, with quiet and never-observed checks |
 | **Failing tests** | `failing_tests_read` | Name the failing tests a run's log reports (cargo, Vitest, pytest, node's runner, TAP, CTest, Playwright) and why else it failed: a full disk, a `pnpm verify` step that named no test, or a non-zero exit code with nothing named |
-| **CDP** | 33 `cdp_*` functions | Browser automation from Python (`botcore.commands.cdp`; not registered on the MCP server or CLI): launch, navigate, click, screenshot, forms, console, traces |
+| **CDP** | 33 `cdp_*` commands | Browser automation (`botcore cdp <subcommand>`; a managed host admits them when named, not the legacy MCP server): launch, navigate, click, screenshot, forms, console, traces |
 | **Docs** | `docs_lint`, `docs_check_changelog`, `docs_check_agents` | Documentation quality checks |
 | **Info** | `info_workspace`, `info_env`, `info_scripts` | Workspace discovery and environment inspection |
 | **Spec** | `spec_create`, `spec_status`, `spec_validate` | Spec lifecycle management |
@@ -224,7 +224,7 @@ Register via entry point in `pyproject.toml`:
 myplugin = "myplugin.plugin:MyPlugin"
 ```
 
-The plugin's commands, docs, and skills automatically appear in MCP, CLI, and DirectClient surfaces. No wiring. No hardcoded lists. Add a command to a plugin, and every bot that uses it gains the capability immediately.
+The plugin's commands, docs, and skills automatically appear in MCP, DirectClient, and the CLIs a host serves (`create_host_cli`). No wiring. No hardcoded lists. Add a command to a plugin, and every bot that uses it gains the capability immediately.
 
 Every surface loads plugins through one loader, `botcore.plugin.load_plugins`. It refuses a plugin whose `botcore_plugin_api` is newer than this Botcore's `BOTCORE_PLUGIN_API` (a plugin that declares none is read as API 1), calls `configure()` with the plugin's `[tool.botcore.plugins.<name>]` section, and registers each plugin into a registry of its own that is merged only when `register()` returns. Where every installed plugin loads (`build_namespace`, and the global registry `get_client` fills on first use), a plugin that fails to import, is refused, or raises from `configure()` or `register()` is logged and left out with none of its registrations, and the rest still load; an invalid `botcore.toml` still fails the load. A managed host names its plugins (`build_host(plugins=...)`), so there any failure refuses the host. The `botcore` CLI's own subcommands load no plugin, so a broken one cannot break `botcore disk-reclaim`.
 

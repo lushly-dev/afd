@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from botcore.commands import cdp
 from botcore.commands.cdp.core import (
     CdpSession,
@@ -148,7 +150,9 @@ async def test_cdp_host_profile_denies_browser_effect_in_inspection(tmp_path: Pa
     assert result.error is not None and result.error.code == "EFFECT_DENIED"
 
 
-def test_cdp_cli_trace_summary_dispatch_and_root_json_flag(tmp_path: Path) -> None:
+def test_cdp_cli_trace_summary_dispatch_and_root_json_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """lushly-dev/afd#778: `botcore cdp trace-summary` passes top_slices_limit and root
     `botcore --json cdp ...` emits JSON output."""
     import json
@@ -157,6 +161,9 @@ def test_cdp_cli_trace_summary_dispatch_and_root_json_flag(tmp_path: Path) -> No
 
     from botcore.cli import cli
 
+    # The CLI's host confines the trace path to the workspace it runs in (#1792).
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
     missing_trace = tmp_path / "missing.json"
     summary_run = CliRunner().invoke(
         cli, ["--json", "cdp", "trace-summary", str(missing_trace), "--top-limit", "5"]

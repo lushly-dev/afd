@@ -315,7 +315,12 @@ async def test_a_managed_call_reads_only_inside_its_target(tmp_path: Path):
 # ── The command line, as the proof calls it from Node ────────────────────────
 
 
-def test_the_command_line_reads_standard_input_and_a_file(tmp_path: Path):
+def test_the_command_line_reads_standard_input_and_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # The CLI runs each command on a host targeting the workspace, which a --file must be in.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     piped = runner.invoke(cli, ["failing-tests-read", "--json", "--exit-code", "1"], VERIFY_LOG)
     assert piped.exit_code == 0, piped.output
@@ -328,12 +333,47 @@ def test_the_command_line_reads_standard_input_and_a_file(tmp_path: Path):
     assert json.loads(named.output)["data"]["reasons"] == body["data"]["reasons"]
 
 
-def test_the_command_line_refuses_a_missing_file(tmp_path: Path):
+def test_the_command_line_refuses_a_missing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(
         cli, ["failing-tests-read", "--json", "--file", str(tmp_path / "gone.log")]
     )
     assert result.exit_code == 1
     assert json.loads(result.output)["error"]["code"] == "FILE_NOT_FOUND"
+
+
+def test_a_relative_file_is_the_shells_not_the_workspace_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """From a subfolder, --file run.log is that folder's run.log, as it was before the CLI
+    ran on a host whose target is the workspace root."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "run.log").write_text("FAILED tests/test_root.py::test_at_root\n")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "run.log").write_text(VERIFY_LOG)
+    monkeypatch.chdir(sub)
+    result = CliRunner().invoke(cli, ["failing-tests-read", "--json", "--file", "run.log"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["data"]["tests"] == ["tests/test_a.py::test_b"]
+
+
+def test_a_terminal_with_no_file_is_refused_as_a_result(monkeypatch: pytest.MonkeyPatch):
+    import botcore.cli as cli_module
+
+    class Terminal:
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(cli_module.sys, "stdin", Terminal())
+    assert cli_module._stdin_log() == {}  # a terminal holds no log to read
+    # CliRunner swaps in its own standard input, so stand in for the terminal there too.
+    monkeypatch.setattr(cli_module, "_stdin_log", lambda: {})
+    result = CliRunner().invoke(cli, ["failing-tests-read", "--json"])
+    assert result.exit_code == 1
+    error = json.loads(result.output)["error"]
+    assert error["code"] == "INVALID_INPUT" and error["suggestion"]
 
 
 def test_a_real_process_reads_its_piped_log():

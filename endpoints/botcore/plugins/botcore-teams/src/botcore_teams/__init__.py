@@ -67,7 +67,15 @@ allowed_groups = []
 
 
 class TeamsPlugin:
-    """BotCorePlugin for the Microsoft Teams interface."""
+    """BotCorePlugin for the Microsoft Teams interface.
+
+    Not host-context-safe: its commands dispatch the intent they parse through the
+    process-global ``botcore.registry.get_client()``, which skips the serving host's policy
+    and runs whatever that registry holds. A managed host needs an adapter that dispatches
+    through ``CommandHost.execute`` (and policies for its commands) before admitting it.
+    """
+
+    host_context_safe = False
 
     def register(self, registry: PluginRegistry) -> None:
         from .commands import teams_handle_card_action, teams_handle_message
