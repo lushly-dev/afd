@@ -1221,19 +1221,31 @@ test('loam-plugins.yml violet gate opens on transitive workspace dependency chan
 			false,
 			`${depFile} does not open mail gate`
 		);
-		const specimenStep = plan.find((entry) => entry.step.run.includes('test:specimen'));
+		const violetPlan = plan.filter((entry) => entry.step.gate === 'violet');
+		const specimenStep = violetPlan.find((entry) => entry.step.run.includes('test:specimen'));
 		assert.ok(specimenStep, 'violet plan includes test:specimen');
 		assert.deepEqual(specimenStep.step.tools, ['cargo', 'chromium']);
-		const nonSpecimen = plan.filter((entry) => !entry.step.run.includes('test:specimen'));
+		const nonSpecimen = violetPlan.filter((entry) => !entry.step.run.includes('test:specimen'));
 		assert.deepEqual(
 			[...plannedTools(nonSpecimen).keys()],
 			[],
 			`non-specimen violet steps for ${depFile} need no cargo or chromium`
 		);
 		assert.deepEqual(
-			[...plannedTools(plan).keys()].sort(),
+			[...plannedTools(violetPlan).keys()].sort(),
 			['cargo', 'chromium'],
 			`full violet plan for ${depFile} declares cargo and chromium for Specimen`
+		);
+		const healthPlan = plan.filter((entry) => entry.step.gate === 'health');
+		assert.ok(healthPlan.length > 0, `${depFile} opens health gate`);
+		const healthBrowser = healthPlan.find((entry) => entry.step.run.includes('test:browser'));
+		assert.ok(healthBrowser, 'health plan includes test:browser');
+		assert.deepEqual(healthBrowser.step.tools, ['chromium']);
+		const healthNonBrowser = healthPlan.filter((entry) => !entry.step.run.includes('test:browser'));
+		assert.deepEqual(
+			[...plannedTools(healthNonBrowser).keys()],
+			[],
+			`non-browser health steps for ${depFile} need no cargo or chromium`
 		);
 	}
 

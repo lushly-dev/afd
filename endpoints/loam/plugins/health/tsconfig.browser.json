@@ -1,0 +1,10 @@
+{
+	// The code that runs in the browser, checked without Node's globals or `node:` modules.
+	// tsconfig.json keeps Node's types for tests and Vite/Vitest configs.
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": []
+	},
+	"include": ["src/**/*"],
+	"exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.test-helper.ts"]
+}

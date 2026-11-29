@@ -29,6 +29,8 @@ on:
       - 'endpoints/loam/packages/sdk/**'
       - 'endpoints/loam/packages/testing/**'
       - 'endpoints/loam/packages/theme/**'
+      - 'endpoints/health/src/lushly_health/schemas/report-1.3.json'
+      - 'endpoints/health-dashboard/fixtures/**'
       - 'foundations/fast-af/packages/**'
       - 'foundations/specimen/**'
       - 'foundations/violet/**'
@@ -64,6 +66,8 @@ on:
       - 'endpoints/loam/packages/sdk/**'
       - 'endpoints/loam/packages/testing/**'
       - 'endpoints/loam/packages/theme/**'
+      - 'endpoints/health/src/lushly_health/schemas/report-1.3.json'
+      - 'endpoints/health-dashboard/fixtures/**'
       - 'foundations/fast-af/packages/**'
       - 'foundations/specimen/**'
       - 'foundations/violet/**'
@@ -103,6 +107,7 @@ jobs:
       mail: ${{ steps.mail.outputs.run }}
       mailapp: ${{ steps.mailapp.outputs.run }}
       violet: ${{ steps.violet.outputs.run }}
+      health: ${{ steps.health.outputs.run }}
     env:
       AFD_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.merge_group.base_sha || github.event.before }}
       AFD_SCOPE: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && 'affected' || 'all' }}
@@ -118,6 +123,8 @@ jobs:
         run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-mail --path endpoints/loam/plugins/mail/app/ --path .github/actions/setup-node-pnpm/ --path .github/workflows/loam-plugins.yml
       - id: violet
         run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-violet --path endpoints/loam/plugins/violet/ --except endpoints/loam/plugins/violet/docs/ --path .github/actions/playwright-install/ --path .github/actions/setup-node-pnpm/ --path .github/workflows/loam-plugins.yml
+      - id: health
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-health --path endpoints/loam/plugins/health/ --path endpoints/health/src/lushly_health/schemas/report-1.3.json --path endpoints/health-dashboard/fixtures/ --path .github/actions/playwright-install/ --path .github/actions/setup-node-pnpm/ --path .github/workflows/loam-plugins.yml
 
   mail:
     name: Mail engine (fmt, clippy, test)
@@ -249,3 +256,32 @@ jobs:
         run: pnpm -F @lushly-dev/loam-app-violet test:specimen
       - name: Pack app
         run: pnpm -F @lushly-dev/loam-app-violet run pack
+
+  health:
+    name: Health native app (build, parity, axe, pack)
+    needs: scope
+    if: needs.scope.outputs.health == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js and pnpm
+        uses: ./.github/actions/setup-node-pnpm
+      - name: Build Health app and workspace dependencies
+        run: pnpm -F "@lushly-dev/loam-app-health..." -F "!@lushly-dev/loam-host" build
+      - name: Typecheck
+        run: pnpm -F @lushly-dev/loam-app-health typecheck
+      - name: Lint tokens
+        run: pnpm -F @lushly-dev/loam-app-health lint:tokens
+      - name: Unit, parity, and manifest tests
+        run: pnpm -F @lushly-dev/loam-app-health test
+      - uses: ./.github/actions/playwright-install
+        with:
+          package: '@lushly-dev/loam-app-health'
+        timeout-minutes: 10
+      - name: Browser accessibility tests (light, dark, high contrast)
+        run: pnpm -F @lushly-dev/loam-app-health test:browser
+      - name: Pack app
+        run: pnpm -F @lushly-dev/loam-app-health run pack

@@ -612,6 +612,38 @@ export const SUITES = [
 				"gate": "violet",
 				"tools": [],
 				"run": "pnpm -F @lushly-dev/loam-app-violet run pack"
+			},
+			{
+				"gate": "health",
+				"tools": [],
+				"run": "pnpm -F \"@lushly-dev/loam-app-health...\" -F \"!@lushly-dev/loam-host\" build"
+			},
+			{
+				"gate": "health",
+				"tools": [],
+				"run": "pnpm -F @lushly-dev/loam-app-health typecheck"
+			},
+			{
+				"gate": "health",
+				"tools": [],
+				"run": "pnpm -F @lushly-dev/loam-app-health lint:tokens"
+			},
+			{
+				"gate": "health",
+				"tools": [],
+				"run": "pnpm -F @lushly-dev/loam-app-health test"
+			},
+			{
+				"gate": "health",
+				"tools": [
+					"chromium"
+				],
+				"run": "pnpm -F @lushly-dev/loam-app-health test:browser"
+			},
+			{
+				"gate": "health",
+				"tools": [],
+				"run": "pnpm -F @lushly-dev/loam-app-health run pack"
 			}
 		]
 	},

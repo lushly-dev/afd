@@ -8,6 +8,7 @@ packages:
   - "endpoints/loam/packages/*"
   - "endpoints/loam/apps/*"
   - "endpoints/loam/plugins/*/app"
+  - "endpoints/loam/plugins/health"
   - "packages/auth/hosted/convex"
   - "packages/examples/chat"
   - "packages/examples/todo"

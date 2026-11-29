@@ -1235,6 +1235,28 @@
 			]
 		},
 		{
+			"id": "loam-app-health",
+			"family": "loam",
+			"protocol": "npm-changesets",
+			"sourceRevision": "0bbead9640b0997cff950b4aa6f46d72c0352851",
+			"authority": "none: new Loam plugin app authored in lushly-dev/afd on top of this revision, not imported; manifest is private: true and cannot publish; no route, registry identity, deployment or handoff exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["pnpm check", "loam-plugins.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "@lushly-dev/loam-app-health",
+					"registry": "npm",
+					"manifest": "endpoints/loam/plugins/health/package.json",
+					"format": "npm",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
 			"id": "umbel",
 			"family": "umbel",
 			"protocol": "language-tag-v1",
