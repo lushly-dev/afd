@@ -46,7 +46,10 @@ on 2026-11-26:
   `colima start --vm-type vz --vz-rosetta --arch aarch64 --cpu 6 --memory 16 --disk 200 --mount-type virtiofs`,
   and Colima keeps those settings in `$COLIMA_HOME/default/colima.yaml`, so a plain
   `colima start` uses them again. Change them with `colima stop`, then
-  `colima start --cpu <n> --memory <gb>` (the disk can grow but not shrink).
+  `colima start --cpu <n> --memory <gb>` (the disk can grow but not shrink). Rosetta is not
+  installed on the lane host, so `--vz-rosetta` has no effect: each start prints
+  `Unable to enable Rosetta`, and the virtual machine runs amd64 binaries under QEMU's
+  `binfmt_misc` handler instead (checked 2026-11-29). Nothing in the image needs them.
 - **Start and stop:** in a shell with `COLIMA_HOME` set, `colima start`, `colima stop` and
   `colima status`. `colima start` on a running machine prints `already running, ignoring` and
   starts nothing. `docker context ls` shows the `colima` context as current.
@@ -148,7 +151,8 @@ docker run --name loam-os-check --init --shm-size=2g --ulimit core=0 \
 - The container needs the network for the clone and the install, and for the first build of
   Rust and Python dependencies; the C++ build's are in the image (`AFD_DEPENDENCY_CACHE`). What a
   second run without it needs (`UV_OFFLINE=1`) is in the STATUS's M0 measurements.
-- Pass anything else on standard input (`docker run -i … bash -s < script.sh`), not with a bind
+- Pass anything else on standard input (`docker run -i … bash -s < script.sh`, without `-d`,
+  which leaves the script's standard input empty and `bash -s` waiting), not with a bind
   mount: Colima shares only the home folder with its virtual machine, so a path on another
   volume, such as `/Volumes/Dev`, mounts as an empty folder.
 
