@@ -5,7 +5,9 @@ Botcore validates ``[tool.botcore.plugins.factory]`` in ``pyproject.toml`` or
 plugin. Commands are argument lists, never shell strings. Intake reads ``labels``; enqueue reads
 ``prequeue`` (named stages), ``review_evidence`` (``{head}`` stands for the head being enqueued,
 ``{worktree}`` for the cell's worktree; the lane runs it again from its ``review`` slot at the
-base before each validation, and that run binds) and ``gate_paths``. When the base moves under a
+base before each validation, and that run binds), ``body_check`` (``{body_file}`` for the pull
+request body; the lane runs it again before it posts the body, ``body_check.py``) and
+``gate_paths``. When the base moves under a
 validated branch, the lane reads ``units``, ``shared_paths`` and ``gate_paths`` to decide whether
 it may advance the branch without validating it again (``revalidate_paths`` past
 ``lane.maxBaseReruns``), and ``main_checks`` to watch main after such a merge. The other keys
@@ -186,6 +188,15 @@ class FactoryConfig(BaseModel):
         ),
     )
     review_evidence: Argv | None = Field(default=None, description="Verifies a head's review")
+    body_check: Argv | None = Field(
+        default=None,
+        description=(
+            "Checks a pull request body before it is posted: {body_file} names a file holding"
+            " the body; exits 0 to accept and 3 to refuse. lane-enqueue runs it from the cell's"
+            " worktree on the body file; the lane runs it again from its review slot at the base"
+            " on the whole body it posts, and that run binds"
+        ),
+    )
     test_changes: Argv | None = Field(
         default=None,
         description=(
@@ -222,6 +233,7 @@ class FactoryConfig(BaseModel):
         "coverage",
         "install",
         "review_evidence",
+        "body_check",
         "test_changes",
         "receipt",
         "screens",
@@ -230,6 +242,13 @@ class FactoryConfig(BaseModel):
     @classmethod
     def _commands(cls, value: list[str] | None, info: Any) -> list[str] | None:
         return _argv(value, info.field_name)
+
+    @field_validator("body_check")
+    @classmethod
+    def _body_file_named(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and not any("{body_file}" in part for part in value):
+            raise ValueError("body_check must name {body_file}, the file that holds the body")
+        return value
 
     @field_validator("prequeue")
     @classmethod

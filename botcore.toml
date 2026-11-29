@@ -116,6 +116,11 @@ coverage = ["pnpm", "check:all"]
 review_evidence = [
     "node", "scripts/review-record.mjs", "verify", "--head", "{head}", "--worktree", "{worktree}",
 ]
+# The pull request body's Review section ends with its afd-findings block (scripts/findings.mjs).
+# lane-enqueue runs this on the cell's body file; the lane runs it again from its own checkout of
+# main on the whole body it is about to post, before the push, and that run binds: a refusal (3)
+# ejects as body-invalid. It takes effect once it is on main and the lane restarts.
+body_check = ["node", "scripts/findings.mjs", "check-body", "--body-file", "{body_file}"]
 # Reports what a branch did to its tests (deleted/skipped/loosened tests, rewritten assertions,
 # changed snapshots or runner configs). The lane runs this from its clean checkout of the base
 # so a branch cannot silence its own report; attached to attempt records and read by Phase 5's

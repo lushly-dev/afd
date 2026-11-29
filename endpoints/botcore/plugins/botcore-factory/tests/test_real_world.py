@@ -549,6 +549,25 @@ def test_an_open_pr_for_the_branch_is_reused_but_never_a_fork_s():
     assert GhGitHub(fork).open_pr("fix/a", "t", "b") == 79
 
 
+def test_set_open_pr_body_gives_only_the_branch_s_own_open_pr_the_body():
+    """A repair's pull request is never left with an older body (lushly-dev/afd#3187); a branch
+    with no open pull request of its own, or only a fork's, is given none."""
+    run = FakeRun({"gh pr list": json.dumps([{"number": 77, "isCrossRepository": False}])})
+    assert GhGitHub(run).set_open_pr_body("fix/a", "## Review\n\nnew\n") == 77
+    assert run.calls[-1] == (["gh", "pr", "edit", "77", "--body-file", "-"], "## Review\n\nnew\n")
+    for listed in ([], [{"number": 78, "isCrossRepository": True}]):
+        none = FakeRun({"gh pr list": json.dumps(listed)})
+        assert GhGitHub(none).set_open_pr_body("fix/a", "b") is None
+        assert all(args[:3] != ["gh", "pr", "edit"] for args, _ in none.calls)
+
+
+def test_opening_a_pr_never_edits_an_open_one():
+    """The body is given before the push; an edit after it would cancel the push's run."""
+    run = FakeRun({"gh pr list": json.dumps([{"number": 77, "isCrossRepository": False}])})
+    assert GhGitHub(run).open_pr("fix/a", "t", "b") == 77
+    assert [args[:3] for args, _ in run.calls] == [["gh", "pr", "list"]]
+
+
 def test_a_nondefault_base_is_bound_to_pr_lookup_and_creation():
     run = FakeRun({"gh pr list": "[]", "gh pr create": "https://github.com/o/r/pull/80\n"})
     assert GhGitHub(run).open_pr("fix/a", "t", "b", "develop") == 80

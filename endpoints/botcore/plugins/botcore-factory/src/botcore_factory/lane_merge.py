@@ -1,9 +1,11 @@
 """The front of the queue on its way to a merge: serial, in queue order, bound to the head.
 
-A validated branch at the front is pushed (its validated head, by commit, not whatever its slot
-holds now; with a lease on the head the lane last pushed there, since the lane owns the branch),
-its PR opened, and the adapter's ``required_check`` awaited on that head. Before the push and
-again before the merge the base is read again: if it moved since the validation started, the
+A validated branch at the front has the body of its PR checked by the base's ``body_check``
+(``body_check.py``; a refusal ejects as ``body-invalid``), is pushed (its validated head, by
+commit, not whatever its slot holds now; with a lease on the head the lane last pushed there,
+since the lane owns the branch), its PR opened with that body, and the adapter's
+``required_check`` awaited on that head. Before the push and again before the merge the base is
+read again: if it moved since the validation started, the
 branch advances to it when main's move cannot touch what it validated, and is validated again
 otherwise (``lane_advance``), unless its reruns reached ``lane.maxBaseReruns``: then the PR's
 required check, run on the pull request's merge ref, stands in for the local validation. The merge
@@ -44,6 +46,7 @@ import re
 from typing import Any
 
 from botcore_factory.adapter import matches
+from botcore_factory.body_check import BODY_REFUSED, run_body_check
 from botcore_factory.cells import holding_seats
 from botcore_factory.lane_advance import Advancing
 from botcore_factory.lane_base import (
@@ -52,7 +55,9 @@ from botcore_factory.lane_base import (
     NON_FAST_FORWARD,
     NOT_MERGEABLE,
     PR_REFUSED,
+    REVIEW_SLOT,
     LaneTrouble,
+    first_lines,
 )
 from botcore_factory.world import LANE_HOST_VARIABLE, MergeProgress, WorldError
 
@@ -100,6 +105,19 @@ class Merging(Advancing):
     def push_and_open(self, entry: dict[str, Any]) -> None:
         branch, head = entry["branch"], entry["validatedHead"]
         cell = self.cell(branch) or {}
+        body = self.pr_body(entry)
+        if not self.body_accepted(entry, body):
+            return
+        try:
+            # A repair's pull request stays open: it gets the body checked now, before the push,
+            # so the run the edit starts is on the older head and the push's run supersedes it
+            # (an edit after the push would cancel the push's run on the same head).
+            self.world.github.set_open_pr_body(branch, body, self.config.base_branch)
+        except WorldError as exc:
+            if PR_REFUSED.search(str(exc)):
+                self.eject(entry, "pr-failed", str(exc))
+                return
+            raise LaneTrouble(f"Giving the open PR for {branch} its body failed: {exc}") from exc
         try:
             self.world.git.push_head(entry["path"], branch, head, cell.get("pushedHead"))
         except WorldError as exc:
@@ -113,7 +131,7 @@ class Merging(Advancing):
             cell["pushedHead"] = head
         try:
             entry["pr"] = self.world.github.open_pr(
-                branch, entry.get("title") or branch, self.pr_body(entry), self.config.base_branch
+                branch, entry.get("title") or branch, body, self.config.base_branch
             )
         except WorldError as exc:
             if PR_REFUSED.search(str(exc)):
@@ -132,6 +150,41 @@ class Merging(Advancing):
                 )
             except WorldError as exc:
                 self.actions.append(f"could not comment the flake on PR {entry['pr']}: {exc}")
+
+    def body_accepted(self, entry: dict[str, Any], body: str) -> bool:
+        """Whether the base's ``body_check`` accepts the body the lane is about to post.
+
+        ``lane-enqueue`` ran the cell's own copy on its body file; this check binds, as the
+        review's does (lushly-dev/afd#1308): it runs from the ``review`` slot, a clean checkout
+        of the base, on the whole body as composed, before anything is pushed. A refusal (exit
+        ``BODY_REFUSED``) ejects as ``body-invalid``, the branch's own failure; any other failure
+        of the check is the lane's trouble, so a check broken on the base pauses the lane rather
+        than ejecting every branch. No ``body_check`` checks nothing."""
+        command = self.config.body_check
+        if not command:
+            return True
+        try:
+            checkout = self.world.git.prepare_slot(REVIEW_SLOT, "", entry["base"])
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Preparing the review slot at {entry['base']} for the body check failed: {exc}"
+            ) from exc
+        try:
+            done = run_body_check(self.world.processes, command, body, checkout)
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Checking the pull request body of {entry['branch']} failed: {exc}"
+            ) from exc
+        output = done.stderr + "\n" + done.stdout
+        if done.returncode == BODY_REFUSED:
+            self.eject(entry, "body-invalid", output)
+            return False
+        if done.returncode != 0:
+            raise LaneTrouble(
+                f"The body check failed for {entry['branch']} (exit {done.returncode}): "
+                f"{(first_lines(output) or ['no output'])[0]}"
+            )
+        return True
 
     def pr_body(self, entry: dict[str, Any]) -> str:
         cell = self.cell(entry["branch"]) or {}

@@ -40,6 +40,16 @@ node scripts/findings.mjs check-body --body-file body.md
   [findings-proof.md](findings-proof.md).
 - **`render`** prints the block. **`check-body`** refuses a body whose Review section has no block,
   or a block that does not parse, and prints the form. A body with no Review section passes.
+  `prepare-pr` runs it before it opens the pull request and before an edit of the body. The factory lane runs
+  it from its checkout of `main` on the body it is about to post (the adapter's `body_check` in
+  `botcore.toml`), and `lane-enqueue` on the cell's body file first.
+- **`check-body --pull-request <n>`** and **`check-body --merge-group <branch>`** check the body
+  GitHub holds for that pull request, or for the one a merge group's branch
+  (`gh-readonly-queue/<base>/pr-<n>-<sha>`) names, with `GITHUB_TOKEN` and `GITHUB_REPOSITORY` set
+  (and `GITHUB_API_URL` where it is not github.com). A pull request opened before
+  `FINDINGS_SINCE` (2026-12-01) is not asked; one that cannot be read exits 1, never 0. It needs
+  no other module than `findings-lists.mjs` and no git, so `ci-ok` can run it from its checkout of
+  the base, which holds only the scripts it names.
 - **`show`** prints the record's state as JSON.
 
 Exit codes: 0 done, 3 refused (a line, word, body or state the script will not take), 2 a usage

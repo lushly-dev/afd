@@ -70,6 +70,7 @@ WORLD_KEYS = frozenset(
         "checkouts",
         "slotOutputs",
         "hostLock",
+        "bodyChecks",  # Each body the adapter's body_check was run on: {cwd, body}, in order.
     }
 )
 STATE_KEYS = frozenset(

@@ -263,6 +263,12 @@ class GitHub(Protocol):
         """The status checks required on ``branch`` (branch protection and rulesets)."""
         ...
 
+    def set_open_pr_body(self, branch: str, body: str, base: str = "main") -> int | None:
+        """Give the open PR from ``branch`` to ``base`` (never a fork's) ``body``, its title
+        unchanged; its number, or None when there is none. The lane calls it before pushing a
+        repair, so the run the edit starts is on the older head and the push's supersedes it."""
+        ...
+
     def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
         """Open a PR from ``branch`` to ``base``, or return an open one's number on that base."""
         ...

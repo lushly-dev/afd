@@ -12,6 +12,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -21,9 +22,12 @@ import {
 	BLOCK_VERSION,
 	checkBody,
 	checkFinding,
+	checkPullRequestBody,
 	DEFAULT_BASES,
 	FENCE,
+	FINDINGS_SINCE,
 	FORM,
+	main,
 	parseBlock,
 	parseReport,
 	REFUSED,
@@ -1057,5 +1061,176 @@ describe('the command line', () => {
 		});
 		assert.equal(out.status, 0, out.stderr);
 		assert.ok(existsSync(recordPath(git, root, 'work')));
+	});
+});
+
+describe('check-body on GitHub, as ci-ok runs it', () => {
+	const TREE = 'e'.repeat(40);
+	const BLOCK = `\`\`\`${FENCE}\n${JSON.stringify({ format: FENCE, version: BLOCK_VERSION, passes: [{ pass: 1, reviewer: 'm', effort: 'high', tree: TREE }], findings: 0, missing_tests: 0 })}\n\`\`\``;
+	const GOOD = `## Summary\n\nWhy.\n\n## Review\n\nOne pass.\n\n${BLOCK}\n`;
+	const NO_BLOCK = '## Summary\n\nWhy.\n\n## Review\n\nOne pass, no findings.\n';
+	const BROKEN = `## Review\n\n\`\`\`${FENCE}\n{"format":"${FENCE}","version":2}\n\`\`\`\n`;
+	const AFTER = '2026-12-02T10:00:00Z';
+	const env = { GITHUB_REPOSITORY: 'lushly-dev/afd', GITHUB_TOKEN: 'tok' };
+	const github =
+		(pulls, asked = []) =>
+		async (url, init) => {
+			asked.push({ url, init });
+			const number = /\/pulls\/(\d+)$/.exec(url)?.[1];
+			const pull = pulls[number];
+			if (!pull) return new Response('Not Found', { status: 404 });
+			return Response.json({ number: Number(number), ...pull });
+		};
+	const check = (options, pulls, asked) =>
+		checkPullRequestBody(options, { env, fetchImpl: github(pulls, asked) });
+
+	it('refuses a Review section without a block, and a block that does not parse', async () => {
+		for (const [body, reason] of [
+			[NO_BLOCK, /pull request #7: the Review section has no afd-findings block/],
+			[BROKEN, /pull request #7: the block is version 2/],
+		]) {
+			const asked = [];
+			const result = await check(
+				{ 'pull-request': '7' },
+				{ 7: { body, created_at: AFTER } },
+				asked
+			);
+			assert.equal(result.code, REFUSED);
+			assert.match(result.out, reason);
+			assert.match(result.out, /node scripts\/findings\.mjs render/); // The form.
+			assert.equal(asked[0].url, 'https://api.github.com/repos/lushly-dev/afd/pulls/7');
+			assert.equal(asked[0].init.headers.authorization, 'Bearer tok');
+		}
+	});
+
+	it('passes a block that parses, a body with no Review section and an empty body', async () => {
+		for (const body of [GOOD, '## Summary\n\nA release.\n', null, ''])
+			assert.equal(
+				(await check({ 'pull-request': '7' }, { 7: { body, created_at: AFTER } })).code,
+				0
+			);
+	});
+
+	it('does not ask a pull request opened before the rule', async () => {
+		const before = new Date(Date.parse(FINDINGS_SINCE) - 1000).toISOString();
+		const result = await check(
+			{ 'pull-request': '7' },
+			{ 7: { body: NO_BLOCK, created_at: before } }
+		);
+		assert.equal(result.code, 0);
+		assert.match(result.out, /before the rule .*: not asked/);
+		const at = await check(
+			{ 'pull-request': '7' },
+			{ 7: { body: NO_BLOCK, created_at: FINDINGS_SINCE } }
+		);
+		assert.equal(at.code, REFUSED, "a pull request opened at the rule's time is asked");
+	});
+
+	it('reads a merge group through the pull request its branch names', async () => {
+		const asked = [];
+		const ref = `refs/heads/gh-readonly-queue/main/pr-41-${'a'.repeat(40)}`;
+		const result = await check(
+			{ 'merge-group': ref },
+			{ 41: { body: NO_BLOCK, created_at: AFTER } },
+			asked
+		);
+		assert.equal(result.code, REFUSED);
+		assert.match(result.out, /pull request #41/);
+		assert.match(asked[0].url, /\/pulls\/41$/);
+		const bare = await check(
+			{ 'merge-group': ref.replace('refs/heads/', '') },
+			{ 41: { body: GOOD, created_at: AFTER } }
+		);
+		assert.equal(bare.code, 0);
+		const wrong = await check({ 'merge-group': 'refs/heads/main' }, {});
+		assert.equal(wrong.code, USAGE_ERROR);
+	});
+
+	it('fails, never passes, when the pull request cannot be read', async () => {
+		const missing = await check({ 'pull-request': '8' }, {});
+		assert.equal(missing.code, 1);
+		assert.match(missing.out, /404/);
+		const odd = await check({ 'pull-request': '7' }, { 7: { body: 3, created_at: AFTER } });
+		assert.equal(odd.code, 1);
+		const undated = await check({ 'pull-request': '7' }, { 7: { body: GOOD } });
+		assert.equal(undated.code, 1);
+	});
+
+	it('refuses a call it cannot place as a usage error', async () => {
+		assert.equal((await check({ 'pull-request': '0' }, {})).code, USAGE_ERROR);
+		assert.equal((await check({ 'pull-request': 'x7' }, {})).code, USAGE_ERROR);
+		const noRepository = await checkPullRequestBody(
+			{ 'pull-request': '7' },
+			{ env: {}, fetchImpl: github({}) }
+		);
+		assert.equal(noRepository.code, USAGE_ERROR);
+		const both = await main(['check-body', '--pull-request', '7', '--merge-group', 'x'], {
+			env,
+			fetchImpl: github({}),
+		});
+		assert.equal(both.code, USAGE_ERROR);
+		const three = run(['check-body', '--body-file', '-', '--pull-request', '7'], {
+			readInput: () => GOOD,
+		});
+		assert.equal(three.code, USAGE_ERROR);
+		const none = run(['check-body'], { readInput: () => GOOD });
+		assert.equal(none.code, USAGE_ERROR);
+	});
+
+	it('runs from the command line against GITHUB_API_URL, also from a folder holding only it and its lists', async () => {
+		const server = createServer((request, response) => {
+			const number = /\/repos\/lushly-dev\/afd\/pulls\/(\d+)$/.exec(request.url)?.[1];
+			const body = { 5: NO_BLOCK, 6: GOOD }[number];
+			if (body === undefined || request.headers.authorization !== 'Bearer tok') {
+				response.writeHead(404).end('Not Found');
+				return;
+			}
+			response.writeHead(200, { 'content-type': 'application/json' });
+			response.end(JSON.stringify({ body, created_at: AFTER }));
+		});
+		await new Promise((done) => server.listen(0, '127.0.0.1', done));
+		const api = `http://127.0.0.1:${server.address().port}`;
+		// ci-ok's checkout of the base holds the scripts it names and nothing else, outside any
+		// repository: check-body must need no other module and no git.
+		const alone = mkdtempSync(join(tmpdir(), 'findings-alone-'));
+		mkdirSync(join(alone, 'scripts'));
+		for (const name of ['findings.mjs', 'findings-lists.mjs'])
+			cpSync(join(dirname(script), name), join(alone, 'scripts', name));
+		const cli = (...args) =>
+			new Promise((done) => {
+				const [file, rest] =
+					args[0] === 'alone'
+						? [join(alone, 'scripts', 'findings.mjs'), args.slice(1)]
+						: [script, args];
+				const child = spawn(process.execPath, [file, 'check-body', ...rest], {
+					cwd: args[0] === 'alone' ? alone : undefined,
+					env: { ...environment, ...env, GITHUB_API_URL: api },
+				});
+				let out = '';
+				child.stdout.on('data', (chunk) => {
+					out += chunk;
+				});
+				child.stderr.on('data', (chunk) => {
+					out += chunk;
+				});
+				child.on('close', (status) => done({ status, out }));
+			});
+		try {
+			const refused = await cli('--pull-request', '5');
+			assert.equal(refused.status, REFUSED, refused.out);
+			assert.match(refused.out, /pull request #5: the Review section has no afd-findings block/);
+			const passed = await cli('--merge-group', `gh-readonly-queue/main/pr-6-${'b'.repeat(40)}`);
+			assert.equal(passed.status, 0, passed.out);
+			assert.match(passed.out, /pull request #6: the Review block parses/);
+			const unread = await cli('--pull-request', '9');
+			assert.equal(unread.status, 1, unread.out);
+			const lone = await cli('alone', '--pull-request', '5');
+			assert.equal(lone.status, REFUSED, lone.out);
+			assert.match(lone.out, /pull request #5: the Review section has no afd-findings block/);
+			assert.equal((await cli('alone', '--pull-request', '6')).status, 0);
+		} finally {
+			await new Promise((done) => server.close(done));
+			rmSync(alone, { recursive: true, force: true });
+		}
 	});
 });

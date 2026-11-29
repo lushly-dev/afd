@@ -52,6 +52,7 @@ from botcore_factory.events import is_open
 from botcore_factory.lane_base import (
     BAD_REVISION,
     INFRASTRUCTURE,
+    REVIEW_SLOT,
     VALIDATION_FIELDS,
     LaneTrouble,
     first_lines,
@@ -63,10 +64,8 @@ from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.validation_lock import parse_job_handle
 from botcore_factory.world import MergeOutcome, WorldError
 
-__all__ = ["LaneTrouble", "Step", "first_lines", "log_path", "step"]
+__all__ = ["REVIEW_SLOT", "LaneTrouble", "Step", "first_lines", "log_path", "step"]
 
-#: The lane slot the review verifier runs from, checked out at the base being merged onto.
-REVIEW_SLOT = "review"
 #: Seconds; the verifier only reads a record.
 REVIEW_TIMEOUT = 120
 #: Seconds a ``regenerate`` command may take.
