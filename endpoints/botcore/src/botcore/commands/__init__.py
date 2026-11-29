@@ -69,6 +69,7 @@ from botcore.commands.disk import (
     disk_unkeep,
 )
 from botcore.commands.docs import docs_check_agents, docs_check_changelog, docs_lint, docs_preflight
+from botcore.commands.failing_tests import failing_tests_read
 from botcore.commands.gate_outcome import gate_outcome_collect, gate_outcome_report
 from botcore.commands.info import info_env, info_scripts, info_workspace
 from botcore.commands.pr import pr_drift, pr_status, pr_wait
@@ -131,6 +132,8 @@ __all__ = [
     "skill_adopt",
     "skill_unadopt",
     "skill_index",
+    # Failing tests
+    "failing_tests_read",
     # Changeset
     "changeset_create",
     "changeset_delete",

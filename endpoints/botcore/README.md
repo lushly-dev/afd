@@ -161,6 +161,7 @@ Language detection is automatic. botcore inspects workspace markers (`Cargo.toml
 | **Dev** | `dev_lint`, `dev_test`, `dev_build` + 9 more | Language-aware linting, testing, building, quality gates, static analysis |
 | **Skills** | `skill_seed`, `skill_list`, `skill_status`, `skill_lint`, `skill_adopt`, `skill_index`, `skill_usage_collect`, `skill_usage_report`, `skill_usage_triggers`, `skill_usage_effect` | Seed, track, lint, and manage skill ownership across repos; report which skills agents load |
 | **Gate outcomes** | `gate_outcome_collect`, `gate_outcome_report` | Read a repository's workflow runs, attempts, jobs, steps and hook group summaries from GitHub; report each workflow's or each check's runs by event, how they ended and what they cost, with quiet and never-observed checks |
+| **Failing tests** | `failing_tests_read` | Name the failing tests a run's log reports (cargo, Vitest, pytest, node's runner, TAP, CTest, Playwright) and why else it failed: a full disk, a `pnpm verify` step that named no test, or a non-zero exit code with nothing named |
 | **CDP** | 33 `cdp_*` functions | Browser automation from Python (`botcore.commands.cdp`; not registered on the MCP server or CLI): launch, navigate, click, screenshot, forms, console, traces |
 | **Docs** | `docs_lint`, `docs_check_changelog`, `docs_check_agents` | Documentation quality checks |
 | **Info** | `info_workspace`, `info_env`, `info_scripts` | Workspace discovery and environment inspection |

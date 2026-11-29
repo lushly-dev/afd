@@ -1254,30 +1254,6 @@ def test_a_build_dir_that_is_not_mounted_pauses_the_lane(make_run):
     assert "host.buildDir /Volumes/Dev is not a directory" in reason
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        "✗ maps ENOSPC to a friendly message",
-        "tests/test_fs.py::test_write[ENOSPC] PASSED",
-        "_____ test_runs_out_of_disk[No space left on device] _____",
-        "FAIL src/errors.test.ts > maps ENOSPC",
-        "test disk::full_is_reported ... FAILED (No space left on device)",
-    ],
-)
-def test_a_test_named_for_a_full_disk_is_not_read_as_one(line):
-    from botcore_factory.failures import disk_full
-
-    assert disk_full(f"{line}\nAssertionError: expected 1") is None
-
-
-def test_a_full_disk_is_read_from_the_whole_log_and_through_pnpm_prefixes():
-    from botcore_factory.failures import disk_full
-
-    noise = "\n".join(f"line {n}" for n in range(500))
-    full = "packages/x test: error: ENOSPC: no space left on device, write"
-    assert disk_full(f"{full}\n{noise}") == "error: ENOSPC: no space left on device, write"
-
-
 def test_a_second_full_disk_in_one_attempt_ejects_as_any_failure(lane):
     """Once per attempt: a branch whose own failure says so must not pause the lane for ever."""
     lane.change_world(outcomes={"validate": {"feat/export-csv": "fail: No space left on device"}})

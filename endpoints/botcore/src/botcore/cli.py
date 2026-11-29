@@ -745,6 +745,50 @@ def gate_outcome_report_cmd(  # noqa: PLR0913 - the command's options
     _format_result(result, _is_json(ctx))
 
 
+@cli.command("failing-tests-read")
+@click.option(
+    "--file",
+    "path",
+    default=None,
+    help="The log to read; default: standard input",
+)
+@click.option(
+    "--exit-code",
+    type=int,
+    default=None,
+    help="The run's exit code: 0 gives no other reason, and another with nothing named says "
+    "the run failed for a reason its log does not show",
+)
+@_json_option
+@click.pass_context
+def failing_tests_read_cmd(
+    ctx: click.Context, path: str | None, exit_code: int | None, **_kwargs: Any
+) -> None:
+    """Name the failing tests a run's whole log reports (cargo, Vitest, pytest, node's runner,
+    TAP, CTest, Playwright), and why else the run failed: a full disk, or a pnpm verify step
+    that named no test. Read-only."""
+    from botcore.commands.failing_tests import failing_tests_read
+
+    text = None
+    if path is None:
+        if sys.stdin.isatty():
+            _format_result(
+                {
+                    "success": False,
+                    "error": {
+                        "code": "INVALID_INPUT",
+                        "message": "No log: standard input is a terminal and no --file was given",
+                        "suggestion": "Pipe the log in, or name it with --file",
+                    },
+                },
+                _is_json(ctx),
+            )
+            return
+        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+    result = _run_async(failing_tests_read(text=text, path=path, exit_code=exit_code))
+    _format_result(result, _is_json(ctx))
+
+
 @cli.command("disk-report")
 @click.option("--repo", default=None, help="Report one repository instead of the registered ones")
 @click.option(

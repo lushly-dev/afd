@@ -18,7 +18,8 @@ classifiers = [
 
 # PluginRegistry.add_policy, catalog input schemas, named refusals and the Windows file checks
 # (botcore._windows_security) land after botcore 0.7.0; 0.13.0 ships them all, and the
-# plugin declares botcore_plugin_api 1.
+# plugin declares botcore_plugin_api 1. The failing-test reader (botcore.failures,
+# lushly-dev/afd#3182) lands after 0.13.0; the floor rises with the release that ships it.
 dependencies = [
     "lushly-botcore>=0.13.0",
     "afd>=0.9.0",

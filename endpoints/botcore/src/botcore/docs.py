@@ -639,6 +639,34 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   record holds this repository), `NO_WORKSPACE`,
   `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`.
 """,
+    "failing-tests": """\
+# Failing Test Commands
+
+One reader of a run's log, shared by botcore-factory's lane, these commands and the proof a
+finding's check needs, which runs it as `botcore failing-tests-read`. Read-only.
+
+## failing_tests_read(text=None, path=None, exit_code=None)
+Reads one run's whole log, given as `text` or the file at `path` (the command line reads
+standard input without `--file`). The log is one stream, stdout and stderr together
+(`2>&1`): `pnpm verify` writes its `[verify]` lines to stderr and its steps write to stdout.
+Bytes that are not UTF-8 are replaced, not refused. A default managed host does not serve
+it; one that admits it with a policy naming `path` confines the file to the selected target.
+- `tests`: each failing test the runners named, in order and once each. cargo
+  (`<binary> <source>: <name>`, or `<crate> doc-tests: ...`), Vitest (`<file> > <name>`, with
+  `pnpm -r`'s package folder before it and `[<project>]` after; `<file> (the file failed to
+  run)`), pytest (the short summary's `FAILED` and `ERROR` node ids), node's runner
+  (`<location>: <name>` from its failing-tests list, else its `✖` leaves), TAP (`not ok`
+  without `TODO` or `SKIP`), CTest (`ctest: <name>`) and Playwright (`[<project>] › ...`).
+  `count` is how many.
+- `reasons`: why else the run failed, in order: the disk was full (its line); a `pnpm verify`
+  step that the last summary lists as `FAIL` and whose output, from its `[verify]` line to the
+  next step's in that run, named no failing test (a lint, a type check, a build; two steps of
+  one name read as one); and, with `exit_code` not 0, that the run named nothing at all.
+  `other_failure` is whether there is any. With `exit_code` 0 there is none, whatever the log
+  says. A step that named a failing test and also failed otherwise reads as tests only.
+- Errors: `INVALID_INPUT` (neither or both of `text` and `path`), `FILE_NOT_FOUND`,
+  `FILE_UNREADABLE`, `PATH_OUTSIDE_TARGET`.
+""",
     "docs": """\
 # Docs Commands
 
