@@ -1,0 +1,13 @@
+# Phase 6 P6-D8 createOnly semantics and local-db/support exports
+
+- Date: 2026-11-29
+- Area: phase 6, hosts and distribution
+- Pull request: [#3351](https://github.com/lushly-dev/afd/pull/3351), on `t3/loam-phase6-hosts-distribution`
+
+Addresses [#3190](https://github.com/lushly-dev/afd/issues/3190) (under [#1545](https://github.com/lushly-dev/afd/issues/1545)): re-exports `isCreateOnly` and `recordExists` from `@lushly-dev/local-db/support` (added to `adapter-support.ts` in [#3215](https://github.com/lushly-dev/afd/pull/3215) shortly after step 11c's [#3210](https://github.com/lushly-dev/afd/pull/3210)), tightens `packages/local-db/src/entry.test.ts`, updates `packages/local-db/README.md` with a minor changeset, and amends phase 6's section 10.5 and P6-D8 so `DesktopStoreAdapter`'s `batch()` `createOnly` semantics (including within-batch write/delete overlays and overlapping `createOnly` `POST` concurrency) are explicit in TypeScript while `src-tauri/src/store.rs` stays a transport and file owner.
+
+Also triaged [#1545](https://github.com/lushly-dev/afd/issues/1545)'s two remaining open deferred sub-issues on 2026-11-29: re-classified [#711](https://github.com/lushly-dev/afd/issues/711) to `status:planned` / `execution:bounded` following the owner's 2026-11-26 decision, split out the third-party-views WebRTC revisit gate to [#3323](https://github.com/lushly-dev/afd/issues/3323) under [#1541](https://github.com/lushly-dev/afd/issues/1541), and detached [#858](https://github.com/lushly-dev/afd/issues/858)'s operator-only low-end device paint benchmark from [#1545](https://github.com/lushly-dev/afd/issues/1545) (left unparented since [#1541](https://github.com/lushly-dev/afd/issues/1541) is at GitHub's 100-sub-issue limit).
+
+Verification (2026-11-29, Node 26.13.1): `pnpm check` passed across 25 affected packages; `loam` build, typecheck, unit tests, `loam-web budget`, `local-db` (`sqlite-adapter.test.ts` and `entry.test.ts`, 53/53), `loam-host` build/typecheck/tests (342/342), `alfred` (`ruff`, `mypy`, `pytest` 170/170), `todo` TS conformance, and `pnpm test:hosted:local` passed. `loam-web test:browser` passed 646/647 (only `budget.test.ts` A2 exceeded 2,000 ms at 2,399–2,458 ms under host load 11.4); `test:walk`, `test:firefox`, `test:mounted`, `test:hosted`, `loam-plugins`, `loam-desktop` cargo, and remaining `conformance` suites were not run locally after that early stop and are confirmed by CI.
+
+Remaining in phase 6: step 11d (`DesktopStoreAdapter` and `src-tauri/src/store.rs`), step 11e (move from IndexedDB), [#711](https://github.com/lushly-dev/afd/issues/711) (`webrtc 'block'` and decision log), held hosted steps 8 to 10 (D164/D173), and step 13 (exit).

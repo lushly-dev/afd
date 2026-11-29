@@ -88,14 +88,30 @@ describe('entries', () => {
 				'UPSERT_TABLES',
 				'asRow',
 				'assertValidName',
+				'isCreateOnly',
 				'jsonCopy',
 				'parseBatchPath',
 				'queryRows',
+				'recordExists',
 				'recordId',
 				'requireId',
 				'rolledBack',
 			].sort()
 		);
+		expect(support.isCreateOnly({ method: 'POST', path: '/users' })).toBe(false);
+		expect(support.isCreateOnly({ method: 'POST', path: '/users', createOnly: true })).toBe(true);
+		expect(support.isCreateOnly({ method: 'POST', path: '/users', createOnly: false })).toBe(false);
+		expect(() =>
+			support.isCreateOnly({ method: 'PUT', path: '/users/u1', createOnly: true })
+		).toThrow(expect.objectContaining({ status: 400, code: 'INVALID_BATCH_OPERATION' }));
+		expect(() =>
+			support.isCreateOnly({
+				method: 'POST',
+				path: '/users',
+				createOnly: 'yes' as unknown as boolean,
+			})
+		).toThrow(expect.objectContaining({ status: 400, code: 'INVALID_BATCH_OPERATION' }));
+		expect(support.recordExists('users', 'u1')).toMatchObject({ status: 409, code: 'CONFLICT' });
 		const inputs = await browserInputs('support.ts');
 		expect(
 			inputs.filter((input) =>

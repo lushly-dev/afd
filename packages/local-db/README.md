@@ -63,7 +63,7 @@ await db.remove('users', 'u1');
 | `@lushly-dev/local-db` | `DataAdapter` and its types, `MemoryAdapter`, `HttpAdapter`, `DataAdapterError` | Node.js and browsers |
 | `@lushly-dev/local-db/indexeddb` | `IndexedDbAdapter`, `createIndexedDbAdapter` | Browsers, workers and webviews (or Node.js with `fake-indexeddb`) |
 | `@lushly-dev/local-db/sqlite` | `SqliteAdapter`, `createSqliteAdapter` | Node.js 22.13 or later (`node:sqlite`) |
-| `@lushly-dev/local-db/support` | The rules the adapters share, for an adapter written elsewhere: `queryRows`, `asRow`, `recordId`, `requireId`, `UPSERT_TABLES`, `parseBatchPath`, `rolledBack`, `assertValidName`, `jsonCopy`, and the `Row` type | Node.js and browsers; loads no adapter |
+| `@lushly-dev/local-db/support` | The rules the adapters share, for an adapter written elsewhere: `queryRows`, `asRow`, `recordId`, `requireId`, `UPSERT_TABLES`, `parseBatchPath`, `isCreateOnly`, `recordExists`, `rolledBack`, `assertValidName`, `jsonCopy`, and the `Row` type | Node.js and browsers; loads no adapter |
 | `@lushly-dev/local-db/testing` | `runDataAdapterContract`, the contract suite | Vitest, in Node.js or browser mode |
 
 ### Contract
