@@ -451,7 +451,7 @@ largest single block, and it is written four times per feature. Whether it can b
 worth a short, separate look: for example, a common case runner in each language, or running more
 cases through the protocol conformance tier, which already drives all four backends from one
 runner ([language parity](../../../language-parity.md), lines 89 to 90). This record did not
-investigate it and makes no claim that it works.
+investigate it; the [vector harness findings](./vector-harness-findings.md) did (S5).
 
 ### What would change the recommendation
 
@@ -488,7 +488,7 @@ Decided 2026-11-28.
 | S2 | Accepted: `scripts/generate-error-codes.mjs` writes the error-code constants and the catalog in all four languages from `spec/vectors/error-codes.json`. No generated types, no TypeSpec | [#3132](https://github.com/lushly-dev/afd/issues/3132) |
 | S3 | Rejected: C++ users need the new profiles, so every new profile is ported to all four languages. No tier rule is recorded | None |
 | S4 | Accepted: `scripts/epic-cost.mjs` measures an epic by this record's method, and the [epic cost ledger](../../../operations/epic-costs.md) holds each closed epic's figures and the gap count | [#3133](https://github.com/lushly-dev/afd/issues/3133) |
-| S5 | Accepted as a time-boxed investigation only | [#3134](https://github.com/lushly-dev/afd/issues/3134) |
+| S5 | Accepted as a time-boxed investigation only. [Findings](./vector-harness-findings.md): a shared runner would have saved about 3% of the three features' lines, and no case can move to the conformance tier without new fixtures in four backends; the copied loaders and MCP drivers are shared in [#3156](https://github.com/lushly-dev/afd/issues/3156) | [#3134](https://github.com/lushly-dev/afd/issues/3134) |
 
 With S3 rejected, the 13% saving it offered is not available, and the cost of a port in C++ stays
 what the three features show. The [first item under "What would change the
