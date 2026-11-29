@@ -6,6 +6,7 @@ Mirrors the ``secret`` cases of ``packages/server/src/journal.test.ts``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -878,8 +879,10 @@ async def test_concurrent_nested_calls_in_a_recorded_parent_each_keep_their_own_
     roll_entry, session_entry = await sink.read()
     assert (roll_entry.command, session_entry.command) == ("dice-roll", "session-open")
     assert roll_entry.tape is not None and roll_entry.tape.random == [0.27]
-    # The parent's tape holds its child's read and says the secret one is missing.
-    assert session_entry.tape is not None and session_entry.tape.random == [0.27]
+    # While the secret child runs, what the parent's dispatch reads may be for it (#2891): the
+    # recorded child starts off the parent's tape, which holds no child's read and says it is
+    # missing them, as TypeScript's journal-view does.
+    assert session_entry.tape is not None and session_entry.tape.random == []
     assert session_entry.tape.truncated is True
     assert context.random is random
 
@@ -1240,3 +1243,300 @@ async def test_the_recorded_digest_names_sources_only_where_the_old_recorder_sho
         )
         [entry] = await sink.read()
         assert entry.context_digest.hash == create_context_digest(expected).hash
+
+
+# ── The executor runs a declared-secret dispatch off tape itself (#2891) ─────────────────────────
+
+
+def _plain_mint_server() -> Any:
+    """A server with no journal in its own middleware and a secret command reading random."""
+    server = create_server("plain")
+
+    @server.command(name="token-mint", description="Mint", input_schema=Empty, secret=True)
+    async def mint(input: Empty, context: CommandContext) -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    return server
+
+
+async def test_a_secret_command_on_a_server_with_no_journal_reads_off_a_recording_callers_tape() -> (
+    None
+):
+    # A caller another engine records runs the secret command on its own context (Rust:
+    # `calling_a_secret_definition_directly_still_reads_off_the_parents_tape`).
+    random = _CountingRandom()
+    server = _plain_mint_server()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink))
+    context = CommandContext(random=random)
+
+    async def open_session() -> Any:
+        minted = await server.execute("token-mint", {}, context)
+        assert minted.success
+        return success({"opened": True})
+
+    await execute("session-open", {}, context, open_session, secret=False)
+    [entry] = await sink.read()
+    assert entry.command == "session-open"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 1
+    assert context.random is random
+
+
+async def test_a_secret_command_with_no_recording_caller_leaves_its_sources_alone() -> None:
+    random = _CountingRandom()
+    server = _plain_mint_server()
+    context = CommandContext(random=random)
+    result = await server.execute("token-mint", {}, context)
+    assert result.success and result.data == {"token": "T-0.26"}
+    assert context.random is random
+
+
+# ── An off-tape step leaves the tape of the same call's recorder alone (#2891) ───────────────────
+
+
+def _keep(record: Any) -> Any:
+    return record
+
+
+async def test_two_redacting_journals_on_one_secret_call_both_keep_its_reads() -> None:
+    random = _CountingRandom()
+    outer, inner = MemoryJournalSink(), MemoryJournalSink()
+    server = create_server(
+        "s",
+        random=random,
+        middleware=[
+            create_journal_middleware(outer, redact=_keep),
+            create_journal_middleware(inner, redact=_keep),
+        ],
+    )
+
+    @server.command(name="token-mint", description="Mint", input_schema=Empty, secret=True)
+    async def mint(input: Empty, context: CommandContext) -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    await server.execute("token-mint", {})
+    [outer_entry], [inner_entry] = await outer.read(), await inner.read()
+    for entry in (outer_entry, inner_entry):
+        assert entry.tape is not None and entry.tape.random == [0.26]
+        assert not entry.tape.truncated
+
+
+async def test_two_redacting_journals_in_an_engine_of_its_own_both_keep_a_secret_calls_reads() -> (
+    None
+):
+    random = _CountingRandom()
+    outer, inner = MemoryJournalSink(), MemoryJournalSink()
+    execute = _own_engine(
+        create_journal_middleware(outer, redact=_keep),
+        create_journal_middleware(inner, redact=_keep),
+    )
+    context = CommandContext(random=random)
+
+    async def mint() -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    await execute("token-mint", {}, context, mint, secret=True)
+    [outer_entry], [inner_entry] = await outer.read(), await inner.read()
+    for entry in (outer_entry, inner_entry):
+        assert entry.tape is not None and entry.tape.random == [0.26]
+        assert not entry.tape.truncated
+
+
+async def test_a_secret_call_a_secret_parent_runs_on_its_own_context_stays_off_its_tape() -> None:
+    # Another secret call on the same context object (Botcore's `current_call()`): the parent's
+    # recorder is not this call's, so the child's values reach neither the parent's tape nor any
+    # other, even when the parent's redact keeps its own tape.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink, redact=_keep))
+    context = CommandContext(random=random)
+
+    async def mint() -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    async def unlock() -> Any:
+        context.random.next()  # The parent's own read, kept on its own tape.
+        await execute("token-mint", {}, context, mint, secret=True)
+        return success({"unlocked": True})
+
+    await execute("vault-unlock", {}, context, unlock, secret=True)
+    child, parent = await sink.read()
+    assert (child.command, parent.command) == ("token-mint", "vault-unlock")
+    assert child.tape is not None and child.tape.random == [0.27]
+    assert parent.tape is not None and parent.tape.random == [0.26]
+    assert parent.tape.truncated is True
+
+
+class _HostRandom:
+    """A host's own random source around another, forwarding nothing but values (as Rust's
+    `HostRandom` in `secret_tests.rs`)."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def next(self) -> float:
+        value: float = self.inner.next()
+        return value
+
+
+async def test_a_hosts_wrapped_random_source_leaks_nothing_onto_the_parents_tape() -> None:
+    # Rust: `a_hosts_wrapped_clock_and_random_source_leak_nothing_onto_the_parents_tape`.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    server = create_server("s", random=random, middleware=[create_journal_middleware(sink)])
+
+    @server.command(name="token-mint", description="Mint", input_schema=Empty, secret=True)
+    async def mint(input: Empty, context: CommandContext) -> Any:
+        return success({"token": f"T-{context.random.next()}-{context.random.next()}"})
+
+    @server.command(name="session-host", description="Open", input_schema=Empty)
+    async def open_session(input: Empty, context: CommandContext) -> Any:
+        # A fresh context whose random source is the host's own, around the parent's recording one.
+        hosted = CommandContext(random=_HostRandom(context.random))
+        await server.execute("token-mint", {}, hosted)
+        return success({"opened": True})
+
+    await server.execute("session-host", {})
+    [entry] = await sink.read()
+    assert entry.command == "session-host"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 2
+
+
+async def test_a_secret_call_a_recorded_parent_runs_on_its_own_context_stays_off_its_tape() -> None:
+    # The same context object, but another call: the parent is not secret, so its tape is not the
+    # secret call's own.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink, redact=_keep))
+    context = CommandContext(random=random)
+
+    async def mint() -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    async def open_session() -> Any:
+        await execute("token-mint", {}, context, mint, secret=True)
+        return success({"opened": True})
+
+    await execute("session-open", {}, context, open_session, secret=False)
+    child, parent = await sink.read()
+    assert (child.command, parent.command) == ("token-mint", "session-open")
+    assert child.tape is not None and child.tape.random == [0.26]
+    assert parent.tape is not None and parent.tape.random == []
+    assert parent.tape.truncated is True
+
+
+# ── Work a recorded parent started reads off tape while a secret call runs (#2891) ───────────────
+
+
+async def test_an_off_tape_calls_read_through_work_its_parent_started_stays_off_its_tape() -> None:
+    # As `packages/server/src/journal-dispatch-view.test.ts` does: a worker the parent starts, in
+    # the parent's dispatch, reads for whoever asks, here for a secret call nested in the parent.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink))
+    context = CommandContext(random=random)
+
+    async def open_session() -> Any:
+        requests: asyncio.Queue[asyncio.Future[float]] = asyncio.Queue()
+
+        async def worker() -> None:
+            while True:
+                reply = await requests.get()
+                reply.set_result(context.random.next())
+
+        task = asyncio.create_task(worker())
+
+        async def mint() -> Any:
+            reply: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+            await requests.put(reply)
+            return success({"token": f"T-{await reply}"})
+
+        try:
+            await execute("token-mint", {}, context, mint, secret=True)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        return success({"opened": True})
+
+    await execute("session-open", {}, context, open_session, secret=False)
+    [entry] = await sink.read()
+    assert entry.command == "session-open"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 1
+
+
+async def test_a_middleware_that_moves_the_chain_to_a_thread_keeps_the_handler_in_its_scope() -> (
+    None
+):
+    # Rust: `a_middleware_that_moves_the_chain_to_another_task_keeps_the_handler_in_its_scope`. The
+    # secret server's middleware runs the rest of its chain on a thread without context variables,
+    # and its handler reads through a host's own source around the parent's recording one.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    server = create_server("s", random=random, middleware=[create_journal_middleware(sink)])
+    vault = create_server("vault", middleware=[_in_a_thread])
+
+    @vault.command(name="token-mint", description="Mint", input_schema=Empty, secret=True)
+    async def mint(input: Empty, context: CommandContext) -> Any:
+        return success({"token": f"T-{context.random.next()}"})
+
+    @server.command(name="session-host", description="Open", input_schema=Empty)
+    async def open_session(input: Empty, context: CommandContext) -> Any:
+        hosted = CommandContext(random=_HostRandom(context.random))
+        assert (await vault.execute("token-mint", {}, hosted)).success
+        return success({"opened": True})
+
+    await server.execute("session-host", {})
+    [entry] = await sink.read()
+    assert entry.command == "session-host"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 1
+
+
+async def _hop(name: str, input: Any, context: Any, next_fn: Any) -> Any:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: asyncio.run(next_fn()))
+
+
+@pytest.mark.parametrize("outer_secret", [False, True])
+@pytest.mark.parametrize("hop", [False, True])
+async def test_a_journal_opened_scope_survives_its_engines_continuations(
+    outer_secret: bool, hop: bool
+) -> None:
+    # An engine of its own keeps a secret call off tape only through the journal in its chain (no
+    # `run_off_tape` of its own), inside a recorded call, itself inside an AFD call that may be
+    # secret. Its continuations never take the handler out of the scope the journal opened, even
+    # across a middleware that moves the chain to a thread.
+    sink = MemoryJournalSink()
+    engine_p = _own_engine(create_journal_middleware(sink))
+    engine_s = _own_engine(create_journal_middleware(MemoryJournalSink()), *([_hop] if hop else []))
+    server = create_server("outer")
+    random = _CountingRandom()
+    pctx = CommandContext(random=random)
+
+    async def mint() -> Any:
+        hosted = CommandContext(random=_HostRandom(pctx.random))
+        return success({"token": hosted.random.next()})
+
+    async def open_session() -> Any:
+        await engine_s("token-mint", {}, CommandContext(), mint, secret=True)
+        return success({})
+
+    @server.command(name="vault-run", description="Run", input_schema=Empty, secret=outer_secret)
+    async def run(input: Empty, context: CommandContext) -> Any:
+        await engine_p("session-open", {}, pctx, open_session, secret=False)
+        return success({})
+
+    await server.execute("vault-run", {})
+    [entry] = await sink.read()
+    assert entry.command == "session-open"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 1
