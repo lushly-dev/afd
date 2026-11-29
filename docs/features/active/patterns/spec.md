@@ -673,10 +673,14 @@ export interface PatternBatchRefreshResult {
 	preview?: PatternBatchPreviewEntry[];
 	/** Populated when `dryRun` is false/omitted. */
 	refreshed: PatternSaveResult[];
-	downgraded: Array<{ pattern: string; name: string; code: 'COPY_DOWNGRADE_REFUSED'; stripped: PatternSaveResult['stripped']; errors: string[] }>;
-	failed: Array<{ pattern: string; name: string; code: 'COPY_REFRESH_UNSUPPORTED' | string; message: string }>;
+	/** `differences` and `suggestion` added 2026-11-28 in B4 (#2822), see the note below. */
+	downgraded: Array<{ pattern: string; name: string; code: 'COPY_DOWNGRADE_REFUSED'; stripped: PatternSaveResult['stripped']; errors: string[]; differences?: string[]; suggestion?: string }>;
+	/** `suggestion` added 2026-11-28 in B4 (#2822). */
+	failed: Array<{ pattern: string; name: string; code: 'COPY_REFRESH_UNSUPPORTED' | string; message: string; suggestion?: string }>;
 }
 ```
+
+**Amendment (2026-11-28, B4 [#2822](https://github.com/lushly-dev/afd/issues/2822)):** a batch refresh reports each copy's failure as data, outside the AFD error envelope, so the error's own recovery would be lost. `failed[]` and `downgraded[]` gain an optional `suggestion` carrying it, and `downgraded[]` an optional `differences` for a copy refused for geometry, state or text alone, where `stripped` and `errors` are both empty. Both are optional additions; no existing field changes.
 
 **Mode validation & batch refresh safety:**
 
@@ -790,6 +794,10 @@ export interface PackFingerprintCheckRun {
 | `COPY_REFRESH_UNSUPPORTED` | `specimen-pattern-save` (`refreshStale`) | Update `.html`/`.css` on disk and run `specimen-pattern-save` with `{ pattern, name, replace: true }` (copy was edited in place or lacks a durable `origin.target`) |
 | `PATTERN_SETUP_MISSING` | `specimen-pack` | Add the missing setup case (run `specimen-suggest` with the reported `pattern:` obligation) or declare a `contexts` limit on the implementation |
 | `POINT_STALE` | `specimen-pattern-save` (when `point` given; owned by Pointing) | Run `specimen-point` again to capture a fresh point id before saving |
+| `PATH_OUTSIDE_ROOT` | `specimen-pattern-save` (added 2026-11-28, B4) | Keep `specimens/patterns/<pattern>/copies/` and `.specimen/` inside the bench root, with no symbolic link leading out of it |
+| `COPY_RECORD_INVALID` | `specimen-pattern-save` (added 2026-11-28, B4) | Fix the record by hand (`specimen-validate` names the problem), or delete the copy files and capture the region again; for a new record, save a smaller region |
+| `PACK_DEPENDENCY_UNREADABLE` | `specimen-pattern-save` (added 2026-11-28, B4) | Make `manifest`, `pack.dependencies` and `pack.localElements.manifest` name readable custom elements manifests or pack roots |
+| `COPY_REVISION_STALE` | `specimen-validate` warning (added 2026-11-28, B4) | Run `specimen-pattern-save` with `{ pattern, name, replace: true }` to verify the edit |
 
 ---
 

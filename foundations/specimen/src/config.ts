@@ -6,7 +6,12 @@ import { type LoadedGuides, loadGuides } from './guides.js';
 import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { type JobValidationResult, validateJobEntries } from './jobs.js';
 import { readManifest } from './manifest.js';
-import { type SynthesizedGateCase, synthesizeGateCases } from './pattern-gates.js';
+import { attachCopies, themeStylesheetText } from './pattern-copies.js';
+import {
+	type SynthesizedGateCase,
+	synthesizeCopyGateCases,
+	synthesizeGateCases,
+} from './pattern-gates.js';
 import { DEFAULT_PATTERNS_DIRECTORY, type LoadedPatterns, loadPatterns } from './patterns.js';
 import type { ComponentSchema } from './plugin.js';
 import { type Discovery, discoverNativeBindings, discoverStories } from './stories.js';
@@ -234,7 +239,7 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 				entry.contexts = extracted.contexts;
 		}
 	}
-	const gateCases = patterns
+	const setupGateCases = patterns
 		? synthesizeGateCases({
 				root,
 				entries,
@@ -243,6 +248,32 @@ export async function loadConfig(options: BenchOptions): Promise<LoadedConfig> {
 				...(config.pack?.library === undefined ? {} : { localLibrary: config.pack.library }),
 			})
 		: undefined;
+	if (patterns && setupGateCases)
+		await attachCopies(
+			root,
+			patterns,
+			entries,
+			new Set([...entries.map((entry) => entry.id), ...setupGateCases.map((item) => item.id)])
+		);
+	const gateCases =
+		patterns && setupGateCases
+			? [
+					...setupGateCases,
+					...synthesizeCopyGateCases({
+						root,
+						entries,
+						patterns,
+						...(config.pack?.library === undefined ? {} : { localLibrary: config.pack.library }),
+						taken: new Set([
+							...entries.map((entry) => entry.id),
+							...setupGateCases.map((item) => item.id),
+						]),
+						theme: patterns.copies?.some((copy) => copy.record.setup !== undefined)
+							? await themeStylesheetText(file, config.pack?.themeStylesheet)
+							: null,
+					}),
+				]
+			: undefined;
 	const jobSourceModules: string[] = [];
 	for (const source of config.jobSources ?? [])
 		jobSourceModules.push(inside(root, await realpath(resolve(dirname(file), source)), source));

@@ -270,8 +270,26 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 	let observed: SpecimenEntry['observe'];
 	let attributesSet: Set<string> | undefined;
 	let formEvidence: { formData: Set<string>; validity: Set<string> } | undefined;
+	/** The region `specimen-pattern-save` asked the next capture to extract. */
+	let extract: SpecimenEntry['extract'];
+	/** Loaded only when a render asks for a region, so an ordinary page carries none of it. */
+	let regions: typeof import('./region.js') | undefined;
+	let ledger: import('./region.js').ListenerLedger | undefined;
+	/**
+	 * Install the listener ledger before the entry's module loads, when its capture extracts a
+	 * region: a retained story's module loads at resolve, a native one's at mount.
+	 */
+	const ensureLedger = async (entry: SpecimenEntry) => {
+		if (!entry.extract) return;
+		regions ??= await import('./region.js');
+		ledger ??= regions.installLedger((sheet) => instrumentation.managed(sheet));
+	};
+	/** Specimen's own listeners, which the ledger must not count as the page's. */
+	const quietly = <T>(operation: () => T): T => (ledger ? ledger.quiet(operation) : operation());
 	const observeEntry = async (entry: SpecimenEntry) => {
 		observed = entry.observe;
+		extract = entry.extract;
+		await ensureLedger(entry);
 		// Only when asked, before the story's modules, so that an ordinary capture runs nothing extra.
 		if (!observed || formEvidence) return;
 		const { observeAttributes, observeFormEvidence } = await import('./expectations.js');
@@ -283,14 +301,14 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 	/** The installed plugins, once something has asked for them. */
 	let installedPlugins: BrowserObservation['plugins'] = [];
 
-	async function settle(): Promise<void> {
+	async function settle(options: { tolerateUndefined?: boolean } = {}): Promise<void> {
 		// Each element's own registry: a name defined only in a scoped one never reaches the global
 		// registry, so waiting there would hold the story to its deadline (#707).
 		const found = [...customElementsIn(mountRoot)];
 		const defined = Promise.all(
 			found.flatMap(([registry, tags]) => [...tags].map((tag) => registry.whenDefined(tag)))
 		);
-		if (story) {
+		if (story || options.tolerateUndefined) {
 			// A component may define an element only on intent, such as opening a disclosure, so a
 			// story can hold a tag that stays undefined. Storybook does not wait for one either.
 			await Promise.race([defined, realDelay(UNDEFINED_ELEMENT_GRACE_MS)]);
@@ -300,6 +318,15 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 		instrumentation.setMotionMode(motion);
 		await document.fonts.ready;
 		await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+	}
+
+	/** Mount into a plain `div` in place of the bench's root. */
+	function toCanvas(): void {
+		if (mountRoot.localName === 'div') return;
+		const canvas = document.createElement('div');
+		canvas.id = mountRoot.id;
+		mountRoot.replaceWith(canvas);
+		mountRoot = canvas;
 	}
 
 	/**
@@ -317,12 +344,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 		events: EventDeclaration[];
 	}> {
 		if (!story) throw new Error(`Resolve ${entry.id} before mounting it.`);
-		if (mountRoot.localName !== 'div') {
-			const canvas = document.createElement('div');
-			canvas.id = mountRoot.id;
-			mountRoot.replaceWith(canvas);
-			mountRoot = canvas;
-		}
+		toCanvas();
 		requested = context;
 		motion = context.motion;
 		instrumentation.setMotionMode(motion);
@@ -356,6 +378,7 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 			if (!entry.story) return null;
 			// A run counts what the story's module raises as it loads, as Vitest does.
 			if (options.check) watchPageErrors();
+			await ensureLedger(entry);
 			const prepared = await prepareRetained(entry, requestedContext, {
 				authoritative: options.authoritative,
 			});
@@ -437,11 +460,11 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 		},
 		bindEventTarget(name, element) {
 			namedTargets.set(name, element);
-			eventRecorder?.bind(name, element);
+			quietly(() => eventRecorder?.bind(name, element));
 		},
 		installEvents(declared) {
 			if (!declared.length) return;
-			const recorder = recordEvents(mountRoot, declared);
+			const recorder = quietly(() => recordEvents(mountRoot, declared));
 			eventRecorder = recorder;
 			disposers.push(() => recorder.dispose());
 		},
@@ -560,6 +583,8 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 					throw error;
 				}
 			}
+			// A saved copy has no ancestor the page gave it, as a retained story's canvas has none.
+			if (entry.remount !== undefined && entry.isolated) toCanvas();
 			applyContext(context);
 			try {
 				const registry = await plugins();
@@ -576,7 +601,8 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 					declaredClaims = [];
 					story = undefined;
 					mountRoot.innerHTML = entry.remount;
-					await settle();
+					// A copy can name an element nothing defines; its capture records it as undefined.
+					await settle({ tolerateUndefined: entry.isolated === true });
 					await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 					return unscripted();
 				}
@@ -584,9 +610,10 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 				const { meta, specimen } = await validated(module, entry.exportName);
 				nativeAccessibility = specimen.a11y;
 				declaredClaims = specimen.coverage ?? [];
-				if (specimen.events?.length) {
+				const declaredEvents = specimen.events;
+				if (declaredEvents?.length) {
 					// Before the specimen exists, so that nothing it does while mounting is missed.
-					const recorder = recordEvents(mountRoot, specimen.events);
+					const recorder = quietly(() => recordEvents(mountRoot, declaredEvents));
 					eventRecorder = recorder;
 					disposers.push(() => recorder.dispose());
 				}
@@ -686,6 +713,8 @@ export function installRuntime(loaders: Record<string, () => Promise<SpecimenMod
 				},
 			};
 			if (eventRecorder) observation.events = eventRecorder.read();
+			if (extract && regions)
+				observation.region = regions.extractRegion(mountRoot, extract, ledger);
 			observation.limitations.push(...instrumentation.limitations);
 			for (const tag of undefinedTags)
 				observation.limitations.push(`Custom element <${tag}> was still undefined when captured.`);

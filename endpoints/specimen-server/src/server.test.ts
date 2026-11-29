@@ -371,10 +371,10 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			'host-verified'
 		);
 
-		// afd-discover reaches all 47 Specimen commands cleanly.
+		// afd-discover reaches all 48 Specimen commands cleanly.
 		const discovered = mcpResult(await callTool(hybridUrl, 'afd-discover', { limit: 100 }));
 		expect(discovered.success).toBe(true);
-		expect((discovered.data as { total: number }).total).toBe(47);
+		expect((discovered.data as { total: number }).total).toBe(48);
 
 		// Grouped strategy exposes category groups (`specimen`, `decision`, `design`, `panel`) + meta-tools.
 		const { url: groupedUrl } = await mountHandler({ toolStrategy: 'grouped' });
@@ -385,11 +385,11 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		expect(groupedNames).toContain('panel');
 		expect(groupedNames).toContain('afd-call');
 
-		// Individual strategy exposes all 47 Specimen commands with annotations and schemas.
+		// Individual strategy exposes all 48 Specimen commands with annotations and schemas.
 		const { url: individualUrl } = await mountHandler({ toolStrategy: 'individual' });
 		const individualTools = await listTools(individualUrl);
 		const individualSpecimen = individualTools.filter((t) => !t.name.startsWith('afd-'));
-		expect(individualSpecimen).toHaveLength(47);
+		expect(individualSpecimen).toHaveLength(48);
 		expect(individualTools.find((t) => t.name === 'design-states')?.annotations).toMatchObject({
 			readOnlyHint: true,
 		});
@@ -420,6 +420,9 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 		expect(
 			individualTools.find((t) => t.name === 'specimen-pattern-merge')?.annotations
 		).toMatchObject({ readOnlyHint: false });
+		expect(
+			individualTools.find((t) => t.name === 'specimen-pattern-save')?.annotations
+		).toMatchObject({ readOnlyHint: false });
 		expect(individualTools.find((t) => t.name === 'panel-review')?.annotations).toMatchObject({
 			readOnlyHint: false,
 		});
@@ -433,12 +436,12 @@ describe('Specimen MCP endpoint (@lushly-dev/afd-server)', () => {
 			readOnlyHint: true,
 		});
 
-		// Lazy strategy exposes only the 5 AFD meta-tools while keeping all 47 commands discoverable.
+		// Lazy strategy exposes only the 5 AFD meta-tools while keeping all 48 commands discoverable.
 		const { url: lazyUrl } = await mountHandler({ toolStrategy: 'lazy' });
 		const lazyNames = (await listTools(lazyUrl)).map((t) => t.name);
 		expect(lazyNames).toEqual(['afd-discover', 'afd-detail', 'afd-call', 'afd-batch', 'afd-pipe']);
 		const lazyDiscovered = mcpResult(await callTool(lazyUrl, 'afd-discover', { limit: 100 }));
-		expect((lazyDiscovered.data as { total: number }).total).toBe(47);
+		expect((lazyDiscovered.data as { total: number }).total).toBe(48);
 	});
 
 	it('preserves CLI envelopes, structured errors, and job-create + jobs@1 coverage over MCP', async () => {

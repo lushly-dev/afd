@@ -71,6 +71,7 @@ async function execute(message: WorkerRequest): Promise<unknown> {
 	if (message.operation === 'recordBaseline') return bench.recordBaseline(message.request);
 	if (message.operation === 'inspect') return bench.inspect(message.request);
 	if (message.operation === 'point') return bench.point(message.request);
+	if (message.operation === 'copyRender') return bench.copyRender(message.request);
 	if (message.operation === 'pointMove') return bench.pointMove(message.request);
 	if (message.operation === 'pointCheck') return bench.pointCheck(message.request);
 	if (message.operation === 'noteAdd') return bench.noteAdd(message.request);

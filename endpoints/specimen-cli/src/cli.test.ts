@@ -520,6 +520,31 @@ function harness() {
 			stagedStatus: 'proposed' as const,
 			nextSteps: ['Approve via decision-record.'],
 		})),
+		patternSave: vi.fn(async (request) =>
+			request.refreshStale
+				? {
+						dryRun: request.dryRun === true,
+						preview: [],
+						refreshed: [],
+						downgraded: [],
+						failed: [],
+					}
+				: {
+						pattern: request.pattern as string,
+						implementation: request.name as string,
+						status: 'complete' as const,
+						lifecycle: 'stable' as const,
+						revision: `sha256:${'a'.repeat(64)}`,
+						fingerprint: `sha256:${'b'.repeat(64)}`,
+						tokens: [],
+						written: [],
+						created: { pattern: false, copy: true },
+						stripped: [],
+						remount: { same: true, errors: [] },
+						screenshot: '.specimen/copies/p/n.png',
+						gaps: [],
+					}
+		),
 		panelReview: vi.fn(async (request) =>
 			request.action === 'withdraw'
 				? {
@@ -2751,6 +2776,79 @@ describe('specimen CLI', () => {
 			decline: ['error-recovery.keep.focus'],
 			waivers: [{ id: 'error-recovery.keep.focus', reason: 'Kiosk touch display' }],
 		});
+	});
+
+	it('dispatches pattern-save in its capture, in-place and refresh modes', async () => {
+		const h = harness();
+		expect(
+			await runCli(
+				[
+					'pattern-save',
+					'--pattern',
+					'empty-collection',
+					'--name',
+					'collection-empty',
+					'--id',
+					'orders-empty',
+					'--role',
+					'region',
+					'--target-name',
+					'Orders',
+					'--theme',
+					'dark',
+					'--setup',
+					'empty',
+					'--create-pattern',
+				],
+				h.io
+			)
+		).toBe(0);
+		expect(h.bench.patternSave).toHaveBeenLastCalledWith({
+			pattern: 'empty-collection',
+			name: 'collection-empty',
+			id: 'orders-empty',
+			context: { theme: 'dark' },
+			target: { role: 'region', name: 'Orders' },
+			setup: 'empty',
+			createPattern: true,
+		});
+		expect(
+			await runCli(
+				[
+					'pattern-save',
+					'--pattern',
+					'collection-list',
+					'--name',
+					'orders-rows',
+					'--replace',
+					'--allow-downgrade',
+				],
+				h.io
+			)
+		).toBe(0);
+		expect(h.bench.patternSave).toHaveBeenLastCalledWith({
+			pattern: 'collection-list',
+			name: 'orders-rows',
+			replace: true,
+			allowDowngrade: true,
+		});
+		expect(
+			await runCli(
+				['pattern-save', '--refresh-stale', '--pattern', 'empty-collection', '--dry-run'],
+				h.io
+			)
+		).toBe(0);
+		expect(h.bench.patternSave).toHaveBeenLastCalledWith({
+			pattern: 'empty-collection',
+			refreshStale: true,
+			dryRun: true,
+		});
+		// The command's schema refuses mixed modes before the bench sees them.
+		const calls = vi.mocked(h.bench.patternSave).mock.calls.length;
+		expect(
+			await runCli(['pattern-save', '--refresh-stale', '--name', 'collection-empty'], h.io)
+		).not.toBe(0);
+		expect(vi.mocked(h.bench.patternSave).mock.calls.length).toBe(calls);
 	});
 
 	it('forwards panel-review and panel-calibrate flags cleanly', async () => {

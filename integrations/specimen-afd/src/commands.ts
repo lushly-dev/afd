@@ -200,12 +200,15 @@ import type {
 	PanelReviewResult,
 	PanelWalkRequest,
 	PanelWalkResult,
+	PatternBatchRefreshResult,
 	PatternCompareRequest,
 	PatternCompareResult,
 	PatternForkRequest,
 	PatternForkResult,
 	PatternMergeRequest,
 	PatternMergeResult,
+	PatternSaveRequest,
+	PatternSaveResult,
 	PointCheckRequest,
 	PointCheckResult,
 	PointMoveRequest,
@@ -432,6 +435,7 @@ export interface SpecimenCommandBench {
 	patternFork(request: PatternForkRequest): Promise<PatternForkResult>;
 	patternCompare(request?: PatternCompareRequest): Promise<PatternCompareResult>;
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
+	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
 }
 
 /** One story or synthesized gate by id, or a suite by filter; the handler tells them apart. */
@@ -1320,7 +1324,10 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		}
 	);
 	const designObserve = createDesignObserveCommand(bench, result);
-	const [patternFork, patternCompare, patternMerge] = createPatternForkCommands(bench, result);
+	const [patternFork, patternCompare, patternMerge, patternSave] = createPatternForkCommands(
+		bench,
+		result
+	);
 	return [
 		list,
 		render,
@@ -1367,6 +1374,7 @@ export function createSpecimenCommands(bench: SpecimenCommandBench) {
 		patternFork,
 		patternCompare,
 		patternMerge,
+		patternSave,
 		panelReview,
 		panelCalibrate,
 	] as const;

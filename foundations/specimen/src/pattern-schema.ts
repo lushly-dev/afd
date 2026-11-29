@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { contextSchema } from './context-schema.js';
 import {
 	a11yExpectationSchema,
 	approvalStatusSchema,
@@ -24,7 +25,6 @@ import {
 	TEXT_TOO_LONG,
 	waivedKeepEntrySchema,
 } from './pack-atoms.js';
-import { contextSchema } from './schema.js';
 
 /**
  * Pattern file and guide-link Zod schemas (draft 2020-12 JSON Schema source of truth).

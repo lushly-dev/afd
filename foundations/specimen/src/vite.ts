@@ -737,6 +737,7 @@ async function buildStatic(
 		'clock',
 		'clock-parse',
 		'job-runtime',
+		'region',
 	].map((name) => `${runtimeDirectory}/${name}`);
 	const packageSource = dirname(runtimeDirectory);
 	// What a consumer's preview imports is a line of the consumer's own preview, wherever it lands.

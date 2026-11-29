@@ -1,4 +1,4 @@
-/** AFD command definitions for copied-pattern commands (`specimen-pattern-fork`, `specimen-pattern-compare`, `specimen-pattern-merge`). */
+/** AFD command definitions for copied patterns (`specimen-pattern-fork`, `-compare`, `-merge`) and saved copies (`specimen-pattern-save`). */
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { defineCommand } from '@lushly-dev/afd-server/define';
 import {
@@ -8,14 +8,19 @@ import {
 	patternForkResultSchema,
 	patternMergeRequestSchema,
 	patternMergeResultSchema,
+	patternSaveOutputSchema,
+	patternSaveRequestSchema,
 } from '@lushly-dev/specimen/schema';
 import type {
+	PatternBatchRefreshResult,
 	PatternCompareRequest,
 	PatternCompareResult,
 	PatternForkRequest,
 	PatternForkResult,
 	PatternMergeRequest,
 	PatternMergeResult,
+	PatternSaveRequest,
+	PatternSaveResult,
 } from '@lushly-dev/specimen/types';
 import type { z } from 'zod';
 
@@ -23,6 +28,7 @@ export interface PatternForkBench {
 	patternFork(request: PatternForkRequest): Promise<PatternForkResult>;
 	patternCompare(request?: PatternCompareRequest): Promise<PatternCompareResult>;
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
+	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
 }
 
 type ResultRunner = <T>(
@@ -93,5 +99,25 @@ export function createPatternForkCommands(bench: PatternForkBench, runResult: Re
 			),
 	});
 
-	return [patternFork, patternCompare, patternMerge] as const;
+	const patternSave = defineCommand({
+		category: 'specimen',
+		expose: { mcp: true, cli: true },
+		version: '0.1.0',
+		name: 'specimen-pattern-save',
+		description:
+			'Save a region of a rendered specimen (id + target, or a Pointing point) as a pattern copy under specimens/patterns/<pattern>/copies/<name>.{html,css,json}; re-verify an edited copy in place (pattern + name + replace: true); or refresh copies whose manifest fingerprint went stale (refreshStale: true, dryRun for a browserless preview). A copy is complete only when nothing was stripped and it remounts alone with the same roles, states and boxes and no console or page error; otherwise it is a draft that never enters the pack. Refuses an unknown pattern without createPattern (PATTERN_UNKNOWN), an existing copy without replace (ALREADY_EXISTS), and demoting a complete copy without allowDowngrade (COPY_DOWNGRADE_REFUSED).',
+		mutation: true,
+		outputBudget: { defaultBytes: 16384, maxBytes: 65536 },
+		input: patternSaveRequestSchema,
+		output: patternSaveOutputSchema,
+		handler: async (input) =>
+			runResult(
+				() => bench.patternSave(input as PatternSaveRequest),
+				patternSaveOutputSchema,
+				'SPECIMEN_PATTERN_SAVE_FAILED',
+				'Check the specimen id, target, pattern and copy name, or run specimen-list and specimen-validate.'
+			),
+	});
+
+	return [patternFork, patternCompare, patternMerge, patternSave] as const;
 }

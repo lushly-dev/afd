@@ -1,36 +1,9 @@
 import { z } from 'zod';
 import { isValidIsoClock } from './browser/clock-parse.js';
 
-const recordedContextSchema = z.strictObject({
-	viewport: z.strictObject({
-		width: z.number().int().min(1).max(8192),
-		height: z.number().int().min(1).max(8192),
-	}),
-	container: z
-		.strictObject({
-			width: z.number().int().min(1).max(8192),
-			height: z.number().int().min(1).max(8192).optional(),
-		})
-		.optional(),
-	theme: z.enum(['light', 'dark', 'high-contrast']),
-	locale: z.string().min(1),
-	reducedMotion: z.enum(['reduce', 'no-preference']),
-	motion: z.enum(['natural', 'settled']),
-	themeMedia: z.literal('browser-default').optional(),
-});
-/** New requests need a BCP 47 locale; saved captures keep whatever locale they recorded. */
-export const contextSchema = recordedContextSchema.extend({
-	locale: z
-		.string()
-		.min(1)
-		.refine((value) => {
-			try {
-				return Intl.getCanonicalLocales(value).length === 1;
-			} catch {
-				return false;
-			}
-		}, 'Locale must be a BCP 47 language tag'),
-});
+import { contextSchema, recordedContextSchema } from './context-schema.js';
+
+export { contextSchema };
 export const captureRequestSchema = z.strictObject({
 	id: z.string().min(1),
 	checkpoint: z.string().min(1).optional(),
@@ -1470,4 +1443,5 @@ export * from './observe-schema.js';
 export * from './panel-review-schema.js';
 export * from './panel-schema.js';
 export * from './pattern-fork-schema.js';
+export * from './pattern-save-schema.js';
 export * from './review-schema.js';

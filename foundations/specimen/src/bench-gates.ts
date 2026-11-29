@@ -31,6 +31,9 @@ import { parseSuggestRequest } from './validate.js';
 export interface GateCaptureOptions {
 	capture?: SuiteCapture;
 	reuseBundle?: boolean;
+	/** A saved copy's markup, mounted alone after the setup entry's module loads. */
+	remount?: string;
+	isolated?: boolean;
 	gate?: {
 		id: string;
 		targets: Record<string, Target>;
@@ -80,6 +83,7 @@ export async function runGateInRuntime(
 			{
 				capture: captureMode,
 				reuseBundle: options.reuseBundle,
+				...(gateCase.remount === undefined ? {} : { remount: gateCase.remount, isolated: true }),
 				gate: {
 					id: gateCase.id,
 					targets: gateCase.setup.targets,
