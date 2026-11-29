@@ -51,7 +51,11 @@ export const ROLE_NAMES: Record<string, string> = {
 	member: 'Member',
 };
 
-/** The section's and pages' styles, tokens only; a constructable sheet, so this chunk needs nothing of FAST's. */
+/**
+ * The section's and pages' styles, tokens only; a constructable sheet, so this chunk needs nothing of FAST's. A persona's
+ * form (`form.persona`) sets its fields in a row and its groups in even `.columns` below, the groups unboxed under
+ * their legends.
+ */
 export const STYLES = `
 	:host([hidden]) {
 		display: none;
@@ -154,6 +158,7 @@ export const STYLES = `
 	}
 	input,
 	select {
+		box-sizing: border-box;
 		min-block-size: var(--violet-size-target-natural);
 		padding-inline: var(--violet-space-inline-tight);
 		border: 1px solid var(--violet-color-field-border);
@@ -175,6 +180,34 @@ export const STYLES = `
 		line-height: var(--violet-type-label-line);
 		font-weight: var(--violet-type-label-weight);
 	}
+	form.persona {
+		display: grid;
+		gap: var(--violet-space-stack-section);
+	}
+	form.persona .columns {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(calc(var(--violet-shell-size-main-min) / 3), 1fr));
+		align-items: start;
+		gap: var(--violet-space-stack-group) var(--violet-space-layout-page);
+	}
+	form.persona .fields {
+		align-items: end;
+	}
+	form.persona .columns > label > input,
+	form.persona .columns select {
+		inline-size: 100%;
+	}
+	form.persona .columns fieldset {
+		min-inline-size: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+	}
+	form.persona .columns legend {
+		padding: 0;
+		padding-block-end: var(--violet-space-stack-tight);
+		color: var(--violet-color-text-secondary);
+	}
 	label.check {
 		display: flex;
 		align-items: center;
@@ -185,6 +218,7 @@ export const STYLES = `
 	}
 	input[type='checkbox'],
 	input[type='radio'] {
+		flex-shrink: 0;
 		inline-size: var(--violet-size-target-compact);
 		block-size: var(--violet-size-target-compact);
 		min-block-size: var(--violet-size-target-compact);

@@ -853,6 +853,23 @@ export class LoamAccountSection extends AccountElement {
 
 const SECTION = 'loam-account-section';
 
+/**
+ * Added to `loam-main` the first time the section opens, as the inbox and settings add theirs: main's landing gives way
+ * to the section, which a reload straight into `/~/account` would otherwise show beside it, before any other section
+ * has added the same rule.
+ */
+const MAIN_WITH_ACCOUNT = `
+	:host([data-section]) .landing {
+		display: none;
+	}
+	:host([data-section][route='not-found']) .landing {
+		display: grid;
+	}
+	:host([route='not-found']) ::slotted(loam-account-section) {
+		display: none;
+	}
+`;
+
 /** `loam-account-invitations` (5.3): a signed-in person who is no member, and their invitations to accept. */
 export class LoamAccountInvitations extends AccountElement {
 	kernel: LoamKernel | null = null;
@@ -964,6 +981,12 @@ export async function syncAccount(shell: LoamShell): Promise<void> {
 				return () => observer.disconnect();
 			},
 		};
+		if (main.dataset.accountReady === undefined && main.shadowRoot) {
+			main.dataset.accountReady = '';
+			const sheet = new CSSStyleSheet();
+			sheet.replaceSync(MAIN_WITH_ACCOUNT);
+			main.shadowRoot.adoptedStyleSheets = [...main.shadowRoot.adoptedStyleSheets, sheet];
+		}
 		main.dataset.section = 'account';
 		main.append(section);
 	}
