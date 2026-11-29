@@ -439,6 +439,9 @@ const SUITE_CONFIG = [
 				s.run.startsWith('cargo build --locked -p umbel-plugin-hello')
 			);
 			requireStepRun(wf, 'knowledge', 'umbel-store-embedded');
+			// The `hosted` job (phase 5's exit) runs `umbel-first-party`'s `exit_hosted` and
+			// `hosted_` tests, which the workspace test step below runs locally too.
+			requireStepRun(wf, 'hosted', 'exit_hosted');
 			const confSteps = wf.jobs.conformance.steps
 				.filter(
 					(s) =>

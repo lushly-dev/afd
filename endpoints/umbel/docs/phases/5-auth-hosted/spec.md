@@ -1674,6 +1674,10 @@ It asserts:
    - bo's `tasks/get` of ada's task answers as unknown.
    - Killing the running process gives `TASK_LOST`.
    - A task whose token expires gives `TASK_TOKEN_EXPIRED`.
+   - *Amended 2026-11-29 (step 12):* since #3010 a `knowledge-refresh` task completes keeping the host's notice that
+     it ran (its `sources-sync` step labels the result content), so `knowledge-index` as a task is the one that
+     completes with its result; the lost and the expired task are the test build's `hold-wait`
+     ([Amendments from step 12](#amendments-from-step-12)).
 7. **Usage.** Each call and poll has one usage event, and bo's `usage-list` shows only his.
 8. **Gateway mode.** A second workspace in `gateway` mode, with a pinned certificate.
    - Accepted: a valid assertion, with results filtered as in point 2.
@@ -1681,7 +1685,10 @@ It asserts:
    - An assertion claiming presence gives no person.
 9. **Forget still holds.** Ada's memory record is confirmed through the person page, then forgotten over MCP. Its
    canaries are absent from `person.sqlite3`, the task store, usage, `nonces.sqlite3` and every file of the
-   workspace.
+   workspace. *Amended 2026-11-29 (step 12):* a record a person vouched for is changed only by a person at a
+   terminal (phase 3; 8.1 makes only `memory-confirm` person-gated over MCP), so the forget over MCP is refused
+   with `MEMORY_AUTHORITY_TOO_LOW` and the record is forgotten at the terminal
+   ([Amendments from step 12](#amendments-from-step-12)).
 10. **Unchanged locally.** stdio and the CLI pass phase 4's exit tests unchanged. A stored version 0 cursor still
     works for a stdio consumer.
 
@@ -1760,7 +1767,7 @@ A step that finds a design decision stops and amends this document. Steps changi
 | 9 | Usage | 12.1. **Done 2026-11-10**; the choices it made are in [Amendments from step 9](#amendments-from-step-9) | `usage.rs` (and the unit tests of `src/shared/usage.rs`, `src/usage/parse.rs`, `src/usage/recorder.rs` and `src/usage/mod.rs`) | M |
 | 10 | Memory | 8.1, 8.3, 8.4, and the library's assurance (the owner's settlement of 2026-11-09). **Merged 2026-11-13 in [#1180](https://github.com/lushly-dev/afd/pull/1180)** (implemented 2026-11-10); the choices it made are in [Amendments from step 10](#amendments-from-step-10) | `erase.rs`, `editors.rs`, `confirm_preview.rs` (with `tests/hosted_kit/`; and `store-embedded/tests/memory_erase.rs`, `memory_grants.rs`, the schema cases of `phase5_records.rs`, the unit tests of `erase_step`, the plan and `stores.memory_erase`) | M |
 | 11 | Erasure sweep | 8.5. **Done 2026-11-29** ([#3195](https://github.com/lushly-dev/afd/issues/3195)); the choices it made are in [Amendments from step 11](#amendments-from-step-11) | `host_redaction.rs` (and `store-embedded/tests/it/memory_outbox.rs`, `plugins/knowledge/tests/it/redaction.rs`'s host sweep, the unit tests of `store/src/outbox.rs`) | M |
-| 12 | Exit | The balancer, `hosted_leaks.rs`, `hosted_not_request_path.rs`, `exit_hosted.rs`; the `hosted` job and its `suites.mjs` entry; STATUS.md marks phase 5 done | The three | L |
+| 12 | Exit | The balancer, `hosted_leaks.rs`, `hosted_not_request_path.rs`, `exit_hosted.rs`; the `hosted` job and its `suites.mjs` entry; STATUS.md marks phase 5 done. **Tests built 2026-11-29** ([#3196](https://github.com/lushly-dev/afd/issues/3196)); the exit waits for the four leaks they found; the choices it made are in [Amendments from step 12](#amendments-from-step-12) | The three (`exit_hosted/` as a module) | L |
 
 **Order:**
 - 0a first. 0b, 0d and 0e need 0a; 0c needs 0b.
@@ -2818,6 +2825,76 @@ covers a verified draft whose source another process forgot: it is redacted and 
 `knowledge-proposal-show` answers, its canary is out of the store's files, the journal and the events, and a second read
 changes nothing.
 
+## Amendments from step 12
+
+Step 12 built the exit (section 14): `first-party/tests/support/balancer.rs` (TCP round-robin, the bytes untouched,
+so TLS runs end to end), `first-party/tests/support/hosted.rs` (the deployment: the kit, the workspace, two real
+`umbel-first-party serve --http` processes, the kit's real flows, the MCP and browser helpers; the host's own client,
+`tests/support/hosted.rs`, included by path), `first-party/tests/it/exit_hosted/` (points 1 to 10),
+`hosted_leaks.rs` and `hosted_not_request_path.rs`, the `hosted` job in `umbel.yml`, and `sync-ci.mjs` requiring it.
+The host changed in one place, for the tests alone: `src/testkit/hold.rs` and `umbel::cli::with_test_plugins`.
+
+1. **Real tokens, real processes.** Every token of points 2 to 7 and 9 comes from the kit's own flows: the
+   authorization code grant with PKCE at `as` for ada and bo, and for cy an ID token at `idp`, the RFC 8693
+   exchange for an ID-JAG naming `as` and the resource, and the RFC 7523 grant at `as`. Only point 3's broken
+   tokens and point 6's three-second token are minted by the kit's builder. Each process trusts the kit through
+   its issuers' `ca_file`, with no root injected.
+2. **A long job that only a test build has.** No first-party command can be held mid-run on demand, so points 6's
+   lost and expired tasks run `hold-wait` (`umbel::testkit::hold`): a compiled plugin, in the `testkit` feature
+   alone, that calls the host's clock every 20 milliseconds until its time is up or a call is refused, as a batch
+   does. `umbel::cli::with_test_plugins` adds it to a binary's catalog in a test build and does nothing otherwise;
+   `umbel-first-party` calls it. A workspace serves it only when it enables `hold`. A normal build has neither.
+3. **`knowledge-refresh` as a task keeps only the notice that it ran.** Since #3010 a task keeps no labelled
+   result, and the pipeline's `sources-sync` step labels it content, so the refresh task completes with the host's
+   `INTERNAL_ERROR` "labelled as content". Point 6 asserts that, then runs `knowledge-index` as a task, which
+   completes with its counts, and shows the refresh indexed. A follow-up below asks whether the refresh should
+   keep a result.
+4. **Point 9's forget is the terminal's.** Phase 3 lets only a person at a terminal change a record a person
+   vouched for, and owner decision 8 (8.1) makes only `memory-confirm` person-gated over MCP. So after the person
+   page confirms ada's record, the forget over MCP (form-confirmed by her client) is refused with
+   `MEMORY_AUTHORITY_TOO_LOW`, and the record is forgotten at a terminal on the same workspace while both
+   processes still serve it (its write-ahead log comes back `clean`), and both answer it as gone. The canaries are
+   then absent from `person.sqlite3`, the task store, usage, `nonces.sqlite3` and every file, while the
+   processes serve and again once they stop. Section 14 is
+   amended to say so; whether a verified person may forget over MCP is the owner's question (below).
+5. **Scopes the exit needs.** `knowledge-approve` and `memory-confirm` need `umbel:approve` (5.2), so point 5's
+   tokens carry it besides `umbel:read umbel:write`.
+6. **Point 8's results.** A gateway caller has no claim group (4.4), so "filtered as in point 2" is the
+   principal's own documents and the shared one. An assertion carrying `humanPresent`, `acr`, `amr` and
+   `auth_time` gives the same `tools/list`, and the same caller to a plugin, as one without: `hold-whoami`
+   (the test build's command) answers `person: false`, no person decision and the same actor. The wrong `htu`
+   is the valid assertion with `htu` alone changed, and every refusal on the pinned channel is the 401 with the
+   gateway's challenge. Usage is held to one record per request by principal, method and tool or task; a poll
+   of another principal's task is recorded with no task.
+7. **Point 10.** stdio and the command line run on the hosted workspace while both processes serve it: version 0
+   cursors, plain positions, and a stored version 0 cursor read by a new stdio consumer. Phase 4's exit tests run
+   unchanged in the `memory` job, which leaves the hosted tests to the `hosted` job.
+8. **The re-check of URL-mode elicitation (2026-11-03 follow-up).** As of 2026-11-29: Claude Code declares both
+   modes on 2026-07-28 connections and asks before opening a URL; VS Code supports URL mode from 1.107; Cloudflare's
+   Agents SDK clients handle it since 2026-07-13; Claude Desktop does not support elicitation; Claude.ai, Cursor,
+   ChatGPT and Windsurf are unknown ([canimcp](https://canimcp.dev/feature/elicitation.url/),
+   [Cloudflare](https://developers.cloudflare.com/changelog/post/2026-07-13-mcp-client-elicitation/),
+   [the 2026-07-28 elicitation page](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)).
+   A client without it gets the relay's prompt as `input_required` it cannot answer; the operator's terminal stays
+   the fallback. The source is canimcp's matrix and the clients' own notes; MCP's community
+   [extension client matrix](https://modelcontextprotocol.io/extensions/client-matrix) (S53) was not re-read.
+9. **The probes, and what they found.** `hosted_leaks.rs` runs a fuller deployment (`support/leaks.rs`: every
+   plugin the binary serves over MCP, configuration version 7 for ideas) and builds the read commands from
+   `tools/list`, `afd-discover` and `afd-detail` for each caller; a served read command without a probe, or a
+   probed one no longer served, fails. It probes 45 commands, through `afd-call` and through their own tool, with a
+   differential per kind of hidden write (documents, memory and a batch, ideas and a review, a proposal on a hidden
+   page), hidden ids against absent ones, and the space oracle both ways (33 commands, both the registry's path and
+   the 403's). Four cases fail and are ignored, each naming its issue: the sync's signals
+   ([#3295](https://github.com/lushly-dev/afd/issues/3295)), private ideas' space-readable events
+   ([#3296](https://github.com/lushly-dev/afd/issues/3296)), and the two trace-id channels
+   ([#3297](https://github.com/lushly-dev/afd/issues/3297)). The two timing channels are measurable and go to
+   [#3298](https://github.com/lushly-dev/afd/issues/3298), with no timing assertion. **Phase 5 is not exited until
+   the four are fixed or accepted.**
+10. **The request path.** `hosted_not_request_path.rs` repeats phase 4's point 7 with a token holding every scope:
+    no curator command, pipeline or CLI-only decision is listed, discovered or run by any route, a task included.
+    `knowledge-approve` and `knowledge-reject` are served behind the person page since step 6, so the test holds
+    that without the page they decide nothing.
+
 ## Amendments from #2506
 
 The owner decided on 2026-11-26 ([#2506](https://github.com/lushly-dev/afd/issues/2506)) that a finished task's
@@ -2975,7 +3052,7 @@ not in the task's.
 | 2026-11-08 | A gateway caller's credentials expire with its assertion, at most 60 seconds after its `iat`, so a task it starts stops then with `TASK_TOKEN_EXPIRED` (step 0a's rule). Decide whether a gateway task may outlive its assertion; the strict reading is that it may not, as no credential vouches for the caller after `exp`. Document the decision and test it (found by step 4's review) | Done 2026-11-09 in step 8: it may not; a long job runs in mode `oauth` ([Amendments from step 8](#amendments-from-step-8)) |
 | 2026-11-08 | AFD decides a missing scope with a 403 before dispatch only in its own bearer layer. Give a host's own layer (Umbel's gateway layer) a public way to ask for the same pre-dispatch decision on a request it admitted (naming the commands of a `tools/call` body and deciding hidden ones as M6 does), so mode `gateway` can answer 5.2's 403 instead of `INSUFFICIENT_SCOPE` after routing; then Umbel's gateway layer uses it, with the gateway's challenge (step 4's amendment) | Done 2026-11-08 ([Amendments from AFD's pre-dispatch decision](#amendments-from-afds-pre-dispatch-decision)) |
 | 2026-11-03 | URL-mode elicitation "may change"; re-check at each refresh while the relay depends on it | Phase 5 owning agent |
-| 2026-11-03 | Client support for URL-mode elicitation is not in the extension client matrix | Not re-checked in step 6, which read no external source; re-check at step 12, before the exit |
+| 2026-11-03 | Client support for URL-mode elicitation is not in the extension client matrix | Re-checked 2026-11-29 in step 12 ([Amendments from step 12](#amendments-from-step-12), item 8) |
 | 2026-11-03 | DPoP (SEP-1932), workload identity (SEP-1933) | W5 |
 | 2026-11-03 | MCP cites OAuth 2.1 draft 13, while draft 17 is current; re-read the resource-server sections at step 0b | Closed 2026-11-07 by step 0b ([Amendments from step 0b](#amendments-from-step-0b)) |
 | 2026-11-03 | Several machines behind one URL | Phase 6 |
@@ -2998,19 +3075,23 @@ not in the task's.
 | 2026-11-08 | Memory recall now reads, for each recall, every record the reader may read (their lengths from `records_fts_docsize` and their key entries), and `event-list` and `space-list` read a space's whole stream for a sealed caller: both cost the size of what the caller can read, with no cache (step 7). Cache them per (memory head, reader) and per (stream tail, reader) if a deployment's recall or event listing grows slow | Phase 5 owning agent |
 | 2026-11-08 | `context-bundle`'s `state` shows `indexApplied` and `memoryHead` as `null` to a sealed caller (step 7); a sealed memory revision would need the memory store's own "last readable revision" and a memory position service, which nothing else needs yet | When a client needs a sealed bundle state |
 | 2026-11-08 | AFD's `batch` gives each item the trace id `<batch trace>-<index>`, so a batch item's journal entries and events carry its position in the batch. A sealed caller sees only its own batch's items, so nothing of another principal leaks, but an event's `traceId` read with another's could correlate the two batches' items (step 7's review). Decide in AFD whether item trace ids should be opaque | AFD owner, before phase 5's leak sweep (step 11) |
-| 2026-11-08 | A prefix expands over readable terms by walking each segment's dictionary from the prefix until it has 256 readable ones, so its time grows with the hidden terms it passes (step 7's review): a timing channel bounded by the dictionary, not a result difference. Bound the walk, or precompute per-filter term lists, if section 8.5's sweep or step 12's hosted leak tests can measure it | Phase 5 owning agent, with step 12 |
+| 2026-11-08 | A prefix expands over readable terms by walking each segment's dictionary from the prefix until it has 256 readable ones, so its time grows with the hidden terms it passes (step 7's review): a timing channel bounded by the dictionary, not a result difference. Bound the walk, or precompute per-filter term lists, if section 8.5's sweep or step 12's hosted leak tests can measure it | Measured by step 12's probes (4.2 to 14.2 ms after 20,000 hidden terms); bounding it is [#3298](https://github.com/lushly-dev/afd/issues/3298) |
 | 2026-11-08 | Three `sources-sync` signals a sealed caller still shares with every reader of the collection (step 7's review): `limited` when the collection's directory holds more than 100 000 files, a run stopping early when one file passes the host's per-call read cap, and the sync state's own timestamps. Each describes the source tree the operator configured, not a document another principal wrote; decide in step 11's sweep whether they need readable-only forms | Step 11 |
 | 2026-11-08 | AFD validates a call's input before any middleware runs, so a hosted caller can still learn that a command of an instance hidden from it exists by sending it an invalid input (`VALIDATION_ERROR` rather than `COMMAND_NOT_FOUND`), and a direct `tools/call` of a hidden tool differs from one of a tool that does not exist (found by step 3's review). Specify in AFD's M6 that a command a resolver hides from a caller is unknown to it on every route, before validation, and implement it in Rust | Done 2026-11-08 in AFD ([Amendments from AFD's hidden commands](#amendments-from-afds-hidden-commands)) |
 | 2026-11-10 | AFD's trace ids (`<prefix>-<nanoseconds>-<counter>`) carry a per-process call counter, so any surface that shows one to a caller who may not see others' activity tells it how many calls the process served between two of its own. `usage-list` shows no trace id to an `own` reader (step 9); decide in AFD whether trace ids should be opaque, with the batch item follow-up above | AFD owner, before phase 5's leak sweep (step 11) |
 | 2026-11-10 | Rows past `usage.retention_days` are purged by any append, by each HTTP surface's writer at start and every hour, and by the operator's `usage-list`; a workspace that stops serving HTTP keeps them on disk (read by no one) until one of those runs. Decide whether the doctor's store checks should report or purge them (step 9) | Phase 5 owning agent |
-| 2026-11-10 | `first-party/tests/hosted_not_request_path.rs` (12.3) and exit point 7 (each call and poll has one usage event; bo's `usage-list` shows only his) are step 12's; step 9's `tests/usage.rs` holds both on the host's own surfaces (step 9) | Step 12 |
+| 2026-11-10 | `first-party/tests/hosted_not_request_path.rs` (12.3) and exit point 7 (each call and poll has one usage event; bo's `usage-list` shows only his) are step 12's; step 9's `tests/usage.rs` holds both on the host's own surfaces (step 9) | Done 2026-11-29 in step 12 (`hosted_not_request_path.rs`; point 7 in `exit_hosted/tasks.rs`) |
 | 2026-11-10 | Phase 6 moves `UsageStore` into `umbel_store::state` with the other host-state traits, and its PostgreSQL form seals every field but the time (phase 6 section 5.3); the trait's five methods (append with drops and purge, a task's creation, a page, the drop count, purge) are step 9's | Phase 6, step 2 |
-| 2026-11-26 | A sealed `event-list` or `event-ack` now takes time that grows with how many events the caller cannot read lie between its position and its nearest readable one, to about one 256-event block (D209, [Amendments from #1771](#amendments-from-1771-indexed-event-reads)); before, it grew with the stream's length. A timing channel, not a result difference, like the prefix walk's above. Bound it (for example a per-reader cache of readable positions, which would also bound `space-list`'s count) if step 12's hosted leak tests can measure it | Phase 5 owning agent, with step 12 |
+| 2026-11-26 | A sealed `event-list` or `event-ack` now takes time that grows with how many events the caller cannot read lie between its position and its nearest readable one, to about one 256-event block (D209, [Amendments from #1771](#amendments-from-1771-indexed-event-reads)); before, it grew with the stream's length. A timing channel, not a result difference, like the prefix walk's above. Bound it (for example a per-reader cache of readable positions, which would also bound `space-list`'s count) if step 12's hosted leak tests can measure it | Measured by step 12's probes (4.0 to 21.1 ms after 1,000 hidden events); bounding it is [#3298](https://github.com/lushly-dev/afd/issues/3298) |
 | 2026-11-28 | A task records one space: its validated input's `space`, else the default space (`space_of` in `src/shared/tasks.rs`), and since #3011 that space decides who may create and read the task. A call naming several `spaces` is refused as a task (`TASK_SPACES_UNSUPPORTED`), and a spaceless command's task is checked against the default space, which the access check does not ask of it inline. Record every space the call runs in (a new `task-record` version) if a task command needs several, or a placement other than its input (Claude's and GPT-6.2 Astra's reviews of #3011) | Phase 5 owning agent, before such a task command |
 | 2026-11-28 | The #3011 check is the space's: a caller who keeps the space but loses a claim group that made some of its documents readable still reads a saved success, such as a `knowledge-index` result's document ids. Re-checking a result's documents would need the result to name its reader filter (GPT-6.2 Astra's review of #3011) | Phase 5 owning agent, with step 11's sweep |
-| 2026-11-29 | The 2026-11-08 row "AFD's `batch` gives each item the trace id …", owned "before phase 5's leak sweep (step 11)": the leak sweep is step 12's hosted leak tests, not 8.5's erasure sweep, which shows no trace id (step 11) | Step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)), with the AFD owner |
-| 2026-11-29 | The 2026-11-10 row "AFD's trace ids (`<prefix>-<nanoseconds>-<counter>`) carry a per-process call counter …": likewise step 12's, not the erasure sweep's (step 11) | Step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)), with the AFD owner |
-| 2026-11-29 | The 2026-11-08 row "Three `sources-sync` signals a sealed caller still shares …", owned by step 11: whether they need readable-only forms is a question for the hosted leak tests, which step 12 writes; the erasure sweep does not touch `sources-sync` (step 11) | Step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)) |
+| 2026-11-29 | The 2026-11-08 row "AFD's `batch` gives each item the trace id …", owned "before phase 5's leak sweep (step 11)": the leak sweep is step 12's hosted leak tests, not 8.5's erasure sweep, which shows no trace id (step 11) | Measured by step 12: a shared event's `traceId` counts the hidden items before it; [#3297](https://github.com/lushly-dev/afd/issues/3297), with the AFD owner |
+| 2026-11-29 | The 2026-11-10 row "AFD's trace ids (`<prefix>-<nanoseconds>-<counter>`) carry a per-process call counter …": likewise step 12's, not the erasure sweep's (step 11) | Measured by step 12: two shared events' counters count the calls between them; [#3297](https://github.com/lushly-dev/afd/issues/3297), with the AFD owner |
+| 2026-11-29 | The 2026-11-08 row "Three `sources-sync` signals a sealed caller still shares …", owned by step 11: whether they need readable-only forms is a question for the hosted leak tests, which step 12 writes; the erasure sweep does not touch `sources-sync` (step 11) | Step 12 measured the third (the sync state's times, and the run's space-readable events in `event-list` and `space-list`): [#3295](https://github.com/lushly-dev/afd/issues/3295). The first two were not measured |
 | 2026-11-29 | The erasure log keeps its entries, ids and a time, as long as the tombstones; each sweeping instance new to a space sweeps it from the start, which takes longer as it grows. Decide whether entries every configured instance has swept are trimmed, which would need a new instance to be swept from the tombstones instead (step 11) | Phase 5 owning agent |
 | 2026-11-29 | A space's archive (phase 6) carries no erasure log; a restore relies on the rebuild appending every tombstone (step 11, amendment 6). Keep that, or carry the log and the progress in the archive (step 11) | Phase 6, step 6 (archives) |
 | 2026-11-29 | The erasure log's trait, `ErasureOutbox` (`store/src/outbox.rs`), sits beside `MemoryStore` so that `store/src/memory.rs` stays within its size ceiling; store traits version 3 folds its two methods into the memory store, and its suite version 3 holds a backend to them, the roll-forward before a read included (step 11) | Phase 6, step 2 |
+| 2026-11-29 | ada's private `ideas-capture` and `ideas-review-stage` events are readable by the space, so they reach bo's `event-list` and `space-list` (found by step 12's probes) | [#3296](https://github.com/lushly-dev/afd/issues/3296) |
+| 2026-11-29 | A `knowledge-refresh` task keeps only the host's notice that it ran, since #3010 refuses its content-labelled `sources-sync` step's result ([Amendments from step 12](#amendments-from-step-12), item 3). Decide whether the pipeline's task result should keep the counts of its steps without the label, or whether refresh stops being a task command | Owner: accept for the exit, or fix first (step 12) |
+| 2026-11-29 | Section 14 point 9 asked for a forget over MCP of a record confirmed on the person page; phase 3's rule and 8.1 keep that change at a terminal, and step 12 amended the point to match (item 4). Whether a verified person may forget over MCP (a person-gated forget) is the owner's | Owner |
+| 2026-11-29 | Phase 5's exit waits for the four leaks step 12's probes found, each an ignored case naming its issue: [#3295](https://github.com/lushly-dev/afd/issues/3295), [#3296](https://github.com/lushly-dev/afd/issues/3296), and [#3297](https://github.com/lushly-dev/afd/issues/3297) (two cases) | Phase 5 owning agent |

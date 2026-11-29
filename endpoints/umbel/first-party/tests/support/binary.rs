@@ -248,30 +248,7 @@ impl Bin {
 
     /// A stdio MCP server on the frozen clock: an agent acting for `principal.on_behalf_of`.
     pub fn mcp(&self) -> Mcp {
-        let mut command = self.command(&["serve", "--stdio"], false);
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (sender, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        Mcp {
-            child,
-            stdin,
-            lines,
-            next: 0,
-        }
+        Mcp::spawn(self.command(&["serve", "--stdio"], false))
     }
 
     pub fn store_dir(&self, space: &str) -> PathBuf {
@@ -313,7 +290,63 @@ pub struct Mcp {
     next: u32,
 }
 
+/// One command line of the binary on the workspace `ws`, on the system clock and with nobody at
+/// the terminal (the hosted exit's point 10): its exit code and stdout.
+pub fn run_in(ws: &Path, args: &[&str]) -> (i32, Vec<u8>) {
+    let mut command = Command::new(BIN);
+    scrub(&mut command);
+    let output = command
+        .arg("--workspace")
+        .arg(ws)
+        .args(args)
+        .current_dir(ws)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (output.status.code().unwrap_or(-1), output.stdout)
+}
+
 impl Mcp {
+    /// A stdio MCP server of the binary on the workspace `ws`, on the system clock (the hosted
+    /// exit's point 10).
+    pub fn in_workspace(ws: &Path) -> Self {
+        let mut command = Command::new(BIN);
+        scrub(&mut command);
+        command
+            .arg("--workspace")
+            .arg(ws)
+            .args(["serve", "--stdio"])
+            .current_dir(ws)
+            .stdin(Stdio::null());
+        Self::spawn(command)
+    }
+
+    fn spawn(mut command: Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Mcp {
+            child,
+            stdin,
+            lines,
+            next: 0,
+        }
+    }
+
     /// Call a tool; its structured result.
     pub fn call(&mut self, name: &str, arguments: &Value) -> Value {
         self.call_raw(name, arguments)["result"]["structuredContent"].clone()

@@ -4504,11 +4504,18 @@ name = "umbel-first-party"
 version = "0.1.0"
 dependencies = [
  "afd",
+ "async-trait",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonschema",
  "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml",
  "umbel",
  "umbel-hook",
@@ -4523,6 +4530,8 @@ dependencies = [
  "umbel-sdk",
  "umbel-store",
  "umbel-store-embedded",
+ "umbel-testkit-idp",
+ "url",
 ]
 
 [[package]]

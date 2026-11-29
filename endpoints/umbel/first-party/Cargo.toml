@@ -46,6 +46,19 @@ umbel-plugin-sources-filesystem = { path = "../plugins/sources-filesystem" }
 [dev-dependencies]
 # The leak and poisoning probes call the commands as library actors (section 12).
 afd = { path = "../../../packages/rust", default-features = false }
+# The hosted exit (phase 5 step 12) speaks HTTP/1.1 over TLS to two `serve --http` processes
+# behind a TCP balancer, with the host's own client (`tests/support/hosted.rs`, included by path),
+# and logs in at `umbel-testkit-idp`. Only ever dev-dependencies: the host's `no_auth_server.rs`
+# fails otherwise.
+async-trait = "0.1"
+bytes = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+umbel-testkit-idp = { path = "../testkit-idp" }
+url = "2"
 # `context-bundle` is validated against `context-bundle.v1.json`.
 jsonschema = { version = "0.61", default-features = false }
 # `forget_bytes.rs` holds a reader open across a forget and reads the key file's markers.
