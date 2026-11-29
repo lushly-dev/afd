@@ -14,7 +14,10 @@ interface RegexCase {
 	match?: string[];
 	miss?: string[];
 	pythonUnsupported?: boolean;
+	minNodeMajor?: number;
 }
+
+const NODE_MAJOR = Number.parseInt(process.versions.node.split('.')[0] ?? '0', 10);
 
 const { cases, numbers } = JSON.parse(
 	readFileSync(new URL('./fixtures/js-regex-cases.json', import.meta.url), 'utf8')
@@ -31,6 +34,10 @@ function compile(pattern: string): RegExp | undefined {
 describe('js-regex-cases.json', () => {
 	it.each(cases.map((c) => [c.pattern, c] as const))('%s', (_pattern, c) => {
 		const regex = compile(c.pattern);
+		if (c.minNodeMajor !== undefined && NODE_MAJOR < c.minNodeMajor) {
+			expect(regex).toBeUndefined();
+			return;
+		}
 		expect(regex !== undefined).toBe(c.valid);
 		for (const value of c.match ?? []) {
 			expect(regex?.test(value), JSON.stringify(value)).toBe(true);

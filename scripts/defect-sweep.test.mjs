@@ -253,27 +253,33 @@ describe('defect-sweep', () => {
 			(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
 		);
 
-		// Broken top-level module import (ERR_MODULE_NOT_FOUND) must be refused.
+		// Broken top-level module import (ERR_MODULE_NOT_FOUND) must be refused under both
+		// default reporter and TAP reporter (which Node 22 uses when stdout/stderr are piped).
 		const brokenImportTest = join(dir, 'broken-import.test.mjs');
 		writeFileSync(
 			brokenImportTest,
 			"import './missing-dep-xyz.mjs';\nimport { test } from 'node:test';\ntest('broken-import.test.mjs', () => {});\n",
 			'utf8'
 		);
-		assert.throws(
-			() =>
-				fileDefect(
-					{
-						title: 'bug: broken import',
-						summary: 'fails before tests run',
-						testName: 'broken-import.test.mjs',
-						testFile: 'broken-import.test.mjs',
-						testCommand: [process.execPath, '--test', brokenImportTest],
-					},
-					{ root: dir, exec }
-				),
-			(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
-		);
+		for (const testCommand of [
+			[process.execPath, '--test', brokenImportTest],
+			[process.execPath, '--test', '--test-reporter=tap', brokenImportTest],
+		]) {
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: broken import',
+							summary: 'fails before tests run',
+							testName: 'broken-import.test.mjs',
+							testFile: 'broken-import.test.mjs',
+							testCommand,
+						},
+						{ root: dir, exec }
+					),
+				(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
+			);
+		}
 
 		// Failing test whose output does not identify the named test must be refused.
 		const otherFailingTest = join(dir, 'other-failing.test.mjs');
@@ -862,6 +868,176 @@ describe('defect-sweep', () => {
 		);
 		assert.equal(pyResult.dryRun, true);
 		assert.equal(pyResult.testExitCode, 1);
+
+		// A real failing test under TAP that catches/logs an optional missing import
+		// (`# Error [ERR_MODULE_NOT_FOUND]`) and then fails an assertion (`code: 'ERR_ASSERTION'`)
+		// must be accepted and filed cleanly on every Node version.
+		const caughtImportTest = join(dir, 'caught-import.test.mjs');
+		writeFileSync(
+			caughtImportTest,
+			[
+				"import { test } from 'node:test';",
+				"import assert from 'node:assert/strict';",
+				"test('reports fallback', async () => {",
+				'  try {',
+				"    await import('./missing-optional-dep-xyz.mjs');",
+				'  } catch (err) {',
+				'    console.error(err);',
+				'  }',
+				"  assert.equal('raw', 'fallback');",
+				'});',
+				'',
+			].join('\n'),
+			'utf8'
+		);
+		const tapCaughtResult = fileDefect(
+			{
+				title: 'bug: optional import fallback returns raw output',
+				summary: 'Logs optional ERR_MODULE_NOT_FOUND and fails assertion on fallback value.',
+				testName: 'reports fallback',
+				testFile: 'caught-import.test.mjs',
+				expectOutput: 'ERR_ASSERTION',
+				testCommand: [process.execPath, '--test', '--test-reporter=tap', 'caught-import.test.mjs'],
+			},
+			{ root: dir, exec }
+		);
+		assert.equal(tapCaughtResult.filed, true);
+		assert.equal(ghCalls.length, 2);
+		assert.match(tapCaughtResult.body, /# Error \[ERR_MODULE_NOT_FOUND\]/);
+		assert.match(tapCaughtResult.body, /code: 'ERR_ASSERTION'/);
+
+		// In a two-file TAP transcript where File A catches/logs ERR_MODULE_NOT_FOUND and fails
+		// an assertion while File B exits non-zero (ERR_TEST_FAILURE) without a missing import,
+		// File A's diagnostic must not cross-pair with File B's file-level failure.
+		const crashExitTest = join(dir, 'crash-exit.test.mjs');
+		writeFileSync(crashExitTest, 'process.exit(3);\n', 'utf8');
+		const mixedTapResult = fileDefect(
+			{
+				title: 'bug: optional import fallback fails alongside unrelated crashing test file',
+				summary: 'File A logs optional ERR_MODULE_NOT_FOUND and fails assertion; File B exits 3.',
+				testName: 'reports fallback',
+				testFile: 'caught-import.test.mjs',
+				expectOutput: 'ERR_ASSERTION',
+				testCommand: [
+					process.execPath,
+					'--test',
+					'--test-reporter=tap',
+					'caught-import.test.mjs',
+					'crash-exit.test.mjs',
+				],
+			},
+			{ root: dir, exec }
+		);
+		assert.equal(mixedTapResult.filed, true);
+		assert.equal(ghCalls.length, 3);
+		assert.match(mixedTapResult.body, /# Error \[ERR_MODULE_NOT_FOUND\]/);
+		assert.match(mixedTapResult.body, /exitCode: 3/);
+		assert.match(mixedTapResult.body, /code: 'ERR_ASSERTION'/);
+
+		// Delayed-timer carry-over: File A fails ERR_ASSERTION first, then a timer in File A
+		// catches/logs ERR_MODULE_NOT_FOUND after File A's YAML terminator (`...`), directly
+		// before File B exits 3 (ERR_TEST_FAILURE). File attribution must keep File A accepted.
+		const delayedTimerTest = join(dir, 'delayed-timer.test.mjs');
+		writeFileSync(
+			delayedTimerTest,
+			[
+				"import { test } from 'node:test';",
+				"import assert from 'node:assert/strict';",
+				'setTimeout(async () => {',
+				'  try {',
+				"    await import('./missing-optional-timer-xyz.mjs');",
+				'  } catch (err) {',
+				'    console.error(err);',
+				'  }',
+				'}, 20);',
+				"test('reports delayed fallback', () => {",
+				"  assert.equal('raw', 'fallback');",
+				'});',
+				'',
+			].join('\n'),
+			'utf8'
+		);
+		const delayedTapResult = fileDefect(
+			{
+				title: 'bug: delayed optional import timer precedes unrelated crashing file',
+				summary:
+					'File A fails assertion, timer logs ERR_MODULE_NOT_FOUND after YAML end, File B exits 3.',
+				testName: 'reports delayed fallback',
+				testFile: 'delayed-timer.test.mjs',
+				expectOutput: 'ERR_ASSERTION',
+				testCommand: [
+					process.execPath,
+					'--test',
+					'--test-reporter=tap',
+					'delayed-timer.test.mjs',
+					'crash-exit.test.mjs',
+				],
+			},
+			{ root: dir, exec }
+		);
+		assert.equal(delayedTapResult.filed, true);
+		assert.equal(ghCalls.length, 4);
+		assert.match(delayedTapResult.body, /# Error \[ERR_MODULE_NOT_FOUND\]/);
+		assert.match(delayedTapResult.body, /exitCode: 3/);
+		assert.match(delayedTapResult.body, /code: 'ERR_ASSERTION'/);
+
+		// Conversely, when a second file genuinely fails to load with a top-level broken import,
+		// its own TAP section pairs # Error [ERR_MODULE_NOT_FOUND] with ERR_TEST_FAILURE and is refused.
+		const brokenSecondTest = join(dir, 'broken-second.test.mjs');
+		writeFileSync(
+			brokenSecondTest,
+			"import './missing-top-xyz.mjs';\nimport { test } from 'node:test';\ntest('never runs', () => {});\n",
+			'utf8'
+		);
+		assert.throws(
+			() =>
+				fileDefect(
+					{
+						title: 'bug: mixed transcript with real broken import file',
+						summary: 'Second file fails at top-level import before tests run.',
+						testName: 'reports fallback',
+						testFile: 'caught-import.test.mjs',
+						testCommand: [
+							process.execPath,
+							'--test',
+							'--test-reporter=tap',
+							'caught-import.test.mjs',
+							'broken-second.test.mjs',
+						],
+					},
+					{ root: dir, exec }
+				),
+			(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
+		);
+
+		// Transitive broken import (test file -> helper.mjs -> missing.mjs) prints
+		// `imported from .../helper.mjs` while the TAP block names the test file; must be refused.
+		writeFileSync(join(dir, 'broken-helper.mjs'), "import './missing-nested-xyz.mjs';\n", 'utf8');
+		writeFileSync(
+			join(dir, 'broken-transitive.test.mjs'),
+			"import './broken-helper.mjs';\nimport { test } from 'node:test';\ntest('broken-transitive.test.mjs', () => {});\n",
+			'utf8'
+		);
+		assert.throws(
+			() =>
+				fileDefect(
+					{
+						title: 'bug: transitive broken import',
+						summary: 'Test file imports helper that fails to resolve a missing module.',
+						testName: 'broken-transitive.test.mjs',
+						testFile: 'broken-transitive.test.mjs',
+						testCommand: [
+							process.execPath,
+							'--test',
+							'--test-reporter=tap',
+							'broken-transitive.test.mjs',
+						],
+					},
+					{ root: dir, exec }
+				),
+			(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
+		);
+		assert.equal(ghCalls.length, 4);
 	});
 
 	it('refuses when failing output misses --expect-output or labels fail triage rules (including via symlinked root)', (t) => {

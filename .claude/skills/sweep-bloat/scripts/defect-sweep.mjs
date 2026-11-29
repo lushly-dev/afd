@@ -79,8 +79,94 @@ const INLINE_EVAL_FLAGS = new Map([
 ]);
 const RUNNER_NON_EXEC_RE =
 	/(?:^Could not find ['"][^'"]+['"]\s*$|^\s*Error \[ERR_MODULE_NOT_FOUND\]|^\s*ERROR collecting\b|\b(?:ImportError while importing test module|errors? during collection|file or directory not found|collected 0 items|no tests ran|no test files found)\b)/im;
+const TAP_THROW_MISSING_MODULE_RE = /^#\s+throw new ERR_MODULE_NOT_FOUND\(/;
+const TAP_MISSING_MODULE_RE = /^#\s*Error \[ERR_MODULE_NOT_FOUND\]:/;
+const TAP_NODE_FATAL_BANNER_RE = /^#\s*Node\.js v\d+\.\d+\.\d+/;
+const TAP_TOP_RESULT_RE = /^(not )?ok \d+/;
+const TAP_TOP_YAML_START_RE = /^ {2}---$/;
+const TAP_TOP_YAML_END_RE = /^ {2}\.\.\.$/;
+const TAP_FILE_FAILURE_EXIT_RE = /^ {2}exitCode:\s*[1-9]\d*\s*$/;
+const TAP_FILE_FAILURE_ERROR_RE = /^ {2}error:\s*['"]test failed['"]\s*$/;
+const TAP_FILE_FAILURE_CODE_RE = /^ {2}code:\s*['"]ERR_TEST_FAILURE['"]\s*$/;
 const GENERIC_MISSING_RE =
 	/\b(?:Could not find|ENOENT|No such file or directory|Cannot find module|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|ImportError)\b/i;
+
+/**
+ * Detect Node's TAP v13 uncaught ESM loader crash (`throw new ERR_MODULE_NOT_FOUND(` ->
+ * `Error [ERR_MODULE_NOT_FOUND]:` -> `Node.js vX.Y.Z`) paired with the immediately
+ * following top-level `not ok` file-level failure YAML block (`exitCode`, `error: 'test failed'`,
+ * `code: 'ERR_TEST_FAILURE'`). Covers direct, transitive, and bare-package missing imports
+ * while ignoring caught/logged `console.error(err)` diagnostics (including delayed timers).
+ */
+function isTapMissingModuleFailure(output) {
+	let sawThrow = false;
+	let sawMissingModule = false;
+	let sawFatalBanner = false;
+	let inTopFailure = false;
+	let inTopYaml = false;
+	let hasExitCode = false;
+	let hasTestFailedError = false;
+	let hasTestFailureCode = false;
+
+	const resetDiagnostics = () => {
+		sawThrow = false;
+		sawMissingModule = false;
+		sawFatalBanner = false;
+	};
+
+	const resetEntry = () => {
+		resetDiagnostics();
+		inTopFailure = false;
+		inTopYaml = false;
+		hasExitCode = false;
+		hasTestFailedError = false;
+		hasTestFailureCode = false;
+	};
+
+	for (const line of output.split(/\r?\n/)) {
+		if (inTopYaml) {
+			if (TAP_TOP_YAML_END_RE.test(line)) {
+				if (sawFatalBanner && hasExitCode && hasTestFailedError && hasTestFailureCode) {
+					return true;
+				}
+				resetEntry();
+				continue;
+			}
+			if (TAP_FILE_FAILURE_EXIT_RE.test(line)) hasExitCode = true;
+			else if (TAP_FILE_FAILURE_ERROR_RE.test(line)) hasTestFailedError = true;
+			else if (TAP_FILE_FAILURE_CODE_RE.test(line)) hasTestFailureCode = true;
+			continue;
+		}
+		if (inTopFailure && TAP_TOP_YAML_START_RE.test(line)) {
+			inTopYaml = true;
+			continue;
+		}
+		const resultMatch = TAP_TOP_RESULT_RE.exec(line);
+		if (resultMatch) {
+			if (inTopFailure) resetDiagnostics();
+			inTopFailure = Boolean(resultMatch[1]);
+			if (!inTopFailure) resetDiagnostics();
+			hasExitCode = false;
+			hasTestFailedError = false;
+			hasTestFailureCode = false;
+			continue;
+		}
+		if (inTopFailure) {
+			inTopFailure = false;
+			resetDiagnostics();
+		}
+		if (TAP_THROW_MISSING_MODULE_RE.test(line)) {
+			sawThrow = true;
+			sawMissingModule = false;
+			sawFatalBanner = false;
+		} else if (sawThrow && TAP_MISSING_MODULE_RE.test(line)) {
+			sawMissingModule = true;
+		} else if (sawMissingModule && TAP_NODE_FATAL_BANNER_RE.test(line)) {
+			sawFatalBanner = true;
+		}
+	}
+	return false;
+}
 const canonicalPath =
 	typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
 
@@ -710,6 +796,7 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 	const identifiesTest = combinedOutput.includes(testName);
 	if (
 		RUNNER_NON_EXEC_RE.test(combinedOutput) ||
+		isTapMissingModuleFailure(combinedOutput) ||
 		(!identifiesTest && GENERIC_MISSING_RE.test(combinedOutput))
 	) {
 		throw new DefectFilingError(

@@ -1,5 +1,5 @@
 {
-	"$comment": "Cases for the matches matcher, which takes a JavaScript regular expression in both scenario runners (#2608). js-regex-cases.test.ts checks every verdict against RegExp; python/tests/test_scenario_runner_parity.py checks the Python runner against them. pythonUnsupported: JavaScript accepts the pattern, and the Python runner refuses it rather than give another verdict. numbers: String(value) in JavaScript.",
+	"$comment": "Cases for the matches matcher, which takes a JavaScript regular expression in both scenario runners (#2608). js-regex-cases.test.ts checks every verdict against RegExp; python/tests/test_scenario_runner_parity.py checks the Python runner against them. pythonUnsupported: JavaScript accepts the pattern, and the Python runner refuses it rather than give another verdict. minNodeMajor: ES2025 RegExp syntax enabled by default from that Node major on (V8 12.9 / Node 23+, refused on older Node majors such as Node 22). numbers: String(value) in JavaScript.",
 	"cases": [
 		{
 			"pattern": "^(?<verb>[a-z]+)-\\k<verb>$",
@@ -58,7 +58,8 @@
 			"valid": true,
 			"match": ["a", "A", "ab", "aa"],
 			"miss": ["", "b", "x", "xx"],
-			"pythonUnsupported": true
+			"pythonUnsupported": true,
+			"minNodeMajor": 23
 		},
 		{
 			"pattern": "\\Aa",
@@ -544,7 +545,8 @@
 			"valid": true,
 			"match": ["x", "xx", "y", "\bx"],
 			"miss": ["", "a", "A", "b"],
-			"pythonUnsupported": true
+			"pythonUnsupported": true,
+			"minNodeMajor": 23
 		},
 		{
 			"pattern": "a(?=b)",
@@ -857,7 +859,8 @@
 			"valid": true,
 			"match": ["a", "b", "ab", "aa"],
 			"miss": ["", "A", "x", "xx"],
-			"pythonUnsupported": true
+			"pythonUnsupported": true,
+			"minNodeMajor": 23
 		},
 		{
 			"pattern": "(?<n>(?<n>a))",
@@ -868,7 +871,8 @@
 			"valid": true,
 			"match": ["a", "b", "ab", "aa"],
 			"miss": ["", "A", "y", "-"],
-			"pythonUnsupported": true
+			"pythonUnsupported": true,
+			"minNodeMajor": 23
 		},
 		{
 			"pattern": "(?ii:a)",
@@ -887,14 +891,16 @@
 			"valid": true,
 			"match": ["a", "A", "ab", "aa"],
 			"miss": ["", "b", "x", "xx"],
-			"pythonUnsupported": true
+			"pythonUnsupported": true,
+			"minNodeMajor": 23
 		},
 		{
 			"pattern": "(?m:a)",
 			"valid": true,
 			"match": ["a", "ab", "aa", "aaa"],
 			"miss": ["", "A", "b", "x"],
-			"pythonUnsupported": true
+			"pythonUnsupported": true,
+			"minNodeMajor": 23
 		},
 		{
 			"pattern": "(?<n>x)\\k<m>",
