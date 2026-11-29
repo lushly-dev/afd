@@ -235,7 +235,9 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 - The proof, in a worktree of the reviewed state (#3181): not started.
 
-- The failing-test reader in Botcore's core (#3182): in progress.
+- The failing-test reader in Botcore's core (#3182): merged in #3238. `botcore.failures` holds
+  the reader the factory imports, and `botcore failing-tests-read` gives the proof a log's
+  failing tests and why else the run failed, through `uv run --project endpoints/botcore`.
 
 - The disk commands removing a proof's worktree (#3183): merged in #3229. The proof marks its
   worktree as it creates it (`git worktree add --lock --reason "botcore-proof pid=<pid>

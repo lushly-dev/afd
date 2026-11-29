@@ -9,7 +9,6 @@ from conftest import FOREMAN
 from test_lane import events, run_steps
 
 from botcore_factory.cells import holding_seats
-from botcore_factory.failures import failing_tests
 from botcore_factory.lane_base import FAILURES_SHOWN, failure_lines
 from botcore_factory.report import lane_report
 from botcore_factory.world import TAIL_LINES
@@ -249,15 +248,6 @@ EVERY_FAILURE = [
     "scripts/a.test.mjs:3:3: same",
     "scripts/b.test.mjs:9:3: same",
 ]
-
-
-def test_failing_tests_reads_every_runner_s_failures_once():
-    assert failing_tests(MULTI_FAILURE_LOG) == EVERY_FAILURE
-    # Without node:test's list: its ✖ lines, not suites; TAP's not ok, not a TODO.
-    node = "▶ s\n  ✖ a (1.2ms)\n✖ s (2ms)\n✔ b\nnot ok 3 - c\nnot ok 4 - d # TODO later"
-    assert failing_tests(node) == ["a", "c"]
-    # A suite that failed without naming a test (a lint) names none here.
-    assert failing_tests("  FAIL  3s  check (ci.yml)\nFAIL x\n✖ 2 problems") == []
 
 
 def test_an_ejection_lists_every_failing_test_not_only_the_first(make_run):

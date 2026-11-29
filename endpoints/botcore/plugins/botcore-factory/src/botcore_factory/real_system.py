@@ -404,7 +404,8 @@ class OsProcesses:
         del self._running[handle]
         output = _read_from(log, start)  # This job's own, not an earlier job's in the log.
         tail = "\n".join(output.splitlines()[-TAIL_LINES:])
-        from botcore_factory.failures import disk_full, failing_tests
+        from botcore.failures import disk_full, failing_tests
+
         from botcore_factory.job import failure
 
         failed = failure(tail) if code else None

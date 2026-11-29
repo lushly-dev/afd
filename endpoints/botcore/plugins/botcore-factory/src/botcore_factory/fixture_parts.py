@@ -9,8 +9,9 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from botcore.failures import disk_full, failing_tests
+
 from botcore_factory.claims import parse_time
-from botcore_factory.failures import disk_full, failing_tests
 from botcore_factory.validation_lock import (
     DEFAULT_LANE,
     apply_check_available,

@@ -18,10 +18,11 @@ import os
 import re
 from typing import Any
 
+from botcore.failures import failing_tests
+
 from botcore_factory import dials, records
 from botcore_factory.claims import format_time, parse_time
 from botcore_factory.events import emit
-from botcore_factory.failures import failing_tests
 from botcore_factory.runtime import Factory
 from botcore_factory.world import WorldError
 

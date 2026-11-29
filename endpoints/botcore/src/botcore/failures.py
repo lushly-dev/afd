@@ -1,9 +1,11 @@
-"""Every test a validation's runners reported failed, read from its whole log (lushly-dev/afd#1607).
+"""Every test a run's runners reported failed, read from its whole log.
 
-A change that cuts across many tests used to cost one ejection per failing test binary: the lane
-saw only the first. The adapter's validation now runs every suite to the end (AFD's is
-``pnpm verify --keep-going``, with ``cargo test --no-fail-fast``), and the lane names each test
-that failed in the ejection, read from the runners' own marks:
+One reader for every caller: botcore-factory's lane names each failing test in an ejection
+(lushly-dev/afd#1607), ``failing_tests_read`` serves it on the command line and to the proof a
+finding's check needs (lushly-dev/afd#3182), and the gate-outcome commands can read CI logs
+with it. Core cannot import a plugin, so it lives here. The lane's validation runs every suite to
+the end (AFD's is ``pnpm verify --keep-going``, with ``cargo test --no-fail-fast``), and the
+reader reads the runners' own marks:
 
 - cargo: ``test <name> ... FAILED``, named with the binary from the ``Running`` line before it
   (its crate and source, so two crates' ``src/lib.rs`` stay apart) or ``Doc-tests <crate>``.
@@ -15,8 +17,9 @@ that failed in the ejection, read from the runners' own marks:
 - Playwright: the numbered rows of its list reporter's summary (``1) [chromium] › ...``).
 
 ``pnpm -r``'s package prefix is kept in a vitest or pytest name, so one file name in two packages
-stays two failures. A suite that failed without naming a test (a lint, a build) is not here:
-``first_lines`` gives the verify summary row that names it.
+stays two failures. A suite that failed without naming a test (a lint, a build) is not among the
+tests: ``other_failures`` names it from ``pnpm verify``'s summary, with a full disk and a run
+that failed and named nothing.
 """
 
 from __future__ import annotations
@@ -163,3 +166,88 @@ class _Reader:
                 self.marked[node[1]] = None
         elif (tap := _TAP_FAILED.match(line)) and not _TAP_DIRECTIVE.search(tap[1]):
             self.marked[tap[1]] = None
+
+
+#: ``pnpm verify``'s line opening a step's output (``[verify] <name>``), and its summary rows.
+_VERIFY_LINE = re.compile(r"^\[verify\] (.+?)\s*$")
+_VERIFY_SUMMARY = "summary"
+_SUMMARY_ROW = re.compile(r"^\s*(pass|FAIL)\s+\d+s\s+(.+?)\s*$")
+
+
+def other_failures(text: str, exit_code: int | None = None) -> list[str]:
+    """Why the run in ``text`` failed, other than its tests, in the order found; empty when only
+    tests failed, or when ``exit_code`` is 0 (the run passed, whatever its log says).
+
+    - The disk was full: ``disk_full``'s line.
+    - A ``pnpm verify`` step failed and its output named no failing test: a lint, a type check,
+      a build, a suite that could not start. Its output is the lines from its ``[verify] <name>``
+      line (``[verify] check (ci.yml): ...`` for the check, which prints no line of its own when
+      it starts) to the next step's; its name is the summary's. Only the last run in the log
+      counts, from the end of the summary before it to its own.
+    - The run exited non-zero (``exit_code``) and nothing above or among the tests says why.
+
+    ``text`` is one stream: ``pnpm verify`` writes its ``[verify]`` lines to stderr and each step
+    writes to stdout, so stdout and stderr read apart and joined put every test outside its step.
+    A step that named a failing test and also failed for another reason (a test file that would
+    not import beside one that failed) reads as tests only, and so do two steps of one name when
+    either named a test: a log cannot tell them apart.
+    """
+    if exit_code == 0:
+        return []
+    reasons: list[str] = []
+    if full := disk_full(text):
+        reasons.append(f"the disk is full: {full}")
+    lines = [_ANSI.sub("", raw).rstrip() for raw in text.splitlines()]
+    run, failed, names = _last_run(lines)
+    for name in failed:
+        if not failing_tests("\n".join(_step_output(run, name, names))):
+            reasons.append(f"{name}: failed and named no failing test")
+    if exit_code is not None and not reasons and not failing_tests(text):
+        reasons.append(f"the run exited {exit_code} and named no failing test")
+    return reasons
+
+
+def _last_run(lines: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The last ``pnpm verify`` run in ``lines``: its output (from the end of the summary before
+    it), the steps its summary lists as failed (each name once) and every step it lists."""
+    summaries = [n for n, line in enumerate(lines) if _is_summary(line)]
+    if not summaries:
+        return [], [], []
+    last = summaries[-1]
+    failed: dict[str, None] = {}
+    names: list[str] = []
+    for line in lines[last + 1 :]:
+        if row := _SUMMARY_ROW.match(line):
+            names.append(row[2])
+            if row[1] == "FAIL":
+                failed[row[2]] = None
+        elif line.strip():
+            break
+    first = summaries[-2] + 1 if len(summaries) > 1 else 0
+    return lines[first:last], list(failed), names
+
+
+def _is_summary(line: str) -> bool:
+    return bool((verify := _VERIFY_LINE.match(line)) and verify[1] == _VERIFY_SUMMARY)
+
+
+def _step_output(lines: list[str], name: str, names: list[str]) -> list[str]:
+    """The lines of step ``name``'s output in one run: from the ``[verify]`` line that opens it
+    to the line that opens another step."""
+    output: list[str] = []
+    current: str | None = None
+    for line in lines:
+        if (verify := _VERIFY_LINE.match(line)) and (
+            opened := _step_named(verify[1], names)
+        ) is not None:
+            current = opened
+        if current == name:
+            output.append(line)
+    return output
+
+
+def _step_named(text: str, names: list[str]) -> str | None:
+    """The step a ``[verify] <text>`` line opens: the longest name it is, or that it starts
+    followed by ``": "``; None for the plan's other lines."""
+    opened = [n for n in names if text == n or text.startswith(f"{n}: ")]
+    return max(opened, key=len) if opened else None
