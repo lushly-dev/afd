@@ -90,8 +90,10 @@ script's own failure.
    ok|FAILED` row under the `Running` line of one of the crate's own test binaries, the test file named in a vitest or pytest step's output (`-rA` is added to
    `pytest` so it lists the cases that passed), or the file given to `node --test`. A finding whose
    cases no step showed running is `failed-otherwise`.
-7. Botcore's failing-test reader (`botcore failing-tests-read --file <log> --exit-code <n>
-   --json`) names the failing tests in the output of the step that failed.
+7. Botcore's failing-test reader (`botcore failing-tests-read --exit-code <n> --json`, given the
+   output of the step that failed on standard input) names the failing tests in it. The output is
+   not passed with `--file`, which reads only inside the call's target: the logs live outside both
+   trees.
 8. `botcore disk-remove-proof <worktree> --json` removes the worktree, its build output included,
    whatever the result and when the run is stopped by a signal. A run killed outright leaves it for
    the next `prove` or the hourly disk job.

@@ -201,7 +201,15 @@ export function checkFor(
 			cwd: '',
 			tooling: true,
 			steps: [
-				{ label: 'node --test', kind: 'test', file: process.execPath, args: ['--test'], cwd: '' },
+				// The spec reporter on every Node: before 23, node:test writes TAP when its output is
+				// not a terminal, whose rows name a case without its file.
+				{
+					label: 'node --test',
+					kind: 'test',
+					file: process.execPath,
+					args: ['--test', '--test-reporter=spec'],
+					cwd: '',
+				},
 			],
 		};
 	}
