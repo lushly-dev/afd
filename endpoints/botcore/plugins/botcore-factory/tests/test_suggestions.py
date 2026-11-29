@@ -57,6 +57,12 @@ UNRESOLVED_ALLOWED = {
     ("lane_process.py", "require_check", "name"): "the required check's name",
     ("lane_process.py", "require_toolchains", "spec"): "a toolchain's version, such as 26",
     ("machines.py", "host_set", "current"): "a machine id",
+    ("cells.py", "_check_capacity", "_families_named(overrides)"): "provider names, as Claude",
+    (
+        "cells.py",
+        "_check_capacity",
+        "dials.value(overrides, 'cells.providers')",
+    ): "provider families, as claude,antigravity",
     ("machines.py", "host_set", "host_id"): "a machine id",
     (
         "queue.py",

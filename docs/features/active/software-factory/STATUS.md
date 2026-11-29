@@ -202,6 +202,19 @@ deleted the queue ref while the pull request was still open.
 
 What a cell may take, which plan it runs on, the foreman's commands and `run-fleet`.
 
+#### Cells start on a Claude or Antigravity plan, never Codex, 2026-11-28
+
+Model routing of 2026-11-23 admits Neon on Antigravity plans beside Opus on Claude plans for
+unattended cells, and keeps Codex plans for review, but `cells.claudeOnly` could only hold cells
+to Claude or admit every provider ([#2371](https://github.com/lushly-dev/afd/issues/2371)). The
+`cells.providers` dial (default `claude,antigravity`, from `claude`, `antigravity` and `codex`)
+replaces it: `cell-register`, `lane-status` and `plan-list`'s `next` choose among the admitted
+providers' plans, and with none `cell-register` refuses `NO_CELL_PLAN`. The cell record and
+`cell-register`'s result carry `planProvider`, the provider the foreman starts the cell on. T3 Code's Antigravity
+cache lists no weekly window yet (checked on Hero, 2026-11-28), so until it does no Antigravity
+plan exists and cells stay on Claude. The unused `fable.ceiling` dial is retired. Checked with
+botcore-factory's tests; not yet seen in a fleet run.
+
 #### Who may let a repair edit its gate, 2026-11-24
 
 Merged 2026-11-24 as [#2485](https://github.com/lushly-dev/afd/pull/2485). Recording a gate
@@ -357,6 +370,7 @@ fleet could not start cells ([#1498](https://github.com/lushly-dev/afd/issues/14
 `next: null`. An empty plan list is `PLANS_UNREADABLE` from every reader. Claude's
 `seven_day_fable` window is no longer read as a plan, since only Fable draws on it. The scenario
 fixtures' two plans are now both Claude's, one per Mac. Not yet seen in a fleet run.
+(Superseded 2026-11-28 by [cells on Claude or Antigravity plans](#cells-start-on-a-claude-or-antigravity-plan-never-codex-2026-11-28).)
 
 ### Squash merges credit no co-author, 2026-11-18
 

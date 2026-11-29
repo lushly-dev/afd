@@ -43,7 +43,8 @@ foreman still runs, pass its session (from the factory host's `lane_status`) ins
    stop one.
 2. `cell_register(issues=[nextIssue], branch, route, session)`: claims the issue on GitHub
    (`status:in-progress` plus a claim comment with the lease) and assigns the plan. Call it
-   before starting the cell, so a refusal costs nothing; then `cell_attach(branch, thread)`.
+   before starting the cell, so a refusal costs nothing; start the cell on the returned
+   `planProvider` (Opus on `claude`, Neon on `antigravity`); then `cell_attach(branch, thread)`.
 3. `lane_wait(consumer="foreman", session)`: open events not yet given to you, each with a
    compact `status`. Answer each one; reading resolves nothing.
 4. `issue_check()` when triage has run or a claim may have expired.
@@ -172,7 +173,7 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   (expired leases, or a claim label with no claim comment), `held[] {number, reasons}`.
   Refuses `READ_FAILED`: a failed GitHub read is never an empty answer.
 - `cell_register(issues, branch, route, thread?, session?, related_because?)` -> `cell {branch,
-  issues, route, thread, plan, state, ejections, registeredAt, leaseUntil, machine,
+  issues, route, thread, plan, planProvider, state, ejections, registeredAt, leaseUntil, machine,
   relatedBecause?}`. More than one issue is a package the foreman names: up to
   `cells.issuesMax` dispatchable issues that share files, with `related_because` saying what
   they share; one PR then replaces cells that would conflict in the queue. Refusals, checked in this
@@ -187,8 +188,8 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   limit seats it again, even past `cells.max`, which then refuses until enough seats free),
   `PLAN_ABOVE_CEILING` (every plan a cell may take at or above
   `plans.ceiling`; names the next reset), `PLANS_STALE` (every plan a cell may take comes from
-  a usage cache T3 Code no longer refreshes), `NO_CLAUDE_PLAN` (no Claude plan while
-  `cells.claudeOnly` is on),
+  a usage cache T3 Code no longer refreshes), `NO_CELL_PLAN` (no plan, with a weekly window,
+  from a provider `cells.providers` admits),
   `PLANS_UNREADABLE`, `HOST_LOADED` (free memory below `host.minFreeGb`), `DISK_LOW` (free
   disk where the lane's slots or, with `host.buildDir`, their build output are below
   `host.minFreeDiskGb`; names that directory),
@@ -281,10 +282,10 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   Fable draws on (a cache's provider is its `driver`, so every Claude instance counts as Claude;
   `stale` says why a window whose cache has not been refreshed since it reset, or for longer
   than the window lasts, is never assigned); `ceiling`; `next` (the plan `cell_register`
-  assigns: among Claude's plans while `cells.claudeOnly` is on, since cells implement on Opus,
-  the highest `pace`, `left`, the room
-  below `plans.ceiling`, over the days to its reset, so each plan is spent by its own reset;
-  null when no plan can take a cell). Refuses `PLANS_UNREADABLE`.
+  assigns: among the plans whose provider `cells.providers` admits (Claude's and Antigravity's
+  by default, never Codex's, since cells implement on Opus or Neon), the highest `pace`,
+  `left`, the room below `plans.ceiling`, over the days to its reset, so each plan is spent by
+  its own reset; null when no plan can take a cell). Refuses `PLANS_UNREADABLE`.
 - `ejection_excuse(branch, reason, session)` -> `branch`, `attempt`, `cause`, `ejections`,
   `excused`, `counted`, `limit`, `answered[]`: the cell's latest ejection was not its branch's
   fault (a known flake), so it stops counting toward `cells.maxEjections`; under the limit again,
@@ -324,7 +325,8 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   `FOREMAN_BUSY`,
   `NOT_FOUND`,
   `DIAL_OUT_OF_RANGE` (`lane.slots` up to the lane host's `suggestedSlots`; `host.buildDir`
-  an absolute directory, or empty) and
+  an absolute directory, or empty; `cells.providers` a comma-separated list from `claude`,
+  `antigravity` and `codex`) and
   `CONFIRMATION_REQUIRED` for the owner's `review.*` dials.
 
 ## Dials
@@ -334,7 +336,9 @@ The lane never edits code, and nothing is killed unless its pid and start time b
 build output goes, such as a data volume, which must exist: a missing one, an unmounted
 volume, pauses the lane; empty keeps it in the slots' directory),
 `lane.queueTarget` 2,
-`lane.queueMax` 10, `plans.ceiling` 85, `fable.ceiling` 50, `cells.claudeOnly` true,
+`lane.queueMax` 10, `plans.ceiling` 85, `cells.providers` `claude,antigravity` (the
+providers whose plans a cell may start on, from `claude`, `antigravity` and `codex`; an
+Antigravity plan counts once T3 Code's cache lists its weekly window),
 `lane.coverageEvery` 5, `lane.checkTimeoutMinutes` 90 (the required check on a pull request,
 and then the wait in a merge queue), `lane.maxBaseReruns` 2 (100 all but
 turns the guard off), `claims.leaseHours` 24, `foreman.leaseMinutes` 30, `cells.maxEjections` 3,

@@ -101,9 +101,10 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         related_because: str | None = None,
     ) -> CommandResult[Any]:
         """Claim issues for a new cell on GitHub and assign it a plan: the highest pace among
-        Claude's plans while cells.claudeOnly is on (refused NO_CLAUDE_PLAN with none), else
-        among every plan. A plan whose usage cache is out of date is never assigned (refused
-        PLANS_STALE when every plan a cell may take is).
+        the plans whose provider cells.providers admits (Claude and Antigravity by default,
+        never Codex; refused NO_CELL_PLAN with none). A plan whose usage cache is out of date
+        is never assigned (refused PLANS_STALE when every plan a cell may take is). Run the
+        cell on the assigned plan's provider: Opus on Claude, Neon on Antigravity.
 
         Args:
             issues: The issue numbers the cell takes; more than one is a package, which needs
@@ -161,7 +162,8 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
 
         Args:
             key: The dial, e.g. lane.slots.
-            value: The new value, within the dial's range; host.buildDir takes a directory.
+            value: The new value, within the dial's range; host.buildDir takes a directory,
+                cells.providers a comma-separated list from claude, antigravity and codex.
             session: The foreman's own session; the owner, setting a dial by hand, names none.
         """
         return await run(lambda: success(status.dial_set(get(), key, value, session)))
@@ -291,8 +293,8 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
     async def plan_list() -> CommandResult[Any]:
         """Each plan's weekly window: share used and elapsed, room, pace (room below
         plans.ceiling per day to its reset) and whether it is above plans.ceiling. next is the
-        plan cell-register would assign: the highest pace among Claude's plans while
-        cells.claudeOnly is on, null when none can take a cell. A plan whose usage cache is out
+        plan cell-register would assign: the highest pace among the plans whose provider
+        cells.providers admits, null when none can take a cell. A plan whose usage cache is out
         of date carries stale, saying why, and is never next."""
         return await run(lambda: success(status.plan_list(get())))
 

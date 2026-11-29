@@ -16,7 +16,7 @@ from typing import Any
 class Dial:
     key: str
     default: Any
-    kind: str  # "int", "number", "percent", "bool" or "path"
+    kind: str  # "int", "number", "percent", "bool", "path" or "providers"
     minimum: float | None = None
     maximum: float | None = None
     trades: str = ""
@@ -24,6 +24,20 @@ class Dial:
 
     def describe(self, value: Any) -> dict[str, Any]:
         return {"key": self.key, "value": value, "default": self.default}
+
+
+#: The provider families a cell's plan may come from, each with the T3 Code drivers and provider
+#: names that are that family. A cache's provider is its ``driver`` (every Claude instance, as
+#: ``claudeAgent_2``, has ``claudeAgent``), else the cache's file name.
+PROVIDER_FAMILIES: dict[str, frozenset[str]] = {
+    "claude": frozenset({"claude", "claudeAgent", "anthropic"}),
+    "antigravity": frozenset({"antigravity", "google"}),
+    "codex": frozenset({"codex", "openai"}),
+}
+
+#: Model routing (docs/operations/model-routing.md) admits Opus on Claude plans and Neon on
+#: Antigravity plans for unattended cells, and never Codex plans (lushly-dev/afd#2371).
+DEFAULT_CELL_PROVIDERS = "claude,antigravity"
 
 
 def _int(key: str, default: int, low: int, high: int | None, trades: str) -> Dial:
@@ -56,12 +70,12 @@ DIALS: dict[str, Dial] = {
         _int("lane.queueTarget", 2, 1, 100, "When the foreman starts another cell"),
         _int("lane.queueMax", 10, 1, 100, "Queued branches before new ones are held"),
         Dial("plans.ceiling", 85, "percent", 1, 100, "Factory use of a plan's week"),
-        Dial("fable.ceiling", 50, "percent", 0, 100, "Ordinary Fable routes against hard cases"),
         Dial(
-            "cells.claudeOnly",
-            True,
-            "bool",
-            trades="Cells on Opus, as model routing says, against spending every plan on cells",
+            "cells.providers",
+            DEFAULT_CELL_PROVIDERS,
+            "providers",
+            trades="Which providers' plans cells start on: model routing admits Claude (Opus) and "
+            "Antigravity (Neon) for unattended cells and keeps Codex for review",
         ),
         _int("lane.coverageEvery", 5, 1, 100, "Merges between coverage runs on main"),
         _int(
@@ -131,6 +145,14 @@ def check(dial: Dial, raw: Any, maximum: float | None = None) -> str | None:
         return None
     if dial.kind == "bool":
         return None if isinstance(raw, bool) else f"{dial.key} takes true or false"
+    if dial.kind == "providers":
+        known = ", ".join(PROVIDER_FAMILIES)
+        if not isinstance(raw, str) or not provider_list(raw):
+            return f"{dial.key} takes a comma-separated list of providers from: {known}"
+        unknown = [name for name in provider_list(raw) if name not in PROVIDER_FAMILIES]
+        if unknown:
+            return f"{dial.key} names unknown providers ({', '.join(unknown)}); known: {known}"
+        return None
     if isinstance(raw, bool) or not isinstance(raw, int | float):
         return f"{dial.key} takes a number"
     if dial.kind == "int" and not float(raw).is_integer():
@@ -141,9 +163,20 @@ def check(dial: Dial, raw: Any, maximum: float | None = None) -> str | None:
     return None
 
 
+def provider_list(raw: Any) -> list[str]:
+    """A ``providers`` dial's value as its families, lower-cased, in order, each once. A value
+    that is not a string (a hand-edited state) reads as the default."""
+    if not isinstance(raw, str):
+        raw = DEFAULT_CELL_PROVIDERS
+    names = [name.strip().lower() for name in raw.split(",")]
+    return list(dict.fromkeys(name for name in names if name))
+
+
 def normalize(dial: Dial, raw: Any) -> Any:
     if dial.kind == "path":
         return raw.strip()
+    if dial.kind == "providers":
+        return ",".join(provider_list(raw))
     return int(raw) if dial.kind == "int" else raw
 
 
