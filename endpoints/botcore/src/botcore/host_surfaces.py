@@ -120,6 +120,14 @@ def _retired_tools(host: CommandHost) -> dict[str, str]:
     }
 
 
+def _continued_dispatch() -> contextlib.AbstractContextManager[None]:
+    """``afd.core.continued_dispatch()``, or nothing on an ``afd`` that predates it."""
+    import afd.core
+
+    continued = getattr(afd.core, "continued_dispatch", None)
+    return continued() if continued is not None else contextlib.nullcontext()
+
+
 def _afd_reserved_names(afd_server: AfdMCPServer) -> set[str]:
     from afd.core.builtin_names import (
         AFD_BOOTSTRAP_COMMAND_NAMES,
@@ -181,7 +189,12 @@ def _register_host_command(afd_server: AfdMCPServer, host: CommandHost, served_n
         *,
         _name: str = served_name,
     ) -> CommandResult[Any]:
-        with isolated_call() if isolated else contextlib.nullcontext():
+        # The host's dispatch continues the AFD call it serves, so a redacting journal in the
+        # host's chain leaves AFD's entry for the same call whole (afd#3095).
+        with (
+            isolated_call() if isolated else contextlib.nullcontext(),
+            _continued_dispatch(),
+        ):
             return await host.execute(_name, payload, context)
 
     # Botcore hosts may serve legacy snake_case names (kebab_names=False); suppress the

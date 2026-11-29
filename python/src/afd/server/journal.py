@@ -57,6 +57,7 @@ from afd.core.running_command import (
     RunningCommand,
     running_command_entry,
     running_command_secret,
+    same_call,
 )
 from afd.core.secret_scope import current as secret_scope
 from afd.core.secret_scope import reaches
@@ -267,10 +268,11 @@ async def _off_tape(
 
 
 def _records_only(source: Any, dispatch: RunningCommand) -> bool:
-    """Whether ``source`` has a recorder around it and every one records ``dispatch``."""
+    """Whether ``source`` has a recorder around it and every one records ``dispatch``, or the AFD
+    call it continues (#3095)."""
     found = False
     while isinstance(source, (_RecordingClock, _RecordingRandom)):
-        if source.dispatch is not dispatch:
+        if not same_call(source.dispatch, dispatch):
             return False
         found = True
         source = source.inner
