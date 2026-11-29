@@ -14,9 +14,9 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readState, recordPath, run } from './findings.mjs';
 import { checkFor, pytestRuns, stepKind } from './findings-checks.mjs';
 import {
@@ -40,6 +40,7 @@ import {
 	repositoryOf,
 	rustCases,
 	rustOwn,
+	slashed,
 	wasThere,
 	writeInside,
 } from './findings-prove.mjs';
@@ -347,6 +348,127 @@ describe("telling a finding's failures apart", () => {
 		assert.ok(loadFailure('src/a.test.ts (the file failed to run)', 'src/a.test.ts'));
 		assert.ok(loadFailure('tests/test_a.py', 'tests/test_a.py'));
 		assert.ok(!loadFailure('scripts/a.test.mjs:3:1: adds', 'scripts/a.test.mjs'));
+		// A case titled with its own file's path, not at the file's start, is a case.
+		assert.ok(!loadFailure('scripts/a.test.mjs:3:1: scripts/a.test.mjs', 'scripts/a.test.mjs'));
+	});
+
+	it("reads node:test's Windows locations as git names them", () => {
+		// node:test on Windows: `test at scripts\add.test.mjs:5:1`.
+		assert.equal(
+			slashed('scripts\\add.test.mjs:5:1: adds two'),
+			'scripts/add.test.mjs:5:1: adds two'
+		);
+		// A drive's `:` is not a location, and a title keeps its `\`.
+		const drive = ['C:', 'w', 'scripts', 'a.test.mjs'];
+		assert.equal(slashed(`${drive.join('\\')}:3:1: a \\ b`), `${drive.join('/')}:3:1: a \\ b`);
+		// A file that did not load is named by its own path, which is git's form too.
+		assert.equal(
+			slashed('scripts\\missing.test.mjs:1:1: scripts\\missing.test.mjs'),
+			'scripts/missing.test.mjs:1:1: scripts/missing.test.mjs'
+		);
+		assert.ok(
+			loadFailure(
+				slashed('scripts\\missing.test.mjs:1:1: scripts\\missing.test.mjs'),
+				'scripts/missing.test.mjs'
+			)
+		);
+		// Cargo on Windows: `Running unittests src\lib.rs`.
+		assert.equal(
+			slashed('proof_fixture src\\lib.rs: tests::adds_two'),
+			'proof_fixture src/lib.rs: tests::adds_two'
+		);
+		assert.deepEqual(
+			[
+				...cargoCasesRun(
+					'     Running unittests src\\lib.rs (target\\debug\\deps\\afd-0123abcd.exe)\ntest t::x ... ok\n'
+				),
+			],
+			['afd src/lib.rs: t::x']
+		);
+		// A vitest title or a pytest parameter holding `:1:2: ` is not a node:test location.
+		assert.equal(
+			slashed('src\\a.test.ts > at 10:20:30: a\\b'),
+			'src\\a.test.ts > at 10:20:30: a\\b'
+		);
+		for (const parameter of [
+			'tests/test_a.py::test_x[C:\\tmp:12:4: missing]',
+			'tests/test_a.py::test_x[C:\\tmp.js:12:4: missing]',
+		]) {
+			assert.equal(slashed(parameter), parameter);
+			assert.equal(
+				classifyFailure(
+					{ rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] },
+					{ tests: [parameter], reasons: [] },
+					{ errors: pytestErrors(`ERROR ${parameter} - fixture 'db' not found\n`) }
+				).result,
+				'failed-otherwise',
+				parameter
+			);
+		}
+		// pytest on Windows, run below its root: its file with `\`, its id kept as it is.
+		assert.equal(slashed('tests\\test_a.py::test_x[a\\b]'), 'tests/test_a.py::test_x[a\\b]');
+		assert.equal(slashed('tests\\test_a.py'), 'tests/test_a.py');
+		const setup = 'tests\\test_a.py::test_x';
+		assert.equal(
+			classifyFailure(
+				{ rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] },
+				{ tests: [setup], reasons: [] },
+				{ errors: pytestErrors(`ERROR ${setup} - fixture 'db' not found\n`) }
+			).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			classifyFailure(
+				{ rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] },
+				{ tests: ['tests\\test_a.py::test_y'], reasons: [] }
+			).result,
+			'failed-as-expected'
+		);
+		// A path may hold brackets.
+		assert.equal(
+			slashed('scripts\\[id]\\a.test.mjs:5:1: adds'),
+			'scripts/[id]/a.test.mjs:5:1: adds'
+		);
+		assert.equal(slashed('tests\\[id]\\test_a.py::test_x'), 'tests/[id]/test_a.py::test_x');
+		assert.equal(
+			classifyFailure(
+				{ rels: ['scripts/[id]/a.test.mjs'], tests: ['scripts/[id]/a.test.mjs'] },
+				{ tests: ['scripts\\[id]\\a.test.mjs:5:1: adds'], reasons: [] }
+			).result,
+			'failed-as-expected'
+		);
+		// A case titled as a path, where node:test wrote `/`, is a case, not a file that did not load.
+		const titled = 'scripts/a.test.mjs:3:1: scripts\\a.test.mjs';
+		assert.equal(slashed(titled), titled);
+		assert.equal(
+			classifyFailure(
+				{ rels: ['scripts/a.test.mjs'], tests: ['scripts/a.test.mjs'] },
+				{ tests: [titled], reasons: [] }
+			).result,
+			'failed-as-expected'
+		);
+		// On Windows too: a case at 3:1 titled with its own path keeps its title, and is a case.
+		const own = 'scripts\\a.test.mjs:3:1: scripts\\a.test.mjs';
+		assert.equal(slashed(own), 'scripts/a.test.mjs:3:1: scripts\\a.test.mjs');
+		assert.equal(
+			classifyFailure(
+				{ rels: ['scripts/a.test.mjs'], tests: ['scripts/a.test.mjs'] },
+				{ tests: [own], reasons: [] }
+			).result,
+			'failed-as-expected'
+		);
+		// Other names are left as the reader gave them.
+		assert.equal(slashed('tests/test_a.py::test_adds'), 'tests/test_a.py::test_adds');
+		assert.equal(slashed('src\\a.test.ts > adds'), 'src\\a.test.ts > adds');
+		assert.ok(belongsTo(slashed('scripts\\a.test.mjs:3:1: adds'), ['scripts/a.test.mjs']));
+		// The result is read from names in git's form, whatever form the reader gave.
+		assert.equal(
+			classifyFailure(
+				{ rels: ['scripts/a.test.mjs'], tests: ['scripts/a.test.mjs'] },
+				{ tests: ['scripts\\a.test.mjs:3:1: adds'], reasons: [] }
+			).result,
+			'failed-as-expected'
+		);
 	});
 
 	it('gives each result', () => {
@@ -396,6 +518,17 @@ describe("telling a finding's failures apart", () => {
 		assert.ok(namesFile('✓ src/data.test.ts (3 tests)', ['src/data.test.ts']));
 		assert.ok(!namesFile('✓ src/data.test.ts (3 tests)', ['a.test.ts']));
 		assert.ok(namesFile('PASSED tests/test_a.py::test_x', ['tests/test_a.py']));
+		// Cargo on Windows names an integration test's source with `\`.
+		assert.ok(
+			namesFile(
+				'     Running tests\\idempotency_vectors.rs (target\\debug\\deps\\idempotency_vectors-0123abcd.exe)\ntest a ... ok\n',
+				['tests/idempotency_vectors.rs']
+			)
+		);
+		// node:test on Windows, a case that timed out: no stack line, only its `\` location.
+		assert.ok(
+			namesFile('test at scripts\\b.test.mjs:2:1\n✖ waits (52ms)\n', ['scripts/b.test.mjs'])
+		);
 		const py = { rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] };
 		assert.equal(
 			classifyFailure(py, reader(['tests/test_a.py::test_y']), { errors }).result,
@@ -640,17 +773,17 @@ function reviewed(fx, findings) {
 
 async function proveIn(fx, argv, options = {}) {
 	const calls = [];
-	const state = join(fx.root, '..', `${fx.root.split('/').pop()}-state`);
+	const state = join(fx.root, '..', `${basename(fx.root)}-state`);
 	temporary.push(state);
 	const before = treeHash(fx.root);
 	const result = await prove(argv, {
 		root: fx.root,
 		botcore: fakeBotcore(fx.root, calls, options),
 		stateDir: state,
-		proofRoot: join(fx.root, '..', `${fx.root.split('/').pop()}-proofs`),
+		proofRoot: join(fx.root, '..', `${basename(fx.root)}-proofs`),
 		err: () => {},
 	});
-	temporary.push(join(fx.root, '..', `${fx.root.split('/').pop()}-proofs`));
+	temporary.push(join(fx.root, '..', `${basename(fx.root)}-proofs`));
 	const record = proofRecordPath(state, 'fixture/repo');
 	return {
 		result,
@@ -1032,22 +1165,26 @@ describe('prove', () => {
 		gitIn(fx.root)(['worktree', 'remove', '--force', '--force', out.left[0].path]);
 	});
 
-	it('stops on a signal and still removes its worktree', async () => {
+	it('stops on a signal and still removes its worktree', {
+		// Node cannot send a child SIGINT on Windows: `kill('SIGINT')` ends it at once, so no
+		// handler runs. A console's Ctrl+C still reaches the handler there; only this test cannot.
+		skip: process.platform === 'win32' && 'Windows has no signal a parent can send a child',
+	}, async () => {
 		const fx = fixture();
 		reviewed(fx, [
 			{
 				amend: ['--decision', 'check-added', '--command', `node -e "setTimeout(() => {}, 60000)"`],
 			},
 		]);
-		const calls = join(fx.root, '..', `${fx.root.split('/').pop()}-calls.jsonl`);
+		const calls = join(fx.root, '..', `${basename(fx.root)}-calls.jsonl`);
 		temporary.push(calls, `${fx.root}-signal-state`, `${fx.root}-signal-proofs`);
-		const harness = join(fx.root, '..', `${fx.root.split('/').pop()}-harness.mjs`);
+		const harness = join(fx.root, '..', `${basename(fx.root)}-harness.mjs`);
 		temporary.push(harness);
 		writeFileSync(
 			harness,
 			`import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { prove } from ${JSON.stringify(join(repository, 'scripts/findings-prove.mjs'))};
+import { prove } from ${JSON.stringify(pathToFileURL(join(repository, 'scripts/findings-prove.mjs')).href)};
 const root = ${JSON.stringify(fx.root)};
 const botcore = async (args) => {
 	appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
@@ -1066,12 +1203,15 @@ process.exitCode = result.code;
 		});
 		let stderr = '';
 		const ended = new Promise((done) => child.on('close', (code) => done(code)));
-		await new Promise((started) =>
+		// Started, or ended before it could be: a harness that does not load fails, never hangs.
+		const running = await new Promise((started) => {
 			child.stderr.on('data', (chunk) => {
 				stderr += chunk;
-				if (stderr.includes('finding(s) in one run')) started();
-			})
-		);
+				if (stderr.includes('finding(s) in one run')) started(true);
+			});
+			child.on('close', () => started(false));
+		});
+		assert.ok(running, `the proof ended before its run started:\n${stderr}`);
 		child.kill('SIGINT');
 		assert.equal(await ended, 130);
 		const made = readFileSync(calls, 'utf8')
