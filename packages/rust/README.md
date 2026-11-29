@@ -486,8 +486,8 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers) and 2025 clients that open with
   `initialize`. Only MCP-exposed commands are listed or callable; unknown and unexposed tools return a
   `COMMAND_NOT_FOUND` result. `HttpOptions` sets the accepted `Host` names and browser `Origin`s (any
-  other `Origin` is refused) and the body cap. `with_tool_strategy` selects TypeScript's grouped
-  (default), individual, lazy or hybrid tool list; every strategy serves the meta-tools `afd-call`,
+  other `Origin` is refused) and the body cap. `with_tool_strategy` selects TypeScript's individual
+  (default), grouped, lazy or hybrid tool list; every strategy serves the meta-tools `afd-call`,
   `afd-batch`, `afd-pipe`, `afd-discover` and `afd-detail` through the same exposure, context,
   confirmation and middleware path as a command's own tool. `ToolStrategy::Hybrid` with
   `with_first_class_tools(["todo-list", ...])` lists the five meta-tools, the context tools when

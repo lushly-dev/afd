@@ -305,8 +305,8 @@ export interface DirectCommandRegistry {
 	 * `VALIDATION_ERROR` for invalid input; the handler does not run for any of them.
 	 *
 	 * With a tool surface, a meta-tool name (`afd-call`, `afd-batch`, `afd-pipe`,
-	 * `afd-discover`, `afd-detail`), or a grouped tool name when the surface's strategy is
-	 * `grouped`, runs through the MCP server's tool router, and the result is the JSON an MCP
+	 * `afd-discover`, `afd-detail`), or a grouped tool name (under `grouped` before a command of
+	 * that name, otherwise when no exposed command has it), runs through the MCP server's tool router, and the result is the JSON an MCP
 	 * client reads: `afd-batch` gives a `BatchResult` and `afd-pipe` a `PipelineResult`.
 	 */
 	execute<T>(
@@ -510,7 +510,7 @@ export function createDirectRegistry(
 		): Promise<CommandResult<T>> {
 			const { allow } = callOptions;
 			let { activeContext, outputBudget } = callOptions;
-			if (tools && !exposed.has(name) && tools.routes(name)) {
+			if (tools?.routes(name)) {
 				const lifted = tools.liftMetaArgument(name, input, context, activeContext, outputBudget);
 				if (!lifted.ok) return failure(lifted.error);
 				({ input, context, activeContext, outputBudget } = lifted);
@@ -528,7 +528,7 @@ export function createDirectRegistry(
 			if (!isCommandAllowed(allowed, name)) {
 				return failure(commandNotAllowed(name));
 			}
-			if (!exposed.has(name) && registered.has(name)) {
+			if (!exposed.has(name) && registered.has(name) && !tools?.routes(name)) {
 				const available = filterAllowed([...exposed.values()], allowed).map(
 					(command) => command.name
 				);
@@ -557,7 +557,7 @@ export function createDirectRegistry(
 				if ((context as unknown as Record<symbol, unknown>)[SKIP_OUTPUT_BUDGET]) {
 					Object.defineProperty(scoped, SKIP_OUTPUT_BUDGET, { value: true });
 				}
-				if (tools && !exposed.has(name) && tools.routes(name)) {
+				if (tools?.routes(name)) {
 					return (await tools.callTool(name, input, scoped)) as CommandResult<T>;
 				}
 				return (await engine.executeCommand(name, input, scoped)) as CommandResult<T>;

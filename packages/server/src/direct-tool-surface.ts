@@ -61,7 +61,9 @@ import { getToolsList } from './tools.js';
 export interface DirectToolSurfaceOptions {
 	/**
 	 * The strategy `listTools` uses by default, as `toolStrategy` on `createMcpServer`. Grouped
-	 * tool calls route only when it is `'grouped'`. Default: `'individual'`.
+	 * tool calls route under every strategy, as on the server: under `'grouped'` before a command
+	 * of the same name, otherwise only for a group name no exposed command has. Default:
+	 * `'individual'`.
 	 */
 	strategy?: ToolStrategy;
 	/**
@@ -159,9 +161,8 @@ export function createDirectToolSurface(options: DirectToolSurfaceOptions = {}):
 			listed = registered.filter((command) => host.isExposed(command)).map(asListed);
 
 			const names = new Set(listed.map((command) => command.name));
-			const groups = new Set(
-				strategy === 'grouped' ? listed.map((command) => commandGroup(command)) : []
-			);
+			// Group names route under every strategy (#2632), so a grouped call runs in process too.
+			const groups = new Set(listed.map((command) => commandGroup(command)));
 			const routeToolCall = createToolRouter({
 				executeCommand: (name, input, context) => host.executeCommand(name, input, context),
 				executeBatch: (request, context) => host.executeBatch(request, context),
@@ -178,8 +179,14 @@ export function createDirectToolSurface(options: DirectToolSurfaceOptions = {}):
 			return {
 				commands: builtins,
 
+				// As the server's router decides (spec/tool-strategies.md, "Routing"): under `grouped` a
+				// group name comes before a command of that name; under every other strategy it routes
+				// only when no exposed command has the name. An unexposed command decides nothing.
 				routes(name) {
-					return META_TOOL_NAMES.includes(name) || (groups.has(name) && !names.has(name));
+					return (
+						META_TOOL_NAMES.includes(name) ||
+						(groups.has(name) && (strategy === 'grouped' || !names.has(name)))
+					);
 				},
 
 				liftMetaArgument(name, input, context, activeContext, outputBudget) {

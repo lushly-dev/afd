@@ -69,7 +69,7 @@ await client.call('invoice-pay', { id: 'in-1' }, { activeContext: 'billing' });
 ```
 
 - **The active context is per call, never registry state.** Handlers never see it; `pipe()` steps and the approval retry carry it. An unknown name, or any name on a registry without `contexts`, is `CONTEXT_NOT_FOUND`; a command outside it, `COMMAND_NOT_IN_CONTEXT`. A host that wants a stack keeps it and passes the top. Contexts are not a security boundary.
-- **`createDirectToolSurface` defaults to `'individual'`**, where `createMcpServer` defaults to `'grouped'`. Pass `strategy` to match a server.
+- **`createDirectToolSurface` defaults to `'individual'`**, as `createMcpServer` does. Pass `strategy` to match a server that opts into another.
 - **`listTools({ strategy?, activeContext? })`** runs the server's own tool-list code. It throws `TypeError` on a registry built without `tools` (which then does not bundle the router) and `RangeError` for an unknown context.
 - **Meta-tools route through the server's router**: `afd-batch` returns a `BatchResult`, `afd-pipe` a `PipelineResult`. `afd-context-enter` and `-exit` only validate and return `persisted: false`, as on the stateless MCP 2026-07-28 lane.
 - **Exposure follows the registry's `interface`**, not `expose.mcp`. Use `interface: 'mcp'` for exactly the server's surface.

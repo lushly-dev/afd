@@ -20,12 +20,12 @@ Every strategy lists the five meta-tools first: `afd-discover`, `afd-detail`, `a
 
 | Strategy | `tools/list` after the meta-tools |
 |----------|----------------------------------|
-| `grouped` (default) | One tool per group (`category`, else the first name segment) |
-| `individual` | One tool per command |
+| `individual` (default) | One tool per command |
+| `grouped` (opt-in) | One tool per group (`category`, else the first name segment) |
 | `lazy` | The context tools when contexts are set; agents run `afd-discover` → `afd-detail` → `afd-call` |
 | `hybrid` | The context tools when contexts are set, then 1 to 8 `firstClassTools`; the list never varies by context |
 
-Every language serves these lists, with `grouped` as its default. Every strategy routes all five meta-tools, and
+Every language serves these lists, with `individual` as its default (#2632). Under a client's tool search, `individual` costs the least; use `lazy` for clients without tool search or very large catalogs. Every strategy routes all five meta-tools, and
 any exposed command by its own name, whether or not it is listed.
 
 A grouped tool takes `{ action, params }` (`todo-create` is group `todo`, action `create`). Its

@@ -157,7 +157,7 @@ describe('contexts (src/contexts.ts)', () => {
 
 	it('registers the context tools and hides the writes while reading', async () => {
 		const base = await start();
-		// The default grouped strategy: one tool per category, its commands as `action` values.
+		// The grouped strategy the backend opts into: one tool per category, its commands as `action` values.
 		const actions = async (tool: string, context?: string) => {
 			const { result } = await mcp(base, 'tools/list', {}, context);
 			const tools = (result?.tools ?? []) as Array<{

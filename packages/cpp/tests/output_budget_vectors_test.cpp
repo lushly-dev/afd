@@ -1237,7 +1237,8 @@ TEST_CASE("output budgets (MCP stdio): afd-batch, afd-pipe, afd-call, grouped an
 
     for (const bool modern : {true, false}) {
         const auto registry = make_batch_registry(batch_case);
-        auto client = McpClient::connect(*registry, modern);
+        auto client =
+            McpClient::connect(*registry, modern, {.tool_strategy = ToolStrategy::grouped});
 
         // afd-batch via _meta and via arguments.meta.
         for (const bool by_argument : {false, true}) {

@@ -1,7 +1,7 @@
 /**
  * P6-H6 and P6-H7 (phase 6 specification, sections 8 and 19; step 6): the hosted relay on the development profile at
  * `/loam/`, with the built shell in Chromium and a person's raw requests beside it. Its instances log every request as
- * it arrived (`relay-fixtures.ts`): two real AFD servers (`hybrid`, and the default `grouped`), one of them scripted to
+ * it arrived (`relay-fixtures.ts`): two real AFD servers (`hybrid`, and `grouped`), one of them scripted to
  * misbehave where a case needs it, and a stateful, legacy-only server on the MCP SDK's own server transport.
  *
  * Proved here: the scope reaches an instance in `_meta`, rebuilt, with the pin and the deployer's bearer and none of the

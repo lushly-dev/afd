@@ -80,8 +80,13 @@ def targets_host_verified(
         )
     if tool_name in AFD_META_TOOL_NAMES:
         return False
-    if tool_strategy == "grouped":
-        get_group = group_by or derive_group_name
+    get_group = group_by or derive_group_name
+    # A group name routes under ``grouped``, and under any other strategy when no command has the
+    # name, as the router does (#2632).
+    if tool_strategy == "grouped" or (
+        all(cmd.name != tool_name for cmd in known)
+        and any((get_group(cmd) or "general") == tool_name for cmd in known)
+    ):
         members = [cmd for cmd in known if (get_group(cmd) or "general") == tool_name]
         action = effective_args.get("action") if isinstance(effective_args, Mapping) else None
         selection = select_grouped_call(

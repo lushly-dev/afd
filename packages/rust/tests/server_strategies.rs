@@ -222,11 +222,11 @@ fn each_strategy_lists_its_tools() {
             "afd-pipe"
         ]
     );
-    // Grouped is the default, as in TypeScript.
+    // Individual is the default, as in every language (#2632).
     let (registry, _) = registry();
     assert_eq!(
         names(&McpServer::new(registry, "default", "1").tools()),
-        names(&grouped.tools())
+        names(&individual.tools())
     );
 }
 
@@ -306,7 +306,8 @@ fn large_groups_keep_their_schemas_in_meta_only() {
             .with_expose(mcp()),
         )
         .unwrap();
-    let server = McpServer::new(Arc::new(registry), "big", "1");
+    let server =
+        McpServer::new(Arc::new(registry), "big", "1").with_tool_strategy(ToolStrategy::Grouped);
     let tools = server.tools();
     let big = tools.iter().find(|tool| tool["name"] == "big").unwrap();
     let params = &big["inputSchema"]["properties"]["params"];
@@ -321,12 +322,14 @@ fn large_groups_keep_their_schemas_in_meta_only() {
 #[tokio::test]
 async fn group_by_names_the_grouped_tools() {
     let (registry, _) = registry();
-    let server = McpServer::new(registry, "groups", "1").with_group_by(|command| {
-        command
-            .mutation
-            .then(|| "writes".to_owned())
-            .or_else(|| (command.name == "note-add").then(String::new))
-    });
+    let server = McpServer::new(registry, "groups", "1")
+        .with_tool_strategy(ToolStrategy::Grouped)
+        .with_group_by(|command| {
+            command
+                .mutation
+                .then(|| "writes".to_owned())
+                .or_else(|| (command.name == "note-add").then(String::new))
+        });
     assert_eq!(
         names(&server.tools()),
         [
@@ -398,8 +401,9 @@ async fn an_action_two_commands_share_is_ambiguous() {
             )
             .unwrap();
     }
-    let server =
-        McpServer::new(Arc::new(registry), "groups", "1").with_group_by(|_| Some("all".into()));
+    let server = McpServer::new(Arc::new(registry), "groups", "1")
+        .with_tool_strategy(ToolStrategy::Grouped)
+        .with_group_by(|_| Some("all".into()));
     let (ambiguous, failed) = call(&server, "all", json!({ "action": "add" })).await;
     assert!(failed);
     assert_eq!(ambiguous["error"]["code"], "AMBIGUOUS_ACTION");
@@ -871,4 +875,26 @@ async fn instructions_describe_the_strategy() {
     );
     assert!(instructions.contains("Use afd-batch for several independent commands"));
     assert!(!instructions.contains("afd-context-list"));
+}
+
+#[tokio::test]
+async fn a_group_name_routes_under_every_strategy() {
+    // Individual is the default (#2632), so a call to a grouped tool keeps working: a group name
+    // no command has runs its action's command under every strategy.
+    for strategy in [ToolStrategy::Individual, ToolStrategy::Lazy] {
+        let (server, runs) = serve(strategy);
+        let (created, failed) = call(
+            &server,
+            "todo",
+            json!({ "action": "create", "params": { "title": "a" } }),
+        )
+        .await;
+        assert!(!failed, "{strategy:?}: {created}");
+        assert_eq!(created["data"]["input"], json!({ "title": "a" }));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        let (missing, failed) = call(&server, "todo", json!({})).await;
+        assert!(failed);
+        assert_eq!(missing["error"]["code"], "INVALID_GROUPED_CALL");
+        assert!(!names(&server.tools()).contains(&"todo"));
+    }
 }

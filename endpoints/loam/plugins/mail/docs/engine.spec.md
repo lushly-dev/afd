@@ -326,7 +326,7 @@ directly at a terminal, with no server, may run for longer, printing its progres
 - This is not the OAuth protected-resource mode of the crate's `server-auth` feature. A local
   engine has no authorization server. When an engine is hosted, that feature is the route; it is
   out of scope here.
-- The tool strategy is the crate's default (grouped), with the meta-tools.
+- The tool strategy is the crate's default (`individual` since AFD #2632), with the meta-tools.
 - **As step B5 built it.** The private route is `/cli`. The layer's refusals, each a JSON body
   with a code and a suggestion in the engine's words: a `Host` other than `127.0.0.1:<port>` or
   `localhost:<port>`, or more than one, is `403 HOST_NOT_ALLOWED`; any `Origin` is

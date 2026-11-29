@@ -87,10 +87,11 @@ async def check(extra: str) -> None:
         # without starting a process or listening on a network port.
         mcp = server._create_mcp_server()
         tools = await mcp.list_tools()
-        # The default grouped list: the five meta-tools, then the `smoke` group.
-        assert "afd-call" in {tool.name for tool in tools}
-        grouped = next(tool for tool in tools if tool.name == "smoke")
-        assert [action["command"] for action in grouped.meta["actions"]] == ["smoke-ping"]
+        # The default individual list (#2632): the five meta-tools, then one tool per command.
+        names = {tool.name for tool in tools}
+        assert "afd-call" in names
+        assert "smoke-ping" in names
+        assert "smoke" not in names
     elif extra == "cli":
         from importlib.util import find_spec
 

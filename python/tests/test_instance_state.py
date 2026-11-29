@@ -140,7 +140,7 @@ class TestConfirmationKeyValidation:
             _make_server(instances="single", confirmation_key="short")
 
     def test_mutating_config_confirmations_after_init_does_not_bypass_check(self):
-        server = _make_server(instances="multiple", confirmations="off")
+        server = _make_server(instances="multiple", confirmations="off", tool_strategy="grouped")
         server.config.confirmations = "enforce"
         tools = server.get_tool_definitions()
         clear_tool = next(t for t in tools if t["name"] == "todo")

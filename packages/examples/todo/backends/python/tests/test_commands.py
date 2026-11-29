@@ -58,7 +58,7 @@ def test_registers_exactly_the_spec_commands():
 
     assert {command.name for command in server.list_commands()} == spec
     assert spec <= _listed_commands(server)
-    # The default grouped list, the same as TypeScript's (spec/tool-strategies.md, #533).
+    # The grouped list the backend opts into, the same as TypeScript's (spec/tool-strategies.md, #533).
     assert [tool["name"] for tool in server.get_tool_definitions()] == [
         "afd-discover",
         "afd-detail",

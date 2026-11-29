@@ -68,6 +68,7 @@ fn registry_with(fields: Vec<ContextField>) -> Arc<CommandRegistry> {
 
 fn server_with(fields: Vec<ContextField>) -> McpServer {
     McpServer::new(registry_with(fields), "fields-test", "1.0.0")
+        .with_tool_strategy(ToolStrategy::Grouped)
 }
 
 fn server() -> McpServer {

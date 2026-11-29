@@ -632,7 +632,7 @@
 		},
 		"mcp.tool-strategies": {
 			"status": "yes",
-			"note": "(default grouped; the #533 lists)",
+			"note": "(default individual; the #533 lists)",
 			"views": {
 				"pc-strategies": "(`tool-surface.test.ts`, `grouped-tools.test.ts`, `lazy-tools.test.ts`, `meta-tools.test.ts` against `spec/meta-tools.json`)"
 			},

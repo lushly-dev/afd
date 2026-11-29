@@ -370,17 +370,19 @@ export interface McpServerOptions {
 	/**
 	 * Tool strategy for MCP tool listing (`spec/tool-strategies.md`). `afd-call`, `afd-batch`
 	 * and `afd-pipe` are listed in every strategy.
-	 * - "grouped" (default): one tool per group (category, or the first name segment)
+	 * - "individual" (default): each command is its own tool, with its input schema and `_meta`.
+	 *   Under a client's tool search the model loads only the schemas it needs (#2632).
+	 * - "grouped" (opt-in): one tool per group (category, or the first name segment)
 	 *   taking `{ action, params }`. Each grouped tool's `_meta.actions` carries every
 	 *   action's command name, input schema and metadata; small groups also inline the
 	 *   per-action schemas as `params.anyOf`. `afd-detail` is listed too.
-	 * - "individual": each command is its own tool, with its input schema and `_meta`
-	 * - "lazy": only the afd-discover and afd-detail meta-tools (plus the three above)
+	 * - "lazy": only the afd-discover and afd-detail meta-tools (plus the three above). The
+	 *   bounded list for clients without tool search, or catalogs too large to list.
 	 * - "hybrid": the five meta-tools, the context tools when `contexts` are configured, then
 	 *   the commands named by `firstClassTools` as individual tools. The list never varies by
 	 *   context and never changes while the server runs.
 	 *
-	 * @default "grouped"
+	 * @default "individual"
 	 */
 	toolStrategy?: ToolStrategy;
 

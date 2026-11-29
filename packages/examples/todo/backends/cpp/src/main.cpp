@@ -109,11 +109,16 @@ int main(int argc, char** argv) {
         if (!confirmations) {
             return 2;
         }
-        auto server = afd::mcp::StdioServer::create(**registry, {.name = "afd-todo-cpp",
-                                                                 .version = TODO_BACKEND_VERSION,
-                                                                 .confirmations = *confirmations,
-                                                                 .contexts = todo::todo_contexts(),
-                                                                 .clock = clock});
+        auto server = afd::mcp::StdioServer::create(
+            **registry, {.name = "afd-todo-cpp",
+                         .version = TODO_BACKEND_VERSION,
+                         .confirmations = *confirmations,
+                         // Grouped, as conformance's
+                         // tool_list_grouped expects
+                         // (AFD's default is individual).
+                         .tool_strategy = afd::mcp::ToolStrategy::grouped,
+                         .contexts = todo::todo_contexts(),
+                         .clock = clock});
         if (!server) {
             std::fprintf(stderr, "failed to start the MCP server: %s\n", server.error().c_str());
             return 2;

@@ -168,7 +168,7 @@ describe('grouped dispatch', () => {
 			name: 'item-get-details',
 			input: z.object({}),
 		});
-		const { url } = await host({ commands: [command] });
+		const { url } = await host({ commands: [command], toolStrategy: 'grouped' });
 		expect((await call(url, 'inventory', { action: 'get-details' })).data).toEqual(['one', 'two']);
 		expect((await call(url, 'unknown', { action: 'get-details' })).error.code).toBe(
 			'COMMAND_NOT_FOUND'
@@ -176,10 +176,14 @@ describe('grouped dispatch', () => {
 	});
 	it('supports custom groups and rejects ambiguous actions', async () => {
 		const duplicate = defineCommand({ ...publicCommand, name: 'other-get', input: z.object({}) });
-		const { url } = await host({ commands: [publicCommand, duplicate], groupByFn: () => 'custom' });
+		const { url } = await host({
+			commands: [publicCommand, duplicate],
+			groupByFn: () => 'custom',
+			toolStrategy: 'grouped',
+		});
 		expect((await call(url, 'custom', { action: 'get' })).error.code).toBe('AMBIGUOUS_ACTION');
 		expect((await call(url, 'afd-call', { command: 'item-get' })).success).toBe(true);
-		const single = await host({ groupByFn: () => 'custom' });
+		const single = await host({ groupByFn: () => 'custom', toolStrategy: 'grouped' });
 		expect((await call(single.url, 'custom', { action: 'get' })).success).toBe(true);
 	});
 });

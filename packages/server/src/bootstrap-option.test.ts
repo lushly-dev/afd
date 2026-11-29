@@ -191,7 +191,7 @@ describe('bootstrap: true', () => {
 	});
 
 	it('groups the bootstrap tools under their category in grouped mode', async () => {
-		const url = await host({ bootstrap: true });
+		const url = await host({ bootstrap: true, toolStrategy: 'grouped' });
 		const bootstrap = (await listTools(url)).find((tool) => tool.name === 'bootstrap');
 		expect(bootstrap?.inputSchema).toMatchObject({
 			properties: { action: { enum: ['help', 'docs', 'schema'] } },

@@ -119,8 +119,11 @@ struct Fixture {
     }
 };
 
+/// A server; with no options, the grouped strategy most of these tests describe (AFD's default
+/// is `individual` since #2632).
 std::unique_ptr<StdioServer> make_server(const afd::CommandRegistry& registry,
-                                         afd::mcp::StdioServerOptions options = {}) {
+                                         afd::mcp::StdioServerOptions options = {
+                                             .tool_strategy = afd::mcp::ToolStrategy::grouped}) {
     auto server = StdioServer::create(registry, std::move(options));
     REQUIRE(server);
     return std::move(*server);
@@ -223,7 +226,8 @@ TEST_CASE("each strategy lists the five meta-tools first, then its own tools (#5
     auto lazy = make_server(*fixture.registry, {.tool_strategy = ToolStrategy::lazy});
     CHECK(names(list(*lazy)) == std::vector<std::string>{"afd-discover", "afd-detail", "afd-call",
                                                          "afd-batch", "afd-pipe"});
-    // The default: one tool per group, in the order of each group's first command.
+    // Grouped (this file's helper default): one tool per group, in the order of each group's
+    // first command.
     auto grouped = make_server(*fixture.registry);
     const Json tools = list(*grouped);
     CHECK(names(tools) == std::vector<std::string>{"afd-discover", "afd-detail", "afd-call",
@@ -235,12 +239,13 @@ TEST_CASE("each strategy lists the five meta-tools first, then its own tools (#5
     // group_by decides the group; an empty name is `general`.
     auto by = make_server(
         *fixture.registry,
-        {.group_by = [](const afd::CommandDefinition& command) -> std::optional<std::string> {
-            if (command.name.rfind("afd-", 0) == 0) {
-                return std::nullopt;
-            }
-            return std::string("app");
-        }});
+        {.tool_strategy = afd::mcp::ToolStrategy::grouped,
+         .group_by = [](const afd::CommandDefinition& command) -> std::optional<std::string> {
+             if (command.name.rfind("afd-", 0) == 0) {
+                 return std::nullopt;
+             }
+             return std::string("app");
+         }});
     CHECK(names(list(*by)) == std::vector<std::string>{"afd-discover", "afd-detail", "afd-call",
                                                        "afd-batch", "afd-pipe", "app", "general"});
 }
@@ -259,14 +264,17 @@ TEST_CASE("lazy lists the meta-tools and the context tools, the same in every co
     // It does not vary by context, so it keeps the default ttlMs.
     CHECK(send(*server, request(1, "tools/list", {{"_meta", modern_meta()}}))["result"]["ttlMs"] ==
           300000);
-    auto grouped = make_server(*fixture.registry, {.contexts = fixture.contexts});
+    auto grouped = make_server(*fixture.registry, {.tool_strategy = afd::mcp::ToolStrategy::grouped,
+                                                   .contexts = fixture.contexts});
     CHECK(send(*grouped, request(1, "tools/list", {{"_meta", modern_meta()}}))["result"]["ttlMs"] ==
           0);
 }
 
 TEST_CASE("a grouped tool takes { action, params } and describes every action") {
     Fixture fixture;
-    auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce});
+    auto server =
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json notes = tool_named(list(*server), "notes");
     CHECK(notes["description"] == "notes operations: create, list, delete");
     const Json& schema = notes["inputSchema"];
@@ -311,9 +319,47 @@ TEST_CASE("a grouped tool takes { action, params } and describes every action") 
     CHECK(params["description"].get<std::string>().find("_meta.actions") != std::string::npos);
 }
 
+TEST_CASE("a group name routes under every strategy (#2632)") {
+    for (const auto strategy : {afd::mcp::ToolStrategy::individual, afd::mcp::ToolStrategy::lazy}) {
+        Fixture fixture;
+        auto server = make_server(*fixture.registry, {.tool_strategy = strategy});
+        const Json created =
+            call(*server, "notes", {{"action", "create"}, {"params", {{"title", "A"}}}});
+        CHECK(created["isError"] == false);
+        CHECK(body(created)["data"] == Json{{"title", "A"}});
+        CHECK(body(call(*server, "notes"))["error"]["code"] == "INVALID_GROUPED_CALL");
+        bool listed = false;
+        for (const auto& tool : list(*server)) {
+            listed = listed || tool["name"] == "notes";
+        }
+        CHECK_FALSE(listed);
+    }
+}
+
+TEST_CASE("a command named like its group keeps its name outside the grouped strategy (#2632)") {
+    auto registry = std::make_shared<afd::CommandRegistry>();
+    for (const std::string name : {"note-summary", "note-count"}) {
+        REQUIRE_FALSE(registry->register_command(
+            {.name = name,
+             .description = name,
+             .category = "note-summary",
+             .handler = [name](const Json&,
+                               afd::CommandContext&) { return afd::success(Json{{"ran", name}}); },
+             .expose = {.mcp = true}}));
+    }
+    auto individual = make_server(*registry, {.tool_strategy = afd::mcp::ToolStrategy::individual});
+    CHECK(body(call(*individual, "note-summary", {{"action", "count"}}))["data"]["ran"] ==
+          "note-summary");
+    auto grouped = make_server(*registry, {.tool_strategy = afd::mcp::ToolStrategy::grouped});
+    CHECK(body(call(*grouped, "note-summary", {{"action", "count"}}))["data"]["ran"] ==
+          "note-count");
+}
+
 TEST_CASE("a grouped call runs the action's command, with every check of its own tool") {
     Fixture fixture;
-    auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce});
+    auto server =
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json created =
         call(*server, "notes", {{"action", "create"}, {"params", {{"title", "A"}}}});
     CHECK(created["isError"] == false);
@@ -409,7 +455,9 @@ TEST_CASE("an unexposed command is answered exactly as an unknown one, on every 
 
 TEST_CASE("afd-call runs any exposed command, through the same checks as its own tool") {
     Fixture fixture;
-    auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce});
+    auto server =
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json created =
         body(call(*server, "afd-call", {{"command", "note-create"}, {"input", {{"title", "B"}}}}));
     CHECK(created["data"] == Json{{"title", "B"}});
@@ -442,7 +490,9 @@ TEST_CASE("afd-call runs any exposed command, through the same checks as its own
 
 TEST_CASE("2026-07-28: afd-call asks for a confirmation as the command's own tool does") {
     Fixture fixture;
-    auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce});
+    auto server =
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json arguments{{"command", "note-delete"}, {"input", {{"id", "n"}}}};
     const Json asked = modern_call(*server, "afd-call", arguments, form_elicitation);
     REQUIRE(asked["resultType"] == "input_required");
@@ -489,7 +539,9 @@ TEST_CASE("afd-discover filters, pages and summarizes the exposed commands") {
 
 TEST_CASE("afd-detail describes up to ten commands, with their tools' schemas") {
     Fixture fixture;
-    auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce});
+    auto server =
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json detail =
         body(call(*server, "afd-detail", {{"command", {"note-delete", "note-dlete"}}}));
     CHECK(detail["reasoning"] == "Resolved 1 of 2 requested commands");
@@ -520,7 +572,8 @@ TEST_CASE("afd-detail describes up to ten commands, with their tools' schemas") 
 
 TEST_CASE("contexts scope afd-discover, afd-detail and every route") {
     Fixture fixture(true);
-    auto server = make_server(*fixture.registry, {.contexts = fixture.contexts});
+    auto server = make_server(*fixture.registry, {.tool_strategy = afd::mcp::ToolStrategy::grouped,
+                                                  .contexts = fixture.contexts});
     const Json reading{{"dev.afd/context", "reading"}};
     const Json discovered =
         body(modern_call(*server, "afd-discover", Json::object(), {}, {}, reading));
@@ -556,7 +609,8 @@ TEST_CASE("contexts scope afd-discover, afd-detail and every route") {
 
 TEST_CASE("a meta-tool's meta argument names the context for clients that cannot set _meta") {
     Fixture fixture(true);
-    auto server = make_server(*fixture.registry, {.contexts = fixture.contexts});
+    auto server = make_server(*fixture.registry, {.tool_strategy = afd::mcp::ToolStrategy::grouped,
+                                                  .contexts = fixture.contexts});
     const Json lifted = body(modern_call(*server, "afd-call",
                                          {{"command", "note-create"},
                                           {"input", {{"title", "x"}}},
@@ -633,7 +687,9 @@ TEST_CASE("afd-pipe chains its steps and answers a bad envelope with INVALID_PIP
 
 TEST_CASE("afd-batch and afd-pipe confirm every gated step before any runs") {
     Fixture fixture;
-    auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce});
+    auto server =
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json batch{{"commands",
                       {{{"command", "note-delete"}, {"input", {{"id", "1"}}}},
                        {{"command", "note-create"}, {"input", {{"title", "y"}}}}}}};
@@ -674,7 +730,8 @@ TEST_CASE("afd-batch and afd-pipe confirm every gated step before any runs") {
 TEST_CASE("2026-07-28: one question covers a batch's gated steps, bound to the request") {
     Fixture fixture;
     auto server =
-        make_server(*fixture.registry, {.confirmations = ConfirmationMode::require_human});
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::require_human,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     afd::CommandRegistry& registry = *fixture.registry;
     REQUIRE_FALSE(registry.register_command(
         {.name = "tag-purge",
@@ -731,7 +788,8 @@ TEST_CASE("2026-07-28: one question covers a batch's gated steps, bound to the r
 TEST_CASE("2025: a pipeline's confirmation is asked in band, once") {
     Fixture fixture;
     auto server =
-        make_server(*fixture.registry, {.confirmations = ConfirmationMode::require_human});
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::require_human,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     send(*server, request(0, "initialize",
                           {{"protocolVersion", "2025-06-18"}, {"capabilities", form_elicitation}}));
     const Json pipe{{"steps", {{{"command", "note-delete"}, {"input", {{"id", "1"}}}}}}};
@@ -1117,7 +1175,8 @@ TEST_CASE("a batch that needs a confirmation and an approval asks for each in tu
     for (const auto& command : commands) {
         REQUIRE_FALSE(registry->register_command(command));
     }
-    auto server = make_server(*registry, {.confirmations = ConfirmationMode::require_human});
+    auto server = make_server(*registry, {.confirmations = ConfirmationMode::require_human,
+                                          .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const Json batch{{"commands", {{{"command", "vault-open"}}}}};
     const Json confirm_asked = modern_call(*server, "afd-batch", batch, form_elicitation);
     REQUIRE(confirm_asked["inputRequests"].contains("confirm"));
@@ -1217,11 +1276,13 @@ TEST_CASE("2026-07-28: an up-front approval answers only the caller it was asked
     Fixture fixture;
     auto server = make_server(
         *fixture.registry,
-        {.context_hook = [](afd::CommandContext& context, const afd::mcp::RequestInfo& info) {
-            if (info.meta.contains("dev.example/who") && info.meta["dev.example/who"].is_string()) {
-                context.actor->id = info.meta["dev.example/who"].get<std::string>();
-            }
-        }});
+        {.tool_strategy = afd::mcp::ToolStrategy::grouped,
+         .context_hook = [](afd::CommandContext& context, const afd::mcp::RequestInfo& info) {
+             if (info.meta.contains("dev.example/who") &&
+                 info.meta["dev.example/who"].is_string()) {
+                 context.actor->id = info.meta["dev.example/who"].get<std::string>();
+             }
+         }});
     const Json batch{{"commands", {{{"command", "tag-remove"}, {"input", {{"tag", "a"}}}}}}};
     const Json asked = modern_call(*server, "afd-batch", batch, form_elicitation, {},
                                    {{"dev.example/who", "ada"}});
@@ -1264,9 +1325,13 @@ TEST_CASE("server/discover and afd-help describe the strategy") {
         CHECK(body(call(*server, "afd-help"))["data"]["toolStrategy"] ==
               std::string(afd::mcp::tool_strategy_name(strategy)));
     }
-    auto grouped = make_server(*fixture.registry);
+    auto grouped =
+        make_server(*fixture.registry, {.tool_strategy = afd::mcp::ToolStrategy::grouped});
     CHECK(body(call(*grouped, "bootstrap", {{"action", "help"}}))["data"]["toolStrategy"] ==
           "grouped");
+    // Individual is the default, as in every language (#2632).
+    auto plain = make_server(*fixture.registry, {});
+    CHECK(body(call(*plain, "afd-help"))["data"]["toolStrategy"] == "individual");
     // In process there is no strategy to report.
     CHECK_FALSE(Json(fixture.registry->execute("afd-help"))["data"].contains("toolStrategy"));
 }
@@ -1274,6 +1339,7 @@ TEST_CASE("server/discover and afd-help describe the strategy") {
 TEST_CASE("2025: a batch cannot enter a context to run a gated step unconfirmed") {
     Fixture fixture(true);
     auto server = make_server(*fixture.registry, {.confirmations = ConfirmationMode::enforce,
+                                                  .tool_strategy = afd::mcp::ToolStrategy::grouped,
                                                   .contexts = fixture.contexts});
     const Json steps =
         Json::array({Json{{"command", "afd-context-enter"}, {"input", {{"context", "editing"}}}},
@@ -1300,7 +1366,8 @@ TEST_CASE("2025: a batch cannot enter a context to run a gated step unconfirmed"
 TEST_CASE("2025: a batch question nobody answers is no decline") {
     Fixture fixture;
     auto server =
-        make_server(*fixture.registry, {.confirmations = ConfirmationMode::require_human});
+        make_server(*fixture.registry, {.confirmations = ConfirmationMode::require_human,
+                                        .tool_strategy = afd::mcp::ToolStrategy::grouped});
     send(*server, request(0, "initialize",
                           {{"protocolVersion", "2025-11-25"}, {"capabilities", form_elicitation}}));
     const afd::mcp::ClientRequester silent = [](const Json&) -> std::optional<Json> {
@@ -1320,6 +1387,7 @@ TEST_CASE("2026-07-28: a batch's confirmation answers only the caller it was ask
     auto server = make_server(
         *fixture.registry,
         {.confirmations = ConfirmationMode::require_human,
+         .tool_strategy = afd::mcp::ToolStrategy::grouped,
          .context_hook = [](afd::CommandContext& context, const afd::mcp::RequestInfo& info) {
              if (info.meta.contains("dev.example/who") &&
                  info.meta["dev.example/who"].is_string()) {

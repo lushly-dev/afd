@@ -129,9 +129,9 @@ Classic `z.object()` uses `$ZodObjectJIT` and probes `new Function` unless `jitl
 
 ### Tool strategies
 
-`toolStrategy` defaults to `'grouped'` on the server: one tool per group (`category`, else the first name segment) taking `{ action, params }`. `'individual'` is one tool per command, `'lazy'` lists the five meta-tools and the context tools (agents run `afd-discover` → `afd-detail` → `afd-call`), and `'hybrid'` adds 1 to 8 `firstClassTools` to the lazy list. Every strategy lists the five meta-tools first. Every meta-tool is routable in every strategy, and so is any exposed command by its own name. Exact lists and order: `spec/tool-strategies.md`.
+`toolStrategy` defaults to `'individual'` on the server: one tool per command (#2632). `'grouped'` is the opt-in: one tool per group (`category`, else the first name segment) taking `{ action, params }`, `'lazy'` lists the five meta-tools and the context tools (agents run `afd-discover` → `afd-detail` → `afd-call`), and `'hybrid'` adds 1 to 8 `firstClassTools` to the lazy list. Every strategy lists the five meta-tools first. Every meta-tool is routable in every strategy, and so is any exposed command by its own name. Exact lists and order: `spec/tool-strategies.md`.
 
-- `createDirectToolSurface` defaults to `'individual'`, not `'grouped'`. Pass `strategy` when the in-process list must match a server's.
+- `createDirectToolSurface` also defaults to `'individual'`. Pass `strategy` when the in-process list must match a server that opts into another.
 - `firstClassTools` is required with `'hybrid'` and refused with any other strategy. Creation throws, naming the entry, for one that is unregistered, not `expose.mcp`, reserved, repeated or beyond 8.
 - Don't give a first-class command `contexts`: it is listed in every context but callable only in its own. `afd validate --surface` warns.
 - Bad meta-tool arguments return `VALIDATION_ERROR`; bad batch and pipeline envelopes return `INVALID_BATCH_REQUEST` and `INVALID_PIPELINE_REQUEST`.

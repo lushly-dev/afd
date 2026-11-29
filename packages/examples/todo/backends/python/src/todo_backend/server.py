@@ -216,6 +216,9 @@ def create_app(store: Store, env: Env | None = None) -> MCPServer:
         version="1.0.0",
         description="A todo list manager demonstrating AFD patterns",
         middleware=create_todo_middleware(store, env),
+        # Opts into grouped tools, which conformance's tool_list_grouped checks against every
+        # backend; AFD's default is "individual" since #2632.
+        tool_strategy="grouped",
         # off (default), enforce or require-human (spec/confirmations.md).
         confirmations=env.get("CONFIRMATIONS", "off"),
         # Registers afd-context-list, -enter and -exit (todo_backend/contexts.py).

@@ -1969,7 +1969,7 @@ def create_server(
     description: str | None = None,
     middleware: list[CommandMiddleware] | None = None,
     *,
-    tool_strategy: ToolStrategy = "grouped",
+    tool_strategy: ToolStrategy = "individual",
     contexts: list[ContextConfig] | None = None,
     group_by: GroupByFn | None = None,
     dev_mode: bool = False,
@@ -2021,8 +2021,8 @@ def create_server(
             reserved or repeated name, a ``meta`` key without a reverse-DNS prefix, with a
             reserved one or repeated) raises ``ValueError`` naming the field; a schema pydantic
             cannot use raises ``TypeError``.
-        tool_strategy: How commands become MCP tools: ``"grouped"`` (the default, as in every
-            language), ``"individual"``, ``"lazy"`` or ``"hybrid"`` (``spec/tool-strategies.md``).
+        tool_strategy: How commands become MCP tools: ``"individual"`` (the default everywhere),
+            ``"grouped"``, ``"lazy"`` (no tool search) or ``"hybrid"`` (spec/tool-strategies.md).
             Every strategy lists the five meta-tools first.
         first_class_tools: With ``tool_strategy="hybrid"`` (required there, and refused with any
             other strategy), the commands to list as tools after the five meta-tools and the

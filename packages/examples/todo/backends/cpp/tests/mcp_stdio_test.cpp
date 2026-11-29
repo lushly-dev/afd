@@ -19,7 +19,7 @@ afd::Json reply(afd::mcp::StdioServer& server, const std::string& line) {
     return afd::Json::parse(*out);
 }
 
-/// The server as `main` builds it: the default grouped strategy, as in TypeScript.
+/// The server as `main` builds it: the grouped strategy it opts into, as in TypeScript.
 std::unique_ptr<afd::mcp::StdioServer>
 make_server(Fixture& fixture, afd::mcp::ToolStrategy strategy = afd::mcp::ToolStrategy::grouped) {
     auto server = afd::mcp::StdioServer::create(

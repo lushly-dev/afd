@@ -255,18 +255,28 @@ describe('createDirectRegistry with a tool surface', () => {
 			'afd-context-enter',
 			'afd-context-exit',
 		]);
-		expect(registry.hasCommand('note')).toBe(false);
+		// A group name routes under every strategy (#2632); an unknown name does not.
+		expect(registry.hasCommand('note')).toBe(true);
+		expect(registry.hasCommand('nothing')).toBe(false);
 	});
 
-	it('routes grouped tool names only under the grouped strategy', async () => {
+	it('routes grouped tool names under every strategy (#2632)', async () => {
 		const grouped = surfaceRegistry({ tools: createDirectToolSurface({ strategy: 'grouped' }) });
 		expect(grouped.hasCommand('note')).toBe(true);
 		const result = await grouped.execute('note', { action: 'create', params: { title: 'g' } });
 		expect(result).toEqual(expect.objectContaining({ success: true, data: { title: 'g' } }));
 		const individual = surfaceRegistry();
-		expect((await individual.execute('note', { action: 'create' })).error?.code).toBe(
-			'COMMAND_NOT_FOUND'
+		expect(individual.hasCommand('note')).toBe(true);
+		const routed = await individual.execute('note', { action: 'create', params: { title: 'i' } });
+		expect(routed).toEqual(expect.objectContaining({ success: true, data: { title: 'i' } }));
+		// `allow` still decides: a group call to a command the call may not use is refused.
+		const refused = await individual.execute(
+			'note',
+			{ action: 'create', params: { title: 'r' } },
+			{},
+			{ allow: (name) => name === 'bill-pay' }
 		);
+		expect(refused.success).toBe(false);
 	});
 
 	it('lists and routes the commands exposed to its interface, as the server does MCP-exposed ones', async () => {
@@ -438,5 +448,42 @@ describe('DirectClient with contexts and a tool surface', () => {
 		expect(routed).toEqual(expect.objectContaining({ success: true, data: { refunded: 6 } }));
 		expect(active).toEqual(['billing', 'billing']);
 		expect(hook).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('in-process group names route as the server routes them (#2632)', () => {
+	const command = (name: string, category: string, exposed = true) =>
+		defineCommand({
+			name,
+			description: name,
+			category,
+			expose: { agent: exposed, mcp: exposed },
+			input: z.object({}).passthrough(),
+			handler: async () => ({ success: true, data: { ran: name } }),
+		});
+	const registry = (strategy: 'individual' | 'grouped', exposedSummary: boolean) =>
+		createDirectRegistry(
+			[
+				command('note-summary', 'reporting', exposedSummary),
+				command('note-create', 'note-summary'),
+			],
+			{ tools: createDirectToolSurface({ strategy }) }
+		);
+
+	it.each(['individual', 'grouped'] as const)(
+		'lets no unexposed command named like a group stop it from routing (%s)',
+		async (strategy) => {
+			const result = await registry(strategy, false).execute('note-summary', { action: 'create' });
+			expect(result).toMatchObject({ success: true, data: { ran: 'note-create' } });
+		}
+	);
+
+	it('runs the group before a command of its name under grouped, and the command otherwise', async () => {
+		const grouped = await registry('grouped', true).execute('note-summary', { action: 'create' });
+		expect(grouped).toMatchObject({ success: true, data: { ran: 'note-create' } });
+		const individual = await registry('individual', true).execute('note-summary', {
+			action: 'create',
+		});
+		expect(individual).toMatchObject({ success: true, data: { ran: 'note-summary' } });
 	});
 });

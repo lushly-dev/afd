@@ -89,7 +89,7 @@ class ServerConfig:
     description: str | None = None
     transport: str | None = "fastmcp"
     middleware: list[CommandMiddleware] = field(default_factory=list)
-    tool_strategy: ToolStrategy = "grouped"
+    tool_strategy: ToolStrategy = "individual"
     contexts: list[ContextConfig] = field(default_factory=list)
     group_by: GroupByFn | None = None
     dev_mode: bool = False

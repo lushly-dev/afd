@@ -308,7 +308,7 @@ describe('spec/vectors/tool-strategies.json: construction failures', () => {
 describe('hybrid construction (H1, H2)', () => {
 	const base = { ...optionsFor({ toolStrategy: 'hybrid', bootstrap: true }) };
 
-	it('refuses firstClassTools under the default (grouped) strategy', () => {
+	it('refuses firstClassTools under the default (individual) strategy', () => {
 		const { toolStrategy: _omit, ...withoutStrategy } = base;
 		expect(() => createMcpHandler({ ...withoutStrategy, firstClassTools: ['note-list'] })).toThrow(
 			/only valid with toolStrategy: 'hybrid'/
@@ -565,6 +565,11 @@ describe('afd-help (H8)', () => {
 			expect(data.commands.some((command) => 'firstClass' in command)).toBe(false);
 		}
 	);
+
+	it('reports individual when no strategy is set, the default since #2632', async () => {
+		const data = await help({ toolStrategy: undefined });
+		expect(data.toolStrategy).toBe('individual');
+	});
 
 	it.each(['brief', 'full'] as const)(
 		'reports the first-class set in list order and marks its commands (%s)',

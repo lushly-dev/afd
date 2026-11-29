@@ -315,20 +315,26 @@ describe('P3-E9: M6, the 403 before dispatch', () => {
 		expect(ran).toEqual(['todo-list']);
 	});
 
-	it('resolves a grouped call as the router does', async () => {
-		const base = await serve({}, { requiredScopes: ['todo:read'] });
-		const reader = await token('todo:read');
-		expectForbidden(
-			await call(base, reader, 'todo', { action: 'create', params: {} }),
-			'todo:write'
-		);
-		// An action no member has runs nothing: the required scopes alone.
-		const unknown = await call(base, reader, 'todo', { action: 'nothing' });
-		expect(unknown.status).toBe(200);
-		expect(toolResult(unknown)).toMatchObject({ error: { code: 'COMMAND_NOT_FOUND' } });
-		const missingAction = await call(base, reader, 'todo', {});
-		expect(toolResult(missingAction)).toMatchObject({ error: { code: 'INVALID_GROUPED_CALL' } });
-	});
+	it.each(['grouped', undefined] as const)(
+		'resolves a grouped call as the router does (%s)',
+		async (toolStrategy) => {
+			// Under the default (individual) a group name is still routed, so its scopes still apply (#2632).
+			const base = await serve(toolStrategy ? { toolStrategy } : {}, {
+				requiredScopes: ['todo:read'],
+			});
+			const reader = await token('todo:read');
+			expectForbidden(
+				await call(base, reader, 'todo', { action: 'create', params: {} }),
+				'todo:write'
+			);
+			// An action no member has runs nothing: the required scopes alone.
+			const unknown = await call(base, reader, 'todo', { action: 'nothing' });
+			expect(unknown.status).toBe(200);
+			expect(toolResult(unknown)).toMatchObject({ error: { code: 'COMMAND_NOT_FOUND' } });
+			const missingAction = await call(base, reader, 'todo', {});
+			expect(toolResult(missingAction)).toMatchObject({ error: { code: 'INVALID_GROUPED_CALL' } });
+		}
+	);
 
 	it('decides /rpc as afd-call, /batch as afd-batch and /stream as the command', async () => {
 		const base = await serve();
@@ -996,5 +1002,42 @@ describe('P3-E9: M6, requiredScopes on GET /sse and post-routing resources/skill
 			const body = (await res.json()) as { error?: { code?: number; data?: { code?: string } } };
 			expect(body.error?.data?.code, method).toBe('INSUFFICIENT_SCOPE');
 		}
+	});
+});
+
+describe('#2632: a group name under individual decides from what the caller knows', () => {
+	const auth = (hide: string[]) => ({ resolver: resolver({ hide }), filterToolsByScope: true });
+	const listOnly = () => [todo('todo-list', ['todo:read'])];
+
+	it('answers a group whose members are all hidden as a name that does not exist', async () => {
+		const reader = await token('todo:read');
+		const hidden = await serve(
+			{ toolStrategy: 'individual', commands: listOnly() },
+			auth(['todo-list'])
+		);
+		const absent = await serve(
+			{ toolStrategy: 'individual', commands: [todo('note-list', ['todo:read'])] },
+			auth([])
+		);
+		const args = { action: 'list', params: {} };
+		const fromHidden = toolResult(await call(hidden, reader, 'todo', args));
+		const fromAbsent = toolResult(await call(absent, reader, 'todo', args));
+		expect(fromHidden).toEqual(fromAbsent);
+	});
+
+	it('lets no hidden command named like the group stop the group from routing', async () => {
+		const reader = await token('todo:read');
+		const shadowed = await serve(
+			{
+				toolStrategy: 'individual',
+				commands: [...listOnly(), todo('todo', ['todo:read'], { category: 'todo' })],
+			},
+			auth(['todo'])
+		);
+		const plain = await serve({ toolStrategy: 'individual', commands: listOnly() }, auth([]));
+		const args = { action: 'list', params: {} };
+		const withHidden = toolResult(await call(shadowed, reader, 'todo', args));
+		expect(withHidden).toMatchObject({ success: true });
+		expect(withHidden.data).toEqual(toolResult(await call(plain, reader, 'todo', args)).data);
 	});
 });

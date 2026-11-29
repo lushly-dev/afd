@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use afd::server::{HttpOptions, McpServer};
+use afd::server::{HttpOptions, McpServer, ToolStrategy};
 use afd::{
     fixed_clock, seeded_random, success, Actor, ActorKind, CommandContext, CommandDefinition,
     CommandHandler, CommandRegistry, CommandResult,
@@ -55,7 +55,9 @@ fn server() -> McpServer {
             Echo,
         ))
         .unwrap();
-    McpServer::new(Arc::new(registry), "rust-test", "1.2.3").with_tools_list_ttl_ms(60_000)
+    McpServer::new(Arc::new(registry), "rust-test", "1.2.3")
+        .with_tool_strategy(ToolStrategy::Grouped)
+        .with_tools_list_ttl_ms(60_000)
 }
 
 const META: &str = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
@@ -143,7 +145,7 @@ async fn tools_list_shows_exposed_commands_with_cache_hints() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    // The default grouped strategy: the meta-tools, then one tool per group.
+    // The grouped strategy: the meta-tools, then one tool per group.
     assert_eq!(
         names,
         [

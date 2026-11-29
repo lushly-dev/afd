@@ -646,7 +646,7 @@
 		},
 		"mcp.tool-strategies": {
 			"status": "yes",
-			"note": "(default `grouped`; the #533 lists, with `meta-tools.json`'s definitions)",
+			"note": "(default `individual`; the #533 lists, with `meta-tools.json`'s definitions)",
 			"views": {
 				"pc-strategies": "(`test_mcp_server_tools.py`, `test_mcp_unknown_tools.py`)"
 			},
