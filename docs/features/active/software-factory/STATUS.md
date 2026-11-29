@@ -58,9 +58,10 @@ fail: tests past wall-clock deadlines, and worker start crashes (Windows 0xC0000
   time. Per-runner worker caps would have to be set suite by suite and slow every run.
 - violet-cli's `vitest.config.ts` sets `hookTimeout: 60_000` for every hook in `cli.test.ts`,
   including the nested ones #2976 left at 10 s.
-- Not done: a lane event for a flake (the foreman sees it in the record, the PR and the report,
-  but is not woken), `flakyRerunsPerMerge` in the measurement plan is not computed yet, and
-  verify's pre-push record does not keep which steps were retried.
+- Not done ([#3313](https://github.com/lushly-dev/afd/issues/3313)): a lane event for a flake (the
+  foreman sees it in the record, the PR and the report, but is not woken), `flakyRerunsPerMerge`
+  in the measurement plan is not computed yet, verify's pre-push record does not keep which
+  steps were retried, and `affected.mjs verify --retry-failed` has no end-to-end test.
 
 #### Configured in-slot build directories cleaned on recycle and sweep, 2026-11-23
 
