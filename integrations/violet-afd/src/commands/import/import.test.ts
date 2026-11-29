@@ -354,6 +354,97 @@ describe('import commands', () => {
 			expect(result.data?.valid).toBe(true);
 			expect(result.data?.tokenCount).toBe(3);
 		});
+
+		it('flattens child tokens nested under a DTCG token (#2698)', async () => {
+			const nestedDtcg = JSON.stringify({
+				color: {
+					$type: 'color',
+					field: {
+						border: {
+							$value: '#cccccc',
+							$description: 'Default field border',
+							$extensions: { 'dev.lushly.violet': { reason: 'Base border' } },
+							focus: { $value: '#000000' },
+							state: {
+								invalid: { $value: '#cc0000', $type: 'string' },
+							},
+						},
+					},
+				},
+			});
+
+			const validated = await importValidateCommand.handler(
+				{ content: nestedDtcg, targetNode: 'test-root' },
+				context,
+			);
+			expect(validated.data?.valid).toBe(true);
+			expect(validated.data?.tokenCount).toBe(3);
+
+			const result = await importJsonCommand.handler(
+				{ targetNode: 'test-root', content: nestedDtcg },
+				context,
+			);
+			expect(result.success).toBe(true);
+			expect(result.data?.tokensImported).toBe(3);
+
+			const resolved = await tokensResolveCommand.handler({ nodeId: 'test-root' }, context);
+			const byId = new Map(resolved.data?.tokens.map((t) => [t.id, t]));
+			expect(byId.get('color.field.border')?.resolvedValue).toBe('#cccccc');
+			expect(byId.get('color.field.border')?.metadata).toMatchObject({
+				type: 'color',
+				description: 'Default field border',
+			});
+			expect(byId.get('color.field.border.focus')?.resolvedValue).toBe('#000000');
+			expect(byId.get('color.field.border.focus')?.metadata).toMatchObject({
+				type: 'color',
+				category: 'color',
+			});
+			expect(byId.get('color.field.border.focus')?.metadata.description).toBeUndefined();
+			expect(byId.get('color.field.border.focus')?.reason).toBeUndefined();
+			expect(byId.get('color.field.border.state.invalid')?.resolvedValue).toBe('#cc0000');
+			expect(byId.get('color.field.border.state.invalid')?.metadata).toMatchObject({
+				type: 'string',
+			});
+		});
+
+		it('rejects duplicate IDs when a token is defined both nested and as a dotted sibling (#2698)', async () => {
+			const duplicateDtcg = JSON.stringify({
+				color: {
+					field: {
+						border: { $value: '#cccccc', focus: { $value: '#000000' } },
+						'border.focus': { $value: '#111111' },
+					},
+				},
+			});
+
+			const result = await importJsonCommand.handler(
+				{ targetNode: 'test-root', content: duplicateDtcg },
+				context,
+			);
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('VALIDATION_ERROR');
+			expect(result.error?.message).toContain('color.field.border.focus');
+		});
+
+		it('preserves traversal of array-grouped DTCG tokens (#2698)', async () => {
+			const arrayGroupDtcg = JSON.stringify({
+				color: { primary: { $value: '#0078D4' } },
+				space: [{ $value: '8px' }, { $value: '16px' }],
+			});
+
+			const result = await importJsonCommand.handler(
+				{ targetNode: 'test-root', content: arrayGroupDtcg },
+				context,
+			);
+			expect(result.success).toBe(true);
+			expect(result.data?.tokensImported).toBe(3);
+
+			const resolved = await tokensResolveCommand.handler({ nodeId: 'test-root' }, context);
+			const byId = new Map(resolved.data?.tokens.map((t) => [t.id, t]));
+			expect(byId.get('color.primary')?.resolvedValue).toBe('#0078D4');
+			expect(byId.get('space.0')?.resolvedValue).toBe('8px');
+			expect(byId.get('space.1')?.resolvedValue).toBe('16px');
+		});
 	});
 
 	describe('importing into a child node', () => {

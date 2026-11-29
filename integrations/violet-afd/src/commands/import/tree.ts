@@ -27,7 +27,7 @@ import {
 	unsafeImportValues,
 	unsafeValueSuggestion,
 } from '../value-checks.js';
-import { VIOLET_EXTENSION_KEY, flattenTokenFile } from './flatten.js';
+import { VIOLET_EXTENSION_KEY, findDuplicateTokenIds, flattenTokenFile } from './flatten.js';
 import { importJsonCommand } from './json.js';
 
 export { VIOLET_EXTENSION_KEY };
@@ -335,6 +335,7 @@ async function refuseBeforeWriting(ordered: PlannedNode[], context: CommandConte
 	const typesByNode = new Map<string, Map<string, CssValueMetadata | undefined>>();
 	const typesOf = async (nodeId: string) =>
 		typesByNode.get(nodeId) ?? (await storedTypes(nodeId, context));
+	const duplicateIds: string[] = [];
 	const invalidIds: string[] = [];
 	const unsafe: string[] = [];
 	for (const node of ordered) {
@@ -352,6 +353,9 @@ async function refuseBeforeWriting(ordered: PlannedNode[], context: CommandConte
 			for (const [token, type] of await typesOf(id)) included.set(token, type);
 
 		const tokens = flattenTokenFile(parsed, undefined, { tiers: node.tiers });
+		for (const duplicate of findDuplicateTokenIds(tokens)) {
+			duplicateIds.push(`${node.file}: ${duplicate}`);
+		}
 		for (const token of tokens) {
 			const idError = validateTokenId(token.id);
 			if (idError) invalidIds.push(`${node.file}: ${idError}`);
@@ -372,6 +376,14 @@ async function refuseBeforeWriting(ordered: PlannedNode[], context: CommandConte
 				resolved.set(token.id, importedTokenType(token, known(token.id)));
 		}
 		typesByNode.set(node.id, resolved);
+	}
+	if (duplicateIds.length > 0) {
+		throw new TreeImportError({
+			code: ErrorCodes.VALIDATION_ERROR,
+			message: `Token IDs defined more than once, so no node was created: ${duplicateIds.slice(0, 10).join('; ')}${duplicateIds.length > 10 ? '; …' : ''}`,
+			suggestion:
+				'Give each token a unique ID (avoid defining the same ID across tiers or both nested and as a dotted sibling)',
+		});
 	}
 	if (invalidIds.length > 0) {
 		throw new TreeImportError({

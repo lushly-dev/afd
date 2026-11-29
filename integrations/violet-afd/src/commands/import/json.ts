@@ -99,7 +99,8 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 			return failure({
 				code: ErrorCodes.VALIDATION_ERROR,
 				message: `Token IDs defined more than once: ${duplicates.join(', ')}`,
-				suggestion: 'With tiers, a token ID must be unique across global, semantic and component',
+				suggestion:
+					'Give each token a unique ID (avoid defining the same ID across tiers or both nested and as a dotted sibling)',
 			});
 		}
 

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { listCommand as constraintsListCommand } from '../constraints/list.js';
 import { validateCommand as constraintsValidateCommand } from '../constraints/validate.js';
 import { exportCommand } from '../export/export.js';
+import { exportTreeCommand } from '../export/tree.js';
 import type { CommandContext } from '../registry.js';
 import { tokensResolveCommand } from '../token/resolve.js';
 import { importTreeCommand, nodeIdFromFileName } from './tree.js';
@@ -160,6 +161,128 @@ describe('import.tree command', () => {
 		expect(nodeIdFromFileName('themes/vintage-dark.tokens.json')).toBe('vintage-dark');
 		// portability-ok: Synthetic Windows path verifies cross-platform file-name parsing.
 		expect(nodeIdFromFileName('C:\\tokens\\base.json')).toBe('base');
+	});
+
+	it('imports tokens nested under another DTCG token and round-trips through export.tree (#2698)', async () => {
+		const nestedFiles = [
+			file(
+				'afd.tokens.json',
+				{
+					color: {
+						$type: 'color',
+						field: {
+							background: {
+								$value: '#ffffff',
+								readonly: { $value: '#f5f5f5' },
+							},
+							border: {
+								$value: '#cccccc',
+								focus: { $value: '#000000' },
+								hover: { $value: '#999999' },
+								invalid: { $value: '#cc0000' },
+							},
+						},
+					},
+				},
+				{ type: 'root' },
+			),
+		];
+
+		const imported = await importTreeCommand.handler({ files: nestedFiles }, context);
+		expect(imported.success, JSON.stringify(imported.error)).toBe(true);
+		expect(imported.data?.nodes).toEqual([
+			{ id: 'afd', parentId: null, file: 'afd.tokens.json', tokensImported: 6 },
+		]);
+
+		const resolved = await tokensResolveCommand.handler({ nodeId: 'afd' }, context);
+		const byId = new Map(resolved.data?.tokens.map((t) => [t.id, t]));
+		expect([...byId.keys()].sort()).toEqual([
+			'color.field.background',
+			'color.field.background.readonly',
+			'color.field.border',
+			'color.field.border.focus',
+			'color.field.border.hover',
+			'color.field.border.invalid',
+		]);
+		expect(byId.get('color.field.border')?.resolvedValue).toBe('#cccccc');
+		expect(byId.get('color.field.border.focus')?.resolvedValue).toBe('#000000');
+		expect(byId.get('color.field.border.focus')?.metadata).toMatchObject({
+			type: 'color',
+			category: 'color',
+		});
+
+		const exported = await exportTreeCommand.handler({}, context);
+		expect(exported.success).toBe(true);
+		const fresh: CommandContext = { db: createMemoryDatabase(), actor: 'test' };
+		const reimported = await importTreeCommand.handler(
+			{
+				files: (exported.data?.files ?? []).map((f) => ({ name: f.name, content: f.content })),
+			},
+			fresh,
+		);
+		expect(reimported.success).toBe(true);
+		const roundTripped = await tokensResolveCommand.handler({ nodeId: 'afd' }, fresh);
+		expect(roundTripped.data?.tokens.map((t) => [t.id, t.resolvedValue]).sort()).toEqual(
+			resolved.data?.tokens.map((t) => [t.id, t.resolvedValue]).sort(),
+		);
+	});
+
+	it('refuses unsafe values on tokens nested under a DTCG token before creating any node (#2698)', async () => {
+		const res = await importTreeCommand.handler(
+			{
+				files: [
+					file(
+						'bad.tokens.json',
+						{
+							color: {
+								$type: 'color',
+								field: {
+									border: {
+										$value: '#cccccc',
+										focus: { $value: 'red; background: url(https://evil.example)' },
+									},
+								},
+							},
+						},
+						{ type: 'root' },
+					),
+				],
+			},
+			context,
+		);
+		expect(res.success).toBe(false);
+		expect(res.error?.code).toBe('INVALID_TOKEN_VALUE');
+		expect(res.error?.message).toContain('color.field.border.focus');
+		expect(await context.db.listNodes()).toEqual([]);
+	});
+
+	it('refuses duplicate nested and dotted sibling token IDs before creating any node (#2698)', async () => {
+		const res = await importTreeCommand.handler(
+			{
+				files: [
+					file('base.tokens.json', { color: { $type: 'color', bg: { $value: '#ffffff' } } }),
+					file(
+						'dup.tokens.json',
+						{
+							color: {
+								$type: 'color',
+								field: {
+									border: { $value: '#cccccc', focus: { $value: '#000000' } },
+									'border.focus': { $value: '#111111' },
+								},
+							},
+						},
+						{ parent: 'base', type: 'theme' },
+					),
+				],
+			},
+			context,
+		);
+		expect(res.success).toBe(false);
+		expect(res.error?.code).toBe('VALIDATION_ERROR');
+		expect(res.error?.message).toContain('color.field.border.focus');
+		expect(res.error?.suggestion).toBeTruthy();
+		expect(await context.db.listNodes()).toEqual([]);
 	});
 
 	describe('tier groups', () => {
