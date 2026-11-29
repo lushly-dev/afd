@@ -16,7 +16,6 @@ import {
 } from './pack.js';
 
 const root = fileURLToPath(new URL('../fixtures/pack/', import.meta.url));
-const schemaRoot = fileURLToPath(new URL('../schema/pack/', import.meta.url));
 const text = (bytes: Uint8Array | undefined) => new TextDecoder().decode(bytes);
 const json = (bytes: Uint8Array | undefined) => JSON.parse(text(bytes)) as unknown;
 
@@ -339,7 +338,8 @@ describe('what a problem quotes', () => {
 		expect(JSON.stringify(result.problems)).not.toContain('Ignore');
 		expect(result.problems).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ code: 'SCHEMA_INVALID', path: patPath, at: '/facets/…' }),
+				// A facet key is an identifier, so one that fails its pattern is IDENTIFIER_INVALID.
+				expect.objectContaining({ code: 'IDENTIFIER_INVALID', path: patPath, at: '/facets/…' }),
 			])
 		);
 	});
@@ -357,10 +357,12 @@ describe('what a problem quotes', () => {
 		const files = new Map(committed).set(patPath, new TextEncoder().encode(canonicalJson(pat)));
 		const result = checkPack(files, { form: 'committed' });
 		expect(result.valid).toBe(false);
+		// A step is a union, and a fraction aborts each option, so the problem is the step's.
 		expect(result.problems).toEqual([
 			expect.objectContaining({
 				code: 'SCHEMA_INVALID',
 				path: patPath,
+				at: '/gates/fits-narrow/scenario/0',
 			}),
 		]);
 	});
@@ -429,14 +431,7 @@ describe('values and text', () => {
 describe('JSON Schema', () => {
 	const schemas = packJsonSchemas();
 
-	it('is committed as the package exports it', async () => {
-		for (const [kind, schema] of Object.entries(schemas))
-			expect(
-				JSON.parse(await readFile(join(schemaRoot, `${kind}.schema.json`), 'utf8')),
-				kind
-			).toEqual(schema);
-	});
-
+	// `pack-generated.test.ts` holds the committed files byte for byte to `packJsonSchemas`.
 	it('accepts every file of the valid example, and refuses the shape cases', async () => {
 		const ajv = new Ajv2020({ allErrors: true, strict: false });
 		const validate = {

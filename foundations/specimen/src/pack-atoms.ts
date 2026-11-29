@@ -106,14 +106,20 @@ export const packIdentifier = (kind: keyof typeof PACK_PATTERNS) => {
 	const base = z.string().max(IDENTIFIER_MAX[kind]).regex(PACK_PATTERNS[kind]);
 	if (kind !== 'qualifiedPattern') return base;
 	return base
-		.refine((value) => {
-			const slash = value.indexOf('/');
-			return (
-				slash > 0 &&
-				slash <= IDENTIFIER_MAX.library &&
-				value.length - slash - 1 <= IDENTIFIER_MAX.pattern
-			);
-		}, 'Both library and pattern segments must be at most 64 characters')
+		.superRefine((value, context) => {
+			// A value that fails the length or the pattern already has its one identifier problem.
+			if (
+				value.length > IDENTIFIER_MAX.qualifiedPattern ||
+				!PACK_PATTERNS.qualifiedPattern.test(value)
+			)
+				return;
+			if (value.length - value.indexOf('/') - 1 > IDENTIFIER_MAX.pattern)
+				context.addIssue({
+					code: 'custom',
+					message: 'Both library and pattern segments must be at most 64 characters',
+					params: { pack: IDENTIFIER_INVALID },
+				});
+		})
 		.meta({ allOf: [{ pattern: '/[a-z0-9.-]{1,64}$' }] });
 };
 

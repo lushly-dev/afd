@@ -1,0 +1,52 @@
+{
+	"approvalStatus": "approved",
+	"changeNote": "A narrower popup.",
+	"contexts": {
+		"reason": "Measured in a toolbar.",
+		"themes": [
+			"light"
+		],
+		"viewport": {
+			"maxHeight": 960,
+			"maxWidth": 1280,
+			"minHeight": 240,
+			"minWidth": 320
+		}
+	},
+	"css": "example-select { inline-size: 12ch; }",
+	"dependencies": [
+		"example-option",
+		"example-select"
+	],
+	"fingerprint": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+	"format": 2,
+	"html": "<example-select label=\"Size\">\n\t<example-option value=\"s\">Small</example-option>\n</example-select>",
+	"keep": [
+		{
+			"basis": "verified",
+			"id": "pattern.select.named"
+		},
+		{
+			"basis": "ungated",
+			"id": "pattern.select.escape-closes"
+		},
+		{
+			"basis": "out-of-context",
+			"id": "pattern.select.fits-narrow",
+			"reason": "A toolbar is never narrow."
+		}
+	],
+	"name": "compact",
+	"origin": {
+		"checkpoint": "After the popup opens.",
+		"id": "example-select--default"
+	},
+	"pattern": "select",
+	"revision": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+	"setup": "default",
+	"status": "stable",
+	"themeStylesheet": "theme.css",
+	"tokens": [
+		"--example-field-width"
+	]
+}

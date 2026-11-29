@@ -1,0 +1,22 @@
+{
+	"avoidWhen": [],
+	"customize": [],
+	"derivedFrom": {
+		"library": "example",
+		"pattern": "select",
+		"revision": "1234567890abcdef1234567890abcdef12345678",
+		"statements": {},
+		"version": "1.0.0"
+	},
+	"facets": {},
+	"format": 2,
+	"gates": {},
+	"implementations": [],
+	"keep": [],
+	"pattern": "combo",
+	"replacedBy": "select",
+	"scope": "composition",
+	"setups": {},
+	"status": "deprecated",
+	"useWhen": []
+}

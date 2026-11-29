@@ -32,7 +32,10 @@
 					"pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
 				}
 			},
-			"required": ["name", "version"],
+			"required": [
+				"name",
+				"version"
+			],
 			"additionalProperties": false
 		},
 		"prefix": {
@@ -74,7 +77,11 @@
 					},
 					"status": {
 						"type": "string",
-						"enum": ["stable", "preview", "deprecated"]
+						"enum": [
+							"stable",
+							"preview",
+							"deprecated"
+						]
 					},
 					"digest": {
 						"type": "string",
@@ -82,7 +89,11 @@
 						"pattern": "^sha256:[0-9a-f]{64}$"
 					}
 				},
-				"required": ["tag", "status", "digest"],
+				"required": [
+					"tag",
+					"status",
+					"digest"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -105,11 +116,19 @@
 					},
 					"status": {
 						"type": "string",
-						"enum": ["stable", "preview", "deprecated"]
+						"enum": [
+							"stable",
+							"preview",
+							"deprecated"
+						]
 					},
 					"approvalStatus": {
 						"type": "string",
-						"enum": ["proposed", "approved", "deprecated"]
+						"enum": [
+							"proposed",
+							"approved",
+							"deprecated"
+						]
 					},
 					"replacedBy": {
 						"type": "string",
@@ -133,7 +152,10 @@
 					},
 					"scope": {
 						"type": "string",
-						"enum": ["control", "composition"]
+						"enum": [
+							"control",
+							"composition"
+						]
 					},
 					"facets": {
 						"type": "object",
@@ -160,12 +182,20 @@
 						"pattern": "^sha256:[0-9a-f]{64}$"
 					}
 				},
-				"required": ["pattern", "status", "scope", "facets", "digest"],
+				"required": [
+					"pattern",
+					"status",
+					"scope",
+					"facets",
+					"digest"
+				],
 				"additionalProperties": false,
 				"anyOf": [
 					{
 						"not": {
-							"required": ["replacedBy"]
+							"required": [
+								"replacedBy"
+							]
 						}
 					},
 					{
@@ -196,11 +226,19 @@
 					},
 					"status": {
 						"type": "string",
-						"enum": ["stable", "preview", "deprecated"]
+						"enum": [
+							"stable",
+							"preview",
+							"deprecated"
+						]
 					},
 					"approvalStatus": {
 						"type": "string",
-						"enum": ["proposed", "approved", "deprecated"]
+						"enum": [
+							"proposed",
+							"approved",
+							"deprecated"
+						]
 					},
 					"replacedBy": {
 						"type": "string",
@@ -223,12 +261,21 @@
 						"pattern": "^sha256:[0-9a-f]{64}$"
 					}
 				},
-				"required": ["pattern", "name", "status", "revision", "fingerprint", "digest"],
+				"required": [
+					"pattern",
+					"name",
+					"status",
+					"revision",
+					"fingerprint",
+					"digest"
+				],
 				"additionalProperties": false,
 				"anyOf": [
 					{
 						"not": {
-							"required": ["replacedBy"]
+							"required": [
+								"replacedBy"
+							]
 						}
 					},
 					{

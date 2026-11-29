@@ -32,6 +32,10 @@ The package exports it in two ways:
   JSON Schema checks one file; the rules that span files are `checkPack`'s
   alone (see [Checking a pack](#checking-a-pack)).
 
+The Zod schemas are the format's one source. The JSON Schema files are
+generated from them, and the conformance corpus (see [Fixtures](#fixtures))
+holds every other reader to them.
+
 ## Layout and forms
 
 ```text
@@ -334,7 +338,7 @@ place in it.
 | `JSON_INVALID` | Not UTF-8 JSON |
 | `FORMAT_UNSUPPORTED` | Not a JSON object, a `format` missing or other than 1 or 2, mixed format versions in one library, or a pattern/copy record in a format 1 library; nothing else in the file is checked |
 | `SCHEMA_INVALID` | A missing or unknown key, a wrong type, a basis the fact does not allow, a replacement for a component/pattern/copy that is not deprecated, a gap with the wrong keys |
-| `IDENTIFIER_INVALID` | An identifier that fails its pattern or is too long |
+| `IDENTIFIER_INVALID` | An identifier that fails its pattern or is too long, a map key among them (a facet key, setup, gate, target alias, `derivedFrom` statement id or pattern binding) |
 | `TEXT_TOO_LONG`, `TEXT_INVALID` | See [Text](#text) |
 | `NOT_CANONICAL` | Not the canonical bytes, or a list out of order |
 | `DUPLICATE_ID` | A repeated name in a list, or a statement or rule id stated twice in a library |
@@ -443,7 +447,35 @@ sources alone say.
   for it. Where `regenerated` is true, the case's catalog is the one export
   would write for its files, so the catalog is not a second defect.
 
+- `conformance/`: the corpus every reader of the format is held to,
+  generated from the Zod schemas by `fixtures/pack-conformance.ts`. `v1/` and
+  `v2/` are base packs in the exported form, one for each format version a
+  reader still reads, each holding every key and every branch its schemas
+  allow at least once. `cases.json` lists the cases, one a line: a case is its
+  base with its `edits` applied as `fixtures/pack-conformance-apply.ts`
+  defines them (records and rules first, then the catalog's digests
+  recomputed, then catalog edits), and `problems` is `checkPack`'s verdict on
+  it in the exported form. For each place the JSON Schema of a file kind
+  constrains, the generator writes a value that breaks the constraint and,
+  where one exists, a value at its limit; identifiers also get the fewest
+  probe strings that tell their pattern apart from every other pattern a
+  reader could use there. The refinements Zod holds beyond the JSON Schema are
+  hand cases (`fixtures/pack-conformance-bases.ts`), and the generator fails
+  when a refinement in the schemas has no entry there, or when a base reaches
+  no value at a place a schema constrains. A case that a file-at-a-time JSON
+  Schema check accepts although `checkPack` refuses it says why in
+  `jsonSchema`. A reader that is meant to answer a case differently has its
+  answer and a reason under `readers.<reader>`, which the tests require: today
+  only `v2:proto-map-key`, a `__proto__` map key that Zod's record parser
+  skips, so `checkPack` accepts it where the Rust reader and the JSON Schema
+  refuse it ([#3120](https://github.com/lushly-dev/afd/issues/3120)).
+
 Specimen's tests check that both valid forms pass, that the exported catalog
-is the one `packCatalog` writes, that each case yields exactly its
-`problems`, and that the committed JSON Schema files are the ones the
-package generates and accept the example.
+is the one `packCatalog` writes, that each invalid case yields exactly its
+`problems`, that the committed JSON Schema files and conformance corpus are
+byte for byte what the generator writes, that every conformance case gets
+its recorded verdict from `checkPack`, and that the JSON Schema files refuse
+each one-file shape case and accept each case that changes a file without a
+problem in it. `pnpm -F @lushly-dev/specimen pack:generate` writes the
+generated files again after a schema change. Umbel's components plugin runs
+the same corpus through its Rust reader.

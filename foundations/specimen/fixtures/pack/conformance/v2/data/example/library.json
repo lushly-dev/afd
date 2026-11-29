@@ -1,0 +1,110 @@
+{
+	"components": [
+		{
+			"digest": "sha256:9cd02a21423018e2ede7797270463cabaee0f9dcf88b25e92e1f396ce8e3de33",
+			"status": "deprecated",
+			"tag": "example-dropdown"
+		},
+		{
+			"digest": "sha256:9fa55d02a367b01e2a9c0b0cba4c2a869d947db335d91bb9d141176f9dd78802",
+			"status": "stable",
+			"summary": "One line of text that takes part in a form, with a visible label and optional hint.",
+			"tag": "example-field"
+		},
+		{
+			"digest": "sha256:4a5fcbbc4f162bae9ad88259c864d23ad269519b2ed2fd783212251425aacf59",
+			"status": "stable",
+			"summary": "One choice in an example-select list.",
+			"tag": "example-option"
+		},
+		{
+			"digest": "sha256:c70930912844e68977ee6edb81bc85740fefd89fe7125e5dee5b4dff6c31b32e",
+			"status": "preview",
+			"summary": "Pick one value from a short, fixed list that opens as a popup.",
+			"tag": "example-select"
+		}
+	],
+	"copies": [
+		{
+			"approvalStatus": "approved",
+			"digest": "sha256:b056201f32b359d38d24ffd9a096ee7d81427001e93a6e32b5466fd1b6d3c325",
+			"fingerprint": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+			"name": "compact",
+			"pattern": "select",
+			"revision": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+			"status": "stable"
+		},
+		{
+			"digest": "sha256:376fe0b6f2dad5fd195a67157d849f92df25e6118e45ac8db0ae9b073b0e67d9",
+			"fingerprint": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+			"name": "wide",
+			"pattern": "select",
+			"replacedBy": "compact",
+			"revision": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+			"status": "deprecated"
+		}
+	],
+	"digest": "sha256:3fa1dfe0bb95bd993f8cab808d4f09b57497935e1738c502af0a83c3dae5b4ae",
+	"format": 2,
+	"library": "example",
+	"package": {
+		"name": "example-components",
+		"version": "1.0.0"
+	},
+	"patternBindings": {
+		"example/field": "example/select"
+	},
+	"patterns": [
+		{
+			"digest": "sha256:fb3f88b5a3cc326e81bd6693e26e3f84eca1dbb86b56337d31029e3f59a221cb",
+			"facets": {},
+			"pattern": "combo",
+			"replacedBy": "select",
+			"scope": "composition",
+			"status": "deprecated"
+		},
+		{
+			"digest": "sha256:388e33fcf315ef5e366c295d5c90f575d9f160e896fcb3d9f3a53d54507819f6",
+			"facets": {
+				"purpose": [
+					"text-entry"
+				],
+				"structure": [
+					"inline"
+				]
+			},
+			"pattern": "field",
+			"scope": "control",
+			"status": "stable",
+			"summary": "Single-line text input with a visible label and optional validation message."
+		},
+		{
+			"digest": "sha256:0408fe761ebf3665dcd60efbcc737839c10b1c0aae57fb8f931423bdc900784d",
+			"facets": {},
+			"pattern": "picker",
+			"replacedBy": "example/select",
+			"scope": "composition",
+			"status": "deprecated"
+		},
+		{
+			"approvalStatus": "approved",
+			"digest": "sha256:bcb4a0049f8b83c14a5c746913807010eb075704a0a54280c86c3c183ca7a2e9",
+			"facets": {
+				"purpose": [
+					"single-choice"
+				],
+				"structure": [
+					"popup"
+				]
+			},
+			"pattern": "select",
+			"scope": "control",
+			"status": "stable",
+			"summary": "Choose one value from a short, fixed list."
+		}
+	],
+	"prefix": "example-",
+	"revision": "1234567890abcdef1234567890abcdef12345678",
+	"rules": "sha256:9bcc0f096b9b96070d71a4ce3bcfbbb183ffa6bb1bc93e89f77b4adfd34c26f5",
+	"title": "Example components"
+}

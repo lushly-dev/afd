@@ -20,11 +20,19 @@
 		},
 		"status": {
 			"type": "string",
-			"enum": ["stable", "preview", "deprecated"]
+			"enum": [
+				"stable",
+				"preview",
+				"deprecated"
+			]
 		},
 		"approvalStatus": {
 			"type": "string",
-			"enum": ["proposed", "approved", "deprecated"]
+			"enum": [
+				"proposed",
+				"approved",
+				"deprecated"
+			]
 		},
 		"derivedFrom": {
 			"type": "object",
@@ -88,7 +96,13 @@
 					"maxProperties": 256
 				}
 			},
-			"required": ["library", "pattern", "version", "revision", "statements"],
+			"required": [
+				"library",
+				"pattern",
+				"version",
+				"revision",
+				"statements"
+			],
 			"additionalProperties": false
 		},
 		"waivedKeep": {
@@ -109,7 +123,10 @@
 						"pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 					}
 				},
-				"required": ["id", "reason"],
+				"required": [
+					"id",
+					"reason"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -135,7 +152,10 @@
 		},
 		"scope": {
 			"type": "string",
-			"enum": ["control", "composition"]
+			"enum": [
+				"control",
+				"composition"
+			]
 		},
 		"facets": {
 			"type": "object",
@@ -175,10 +195,17 @@
 					},
 					"approvalStatus": {
 						"type": "string",
-						"enum": ["proposed", "approved", "deprecated"]
+						"enum": [
+							"proposed",
+							"approved",
+							"deprecated"
+						]
 					}
 				},
-				"required": ["id", "text"],
+				"required": [
+					"id",
+					"text"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -201,10 +228,17 @@
 					},
 					"approvalStatus": {
 						"type": "string",
-						"enum": ["proposed", "approved", "deprecated"]
+						"enum": [
+							"proposed",
+							"approved",
+							"deprecated"
+						]
 					}
 				},
-				"required": ["id", "text"],
+				"required": [
+					"id",
+					"text"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -232,10 +266,17 @@
 					},
 					"approvalStatus": {
 						"type": "string",
-						"enum": ["proposed", "approved", "deprecated"]
+						"enum": [
+							"proposed",
+							"approved",
+							"deprecated"
+						]
 					}
 				},
-				"required": ["id", "text"],
+				"required": [
+					"id",
+					"text"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -258,10 +299,17 @@
 					},
 					"approvalStatus": {
 						"type": "string",
-						"enum": ["proposed", "approved", "deprecated"]
+						"enum": [
+							"proposed",
+							"approved",
+							"deprecated"
+						]
 					}
 				},
-				"required": ["id", "text"],
+				"required": [
+					"id",
+					"text"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -330,18 +378,29 @@
 									"pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 								}
 							},
-							"required": ["role"],
+							"required": [
+								"role"
+							],
 							"additionalProperties": false,
 							"not": {
 								"anyOf": [
 									{
-										"required": ["name", "nameStartsWith"]
+										"required": [
+											"name",
+											"nameStartsWith"
+										]
 									},
 									{
-										"required": ["name", "nameContains"]
+										"required": [
+											"name",
+											"nameContains"
+										]
 									},
 									{
-										"required": ["nameStartsWith", "nameContains"]
+										"required": [
+											"nameStartsWith",
+											"nameContains"
+										]
 									}
 								]
 							}
@@ -350,7 +409,10 @@
 						"maxProperties": 16
 					}
 				},
-				"required": ["text", "targets"],
+				"required": [
+					"text",
+					"targets"
+				],
 				"additionalProperties": false
 			},
 			"maxProperties": 16
@@ -387,7 +449,10 @@
 										"maximum": 8192
 									}
 								},
-								"required": ["width", "height"],
+								"required": [
+									"width",
+									"height"
+								],
 								"additionalProperties": false
 							},
 							"container": {
@@ -404,12 +469,18 @@
 										"maximum": 8192
 									}
 								},
-								"required": ["width"],
+								"required": [
+									"width"
+								],
 								"additionalProperties": false
 							},
 							"theme": {
 								"type": "string",
-								"enum": ["light", "dark", "high-contrast"]
+								"enum": [
+									"light",
+									"dark",
+									"high-contrast"
+								]
 							},
 							"locale": {
 								"type": "string",
@@ -419,11 +490,17 @@
 							},
 							"reducedMotion": {
 								"type": "string",
-								"enum": ["reduce", "no-preference"]
+								"enum": [
+									"reduce",
+									"no-preference"
+								]
 							},
 							"motion": {
 								"type": "string",
-								"enum": ["natural", "settled"]
+								"enum": [
+									"natural",
+									"settled"
+								]
 							}
 						},
 						"additionalProperties": false
@@ -453,7 +530,9 @@
 															"pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 														}
 													},
-													"required": ["click"],
+													"required": [
+														"click"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -465,7 +544,9 @@
 															"pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 														}
 													},
-													"required": ["focus"],
+													"required": [
+														"focus"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -477,7 +558,9 @@
 															"pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 														}
 													},
-													"required": ["hover"],
+													"required": [
+														"hover"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -495,7 +578,10 @@
 															"pattern": "^[^\\u0000-\\u0008\\u000B-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 														}
 													},
-													"required": ["fill", "value"],
+													"required": [
+														"fill",
+														"value"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -513,13 +599,18 @@
 															"pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
 														}
 													},
-													"required": ["press"],
+													"required": [
+														"press"
+													],
 													"additionalProperties": false
 												}
 											]
 										}
 									},
-									"required": ["id", "action"],
+									"required": [
+										"id",
+										"action"
+									],
 									"additionalProperties": false
 								},
 								{
@@ -537,7 +628,12 @@
 													"properties": {
 														"event": {
 															"type": "string",
-															"enum": ["input", "change", "submit", "reset"]
+															"enum": [
+																"input",
+																"change",
+																"submit",
+																"reset"
+															]
 														},
 														"target": {
 															"type": "string",
@@ -558,7 +654,10 @@
 															"type": "boolean"
 														}
 													},
-													"required": ["event", "since"],
+													"required": [
+														"event",
+														"since"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -592,7 +691,10 @@
 																	]
 																}
 															},
-															"required": ["name", "value"],
+															"required": [
+																"name",
+																"value"
+															],
 															"additionalProperties": false
 														},
 														"timeoutMs": {
@@ -601,7 +703,10 @@
 															"maximum": 60000
 														}
 													},
-													"required": ["target", "form"],
+													"required": [
+														"target",
+														"form"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -619,7 +724,9 @@
 																	"type": "boolean"
 																}
 															},
-															"required": ["valid"],
+															"required": [
+																"valid"
+															],
 															"additionalProperties": false
 														},
 														"timeoutMs": {
@@ -628,7 +735,10 @@
 															"maximum": 60000
 														}
 													},
-													"required": ["target", "validity"],
+													"required": [
+														"target",
+														"validity"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -740,10 +850,16 @@
 															"not": {
 																"anyOf": [
 																	{
-																		"required": ["name", "nameNonEmpty"]
+																		"required": [
+																			"name",
+																			"nameNonEmpty"
+																		]
 																	},
 																	{
-																		"required": ["name", "nameContains"]
+																		"required": [
+																			"name",
+																			"nameContains"
+																		]
 																	}
 																]
 															}
@@ -754,7 +870,10 @@
 															"maximum": 60000
 														}
 													},
-													"required": ["target", "a11y"],
+													"required": [
+														"target",
+														"a11y"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -774,7 +893,10 @@
 															"maximum": 60000
 														}
 													},
-													"required": ["target", "focus"],
+													"required": [
+														"target",
+														"focus"
+													],
 													"additionalProperties": false
 												},
 												{
@@ -814,20 +936,29 @@
 															"maximum": 60000
 														}
 													},
-													"required": ["target", "layout"],
+													"required": [
+														"target",
+														"layout"
+													],
 													"additionalProperties": false
 												}
 											]
 										}
 									},
-									"required": ["id", "expect"],
+									"required": [
+										"id",
+										"expect"
+									],
 									"additionalProperties": false
 								}
 							]
 						}
 					}
 				},
-				"required": ["setup", "scenario"],
+				"required": [
+					"setup",
+					"scenario"
+				],
 				"additionalProperties": false
 			},
 			"maxProperties": 64
@@ -854,7 +985,11 @@
 								"const": "instance"
 							}
 						},
-						"required": ["kind", "tag", "linkage"],
+						"required": [
+							"kind",
+							"tag",
+							"linkage"
+						],
 						"additionalProperties": false
 					},
 					{
@@ -874,7 +1009,11 @@
 								"const": "copy"
 							}
 						},
-						"required": ["kind", "name", "linkage"],
+						"required": [
+							"kind",
+							"name",
+							"linkage"
+						],
 						"additionalProperties": false
 					}
 				]
@@ -899,7 +1038,9 @@
 	"anyOf": [
 		{
 			"not": {
-				"required": ["replacedBy"]
+				"required": [
+					"replacedBy"
+				]
 			}
 		},
 		{

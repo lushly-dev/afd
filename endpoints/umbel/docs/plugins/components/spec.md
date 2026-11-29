@@ -28,7 +28,9 @@
   2026-11-22, [#1073](https://github.com/lushly-dev/afd/issues/1073), [#2133](https://github.com/lushly-dev/afd/issues/2133);
   awaiting owner Phase A exit approval): pack format 2 reader, `components-pattern-list`,
   `components-pattern-open`, patterns and saved copies in `components-brief`, and outdated-copy warnings in
-  `components-check`.
+  `components-check`. Amended by [A32](#amendment-a32-the-conformance-corpus-1788)
+  ([#1788](https://github.com/lushly-dev/afd/issues/1788)): Specimen's conformance corpus, generated from the Zod
+  schemas, holds this reader to `checkPack`, and the reader follows Zod's unions.
   - It decides [D150 to D156](../../decisions.md). The owner answered section [13](#13-for-the-owner)'s question the
     same day: refuse the call, and make the refusal graceful (section [9.1](#91-a-graceful-refusal)).
 - **Last verified:** 2026-11-17 for amendment A28, on `0f625e26`: `cargo test --locked -p umbel-plugin-components`
@@ -762,6 +764,43 @@ standard HTML elements such as `<section>`, not only known library tags) when an
 | `PATTERN_AMBIGUOUS` | Failure (not retryable) | `components-pattern-open` | `pattern`, `libraries` | Pass `library` |
 | `OUTDATED_COPIES` | Warning | `components-brief`, `components-check` | `differs`, `unknown` | Call `components-pattern-open` with `sections: ["keep", "source"]` to inspect the current copy revision |
 
+### Amendment A32: the conformance corpus (#1788)
+
+The format had three normative forms: Specimen's Zod schemas, the JSON Schema files generated from them, and this
+reader's port of the Zod schemas (`src/pack/schema.rs`, `src/pack/schema_pattern.rs`), which only the identifier
+patterns held to the others (`tests/patterns.rs`). The Zod schemas are now the one source. Specimen generates its
+JSON Schema files and a conformance corpus from them (`foundations/specimen/fixtures/pack/conformance/`; the
+format's [Fixtures](../../../../../foundations/specimen/docs/pack-format.md#fixtures) section describes it), and
+`tests/it/conformance.rs` holds this reader to every case's recorded verdict, with the failure code of section 3.3,
+through one host whose pack is rewritten for each case. A schema change regenerates the corpus, and this reader
+fails until its port matches.
+
+The corpus found these differences, each settled on Zod's behaviour or on the format's prose, and section 3.3 now
+states the rules:
+
+- **Unions.** A step, an action, an expectation and a role set are Zod `union`s. When every option fails, Zod
+  reports the issues of the one option whose issues all let checks go on, and otherwise one issue at the union. The
+  reader chose an option by the keys it saw and pointed inside it; it now runs each option, as `Shape::union`.
+- **A discriminator with no option.** An `implementations` entry whose `kind` is missing or unknown is reported at
+  `/implementations/<n>/kind`, not at the entry.
+- **Which issues abort.** An array over its `max` aborts and its items are not checked; an unknown key does not
+  abort, so a refinement on the same object still runs; an unsafe integer does not abort, so its range is still
+  checked. Zod's flags, which the reader's had differed from.
+- **Map keys.** A map key that fails its pattern or length is one `IDENTIFIER_INVALID` at its entry, which aborts:
+  its value is not checked and the map's count is not checked (Zod's `invalid_key`). The reader checked the value,
+  could report two problems for one key and still counted the map. A pattern binding's value that is both too long
+  and of the wrong shape is two problems, as for any identifier.
+- **One difference kept.** Zod's record parser skips a `__proto__` key, so `checkPack` accepts one; this reader
+  refuses it. The corpus records the difference with its reason (`v2:proto-map-key`, `readers.rust`), and
+  [#3120](https://github.com/lushly-dev/afd/issues/3120) tracks the fix in `checkPack`.
+- **Map keys and qualified patterns (Specimen's side).** `checkPack` reported a map key that fails its pattern, and
+  a qualified pattern whose pattern segment is too long, as `SCHEMA_INVALID`. The format names both identifiers, and
+  this reader already said `IDENTIFIER_INVALID`; `checkPack` now does too, with one problem for a qualified pattern
+  that fails both its pattern and the segment rule.
+- **Test writing.** The tests' canonical writer, the reader's `canonical_json`, wrote a fraction as an integer, so a
+  test meant to write `0.5` wrote `0`. It writes a fraction as `JSON.stringify` does; the reader never calls it on
+  one, since a pack holding a fraction fails its schema first.
+
 ## What this plugin serves
 
 The goal, from the proposal: an agent names the components on a page, or hands over the markup, and gets back in one
@@ -1025,6 +1064,12 @@ reads both. The rules there that decide a problem's code and pointer, which the 
 - **Schema issues to codes.** A string that fails its format or is too long is `IDENTIFIER_INVALID`; a text over its
   limit is `TEXT_TOO_LONG` and one with a forbidden character `TEXT_INVALID`; every other schema issue is
   `SCHEMA_INVALID`.
+- **Unions and aborts (A32).** A Zod `union` that fails is reported as the issues of its one option whose issues all
+  let checks go on, or else as one issue at the union; a discriminated union with no option for its key, at that
+  key. An issue aborts as Zod's does: a missing key, a wrong type, a value outside an enum, a map key that fails
+  its pattern or length (its value then unchecked) and an array over its `max` abort; an unknown key, a string's
+  or number's limit, a pattern and a refinement do not. A refinement does
+  not run after an aborting issue in the value it refines.
 - **Where a problem points.** An unknown key is reported at the object that holds it, so at the root it has no
   pointer (the `unknown-key` case); a check across a whole record, such as `replacedBy` on a component that is not
   deprecated, has none either (`replaced-without-deprecated`). A list out of order points at the first element out
@@ -1619,6 +1664,7 @@ Each step's tests are listed with it in section 12. The files:
 | `tests/fixtures_invalid.rs` | Each of Specimen's 28 invalid cases fails with its problems and the failure code of 3.3; the committed form is refused; the exported form is served |
 | `tests/refusal.rs` | Section 9.1 on packs of several libraries: one bad library fails a call with no `library`, with `refused` and `servable` right, and the same call naming a servable library is served; naming the bad one fails with no `servable`; several bad libraries, and the mix of 9.1's retry rule; a pack-level problem and a library id the scan hits; no failure holds pack text; the first call after a repair is served |
 | `tests/patterns.rs` | Each pattern and longest length equals Specimen's JSON Schema files'; samples at each boundary |
+| `tests/conformance.rs` | Every case of Specimen's conformance corpus, generated from the Zod schemas for both format versions, gets its recorded problems and the failure code of 3.3 (A32) |
 | `tests/canonical.rs` | Escapes, key order, integers, a lone surrogate (3.3) |
 | `tests/select.rs` | Tags and source: whole names, `option-group` not `option`, trailing punctuation, `createElement`, template strings, comments, element-position unknowns, ambiguity, nearest names |
 | `tests/sections.rs` | `detail`, `sections`, basis per section with ties, `minimum_basis`, `known`, rules stated once, qualified ids with two libraries |

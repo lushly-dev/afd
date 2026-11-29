@@ -372,11 +372,13 @@ async fn fractional_layout_min_height_is_schema_invalid() {
         &raw.replacen("\"minHeight\": 36", "\"minHeight\": 36.5", 1),
     );
     pack.regenerate("example");
+    // A step is a union of an action and an expectation, and a fraction aborts every option, so
+    // Zod, and so this reader, point at the step.
     assert_eq!(
         the_problem(&pack).await,
         shape(
             path,
-            Some("/gates/fits-narrow/scenario/0/expect/layout/minHeight"),
+            Some("/gates/fits-narrow/scenario/0"),
             "SCHEMA_INVALID"
         )
     );
