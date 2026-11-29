@@ -634,7 +634,9 @@ let server = McpServer::new(registry, "todo", "1.0.0")
     .with_task_options(
         TaskOptions::new()
             .with_ttl_ms(15 * 60 * 1000)
-            .with_ttl_capped_at_token_expiry(0), // never past the starting token's `exp`
+            // Optional: end a task's TTL at its starting token's `exp`. By default a finished
+            // result outlives the token, for its owner, until the TTL ends (`spec/tasks.md`).
+            .with_ttl_capped_at_token_expiry(0),
     );
 ```
 
