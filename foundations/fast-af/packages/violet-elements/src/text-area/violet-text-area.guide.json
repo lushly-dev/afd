@@ -1,6 +1,7 @@
 {
   "tag": "violet-text-area",
   "summary": "Multi-line text input with a built-in label and supporting text; use for free-form text longer than one line.",
+  "implements": ["field"],
   "usage": [
     {
       "id": "text-area.validation",

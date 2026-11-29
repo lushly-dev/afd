@@ -208,3 +208,78 @@ export const WithLeadingAffordance: Story = {
     before: "system/search",
   },
 };
+
+function renderPatternField(args: VioletTextAreaStoryArgs): HTMLElement {
+  const form = document.createElement("form");
+  form.append(renderTextArea(args));
+  return form;
+}
+
+export const PatternFieldDefault: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "field", setup: "default" },
+    },
+  },
+  args: {
+    label: "Email",
+    placeholder: "name@example.com",
+    value: "ada@example.com",
+    supportingText: "We send receipts to this address.",
+    errorText: "",
+    rows: 3,
+    invalid: false,
+    disabled: false,
+    readonly: false,
+    name: "email",
+    required: false,
+    before: "",
+  },
+  render: (args: VioletTextAreaStoryArgs) => renderPatternField(args),
+};
+
+export const PatternFieldDisabled: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "field", setup: "disabled" },
+    },
+  },
+  args: {
+    label: "Email",
+    placeholder: "name@example.com",
+    value: "ada@example.com",
+    supportingText: "Locked while account sync is running.",
+    errorText: "",
+    rows: 3,
+    invalid: false,
+    disabled: true,
+    readonly: false,
+    name: "email",
+    required: false,
+    before: "",
+  },
+  render: (args: VioletTextAreaStoryArgs) => renderPatternField(args),
+};
+
+export const PatternFieldInvalid: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "field", setup: "invalid" },
+    },
+  },
+  args: {
+    label: "Email",
+    placeholder: "name@example.com",
+    value: "",
+    supportingText: "We send receipts to this address.",
+    errorText: "Enter an email address.",
+    rows: 3,
+    invalid: true,
+    disabled: false,
+    readonly: false,
+    name: "email",
+    required: true,
+    before: "",
+  },
+  render: (args: VioletTextAreaStoryArgs) => renderPatternField(args),
+};

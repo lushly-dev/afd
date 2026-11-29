@@ -28,7 +28,7 @@
 			{
 				"basis": "authored",
 				"id": "dialog.focus",
-				"text": "On close, focus returns to the element focused when it opened, even inside another component's shadow root. A body that overflows becomes a tab stop so keyboard users can scroll it."
+				"text": "On close, focus returns to the element focused when it opened, even across shadow roots. An overflowing body becomes a tab stop so keyboard users can scroll it."
 			}
 		]
 	},
@@ -196,6 +196,42 @@
 		}
 	],
 	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "dialog-modal.named"
+				},
+				{
+					"basis": "verified",
+					"id": "dialog-modal.focus-in"
+				},
+				{
+					"basis": "verified",
+					"id": "dialog-modal.focus-order"
+				},
+				{
+					"basis": "verified",
+					"id": "dialog-modal.escape"
+				},
+				{
+					"basis": "verified",
+					"id": "dialog-modal.close-btn"
+				},
+				{
+					"basis": "verified",
+					"id": "dialog-modal.action"
+				},
+				{
+					"basis": "verified",
+					"id": "dialog-modal.narrow"
+				}
+			],
+			"library": "violet-elements",
+			"pattern": "dialog.modal"
+		}
+	],
 	"rules": [
 		"import.root",
 		"overlay.open-change",

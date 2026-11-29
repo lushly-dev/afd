@@ -1,6 +1,7 @@
 {
   "tag": "violet-select",
   "summary": "Single-choice dropdown: a button that opens a list of violet-option children. Use when the user picks one value from a short fixed list.",
+  "implements": ["select"],
   "usage": [
     {
       "id": "select.value",
@@ -19,7 +20,7 @@
     },
     {
       "id": "select.open",
-      "text": "It opens on click, Enter, Space or the arrow keys, from the open attribute, or with show(); it closes on choice, Escape, an outside press or focus leaving. No event reports opening or closing.",
+      "text": "Opens on click, Enter, Space or arrows, from the open attribute, or with show(); closes on choice, Escape, an outside press or focus leaving. No event reports opening or closing.",
       "members": ["open"]
     },
     {
@@ -39,12 +40,7 @@
     },
     {
       "id": "select.focus",
-      "text": "Opening moves focus into the list, where arrow keys, Home and End move the highlight and Enter or Space chooses. Escape and choosing return focus to the trigger."
-    },
-    {
-      "id": "select.error",
-      "text": "While invalid, the rendered error message replaces the supporting text and is linked to the trigger as its description.",
-      "members": ["error-text"]
+      "text": "In the open list, Home and End move the highlight to the first or last option and Space also chooses an option."
     }
   ],
   "roles": [

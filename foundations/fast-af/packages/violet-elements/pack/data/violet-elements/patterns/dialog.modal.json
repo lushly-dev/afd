@@ -1,0 +1,396 @@
+{
+	"avoidWhen": [
+		{
+			"id": "dialog-modal.avoid-when",
+			"text": "Avoid for non-blocking inspectors, passive status notices, or inline contextual details."
+		}
+	],
+	"customize": [
+		{
+			"id": "dialog-modal.presentation",
+			"text": "Width, padding, backdrop, transitions and action emphasis vary by library."
+		}
+	],
+	"facets": {
+		"behavior": [
+			"keyboard"
+		],
+		"purpose": [
+			"confirmation",
+			"interruption"
+		],
+		"structure": [
+			"overlay"
+		]
+	},
+	"format": 2,
+	"gates": {
+		"action-closes": {
+			"scenario": [
+				{
+					"action": {
+						"focus": "trigger"
+					},
+					"id": "focus-trigger"
+				},
+				{
+					"action": {
+						"click": "trigger"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"name": "Confirm action",
+							"role": "dialog"
+						},
+						"target": "dialog"
+					},
+					"id": "dialog-shown"
+				},
+				{
+					"action": {
+						"click": "cancel"
+					},
+					"id": "click-cancel"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "trigger"
+					},
+					"id": "focus-returned"
+				}
+			],
+			"setup": "closed"
+		},
+		"close-button-closes": {
+			"scenario": [
+				{
+					"action": {
+						"focus": "trigger"
+					},
+					"id": "focus-trigger"
+				},
+				{
+					"action": {
+						"click": "trigger"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"name": "Confirm action",
+							"role": "dialog"
+						},
+						"target": "dialog"
+					},
+					"id": "dialog-shown"
+				},
+				{
+					"action": {
+						"click": "close"
+					},
+					"id": "click-close"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "trigger"
+					},
+					"id": "focus-returned"
+				}
+			],
+			"setup": "closed"
+		},
+		"escape-closes": {
+			"scenario": [
+				{
+					"action": {
+						"focus": "trigger"
+					},
+					"id": "focus-trigger"
+				},
+				{
+					"action": {
+						"click": "trigger"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"name": "Confirm action",
+							"role": "dialog"
+						},
+						"target": "dialog"
+					},
+					"id": "dialog-shown"
+				},
+				{
+					"action": {
+						"press": "Escape"
+					},
+					"id": "esc"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "trigger"
+					},
+					"id": "focus-returned"
+				}
+			],
+			"setup": "closed"
+		},
+		"fits-narrow": {
+			"context": {
+				"viewport": {
+					"height": 844,
+					"width": 390
+				}
+			},
+			"scenario": [
+				{
+					"expect": {
+						"layout": {
+							"minHeight": 80,
+							"minWidth": 200,
+							"noOverflow": true
+						},
+						"target": "dialog"
+					},
+					"id": "narrow-layout"
+				}
+			],
+			"setup": "open"
+		},
+		"focus-moves-inside": {
+			"scenario": [
+				{
+					"action": {
+						"focus": "trigger"
+					},
+					"id": "focus-trigger"
+				},
+				{
+					"action": {
+						"click": "trigger"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"name": "Confirm action",
+							"role": "dialog"
+						},
+						"target": "dialog"
+					},
+					"id": "dialog-shown"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "close"
+					},
+					"id": "close-focused"
+				}
+			],
+			"setup": "closed"
+		},
+		"named-open": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"name": "Confirm action",
+							"role": "dialog"
+						},
+						"target": "dialog"
+					},
+					"id": "check-dialog"
+				}
+			],
+			"setup": "open"
+		},
+		"tab-order": {
+			"scenario": [
+				{
+					"action": {
+						"click": "trigger"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"name": "Confirm action",
+							"role": "dialog"
+						},
+						"target": "dialog"
+					},
+					"id": "dialog-shown"
+				},
+				{
+					"action": {
+						"focus": "close"
+					},
+					"id": "focus-close"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "close"
+					},
+					"id": "at-close"
+				},
+				{
+					"action": {
+						"press": "Tab"
+					},
+					"id": "tab-to-cancel"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "cancel"
+					},
+					"id": "at-cancel"
+				},
+				{
+					"action": {
+						"press": "Tab"
+					},
+					"id": "tab-to-confirm"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "confirm"
+					},
+					"id": "at-confirm"
+				},
+				{
+					"action": {
+						"press": "Shift+Tab"
+					},
+					"id": "shift-tab-to-cancel"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "cancel"
+					},
+					"id": "back-at-cancel"
+				},
+				{
+					"action": {
+						"press": "Shift+Tab"
+					},
+					"id": "shift-tab-to-close"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "close"
+					},
+					"id": "back-at-close"
+				}
+			],
+			"setup": "closed"
+		}
+	},
+	"implementations": [
+		{
+			"kind": "component",
+			"linkage": "instance",
+			"tag": "violet-dialog"
+		}
+	],
+	"keep": [
+		{
+			"gate": "named-open",
+			"id": "dialog-modal.named",
+			"text": "Exposes role dialog named by its visible title when open."
+		},
+		{
+			"gate": "focus-moves-inside",
+			"id": "dialog-modal.focus-in",
+			"text": "Opening moves keyboard focus into the dialog."
+		},
+		{
+			"gate": "tab-order",
+			"id": "dialog-modal.focus-order",
+			"text": "Tab and Shift+Tab move focus between controls inside the open dialog."
+		},
+		{
+			"gate": "escape-closes",
+			"id": "dialog-modal.escape",
+			"text": "Escape closes the dialog and restores trigger focus."
+		},
+		{
+			"gate": "close-button-closes",
+			"id": "dialog-modal.close-btn",
+			"text": "Close button dismisses and restores trigger focus."
+		},
+		{
+			"gate": "action-closes",
+			"id": "dialog-modal.action",
+			"text": "Dismiss action closes and restores trigger focus."
+		},
+		{
+			"gate": "fits-narrow",
+			"id": "dialog-modal.narrow",
+			"text": "Renders at usable modal size within 390 px width without horizontal overflow."
+		}
+	],
+	"pattern": "dialog.modal",
+	"scope": "composition",
+	"setups": {
+		"closed": {
+			"targets": {
+				"cancel": {
+					"name": "Cancel",
+					"role": "button"
+				},
+				"close": {
+					"name": "Close",
+					"role": "button"
+				},
+				"confirm": {
+					"name": "Confirm",
+					"role": "button"
+				},
+				"dialog": {
+					"name": "Confirm action",
+					"role": "dialog"
+				},
+				"trigger": {
+					"name": "Open dialog",
+					"role": "button"
+				}
+			},
+			"text": "Mount a trigger button named \"Open dialog\" that opens a modal dialog titled \"Confirm action\" with a \"Close\" button and \"Cancel\" and \"Confirm\" footer actions that close it."
+		},
+		"open": {
+			"targets": {
+				"dialog": {
+					"name": "Confirm action",
+					"role": "dialog"
+				}
+			},
+			"text": "Mount an initially open modal dialog titled \"Confirm action\" with body text, a \"Close\" button and \"Cancel\" and \"Confirm\" actions."
+		}
+	},
+	"status": "stable",
+	"summary": "Top-layer modal dialog that interrupts the page and restores focus on close.",
+	"useWhen": [
+		{
+			"id": "dialog-modal.use-when",
+			"text": "Use when the user must complete a focused decision or acknowledge a blocking message before returning to the page."
+		}
+	]
+}

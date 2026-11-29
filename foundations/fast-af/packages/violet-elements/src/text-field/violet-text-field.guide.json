@@ -1,6 +1,7 @@
 {
   "tag": "violet-text-field",
   "summary": "Single-line text input with a built-in label and supporting text, for text, search, email, url, password, tel, number or date entry.",
+  "implements": ["field"],
   "usage": [
     {
       "id": "text-field.validation",

@@ -187,10 +187,14 @@ async fn each_page_s_brief_is_smaller_than_its_declarations() {
             .brief_with_budget(json!({ "tags": requested, "detail": "api" }), 96_000)
             .await;
         let (api_used, _) = measured(&api);
-        assert_eq!(
-            data(&api)["omitted"],
-            json!([]),
-            "{page}: the API alone shed something"
+        let api_omitted = data(&api)["omitted"].as_array().unwrap();
+        assert!(
+            api_omitted.iter().all(|entry| {
+                entry["reason"] == "detail"
+                    && entry["pieces"] == json!(["patterns"])
+                    && entry["open"]["command"] == "components-pattern-open"
+            }),
+            "{page}: the API alone shed something other than detail-omitted patterns: {api_omitted:?}"
         );
         eprintln!(
             "fast_af: {page}: {} components, declarations {declarations}, half {target}; brief {used} at the default budget (omitted {}), {whole_used} at 96 000 (omitted {}), api {api_used}",
@@ -215,6 +219,164 @@ async fn each_page_s_brief_is_smaller_than_its_declarations() {
         assert!(
             api_used <= target,
             "{page}: the API alone, {api_used}, is over {target}"
+        );
+    }
+}
+
+/// Criterion 3 comparison (Patterns D1, #2826): compares the 96 000 whole brief, the 40 000
+/// default brief, `detail: "api"`, and a zero-budget-omission non-examples + examples-only split
+/// (at the 96 000 cap) with the committed patterns against the same pack stripped of pattern
+/// records and component `patterns` links.
+#[tokio::test]
+async fn unshed_brief_size_with_and_without_patterns() {
+    let with_patterns = fast_af_host().await;
+
+    let mut stripped = Pack::fast_af();
+    stripped
+        .files
+        .retain(|path, _| !path.starts_with("data/violet-elements/patterns/"));
+    let comp_paths: Vec<String> = stripped
+        .files
+        .keys()
+        .filter(|path| path.starts_with("data/violet-elements/components/"))
+        .cloned()
+        .collect();
+    for path in comp_paths {
+        stripped.edit(&path, |value| {
+            if let Some(obj) = value.as_object_mut() {
+                obj.remove("patterns");
+            }
+        });
+    }
+    stripped.edit("data/violet-elements/library.json", |value| {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("patterns".to_owned(), json!([]));
+        }
+    });
+    stripped.regenerate(LIBRARY);
+    let without_patterns = stripped.host();
+
+    fn budget_omitted(res: &Value) -> Vec<String> {
+        data(res)["omitted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["reason"] == "budget")
+            .map(|entry| {
+                let mut parts: Vec<String> = entry["sections"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                parts.extend(
+                    entry["pieces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
+                parts.join("+")
+            })
+            .collect()
+    }
+
+    for (page, declarations, requested) in pages() {
+        let whole_with = with_patterns
+            .brief_with_budget(json!({ "tags": requested }), 96_000)
+            .await;
+        let whole_without = without_patterns
+            .brief_with_budget(json!({ "tags": requested }), 96_000)
+            .await;
+        let (w_with, _) = measured(&whole_with);
+        let (w_without, _) = measured(&whole_without);
+        let def_with = with_patterns.brief(json!({ "tags": requested })).await;
+        let def_without = without_patterns.brief(json!({ "tags": requested })).await;
+        let (d_with, _) = measured(&def_with);
+        let (d_without, _) = measured(&def_without);
+        let (a_with, _) = measured(
+            &with_patterns
+                .brief_with_budget(json!({ "tags": requested, "detail": "api" }), 96_000)
+                .await,
+        );
+        let (a_without, _) = measured(
+            &without_patterns
+                .brief_with_budget(json!({ "tags": requested, "detail": "api" }), 96_000)
+                .await,
+        );
+        // Also measure the brief without `examples` (fits inside 96k with zero budget shedding
+        // on every page) to give an exact apples-to-apples non-example byte delta.
+        let no_ex_sections = json!([
+            "attributes",
+            "slots",
+            "events",
+            "form",
+            "roles",
+            "usage",
+            "axe",
+            "rules",
+            "patterns"
+        ]);
+        let ne_with = with_patterns
+            .brief_with_budget(
+                json!({ "tags": requested, "sections": no_ex_sections }),
+                96_000,
+            )
+            .await;
+        let ne_without = without_patterns
+            .brief_with_budget(
+                json!({ "tags": requested, "sections": no_ex_sections }),
+                96_000,
+            )
+            .await;
+        let (ne_w, _) = measured(&ne_with);
+        let (ne_wo, _) = measured(&ne_without);
+        assert!(
+            budget_omitted(&ne_with).is_empty(),
+            "{page}: non-example brief with patterns shed: {:?}",
+            budget_omitted(&ne_with)
+        );
+        assert!(
+            budget_omitted(&ne_without).is_empty(),
+            "{page}: non-example brief without patterns shed: {:?}",
+            budget_omitted(&ne_without)
+        );
+        let (ex_w, _) = measured(
+            &with_patterns
+                .brief_with_budget(
+                    json!({ "tags": requested, "sections": ["examples"] }),
+                    96_000,
+                )
+                .await,
+        );
+        let (ex_wo, _) = measured(
+            &without_patterns
+                .brief_with_budget(
+                    json!({ "tags": requested, "sections": ["examples"] }),
+                    96_000,
+                )
+                .await,
+        );
+        eprintln!(
+            "criterion3: {page} (decls {declarations}): \
+             96k without={w_without} (shed {:?}) with={w_with} (shed {:?}); \
+             no-examples unshed without={ne_wo} with={ne_w} (delta {:+} B); \
+             examples-only without={ex_wo} with={ex_w} (delta {:+} B); \
+             40k without={d_without} (shed {:?}) with={d_with} (shed {:?}); \
+             api without={a_without} with={a_with} (delta {:+} B)",
+            budget_omitted(&whole_without),
+            budget_omitted(&whole_with),
+            ne_w as i64 - ne_wo as i64,
+            ex_w as i64 - ex_wo as i64,
+            budget_omitted(&def_without),
+            budget_omitted(&def_with),
+            a_with as i64 - a_without as i64,
+        );
+        assert!(
+            w_with < declarations,
+            "{page}: 96k brief {w_with} >= {declarations}"
         );
     }
 }

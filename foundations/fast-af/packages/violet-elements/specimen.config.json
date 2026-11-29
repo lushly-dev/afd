@@ -5,6 +5,7 @@
   "manifest": "custom-elements.json",
   "guides": ["src/**/*.guide.json"],
   "guideSources": ["specimen/guides.mjs"],
+  "patterns": ["specimens/patterns/*/pattern.json"],
   "test": { "settledAccessibility": true, "workers": 4 },
   "pack": {
     "library": "violet-elements",
