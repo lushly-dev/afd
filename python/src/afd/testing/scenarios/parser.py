@@ -23,7 +23,6 @@ from afd.testing.scenarios.types import (
     StepScope,
     Verification,
     find_expectation_problems,
-    matcher_problem,
 )
 
 # ============================================================================
@@ -381,7 +380,6 @@ def _parse_expectation(
 
     # Parse error block
     error: dict[str, Any] | None = None
-    suggestion_problem: str | None = None
     raw_error = raw.get("error")
     if isinstance(raw_error, dict):
         error = {
@@ -390,14 +388,10 @@ def _parse_expectation(
             if isinstance(raw_error.get("message"), str)
             else None,
         }
-        # A string the suggestion must contain, or a matcher, as the TypeScript runner reads it.
+        # A string the suggestion must contain, or a matcher, as the TypeScript runner reads it;
+        # find_expectation_problems below judges it.
         suggestion = raw_error.get("suggestion")
-        suggestion_problem = (
-            None
-            if suggestion is None or isinstance(suggestion, str)
-            else matcher_problem(suggestion, f"{field}.error.suggestion")
-        )
-        if suggestion is not None and suggestion_problem is None:
+        if suggestion is not None:
             error["suggestion"] = suggestion
         # The recovery fields to check; find_expectation_problems below judges them.
         recovery = raw_error.get("recovery")
@@ -433,8 +427,6 @@ def _parse_expectation(
     # Every problem is reported, in the TypeScript runner's order: data, then the recovery, then
     # the suggestion.
     problems = find_expectation_problems(expectation)
-    if suggestion_problem:
-        problems.append(suggestion_problem)
     if problems:
         return ParseError(
             success=False,

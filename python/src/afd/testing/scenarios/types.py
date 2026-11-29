@@ -8,12 +8,13 @@ a sequence of commands with expected outcomes.
 from __future__ import annotations
 
 import math
-import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
 from afd.core.actor import Actor, ActorKind
+from afd.testing.scenarios.js_regex import compile_js_regex
 
 StepActor = Actor | ActorKind
 """Step-level principal override: shorthand ``ActorKind`` or a full :class:`Actor`."""
@@ -471,6 +472,27 @@ _MATCHER_KEYS = frozenset(
     ]
 )
 
+# The TypeScript runner's matcher keys, in its order. Python's ``not_exists`` alias is not among
+# them, so inside a recovery assertion, which both runners must read alike, it names a field.
+TS_MATCHER_KEYS: tuple[str, ...] = (
+    "equals",
+    "contains",
+    "matches",
+    "exists",
+    "notExists",
+    "length",
+    "minLength",
+    "maxLength",
+    "includes",
+    "containsMatch",
+    "containsAll",
+    "notContainsMatch",
+    "every",
+    "gte",
+    "lte",
+    "between",
+)
+
 
 class InvalidExpectationError(ValueError):
     """Raised when a scenario expectation is malformed (for example a matcher
@@ -502,17 +524,23 @@ def is_assertion_matcher(value: Any, path: str = "value") -> bool:
     Mixing matcher keys with other keys raises ``ValueError`` so typos or
     ambiguous assertions are never silently ignored.
     """
+    return is_matcher_with(value, path, _MATCHER_KEYS)
+
+
+def is_matcher_with(value: Any, path: str, keys: Collection[str]) -> bool:
+    """:func:`is_assertion_matcher` with ``keys`` as the matcher keys: :data:`TS_MATCHER_KEYS`
+    reads a recovery assertion as the TypeScript runner does, worded in its key order."""
     if not isinstance(value, dict):
         return False
-    keys = list(value.keys())
-    other_keys = [key for key in keys if key not in _MATCHER_KEYS]
-    if len(other_keys) == len(keys):
+    names = list(value.keys())
+    other_keys = [key for key in names if key not in keys]
+    if len(other_keys) == len(names):
         return False
     if other_keys:
-        matcher_keys = [key for key in keys if key in _MATCHER_KEYS]
+        matcher_keys = [key for key in names if key in keys]
         matcher_verb = "is a matcher key" if len(matcher_keys) == 1 else "are matcher keys"
         other_verb = "is" if len(other_keys) == 1 else "are"
-        allowed = ", ".join(sorted(_MATCHER_KEYS))
+        allowed = ", ".join(keys if isinstance(keys, tuple) else sorted(keys))
         raise ValueError(
             f"Invalid assertion at {path}: {_quote_list(matcher_keys)} {matcher_verb} "
             f"but {_quote_list(other_keys)} {other_verb} not. "
@@ -529,11 +557,8 @@ def _matcher_value_problem(key: str, value: Any) -> str | None:
     if key == "matches":
         if not isinstance(value, str):
             return "expects a regular expression string"
-        try:
-            re.compile(value)
-        except re.error:
-            return "is not a valid regular expression"
-        return None
+        # A JavaScript regular expression, as the TypeScript runner reads it (js_regex.py).
+        return compile_js_regex(value)[1]
     if key in ("exists", "notExists", "not_exists"):
         return None if isinstance(value, bool) else "expects true or false"
     if key in ("length", "minLength", "maxLength"):
@@ -541,7 +566,8 @@ def _matcher_value_problem(key: str, value: Any) -> str | None:
         ok = _is_finite_number(value) and float(value).is_integer() and value >= 0
         return None if ok else "expects a non-negative integer"
     if key == "containsAll":
-        return None if isinstance(value, list) else "expects an array of sub-expectations"
+        # Worded as TypeScript words it.
+        return None if isinstance(value, list) else "expects an array of expectations"
     if key in ("gte", "lte"):
         return None if _is_finite_number(value) else "expects a number"
     if key == "between":
@@ -556,14 +582,21 @@ def _matcher_value_problem(key: str, value: Any) -> str | None:
     return None  # equals, includes, containsMatch, notContainsMatch, every take any value
 
 
-def _collect_problems(expected: dict[str, Any], base_path: str, problems: list[str]) -> None:
+def _collect_problems(
+    expected: dict[str, Any],
+    base_path: str,
+    problems: list[str],
+    keys: Collection[str] = _MATCHER_KEYS,
+) -> None:
     for key, value in expected.items():
-        _collect_value_problems(value, f"{base_path}.{key}", problems)
+        _collect_value_problems(value, f"{base_path}.{key}", problems, keys)
 
 
-def _collect_value_problems(value: Any, path: str, problems: list[str]) -> None:
+def _collect_value_problems(
+    value: Any, path: str, problems: list[str], keys: Collection[str] = _MATCHER_KEYS
+) -> None:
     try:
-        matcher = is_assertion_matcher(value, path)
+        matcher = is_matcher_with(value, path, keys)
     except ValueError as exc:
         problems.append(str(exc))
         return
@@ -573,78 +606,16 @@ def _collect_value_problems(value: Any, path: str, problems: list[str]) -> None:
             if problem:
                 problems.append(f"Invalid assertion at {path}: '{matcher_key}' {problem}")
             elif matcher_key in ("containsMatch", "notContainsMatch", "every"):
-                _collect_value_problems(matcher_value, f"{path}.{matcher_key}", problems)
+                _collect_value_problems(matcher_value, f"{path}.{matcher_key}", problems, keys)
             elif matcher_key == "containsAll" and isinstance(matcher_value, list):
                 for index, item in enumerate(matcher_value):
-                    _collect_value_problems(item, f"{path}.containsAll[{index}]", problems)
+                    _collect_value_problems(item, f"{path}.containsAll[{index}]", problems, keys)
     elif isinstance(value, list):
         # Items of an array that holds objects are evaluated item by item, so check them too.
         for index, item in enumerate(value):
-            _collect_value_problems(item, f"{path}[{index}]", problems)
+            _collect_value_problems(item, f"{path}[{index}]", problems, keys)
     elif isinstance(value, dict):
-        _collect_problems(value, path, problems)
-
-
-# The TypeScript runner's matcher keys, in its order: recovery problems are worded as it words
-# them, and Python's ``not_exists`` alias is not among them.
-_TS_MATCHER_KEYS = (
-    "equals",
-    "contains",
-    "matches",
-    "exists",
-    "notExists",
-    "length",
-    "minLength",
-    "maxLength",
-    "includes",
-    "containsMatch",
-    "containsAll",
-    "notContainsMatch",
-    "every",
-    "gte",
-    "lte",
-    "between",
-)
-
-
-def _collect_recovery_problems(value: Any, path: str, problems: list[str]) -> None:
-    """Problems in one recovery assertion, as the TypeScript runner's ``collectValueProblems``
-    finds and words them. Python's ``not_exists`` alias is refused: to the TypeScript runner it
-    is a field name, so a recovery assertion using it would mean different things in the two."""
-    if isinstance(value, list):
-        for index, item in enumerate(value):
-            _collect_recovery_problems(item, f"{path}[{index}]", problems)
-        return
-    if not isinstance(value, dict):
-        return
-    matcher_keys = [key for key in value if key in _TS_MATCHER_KEYS]
-    others = [key for key in value if key not in _TS_MATCHER_KEYS]
-    if matcher_keys and others:
-        problems.append(
-            f"Invalid assertion at {path}: {_quote_list(matcher_keys)} "
-            f"{'is a matcher key' if len(matcher_keys) == 1 else 'are matcher keys'} but "
-            f"{_quote_list(others)} {'is' if len(others) == 1 else 'are'} not. "
-            f"Use only matcher keys ({', '.join(_TS_MATCHER_KEYS)}), or nest field assertions "
-            "in their own object. To compare against a literal object, use { equals: ... }."
-        )
-    elif matcher_keys:
-        for key, matcher_value in value.items():
-            problem = _matcher_value_problem(key, matcher_value)
-            if problem:
-                problems.append(f"Invalid assertion at {path}: '{key}' {problem}")
-            elif key in ("containsMatch", "notContainsMatch", "every"):
-                _collect_recovery_problems(matcher_value, f"{path}.{key}", problems)
-            elif key == "containsAll" and isinstance(matcher_value, list):
-                for index, item in enumerate(matcher_value):
-                    _collect_recovery_problems(item, f"{path}.containsAll[{index}]", problems)
-    elif "not_exists" in value:
-        problems.append(
-            f"Invalid assertion at {path}: 'not_exists' is a field name to the TypeScript runner; "
-            "use 'notExists'"
-        )
-    else:
-        for key, item in value.items():
-            _collect_recovery_problems(item, f"{path}.{key}", problems)
+        _collect_problems(value, path, problems, keys)
 
 
 def find_expectation_problems(expectation: Expectation) -> list[str]:
@@ -662,44 +633,21 @@ def find_expectation_problems(expectation: Expectation) -> list[str]:
     recovery = expectation.error.get("recovery") if expectation.error else None
     if recovery is not None:
         if isinstance(recovery, dict):
-            # The top of a recovery holds its fields, never a matcher, as in TypeScript.
-            for key, item in recovery.items():
-                _collect_recovery_problems(item, f"error.recovery.{key}", problems)
+            # The top of a recovery holds its fields, never a matcher, and its matcher keys are
+            # the TypeScript runner's, so both runners read a recovery assertion alike.
+            _collect_problems(recovery, "error.recovery", problems, TS_MATCHER_KEYS)
         else:
             problems.append("'error.recovery' must be an object of the recovery fields to check")
     suggestion = expectation.error.get("suggestion") if expectation.error else None
     if suggestion is not None and not isinstance(suggestion, str):
         before = len(problems)
-        _collect_problems({"suggestion": suggestion}, "error", problems)
-        if len(problems) == before and not is_assertion_matcher(suggestion):
+        # With the TypeScript runner's matcher keys, so both runners read a suggestion alike.
+        _collect_problems({"suggestion": suggestion}, "error", problems, TS_MATCHER_KEYS)
+        if len(problems) == before and not is_matcher_with(
+            suggestion, "error.suggestion", TS_MATCHER_KEYS
+        ):
             problems.append("'error.suggestion' must be a string or a matcher object")
     return problems
-
-
-def matcher_problem(value: Any, path: str) -> str | None:
-    """Why ``value`` is not a well-formed matcher object, or None when it is.
-
-    As in the TypeScript runner, every key must be a matcher key (a typo such as ``matchs``
-    beside a real matcher is refused, never ignored), and each value must suit its matcher.
-    """
-    if not isinstance(value, dict) or not value:
-        return f"'{path}' must be a string or a matcher object such as {{contains: ...}}"
-    others = sorted(set(value) - _MATCHER_KEYS)
-    if others and len(others) == len(value):
-        return (
-            f"'{path}' has no matcher keys ({', '.join(repr(k) for k in others)}); use a string "
-            f"or matcher keys ({', '.join(sorted(_MATCHER_KEYS))})"
-        )
-    if others:
-        return (
-            f"'{path}' mixes matcher keys with {', '.join(repr(k) for k in others)}; use only "
-            f"matcher keys ({', '.join(sorted(_MATCHER_KEYS))})"
-        )
-    for key, matcher_value in value.items():
-        problem = _matcher_value_problem(key, matcher_value)
-        if problem:
-            return f"'{path}.{key}' {problem}"
-    return None
 
 
 def is_scenario(value: Any) -> bool:

@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import dataclasses
 import inspect
+import json
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -144,18 +146,83 @@ def _format_value(value: Any) -> str:
 
 def _format_value_as_typescript(value: Any) -> str:
     """``value`` as the TypeScript runner's ``formatValue`` prints it, for a message both
-    runners word alike: compact JSON, cut at 60 characters, and a string cut at 40."""
-    import json
-
+    runners word alike: compact JSON, cut at 60 characters, a string cut at 40, and every number
+    as JavaScript prints it (``1`` for ``1.0``)."""
     if value is None:
         return "null"
     if isinstance(value, str):
         return f'"{value[:40]}..."' if len(value) > 40 else f'"{value}"'
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return _js_number(value)  # String(value): NaN and Infinity stay as they are
     try:
-        text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
-    except (TypeError, ValueError):
+        text = _js_json(value)
+    except (TypeError, ValueError, RecursionError):
         return "[object]"
     return text[:60] + "..." if isinstance(value, (dict, list)) and len(text) > 60 else text
+
+
+def _js_json(value: Any) -> str:
+    """``JSON.stringify(value)`` for a JSON-shaped value: compact, numbers as JavaScript prints
+    them, and a number that is not finite as ``null``."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        text = _js_number(value)
+        return "null" if text in ("NaN", "Infinity", "-Infinity") else text
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_js_json(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                f"{json.dumps(str(key), ensure_ascii=False)}:{_js_json(item)}"
+                for key, item in value.items()
+            )
+            + "}"
+        )
+    raise TypeError(f"not JSON: {type(value).__name__}")
+
+
+def _js_number(value: int | float) -> str:
+    """``String(value)`` in JavaScript, where every number is a double: ``1.0`` prints ``1``,
+    ``1e21`` prints ``1e+21`` and ``1.5e-7`` prints ``1.5e-7`` (ECMAScript Number::toString)."""
+    try:
+        number = float(value)
+    except OverflowError:
+        number = math.inf if value > 0 else -math.inf
+    if math.isnan(number):
+        return "NaN"
+    if math.isinf(number):
+        return "Infinity" if number > 0 else "-Infinity"
+    if number == 0:
+        return "0"  # -0 too
+    sign = "-" if number < 0 else ""
+    # repr gives the shortest digits that round-trip, as JavaScript chooses them. Read them from
+    # the text, not with decimal arithmetic, which would follow the caller's decimal context.
+    mantissa_text, _, exponent_text = repr(abs(number)).partition("e")
+    whole, _, fraction = mantissa_text.partition(".")
+    all_digits = whole + fraction
+    stripped = all_digits.lstrip("0")
+    leading_zeros = len(all_digits) - len(stripped)
+    digits = stripped.rstrip("0")
+    k = len(digits)
+    # The value is 0.<digits> x 10^n.
+    n = len(whole) - leading_zeros + (int(exponent_text) if exponent_text else 0)
+    if k <= n <= 21:
+        return sign + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * -n + digits
+    exponent = n - 1
+    mantissa = digits if k == 1 else f"{digits[0]}.{digits[1:]}"
+    return f"{sign}{mantissa}e{'+' if exponent >= 0 else '-'}{abs(exponent)}"
 
 
 _TEST_ACTOR = Actor(kind="test")
