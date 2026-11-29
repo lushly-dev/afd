@@ -29,6 +29,8 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Any, TypeVar, cast
 
+from afd.core.secret_scope import Scope, current, deeper, entered
+
 _Next = TypeVar("_Next", bound=Callable[..., Any])
 
 
@@ -44,6 +46,7 @@ class RunningCommand:
         "idempotency_reserved",
         "mutation",
         "open",
+        "scope",
         "secret",
     )
 
@@ -61,6 +64,8 @@ class RunningCommand:
         self.has_key = False
         self.idempotency_reserved = False
         self.open = True
+        # The secret scope its chain runs in, taken again by each continuation (#2891).
+        self.scope: Scope = ()
 
 
 # Each engine-built continuation, by identity, to its dispatch's entry. Weak, so a continuation
@@ -164,16 +169,23 @@ class CommandDispatch:
         if not self._entry.open:
             raise RuntimeError("Cannot bind a continuation to a closed dispatch")
 
+        # The secret scope it is bound in (an engine binds inside `run_off_tape`), or the deeper
+        # one a journal in the chain opened for this dispatch since, taken again when it runs, so a
+        # middleware that moves the chain to another thread keeps it (#2891).
+        scope = current()
+        entry = self._entry
         bound: Callable[..., Any]
         if inspect.iscoroutinefunction(next_fn):
 
             async def bound(*args: Any, **kwargs: Any) -> Any:
-                return await next_fn(*args, **kwargs)
+                with entered(deeper(scope, entry.scope)):
+                    return await next_fn(*args, **kwargs)
 
         else:
 
             def bound(*args: Any, **kwargs: Any) -> Any:
-                return next_fn(*args, **kwargs)
+                with entered(deeper(scope, entry.scope)):
+                    return next_fn(*args, **kwargs)
 
         bind_continuation(bound, self._entry)
         return cast(_Next, bound)

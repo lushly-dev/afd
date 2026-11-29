@@ -94,6 +94,16 @@ never changes the clock or random source that a concurrent call on the same cont
 so a secret call's values reach no sibling's tape. Where an implementation cannot tell whose read a
 value is (Python, on a thread that carries no context variables), the read takes neither call's
 sources and every recording running on the context is marked `truncated`.
+The engine keeps every call to a `secret` command off its recording parents' tapes itself, with or
+without a recorder in its own chain, and a parent's tape refuses a read taken inside a secret call
+nested below it, whatever source the read came through (a host's own source wrapping a recording
+one), except a read a handler takes on a thread that carries no context variables (Python), or
+where `AsyncLocalStorage` is missing (a browser) or a callback loses its store (TypeScript). A
+recorder of that very call, put on by another recorder in its chain, keeps its tape whole: those
+reads are the secret call's own, for `redact` to drop. While a secret call runs, a read in the
+dispatch of a recorded call it runs inside (work that call started before it, such as a worker)
+cannot be told apart from the secret call's own: it reaches no tape, and that recording is marked
+`truncated`.
 The flag
 covers the call itself: a value it returns that a later pipeline step or a calling handler passes
 on is that command's input, recorded unless it too is `secret` or redacted. The default `filter`

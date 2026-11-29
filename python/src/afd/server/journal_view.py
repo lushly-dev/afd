@@ -34,9 +34,17 @@ from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import Any, TypeVar
 
+from afd.core import secret_scope
 from afd.core.clock import system_clock, system_random
 
 _T = TypeVar("_T")
+
+
+async def in_secret_scope(next_fn: Callable[[], Awaitable[_T]]) -> _T:
+    """Run ``next_fn`` in a new secret scope nested in the current one (``afd.core.secret_scope``)."""
+    with secret_scope.nested():
+        return await next_fn()
+
 
 # Each router to the step whose source the current dispatch reads through it. Never mutated: a
 # step sets a new mapping and resets it when it leaves.
@@ -58,13 +66,15 @@ class _Step:
     each router and the step it is nested in there, and what to do when a read it may have missed
     happens on a thread without context variables."""
 
-    __slots__ = ("missed", "parents", "sources", "thread")
+    __slots__ = ("missed", "off_tape", "parents", "sources", "thread")
 
-    def __init__(self, missed: Callable[[], None] | None) -> None:
+    def __init__(self, missed: Callable[[], None] | None, off_tape: bool = False) -> None:
         self.thread = threading.get_ident()
         self.sources: dict[_SourceRouter, Any] = {}
         self.parents: dict[_SourceRouter, _Step | None] = {}
         self.missed = missed
+        # A step that keeps its call off tape: a read through it must reach no recording.
+        self.off_tape = off_tape
 
 
 class _SourceRouter:
@@ -89,11 +99,23 @@ class _SourceRouter:
     def _step(self, *, mark: bool) -> _Step | None:
         """The step whose source the current reader gets, or ``None`` for the context's own."""
         step = _VIEWS.get().get(self)
-        if step is not None:
-            return step
         here = threading.get_ident()
-        with _LOCK:
-            steps = list(object.__getattribute__(self, "steps"))
+        live: list[_Step] = object.__getattribute__(self, "steps")
+        steps: list[_Step] = []
+        if live:
+            with _LOCK:
+                steps = list(live)
+        if step is not None:
+            # Work this dispatch started before an off-tape call inside it (a worker, a queue)
+            # reads in this dispatch's view, and may be reading for that call: whose read it is
+            # cannot be told, so it reaches no tape, and this step's tape says it may be missing
+            # one (#2891, as `packages/server/src/journal-view.ts` does).
+            for other in steps:
+                if other.off_tape and _within(self, other, step):
+                    if mark and step.missed is not None:
+                        step.missed()
+                    return other
+            return step
         # No step, or a sibling on a thread a step runs on: the context's own.
         if not steps or any(running.thread == here for running in steps):
             return None
@@ -136,6 +158,18 @@ class _SourceRouter:
 
     def __repr__(self) -> str:
         return f"<dispatch view of {self.source()!r}>"
+
+
+def _within(router: _SourceRouter, step: _Step, ancestor: _Step) -> bool:
+    """Whether ``step`` runs inside ``ancestor``'s dispatch on ``router``, at any depth."""
+    seen: set[int] = set()
+    at = step.parents.get(router)
+    while at is not None and id(at) not in seen:
+        if at is ancestor:
+            return True
+        seen.add(id(at))
+        at = at.parents.get(router)
+    return False
 
 
 def _innermost(router: _SourceRouter, steps: list[_Step]) -> _Step | None:
@@ -213,12 +247,15 @@ async def run_with_sources(
     *,
     missed: Callable[[], None] | None = None,
     required: bool = True,
+    off_tape: bool = False,
 ) -> _T:
     """Run ``next_fn`` with ``context.clock`` and ``context.random`` (the keys of ``sources``)
     reading the given sources, for this dispatch only. ``missed`` is called when a read on a thread
     without context variables may have been this dispatch's. With ``required=False``, a context
-    that takes no router (``None``, frozen) runs ``next_fn`` as it is."""
-    step = _Step(missed)
+    that takes no router (``None``, frozen) runs ``next_fn`` as it is. ``off_tape`` says the step
+    keeps a secret call off every tape: work an enclosing dispatch started reads through it while
+    it runs."""
+    step = _Step(missed, off_tape)
     routers: list[_SourceRouter] = []
     view = dict(_VIEWS.get())
     try:

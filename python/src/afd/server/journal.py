@@ -52,10 +52,16 @@ from afd.core.output_budget import (
     normalize_ask_option,
 )
 from afd.core.result import CommandResult, coerce_command_result, execution_failure
-from afd.core.running_command import running_command_secret
+from afd.core.running_command import (
+    RunningCommand,
+    running_command_entry,
+    running_command_secret,
+)
+from afd.core.secret_scope import current as secret_scope
+from afd.core.secret_scope import reaches
 from afd.core.wire import to_wire
 from afd.server.context_fields import JOURNALED_CONTEXT_FIELDS
-from afd.server.journal_view import dispatch_source, run_with_sources
+from afd.server.journal_view import dispatch_source, in_secret_scope, run_with_sources
 
 __all__ = [
     "MAX_JOURNAL_CONTEXT_BYTES",
@@ -136,12 +142,20 @@ def _untaped_random(random: RandomSource) -> RandomSource:
 
 
 class _RecordingClock:
-    """Passes readings through and writes them to the tape."""
+    """Passes readings through and writes them to the tape. ``dispatch`` is the engine's entry of
+    the call it records, or ``None`` outside one."""
 
-    def __init__(self, inner: Clock, keep: Callable[[list[float], float], None], tape: JournalTape):
+    def __init__(
+        self,
+        inner: Clock,
+        keep: Callable[[list[float], float], None],
+        tape: JournalTape,
+        dispatch: RunningCommand | None = None,
+    ):
         self.inner = inner
         self._keep = keep
         self.tape = tape
+        self.dispatch = dispatch
 
     def now(self) -> float:
         value = self.inner.now()
@@ -153,11 +167,16 @@ class _RecordingRandom:
     """Passes values through and writes them to the tape."""
 
     def __init__(
-        self, inner: RandomSource, keep: Callable[[list[float], float], None], tape: JournalTape
+        self,
+        inner: RandomSource,
+        keep: Callable[[list[float], float], None],
+        tape: JournalTape,
+        dispatch: RunningCommand | None = None,
     ):
         self.inner = inner
         self._keep = keep
         self.tape = tape
+        self.dispatch = dispatch
         self.seed = getattr(inner, "seed", None)
 
     def next(self) -> float:
@@ -193,19 +212,31 @@ def _tapes(source: Any) -> list[JournalTape]:
     return tapes
 
 
-async def _off_tape(context: Any, next_fn: Callable[[], Awaitable[_T]]) -> _T:
+async def _off_tape(
+    context: Any,
+    next_fn: Callable[[], Awaitable[_T]],
+    dispatch: RunningCommand | None = None,
+) -> _T:
     """Run ``next_fn`` off every tape.
 
     A call the journal leaves unrecorded because it may carry a secret reads the clock and
     random source a recording parent wrapped, which would put the values that built the secret
     on the parent's tape. The tape of every recording layer around it is marked ``truncated``
-    instead, so their replays say they cannot restore every value.
+    instead, so their replays say they cannot restore every value. It runs in a new secret scope,
+    so a read that still reaches a parent's recorder (through a source of the host's own wrapping
+    a recording one) is refused there.
 
     It reads and sets the sources of this dispatch only (:mod:`afd.server.journal_view`), so a
-    concurrent call on the same context object keeps its own (#2703).
+    concurrent call on the same context object keeps its own (#2703). ``dispatch`` is the engine's
+    entry of the call: a recorder of that very call, put on by another journal in its chain after
+    the call went off tape, keeps its tape (#2891).
     """
     clock = dispatch_source(context, "clock")
     random = dispatch_source(context, "random")
+    if dispatch is not None and _records_only(clock, dispatch) and _records_only(random, dispatch):
+        # Every recorder around it records this very call, which went off its parents' tapes
+        # before they started: those reads are the call's own, for `redact` to drop.
+        return await next_fn()
     tapes = [*_tapes(clock), *_tapes(random)]
     for tape in tapes:
         tape.truncated = True
@@ -216,7 +247,33 @@ async def _off_tape(context: Any, next_fn: Callable[[], Awaitable[_T]]) -> _T:
         "clock": _untaped(clock) if clock is not None else None,
         "random": _untaped_random(random) if random is not None else None,
     }
-    return await run_with_sources(context, sources, next_fn, required=bool(tapes))
+
+    async def run() -> _T:
+        # Kept on the dispatch's entry too, so each continuation its engine built takes this scope
+        # again after a middleware moved the chain to a thread without context variables.
+        saved = dispatch.scope if dispatch is not None else ()
+        if dispatch is not None:
+            dispatch.scope = secret_scope()
+        try:
+            return await run_with_sources(
+                context, sources, next_fn, required=bool(tapes), off_tape=True
+            )
+        finally:
+            if dispatch is not None:
+                dispatch.scope = saved
+
+    return await in_secret_scope(run)
+
+
+def _records_only(source: Any, dispatch: RunningCommand) -> bool:
+    """Whether ``source`` has a recorder around it and every one records ``dispatch``."""
+    found = False
+    while isinstance(source, (_RecordingClock, _RecordingRandom)):
+        if source.dispatch is not dispatch:
+            return False
+        found = True
+        source = source.inner
+    return found
 
 
 async def run_off_tape(context: Any, next_fn: Callable[[], Awaitable[_T]]) -> _T:
@@ -430,15 +487,18 @@ def create_journal_middleware(
         # filter alone never admits it (`spec/journal.md`). Outside the engine the declaration
         # cannot be read, so no call is recorded without `redact`.
         secret = running_command_secret(context, next_fn)
+        dispatch = running_command_entry(context, next_fn)
         if secret is not False and redactor is None:
-            return await _off_tape(context, next_fn)
+            return await _off_tape(context, next_fn, dispatch)
         if secret is True:
             # A secret call recorded or skipped by `filter` reads off its parent's tape too: its
             # own recording, if any, keeps its reads on its own entry, for `redact` to drop.
             return await _off_tape(
-                context, lambda: record_call(command_name, input, context, next_fn, secret)
+                context,
+                lambda: record_call(command_name, input, context, next_fn, secret, dispatch),
+                dispatch,
             )
-        return await record_call(command_name, input, context, next_fn, secret)
+        return await record_call(command_name, input, context, next_fn, secret, dispatch)
 
     async def record_call(
         command_name: str,
@@ -446,6 +506,7 @@ def create_journal_middleware(
         context: CommandContext,
         next_fn: NextFn,
         secret: bool | None,
+        dispatch: RunningCommand | None,
     ) -> CommandResult[Any]:
         if not accept(command_name):
             return await next_fn()
@@ -454,18 +515,25 @@ def create_journal_middleware(
         clock: Clock = dispatch_source(context, "clock") or system_clock
         random: RandomSource = dispatch_source(context, "random") or system_random
         tape = JournalTape()
+        # The secret scope this call started in: a read from a secret call nested below it never
+        # reaches this tape, through whatever source it came (#2891).
+        scope = secret_scope()
 
         def keep(values: list[float], value: float) -> None:
-            if len(values) < max_tape_reads:
+            if not reaches(scope):
+                tape.truncated = True
+            elif len(values) < max_tape_reads:
                 values.append(value)
             else:
                 tape.truncated = True
 
         # The same context object reaches the handler, so giving this dispatch recording sources on
         # it records what the handler reads, and only this dispatch's reads.
+        # `dispatch` is the engine's entry of the call: an off-tape step of that same call
+        # leaves this tape be.
         recording = {
-            "clock": _RecordingClock(clock, keep, tape),
-            "random": _RecordingRandom(random, keep, tape),
+            "clock": _RecordingClock(clock, keep, tape, dispatch),
+            "random": _RecordingRandom(random, keep, tape, dispatch),
         }
 
         # This journal's own timing reads the clock under any outer journal's recorder.

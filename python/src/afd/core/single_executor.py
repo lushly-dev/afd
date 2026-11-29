@@ -33,10 +33,11 @@ import copy
 import inspect
 import logging
 import math
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from afd.core.actor import ContextDefaults, actor_kind_of, with_context_defaults
 from afd.core.clock import system_clock
@@ -73,6 +74,9 @@ from afd.core.result import (
     failure,
 )
 from afd.core.running_command import bind_continuation, open_running_command
+from afd.core.secret_scope import current as current_scope
+from afd.core.secret_scope import deeper as deeper_scope
+from afd.core.secret_scope import entered as entered_scope
 from afd.core.similarity import find_similar_tools, truncate_name
 
 if TYPE_CHECKING:
@@ -395,6 +399,14 @@ def _internal_error(
 ) -> CommandResult[Any]:
     logger.error("Command '%s' raised an unhandled exception", command_name, exc_info=exc)
     return execution_failure(exc, dev_mode)
+
+
+def _off_tape_runner() -> Callable[[Any, Callable[[], Awaitable[Any]]], Awaitable[Any]] | None:
+    """``afd.server.journal.run_off_tape``, or ``None`` while that module was never imported: only
+    its journal records, so until then no recording parent can be on a context."""
+    journal = sys.modules.get("afd.server.journal")
+    runner = getattr(journal, "run_off_tape", None) if journal is not None else None
+    return cast("Callable[[Any, Callable[[], Awaitable[Any]]], Awaitable[Any]] | None", runner)
 
 
 async def _run_chain_with_deadline(
@@ -849,6 +861,10 @@ async def _execute_command_inner(
     with scope as admission_record:
 
         async def run_handler() -> Any:
+            with entered_scope(running.scope):
+                return await handle()
+
+        async def handle() -> Any:
             if _is_aborted():
                 return _cancelled_before_start(name)
             if config.check_admission is not None:
@@ -912,8 +928,10 @@ async def _execute_command_inner(
             current_mw: Any, nxt: Callable[[], Awaitable[Any]]
         ) -> Callable[[], Awaitable[Any]]:
             async def call() -> Any:
-                outcome = current_mw(name, data, exec_context, nxt)
-                return await outcome if inspect.isawaitable(outcome) else outcome
+                # The dispatch's secret scope again, where a middleware moved the chain (#2891).
+                with entered_scope(running.scope):
+                    outcome = current_mw(name, data, exec_context, nxt)
+                    return await outcome if inspect.isawaitable(outcome) else outcome
 
             bind_continuation(call, running)
             return call
@@ -925,8 +943,10 @@ async def _execute_command_inner(
 
         # When the call's chain and its deadline start, on the step's clock (S7's lease).
         chain_started = step.clock.now() if step is not None else 0
-        try:
-            raw_result, raised_exc = await _run_chain_with_deadline(
+
+        async def run_chain() -> tuple[Any, Exception | None]:
+            running.scope = deeper_scope(running.scope, current_scope())
+            return await _run_chain_with_deadline(
                 name,
                 exec_context,
                 next_fn,
@@ -934,6 +954,14 @@ async def _execute_command_inner(
                 dev_mode=config.dev_mode,
                 logger=config.logger,
                 step_reserved=lambda: running.idempotency_reserved,
+            )
+
+        try:
+            # A command declaring `secret` reads off every recording parent's tape, with or without
+            # a journal in this chain (spec/journal.md, #2891), as Rust's registry runs it.
+            off_tape = _off_tape_runner() if running.secret else None
+            raw_result, raised_exc = await (
+                off_tape(exec_context, run_chain) if off_tape else run_chain()
             )
         finally:
             running.open = False
