@@ -31,7 +31,7 @@ explains why the hybrid exists and records the owner's decisions it follows.
 | | TypeScript (`createMcpServer`, `createMcpHandler`) | Python (`create_server`, `ServerConfig`) | Rust (`McpServer`, `server` feature) | C++ |
 | --- | --- | --- | --- | --- |
 | Strategy | `toolStrategy: 'individual' \| 'grouped' \| 'lazy' \| 'hybrid'` | `tool_strategy: Literal["individual", "grouped", "lazy", "hybrid"]` | `with_tool_strategy(ToolStrategy::Individual \| Grouped \| Lazy \| Hybrid)` | `StdioServerOptions::tool_strategy`: `ToolStrategy::individual \| grouped \| lazy \| hybrid` |
-| Default | `grouped` | `grouped` | `Grouped` | `grouped` |
+| Default | `individual` | `individual` | `Individual` | `individual` |
 | Group name | `groupByFn` | `group_by` | `with_group_by` | `StdioServerOptions::group_by` |
 | Contexts | `contexts` | `contexts` | `with_contexts` | `StdioServerOptions::contexts`, after `register_context_commands` |
 | Bootstrap tools | `bootstrap: true` (default `false`) | `bootstrap=True` (default `False`) | `register_bootstrap_commands` on the registry | `register_bootstrap_commands` on the registry |
@@ -39,6 +39,25 @@ explains why the hybrid exists and records the owner's decisions it follows.
 | Hybrid first-class set | `firstClassTools` | `first_class_tools` | `with_first_class_tools` | `StdioServerOptions::first_class_tools` |
 
 C++'s `afd::mcp_stdio` serves all four strategies.
+
+### Choosing a strategy
+
+The default is `individual` in every language, decided in
+[#2632](https://github.com/lushly-dev/afd/issues/2632) on 2026-11-29 from the measurements in
+[`tool-strategy-default-measurements.md`](../docs/features/proposed/mcp-client-features/tool-strategy-default-measurements.md).
+Under a client's tool search, the model loads only the command schemas a task needs, and
+`individual` used 19% to 46% less session input than `grouped` on every multi-task session
+measured, with no meta-tool fallback.
+
+- **`grouped` is an explicit opt-in.** A server that wants one tool per group in its list MUST set
+  the strategy to `grouped`; the list is unchanged from before #2632. Grouped calls run under every
+  strategy ([Routing](#routing)), so moving the default changed the list and, in one case, a call:
+  a name that is both an exposed command's and a group's runs the command outside `grouped`, where
+  the grouped default ran the group's action. Under tool search a lookup loads the whole
+  group, and a group whose `params.anyOf` is over budget hides its actions' schemas.
+- **`lazy` is the bounded list** for clients without tool search, or for catalogs too large to
+  list even as deferred names: its start cost does not grow with the catalog.
+- **`hybrid`** is `lazy` plus a few first-class tools, for a server with a known hot path.
 
 ## Tool lists
 
@@ -86,9 +105,14 @@ contexts are configured, then the configured first-class command tools. All four
 The router handles a `tools/call` in this order, in every strategy and every language:
 
 1. A meta-tool name runs that meta-tool, whether or not the strategy lists it.
-2. Under `grouped`, a grouped tool name runs the command its `action` selects
-   (`INVALID_GROUPED_CALL` without an action; in TypeScript and Rust, `AMBIGUOUS_ACTION` when more
-   than one command matches).
+2. A grouped tool name runs the command its `action` selects (`INVALID_GROUPED_CALL` without an
+   action; `AMBIGUOUS_ACTION`, in every language, when more than one command matches). Under
+   `grouped` it is checked before command names. Under every other strategy it applies only to a
+   group name no exposed command the caller knows has, with a member the caller knows, so a command
+   keeps its own name and a call written for a grouped server works whichever list the server
+   serves (#2632). A command outside the active context still counts as having its name; a command
+   hidden from the caller ([hidden commands](./authorization.md#hidden-commands)) does not, and a
+   group whose members are all hidden is a name that does not exist for that caller.
 3. Any other name is looked up as a command. An exposed command runs, so an agent can call a command
    that the strategy does not list (for example one found through `afd-discover` on a lazy server).
    An unknown or unexposed name answers `COMMAND_NOT_FOUND`, the same for both
@@ -155,7 +179,8 @@ context tools under `lazy`, while Python listed all five meta-tools in another o
 commands under `lazy` and `grouped`, and sorted grouped tools without `_meta.actions`, and defaulted
 to `individual`. Every language now serves the lists above, with the meta-tools of
 [`meta-tools.json`](./meta-tools.json) and `grouped` as its default; the hybrid strategy was
-already the same everywhere.
+already the same everywhere. [#2632](https://github.com/lushly-dev/afd/issues/2632) later moved
+the default to `individual` in every language (see [Choosing a strategy](#choosing-a-strategy)).
 
 ## Hybrid
 
@@ -369,7 +394,7 @@ same `_meta["dev.afd/contract"]` member on `InitializeResult`.
 [`vectors/tool-strategies.json`](./vectors/tool-strategies.json) pins the hybrid strategy. It was
 written by hand from this page, before any implementation served the strategy, and every language
 loads it. It covers only the hybrid strategy; the todo conformance case `tool_list_grouped` checks
-the default grouped list against every backend.
+the grouped list against every backend, each of which opts into `grouped` explicitly.
 
 Build every server from the file's `commands` and `contexts`:
 
@@ -406,8 +431,8 @@ name, which every strategy serves, so it does not change.
 
 | Strategy | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
-| `individual` | Yes | Yes | Yes | Yes |
-| `grouped` | Yes (the default) | Yes (the default) | Yes (the default) | Yes (the default) |
+| `individual` | Yes (the default) | Yes (the default) | Yes (the default) | Yes (the default) |
+| `grouped` | Yes | Yes | Yes | Yes |
 | `lazy` | Yes | Yes | Yes | Yes |
 | `hybrid` | Yes | Yes (`create_server(tool_strategy="hybrid", first_class_tools=[...])`) | Yes (`McpServer::with_tool_strategy(ToolStrategy::Hybrid)` and `with_first_class_tools`) | Yes (`ToolStrategy::hybrid` and `StdioServerOptions::first_class_tools`) |
 | `afd-help` `toolStrategy`, `firstClassTools`, `firstClass` | Yes | Yes | Yes | Yes |

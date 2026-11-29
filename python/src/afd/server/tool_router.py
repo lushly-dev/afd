@@ -219,9 +219,8 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
     commands_by_name = _index_by_name(deps.commands)
     get_group = deps.group_by_fn or derive_group_name
     commands_by_group: dict[str, list[CommandDefinition]] = {}
-    if deps.tool_strategy == "grouped":
-        for command in deps.commands:
-            commands_by_group.setdefault(get_group(command) or "general", []).append(command)
+    for command in deps.commands:
+        commands_by_group.setdefault(get_group(command) or "general", []).append(command)
 
     def key_values(
         source: Any, own_actor: Any, credentials: Any, request_key: Any
@@ -707,7 +706,13 @@ def create_tool_router(deps: ToolRouterDeps) -> Callable[..., Awaitable[Any]]:
                 create_pipeline_failure,
             )
 
-        if deps.tool_strategy == "grouped":
+        # A group name routes under ``grouped``, and under every other strategy when no command
+        # the caller knows has the name and a member is one it knows, so a grouped call keeps
+        # working whichever list is served (#2632). Hidden commands decide nothing (M6).
+        if deps.tool_strategy == "grouped" or (
+            (tool_name not in commands_by_name or (view is not None and not view.known(tool_name)))
+            and bool(known_only(commands_by_group.get(tool_name, []), view))
+        ):
             payload = {} if args is None else args
             action = payload.get("action") if isinstance(payload, dict) else None
             members = known_only(commands_by_group.get(tool_name, []), view)

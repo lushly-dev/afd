@@ -625,7 +625,7 @@
 		},
 		"mcp.tool-strategies": {
 			"status": "yes",
-			"note": "(`StdioServerOptions::tool_strategy`, default `grouped`, and `group_by`; the #533 lists)",
+			"note": "(`StdioServerOptions::tool_strategy`, default `individual`, and `group_by`; the #533 lists)",
 			"views": {
 				"pc-strategies": "(`packages/cpp/tests/mcp_tools_test.cpp`: meta-tools against `meta-tools.json`, each strategy's list, grouped routing, D4, batch/pipe confirmations)"
 			},

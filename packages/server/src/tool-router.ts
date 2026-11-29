@@ -317,7 +317,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		if (!commandsByName.has(command.name)) commandsByName.set(command.name, command);
 	}
 	/**
-	 * The grouped strategy's groups, in command order: built at the first grouped call, which calls
+	 * The commands' groups, in command order: built at the first grouped call, which calls
 	 * `groupByFn` once per command, so it must answer the same for the same command.
 	 */
 	let groups: Map<string, ZodCommandDefinition[]> | undefined;
@@ -714,8 +714,14 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			return out(result, hasFailed);
 		}
 
-		// Handle grouped tool calls (when toolStrategy === "grouped")
-		if (toolStrategy === 'grouped') {
+		// Handle grouped tool calls: under `grouped`, and under every other strategy for a group name
+		// no command the caller knows has, with a member the caller knows, so a call to a grouped tool
+		// keeps working whichever list is served (#2632). Hidden commands decide nothing: a group
+		// whose members are all hidden is a name that does not exist (M6).
+		if (
+			toolStrategy === 'grouped' ||
+			(!lookup(toolName) && knownOnly(groupMembers(toolName), callContext).length > 0)
+		) {
 			const typedArgs = args as
 				| { action?: string; params?: unknown; confirm?: unknown }
 				| undefined;

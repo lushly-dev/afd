@@ -56,7 +56,8 @@ fn server_with_options(
     );
     registry.add_middleware(create_approval_middleware(options).unwrap());
     (
-        McpServer::new(Arc::new(registry), "approval", "1.0.0"),
+        McpServer::new(Arc::new(registry), "approval", "1.0.0")
+            .with_tool_strategy(ToolStrategy::Grouped),
         runs,
         issued,
     )

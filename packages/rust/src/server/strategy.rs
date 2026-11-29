@@ -4,13 +4,14 @@
 //! (`afd-discover`, `afd-detail`, `afd-call`, `afd-batch`, `afd-pipe`; `spec/tool-strategies.md`,
 //! #533), then:
 //!
-//! - [`ToolStrategy::Grouped`] (the default): one tool per group (the command's `category`, or
-//!   the first segment of its name) taking `{ action, params }`. Each grouped tool's
+//! - [`ToolStrategy::Individual`] (the default): one tool per command.
+//! - [`ToolStrategy::Grouped`] (opt-in): one tool per group (the command's `category`, or the
+//!   first segment of its name) taking `{ action, params }`. Each grouped tool's
 //!   `_meta.actions` lists every action's command name, input schema and metadata; small groups
 //!   also inline the schemas as `anyOf` branches of `params`.
-//! - [`ToolStrategy::Individual`]: one tool per command.
 //! - [`ToolStrategy::Lazy`]: the context tools when contexts are configured, and nothing else;
 //!   agents discover commands and run them through `afd-call`. The list never varies by context.
+//!   It is the bounded list for clients without tool search.
 //! - [`ToolStrategy::Hybrid`]: the context tools when contexts are configured, then up to
 //!   [`MAX_FIRST_CLASS_TOOLS`] command tools named with
 //!   [`McpServer::with_first_class_tools`](super::McpServer::with_first_class_tools)
@@ -43,11 +44,10 @@ pub const MAX_FIRST_CLASS_TOOLS: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum ToolStrategy {
-    /// One tool per command.
-    Individual,
-    /// One tool per group of commands, taking `{ action, params }` (the default, as in
-    /// TypeScript).
+    /// One tool per command (the default, as in every language).
     #[default]
+    Individual,
+    /// One tool per group of commands, taking `{ action, params }`.
     Grouped,
     /// Only the meta-tools.
     Lazy,

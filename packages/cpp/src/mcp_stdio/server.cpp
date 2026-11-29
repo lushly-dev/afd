@@ -1074,6 +1074,16 @@ struct StdioServer::State {
                       "repeat the afd-call with confirm: true", params, info, ask, context);
     }
 
+    /// Whether a command exposed to MCP has the name `name`.
+    [[nodiscard]] bool is_exposed_command(const std::string& name) const {
+        for (const auto& command : registry.list_by_exposure(Interface::mcp)) {
+            if (command->definition.name == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// A grouped tool call; `std::nullopt` when `name` is not a group.
     std::optional<Json> grouped(const std::string& name, const Json& arguments, const Json& params,
                                 const RequestInfo& info, const ClientRequester& ask,
@@ -1645,8 +1655,9 @@ struct StdioServer::State {
         if (name == "afd-detail") {
             return afd_detail(arguments, info);
         }
-        // 2. Under `grouped`, a grouped tool.
-        if (options.tool_strategy == ToolStrategy::grouped) {
+        // 2. A grouped tool: under `grouped`, and under every other strategy when no exposed
+        // command has the name, so a grouped call keeps working whichever list is served (#2632).
+        if (options.tool_strategy == ToolStrategy::grouped || !is_exposed_command(name)) {
             if (auto result = grouped(name, arguments, params, info, ask, context)) {
                 return std::move(*result);
             }

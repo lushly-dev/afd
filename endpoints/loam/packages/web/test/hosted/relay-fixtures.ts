@@ -3,7 +3,7 @@
  * request exactly as it arrived (method, headers, body), so a test reads what the relay sent and nothing the page did.
  *
  * - `startAfdFixture`: a real `createMcpHandler`, stateless, which declares `dev.loam/scope` and answers what its
- *   handlers saw; `hybrid` with one first-class tool, or AFD's default `grouped`, whose group tool routes `action`.
+ *   handlers saw; `hybrid` with one first-class tool, or `grouped` (an opt-in since AFD #2632), whose group tool routes `action`.
  * - `startLegacyFixture`: a stateful, legacy-only server on the MCP SDK's own Streamable HTTP server transport, which
  *   issues sessions and refuses `server/discover` with a JSON-RPC error, so a client falls back to `initialize`.
  * - Each takes `answer`, a scripted reply for a request a test names, standing in for an instance that misbehaves.
@@ -116,7 +116,7 @@ export async function startAfdFixture(strategy: 'hybrid' | 'grouped' = 'hybrid')
 		bootstrap: true,
 		...(strategy === 'hybrid'
 			? { toolStrategy: 'hybrid' as const, firstClassTools: ['notes-get'] }
-			: {}),
+			: { toolStrategy: 'grouped' as const }),
 	});
 	const { url, server } = await listen(
 		(incoming, outgoing, logged) => handler(incoming, outgoing, logged.body),

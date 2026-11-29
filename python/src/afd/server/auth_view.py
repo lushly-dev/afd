@@ -268,8 +268,16 @@ class ScopeView:
         if tool in ("afd-discover", "afd-detail"):
             return own
 
-        if self._tool_strategy == "grouped":
-            get_group = self._group_by_fn or derive_group_name
+        get_group = self._group_by_fn or derive_group_name
+        # A group name is routed as the router does: under ``grouped``, and under any other
+        # strategy when no command has the name (#2632).
+        if self._tool_strategy == "grouped" or (
+            (tool not in self._by_name or tool not in self._known_set)
+            and any(
+                (get_group(command) or "general") == tool and command.name in self._known_set
+                for command in self._by_name.values()
+            )
+        ):
             members = [
                 command
                 for command in self._by_name.values()

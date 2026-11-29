@@ -531,8 +531,10 @@ async def test_pre_dispatch_403_across_tools_groups_batches_pipelines_and_other_
 
 
 @pytest.mark.asyncio
-async def test_pre_dispatch_grouped_resolution_and_body_cap_413() -> None:
-    server, ran = _build_todo_server(tool_strategy="grouped", required_scopes=["todo:read"])
+@pytest.mark.parametrize("tool_strategy", ["grouped", "individual"])
+async def test_pre_dispatch_grouped_resolution_and_body_cap_413(tool_strategy: str) -> None:
+    # Under individual a group name still routes, so its action's scopes still apply (#2632).
+    server, ran = _build_todo_server(tool_strategy=tool_strategy, required_scopes=["todo:read"])
     reader = _token("todo:read")
     async with _http_client(server, max_request_body_size=512) as client:
         _expect_forbidden(
@@ -859,12 +861,12 @@ async def test_hidden_commands_are_byte_identical_to_twin_server_on_every_route(
         assert "todo-purge" not in listed["body"]
         assert "secret-run" not in listed["body"]
 
-        if strategy == "grouped":
-            await assert_same(lambda c: _call(c, tok, "todo", {"action": "purge"}))
-            await assert_same(lambda c: _call(c, tok, "todo", {}))
-            # Group whose EVERY action is hidden answers as a tool that does not exist!
-            await assert_same(lambda c: _call(c, tok, "secret", {"action": "run"}))
-            await assert_same(lambda c: _call(c, tok, "secret", {}))
+        # A group name routes under every strategy (#2632), so these look absent in each.
+        await assert_same(lambda c: _call(c, tok, "todo", {"action": "purge"}))
+        await assert_same(lambda c: _call(c, tok, "todo", {}))
+        # Group whose EVERY action is hidden answers as a tool that does not exist!
+        await assert_same(lambda c: _call(c, tok, "secret", {"action": "run"}))
+        await assert_same(lambda c: _call(c, tok, "secret", {}))
 
         if extra.get("bootstrap"):
             await assert_same(lambda c: _call(c, tok, "afd-help", {"format": "full"}))

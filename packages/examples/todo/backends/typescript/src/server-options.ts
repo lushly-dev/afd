@@ -270,6 +270,9 @@ export function createTodoServerOptions(env: Env, deps: TodoServerDeps = {}): Mc
 		name: 'todo-app',
 		version: '1.0.0',
 		commands: createTodoCommands(env),
+		// Opts into grouped tools (`todo`, `bootstrap`), which conformance's tool_list_grouped
+		// checks against every backend; AFD's default is `individual` since #2632.
+		toolStrategy: 'grouped',
 		// Adds the afd-help, afd-docs and afd-schema bootstrap tools
 		bootstrap: true,
 		port: Number.parseInt(env.PORT ?? '3100', 10),

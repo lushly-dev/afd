@@ -57,7 +57,7 @@ Full walkthrough: [5-minute quickstart](https://github.com/lushly-dev/afd#quicks
 
 ## Agent UX (human UX pattern → AFD mechanism)
 
-- Progressive disclosure → tool strategies: `toolStrategy: 'grouped'` (default, one tool per category), `'individual'`, or `'lazy'` (five meta-tools: afd-discover, afd-detail, afd-call, afd-batch, afd-pipe). [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/mcp-integration.md)
+- Progressive disclosure → tool strategies: `toolStrategy: 'individual'` (default, one tool per command), `'grouped'` (opt-in, one tool per category), or `'lazy'` (only the five meta-tools: afd-discover, afd-detail, afd-call, afd-batch, afd-pipe; for clients without tool search). [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/mcp-integration.md)
 - Confirmation dialogs → `destructive: true` with `confirmPrompt`. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-trust-config.md)
 - Permissions → per-surface `expose: { palette, agent, mcp, cli }`; `mcp` and `cli` are opt-in. [Guide](https://github.com/lushly-dev/afd/blob/main/.claude/skills/afd/references/command-trust-config.md)
 - Undo → `undoable: true`.

@@ -360,8 +360,10 @@ await registry.execute('afd-call', { command: 'invoice-pay', input: { id: 'in-1'
   never confirmation-gated). With `allow`, it leaves out the commands and tool
   names the predicate rejects (see below). It throws a `TypeError` on a
   registry built without `tools`, and a `RangeError` for an unknown context.
-- `registry.execute` sends meta-tool names, and grouped tool names under the
-  grouped strategy, through the server's tool router, and returns the JSON an
+- `registry.execute` sends meta-tool names and grouped tool names through the
+  server's tool router, as the server routes them: under the grouped strategy a
+  group name comes before a command of that name, and under every other strategy
+  it routes only when no exposed command has the name (#2632). It returns the JSON an
   MCP client reads (`afd-batch` a `BatchResult`, `afd-pipe` a
   `PipelineResult`). Command names, the context tools and the bootstrap tools
   run as commands. `hasCommand` answers `true` for the routed tool names.
@@ -766,7 +768,7 @@ const server = createMcpServer({
   host: 'localhost',       // Default: localhost
   transport: 'http',       // Default: 'auto' (see the pitfall above)
   cors: true,              // Send CORS headers for accepted origins (default: false)
-  toolStrategy: 'grouped', // Default: 'grouped' (see "Tool Strategies")
+  toolStrategy: 'individual', // Default: 'individual' (see "Tool Strategies")
   bootstrap: true,         // Add afd-help, afd-docs, afd-schema (default: false)
   resources: provider,     // MCP resources (see "Resources, Skills and Tool _meta")
   skills: catalog,         // Agent Skills over MCP (a SkillCatalog)
@@ -1259,7 +1261,7 @@ Create an MCP server from commands.
 | `transport` | `'stdio' \| 'http' \| 'auto'` | No | Transport protocol (default: `'auto'`, which picks stdio whenever stdin is not a TTY) |
 | `port` | number | No | Port for HTTP transport (default: 3100) |
 | `host` | string | No | Host for HTTP transport (default: localhost) |
-| `toolStrategy` | `'individual' \| 'grouped' \| 'lazy' \| 'hybrid'` | No | How commands appear as MCP tools (default: `'grouped'`) |
+| `toolStrategy` | `'individual' \| 'grouped' \| 'lazy' \| 'hybrid'` | No | How commands appear as MCP tools (default: `'individual'`) |
 | `firstClassTools` | `string[]` | With `'hybrid'` | The commands a hybrid server lists as their own tools, in list order (1 to 8; refused with any other strategy) |
 | `groupByFn` | `(command) => string \| undefined` | No | Group name for the grouped strategy (default: `category`, else the first name segment) |
 | `contexts` | `{ name, description }[]` | No | Context scopes for dynamic tool filtering |
@@ -1447,10 +1449,16 @@ const server = createMcpServer({
 
 | Strategy | Tools listed after the meta-tools |
 |----------|--------------|
-| `grouped` (default) | One tool per group. A group is the command's `category`, else the first name segment (`todo-create` → `todo`), or `groupByFn(command)` |
-| `individual` | One tool per command, with its full input schema and `_meta` |
+| `individual` (default) | One tool per command, with its full input schema and `_meta` |
+| `grouped` | One tool per group. A group is the command's `category`, else the first name segment (`todo-create` → `todo`), or `groupByFn(command)` |
 | `lazy` | The context tools when `contexts` are set, and nothing else |
 | `hybrid` | The context tools when `contexts` are set, then the commands in `firstClassTools` (at most 8) as individual tools. See [Hybrid Strategy](#hybrid-strategy) |
+
+Choosing one:
+
+- **`individual`, the default.** Clients with tool search (Claude Code among them) list the tools as deferred names and load only the schemas a task needs. In #2632's measurement it used 19–46% less session input than `grouped` on multi-task sessions, with no meta-tool fallback ([measurements](../../docs/features/proposed/mcp-client-features/tool-strategy-default-measurements.md)).
+- **`grouped`, opt in with `toolStrategy: 'grouped'`.** The default before #2632. A group name (`todo` with `{ action, params }`) still runs under every strategy when no command has that name, so clients written for the grouped list keep working. Under tool search a lookup pulls a whole group's schemas, and a group over the `params.anyOf` budget hides its actions' schemas, so choose it only when a client wants few tools and reads `_meta.actions`.
+- **`lazy`, for clients without tool search or very large catalogs.** It lists only the meta-tools, so its start cost stays the same whatever the catalog's size.
 
 A grouped tool takes `{ action, params }`, where `action` is the command name without its group segment (`todo-create-batch` → `create-batch`). So that agents need not guess `params`, each grouped tool carries every action's schema and metadata in `_meta.actions`:
 

@@ -91,8 +91,8 @@ function misattributed(commands: Parameters<typeof validateCommandSurface>[0]) {
 }
 
 describe('surface commands from a real server', () => {
-	it('grouped (the default): validates each action as its command', async () => {
-		const set = await collect();
+	it('grouped (opt-in since #2632): validates each action as its command', async () => {
+		const set = await collect({ toolStrategy: 'grouped' });
 
 		expect(set.commands.map((command) => command.name)).toEqual(['todo-create', 'todo-get']);
 		expect(set.commands[0]).toMatchObject({

@@ -195,3 +195,61 @@ describe('grouped strategy routing', () => {
 		});
 	});
 });
+
+describe('grouped tool names under every strategy (#2632)', () => {
+	function router(
+		commands: ZodCommandDefinition[],
+		toolStrategy: 'individual' | 'lazy' | 'hybrid'
+	) {
+		return createToolRouter({
+			executeCommand: async (name, input) => ({ success: true, data: { name, input } }),
+			executeBatch: async () => {
+				throw new Error('unused');
+			},
+			executePipeline: async () => {
+				throw new Error('unused');
+			},
+			commands,
+			toolStrategy,
+			devMode: false,
+		});
+	}
+	const parse = (result: { content: { text?: string }[] }) =>
+		JSON.parse(result.content[0]?.text ?? '{}');
+
+	it.each(['individual', 'lazy', 'hybrid'] as const)(
+		'routes a group name and action to its command under %s',
+		async (strategy) => {
+			const result = await router([create, list], strategy)('todo', {
+				action: 'create',
+				params: { title: 'x' },
+			});
+			expect(parse(result).data).toEqual({ name: 'todo-create', input: { title: 'x' } });
+			const missing = parse(await router([create, list], strategy)('todo', {}));
+			expect(missing.error.code).toBe('INVALID_GROUPED_CALL');
+		}
+	);
+
+	it('still runs a command by its own name, with its own input', async () => {
+		const result = await router([create, list], 'individual')('todo-create', { title: 'y' });
+		expect(parse(result).data).toEqual({ name: 'todo-create', input: { title: 'y' } });
+	});
+
+	it('runs a command whose name is also a group name, not the group', async () => {
+		const todo = defineCommand({
+			name: 'todo',
+			description: 'Summarize todos',
+			category: 'todo',
+			expose: { mcp: true },
+			input: z.object({ action: z.string().optional() }),
+			handler: async () => ({ success: true, data: null }),
+		});
+		const result = await router([create, todo], 'individual')('todo', { action: 'create' });
+		expect(parse(result).data).toEqual({ name: 'todo', input: { action: 'create' } });
+	});
+
+	it('passes a name that is neither a command nor a group to the command path', async () => {
+		const result = parse(await router([create, list], 'individual')('nothing', { action: 'x' }));
+		expect(result.data).toEqual({ name: 'nothing', input: { action: 'x' } });
+	});
+});

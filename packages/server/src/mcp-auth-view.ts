@@ -168,7 +168,16 @@ export function createScopeAuthority(options: ScopeAuthorityOptions): ScopeAutho
 				case 'afd-detail':
 					return own;
 			}
-			if (toolStrategy === 'grouped') {
+			// A group name is routed as the router does: under `grouped`, and under any other
+			// strategy when no command has the name (#2632).
+			if (
+				toolStrategy === 'grouped' ||
+				(!isKnown(tool) &&
+					[...byName.values()].some(
+						(command) =>
+							commandGroup(command, groupByFn) === tool && decided().known.has(command.name)
+					))
+			) {
 				const members = [...byName.values()].filter(
 					(command) =>
 						commandGroup(command, groupByFn) === tool && decided().known.has(command.name)

@@ -222,7 +222,7 @@ async fn tools_list_shows_only_exposed_commands_with_their_schemas() {
         .expect("tools array");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
 
-    // The default grouped strategy, as the TypeScript backend lists: the meta-tools, one `todo`
+    // The backend's default, grouped, as the TypeScript backend lists: the meta-tools, one `todo`
     // tool whose actions are the exposed commands, and one `bootstrap` tool for the bootstrap
     // and context commands.
     assert_eq!(

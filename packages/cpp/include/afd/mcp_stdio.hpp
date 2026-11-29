@@ -11,7 +11,7 @@
 //   server-sent `elicitation/create` request on the same connection.
 //
 // It serves `tools/list` and `tools/call` for the commands exposed to MCP, by tool strategy
-// (spec/tool-strategies.md: `individual`, `grouped`, the default, or `lazy`), with the
+// (spec/tool-strategies.md: `individual`, the default, `grouped` or `lazy`), with the
 // meta-tools `afd-call`, `afd-batch`, `afd-pipe`, `afd-discover` and `afd-detail`
 // (spec/meta-tools.json). Every route runs the same exposure, context, confirmation and
 // validation checks as a command's own tool, and a command not exposed to MCP is answered as an
@@ -75,10 +75,10 @@ enum class ConfirmationMode {
 /// `afd-pipe` (#533). Every strategy routes every meta-tool and every exposed command by its own
 /// name, so a call never depends on which tools were listed.
 enum class ToolStrategy {
-    /// Then one tool per command.
+    /// Then one tool per command (the default).
     individual,
     /// Then one tool per group of commands, taking `{ action, params }`, in the order of each
-    /// group's first command (the default).
+    /// group's first command.
     grouped,
     /// Then the context tools when contexts are configured, and nothing else; the same in every
     /// context.
@@ -218,8 +218,8 @@ struct StdioServerOptions {
     /// Lines longer than this are rejected, bounding memory for a hostile client.
     std::size_t max_line_bytes = std::size_t{1} << 20;
     ConfirmationMode confirmations = ConfirmationMode::off;
-    /// How `tools/list` presents the commands. Default: `grouped`, as in every language.
-    ToolStrategy tool_strategy = ToolStrategy::grouped;
+    /// How `tools/list` presents the commands. Default: `individual`, as in every language.
+    ToolStrategy tool_strategy = ToolStrategy::individual;
     /// Under `hybrid`, and only then: the commands listed as their own tools after the
     /// meta-tools and context tools, in this order. At most `max_first_class_tools`, each a
     /// registered command exposed to MCP, listed once, and neither a meta-tool nor a context

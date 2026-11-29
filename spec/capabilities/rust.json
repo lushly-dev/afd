@@ -578,7 +578,7 @@
 		},
 		"mcp.tool-strategies": {
 			"status": "yes",
-			"note": "(default grouped, `with_tool_strategy`, `with_group_by`; the #533 lists)",
+			"note": "(default individual, `with_tool_strategy`, `with_group_by`; the #533 lists)",
 			"views": {
 				"pc-strategies": "(`packages/rust/tests/server_strategies.rs` against `spec/meta-tools.json`, `server_approval.rs`)"
 			},

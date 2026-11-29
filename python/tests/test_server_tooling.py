@@ -566,7 +566,7 @@ def test_the_meta_tools_are_spec_meta_tools_json_field_for_field():
 def test_grouped_confirm_is_beside_action_never_in_params():
     """TypeScript's shape: a confirm-gated group takes `confirm` at its top level, and neither
     `_meta.actions` nor the `params.anyOf` branches carry it (#533)."""
-    server = create_server("test-app", confirmations="enforce")
+    server = create_server("test-app", confirmations="enforce", tool_strategy="grouped")
 
     @server.command(
         name="todo-clear",
@@ -591,6 +591,7 @@ def test_the_bootstrap_group_lists_the_context_tools_first():
         "test-app",
         contexts=[ContextConfig(name="reading"), ContextConfig(name="editing")],
         bootstrap=True,
+        tool_strategy="grouped",
     )
     bootstrap = next(tool for tool in server.get_tool_definitions() if tool["name"] == "bootstrap")
     assert bootstrap["inputSchema"]["properties"]["action"]["enum"] == [
@@ -813,3 +814,17 @@ async def test_renaming_after_a_refusal_leaves_no_stale_dispatch_key(strategy):
     assert builtin.data != {"mine": True}
     routed = await server.call_tool("afd-call", {"command": "afd-help", "input": {}})
     assert getattr(routed, "data", None) != {"mine": True}
+
+
+def test_the_default_strategy_is_individual():
+    # The default since #2632, as in every language (spec/tool-strategies.md).
+    server = create_server("test-app")
+
+    @server.command(name="todo-clear", description="Clear", expose=ExposeOptions(mcp=True))
+    async def todo_clear(input):
+        return success({})
+
+    assert server.config.tool_strategy == "individual"
+    names = [tool["name"] for tool in server.get_tool_definitions()]
+    assert "todo-clear" in names
+    assert "todo" not in names

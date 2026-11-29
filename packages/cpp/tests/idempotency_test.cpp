@@ -851,7 +851,8 @@ TEST_CASE("idempotency is reported in afd-detail, afd-help (full) and grouped ac
     }
 
 #if AFD_HAS_MCP_STDIO
-    auto server = afd::mcp::StdioServer::create(registry, {});
+    auto server =
+        afd::mcp::StdioServer::create(registry, {.tool_strategy = afd::mcp::ToolStrategy::grouped});
     REQUIRE(server);
     bool grouped = false;
     for (const auto& tool : (*server)->tools()) {

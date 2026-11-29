@@ -524,7 +524,9 @@ fn requests(strategy: ToolStrategy, command: &str, input: &Option<Value>) -> Vec
             call("afd-docs", Some(json!({ "command": command }))),
         ),
     ];
-    if strategy == ToolStrategy::Grouped {
+    // A group name routes under every strategy (#2632), so its calls must look absent in each.
+    {
+        let _ = strategy;
         let (group, action) = command.split_once('-').unwrap();
         requests.push((
             "grouped action".to_owned(),

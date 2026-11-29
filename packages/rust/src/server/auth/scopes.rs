@@ -7,7 +7,8 @@ use serde_json::{json, Map, Value};
 use crate::credentials::{is_scope_token, Credentials};
 use crate::CommandDefinition;
 
-use super::super::strategy::{command_action, command_group, ToolStrategy};
+use super::super::router::routes_group;
+use super::super::strategy::{command_action, command_group};
 use super::super::McpServer;
 use super::Authorization;
 
@@ -227,7 +228,7 @@ pub(crate) fn named_calls(
         "afd-pipe" => steps(args.get("steps")).unwrap_or_else(own),
         "afd-discover" | "afd-detail" => own(),
         _ => {
-            if server.inner.strategy == ToolStrategy::Grouped {
+            if routes_group(server, tool, known) {
                 let group_by = server.inner.group_by.as_ref();
                 let members: Vec<Arc<CommandDefinition>> = server
                     .exposed_commands()

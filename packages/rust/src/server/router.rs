@@ -1073,6 +1073,28 @@ impl Call<'_> {
     }
 }
 
+/// Whether a call to `name` is routed as a grouped tool: under `Grouped`, and under every other
+/// strategy when no exposed command the caller `knows` has the name and a command it knows is in
+/// that group, so a grouped call keeps working whichever list is served (#2632). Hidden commands
+/// decide nothing (M6): a group whose members are all hidden is a name that does not exist.
+pub(crate) fn routes_group(
+    server: &McpServer,
+    name: &str,
+    knows: &dyn Fn(&CommandDefinition) -> bool,
+) -> bool {
+    if server.inner.strategy == ToolStrategy::Grouped {
+        return true;
+    }
+    let commands = server.exposed_commands();
+    let group_by = server.inner.group_by.as_ref();
+    !commands
+        .iter()
+        .any(|command| command.name == name && knows(command))
+        && commands
+            .iter()
+            .any(|command| command_group(command, group_by) == name && knows(command))
+}
+
 /// The trace ID prefix of the executions `name` routes to, as TypeScript names them. A group
 /// whose every member is hidden from the caller (`known`) is a tool that does not exist.
 fn trace_prefix(server: &McpServer, name: &str, known: Option<&Visibility>) -> &'static str {
@@ -1080,11 +1102,12 @@ fn trace_prefix(server: &McpServer, name: &str, known: Option<&Visibility>) -> &
         "afd-call" => "afd-call",
         "afd-batch" => "batch",
         "afd-pipe" => "pipeline",
-        _ if server.inner.strategy == ToolStrategy::Grouped
-            && server.exposed_commands().iter().any(|command| {
-                command_group(command, server.inner.group_by.as_ref()) == name
-                    && known.is_none_or(|known| known.allows(command))
-            }) =>
+        _ if routes_group(server, name, &|command| {
+            known.is_none_or(|known| known.allows(command))
+        }) && server.exposed_commands().iter().any(|command| {
+            command_group(command, server.inner.group_by.as_ref()) == name
+                && known.is_none_or(|known| known.allows(command))
+        }) =>
         {
             "trace"
         }
@@ -1260,7 +1283,7 @@ pub(crate) async fn route(
         "afd-batch" => call.afd_batch(args).await,
         "afd-pipe" => call.afd_pipe(args).await,
         _ => {
-            if server.inner.strategy == ToolStrategy::Grouped {
+            if routes_group(server, name, &|command| call.knows(command)) {
                 if let Some(response) = call.grouped(name, &args).await {
                     return response;
                 }

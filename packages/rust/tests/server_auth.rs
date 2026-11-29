@@ -408,13 +408,12 @@ async fn a_missing_scope_is_403_before_dispatch_on_every_route() {
         ToolStrategy::Hybrid,
     ] {
         let server = fixture.server(strategy, required(authorization()));
-        let mut calls = vec![
+        // A grouped call routes under every strategy (#2632), so its action's scopes apply in each.
+        let calls = vec![
             call("afd-call", json!({ "command": "todo-create", "input": {} })),
             call("todo-create", json!({})),
+            call("todo", json!({ "action": "create", "params": {} })),
         ];
-        if strategy == ToolStrategy::Grouped {
-            calls.push(call("todo", json!({ "action": "create", "params": {} })));
-        }
         for params in calls {
             let answer = send(&server, post("tools/call", params.clone(), Some(&token))).await;
             assert_403(&answer, "todo:write");

@@ -22,7 +22,7 @@ The TypeScript, Python and C++ servers take a `devMode` option (`dev_mode` in Py
 | **Invalid input**          | `VALIDATION_ERROR` with field-level issues in `details.errors`           | The same                                                                                                                         |
 | **Schema callback throws** | `VALIDATION_ERROR` whose `suggestion` points at the input schema         | The exception text in `suggestion` instead                                                                                       |
 | **Origin checks and CORS** | As configured (below)                                                    | The same                                                                                                                         |
-| **Logging**                | No debug output                                                          | TypeScript's `grouped` tool strategy (the default) writes each grouped call's tool, action and full arguments to stderr, and an `INVALID_GROUPED_CALL` result carries the arguments in `_debug.receivedArgs`. Arguments can hold secrets |
+| **Logging**                | No debug output                                                          | TypeScript writes each grouped call's tool, action and full arguments to stderr (a group name is routed under every strategy since #2632), and an `INVALID_GROUPED_CALL` result carries the arguments in `_debug.receivedArgs`. Arguments can hold secrets |
 
 Origin checks and CORS do not depend on the mode; what each server accepts is the same in development:
 

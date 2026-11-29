@@ -9,8 +9,8 @@
 //! unexposed tool returns a `COMMAND_NOT_FOUND` `CommandResult` as the tool result, so private
 //! commands are indistinguishable from missing ones (`spec/error-codes.md`, D4).
 //!
-//! [`McpServer::with_tool_strategy`] chooses how `tools/list` presents the commands: grouped
-//! (the default, as in TypeScript), individual, lazy or hybrid (see [`strategy`]); a hybrid server
+//! [`McpServer::with_tool_strategy`] chooses how `tools/list` presents the commands: individual
+//! (the default, as in every language), grouped, lazy or hybrid (see [`strategy`]); a hybrid server
 //! also needs [`McpServer::with_first_class_tools`] and checks it when it starts serving
 //! ([`McpServer::validate`]). Every strategy serves
 //! the meta-tools `afd-call`, `afd-batch`, `afd-pipe`, `afd-discover` and `afd-detail` (see
@@ -351,8 +351,8 @@ impl McpServer {
         self.with(|inner| inner.tools_list_ttl_ms = Some(ttl_ms))
     }
 
-    /// How `tools/list` presents the commands. Default: [`ToolStrategy::Grouped`], as in
-    /// TypeScript. Every strategy routes every meta-tool and every command by its own name.
+    /// How `tools/list` presents the commands. Default: [`ToolStrategy::Individual`], as in
+    /// every language. Every strategy routes every meta-tool and every command by its own name.
     ///
     /// [`ToolStrategy::Hybrid`] needs [`Self::with_first_class_tools`], and nothing else does.
     pub fn with_tool_strategy(self, strategy: ToolStrategy) -> Self {

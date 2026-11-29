@@ -7,7 +7,7 @@ mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use afd::server::{ConfirmationMode, McpServer};
+use afd::server::{ConfirmationMode, McpServer, ToolStrategy};
 use afd::{
     success, Actor, ActorKind, CommandContext, CommandDefinition, CommandError, CommandHandler,
     CommandRegistry, CommandResult,
@@ -63,7 +63,11 @@ fn server() -> (McpServer, Arc<AtomicUsize>) {
             Probe(Arc::clone(&runs)),
         ))
         .unwrap();
-    (McpServer::new(Arc::new(registry), "hook", "1.0.0"), runs)
+    (
+        McpServer::new(Arc::new(registry), "hook", "1.0.0")
+            .with_tool_strategy(ToolStrategy::Grouped),
+        runs,
+    )
 }
 
 /// The documented shape: the actor from a header, or a refusal.

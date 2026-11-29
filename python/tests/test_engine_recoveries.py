@@ -575,7 +575,7 @@ async def test_an_mcp_lookup_names_afd_discover_even_without_bootstrap():
 
 
 async def test_a_grouped_tools_unknown_action_has_the_shared_text_and_no_recovery():
-    async with Client(_plain_server()._create_mcp_server()) as client:
+    async with Client(_plain_server(tool_strategy="grouped")._create_mcp_server()) as client:
         error = _body(await client.call_tool("item", {"action": "wirte", "params": {}}))["error"]
     assert error["code"] == "COMMAND_NOT_FOUND"
     assert error["suggestion"] == SHARED_GROUPED_TEXT

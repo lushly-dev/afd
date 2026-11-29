@@ -1531,7 +1531,8 @@ TEST_CASE("server/discover never reads a context; without contexts nothing chang
           "complete");
 
     Notes plain;
-    auto without = make_server(*plain.registry, {.name = "notes"});
+    auto without = make_server(*plain.registry,
+                               {.name = "notes", .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const auto discover = send(*without, request(2, "server/discover", {{"_meta", modern_meta()}}));
     CHECK(discover["result"]["ttlMs"] == 300000);
     CHECK(discover["result"]["instructions"] ==
@@ -1547,7 +1548,8 @@ TEST_CASE("server/discover never reads a context; without contexts nothing chang
 TEST_CASE("server/discover says the bootstrap tools describe the server, once all three serve") {
     Notes notes;
     REQUIRE_FALSE(afd::register_bootstrap_commands(*notes.registry));
-    auto server = make_server(*notes.registry, {.name = "notes"});
+    auto server = make_server(*notes.registry,
+                              {.name = "notes", .tool_strategy = afd::mcp::ToolStrategy::grouped});
     const auto discover = send(*server, request(1, "server/discover", {{"_meta", modern_meta()}}));
     CHECK(discover["result"]["instructions"] ==
           "notes is an AFD server. Every tool returns a CommandResult as JSON text: { success, "
@@ -1617,9 +1619,10 @@ TEST_CASE("StdioServer catches throwing context_hook and group_by and joins read
     {
         auto server = make_server(
             *notes.registry,
-            {.group_by = [](const afd::CommandDefinition&) -> std::optional<std::string> {
-                throw std::runtime_error("group boom");
-            }});
+            {.tool_strategy = afd::mcp::ToolStrategy::grouped,
+             .group_by = [](const afd::CommandDefinition&) -> std::optional<std::string> {
+                 throw std::runtime_error("group boom");
+             }});
         std::istringstream in(request(10, "tools/list").dump() + "\n" + request(11, "ping").dump() +
                               "\n");
         std::ostringstream out;
