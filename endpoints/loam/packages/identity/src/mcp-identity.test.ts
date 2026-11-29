@@ -811,6 +811,84 @@ describe('#2784: a person narrows their connected agent, and its next call reads
 		expect(raced).toBeNull();
 		expect(record()).toEqual(held);
 	});
+
+	it('#3066: a change between the read and the conditional write matches no row, and the endpoint says which', async () => {
+		const held = record();
+		const columns = Object.keys(held);
+		const restore = () => {
+			database.prepare('DELETE FROM loam_connected_agent WHERE id = ?').run(held.id as string);
+			database
+				.prepare(
+					`INSERT INTO loam_connected_agent (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`
+				)
+				.run(...(columns.map((column) => held[column]) as never[]));
+		};
+		const write = (await adapter()) as unknown as { update(query: unknown): Promise<unknown> };
+		const original = write.update;
+		const page = await as('bea@example.com');
+		/** What the racing change leaves: no row, or the row's access as the race wrote it. */
+		const races: [string, () => void, number, string, string | undefined][] = [
+			[
+				'a disconnect',
+				() =>
+					database.prepare('DELETE FROM loam_connected_agent WHERE id = ?').run(held.id as string),
+				404,
+				'AGENT_MEMBER_NOT_FOUND',
+				undefined,
+			],
+			[
+				"an owner's removal",
+				() =>
+					database
+						.prepare(
+							"UPDATE loam_connected_agent SET status = 'suspended', suspended = 'owner' WHERE id = ?"
+						)
+						.run(held.id as string),
+				403,
+				'AGENT_DISCONNECTED_BY_OWNER',
+				held.access as string,
+			],
+			[
+				'another change',
+				() =>
+					database
+						.prepare('UPDATE loam_connected_agent SET access = ? WHERE id = ?')
+						.run('{"workspace":false,"projects":[]}', held.id as string),
+				409,
+				'AGENT_ACCESS_CHANGED',
+				'{"workspace":false,"projects":[]}',
+			],
+		];
+		try {
+			for (const [, race, status, code, left] of races) {
+				let raced = 0;
+				// The race lands after the endpoint's read and before its write, as another request's would.
+				write.update = async function (this: unknown, query: unknown) {
+					if ((query as { model?: string }).model === CONNECTED_AGENT_MODEL) {
+						raced += 1;
+						race();
+					}
+					return original.call(this, query);
+				};
+				const answer = await page.call('/loam/connected-agents/update', {
+					body: { agent: held.agentId, access: { workspace: true, projects: [] } },
+				});
+				write.update = original;
+				expect(raced).toBe(1);
+				expect([answer.status, (answer.body as { code?: string }).code]).toEqual([status, code]);
+				// The racing change stands: the refused write wrote nothing over it.
+				const after = database
+					.prepare('SELECT access FROM loam_connected_agent WHERE id = ?')
+					.get(held.id as string) as { access: string } | undefined;
+				expect(after?.access).toBe(left);
+				restore();
+				expect(record()).toEqual(held);
+			}
+		} finally {
+			write.update = original;
+			restore();
+		}
+	});
 });
 
 describe("P3-E8: what Loam refuses after a valid token (9.2's steps 3 to 6)", () => {
