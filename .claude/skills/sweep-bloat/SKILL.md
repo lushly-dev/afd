@@ -1,13 +1,13 @@
 ---
 name: sweep-bloat
 description: >
-  Ranks oversized and copied code by size and churn, then splits the worst few in
-  one PR. Use for a scheduled bloat sweep, "files are too big" or duplication;
-  `check` only reports.
-argument-hint: "[check] [area:<name>] [budget:<n>]"
+  Ranks oversized, copied or high-churn code to split bloat or sweep for defects
+  (filing only with a failing test). Use for bloat or defect sweeps; `check` only
+  reports.
+argument-hint: "[check | defects] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.2.0
+  version: 1.3.0
   portable: true
 ---
 
@@ -26,6 +26,7 @@ recorded measurement, so it fixes instead of filing.
 |---|---|
 | _(none)_ | Measure, record, fix the top items in one PR, report. |
 | `check` | Measure and report candidates. Records and fixes nothing. |
+| `defects` | Inspect ranked hotspots for defects; file only with a verified failing test. |
 | `area:<name>` | Work in that area instead of the one the report names. |
 | `budget:<n>` | Act on at most `n` items (default 3). |
 
@@ -143,4 +144,50 @@ Also posted as a comment on the trend issue once the PR is open:
 - Judged cohesive: <file, its one job> | none
 - Left for a later pass: <seam> | none
 - Trend: holding | NOT KEEPING UP (<measure>, decision put to the owner)
+```
+
+## Defect mode (`defects`)
+
+Re-derived under MIT from Lushly's `do-sweep` defect mode (`lushly-dev/afd#1387`, `#2832`).
+This is a sweep mode, not a commit gate requiring a failing test before every fix.
+
+1. **Rank hotspots** in the chosen area (size weighted by recent churn, skipping files in open PRs):
+
+   ```bash
+   node <this skill>/scripts/defect-sweep.mjs targets [--area <name>] [--top <n>]
+   ```
+
+2. **Inspect up to `budget` hotspots** for real defects: logic errors, boundary failures,
+   dropped errors, race conditions, or contract violations.
+3. **Prove each defect with a failing test on current `main`.** Write a focused test that fails
+   for the exact reason you would file (either as a standalone test file to paste in the issue,
+   or committed on a branch). A suspicion without a failing test is reported in the sweep output
+   and filed nowhere.
+4. **File only through `defect-sweep.mjs file`:**
+
+   ```bash
+   node <this skill>/scripts/defect-sweep.mjs file \
+     --title "<defect title>" \
+     --summary "<what fails and why>" \
+     --test-name "<failing test name>" \
+     --test-file <path/to/repro.test.mjs> \
+     --expect-output "<key failure line>" \
+     --labels "status:planned,execution:bounded,type:bug,area:<area>" \
+     -- <test command...>
+   ```
+
+   Pass `--test-branch <branch>` alongside `--test-file <path>` when the failing test is committed
+   on a branch (the script verifies the file on disk matches the committed blob byte-for-byte and
+   records the commit SHA). The script runs the test command and refuses to file if the test
+   passes (exit 0), fails to start, prints a missing-file/zero-test error, does not identify
+   `--test-name`, or misses `--expect-output`. It requires `type:bug` and validates labels with
+   `scripts/issue-labels.mjs check --labels` when present (`triage-issues` rules). Pass `--dry-run`
+   to check the payload before filing.
+
+```markdown
+## Defect sweep: <area> (<date>)
+
+- Hotspots inspected: <files>
+- Filed (verified failing test): <#n — title (test name)> | none
+- Unproven suspicions (not filed): <note> | none
 ```

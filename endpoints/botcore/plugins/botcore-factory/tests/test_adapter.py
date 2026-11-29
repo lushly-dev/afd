@@ -54,9 +54,11 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
         "--json",
     ]
     assert (REPO_ROOT / "scripts/report-test-changes.mjs").is_file()
-    # Every imported unit's records, including Health and its pin, are merged (#1410, #1472).
-    [records] = adapter.regenerate
-    assert records.run == ["node", "scripts/provenance-merge.mjs"]
+    # Every imported unit's records, including Health and its pin, are merged (#1410, #1472),
+    # and generated parity/spec-registry tables are regenerated (#3084).
+    [records, tables] = adapter.regenerate
+    assert records.name == "provenance"
+    assert records.run == ["node", "scripts/provenance-merge.mjs", "--only-own"]
     assert (REPO_ROOT / "scripts/provenance-merge.mjs").is_file()
     for unit in REPO_ROOT.glob("*/*/provenance/*.json"):
         assert matches(unit.relative_to(REPO_ROOT).as_posix(), records.paths), unit
@@ -65,7 +67,15 @@ def test_afd_s_botcore_toml_states_its_labels_cheap_checks_and_gates():
     assert not matches("endpoints/health/src/lushly_health/core.py", records.paths)
     assert matches("endpoints/botcore/src/botcore/provenance/adaptations.json", records.paths)
     assert not matches("endpoints/botcore/src/botcore/server.py", records.paths)
+    assert tables.name == "generated-tables"
+    assert tables.run == ["node", "scripts/generated-tables-merge.mjs", "--only-own"]
+    assert (REPO_ROOT / "scripts/generated-tables-merge.mjs").is_file()
+    assert matches("docs/language-parity.md", tables.paths)
+    assert matches("spec/example.md", tables.paths)
+    assert not matches("spec/capabilities/example.json", tables.paths)
+    assert any(p.startswith("spec/") and p.endswith("registry.md") for p in tables.paths)
     assert matches("scripts/provenance-merge.mjs", adapter.gate_paths)
+    assert matches("scripts/generated-tables-merge.mjs", adapter.gate_paths)
     assert matches("scripts/release/provenance.mjs", adapter.gate_paths)
     assert adapter.slot_clean_paths == ["foundations/specimen/host/target"]
 
@@ -132,6 +142,15 @@ def test_every_key_of_the_proposal_parses():
         ({"prequeue": [["pnpm", "lint"]]}, "Stage"),
         ({"prequeue": [{"name": "Lint!", "run": ["x"]}]}, "pattern"),
         ({"prequeue": [{"name": "a", "run": ["x"]}, {"name": "a", "run": ["y"]}]}, "unique"),
+        (
+            {
+                "regenerate": [
+                    {"name": "dup", "paths": ["a.md"], "run": ["x"]},
+                    {"name": "dup", "paths": ["b.md"], "run": ["y"]},
+                ]
+            },
+            "unique",
+        ),
         ({"labels": "/etc/labels.json"}, "inside the repository"),
         ({"labels": "../labels.json"}, "inside the repository"),
         ({"labels": "C:/labels.json"}, "inside the repository"),

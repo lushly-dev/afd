@@ -218,6 +218,7 @@ gate_paths = [
     "scripts/verify-record.mjs",
     "scripts/review-record.mjs",
     "scripts/provenance-merge.mjs",
+    "scripts/generated-tables-merge.mjs",
     "scripts/release/provenance.mjs",
     "docs/features/active/factory-gateway/process.json",
     "biome.json",
@@ -243,7 +244,20 @@ paths = [
     "endpoints/health/provenance/provenance.json",
     "endpoints/health/tests/test_provenance.py",
 ]
-run = ["node", "scripts/provenance-merge.mjs"]
+run = ["node", "scripts/provenance-merge.mjs", "--only-own"]
+
+# Two branches that each update capability manifests or the spec registry both regenerate the
+# rendered tables in docs/language-parity.md, spec/registry.md or spec/*.md. When the only
+# conflicts lie inside generated table regions and the regenerated diff against main is strictly
+# the branch's own rows, the lane resolves them instead of ejecting (lushly-dev/afd#3084).
+[[plugins.factory.regenerate]]
+name = "generated-tables"
+paths = [
+    "docs/language-parity.md",
+    "spec/registry.md",
+    "spec/*.md",
+]
+run = ["node", "scripts/generated-tables-merge.mjs", "--only-own"]
 
 # What a build or install recreates inside a worktree, for botcore's disk-* commands (the
 # free-disk-space skill). Read from origin's default branch, so a change applies once merged.

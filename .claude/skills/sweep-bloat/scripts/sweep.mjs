@@ -579,7 +579,7 @@ function run(root, command, args, { allowFailure = false, shell = false } = {}) 
 	}
 }
 
-function loadSettings(root) {
+export function loadSettings(root) {
 	const botcore = join(root, 'botcore.toml');
 	if (existsSync(botcore)) return readSettings(readFileSync(botcore, 'utf8'));
 	const pyproject = join(root, 'pyproject.toml');
@@ -588,7 +588,7 @@ function loadSettings(root) {
 	return readSettings('');
 }
 
-function trackedFiles(root) {
+export function trackedFiles(root) {
 	return run(root, 'git', ['ls-files', '-z']).split('\0').filter(Boolean);
 }
 
@@ -598,18 +598,18 @@ function readTracked(root, path) {
 }
 
 /** `settings` with the skills Botcore seeded under `[skills] source_dir` excluded too. */
-function withSeededSkillsExcluded(root, paths, settings) {
+export function withSeededSkillsExcluded(root, paths, settings) {
 	const seeded = seededSkillPrefixes(paths, settings.skillsDir, (path) => readTracked(root, path));
 	return { ...settings, exclude: [...settings.exclude, ...seeded] };
 }
 
 /** The areas holding measured source, sorted: the rotation, and what `--area` accepts. */
-function measuredAreas(paths, settings) {
+export function measuredAreas(paths, settings) {
 	const areaOf = areaResolver(paths);
 	return [...new Set(paths.filter((path) => isMeasured(path, settings)).map(areaOf))].sort();
 }
 
-function churnByPath(root, days) {
+export function churnByPath(root, days) {
 	const log = run(root, 'git', ['log', `--since=${days}.days`, '--name-only', '--format=', '-z']);
 	const churn = new Map();
 	for (const path of log.split(/[\0\n]/u).filter(Boolean))
@@ -618,7 +618,7 @@ function churnByPath(root, days) {
 }
 
 /** Open pull requests by the paths they change; empty when `gh` cannot answer. */
-function openPullRequestsByPath(root) {
+export function openPullRequestsByPath(root) {
 	const output = run(
 		root,
 		'gh',

@@ -1,18 +1,18 @@
 ---
-status: complete
+status: proposed
 author: botcore
 created: 2026-01-15
 ---
 
 # Microsoft Graph Connector Specification
 
-> Part of [Typed Connectors Plan](./00-overview.plan.md)
+> Part of [Typed Connectors Plan](../../complete/connectors/00-overview.plan.md)
 >
 > **Deferred** — this spec will be refined when Phase 3 approaches. Structure and contracts are defined; permission models and command details will be elaborated after Phase 2 validates the Azure auth patterns.
 
 ## Overview
 
-This spec defines the Microsoft Graph Tier 2 connectors: Outlook email (`email_*`), Calendar (`calendar_*`), and Teams (`teams_*`). Each command maps to a specific Microsoft Graph API endpoint with declared permission scopes. The spec distinguishes between delegated permissions (user-context, for email and calendar) and application permissions (daemon-context, for Teams). All commands authenticate via the Graph auth chain ([02](./02-auth.plan.md)) and use the connector base ([01](./01-connector-base.plan.md)).
+This spec defines the Microsoft Graph Tier 2 connectors: Outlook email (`email_*`), Calendar (`calendar_*`), and Teams (`teams_*`). Each command maps to a specific Microsoft Graph API endpoint with declared permission scopes. The spec distinguishes between delegated permissions (user-context, for email and calendar) and application permissions (daemon-context, for Teams). All commands authenticate via the Graph auth chain ([02](../../complete/connectors/02-auth.plan.md)) and use the connector base ([01](../../complete/connectors/01-connector-base.plan.md)).
 
 ## Status
 
@@ -21,7 +21,7 @@ This spec defines the Microsoft Graph Tier 2 connectors: Outlook email (`email_*
 | Status | Draft (Deferred) |
 | Author | AI-assisted |
 | Date | 2026-02-26 |
-| Proposal | [00-overview.plan.md](./00-overview.plan.md) |
+| Proposal | [00-overview.plan.md](../../complete/connectors/00-overview.plan.md) |
 
 ## Architecture
 
@@ -196,13 +196,13 @@ GRAPH_SCOPES: list[ScopeMapping] = [
 
 ### Functional
 
-- All Graph commands MUST authenticate via the Graph auth chain in [02-auth.plan.md](./02-auth.plan.md)
+- All Graph commands MUST authenticate via the Graph auth chain in [02-auth.plan.md](../../complete/connectors/02-auth.plan.md)
 - Each command MUST declare its required permission scopes per the scope mapping above
 - Before making a Graph API call, the connector MUST verify the token contains the required scopes
 - If the token lacks required scopes, the connector MUST return `ENTRA_SCOPE_INSUFFICIENT` with the missing scope names
 - Email and Calendar commands MUST use delegated permissions (user context)
 - Teams commands MUST use application permissions (service context)
-- `email_send` MUST use the configured `from_address` from `connectors.email.from_address` ([03-config-and-plugin.plan.md](./03-config-and-plugin.plan.md))
+- `email_send` MUST use the configured `from_address` from `connectors.email.from_address` ([03-config-and-plugin.plan.md](../../complete/connectors/03-config-and-plugin.plan.md))
 - `email_send` and `email_reply` MUST validate recipient addresses using AFD `EmailStr`
 - `calendar_find_availability` MUST use the Graph `/me/findMeetingTimes` or `/users/{id}/calendar/getSchedule` endpoint
 - `teams_send_message` MUST support both plain text and HTML content types
