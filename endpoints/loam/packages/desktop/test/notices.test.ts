@@ -4,7 +4,15 @@
  * record names), reproduces what each ships, falls back to the standard text of what it declares, and refuses
  * otherwise. Fixtures here; `test/installers/p6-d5.test.ts` checks each real installer carries the file.
  */
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -286,6 +294,12 @@ describe('#2808: third-party notices', () => {
 		write('repo/forked/NOTICE.md', 'Derived from Upstream, copyright Upstream Corp.\n');
 		write('repo/forked/packages/element/LICENSE', 'MIT License\n\nCopyright (c) Upstream Corp.\n');
 		write('repo/first/src/a.js', '');
+		// Every file the record names exists, as a build's would (#3127).
+		write('repo/node_modules/.pnpm/zod@4.0.0/node_modules/zod/v4/classic/index.js', '');
+		write('repo/node_modules/.pnpm/@scope+pkg@1.0.0/node_modules/@scope/pkg/dist/index.js', '');
+		write('repo/web/src/main.ts', '');
+		write('repo/forked/packages/element/dist/index.js', '');
+		write('elsewhere/x.js', '');
 		const record = {
 			resolveFrom: `${repo}/web`,
 			modules: [
@@ -327,6 +341,29 @@ describe('#2808: third-party notices', () => {
 				repoRoot: repo,
 			})
 		).toThrow(/outside the repository/);
+	});
+
+	it('#3127: names a recorded module that is missing, with the repository reached through a link', () => {
+		const real = join(root, 'linked-real');
+		write('linked-real/package.json', JSON.stringify({ name: 'linked', version: '0.1.0' }));
+		write('linked-real/src/here.ts', '');
+		// macOS's temporary folder is a link (`/var` to `/private/var`); a junction needs no rights on Windows.
+		const link = join(root, 'linked');
+		symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+		const at = (path: string) => join(link, path).split('\\').join('/');
+		const record = (...modules: string[]) => [{ resolveFrom: link, modules }];
+		expect(npmPackages(record(at('src/here.ts')), { repoRoot: link })).toEqual([]);
+		const missing = [at('src/gone.ts'), at('node_modules/zod/index.js')];
+		let message = '';
+		try {
+			npmPackages(record(at('src/here.ts'), ...missing), { repoRoot: link });
+		} catch (error) {
+			message = (error as Error).message;
+		}
+		// Each missing file named as missing, not as outside the repository or in no package.
+		expect(message.split('\n- ').slice(1)).toEqual(
+			missing.map((id) => `a recorded module that is missing: ${id}`)
+		);
 	});
 
 	it('#2808: keeps one entry for two pnpm copies of one version, labelled within each copy, in any order', () => {
