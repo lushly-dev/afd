@@ -103,29 +103,39 @@ test('a sheet without the markers is refused', () => {
 	}
 });
 
-test('high contrast overrides everything dark sets, so it wins when both media queries match', () => {
+test('high contrast overrides everything dark sets, and high contrast on dark comes last', () => {
 	const theme = {
 		presets: {
 			light: [
 				{ id: 'color.surface.page', value: '#fff' },
 				{ id: 'color.text.primary', value: '#111' },
+				{ id: 'color.text.muted', value: '#555' },
 				{ id: 'radius.control', value: '8px' },
 			],
 			dark: [
 				{ id: 'color.surface.page', value: '#000' },
 				{ id: 'color.text.primary', value: '#eee' },
+				{ id: 'color.text.muted', value: '#555' },
 				{ id: 'radius.control', value: '8px' },
 			],
 			'high-contrast': [
 				{ id: 'color.surface.page', value: '#fff' },
 				{ id: 'color.text.primary', value: '#000' },
+				{ id: 'color.text.muted', value: '#333' },
+				{ id: 'radius.control', value: '8px' },
+			],
+			'high-contrast-dark': [
+				{ id: 'color.surface.page', value: '#000' },
+				{ id: 'color.text.primary', value: '#fff' },
+				{ id: 'color.text.muted', value: '#555' },
 				{ id: 'radius.control', value: '8px' },
 			],
 		},
 	};
 	const out = generate(theme);
 	assert.ok(out.startsWith(BEGIN) && out.endsWith(END));
-	const high = out.slice(out.indexOf('@media (prefers-contrast: more)'));
+	const both = '@media (prefers-color-scheme: dark) and (prefers-contrast: more)';
+	const high = out.slice(out.indexOf('@media (prefers-contrast: more)'), out.indexOf(both));
 	// The page colour is light's in high contrast, but dark changed it, so high contrast restates it.
 	assert.match(high, /--violet-color-surface-page: #fff;/);
 	assert.match(high, /--violet-color-text-primary: #000;/);
@@ -135,7 +145,23 @@ test('high contrast overrides everything dark sets, so it wins when both media q
 		out.indexOf('@media (prefers-contrast: more)')
 	);
 	assert.doesNotMatch(dark, /--violet-radius-control/);
+	// A dark reader who asks for more contrast gets a dark page: the last block matches only then.
+	const highDark = out.slice(out.indexOf(both));
+	assert.match(highDark, /color-scheme: dark;/);
+	assert.match(highDark, /--violet-color-surface-page: #000;/);
+	assert.match(highDark, /--violet-color-text-primary: #fff;/);
+	// Muted is light's in high contrast on dark, but high contrast changed it, so it is restated.
+	assert.match(highDark, /--violet-color-text-muted: #555;/);
+	assert.doesNotMatch(highDark, /--violet-radius-control/);
 	assert.equal(property('size.focus-ring.width'), '--violet-size-focus-ring-width');
+});
+
+test('an export without the high-contrast-dark preset is refused', () => {
+	const preset = [{ id: 'color.surface.page', value: '#fff' }];
+	assert.throws(
+		() => generate({ presets: { light: preset, dark: preset, 'high-contrast': preset } }),
+		/no "high-contrast-dark" preset/
+	);
 });
 
 test('an unknown argument is refused, and nothing is written', () => {

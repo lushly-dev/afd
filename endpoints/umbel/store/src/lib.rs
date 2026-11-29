@@ -7,8 +7,9 @@
 //! their own revision sequence and lexical lane). Version 3 adds the record lane: the shared
 //! types and pure functions of [`lane`] and the [`Embedder`] trait. Every record carries an
 //! [`AccessSet`]; every read takes a [`ReaderFilter`] and applies it inside its own query. The
-//! crate holds types and traits only, and builds for `wasm32-wasip2`. The `conformance` feature
-//! adds the suite every backend runs.
+//! crate holds types and traits, and [`migration_copy`], the file handling of the copy every
+//! store takes before a migration; it links no database and builds for `wasm32-wasip2`. The
+//! `conformance` feature adds the suite every backend runs.
 
 mod access;
 mod canonical;
@@ -20,6 +21,7 @@ mod graph;
 mod index;
 pub mod lane;
 pub mod memory;
+pub mod migration_copy;
 mod traits;
 
 #[cfg(feature = "conformance")]

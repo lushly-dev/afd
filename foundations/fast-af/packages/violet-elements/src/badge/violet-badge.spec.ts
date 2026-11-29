@@ -97,7 +97,7 @@ describe("violet-badge", () => {
       document.documentElement.removeAttribute("data-violet-theme");
     });
 
-    for (const preset of ["light", "dark", "high-contrast"] as const) {
+    for (const preset of ["light", "dark", "high-contrast", "high-contrast-dark"] as const) {
       it(`renders accent in a hue distinct from every status tone in ${preset}`, async () => {
         await loadVioletBuiltInTheme();
         installVioletTheme(document);
@@ -124,7 +124,7 @@ describe("violet-badge", () => {
         for (const status of ["success", "warning", "danger"]) {
           const tone = read(status);
           expect(accent.text, `${preset} accent text vs ${status}`).not.toBe(tone.text);
-          if (preset !== "high-contrast") {
+          if (preset !== "high-contrast" && preset !== "high-contrast-dark") {
             expect(accent.bg, `${preset} accent fill vs ${status}`).not.toBe(tone.bg);
           }
         }

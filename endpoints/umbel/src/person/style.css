@@ -126,6 +126,37 @@
 		--violet-shadow-control: 0 0 0 1px #000000;
 	}
 }
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+	:root {
+		color-scheme: dark;
+		--violet-color-accent-text: #8FC8FF;
+		--violet-color-action-primary-background: #ffffff;
+		--violet-color-action-primary-hover: #CCCCCC;
+		--violet-color-action-primary-pressed: #B3B3B3;
+		--violet-color-action-primary-text: #000000;
+		--violet-color-action-secondary-background: #000000;
+		--violet-color-action-secondary-border: #ffffff;
+		--violet-color-action-secondary-hover: #1A1A1A;
+		--violet-color-action-secondary-pressed: #333333;
+		--violet-color-action-secondary-text: #ffffff;
+		--violet-color-border-strong: #ffffff;
+		--violet-color-border-subtle: #A6A6A6;
+		--violet-color-control-selected-background: #1F1F1F;
+		--violet-color-control-selected-border: #ffffff;
+		--violet-color-control-selected-foreground: #ffffff;
+		--violet-color-focus-ring: #ffffff;
+		--violet-color-state-warning-background: #000000;
+		--violet-color-state-warning-border: #FFC25C;
+		--violet-color-state-warning-text: #FFC25C;
+		--violet-color-surface-card: #000000;
+		--violet-color-surface-page: #000000;
+		--violet-color-text-primary: #ffffff;
+		--violet-color-text-secondary: #E6E6E6;
+		--violet-shadow-card: 0 0 0 1px #ffffff;
+		--violet-shadow-control: 0 0 0 1px #ffffff;
+	}
+}
 /* END GENERATED */
 
 /* The page: one column of text on the page surface. */

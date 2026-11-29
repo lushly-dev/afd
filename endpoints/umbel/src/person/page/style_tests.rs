@@ -32,6 +32,8 @@ fn the_sheet_carries_the_theme_and_every_state() {
         ":root {",
         "@media (prefers-color-scheme: dark) {",
         "@media (prefers-contrast: more) {",
+        // High contrast on dark (#2721): a dark reader who asks for more contrast gets a dark page.
+        "@media (prefers-color-scheme: dark) and (prefers-contrast: more) {",
         "--violet-color-surface-page:",
         "--violet-font-family-body: \"Inter\"",
         "--violet-font-family-heading: \"Space Grotesk\"",

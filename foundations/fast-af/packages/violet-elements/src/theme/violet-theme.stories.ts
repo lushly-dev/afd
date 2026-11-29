@@ -68,7 +68,7 @@ const meta: Meta<ScopedThemeArgs> = {
   argTypes: {
     preset: {
       control: "inline-radio",
-      options: ["light", "dark", "high-contrast"],
+      options: ["light", "dark", "high-contrast", "high-contrast-dark"],
     },
     accentBackground: { control: "color" },
     accentText: { control: "color" },

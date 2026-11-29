@@ -14,6 +14,7 @@ import { buildOutputs, cssProperty, type ResolvedTree, renderContract } from './
 import { CONTRAST_FLOORS, CONTRAST_PAIRS } from './pairs.js';
 import {
 	buildLoamTree,
+	CSS_THEMES,
 	compactNode,
 	contractTypeOf,
 	isPrimitive,
@@ -48,15 +49,17 @@ const px = (text: string) => {
 };
 
 describe("Loam's Violet tree", () => {
-	it('has the seven nodes of 2.2 and no broken reference', () => {
+	it('has the nodes of 2.2, with high contrast on dark (#2721), and no broken reference', () => {
 		expect(NODE_IDS).toEqual([
 			'loam',
 			'loam/light',
 			'loam/dark',
 			'loam/high-contrast',
+			'loam/high-contrast-dark',
 			'loam/light/compact',
 			'loam/dark/compact',
 			'loam/high-contrast/compact',
+			'loam/high-contrast-dark/compact',
 		]);
 		expect(resolved.brokenReferences).toEqual([]);
 	});
@@ -114,6 +117,7 @@ describe("Loam's Violet tree", () => {
 			light: ['#869089', '#48534b', '#c42a1a'],
 			dark: ['#767b78', '#999e9b', '#ff897a'],
 			'high-contrast': ['#595959', '#000000', '#A30000'],
+			'high-contrast-dark': ['#A6A6A6', '#ffffff', '#FF8A80'],
 		};
 		for (const theme of THEMES)
 			for (const node of [themeNode(theme), compactNode(theme)])
@@ -128,6 +132,8 @@ describe("Loam's Violet tree", () => {
 		expect(value(themeNode('dark'), 'shell.size.focus')).toBe('2px');
 		expect(value(themeNode('high-contrast'), 'shell.size.focus')).toBe('3px');
 		expect(value(compactNode('high-contrast'), 'shell.size.focus')).toBe('3px');
+		expect(value(themeNode('high-contrast-dark'), 'shell.size.focus')).toBe('3px');
+		expect(value(compactNode('high-contrast-dark'), 'shell.size.focus')).toBe('3px');
 		expect(value(themeNode('light'), 'shell.color.handle.active')).toBe(
 			value(themeNode('light'), 'color.focus.ring')
 		);
@@ -138,6 +144,9 @@ describe("Loam's Violet tree", () => {
 			expect(value(themeNode('high-contrast'), id)).toMatch(/^0 0 0 [12]px #000000$/);
 		// The field's well has its border and rule already, so its shadow draws nothing.
 		expect(value(themeNode('high-contrast'), 'shadow.well')).toBe('inset 0 0 0 0 #000000');
+		for (const id of ['shadow.control', 'shadow.card', 'shadow.floating'])
+			expect(value(themeNode('high-contrast-dark'), id)).toMatch(/^0 0 0 [12]px #ffffff$/);
+		expect(value(themeNode('high-contrast-dark'), 'shadow.well')).toBe('inset 0 0 0 0 #ffffff');
 	});
 
 	it('gives the ids of interface version 2 their values: Space Grotesk and the well', () => {
@@ -160,6 +169,8 @@ describe("Loam's Violet tree", () => {
 		expect(value(themeNode('dark'), 'color.accent.text')).toBe('#a1d4f3');
 		expect(value(themeNode('high-contrast'), 'color.accent.background')).toBe('#ffffff');
 		expect(value(themeNode('high-contrast'), 'color.accent.text')).toBe('#004A80');
+		expect(value(themeNode('high-contrast-dark'), 'color.accent.background')).toBe('#000000');
+		expect(value(themeNode('high-contrast-dark'), 'color.accent.text')).toBe('#8FC8FF');
 		for (const theme of THEMES) {
 			const node = themeNode(theme);
 			expect(value(node, 'color.accent.text')).not.toBe(value(node, 'color.state.success.text'));
@@ -250,7 +261,7 @@ describe('exports', () => {
 		expect(contrast).toContain('\t--violet-shell-size-focus: 3px;');
 		// field.* references follow their targets, so their resolved values differ too.
 		expect(contrast).toContain('\t--violet-color-field-text: #000000;');
-		for (const theme of THEMES) {
+		for (const theme of CSS_THEMES) {
 			const compact = rule(`[data-loam-theme="${theme}"][data-loam-density="compact"]`);
 			expect(compact).toContain('\t--violet-size-target-natural: 28px;');
 			expect(compact).not.toContain('--violet-color-');
@@ -374,7 +385,7 @@ describe('theme:check', () => {
 		expect(report.errors[0]).toBe('color.x in loam: not found');
 	});
 
-	it('passes ramp and positional-name constraints across all 7 nodes, catches violations end-to-end, and keeps warnings advisory', async () => {
+	it('passes ramp and positional-name constraints across every node, catches violations end-to-end, and keeps warnings advisory', async () => {
 		const layoutDefaults = {
 			sidebar: { default: 260, min: 200, max: 480 },
 			inspector: { default: 300, min: 240, max: 520 },
@@ -499,7 +510,7 @@ describe('DTCG tree files (#1974)', () => {
 		const catalog = await tokensCatalogCommand.handler({}, { db: tree.db, actor: 'test' });
 		expect(catalog.success).toBe(true);
 		expect(catalog.data?.summary.categories).toEqual({
-			color: 114,
+			color: 124,
 			motion: 5,
 			typography: 34,
 			radius: 8,
