@@ -209,7 +209,8 @@ Three facts decide what each option can save.
   lines of changes to the executor, router, server, client and CLI.
 - **The engines are not the same machine.** At a deadline, TypeScript keeps the call running,
   Python cancels it, Rust drops it and C++ waits for it
-  ([idempotency status](../../active/idempotency-keys/STATUS.md), lines 23, 25, 48 and 65). The
+  ([idempotency status](../../complete/idempotency-keys/STATUS.md): the C++ and Rust step lines and
+  the TypeScript and Python notes under "What future sessions must know"). The
   idempotency step had to be written against each of those.
 
 ## The options

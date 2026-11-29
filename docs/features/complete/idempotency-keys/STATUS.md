@@ -1,12 +1,12 @@
 # Idempotency keys: status
 
-Epic: [#2672](https://github.com/lushly-dev/afd/issues/2672).
+Epic: [#2672](https://github.com/lushly-dev/afd/issues/2672), closed 2026-11-29 with every step merged.
 
 | Field | Value |
 | --- | --- |
 | Proposal | [idempotency-keys.proposal.md](./idempotency-keys.proposal.md) |
 | Decisions | I1 to I9, accepted by the owner as recommended on 2026-11-26 ([Decisions](./idempotency-keys.proposal.md#decisions)) |
-| Last verified | 2026-11-26, against `main` at `fb34d7c0b`: `git grep` finds none of `idempotencyKey`, `retryMutations` or `idempotentReplay` in `spec/`, `packages/` or `python/` |
+| Last verified | 2026-11-29, against `main` at `6b14a563b`: every step's pull request is merged, each language's `idempotency` vector harness is present, `spec/vectors/idempotency.json` has empty `gaps` and pins `reserveFails` |
 
 ## Steps
 
@@ -26,16 +26,40 @@ the pull request's number.
 
   - **Python** ([#2955](https://github.com/lushly-dev/afd/issues/2955)): merged in #3060. Every case of `spec/vectors/idempotency.json` runs in `python/tests/test_idempotency_vectors.py` (the `continues`, `waits` and `drops` engines' S7 cases skipped as another engine's), and Python has left the file's `gaps`; `python/tests/test_idempotency_engine.py` has the proposal's exit criteria. The todo Python backend declares its nine mutations and serves the step, and its `tests/test_surface.py` finds none undeclared. As the last of the three, it also names `dev.afd/idempotencyKey` in `spec/meta-tools.json`'s `meta` description (and in each language's copy), empties the vectors' `gaps`, and states the shared spec text for all four languages.
 
+- **Stdio connection scope** ([#3062](https://github.com/lushly-dev/afd/issues/3062), [#3091](https://github.com/lushly-dev/afd/issues/3091)): merged in #3101 (TypeScript) and #3106 (C++). Each decides whether an anonymous stdio call is scoped to its connection from the caller as middleware left it, and C++ counts the registry's default actor as no identity (S3).
+
 - **A failed reservation** ([#3063](https://github.com/lushly-dev/afd/issues/3063)): merged in #3274. S12 names the answer to a store that cannot reserve a key: `INTERNAL_ERROR`, `retryable: true`, `recovery: { kind: "retry", afterMs: 1000 }`, `details.meta`, and a suggestion that nothing ran and the key is not held. The vectors pin it (`reserveFails`), and all four languages answer it. C++'s `IdempotencyReserveOutcome` gained `failure` and `store_failed()`, so a store in a build without exceptions can report one, and Rust's `IdempotencyOptions` gained `with_on_error` for the store's own errors. A store that reports the key held without its record gets `OUTCOME_UNKNOWN` (TypeScript, Python, C++; Rust's type cannot say it).
 
-## Follow-ups not yet issues
+## Follow-ups
 
-- The todo example's scenarios have jobs 4 and 8 (`backends/typescript/scenarios/10-*` and `11-*`);
-  a keyed repeat joins them once the scenario runner can send `_meta`. The runner change has no
-  issue.
-- The default in-memory store sweeps expired keys but has no cap on live ones, so an identified
-  caller can fill it with unique keys for `ttlMs`. A `maxEntries` that refuses new reservations
-  with a retryable error is a possible follow-up. No issue.
+Filed as standalone issues when the epic closed:
+
+- A scenario step that can send `_meta`, so the todo example's jobs 4 and 8 can repeat a keyed
+  call ([#3198](https://github.com/lushly-dev/afd/issues/3198)).
+- A cap on the default in-memory store's live keys, refusing new reservations with a retryable
+  error once full ([#3199](https://github.com/lushly-dev/afd/issues/3199)).
+
+## Cost
+
+Measured with `node scripts/epic-cost.mjs` when the epic closed. Step 1 (#2794) is left out, because its
+pull request also carried two unrelated fixes, and so is #3106, whose C++ actor-scope fix (#3091)
+shared a pull request with the secret-calls work.
+
+| | Files | Lines added | Of which tests | Of which vector harnesses |
+| --- | --- | --- | --- | --- |
+| Spec and vectors | 19 | 2,846 | n/a | n/a |
+| TypeScript | 78 | 4,060 | 2,048 | 1,033 |
+| Rust | 45 | 3,767 | 1,850 | 1,789 |
+| Python | 58 | 4,516 | 2,178 | 993 |
+| C++ | 41 | 3,321 | 1,948 | 1,043 |
+| Docs | 19 | 258 | n/a | n/a |
+| Other | 8 | 32 | 3 | 0 |
+| **Total** | **268** | **18,800** (914 deleted) | | **4,858** |
+
+- Pull requests: #2803 (`4fe39c170`), #2864 (`b96288b7e`), #3051 (`76895ac7a`), #3058 (`fb6d70263`), #3060 (`e7f7b6466`), #3101 (`a19b708e1`), #3274 (`1f8b4bfc4`).
+- Vector harnesses (files outside `spec/` with `vectors` in the name, most of them also counted as tests): 4,858 lines, 26% of the total.
+- Elapsed: the first pull request opened at 2026-11-27T05:53:35Z and the last merged at 2026-11-29T19:20:35Z, which is 2 days 13 hours 27 minutes.
+- Parity gaps at `1f8b4bfc4` (`docs/language-parity.md`): 30 (Planned 3, Partial 24, No 3).
 
 ## What future sessions must know
 
@@ -43,9 +67,9 @@ the pull request's number.
   middleware never sees an engine `TIMEOUT`. It repeats failures a handler returned.
 - The engine step is not a middleware: it sits between the approval admission check and the
   handler, so a repeat passes the same gates as the first call (I2).
-- A lost reservation answers with the existing `OUTCOME_UNKNOWN`, which `spec/error-codes.md`
-  lists as transport-specific and not in the shared catalog. It joins the new `idempotency`
-  profile with the first implementation. Do not add a third new code.
+- A lost reservation answers with the existing `OUTCOME_UNKNOWN`, which joined the shared catalog
+  in the `idempotency` profile with TypeScript (#2864); `spec/error-codes.md` lists it there and as a
+  client's transport code. Do not add a third new code.
 - A store's failure to reserve is the core `INTERNAL_ERROR`, retryable, never a new code and never
   the handler-threw `COMMAND_EXECUTION_ERROR` (S12): the step catches it around `reserve` alone,
   reports the store's error to the host's hook or log, and the handler never runs.
@@ -92,8 +116,8 @@ the pull request's number.
   (`detail::live_repeat_declaration`). The surface that owns a call's deadline (the registry,
   `DirectClient`, `afd::mcp_stdio`) hands the registry a `detail::IdempotencyNote` and reads from
   it whether the step reserved the key (R3). On stdio, a call that, as middleware left it, has no
-  credentials and no actor but a bare agent (no id or `onBehalfOf`) is scoped to its connection
-  (S3).
+  credentials and no actor but the registry's default actor or a bare agent (no id or
+  `onBehalfOf`) is scoped to its connection (S3, #3091).
 
 ## How to keep this file
 

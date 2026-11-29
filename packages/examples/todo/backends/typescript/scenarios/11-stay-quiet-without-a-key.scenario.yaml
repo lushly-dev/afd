@@ -1,4 +1,4 @@
-# Job 8 of the idempotency keys proposal (docs/features/active/idempotency-keys): a call without a
+# Job 8 of the idempotency keys proposal (docs/features/complete/idempotency-keys): a call without a
 # key behaves as it always did, even to a command that declares idempotency: keyed.
 name: A call without an idempotency key runs as before
 description: >-
