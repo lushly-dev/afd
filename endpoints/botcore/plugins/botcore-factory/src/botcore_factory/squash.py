@@ -1,5 +1,6 @@
 """The body a squash merge is given, so that GitHub credits no co-author, and the message of the
-one commit the lane folds a branch into (``fold_message``).
+one commit the lane folds a branch into (``fold_message``), which says how a fix was found
+(``found_by_refusal``).
 
 Without a body, GitHub writes its default squash message, which adds a ``Co-authored-by:``
 line for every commit author whose address isn't the merging account's. A cell's base merges
@@ -14,6 +15,9 @@ import hashlib
 import re
 from collections.abc import Iterable, Sequence
 from typing import Any
+
+from botcore.commands.gate_outcome.main import FIX, FOUND_BY, found_by
+from botcore.commands.gate_outcome.record import CHANNELS, CLASSES
 
 #: As ``commit-credit.mjs`` reads one: spacing before the colon still makes it a trailer.
 _CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:", re.IGNORECASE)
@@ -110,6 +114,53 @@ def fold_message(messages: Sequence[str]) -> str:
     if trailers:
         sections.append("\n".join(trailers))
     return clean_message("\n\n".join(sections))
+
+
+#: git's own ``isspace``, which it trims a subject's lines by and tells a blank line by: unlike
+#: C's, no vertical tab or form feed.
+_GIT_SPACE = " \t\n\r"
+
+
+def git_subject(message: str) -> str:
+    """A message's subject as git's ``%s`` gives it: blank lines at the start skipped, then the
+    first paragraph's lines, each without its trailing white space, joined by single spaces."""
+    lines = message.split("\n")
+    at = 0
+    while at < len(lines) and not lines[at].strip(_GIT_SPACE):
+        at += 1
+    subject: list[str] = []
+    while at < len(lines) and lines[at].strip(_GIT_SPACE):
+        subject.append(lines[at].rstrip(_GIT_SPACE))
+        at += 1
+    return " ".join(subject)
+
+
+def found_by_refusal(message: str, subject: str | None = None) -> str:
+    """Why the commit whose whole message is ``message`` cannot land, or ``""``: one whose subject
+    is a ``fix`` must say how its bug was found, with ``Found-by: <channel> <class> [#issue]``
+    lines that botcore's fix-commit inventory reads (``gate_outcome``'s ``found_by``), and none
+    it cannot. ``subject`` is git's ``%s`` of that commit, as the inventory tells a fix by it;
+    without it, ``git_subject(message)``. Only the commit that lands is asked, so a branch's own
+    commits answering its review need none. AFD's ``pnpm branch:squash`` refuses the same
+    commit (``scripts/found-by.mjs``)."""
+    if not FIX.match(git_subject(message) if subject is None else subject):
+        return ""
+    lines, unread = found_by(message)
+    if lines and not unread:
+        return ""
+    if unread:
+        bad = [m.group(0) for m in FOUND_BY.finditer(message) if found_by(m.group(0))[1]]
+        why = "it has Found-by: lines the fix-commit inventory cannot read, to replace or " + (
+            "remove: " + "; ".join(f"`{line}`" for line in bad)
+        )
+    else:
+        why = "it has no Found-by: line"
+    return (
+        f"FOLD_REFUSED: its folded message is a fix, and {why}. End the branch's commit with one "
+        "`Found-by: <channel> <class> [#issue]` line for each issue it closes, two or three "
+        f"words (channel: {', '.join(CHANNELS)}; class: {', '.join(CLASSES)}; then `#<number>` "
+        "or nothing), as in `Found-by: use contract #123`"
+    )
 
 
 #: The trailer that names a session which made a folded change (lushly-dev/afd#1887). The lane

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -700,6 +701,70 @@ def test_a_fold_names_the_cells_threads_and_a_folded_commit_that_does_is_kept(
     assert log(again.head, "%B").endswith(
         f"Factory-session: {session_tag('thread-1')}\nFactory-session: {session_tag('thread-2')}"
     )
+
+
+def test_a_fold_of_a_fix_is_refused_until_it_says_how_its_bug_was_found(tmp_path, monkeypatch):
+    """lushly-dev/afd#3185: the commit that lands a fix carries a ``Found-by:`` line, on every
+    path, one commit already on the base included; the branch's own review fixes need none."""
+    fixture = FoldRepo(tmp_path, monkeypatch)
+    git, log, main = fixture.git, fixture.log, fixture.main
+    bare = fixture.branch("bare", ("e.txt", "fix: e\n\nAssisted-by: Codex"))
+    slot = git.prepare_slot("1", "", bare)
+    refused = git.fold(slot, main)
+    assert refused.refused.startswith("FOLD_REFUSED:") and refused.head == ""
+    assert "has no Found-by: line" in refused.refused
+    assert git.head(slot) == bare
+    mistyped = fixture.branch("mistyped", ("f.txt", "fix: f\n\nFound-by: luck logic"))
+    slot = git.prepare_slot("1", "", mistyped)
+    assert "remove: `Found-by: luck logic`." in git.fold(slot, main).refused
+    assert git.head(slot) == mistyped
+    found = fixture.branch(
+        "found",
+        ("g.txt", "fix: g\n\nFound-by: use contract #12"),
+        ("h.txt", "fix: answer the review"),
+    )
+    slot = git.prepare_slot("1", "", found)
+    folded = git.fold(slot, main)
+    assert not folded.refused and log(folded.head, "%P") == main
+    assert log(folded.head, "%B") == (
+        "fix: g\n\n- fix: answer the review\n\nFound-by: use contract #12"
+    )
+    single = fixture.branch("single", ("i.txt", "fix: i\n\nFound-by: review logic"))
+    slot = git.prepare_slot("1", "", single)
+    assert git.fold(slot, main).head == single
+
+
+def test_a_fold_reads_the_commit_that_lands_as_git_stores_it(tmp_path, monkeypatch):
+    """lushly-dev/afd#3185: a fix is told by git's subject, and a head is kept only when its
+    message is byte for byte the one read here: output is read with universal newlines, so a
+    carriage return the inventory would read as part of a line is not kept unseen."""
+    fixture = FoldRepo(tmp_path, monkeypatch)
+    run, git, log, main = fixture.run, fixture.git, fixture.log, fixture.main
+
+    def verbatim(name: str, message: str) -> str:
+        run(["git", "checkout", "-q", "-b", name, "main"])
+        (fixture.repo / f"{name}.txt").write_text(name, encoding="utf-8")
+        run(["git", "add", "-A"])
+        run(["git", "commit", "-q", "--cleanup=verbatim", "-m", message])
+        head = run(["git", "rev-parse", "HEAD"]).strip()
+        run(["git", "checkout", "-q", "main"])
+        return head
+
+    for name, message in (("lead", "\nfix: missing\n"), ("wrap", "fix(one\ntwo): missing\n")):
+        head = verbatim(name, message)
+        slot = git.prepare_slot("1", "", head)
+        assert "has no Found-by: line" in git.fold(slot, main).refused, name
+        assert git.head(slot) == head
+    carried = verbatim("carried", "fix: mend\n\nBody.\rFound-by: use logic\n")
+    slot = git.prepare_slot("1", "", carried)
+    folded = git.fold(slot, main)
+    assert not folded.refused and folded.head not in ("", carried), "made again, not kept"
+    stored = subprocess.run(
+        ["git", "-C", slot, "cat-file", "commit", folded.head], capture_output=True, check=True
+    ).stdout
+    assert stored.endswith(b"\n\nfix: mend\n\nBody.\nFound-by: use logic\n")
+    assert git.fold(slot, main).head == folded.head, "and then kept"
+    assert log(folded.head, "%P") == main
 
 
 def test_a_fold_is_refused_and_leaves_the_head_when_it_cannot_credit_one_author(
