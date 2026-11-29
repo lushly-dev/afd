@@ -310,6 +310,45 @@ describe('P3-E2: persona changes emphasis, never what anyone may do', () => {
 		expect(bar).not.toContain('Reviewer');
 	});
 
+	it("the personas tab, reached by its address, holds main alone, and the form's groups start level", async () => {
+		// A reload straight into the account section, before any other section has hidden main's landing (#3017's look).
+		const shell = await openShell(browser, `${site.root}personal/~/account/personas`);
+		opened.push(shell);
+		const { page } = shell;
+		const main = page.locator('loam-shell').locator('loam-main');
+		const form = main.locator('loam-account-section').getByRole('form', { name: 'Make a persona' });
+		await expect.poll(() => form.count()).toBe(1);
+		// Main's landing, whatever it says, takes no room beside the section.
+		const landings = await main.evaluate((element) =>
+			[...(element.shadowRoot?.querySelectorAll('.landing') ?? [])].map(
+				(each) => getComputedStyle(each).display
+			)
+		);
+		expect(landings.length).toBeGreaterThan(0);
+		expect(landings.every((display) => display === 'none')).toBe(true);
+		// The four fields' controls share a line, whichever label wraps, and the four groups the next row, each its own
+		// column.
+		const tops = (role: 'fields' | 'groups') =>
+			form.evaluate(
+				(element, which) =>
+					[
+						...element.querySelectorAll(
+							which === 'groups'
+								? ':scope > .columns > fieldset'
+								: ':scope > .columns > label > :is(input, select)'
+						),
+					].map((each) => Math.round(each.getBoundingClientRect().top)),
+				role
+			);
+		const fields = await tops('fields');
+		const groups = await tops('groups');
+		expect(fields).toHaveLength(4);
+		expect(groups).toHaveLength(4);
+		expect(new Set(fields).size).toBe(1);
+		expect(new Set(groups).size).toBe(1);
+		expect((groups[0] as number) > (fields[0] as number)).toBe(true);
+	});
+
 	it("P3-E2: the account section's personas tab makes, switches to, edits and removes a persona, each a command, and the active one is said in words", async () => {
 		const shell = await openShell(browser, site.root);
 		opened.push(shell);

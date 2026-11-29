@@ -247,15 +247,18 @@ function personaForm(
 	if (cancel) controls.push(button('Cancel', cancel));
 	const form = el(
 		'form',
-		{ 'aria-label': label },
-		title.label,
-		name.label,
-		pronouns.label,
-		avatar.label,
-		el('fieldset', {}, el('legend', {}, 'At sign-in'), landing.label, project.label),
-		el('fieldset', {}, el('legend', {}, 'When you switch to it'), density.label, theme.label),
-		sections.set,
-		apps.set,
+		{ 'aria-label': label, class: 'persona' },
+		// The fields in one row, bottom-aligned when a label wraps, the groups in even columns below, each wrapping as main
+		// narrows.
+		el('div', { class: 'columns fields' }, title.label, name.label, pronouns.label, avatar.label),
+		el(
+			'div',
+			{ class: 'columns' },
+			el('fieldset', {}, el('legend', {}, 'At sign-in'), landing.label, project.label),
+			el('fieldset', {}, el('legend', {}, 'When you switch to it'), density.label, theme.label),
+			sections.set,
+			apps.set
+		),
 		el('div', { class: 'row' }, ...controls)
 	) as HTMLFormElement;
 	form.addEventListener('submit', async (event) => {
