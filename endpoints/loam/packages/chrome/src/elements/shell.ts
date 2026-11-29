@@ -114,6 +114,7 @@ interface ShellFailure {
 /** How long main stays busy for a persisted owner before saying it could not load (2.2). */
 const MAIN_BUSY_MS = 15_000;
 const COULD_NOT_LOAD = 'Could not load. Reload to try again.';
+const NO_APPS = 'No apps yet';
 
 const sideEmpty = {
 	sidebar: "The active app's navigation will appear here.",
@@ -370,7 +371,7 @@ export class LoamShell extends FASTElement {
 		this.panelMax = LAYOUT_DEFAULTS_V0.panel.default;
 		this.failure = null;
 		this.booted = false;
-		this.landing = 'No apps yet';
+		this.landing = NO_APPS;
 		this.mainBusy = false;
 		this.workspaceName = '';
 		this.projectName = '';
@@ -692,6 +693,23 @@ export class LoamShell extends FASTElement {
 		return this.#appsLoad;
 	}
 
+	/**
+	 * Once stage B has ended, a re-read that lists an app the boot did not: the surfaces load and start, late
+	 * (`start()` prepares what it missed and runs once). Before then, stage B's own end loads them.
+	 */
+	async #appsListed(): Promise<void> {
+		if (!this.urlBooted || this.appCount === 0 || this.kernel?.lateFailure) return;
+		if (!this.$fastController.isConnected) return;
+		if (this.apps) {
+			// Surfaces a signed-out toast or modal loaded with no app listed: main's landing is the empty shell's.
+			if (this.landing === NO_APPS) this.landing = 'Choose an app';
+			return;
+		}
+		await this.#loadApps();
+		// Read again: the load set it, which the check above cannot see.
+		await (this.apps as ShellApps | null)?.start();
+	}
+
 	readLayout(): Promise<void> {
 		this.#layoutRead = this.#fetchLayout();
 		return this.#layoutRead;
@@ -823,7 +841,12 @@ export class LoamShell extends FASTElement {
 				)?.reset?.();
 			void this.#readSession();
 			// Another person's persona: their title, and their emphasis, read before the rail's re-read (4.4, 6.1).
-			void this.#readPersona().then(() => this.rail.refresh());
+			// A shell that booted signed out listed no app, so stage B loaded no surfaces: the first person to sign
+			// in on the page, whose re-read lists their apps, has them load now, as a boot signed in does (#3110).
+			void this.#readPersona()
+				.then(() => this.rail.refresh())
+				.then(() => this.#appsListed())
+				.catch(reportError);
 		} else if (event.command === 'view-state-set') {
 			void this.readLayout();
 			void this.#readAppearance();
