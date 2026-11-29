@@ -543,6 +543,11 @@ async def test_dial_set_returns_the_previous_value_and_refuses_out_of_range(make
         ("cells.max", "3", "DIAL_OUT_OF_RANGE"),
         ("host.buildDir", "relative/build", "DIAL_OUT_OF_RANGE"),
         ("host.buildDir", 5, "DIAL_OUT_OF_RANGE"),
+        ("cells.providers", "claude,gemini", "DIAL_OUT_OF_RANGE"),
+        ("cells.providers", " , ", "DIAL_OUT_OF_RANGE"),
+        ("cells.providers", True, "DIAL_OUT_OF_RANGE"),
+        ("cells.claudeOnly", False, "NOT_FOUND"),
+        ("fable.ceiling", 50, "NOT_FOUND"),
         ("review.enabled", False, "CONFIRMATION_REQUIRED"),
         ("no.such", 1, "NOT_FOUND"),
     ],
@@ -706,9 +711,9 @@ GPT_ROOMIER = [
 ]
 
 
-async def test_cells_start_only_on_a_claude_plan(make_run):
-    """Cells implement on Opus (model routing, 2026-11-17), so a roomier ChatGPT plan is passed
-    over: lane-status, cell-register and plan-list's next all name the Claude plan."""
+async def test_cells_never_start_on_a_codex_plan_by_default(make_run):
+    """Cells implement on Opus or Neon (model routing, 2026-11-23), so a roomier ChatGPT plan is
+    passed over: lane-status, cell-register and plan-list's next all name the Claude plan."""
     run = make_run("backlog", plans=GPT_ROOMIER)
     status = (await run.call("lane_status")).data
     assert status["canStartCell"] is True and status["plan"]["id"] == "claudeAgent:seven_day"
@@ -780,8 +785,70 @@ async def test_a_ceiling_refusal_counts_the_stale_plans_beside_it(make_run):
     assert "or stale (1: see stalePlans)" in refused.error.message
 
 
-async def test_the_dial_lets_cells_take_any_plan(make_run):
-    run = make_run("backlog", plans=GPT_ROOMIER, dials={"cells.claudeOnly": False})
+#: An Antigravity plan with more room to spend than the Claude plan, beside the roomier Codex one.
+NEON_ROOMIER = [
+    *GPT_ROOMIER,
+    {
+        "id": "antigravity:weekly",
+        "provider": "antigravity",
+        "used": 10,
+        "elapsed": 60,
+        "resetsAt": "2030-01-10T00:00:00Z",
+    },
+]
+
+
+async def test_cells_take_the_roomier_of_claude_and_antigravity_but_never_codex(make_run):
+    run = make_run("backlog", plans=NEON_ROOMIER)
+    assert (await run.call("plan_list")).data["next"] == "antigravity:weekly"
+    assert (await run.call("lane_status")).data["plan"]["provider"] == "antigravity"
+    result = await run.call(
+        "cell_register", branch="fix/server-timeout", issues=[206], route="neon/medium"
+    )
+    assert result.success, result.error
+    assert result.data["cell"]["plan"] == "antigravity:weekly"
+    assert result.data["cell"]["planProvider"] == "antigravity"
+
+
+async def test_a_lane_state_with_the_retired_dials_still_keeps_codex_off_cells(make_run):
+    run = make_run(
+        "backlog", plans=GPT_ROOMIER, dials={"cells.claudeOnly": False, "fable.ceiling": 50}
+    )
+    assert (await run.call("plan_list")).data["next"] == "claudeAgent:seven_day"
+    keys = [dial["key"] for dial in (await run.call("dial_get")).data["dials"]]
+    assert "cells.providers" in keys and "cells.claudeOnly" not in keys
+    result = await run.call(
+        "cell_register", branch="fix/server-timeout", issues=[206], route="opus/medium"
+    )
+    assert result.data["cell"]["planProvider"] == "claude"
+
+
+async def test_the_dial_narrows_cells_to_one_provider(make_run):
+    run = make_run("backlog", plans=NEON_ROOMIER)
+    set_result = await run.call("dial_set", key="cells.providers", value=" Claude, claude ")
+    assert set_result.success and set_result.data["value"] == "claude"
+    assert (await run.call("plan_list")).data["next"] == "claudeAgent:seven_day"
+
+
+async def test_a_second_claude_instance_without_a_driver_is_still_claude(make_run):
+    second = {**GPT_ROOMIER[1], "id": "claudeAgent_2:seven_day", "provider": "claudeAgent_2"}
+    run = make_run("backlog", plans=[GPT_ROOMIER[0], second])
+    assert (await run.call("plan_list")).data["next"] == "claudeAgent_2:seven_day"
+
+
+@pytest.mark.parametrize("stored", [True, "", " , "])
+async def test_a_hand_edited_providers_value_reads_as_the_default(make_run, stored):
+    run = make_run("backlog", plans=GPT_ROOMIER, dials={"cells.providers": stored})
+    assert (await run.call("plan_list")).data["next"] == "claudeAgent:seven_day"
+    run = make_run("backlog", plans=GPT_ROOMIER[:1], dials={"cells.providers": stored})
+    refused = await run.call(
+        "cell_register", branch="fix/server-timeout", issues=[206], route="opus/medium"
+    )
+    assert refused.error.code == "NO_CELL_PLAN"
+
+
+async def test_the_dial_admits_codex_only_when_named(make_run):
+    run = make_run("backlog", plans=GPT_ROOMIER, dials={"cells.providers": "claude,codex"})
     assert (await run.call("plan_list")).data["next"] == "codex:primary"
     assert (await run.call("lane_status")).data["plan"]["id"] == "codex:primary"
     result = await run.call("cell_register", branch="fix/server-timeout", issues=[206], route="x/y")
@@ -789,43 +856,44 @@ async def test_the_dial_lets_cells_take_any_plan(make_run):
     assert result.data["cell"]["plan"] == "codex:primary"
 
 
-async def test_no_claude_plan_says_so_rather_than_blaming_the_ceiling(make_run):
+async def test_no_admitted_plan_says_so_rather_than_blaming_the_ceiling(make_run):
     run = make_run("backlog", plans=GPT_ROOMIER[:1])
     status = (await run.call("lane_status")).data
-    assert status["canStartCell"] is False and "No Claude plan" in status["reason"]
+    assert status["canStartCell"] is False and "No Claude or Antigravity plan" in status["reason"]
     refused = await run.call(
         "cell_register", branch="fix/server-timeout", issues=[206], route="opus/medium"
     )
-    assert refused.error.code == "NO_CLAUDE_PLAN"
-    assert "cells.claudeOnly" in refused.error.suggestion
+    assert refused.error.code == "NO_CELL_PLAN"
+    assert "cells.providers" in refused.error.suggestion
     assert (await run.call("plan_list")).data["next"] is None
 
 
-async def test_a_full_claude_plan_is_named_in_the_ceiling_refusal(make_run):
+async def test_full_admitted_plans_are_named_in_the_ceiling_refusal(make_run):
     full = [{**GPT_ROOMIER[0]}, {**GPT_ROOMIER[1], "used": 90}]
     run = make_run("backlog", plans=full)
     status = (await run.call("lane_status")).data
-    assert status["canStartCell"] is False and "Every Claude plan" in status["reason"]
+    assert status["canStartCell"] is False
+    assert "Every Claude or Antigravity plan" in status["reason"]
     refused = await run.call(
         "cell_register", branch="fix/server-timeout", issues=[206], route="opus/medium"
     )
     assert refused.error.code == "PLAN_ABOVE_CEILING"
-    assert "Every Claude plan" in refused.error.message
+    assert "Every Claude or Antigravity plan" in refused.error.message
 
 
-async def test_with_the_dial_off_a_full_week_names_every_plan(make_run):
+async def test_with_codex_admitted_a_full_week_names_every_admitted_provider(make_run):
     full = [{**GPT_ROOMIER[0], "used": 95}, {**GPT_ROOMIER[1], "used": 90}]
-    run = make_run("backlog", plans=full, dials={"cells.claudeOnly": False})
+    run = make_run("backlog", plans=full, dials={"cells.providers": "claude,codex"})
     refused = await run.call(
         "cell_register", branch="fix/server-timeout", issues=[206], route="x/y"
     )
     assert refused.error.code == "PLAN_ABOVE_CEILING"
-    assert refused.error.message.startswith("Every plan is at or above")
+    assert refused.error.message.startswith("Every Claude or Codex plan is at or above")
 
 
-@pytest.mark.parametrize("claude_only", [True, False])
-async def test_no_plan_windows_are_unreadable_whatever_the_dial(make_run, claude_only):
-    run = make_run("backlog", plans=[], dials={"cells.claudeOnly": claude_only})
+@pytest.mark.parametrize("providers", ["claude,antigravity", "codex"])
+async def test_no_plan_windows_are_unreadable_whatever_the_dial(make_run, providers):
+    run = make_run("backlog", plans=[], dials={"cells.providers": providers})
     refused = await run.call(
         "cell_register", branch="fix/server-timeout", issues=[206], route="opus/medium"
     )

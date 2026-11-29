@@ -129,33 +129,55 @@ def read_plans(factory: Factory) -> list[Plan]:
         ) from exc
 
 
-#: Providers whose plans run Claude Code: T3 Code's driver (every Claude instance, as
-#: ``claudeAgent_2``, has it), and the provider's own name.
-CLAUDE_PROVIDERS = frozenset({"claudeAgent", "anthropic"})
+#: How a refusal names each provider family.
+FAMILY_NAMES = {"claude": "Claude", "antigravity": "Antigravity", "codex": "Codex"}
+
+
+def provider_family(provider: str) -> str | None:
+    """The family a plan's provider belongs to (``claudeAgent_2`` is Claude), or None."""
+    for name in (provider, provider.rsplit("_", 1)[0]):
+        for family, members in dials.PROVIDER_FAMILIES.items():
+            if name in members:
+                return family
+    return None
+
+
+def cell_families(overrides: dict[str, Any]) -> list[str]:
+    """The provider families whose plans a cell may start on, from ``cells.providers``; a
+    hand-edited state that names none reads as the default."""
+    families = dials.provider_list(dials.value(overrides, "cells.providers"))
+    return families or dials.provider_list(dials.DEFAULT_CELL_PROVIDERS)
 
 
 def cell_plans(plans: list[Plan], overrides: dict[str, Any]) -> list[Plan]:
-    """The plans a cell may start on: only Claude's while ``cells.claudeOnly`` is on, since
-    cells implement on Opus (the owner's route of 2026-11-17)."""
-    if dials.value(overrides, "cells.claudeOnly"):
-        return [plan for plan in plans if plan.provider in CLAUDE_PROVIDERS]
-    return plans
+    """The plans a cell may start on: those whose provider ``cells.providers`` admits. By
+    default that is Claude's and Antigravity's, never Codex's, as model routing says."""
+    allowed = set(cell_families(overrides))
+    return [plan for plan in plans if provider_family(plan.provider) in allowed]
+
+
+def _families_named(overrides: dict[str, Any]) -> str:
+    names = [FAMILY_NAMES.get(family, family) for family in cell_families(overrides)]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
 
 
 def no_plan_reason(
     plans: list[Plan], choice: PlanChoice, overrides: dict[str, Any]
 ) -> tuple[str, str, str]:
-    """Why no plan was chosen, as a refusal code, message and suggestion: no Claude plan at
-    all, or every plan a cell may take at its ceiling."""
-    if not plans and dials.value(overrides, "cells.claudeOnly"):
+    """Why no plan was chosen, as a refusal code, message and suggestion: no plan from a
+    provider cells may use, or every plan a cell may take stale or at its ceiling."""
+    which = f"{_families_named(overrides)} plan"
+    if not plans:
         return (
-            "NO_CLAUDE_PLAN",
-            "No Claude plan is signed in on this host, and cells.claudeOnly keeps cells on Claude",
-            "Sign in to Claude in T3 Code on the lane host, or dial-set cells.claudeOnly false to "
-            "start cells on any plan",
+            "NO_CELL_PLAN",
+            f"No {which} is signed in on this host with a weekly window, and cells.providers "
+            f"({dials.value(overrides, 'cells.providers')}) keeps cells on those providers",
+            "Ask the owner to sign in on the lane host's T3 Code to a provider cells.providers "
+            "admits (a provider whose usage cache lists no weekly window has no plan yet); "
+            "admitting another provider is the owner's call, since model routing keeps Codex "
+            "plans off cells",
         )
-    which = "Claude plan" if dials.value(overrides, "cells.claudeOnly") else "plan"
-    if plans and all(plan.stale is not None for plan in plans):
+    if all(plan.stale is not None for plan in plans):
         return (
             "PLANS_STALE",
             f"Every {which}'s usage cache is out of date: "
@@ -442,6 +464,9 @@ def register(
             # every thread that works on the cell, for the fold's Factory-session trailers
             "threads": [thread] if thread and thread.strip() else [],
             "plan": choice.plan.id,
+            # The plan's provider family: the cell runs wholly on it (Opus on claude, Neon on
+            # antigravity), whatever route the foreman guessed from lane-status beforehand.
+            "planProvider": provider_family(choice.plan.provider),
             "state": "registered",
             "ejections": 0,
             "registeredAt": format_time(now),

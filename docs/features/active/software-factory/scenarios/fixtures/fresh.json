@@ -14,8 +14,7 @@
 		"host.minFreeGb": 8,
 		"lane.queueTarget": 2,
 		"lane.queueMax": 10,
-		"plans.ceiling": 85,
-		"fable.ceiling": 50
+		"plans.ceiling": 85
 	},
 	"machines": [
 		{

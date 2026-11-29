@@ -91,7 +91,6 @@
 		"lane.queueTarget": 2,
 		"lane.queueMax": 10,
 		"plans.ceiling": 85,
-		"fable.ceiling": 50,
 		"lane.coverageEvery": 5,
 		"review.enabled": true,
 		"review.minHours": 12,
