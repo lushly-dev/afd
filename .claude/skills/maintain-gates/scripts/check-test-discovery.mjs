@@ -19,13 +19,19 @@
  * - Custom driver scripts listed under `runners` in the policy file must exist, be invoked by a
  *   workflow, hook or active package script (when CI configs exist), and claim at least one file.
  * - An empty test-file set or empty active-runner set fails: the scanner stopped seeing the suite.
+ * - A Vitest config listed under `vitest` in the policy file with `"mode": "list"` is not parsed:
+ *   its runners claim what the repository's installed Vitest lists for them (`vitest list
+ *   --filesOnly --json` with each runner's `--project` and file arguments), for configs built in
+ *   code. Without the install, or when Vitest cannot list, that config fails; it never falls back
+ *   to the parse. An entry whose config no active runner uses fails as stale.
  *
- * Needs only Node and git. Usage:
+ * Needs only Node and git (and the install, for a list-mode config). Usage:
  *   node check-test-discovery.mjs [--root <dir>] [--register <path>] [<path>...]
  */
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { posix, resolve } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { maskSource, TEST_FILE } from './check-test-quarantine.mjs';
 import {
@@ -69,6 +75,14 @@ const PYTHON_TEST_FILE = /(^|\/)(?:test_[^/]*|[^/]*_test)\.py$/;
 const CPP_TEST_PATH = /(^|\/)tests?\/|_test\.(?:cpp|cc|cxx)$/;
 const RUST_TEST_ATTR = /#\[(?:[\w:]+::)?test\b/;
 const DEFAULT_VITEST_INCLUDE = ['**/*.{test,spec}.?(c|m)[jt]s?(x)'];
+const VITEST_LIST_TIMEOUT_MS = 300_000;
+const INSTALL_COMMANDS = [
+	['pnpm-lock.yaml', 'pnpm install'],
+	['package-lock.json', 'npm ci'],
+	['yarn.lock', 'yarn install'],
+	['bun.lock', 'bun install'],
+	['bun.lockb', 'bun install'],
+];
 const UV_VALUE_FLAGS = new Set([
 	'--directory',
 	'--extra',
@@ -160,6 +174,7 @@ export function loadRegister(root, registerPath) {
 		return {
 			runners: [],
 			unrun: new Map(),
+			vitestList: new Map(),
 			issues: [
 				`${registerPath} is missing. Create it with {"unrun": []} (and optional "runners": []).`,
 			],
@@ -172,13 +187,34 @@ export function loadRegister(root, registerPath) {
 		return {
 			runners: [],
 			unrun: new Map(),
+			vitestList: new Map(),
 			issues: [`${registerPath} is not valid JSON: ${cause.message}`],
 		};
 	}
 	const issues = [];
 	const runners = [];
 	const unrun = new Map();
+	const vitestList = new Map();
 	const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+
+	if (parsed.vitest !== undefined && !Array.isArray(parsed.vitest)) {
+		issues.push(
+			`${registerPath}: "vitest" must be an array of {"config": "<path>", "mode": "list"} entries.`
+		);
+	}
+	for (const entry of Array.isArray(parsed.vitest) ? parsed.vitest : []) {
+		const { config, mode } = entry ?? {};
+		const key = nonEmpty(config) ? gitPath(config) : '';
+		if (!key || key === '.' || mode !== 'list') {
+			issues.push(
+				`${registerPath}: malformed vitest entry ${JSON.stringify(entry)}; it needs config (a Vitest or Vite config path) and "mode": "list".`
+			);
+			continue;
+		}
+		if (vitestList.has(key))
+			issues.push(`${registerPath}: vitest entry ${config} is listed twice.`);
+		vitestList.set(key, entry);
+	}
 
 	for (const entry of parsed.runners ?? []) {
 		const { script, include, exclude } = entry ?? {};
@@ -225,7 +261,104 @@ export function loadRegister(root, registerPath) {
 		if (unrun.has(key)) issues.push(`${registerPath}: ${path} is listed twice.`);
 		unrun.set(key, entry);
 	}
-	return { runners, unrun, issues };
+	return { runners, unrun, vitestList, issues };
+}
+
+/** The `vitest` package the repository installed, found from `dir` up to `root` as Node would. */
+function findInstalledVitest(root, dir) {
+	let current = resolve(root, dir);
+	const top = resolve(root);
+	for (;;) {
+		const manifest = join(current, 'node_modules', 'vitest', 'package.json');
+		if (existsSync(manifest)) {
+			try {
+				const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
+				const entry = typeof bin === 'string' ? bin : bin?.vitest;
+				if (entry) return resolve(dirname(manifest), entry);
+			} catch {
+				// An unreadable manifest is no install; keep looking, then report it missing.
+			}
+		}
+		if (current === top) return null;
+		const parent = dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+}
+
+/**
+ * Asks the installed Vitest which files `configFile` collects when started from `invokeDir` with
+ * the runner's file `filters`. Returns `{ files }` (repository-relative paths, untracked and
+ * outside ones included) or `{ error }`.
+ */
+function listVitestFiles(root, invokeDir, configFile, installHint, filters = [], projects = []) {
+	const bin = findInstalledVitest(root, invokeDir);
+	if (!bin) {
+		return {
+			error: `${configFile}: the register asks Vitest to list this config's files, but no vitest is installed under node_modules from ${invokeDir || '.'} up to the repository root. Run \`${installHint}\` before the check; it does not fall back to reading the config.`,
+		};
+	}
+	const scratch = mkdtempSync(join(tmpdir(), 'test-discovery-'));
+	const out = join(scratch, 'files.json');
+	const from = invokeDir || '.';
+	const configArg = gitPath(relative(resolve(root, invokeDir), resolve(root, configFile)));
+	const selection = [...projects.map((name) => `--project=${name}`), ...filters];
+	const rerun = `Run \`node ${gitPath(relative(resolve(root, invokeDir), bin))} list --filesOnly --config ${configArg}${selection.map((arg) => ` ${arg}`).join('')}\` from ${from} to see why, and fix the config or the install; the check does not fall back to reading the config.`;
+	try {
+		const result = spawnSync(
+			process.execPath,
+			[
+				bin,
+				'list',
+				'--filesOnly',
+				`--json=${out}`,
+				'--config',
+				resolve(root, configFile),
+				...selection,
+			],
+			{
+				cwd: resolve(root, invokeDir),
+				encoding: 'utf8',
+				maxBuffer: 64 * 1024 * 1024,
+				timeout: VITEST_LIST_TIMEOUT_MS,
+			}
+		);
+		const tail = (text) => (text ?? '').trim().split('\n').slice(-5).join(' | ');
+		if (result.error) {
+			return {
+				error: `${configFile}: \`vitest list\` could not run from ${from}: ${result.error.message}. ${rerun}`,
+			};
+		}
+		if (result.status !== 0) {
+			return {
+				error: `${configFile}: \`vitest list\` exited ${result.status ?? result.signal} from ${from}, so its files are unknown: ${tail(result.stderr) || tail(result.stdout)}. ${rerun}`,
+			};
+		}
+		let listed;
+		try {
+			listed = JSON.parse(readFileSync(out, 'utf8'));
+		} catch {
+			listed = null;
+		}
+		if (!Array.isArray(listed) || !listed.every((item) => typeof item?.file === 'string')) {
+			return {
+				error: `${configFile}: \`vitest list\` printed no JSON file list from ${from}, so its files are unknown. ${rerun}`,
+			};
+		}
+		const realRoot = realpathSync(root);
+		const files = listed.map(({ file }) => {
+			let absolute = resolve(root, invokeDir, file);
+			try {
+				absolute = realpathSync(absolute);
+			} catch {
+				// A listed file that no longer exists stays as listed and matches nothing tracked.
+			}
+			return gitPath(relative(realRoot, absolute));
+		});
+		return { files };
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
 }
 
 /**
@@ -343,6 +476,9 @@ export function checkTestDiscovery({
 		return null;
 	};
 
+	// Only a list-mode config tells `--project` subsets apart; lexical runners stay keyed as before.
+	const projectKey = (configFile, extra) =>
+		configFile && policy.vitestList.has(configFile) ? `|${(extra.projects ?? []).join(',')}` : '';
 	const recordConfigRunner = (map, kind, invokeDir, configRel, extra = {}) => {
 		if (configRel) {
 			const configFile = findConfig(kind, invokeDir, configRel);
@@ -352,12 +488,12 @@ export function checkTestDiscovery({
 				);
 				return;
 			}
-			const key = `${invokeDir}|${configFile}|${(extra.explicitFiles ?? []).join(',')}`;
+			const key = `${invokeDir}|${configFile}|${(extra.explicitFiles ?? []).join(',')}${projectKey(configFile, extra)}`;
 			if (!map.has(key)) map.set(key, { invokeDir, configFile, ...extra });
 			return;
 		}
 		const configFile = findConfig(kind, invokeDir, null);
-		const key = `${invokeDir}|${configFile ?? '(default)'}|${(extra.explicitFiles ?? []).join(',')}`;
+		const key = `${invokeDir}|${configFile ?? '(default)'}|${(extra.explicitFiles ?? []).join(',')}${projectKey(configFile, extra)}`;
 		if (!map.has(key)) map.set(key, { invokeDir, configFile, ...extra });
 	};
 
@@ -533,15 +669,20 @@ export function checkTestDiscovery({
 	function parseVitest(args, cwd) {
 		let configRel = null;
 		const explicitFiles = [];
+		const projects = [];
 		for (let i = 0; i < args.length; i++) {
 			const a = args[i];
 			if (a === 'run' || a === '--run') continue;
 			if (a === '--config' || a === '-c') configRel = args[++i];
 			else if (a.startsWith('--config=')) configRel = a.slice('--config='.length);
-			else if (['--reporter', '--project', '--pool', '--maxWorkers'].includes(a)) i += 1;
+			else if (a === '--project' || a === '-p') {
+				if (args[i + 1] !== undefined) projects.push(args[++i]);
+			} else if (a.startsWith('--project=')) projects.push(a.slice('--project='.length));
+			else if (['--reporter', '--pool', '--maxWorkers'].includes(a)) i += 1;
 			else if (!a.startsWith('-') && TEST_FILE.test(a)) explicitFiles.push(joinPosix(cwd, a));
 		}
-		recordConfigRunner(activeVitest, 'vitest', cwd, configRel, { explicitFiles });
+		// Only list mode reads `projects`; the lexical path does not see a `--project` subset.
+		recordConfigRunner(activeVitest, 'vitest', cwd, configRel, { explicitFiles, projects });
 	}
 
 	function parsePlaywright(args, cwd) {
@@ -724,12 +865,16 @@ export function checkTestDiscovery({
 				)
 			) {
 				const text = readText(root, file);
-				if (text && !parseVitestConfig(text, file, root).isStorybook)
+				if (
+					policy.vitestList.has(file) ||
+					(text && !parseVitestConfig(text, file, root).isStorybook)
+				)
 					recordConfigRunner(activeVitest, 'vitest', dir, base, { explicitFiles: [] });
 			} else if (/^vite(\.[\w-]+)?\.config(\.[\w-]+)?\.[cm]?[jt]s$/.test(base)) {
 				const text = readText(root, file);
 				const parsed = text ? parseVitestConfig(text, file, root) : null;
-				if (parsed?.hasTest && !parsed.isStorybook)
+				// A list-mode config is read by Vitest, so a `test` block built in code still counts.
+				if (policy.vitestList.has(file) || (parsed?.hasTest && !parsed.isStorybook))
 					recordConfigRunner(activeVitest, 'vitest', dir, base, { explicitFiles: [] });
 			} else if (/^playwright(\.[\w-]+)?\.config\.[cm]?[jt]s$/.test(base)) {
 				recordConfigRunner(activePlaywright, 'playwright', dir, base);
@@ -848,8 +993,33 @@ export function checkTestDiscovery({
 	const jsTestFiles = testFilesByLang.JavaScript;
 
 	// 4a. Vitest
-	for (const { invokeDir, configFile, explicitFiles } of activeVitest.values()) {
+	const installHint =
+		INSTALL_COMMANDS.find(([lockfile]) => listedSet.has(lockfile))?.[1] ?? 'npm install';
+	const startedListConfigs = new Set();
+	for (const { invokeDir, configFile, explicitFiles, projects = [] } of activeVitest.values()) {
 		const runnerId = configFile ?? `${invokeDir || '.'} (vitest default)`;
+		if (configFile && policy.vitestList.has(configFile)) {
+			startedListConfigs.add(configFile);
+			// A scoped run lists only runners started at, above or below a scope path.
+			if (
+				scopePaths.length > 0 &&
+				!scopePaths.some((p) => under(p, invokeDir) || under(invokeDir, p))
+			)
+				continue;
+			// Vitest reads file arguments as filters on what the config collects, so pass them on.
+			const filters = explicitFiles.map((f) => gitPath(posix.relative(invokeDir, f)));
+			const listing = listVitestFiles(root, invokeDir, configFile, installHint, filters, projects);
+			if (listing.error) {
+				issues.push(listing.error);
+				continue;
+			}
+			const claimed = new Set(listing.files.filter((f) => allTestSet.has(f)));
+			const selected = [...projects.map((name) => `--project=${name}`), ...explicitFiles];
+			const id = selected.length > 0 ? `${runnerId} [${selected.join(', ')}]` : runnerId;
+			activeRunners.push({ id, lang: 'JavaScript', claimed, dir: invokeDir });
+			for (const f of claimed) recordClaim(f, runnerId);
+			continue;
+		}
 		if (explicitFiles.length > 0) {
 			const claimed = new Set(explicitFiles.filter((f) => allTestSet.has(f)));
 			activeRunners.push({
@@ -1213,6 +1383,20 @@ export function checkTestDiscovery({
 			const runner = [...claimedBy.get(sample)][0];
 			issues.push(
 				`${register}: unrun entry "${prefix}" matches ${recovered.length} test file(s) already claimed by ${runner} (e.g. ${sample}); delete or narrow the exemption.`
+			);
+		}
+	}
+
+	for (const config of policy.vitestList.keys()) {
+		if (scopePaths.length > 0 && !scopePaths.some((p) => under(config, p) || under(p, config)))
+			continue;
+		if (!listedSet.has(config)) {
+			issues.push(
+				`${register}: vitest entry ${config} is not listed by git; delete or correct the stale entry.`
+			);
+		} else if (!startedListConfigs.has(config)) {
+			issues.push(
+				`${register}: vitest entry ${config}: no active Vitest runner uses this config (no workflow, hook or test script starts Vitest with it); delete the stale entry or wire the config in.`
 			);
 		}
 	}

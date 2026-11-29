@@ -7,7 +7,7 @@ description: >
   diff.
 metadata:
   source: botcore
-  version: 1.2.0
+  version: 1.3.0
   portable: true
 ---
 
@@ -168,9 +168,24 @@ files fails, an empty test-file or active-runner set fails, and every exemption 
 when its files disappear or become claimed by a runner. Start a clean register as
 `{"unrun": []}` (optional `"runners": [{"script", "include"}]` declares custom non-JS
 driver scripts, which must exist, be invoked by a workflow or hook and match at least one
-test file). Not seen, by design: dynamic runtime `include` expressions, Vitest `--project`
-CLI subsets, pytest `-k`/`-m` marker filters and Rust `src/` dead-module detection (the
-compiler checks `src/`). Paths after the options limit the scan to those directories.
+test file). Not seen, by design: dynamic runtime `include` expressions and Vitest `--project`
+CLI subsets outside list mode, pytest `-k`/`-m` marker filters and Rust `src/` dead-module
+detection (the compiler checks `src/`). Paths after the options limit the scan to those
+directories.
+
+A Vitest config built in code (imported include lists, `projects` from a function) reads
+lexically as the default include, which claims files Vitest never runs. List it in the
+register as `"vitest": [{"config": "vitest.config.ts", "mode": "list"}]` and that config's
+runners claim what the repository's installed Vitest lists: `vitest list --filesOnly --json
+--config <file>`, run from where each runner starts with its `--project` and file arguments,
+so the check loads the config's code and costs a Vitest start per runner. Listed files git
+does not list are ignored, so a listing of only those fails as a runner that claims nothing.
+With no `node_modules/vitest` from that directory up to the root, or when Vitest exits
+non-zero or prints no file list, the config fails with the reason and the command to rerun;
+it never falls back to the lexical parse. A malformed or duplicate entry fails, and so does
+one whose config git does not list or no active runner uses. A scoped run lists only the
+runners started at, above or below one of its paths. Every other config stays lexical, so a
+check run without an install is unchanged.
 
 **`scripts/report-test-changes.mjs`: what a branch did to its tests.** It compares each
 changed test file at the merge base with the branch (`--base`, default `origin/main`;

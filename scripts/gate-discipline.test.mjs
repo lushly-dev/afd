@@ -1,7 +1,16 @@
 /** The gate-discipline scripts, canonical in scripts/ and mirrored into Botcore's seeded skill. */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
@@ -1232,4 +1241,386 @@ test('test discovery: enforces explicit --config, portable Lefthook hooks, Jest,
 		JSON.parse(reportRes.stdout).findings.map(({ file, kind }) => `${kind} ${file}`),
 		['config-changed scripts/policy/test-discovery.json']
 	);
+});
+
+// check-test-discovery.mjs: Vitest list mode (#2928)
+
+/**
+ * A stand-in for the repository's installed Vitest: lists the `vitest-listing.json` beside the
+ * config it is given (paths relative to that folder) and logs each call there.
+ */
+const FAKE_VITEST = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+const args = process.argv.slice(2);
+const here = dirname(resolve(args[args.indexOf('--config') + 1]));
+appendFileSync(resolve(here, 'vitest-calls.log'), JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const listing = JSON.parse(readFileSync(resolve(here, 'vitest-listing.json'), 'utf8'));
+if (listing.exit) {
+	console.error(listing.stderr);
+	process.exit(listing.exit);
+}
+const out = listing.raw ?? JSON.stringify(listing.files.map((file) => ({ file: resolve(here, file) })));
+const json = args.find((arg) => arg.startsWith('--json='));
+if (json) writeFileSync(json.slice('--json='.length), out);
+else console.log(out);
+`;
+
+/** A repository whose root Vitest config builds its projects in code, as Lushly's does. */
+function computedVitestRepo({
+	listing = { files: ['src/a.test.ts', 'src/b.test.ts'] },
+	vitest = [{ config: 'vitest.config.ts', mode: 'list' }],
+	install = true,
+	extra = {},
+} = {}) {
+	return fixture({
+		'.gitignore': 'node_modules/\nvitest-calls.log\n',
+		'scripts/policy/test-discovery.json': discoveryPolicy(vitest === null ? {} : { vitest }),
+		'package.json': '{"name":"root","scripts":{"test":"vitest run"}}\n',
+		'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+		'.github/workflows/ci.yml': [
+			'on: pull_request',
+			'jobs:',
+			'  test:',
+			'    steps:',
+			'      - run: pnpm test',
+		].join('\n'),
+		'vitest.config.ts': [
+			"import { defineConfig } from 'vitest/config';",
+			"import { projects } from './vitest.projects.mjs';",
+			'export default defineConfig({ test: { projects: projects() } });',
+			'',
+		].join('\n'),
+		'vitest.projects.mjs':
+			"export const projects = () => [{ test: { include: ['src/*.test.ts'] } }];\n",
+		'src/a.test.ts': "it('a', () => {});\n",
+		'src/b.test.ts': "it('b', () => {});\n",
+		'vitest-listing.json': JSON.stringify(listing),
+		...(install
+			? {
+					'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+					'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+				}
+			: {}),
+		...extra,
+	});
+}
+
+test('test discovery: list mode claims a computed config from the installed vitest, run where the runner starts', () => {
+	const root = computedVitestRepo();
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /Test discovery check passed: 2 test files \(2 claimed by 1 active/);
+	const calls = readFileSync(join(root, 'vitest-calls.log'), 'utf8')
+		.trim()
+		.split('\n')
+		.map(JSON.parse);
+	assert.equal(calls.length, 1);
+	assert.equal(realpathSync(calls[0].cwd), realpathSync(root));
+	assert.deepEqual(calls[0].args.slice(0, 2), ['list', '--filesOnly']);
+	assert.ok(calls[0].args.some((arg) => arg.startsWith('--json=')));
+	const config = calls[0].args.indexOf('--config');
+	assert.equal(
+		realpathSync(calls[0].args[config + 1]),
+		realpathSync(join(root, 'vitest.config.ts'))
+	);
+});
+
+test('test discovery: list mode fails a test file the listing omits, which the lexical path wrongly claims', () => {
+	const extra = { 'src/never/run.test.ts': "it('lost', () => {});\n" };
+	// Control: read lexically, the computed config falls back to the default include and claims it.
+	const lexical = run('check-test-discovery.mjs', computedVitestRepo({ vitest: null, extra }));
+	assert.equal(lexical.status, 0, lexical.stderr);
+	const listed = run('check-test-discovery.mjs', computedVitestRepo({ extra }));
+	assert.equal(listed.status, 1, listed.stdout);
+	assert.match(
+		listed.stderr,
+		/src\/never\/run\.test\.ts \(JavaScript\): not claimed by any active/
+	);
+	assert.doesNotMatch(listed.stderr, /src\/a\.test\.ts/);
+});
+
+test('test discovery: list mode fails a config whose vitest lists no tracked test file', () => {
+	const outside = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ listing: { files: ['dist/a.test.ts', '../elsewhere/b.test.ts'] } })
+	);
+	assert.equal(outside.status, 1, outside.stdout);
+	assert.match(
+		outside.stderr,
+		/vitest\.config\.ts: active test runner matched no tracked test file/
+	);
+	assert.match(outside.stderr, /src\/a\.test\.ts \(JavaScript\): not claimed/);
+});
+
+test('test discovery: list mode fails loudly, never lexically, when vitest is not installed or cannot list', () => {
+	const missing = run('check-test-discovery.mjs', computedVitestRepo({ install: false }));
+	assert.equal(missing.status, 1, missing.stdout);
+	assert.match(
+		missing.stderr,
+		/vitest\.config\.ts: the register asks Vitest to list this config's files, but no vitest is installed[^\n]*Run `pnpm install`/
+	);
+
+	const crashed = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ listing: { exit: 1, stderr: 'Cannot find module ./vitest.projects.mjs' } })
+	);
+	assert.equal(crashed.status, 1, crashed.stdout);
+	assert.match(
+		crashed.stderr,
+		/vitest\.config\.ts: `vitest list` exited 1[^\n]*Cannot find module \.\/vitest\.projects\.mjs[^\n]*Run `node node_modules\/vitest\/vitest\.mjs list --filesOnly --config vitest\.config\.ts` from \. to see why/
+	);
+
+	const garbled = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ listing: { raw: 'not json' } })
+	);
+	assert.equal(garbled.status, 1, garbled.stdout);
+	assert.match(
+		garbled.stderr,
+		/vitest\.config\.ts: `vitest list` printed no JSON file list[^\n]*to see why/
+	);
+});
+
+test('test discovery: a list-mode entry fails when malformed or when nothing starts its config', () => {
+	const malformed = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			vitest: [
+				{ config: 'vitest.config.ts', mode: 'list' },
+				{ config: './vitest.config.ts', mode: 'list' },
+				{ config: 'vitest.config.ts', mode: 'parse' },
+				{ mode: 'list' },
+			],
+		})
+	);
+	assert.equal(malformed.status, 1, malformed.stdout);
+	assert.match(
+		malformed.stderr,
+		/malformed vitest entry \{"config":"vitest\.config\.ts","mode":"parse"\}/
+	);
+	assert.match(malformed.stderr, /malformed vitest entry \{"mode":"list"\}/);
+	assert.match(malformed.stderr, /vitest entry \.\/vitest\.config\.ts is listed twice/);
+
+	const stale = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			vitest: [
+				{ config: 'vitest.config.ts', mode: 'list' },
+				{ config: 'packages/gone/vitest.config.ts', mode: 'list' },
+				{ config: 'tools/vitest.config.ts', mode: 'list' },
+			],
+			extra: { 'tools/vitest.config.ts': 'export default {};\n' },
+		})
+	);
+	assert.equal(stale.status, 1, stale.stdout);
+	assert.match(
+		stale.stderr,
+		/vitest entry packages\/gone\/vitest\.config\.ts is not listed by git/
+	);
+	assert.match(
+		stale.stderr,
+		/vitest entry tools\/vitest\.config\.ts: no active Vitest runner uses this config/
+	);
+});
+
+test('test discovery: list mode passes runner file arguments to vitest as filters', () => {
+	const wired = (listing, install = true) =>
+		computedVitestRepo({
+			listing,
+			install,
+			extra: {
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - run: pnpm test',
+					'      - working-directory: src',
+					'        run: vitest run --config ../vitest.config.ts b.test.ts',
+				].join('\n'),
+			},
+		});
+	const root = wired({ files: ['src/a.test.ts', 'src/b.test.ts'] });
+	const passed = run('check-test-discovery.mjs', root);
+	assert.equal(passed.status, 0, passed.stderr);
+	const calls = readFileSync(join(root, 'vitest-calls.log'), 'utf8')
+		.trim()
+		.split('\n')
+		.map(JSON.parse);
+	const filtered = calls.find((call) => realpathSync(call.cwd) === realpathSync(join(root, 'src')));
+	assert.ok(filtered, JSON.stringify(calls));
+	assert.equal(filtered.args.at(-1), 'b.test.ts');
+
+	// The config excludes the named file, so Vitest lists nothing for that runner.
+	const excluded = run('check-test-discovery.mjs', wired({ files: [] }));
+	assert.equal(excluded.status, 1, excluded.stdout);
+	assert.match(
+		excluded.stderr,
+		/vitest\.config\.ts \[src\/b\.test\.ts\]: active test runner matched no tracked test file/
+	);
+
+	const missing = run('check-test-discovery.mjs', wired({ files: [] }, false));
+	assert.equal(missing.status, 1, missing.stdout);
+	assert.match(missing.stderr, /no vitest is installed under node_modules from src up to/);
+});
+
+test('test discovery: list mode passes a --project subset on, and a scoped run lists only runners near its paths', () => {
+	const withProject = computedVitestRepo({
+		listing: { files: [] },
+		extra: {
+			'.github/workflows/ci.yml': [
+				'on: pull_request',
+				'jobs:',
+				'  test:',
+				'    steps:',
+				'      - run: vitest run --project unit',
+			].join('\n'),
+		},
+	});
+	const result = run('check-test-discovery.mjs', withProject);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(
+		result.stderr,
+		/vitest\.config\.ts \[--project=unit\]: active test runner matched no tracked test file/
+	);
+	const calls = readFileSync(join(withProject, 'vitest-calls.log'), 'utf8')
+		.trim()
+		.split('\n')
+		.map(JSON.parse);
+	assert.ok(
+		calls.some((call) => call.args.includes('--project=unit')),
+		JSON.stringify(calls)
+	);
+
+	const python = {
+		'.github/workflows/ci.yml': [
+			'on: pull_request',
+			'jobs:',
+			'  test:',
+			'    steps:',
+			'      - run: pnpm test',
+			'      - working-directory: py',
+			'        run: pytest',
+		].join('\n'),
+		'py/pyproject.toml': '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+		'py/tests/test_ok.py': 'def test_ok():\n    assert True\n',
+	};
+	// Unscoped, the missing install fails; scoped to py/, the root config is still listed...
+	const unscoped = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ install: false, extra: python })
+	);
+	assert.equal(unscoped.status, 1, unscoped.stdout);
+	assert.match(unscoped.stderr, /no vitest is installed/);
+	const nested = {
+		...python,
+		'.github/workflows/ci.yml': [
+			'on: pull_request',
+			'jobs:',
+			'  test:',
+			'    steps:',
+			'      - working-directory: web',
+			'        run: vitest run',
+			'      - working-directory: py',
+			'        run: pytest',
+		].join('\n'),
+		'web/vitest.config.ts': 'export default defineConfig({ test: { projects: projects() } });\n',
+		'web/src/w.test.ts': "it('w', () => {});\n",
+	};
+	const scopedRoot = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({ install: false, extra: python }),
+		'py'
+	);
+	assert.equal(scopedRoot.status, 1, scopedRoot.stdout);
+	assert.match(scopedRoot.stderr, /vitest\.config\.ts: the register asks Vitest/);
+	// ...but a runner started in web/ is neither above nor below py/, so it is not listed.
+	const scoped = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			install: false,
+			vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
+			extra: nested,
+		}),
+		'py'
+	);
+	assert.equal(scoped.status, 0, scoped.stderr);
+	const unscopedNested = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			install: false,
+			vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
+			extra: nested,
+		})
+	);
+	assert.equal(unscopedNested.status, 1, unscopedNested.stdout);
+	assert.match(unscopedNested.stderr, /web\/vitest\.config\.ts: the register asks Vitest/);
+	// A scope path below the runner's directory still lists it, as does one above it.
+	const below = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			install: false,
+			vitest: [{ config: 'web/vitest.config.ts', mode: 'list' }],
+			extra: nested,
+		}),
+		'web/src'
+	);
+	assert.equal(below.status, 1, below.stdout);
+	assert.match(below.stderr, /web\/vitest\.config\.ts: the register asks Vitest/);
+	const above = run(
+		'check-test-discovery.mjs',
+		computedVitestRepo({
+			install: false,
+			vitest: [{ config: 'apps/web/vitest.config.ts', mode: 'list' }],
+			extra: {
+				...python,
+				'.github/workflows/ci.yml': [
+					'on: pull_request',
+					'jobs:',
+					'  test:',
+					'    steps:',
+					'      - working-directory: apps/web',
+					'        run: vitest run',
+				].join('\n'),
+				'apps/web/vitest.config.ts': nested['web/vitest.config.ts'],
+				'apps/web/src/w.test.ts': nested['web/src/w.test.ts'],
+			},
+		}),
+		'apps'
+	);
+	assert.equal(above.status, 1, above.stdout);
+	assert.match(above.stderr, /apps\/web\/vitest\.config\.ts: the register asks Vitest/);
+});
+
+test('test discovery: without CI, a list-mode config read lexically as no runner is still one', () => {
+	const storybook = fixture({
+		'.gitignore': 'node_modules/\nvitest-calls.log\n',
+		'scripts/policy/test-discovery.json': discoveryPolicy({
+			vitest: [{ config: 'vitest.config.ts', mode: 'list' }],
+		}),
+		'vitest.config.ts': 'export default defineConfig({ plugins: [storybookTest()], test: {} });\n',
+		'src/a.test.ts': "it('a', () => {});\n",
+		'vitest-listing.json': JSON.stringify({ files: ['src/a.test.ts'] }),
+		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+	});
+	const listed = run('check-test-discovery.mjs', storybook);
+	assert.equal(listed.status, 0, listed.stderr);
+	assert.match(listed.stdout, /1 test files \(1 claimed by 1 active/);
+
+	const root = fixture({
+		'.gitignore': 'node_modules/\nvitest-calls.log\n',
+		'scripts/policy/test-discovery.json': discoveryPolicy({
+			vitest: [{ config: 'vite.config.mjs', mode: 'list' }],
+		}),
+		'vite.config.mjs': "export { default } from './shared.config.mjs';\n",
+		'shared.config.mjs': 'export default { test: { include: ["src/*.test.ts"] } };\n',
+		'src/a.test.ts': "it('a', () => {});\n",
+		'vitest-listing.json': JSON.stringify({ files: ['src/a.test.ts'] }),
+		'node_modules/vitest/package.json': '{"name":"vitest","bin":{"vitest":"./vitest.mjs"}}\n',
+		'node_modules/vitest/vitest.mjs': FAKE_VITEST,
+	});
+	const result = run('check-test-discovery.mjs', root);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /1 test files \(1 claimed by 1 active/);
 });
