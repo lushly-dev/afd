@@ -422,6 +422,37 @@ class GhGitHub:
             raise WorldError(f"{path} lists more {key} than were read")
         return items
 
+    def create_issue(self, title: str, body: str, labels: Sequence[str] = ()) -> int:
+        args = ["gh", "issue", "create", "--title", title, "--body-file", "-"]
+        for label in labels:
+            args += ["--label", label]
+        url = self.run(args, body).strip()
+        return int(url.rstrip("/").rsplit("/", 1)[-1])
+
+    def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
+        import contextlib
+        import tempfile
+
+        commit = self.merge_commit(pr)
+        if not commit:
+            raise WorldError(f"PR #{pr} has no merge commit to revert")
+        branch = f"revert/pr-{pr}"
+        self.run(["git", "fetch", "origin", base])
+        with tempfile.TemporaryDirectory(prefix="factory-revert-") as tmp:
+            try:
+                self.run(["git", "worktree", "add", "--detach", tmp, f"origin/{base}"])
+                self.run(["git", "-C", tmp, "revert", "--no-edit", commit])
+                self.run(["git", "-C", tmp, "push", "origin", f"HEAD:refs/heads/{branch}"])
+            finally:
+                with contextlib.suppress(WorldError):
+                    self.run(["git", "worktree", "remove", "--force", tmp])
+        return self.open_pr(
+            branch,
+            f"Revert PR #{pr}",
+            f"Reverts #{pr}.\n\nExperience review note:\n\n{note}\n",
+            base,
+        )
+
 
 #: Into the merge queue, bound to the head: GitHub answers a head that moved with "expected
 #: head oid does not match the current head oid" and changes nothing.

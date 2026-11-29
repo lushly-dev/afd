@@ -25,3 +25,6 @@ gate_paths = [
 validate = ["pnpm", "verify"]
 coverage = ["pnpm", "check:all"]
 required_check = "ci-ok"
+ui_paths = ["site/**"]
+screens = ["node", "scripts/factory-screens.mjs", "--before", "{before}", "--after", "{after}", "--out", "{out}"]
+preview = ["node", "scripts/factory-preview.mjs", "--worktree", "{worktree}", "--stop-after", "{stop_after}"]

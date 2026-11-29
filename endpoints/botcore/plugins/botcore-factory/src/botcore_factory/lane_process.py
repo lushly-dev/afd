@@ -29,7 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from botcore_factory import wake
+from botcore_factory import experience, wake
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
 from botcore_factory.lane_base import AT_THE_FRONT
@@ -297,6 +297,12 @@ def _end_run(
                 factory.store.summarize_run(run_id, run.get("startedAt"), at),
                 stoppedAt=at,
             )
+            run["digest"] = experience.write_digest(
+                factory.store.root, run_id, run.get("experiences") or [], at
+            )
+    experience.prune_old_runs(
+        factory.store.root, state, experience.keep_days(state), factory.world.clock.now()
+    )
     lane.pop("waitingOnHostLock", None)
     lane.update(running=False, pid=None, stopRequested=None)
     if pid is not None:

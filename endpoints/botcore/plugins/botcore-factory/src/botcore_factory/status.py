@@ -10,7 +10,7 @@ from __future__ import annotations
 import difflib
 from typing import Any
 
-from botcore_factory import dials, foreman, wake
+from botcore_factory import dials, experience, foreman, wake
 from botcore_factory.cells import (
     cell_plans,
     choose_plan,
@@ -131,7 +131,11 @@ def waiting_on_owner(state: dict[str, Any], backlog: Backlog) -> int:
         if cell.get("state") == "parked" or waits_on_owner(cell, state["dials"])
         for n in cell["issues"]
     }
-    return len(issues) + sum(1 for event in open_events(state) if event.get("needsOwner"))
+    return (
+        len(issues)
+        + sum(1 for event in open_events(state) if event.get("needsOwner"))
+        + experience.held_experience_count(state)
+    )
 
 
 def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict[str, Any]:

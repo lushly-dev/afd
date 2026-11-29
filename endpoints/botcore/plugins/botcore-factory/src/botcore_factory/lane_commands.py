@@ -11,8 +11,8 @@ from typing import Any
 from afd import CommandResult, success
 from botcore.host import CommandPolicy
 
-from botcore_factory import cells, foreman, lane_process, machines, report
-from botcore_factory.commands import GIT, executor
+from botcore_factory import cells, experience, foreman, lane_process, machines, report
+from botcore_factory.commands import GIT, GITHUB, executor
 from botcore_factory.runtime import Factory
 
 LANE_POLICIES: dict[str, CommandPolicy] = {
@@ -32,6 +32,11 @@ LANE_POLICIES: dict[str, CommandPolicy] = {
     "ejection_excuse": CommandPolicy(("history-write",)),
     # Owner approval releasing a gate-change or measure-change held head to the queue.
     "measure_approve": CommandPolicy(("history-write",)),
+    # Experience review: accept/reject held UI PRs, serve local previews, list owner queue.
+    "experience_accept": CommandPolicy(("history-write",)),
+    "experience_reject": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    "pr_preview": CommandPolicy(("subprocess",), GIT),
+    "owner_queue": CommandPolicy(("subprocess",), GITHUB),
 }
 
 
@@ -124,6 +129,36 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         """
         return await execute(lambda: success(cells.measure_approve(get(), branch, reason)))
 
+    async def experience_accept(pr: int) -> CommandResult[Any]:
+        """Accept a UI PR held by experience.hold, letting the lane merge it.
+
+        Args:
+            pr: The pull request number.
+        """
+        return await execute(lambda: success(experience.experience_accept(get(), pr)))
+
+    async def experience_reject(pr: int, note: str) -> CommandResult[Any]:
+        """Reject a UI experience: revert if merged, or file an issue with the note if open.
+
+        Args:
+            pr: The pull request number.
+            note: What needs to change in the experience.
+        """
+        return await execute(lambda: success(experience.experience_reject(get(), pr, note)))
+
+    async def pr_preview(pr: int) -> CommandResult[Any]:
+        """Serve the app locally from main and from the PR's head, stopping after stopAfter.
+
+        Args:
+            pr: The pull request number handled by the factory.
+        """
+        return await execute(lambda: success(experience.pr_preview(get(), pr)))
+
+    async def owner_queue() -> CommandResult[Any]:
+        """List everything waiting on the owner, oldest first: decisions, operator issues,
+        sign-ins, parked cells and held UI PRs (look items)."""
+        return await execute(lambda: success(experience.owner_queue(get())))
+
     return [
         lane_start,
         lane_stop,
@@ -135,4 +170,8 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         foreman_handoff,
         ejection_excuse,
         measure_approve,
+        experience_accept,
+        experience_reject,
+        pr_preview,
+        owner_queue,
     ]

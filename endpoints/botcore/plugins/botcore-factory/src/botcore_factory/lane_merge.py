@@ -45,6 +45,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from botcore_factory import experience
 from botcore_factory.adapter import matches
 from botcore_factory.body_check import BODY_REFUSED, run_body_check
 from botcore_factory.cells import holding_seats
@@ -105,6 +106,9 @@ class Merging(Advancing):
     def push_and_open(self, entry: dict[str, Any]) -> None:
         branch, head = entry["branch"], entry["validatedHead"]
         cell = self.cell(branch) or {}
+        # The screens go in the body, which is composed and checked before the push; they need
+        # only the validated checkout, and a head already captured is not captured again.
+        self._capture_experience(entry)
         body = self.pr_body(entry)
         if not self.body_accepted(entry, body):
             return
@@ -138,6 +142,20 @@ class Merging(Advancing):
                 self.eject(entry, "pr-failed", str(exc))
                 return
             raise LaneTrouble(f"Opening the PR for {branch} failed: {exc}") from exc
+        if entry.get("isUi"):
+            experience.record_experience(
+                self.state,
+                self.lane.get("runId"),
+                entry["pr"],
+                branch,
+                "open",
+                entry.get("screenPairs") or [],
+                base=entry.get("base"),
+                head=entry.get("validatedHead"),
+                error=entry.get("screensError"),
+                store_root=self.factory.store.root,
+                at=self.at,
+            )
         entry["state"] = "merging"
         entry["checkSince"] = self.at
         self.actions.append(f"opened PR {entry['pr']} for {branch} at {head}")
@@ -150,6 +168,32 @@ class Merging(Advancing):
                 )
             except WorldError as exc:
                 self.actions.append(f"could not comment the flake on PR {entry['pr']}: {exc}")
+
+    def _capture_experience(self, entry: dict[str, Any]) -> None:
+        """Capture before-and-after screens for UI branches; a failure is reported, never fatal."""
+        head = entry.get("validatedHead")
+        if entry.get("screensHead") == head and "isUi" in entry:
+            return
+        ui = experience.is_ui_change(self.factory, entry)
+        if ui is None:
+            # Transient GitHub read error while checking needs:ux: do not cache False.
+            self.actions.append(
+                f"could not read issue labels for {entry['branch']}; will retry UI check"
+            )
+            return
+        entry["isUi"] = ui
+        entry["screensHead"] = head
+        if not ui:
+            return
+        pairs, err = experience.capture_screens(self.factory, entry, self.lane.get("runId"))
+        entry["screenPairs"] = pairs
+        if err:
+            entry["screensError"] = err
+            self.actions.append(f"screens failed for {entry['branch']} (non-fatal): {err}")
+        else:
+            entry.pop("screensError", None)
+            if pairs:
+                self.actions.append(f"captured {len(pairs)} screen pair(s) for {entry['branch']}")
 
     def body_accepted(self, entry: dict[str, Any], body: str) -> bool:
         """Whether the base's ``body_check`` accepts the body the lane is about to post.
@@ -210,7 +254,9 @@ class Merging(Advancing):
                 f" Advanced to base {entry['base']} without a new validation: main's changes "
                 "touched none of its units or shared inputs."
             )
-        return f"{text.strip()}\n\n{closes}\n\n## Verification\n\n{verified}\n".lstrip()
+        screens_md = experience.format_screens_section(entry)
+        extra = f"\n{screens_md}" if screens_md else ""
+        return f"{text.strip()}\n\n{closes}\n\n## Verification\n\n{verified}\n{extra}".lstrip()
 
     def await_check(self, entry: dict[str, Any]) -> None:
         github, pr, head = self.world.github, entry["pr"], entry["pushedHead"]
@@ -259,7 +305,53 @@ class Merging(Advancing):
                     f"{check} on PR {pr} has not finished in {limit} minutes; the PR is left open"
                 )
             return
+        if "isUi" not in entry:
+            ui = experience.is_ui_change(self.factory, entry)
+            if ui is None:
+                return  # Wait for a clean label read rather than bypassing experience.hold.
+            entry["isUi"] = ui
+        if (
+            entry.get("isUi")
+            and self.dial("experience.hold")
+            and entry.get("experienceAcceptedHead") != entry.get("pushedHead")
+        ):
+            self._hold_experience(entry)
+            return
         self.merge(entry, progress)
+
+    def _hold_experience(self, entry: dict[str, Any]) -> None:
+        """Hold a green UI PR for owner experience review (``experience.hold``)."""
+        branch, pr = entry["branch"], entry["pr"]
+        if entry in self.state["queue"]:
+            self.state["queue"].remove(entry)
+        entry["state"] = "held"
+        entry["holdReason"] = experience.EXPERIENCE_HOLD
+        entry["heldAt"] = self.at
+        self.state["held"].append(entry)
+        cell = self.cell(branch)
+        if cell is not None:
+            cell["state"] = "held"
+        self.record(
+            "held",
+            branch=branch,
+            attempt=entry["attempt"],
+            holdReason=experience.EXPERIENCE_HOLD,
+            detail=f"PR #{pr} awaits experience-accept or experience-reject",
+        )
+        experience.record_experience(
+            self.state,
+            self.lane.get("runId"),
+            pr,
+            branch,
+            "held",
+            entry.get("screenPairs") or [],
+            base=entry.get("base"),
+            head=entry.get("validatedHead"),
+            error=entry.get("screensError"),
+            store_root=self.factory.store.root,
+            at=self.at,
+        )
+        self.actions.append(f"held {branch} (PR {pr}) for experience review")
 
     def merge(self, entry: dict[str, Any], before: MergeProgress) -> None:
         pr, head = entry["pr"], entry["pushedHead"]
@@ -561,6 +653,20 @@ class Merging(Advancing):
                     "plan": (cell or {}).get("plan"),
                 }
             )
+            if entry.get("isUi"):
+                experience.record_experience(
+                    self.state,
+                    self.lane.get("runId"),
+                    pr,
+                    branch,
+                    "merged",
+                    entry.get("screenPairs") or [],
+                    base=entry.get("base"),
+                    head=entry.get("validatedHead"),
+                    error=entry.get("screensError"),
+                    store_root=self.factory.store.root,
+                    at=self.at,
+                )
         self.lane.setdefault("mergedSinceCoverage", []).append(pr)
         if any(matches(path, self.config.gate_paths) for path in entry.get("changed", [])):
             self.lane.setdefault("gateOwed", []).append(pr)

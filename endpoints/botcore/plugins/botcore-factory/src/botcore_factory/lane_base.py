@@ -86,6 +86,10 @@ VALIDATION_FIELDS = (
     "checkBase",
     "mergeQueue",
     "testChanges",
+    "isUi",
+    "screenPairs",
+    "screensError",
+    "screensHead",
     "flaky",
 )
 
