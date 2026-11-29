@@ -20,6 +20,8 @@ EVERY = sorted(
         "dial_set",
         "ejection_excuse",
         "event_resolve",
+        "experience_accept",
+        "experience_reject",
         "foreman_handoff",
         "gate_allow",
         "issue_check",
@@ -37,7 +39,9 @@ EVERY = sorted(
         "lane_stop",
         "lane_wait",
         "measure_approve",
+        "owner_queue",
         "plan_list",
+        "pr_preview",
     ]
 )
 #: What the factory host serves: every command, and the two every built host has.

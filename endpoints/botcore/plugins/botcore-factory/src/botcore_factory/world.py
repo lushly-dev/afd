@@ -319,6 +319,14 @@ class GitHub(Protocol):
         on a failed or possibly truncated read."""
         ...
 
+    def create_issue(self, title: str, body: str, labels: Sequence[str] = ()) -> int:
+        """File a new issue and return its number."""
+        ...
+
+    def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
+        """Open a revert PR against ``base`` for merged ``pr`` carrying ``note``; its number."""
+        ...
+
 
 @runtime_checkable
 class Git(Protocol):

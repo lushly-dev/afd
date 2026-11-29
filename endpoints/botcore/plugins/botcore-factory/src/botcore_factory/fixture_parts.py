@@ -294,6 +294,39 @@ class FixtureGitHub:
             self.store.data.setdefault("variables", {})[name] = value
         self.store.save()
 
+    def create_issue(self, title: str, body: str, labels: Sequence[str] = ()) -> int:
+        issues = self.store.data.setdefault("issues", [])
+        next_num = max((int(i.get("number", 0)) for i in issues), default=900) + 1
+        issues.append(
+            {
+                "number": next_num,
+                "title": title,
+                "body": body,
+                "labels": list(labels),
+                "assignees": [],
+                "createdAt": FixtureClock(self.store).stamp(),
+                "state": "OPEN",
+                "comments": [],
+            }
+        )
+        self.store.save()
+        return next_num
+
+    def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
+        next_num = int(self.store.data.get("nextPr", 600))
+        self.store.data["nextPr"] = next_num + 1
+        self._prs()[str(next_num)] = {
+            "branch": f"revert/pr-{pr}",
+            "base": base,
+            "title": f"Revert PR #{pr}",
+            "body": f"Reverts #{pr}\n\n{note}",
+            "head": f"revert@{pr}",
+            "state": "OPEN",
+            "reverts": pr,
+        }
+        self.store.save()
+        return next_num
+
 
 class FixtureGit:
     def __init__(self, store: FixtureWorld) -> None:
@@ -777,6 +810,10 @@ class FixtureProcesses:
             return _units_run(self.store, tuple(args))
         if label == "test-changes":
             return _test_changes_run(self.store, tuple(args), cwd)
+        if label == "screens":
+            return _screens_run(self.store, tuple(args))
+        if label in ("preview:before", "preview:after"):
+            return _preview_run(self.store, tuple(args), label.split(":", 1)[1])
         if label == "body-check":
             return _body_check_run(self.store, tuple(args), cwd)
         if label and label.startswith("regenerate:"):
@@ -1123,3 +1160,49 @@ def _worktree_run(args: tuple[str, ...], worktree: dict[str, Any], label: str) -
             return Completed(args, 0, "", "")
         return Completed(args, 1, outcome.removeprefix("fail").lstrip(": ").strip(), "")
     raise WorldError(f"The fixture cannot answer a {label} run")
+
+
+def _screens_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:
+    """Answer a ``screens`` run in a fixture world.
+
+    ``outcomes.screens`` may be ``"ok"`` (default: desktop and phone pairs in ``--out``),
+    ``"fail: <reason>"`` (non-zero exit), ``"error: <reason>"`` (raises WorldError),
+    ``"bad-json"`` (malformed stdout), or a custom list of pair dicts.
+    """
+    outcome = store.data.get("outcomes", {}).get("screens", "ok")
+    if isinstance(outcome, str):
+        if outcome.startswith("error"):
+            raise WorldError(outcome.removeprefix("error").lstrip(": ") or "screens error")
+        if outcome.startswith("fail"):
+            return Completed(args, 1, "", outcome.removeprefix("fail").lstrip(": ") or "failed")
+        if outcome == "bad-json":
+            return Completed(args, 0, "not json", "")
+    out_dir = args[args.index("--out") + 1] if "--out" in args[:-1] else ""
+    if isinstance(outcome, list):
+        pairs = outcome
+    else:
+        prefix = out_dir.rstrip("/\\") + "/" if out_dir else ""
+        pairs = [
+            {
+                "story": "home",
+                "width": "desktop",
+                "before": f"{prefix}home-desktop-before.png",
+                "after": f"{prefix}home-desktop-after.png",
+            },
+            {
+                "story": "home",
+                "width": "phone",
+                "before": f"{prefix}home-phone-before.png",
+                "after": f"{prefix}home-phone-after.png",
+            },
+        ]
+    return Completed(args, 0, json.dumps({"pairs": pairs}), "")
+
+
+def _preview_run(store: FixtureWorld, args: tuple[str, ...], side: str) -> Completed:
+    """Answer a ``preview:before`` or ``preview:after`` run in a fixture world."""
+    outcome = store.data.get("outcomes", {}).get("preview", "ok")
+    if isinstance(outcome, str) and outcome.startswith("fail"):
+        return Completed(args, 1, "", outcome.removeprefix("fail").lstrip(": ") or "preview failed")
+    port = 4101 if side == "before" else 4102
+    return Completed(args, 0, json.dumps({"url": f"http://localhost:{port}", "pid": 0}), "")

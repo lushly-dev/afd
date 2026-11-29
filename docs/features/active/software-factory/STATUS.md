@@ -29,6 +29,34 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Experience review, before-and-after screens, run digest and `pr-preview`, 2026-11-29
+
+Pull request [#3287](https://github.com/lushly-dev/afd/pull/3287), for
+[#3278](https://github.com/lushly-dev/afd/issues/3278) (sub-issue of [#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- **Capture and PR body:** After validation passes, if a branch's diff touches `ui_paths` or its
+  issue carries `needs:ux`, the lane runs the adapter's `screens` command (before from `main` in
+  slot `screens-before`, after from the validated checkout) and lists the captured pairs in the PR
+  body under `## Experience screens`. A failing `screens` command is reported in the PR body and
+  digest and never ejects the branch.
+- **Run digest and retention:** `lane-report` returns `experiences[]` and writes one self-contained
+  HTML digest (`runs/<runId>/experiences.html`, following `afd-site-design` tokens with dark-mode
+  support). `prune_old_runs` prunes expired `runs/<runId>/` folders and `attempts/*.log` files past
+  `logs.keepDays`, protecting the active run and any run with a `held` experience.
+- **Holds, actions and previews:** With `experience.hold` enabled, green UI PRs wait in `held`
+  (`holdReason: "experience"`) and appear as `look` items in `owner-queue` (counted in
+  `waitingOnOwner`). `experience-accept` releases a held PR back to the front of the queue to merge;
+  `experience-reject` files a `needs:ux` issue with the note for an open/held PR or opens a revert
+  PR for a merged one. `pr-preview` serves both versions locally and stops after `stopAfter`
+  (`30m`), refusing `NOT_FOUND` for non-lane PRs and `NO_PREVIEW` when unconfigured.
+- **AFD adapter (`site/`):** `botcore.toml` wires `ui_paths = ["site/**"]`,
+  `scripts/factory-screens.mjs` (Specimen's Playwright Chromium + Node `node:http`, desktop
+  `1440x900` and phone `390x844`), and `scripts/factory-preview.mjs` (detached `localhost` server
+  with automatic `--stop-after` shutdown). Smoke-checked on `site/index.html` (4 full-page PNGs
+  captured: 1.4 MB desktop, 1.1 MB phone; detached preview served HTTP 200 and auto-stopped after
+  3s); not yet run on a live lane UI PR. Job 15 (`15-judge-an-experience`) passes in
+  `test_scenarios.py`.
+
 #### A failed suite gets one retry, reported as a flake, 2026-11-28
 
 Branch `lush/load-sensitive-retry`, for [#2997](https://github.com/lushly-dev/afd/issues/2997),
@@ -785,7 +813,7 @@ conflict when two branches change adjacent lines.
 
 - The webhook wake (#3277): built, not yet proven live. With the `foreman.webhook` dial on, the lane posts each open event after every step to the T3 Code webhook in `webhook.json`, in the lane's state directory and never in the repository. The post is signed with HMAC-SHA256 in `X-Factory-Signature` and carries a compact body (no details or log paths). It is retried with backoff while the event is open, and `lane-status` reports it as `webhook`. `run-fleet` states the switch: with the dial off (the default), the `lane-wait` fallback stays. A woken session reads `lane-status`, takes the lane with a zero-timeout `lane-wait` before acting (stopping on `FOREMAN_BUSY` or `FOREMAN_STALE`) and ends with `foreman-handoff`. Evidence: the plugin's `test_wake.py` against the fixture world, including the lane loop. No scenario job runs the lane loop with a webhook, so none gained a step. Not done: the live proof. The owner creates the T3 webhook task and the secret on the lane host ([runbook](../../../../.claude/skills/run-fleet/references/runbook.md#the-webhook-wake)) and records the first woken session here. Follow-up, if wanted: re-posting an event that was posted but never answered; the next event's wake reads it today.
 
-- Experience review (`pr-preview` and the before-and-after screens): not done.
+- Experience review (`pr-preview`, `experience-accept`, `experience-reject`, `owner-queue`, before-and-after screens and HTML run digest, with AFD `site/` adapter and job 15): merged in #3287 for #3278 (not yet run on a live lane UI PR).
 
 - One measured AFD fleet run on the workstation, with its numbers reported, after the webhook wake and experience review: not done.
 

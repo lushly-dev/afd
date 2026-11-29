@@ -37,6 +37,7 @@ JOBS = [
     "12-finish-and-judge-the-dials",
     "14-triage-the-backlog",
     "14b-identify-the-standing-claimant",
+    "15-judge-an-experience",
     "17-replace-an-offline-host",
 ]
 
