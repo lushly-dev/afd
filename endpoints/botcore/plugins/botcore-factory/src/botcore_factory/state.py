@@ -58,7 +58,8 @@ from botcore_factory.world import Clock, Processes
 DATA_DIR_ENV = "BOTCORE_FACTORY_DATA_DIR"
 APP_NAME = "botcore-factory"
 SCHEMA_VERSION = 1
-RECORD_SUMMARY_VERSION = 1
+#: 2 adds flakyValidations (lushly-dev/afd#2997); a summary of another version is folded again.
+RECORD_SUMMARY_VERSION = 2
 #: Maximum closed events kept in ``state.json`` (open events are never trimmed).
 MAX_CLOSED_EVENTS = 200
 #: Maximum finished runs kept in ``state.json`` (active/unsummarized runs are never trimmed).
@@ -180,6 +181,7 @@ def _empty_run_accumulator() -> dict[str, Any]:
         "baseAdvances": 0,
         "rerunLimitAdvances": 0,
         "provenanceRerecorded": 0,
+        "flakyValidations": 0,
         "ejections": 0,
         "excusedEjections": 0,
         "foremanWakes": 0,
@@ -233,6 +235,8 @@ def _fold_record(summary: dict[str, Any], record: dict[str, Any]) -> None:  # no
         minutes = record.get("minutes", 0)
         run["validations"] += 1
         run["totalMinutes"] += minutes
+        if record.get("flaky"):
+            run["flakyValidations"] += 1
         if attempt_entry is not None:
             attempt_entry["validatedMinutes"] = attempt_entry.get("validatedMinutes", 0) + minutes
     elif kind == "rerun":
@@ -284,6 +288,7 @@ def _build_run_summary(
         "baseAdvances": acc["baseAdvances"],
         "rerunLimitAdvances": acc["rerunLimitAdvances"],
         "provenanceRerecorded": acc["provenanceRerecorded"],
+        "flakyValidations": acc["flakyValidations"],
         "ejections": acc["ejections"],
         "excusedEjections": acc["excusedEjections"],
         "foremanWakes": acc["foremanWakes"],

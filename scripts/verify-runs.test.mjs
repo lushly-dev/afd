@@ -323,7 +323,12 @@ test("a passing run's record: its plan, each step, the group's commands and its 
 		origin: CHECK.origin,
 		group: 'check',
 	});
-	assert.deepEqual(plan.options, { all: false, skip_check: false, keep_going: false });
+	assert.deepEqual(plan.options, {
+		all: false,
+		skip_check: false,
+		keep_going: false,
+		retry_failed: false,
+	});
 	assert.deepEqual(
 		lines.slice(1, 4).map(({ index, result }) => [index, result]),
 		[

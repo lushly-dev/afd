@@ -29,6 +29,39 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### A failed suite gets one retry, reported as a flake, 2026-11-28
+
+Branch `lush/load-sensitive-retry`, for [#2997](https://github.com/lushly-dev/afd/issues/2997),
+which follows #2866 and #2976. A loaded lane host ejected branches whose own changes did not
+fail: tests past wall-clock deadlines, and worker start crashes (Windows 0xC0000142,
+`net::ERR_NO_BUFFER_SPACE`) that no deadline can fix.
+
+- AFD's `validate` is `pnpm verify --keep-going --retry-failed`. After every other step has
+  run, each failed step (`check (ci.yml)` or one workflow suite) runs once more, serially, when
+  at most two failed (`runPlan` in `scripts/verify-runs.mjs`, which records it on a `retry` line
+  of the run record). A step that fails its retry still fails, so a
+  real failure still ejects; it costs that step's time twice. `--retry-failed` implies
+  `--keep-going`, so a retried pass never stands for steps that did not run.
+- A retry is never a silent pass. verify's summary names each retried step on a line after its
+  rows, which keep the shape `botcore.failures` reads (#3282), and each one that
+  passed only on its retry gets a `botcore-factory-flaky: {"step": ...}` line after the summary.
+  The lane reads these from the whole log into the `validated` record's `flaky` (and the
+  attempt row, replaced on each validation), names them in the pull request's Verification
+  section and in a comment on the PR for each head they happened on (a revalidation reuses the
+  PR, whose body is written once), and `lane-report` counts `flakyValidations`. The run
+  summary's fold is version 2, so a stored one is folded again.
+- A `botcore-factory-retries:` line opens the retries; an ejection's failing tests and the
+  disk-full pause read only what follows it, so a suite that recovered is not named or taken
+  for the host's trouble.
+- Worker start failures are left to the retry. No parallelism setting was added: `lane.slots`
+  (default 1) already bounds validations per host, and retries run after the main pass, one at a
+  time. Per-runner worker caps would have to be set suite by suite and slow every run.
+- violet-cli's `vitest.config.ts` sets `hookTimeout: 60_000` for every hook in `cli.test.ts`,
+  including the nested ones #2976 left at 10 s.
+- Not done: a lane event for a flake (the foreman sees it in the record, the PR and the report,
+  but is not woken), `flakyRerunsPerMerge` in the measurement plan is not computed yet, and
+  verify's pre-push record does not keep which steps were retried.
+
 #### Configured in-slot build directories cleaned on recycle and sweep, 2026-11-23
 
 Pull request [#2304](https://github.com/lushly-dev/afd/pull/2304), for
@@ -138,7 +171,7 @@ Branch `fleet/lane-full-failures-1607`, for
 tests with one cause and the lane found one per ejection, so the branch used all three and was
 dropped.
 
-- The lane validates with `pnpm verify --keep-going`; every local `cargo test` step runs with
+- The lane validates with `pnpm verify --keep-going` (`--retry-failed` too since #2997); every local `cargo test` step runs with
   `--no-fail-fast` and each multi-package test step with `pnpm --no-bail` (a tooling test keeps
   both), so one run reaches every failure.
 - The lane reads failing tests from the job's whole log, not the 200-line tail: cargo, vitest,

@@ -406,14 +406,16 @@ class OsProcesses:
         tail = "\n".join(output.splitlines()[-TAIL_LINES:])
         from botcore.failures import disk_full, failing_tests
 
-        from botcore_factory.job import failure
+        from botcore_factory.job import failure, final_attempts, flaky
 
         failed = failure(tail) if code else None
         # Every failing test, from all this job wrote: the tail misses those a long run
-        # pushed out of it (lushly-dev/afd#1607).
-        tests = tuple(failing_tests(output)) if code else None
-        full = disk_full(output) if code else None
-        return Completed(args, code, tail, "", (failed or {}).get("failed"), tests, full)
+        # pushed out of it (lushly-dev/afd#1607). After retries, only the final attempts count.
+        final = final_attempts(output)
+        tests = tuple(failing_tests(final)) if code else None
+        full = disk_full(final) if code else None
+        step = (failed or {}).get("failed")
+        return Completed(args, code, tail, "", step, tests, full, tuple(flaky(output)))
 
     def kill(self, handle: str) -> None:
         entry = self._running.pop(handle, None)

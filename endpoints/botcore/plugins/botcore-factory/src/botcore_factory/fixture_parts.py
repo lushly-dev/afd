@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from botcore.failures import disk_full, failing_tests
 
 from botcore_factory.claims import parse_time
+from botcore_factory.job import final_attempts, flaky
 from botcore_factory.validation_lock import (
     DEFAULT_LANE,
     apply_check_available,
@@ -134,6 +135,13 @@ class FixtureGitHub:
     def _prs(self) -> dict[str, Any]:
         prs: dict[str, Any] = self.store.data.setdefault("prs", {})
         return prs
+
+    def comment_pr(self, pr: int, body: str) -> None:
+        """Kept in the PR's ``comments``; ``outcomes.commentPr`` ``fail: ...`` refuses it."""
+        _fail(self.store, "commentPr")
+        found = self._prs()[str(pr)]
+        found.setdefault("comments", []).append({"body": body})
+        self.store.save()
 
     def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
         _fail(self.store, "pr", branch)
@@ -650,7 +658,8 @@ class FixtureProcesses:
 
     def start_job(self, steps: Sequence[dict[str, Any]], cwd: str, log: str, *, label: str) -> str:
         """A scripted job: each step's ``outcomes.<step label>[branch]`` (``pass`` by default,
-        ``running``, or ``fail: ...``), in order; the coverage slot's branch is empty."""
+        ``pass: <log tail>``, ``running``, or ``fail: ...``), in order; the coverage slot's branch
+        is empty."""
         _fail(self.store, f"start-{label}")
         processes = self._processes()
         number = int(processes.get("started", 0)) + 1
@@ -679,14 +688,24 @@ class FixtureProcesses:
                 del self._processes()["running"][handle]
                 self.store.save()
                 output = result.removeprefix("fail").lstrip(": ")
-                # As the real world does: the log's tail, and every failing test in all of it.
+                # As the real world does: the log's tail, every failing test in all of it after
+                # any retries, and the suites that passed only on their retry.
                 tail = "\n".join(output.splitlines()[-TAIL_LINES:])
-                tests = tuple(failing_tests(output))
-                full = disk_full(output)
-                return Completed(tuple(step["args"]), 1, tail, "", step["label"], tests, full)
+                final = final_attempts(output)
+                tests = tuple(failing_tests(final))
+                full = disk_full(final)
+                flakes = tuple(flaky(output))
+                args = tuple(step["args"])
+                return Completed(args, 1, tail, "", step["label"], tests, full, flakes)
         del self._processes()["running"][handle]
         self.store.save()
-        return Completed(tuple(run["steps"][-1]["args"]), 0, "ok", "")
+        # ``pass: <output>`` on the last step scripts a passing job's log: its tail, as the real
+        # world gives it, and the suites that passed only on their retry, from all of it.
+        last = _outcome(self.store, run["steps"][-1]["label"], run["branch"], "pass")
+        output = last.removeprefix("pass").lstrip(": ") or "ok"
+        tail = "\n".join(output.splitlines()[-TAIL_LINES:])
+        args = tuple(run["steps"][-1]["args"])
+        return Completed(args, 0, tail, "", flaky=tuple(flaky(output)))
 
     def kill(self, handle: str) -> None:
         self._processes().get("running", {}).pop(handle, None)

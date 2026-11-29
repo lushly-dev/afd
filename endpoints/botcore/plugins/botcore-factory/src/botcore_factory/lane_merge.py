@@ -71,6 +71,16 @@ FAILED_CHECKS = "failed_checks"
 _CO_AUTHOR = re.compile(r"^[ \t]*co-authored-by[ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 
 
+def flaky_note(steps: list[str]) -> str:
+    """What a pull request says of the suites that passed only on their single retry."""
+    names = ", ".join(f"`{step}`" for step in steps)
+    return (
+        f"It failed at first and passed only after a single retry: {names}. A flake to look "
+        "into, not a clean pass: load on the lane host, or an order or dependency between "
+        "suites, since a retry runs after every other suite (lushly-dev/afd#2997)."
+    )
+
+
 class Merging(Advancing):
     def advance_front(self) -> None:
         if not self.state["queue"]:
@@ -113,6 +123,15 @@ class Merging(Advancing):
         entry["state"] = "merging"
         entry["checkSince"] = self.at
         self.actions.append(f"opened PR {entry['pr']} for {branch} at {head}")
+        if entry.get("flaky"):
+            # The body is written once, so a PR a revalidation reuses would never show the
+            # flake; a comment names it on every head it happened on (lushly-dev/afd#2997).
+            try:
+                self.world.github.comment_pr(
+                    entry["pr"], f"Validated {head}. {flaky_note(entry['flaky'])}"
+                )
+            except WorldError as exc:
+                self.actions.append(f"could not comment the flake on PR {entry['pr']}: {exc}")
 
     def pr_body(self, entry: dict[str, Any]) -> str:
         cell = self.cell(entry["branch"]) or {}
@@ -124,6 +143,8 @@ class Merging(Advancing):
             f"`{' '.join(self.config.validate_command or [])}` passed on {entry['validatedHead']} "
             f"(base {entry.get('validatedBase', entry['base'])}, tree {entry.get('tree')})."
         )
+        if entry.get("flaky"):
+            verified += f" {flaky_note(entry['flaky'])}"
         if entry.get("checkStandsIn"):
             verified += (
                 f" Main moved under it {entry.get('baseReruns', 0)} times while it was validated "

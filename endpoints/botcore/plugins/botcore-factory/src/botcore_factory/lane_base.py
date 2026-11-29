@@ -83,6 +83,7 @@ VALIDATION_FIELDS = (
     "checkBase",
     "mergeQueue",
     "testChanges",
+    "flaky",
 )
 
 

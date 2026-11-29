@@ -20,10 +20,12 @@
  *                                                     wrote against the floors of the units of
  *                                                     scripts/policy/coverage-ratchets.json in scope
  *   node scripts/affected.mjs check [--all]           run the lefthook `check` gate over the scope
- *   node scripts/affected.mjs verify [--list] [--skip-check] [--keep-going]
+ *   node scripts/affected.mjs verify [--list] [--skip-check] [--keep-going] [--retry-failed]
  *                                                     run `check`, then the local equivalent of every
  *                                                     path-filtered workflow the change would trigger
- *                                                     (scripts/affected/suites.mjs)
+ *                                                     (scripts/affected/suites.mjs); --retry-failed
+ *                                                     implies --keep-going and runs each failed step
+ *                                                     once more, reporting it (scripts/verify-steps.mjs)
  *
  * Scope options (every command):
  *   --all            the whole workspace (also AFD_SCOPE=all)
@@ -58,6 +60,7 @@ import {
 	startRun,
 	workingTree,
 } from './verify-runs.mjs';
+import { summaryLines } from './verify-steps.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = process.platform === 'win32';
@@ -87,6 +90,7 @@ export function parseArgs(argv, env = process.env) {
 		list: false,
 		skipCheck: false,
 		keepGoing: false,
+		retryFailed: false,
 		passthrough: [],
 		concurrency: concurrencyOf(env.AFD_WORKSPACE_CONCURRENCY),
 	};
@@ -101,6 +105,7 @@ export function parseArgs(argv, env = process.env) {
 		else if (arg === '--list') options.list = true;
 		else if (arg === '--skip-check') options.skipCheck = true;
 		else if (arg === '--keep-going') options.keepGoing = true;
+		else if (arg === '--retry-failed') options.retryFailed = true;
 		else if (arg === '--base') options.bases = [argv[++index]];
 		else if (arg === '--package') options.packages.push(argv[++index]);
 		else if (arg === '--path') options.paths.push(argv[++index]);
@@ -502,13 +507,11 @@ async function verify(scope, options) {
 			execute: executeStep,
 			runs,
 			keepGoing: options.keepGoing,
+			retryFailed: options.retryFailed,
 			treeAtEnd: () => workingTree(root),
 			report: (ran) => {
-				console.error('\n[verify] summary');
-				for (const result of ran)
-					console.error(
-						`  ${result.ok ? 'pass' : 'FAIL'}  ${result.seconds.toFixed(0)}s  ${result.name}`
-					);
+				console.error('');
+				for (const line of summaryLines(ran)) console.error(line);
 			},
 		});
 	} finally {

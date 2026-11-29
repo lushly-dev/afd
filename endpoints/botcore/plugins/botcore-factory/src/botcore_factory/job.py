@@ -11,6 +11,17 @@ with one last line naming it::
     botcore-factory-job: {"failed": "install", "code": 1, "timedOut": false}
 
 and the job exits with the step's code (124 when it timed out; its process tree is killed).
+
+A step may report a suite that failed and then passed on its single retry with a line of its own,
+which the lane records on the validation (``flaky``) so a retry is never a silent pass::
+
+    botcore-factory-flaky: {"step": "loam.yml: pnpm test"}
+
+The lane reads these from the whole log (lushly-dev/afd#2997). A step that retries prints a line
+starting with ``botcore-factory-retries:`` once, before its retries, and the lane then reads
+failing tests and a full disk only from what follows the last such line, the final attempts,
+so a suite that passed on its retry is neither named in an ejection nor taken for the host's
+trouble. AFD's ``pnpm verify --retry-failed`` prints both (``scripts/verify-steps.mjs``).
 """
 
 from __future__ import annotations
@@ -26,6 +37,8 @@ from botcore_factory.real_system import kill_tree, new_group
 from botcore_factory.world import WorldError
 
 MARKER = "botcore-factory-job: "
+FLAKY_MARKER = "botcore-factory-flaky: "
+RETRIES_MARKER = "botcore-factory-retries: "
 TIMED_OUT = 124
 NOT_FOUND = 127
 
@@ -71,6 +84,33 @@ def failure(tail: str) -> dict[str, Any] | None:
             except ValueError:
                 return None
     return None
+
+
+def flaky(output: str) -> list[str]:
+    """The suites a job's log says passed only on their single retry, in order, each once."""
+    steps: list[str] = []
+    for line in output.splitlines():
+        if not line.startswith(FLAKY_MARKER):
+            continue
+        try:
+            parsed = json.loads(line[len(FLAKY_MARKER) :])
+        except ValueError:
+            continue
+        step = parsed.get("step") if isinstance(parsed, dict) else None
+        if isinstance(step, str) and step and step not in steps:
+            steps.append(step)
+    return steps
+
+
+def final_attempts(output: str) -> str:
+    """What a job's log holds after its last retries line, or all of it when it has none. The
+    validate command prints that line once, after every first attempt, so the last one is its
+    own: a line a test printed earlier cannot hide the failures that follow it."""
+    lines = output.splitlines(keepends=True)
+    for index in range(len(lines) - 1, -1, -1):
+        if lines[index].startswith(RETRIES_MARKER):
+            return "".join(lines[index + 1 :])
+    return output
 
 
 if __name__ == "__main__":

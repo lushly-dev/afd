@@ -101,8 +101,13 @@ install = ["pnpm", "install", "--frozen-lockfile"]
 # pnpm verify writes the record pre-push accepts for the exact commit, so the lane's push runs
 # no checks twice (scripts/verify-record.mjs). --keep-going runs every suite after one fails, and
 # each local cargo step runs with --no-fail-fast, so an ejection lists every failing test, not
-# only the first (lushly-dev/afd#1607).
-validate = ["pnpm", "verify", "--keep-going"]
+# only the first (lushly-dev/afd#1607). --retry-failed (which implies --keep-going) runs each
+# failed suite once more, after the others, when at most two failed, so a suite a loaded lane
+# host pushed past a deadline or a worker start does not eject the branch; a suite that passed
+# only on its retry is printed as a botcore-factory-flaky line, which the lane records as the
+# validation's flaky and reports on the PR (scripts/verify-runs.mjs runs the retries and
+# scripts/verify-steps.mjs prints them; lushly-dev/afd#2997).
+validate = ["pnpm", "verify", "--keep-going", "--retry-failed"]
 coverage = ["pnpm", "check:all"]
 # prepare-pr's lane mode records the review of the exact head in the worktree's git directory;
 # lane-enqueue accepts only a passing review of that commit (scripts/review-record.mjs). The lane
@@ -148,6 +153,8 @@ shared_paths = [
     "scripts/factory-units.mjs",
     "scripts/pre-push.mjs",
     "scripts/verify-record.mjs",
+    "scripts/verify-steps.mjs",
+    "scripts/verify-runs.mjs",
     "architecture.json",
     "botcore.toml",
     "**/uv.lock",
@@ -218,6 +225,8 @@ gate_paths = [
     "scripts/scheduled-failure-issue.mjs",
     "scripts/pre-push.mjs",
     "scripts/verify-record.mjs",
+    "scripts/verify-steps.mjs",
+    "scripts/verify-runs.mjs",
     "scripts/review-record.mjs",
     "scripts/gate-decisions.mjs",
     "scripts/findings-lists.mjs",

@@ -115,7 +115,11 @@ own commits have more than one author address, whose message folds to nothing, o
 message is a `fix` without a `Found-by: <channel> <class> [#issue]` line that botcore's fix-commit
 inventory reads, or with one it cannot, is ejected as `entry-invalid` with a `detail` starting
 `FOLD_REFUSED`), and validates that commit: it runs the
-adapter's `install`, bounded by a timeout, and `validate` in the background, with
+adapter's `install`, bounded by a timeout, and `validate` in the background (a `validate` that
+retries a failed suite once prints `botcore-factory-retries: ...` before its retries, after which
+alone failing tests and a full disk are read, and `botcore-factory-flaky: {"step": ...}` for each
+suite that passed only on its retry; the `validated` record's `flaky`, the pull request's
+Verification section and a comment on it name them, so a retry is never a silent pass), with
 `CARGO_TARGET_DIR` at the slot's own build directory,
 `<host.buildDir>/<slots directory's name>-build/<slot>` or `.build/<slot>` in the slots'
 directory, over any `CARGO_TARGET_DIR` the lane host sets, removed along with any configured
@@ -318,7 +322,8 @@ The lane never edits code, and nothing is killed unless its pid and start time b
 - `lane_report(run?, compare?)` -> `run`, `mergedPerHour`, `validationsPerMerge`,
   `productiveShare`, `staleRuns`, `reruns`, `baseAdvances`, `rerunLimitAdvances` (those whose
   required check stood in), `provenanceRerecorded` (generated-file merges resolved by
-  `regenerate`), `ejections`, `excusedEjections` (by cause or `ejection_excuse`),
+  `regenerate`), `flakyValidations` (validations whose `flaky` names a suite that passed
+  only on its single retry), `ejections`, `excusedEjections` (by cause or `ejection_excuse`),
   `foreman {wakes, wakesPerMerge}`, `byPlan[]`,
   `byRoute[]`, `prs[]`, `experiences[]`, `digest`; with `compare`, `delta`. Refuses `NOT_FOUND`.
 - `dial_get(key?)` -> `key`, `value`, `default`, or `dials[]`. Refuses `NOT_FOUND`.

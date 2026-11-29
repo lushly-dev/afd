@@ -29,8 +29,9 @@
  *   untracked files that are not ignored, written into the repository's objects through a
  *   temporary index, no ref and no change to the real index; null when git could not write it);
  *   `clean` (no uncommitted change); `scope` (`mode`, and `packages`, those `pnpm check` covers);
- *   `options` (`all`, `skip_check`, `keep_going`); and `steps`, in the order they run, each
- *   `{ name, workflow, run, cwd, origin, group }`: `origin` the workflow step it stands in for, as
+ *   `options` (`all`, `skip_check`, `keep_going`, `retry_failed`); and `steps`, in the order they
+ *   run, each `{ name, workflow, run, cwd, origin, group }`: `origin` the workflow step it stands
+ *   in for, as
  *   `scripts/affected/suites.generated.mjs` names it: `{ job, leg, step }`, the job as the file
  *   writes it, the job as GitHub names it where it has one leg (null for a matrix job, whose leg
  *   is read from `runtime` where it can be) and the step, so the check's id is
@@ -46,6 +47,9 @@
  *   `passed`, `failed` or `not-run` (the summary does not name it) and `seconds` is the summary's,
  *   or null where it gives none; without it, every `end` is `unknown` and `seconds` null. A name
  *   is kept only when `lefthook.yml` gives the group that command, so no text of the log is kept.
+ * - `retry`, once a failed step's one retry ends (`--retry-failed`, lushly-dev/afd#2997): the same
+ *   fields as its `step` line, which keeps the first attempt's result. The step's result is the
+ *   retry's: a step whose `step` line failed and whose `retry` line passed passed, as a flake.
  * - `end`, once the run ends: `status` (`passed`, `failed` or `stopped`), `finished`, `seconds`,
  *   and `tree_at_end`, the same id taken again: a run whose two ids differ changed under it.
  *
@@ -72,6 +76,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { MAX_RETRIED_STEPS, RETRIES_MARKER } from './verify-steps.mjs';
 
 export const VERSION = 1;
 export const STATE_ENV = 'AFD_VERIFY_RUNS_STATE';
@@ -329,7 +334,13 @@ export function startRun({
 		tree,
 		clean: identity.clean,
 		scope,
-		options: { all: options.all, skip_check: options.skipCheck, keep_going: options.keepGoing },
+		options: {
+			all: options.all,
+			skip_check: options.skipCheck,
+			// --retry-failed runs every step, as --keep-going does.
+			keep_going: Boolean(options.keepGoing || options.retryFailed),
+			retry_failed: Boolean(options.retryFailed),
+		},
 		steps: steps.map(({ name, workflow, run, cwd, origin, group }) => ({
 			name,
 			workflow,
@@ -346,6 +357,14 @@ export function startRun({
 		},
 		step(index, { result, seconds, group }) {
 			write('step', {
+				index,
+				result,
+				seconds: Math.round(seconds * 100) / 100,
+				...(group ? { group } : {}),
+			});
+		},
+		retry(index, { result, seconds, group }) {
+			write('retry', {
 				index,
 				result,
 				seconds: Math.round(seconds * 100) / 100,
@@ -401,12 +420,25 @@ export function spawnTee(
 /**
  * Runs a plan's steps in order and records each as it ends. `execute(step)` resolves with the
  * group's reading for a group step (or nothing), or throws; an error with a `signal` was stopped
- * by one, and an error may carry the `group` its output gave. Without `keepGoing` the first step
- * that does not pass ends the plan and its error is thrown once it is recorded.
+ * by one, and an error may carry the `group` its output gave. Without `keepGoing` or `retryFailed`
+ * the first step that does not pass ends the plan and its error is thrown once it is recorded.
+ *
+ * `retryFailed` runs every step, then runs each failed one once more, after the others and in
+ * order, when at most `MAX_RETRIED_STEPS` failed and none was stopped (scripts/verify-steps.mjs):
+ * its result becomes the retry's, with `retried` (`passed`, `failed` or `stopped`) on it, and the
+ * retry is recorded on a `retry` line. A `RETRIES_MARKER` line through `log` opens the retries,
+ * and a retry a signal stopped ends them.
  */
-export async function runPlan({ steps, execute, runs, keepGoing = false, now = () => Date.now() }) {
-	const results = [];
-	for (const [index, step] of steps.entries()) {
+export async function runPlan({
+	steps,
+	execute,
+	runs,
+	keepGoing = false,
+	retryFailed = false,
+	log = (line) => console.error(line),
+	now = () => Date.now(),
+}) {
+	const attempt = async (step) => {
 		const started = now();
 		let result = 'passed';
 		let group;
@@ -418,13 +450,40 @@ export async function runPlan({ steps, execute, runs, keepGoing = false, now = (
 			result = error?.signal ? 'stopped' : 'failed';
 			group = error?.group;
 		}
-		const seconds = (now() - started) / 1000;
+		return { result, group, failure, seconds: (now() - started) / 1000 };
+	};
+	const results = [];
+	for (const [index, step] of steps.entries()) {
+		const { result, group, failure, seconds } = await attempt(step);
 		results.push({ name: step.name, result, ok: result === 'passed', seconds });
 		runs.step(index, { result, seconds, group });
-		if (failure && !keepGoing) {
+		if (failure && !keepGoing && !retryFailed) {
 			failure.results = results;
 			throw failure;
 		}
+	}
+	if (!retryFailed || results.some(({ result }) => result === 'stopped')) return results;
+	const failed = [...results.entries()].filter(([, { result }]) => result === 'failed');
+	if (failed.length === 0) return results;
+	if (failed.length > MAX_RETRIED_STEPS) {
+		log(
+			`\n[verify] ${failed.length} steps failed; --retry-failed retries at most ` +
+				`${MAX_RETRIED_STEPS}, so none is retried`
+		);
+		return results;
+	}
+	log(`\n${RETRIES_MARKER}${JSON.stringify({ steps: failed.map(([, { name }]) => name) })}`);
+	for (const [index, entry] of failed) {
+		// A group step prints no line of its own, so open its retry as verify's other steps open
+		// theirs: what the retry prints is then read as this step's, not the last one's.
+		if (steps[index].group) log(`\n[verify] ${steps[index].name}`);
+		const { result, group, seconds } = await attempt(steps[index]);
+		entry.result = result;
+		entry.ok = result === 'passed';
+		entry.seconds += seconds;
+		entry.retried = result === 'passed' ? 'passed' : result === 'stopped' ? 'stopped' : 'failed';
+		runs.retry(index, { result, seconds, group });
+		if (result === 'stopped') break; // a signal ends the retries too
 	}
 	return results;
 }
@@ -463,12 +522,13 @@ export async function runRecorded({
 	execute,
 	runs,
 	keepGoing = false,
+	retryFailed = false,
 	treeAtEnd,
 	report = () => {},
 }) {
 	let results = [];
 	try {
-		results = await runPlan({ steps, execute, runs, keepGoing });
+		results = await runPlan({ steps, execute, runs, keepGoing, retryFailed });
 		return results;
 	} catch (error) {
 		results = error.results ?? results;
