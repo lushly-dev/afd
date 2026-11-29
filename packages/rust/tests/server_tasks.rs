@@ -2944,6 +2944,60 @@ mod authorized {
     }
 
     #[tokio::test]
+    async fn a_finished_result_outlives_its_starting_token_for_the_same_principal() {
+        let fixture = fixture();
+        let auth = authorization();
+        let server = authorized(&fixture, &auth);
+        let answer = admitted(
+            &server,
+            &auth,
+            base(),
+            "tools/call",
+            call("job-echo", json!({ "note": "kept" })),
+        )
+        .await;
+        let id = created(&answer);
+        let done = settle_admitted(&server, &auth, &base(), &id).await;
+        assert_eq!(done["result"]["status"], "completed", "{done}");
+        assert_eq!(task_command_result(&done)["success"], true, "{done}");
+        // Past the starting token's `exp`, within the TTL: a later token of the same principal
+        // reads the same result; another client, subject or issuer still finds no task.
+        fixture.clock.set((NOW + EXPIRES_IN) * 1000 + 10_000);
+        let later = Credentials::new(
+            ISSUER,
+            "user-1",
+            "todo-agent",
+            RESOURCE,
+            NOW + EXPIRES_IN,
+            NOW + 900,
+        )
+        .with_scopes(["todo:read", "jobs:run"]);
+        let mine = admitted(&server, &auth, later, "tasks/get", task(&id)).await;
+        assert_eq!(mine.body["result"], done["result"], "{}", mine.text);
+        for (issuer, subject, client) in [
+            (ISSUER, "user-2", "todo-agent"),
+            (ISSUER, "user-1", "other-agent"),
+            (OTHER_ISSUER, "user-1", "todo-agent"),
+        ] {
+            let stranger = Credentials::new(
+                issuer,
+                subject,
+                client,
+                RESOURCE,
+                NOW + EXPIRES_IN,
+                NOW + 900,
+            )
+            .with_scopes(["todo:read", "jobs:run"]);
+            assert_unknown(&admitted(&server, &auth, stranger, "tasks/get", task(&id)).await);
+        }
+        // The task's own TTL still ends it.
+        fixture.clock.set(NOW_MS + TTL_MS as i64);
+        let at_ttl = Credentials::new(ISSUER, "user-1", "todo-agent", RESOURCE, NOW, NOW + 900)
+            .with_scopes(["todo:read", "jobs:run"]);
+        assert_unknown(&admitted(&server, &auth, at_ttl, "tasks/get", task(&id)).await);
+    }
+
+    #[tokio::test]
     async fn a_task_stops_with_task_token_expired_when_its_token_expires() {
         let fixture = fixture();
         let auth = authorization();

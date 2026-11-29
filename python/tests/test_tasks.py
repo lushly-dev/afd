@@ -1770,6 +1770,83 @@ async def test_token_expiry_at_finished_stage_on_mutation():
         assert "made its change" in err["suggestion"]
 
 
+async def test_a_finished_result_outlives_its_starting_token_for_the_same_principal():
+    clock = fixed_clock(1_700_000_000_000)
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.auth.provider import AccessToken
+
+    start = 1_700_000_000
+    # name -> (issuer, subject, client, expires_at): `start` expires 10 s in, the others later.
+    tokens = {
+        "start": ("https://issuer.example", "user-1", "client-1", start + 10),
+        "later": ("https://issuer.example", "user-1", "client-1", start + 600),
+        "other-client": ("https://issuer.example", "user-1", "client-2", start + 600),
+        "other-subject": ("https://issuer.example", "user-2", "client-1", start + 600),
+        "other-issuer": ("https://other.example", "user-1", "client-1", start + 600),
+    }
+
+    class TokenMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            issuer, subject, client, expires_at = tokens[request.headers["x-token"]]
+            tok = AccessToken(
+                token="t",
+                client_id=client,
+                scopes=[],
+                subject=subject,
+                expires_at=expires_at,
+                claims={"iss": issuer},
+            )
+            reset = auth_context_var.set(AuthenticatedUser(tok))
+            try:
+                return await call_next(request)
+            finally:
+                auth_context_var.reset(reset)
+
+    server = create_server(
+        "http-token-outlived",
+        tool_strategy="individual",
+        clock=clock,
+        task_options=TaskOptions(ttl_ms=60_000, poll_interval_ms=10, check_interval_ms=10),
+    )
+
+    @server.command(name="job-kept", description="Finishes at once", expose=MCP, task="required")
+    async def job_kept(input: Any) -> CommandResult[Any]:
+        return success({"kept": True})
+
+    def get(http: Any, task_id: str, token: str) -> Any:
+        return _http_rpc(http, "tasks/get", {"taskId": task_id}, headers={"x-token": token})
+
+    async with _http_client(server, asgi_middleware=TokenMiddleware) as http:
+        created = await _http_rpc(
+            http,
+            "tools/call",
+            {"name": "job-kept", "arguments": {}},
+            headers={"x-token": "start"},
+        )
+        task_id = created["result"]["taskId"]
+        for _ in range(100):
+            done = await get(http, task_id, "start")
+            if done["result"]["status"] != "working":
+                break
+            await asyncio.sleep(0.01)
+        assert done["result"]["status"] == "completed"
+        assert done["result"]["result"]["isError"] is False
+
+        # Past the starting token's expiry, within the TTL: the same principal's later token
+        # reads the same result; another client, subject or issuer finds no task.
+        clock.advance(20_000)
+        mine = await get(http, task_id, "later")
+        assert mine["result"] == done["result"]
+        unknown = {"code": -32602, "message": "Task not found"}
+        for token in ("other-client", "other-subject", "other-issuer"):
+            assert (await get(http, task_id, token))["error"] == unknown, token
+
+        # The task's own TTL still ends it.
+        clock.advance(60_000)
+        assert (await get(http, task_id, "later"))["error"] == unknown
+
+
 async def test_post_completion_retention_and_run_timeout():
     from afd.server.tasks import DEFAULT_TASK_MAX_RUN_MS, DEFAULT_TASK_TTL_MS
 

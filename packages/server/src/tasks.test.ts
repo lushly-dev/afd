@@ -1180,6 +1180,91 @@ describe('MCP Tasks over HTTP', () => {
 		expect(expiredErr.retryable).toBe(false);
 	});
 
+	it('keeps a finished result past its starting token for the same principal, until the TTL', async () => {
+		const clock = fixedClock(NOW_MS);
+		const nowSec = Math.floor(NOW_MS / 1000);
+		const cmd = defineCommand({
+			name: 'job-kept',
+			description: 'Finishes at once',
+			expose: { mcp: true },
+			task: 'optional',
+			input: z.object({}),
+			async handler() {
+				return success({ kept: true });
+			},
+		});
+		const principal = {
+			issuer: 'https://issuer.test',
+			subject: 'sub-1',
+			clientId: 'cli-1',
+			scopes: ['mcp:use'],
+			resource: 'https://api.example.test',
+		};
+		const later = { issuedAt: nowSec + 10, expiresAt: nowSec + 600 };
+		const tokens = new Map<string, Credentials>([
+			['tok-start', { ...principal, issuedAt: nowSec, expiresAt: nowSec + 10 }],
+			['tok-later', { ...principal, ...later }],
+			['tok-other-client', { ...principal, ...later, clientId: 'cli-2' }],
+			['tok-other-subject', { ...principal, ...later, subject: 'sub-2' }],
+			['tok-other-issuer', { ...principal, ...later, issuer: 'https://other.test' }],
+		]);
+		const http = await listenHandler(
+			createMcpHandler({
+				name: 'outliving-tasks',
+				version: '1.0.0',
+				commands: [cmd],
+				toolStrategy: 'individual',
+				clock,
+				taskOptions: { ttlMs: TTL_MS, pollIntervalMs: 15, checkIntervalMs: 5 },
+				auth: {
+					resource: 'https://api.example.test',
+					authorizationServers: ['https://issuer.test', 'https://other.test'],
+					requiredScopes: ['mcp:use'],
+					verifier: {
+						verify: async (token) => {
+							const creds = tokens.get(token);
+							return creds
+								? { ok: true, credentials: creds }
+								: { ok: false, rule: 'invalid_token' };
+						},
+					},
+				},
+			})
+		);
+		const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+		const get = (taskId: string, token: string) =>
+			rpc(http.url, 'tasks/get', { taskId }, { tasks: true, headers: bearer(token) });
+
+		const created = await rpc(
+			http.url,
+			'tools/call',
+			{ name: 'job-kept', arguments: {} },
+			{ tasks: true, headers: bearer('tok-start') }
+		);
+		const taskId = String((created.body.result as { taskId: string }).taskId);
+		const done = await pollUntilSettled(http.url, taskId, bearer('tok-start'));
+		expect(done.status).toBe('completed');
+
+		// Past the starting token's expiry, within the TTL: the same principal's later token reads
+		// the same result; another client, subject or issuer finds no task.
+		clock.advance(20_000);
+		const mine = await get(taskId, 'tok-later');
+		expect(mine.body.result).toEqual(done);
+		for (const token of ['tok-other-client', 'tok-other-subject', 'tok-other-issuer']) {
+			expect((await get(taskId, token)).body.error).toEqual({
+				code: -32602,
+				message: 'Task not found',
+			});
+		}
+
+		// The task's own TTL still ends it.
+		clock.advance(TTL_MS);
+		expect((await get(taskId, 'tok-later')).body.error).toEqual({
+			code: -32602,
+			message: 'Task not found',
+		});
+	});
+
 	it('preserves verified credentials brand inside running tasks and enforces static command scopes', async () => {
 		const clock = fixedClock(NOW_MS);
 		const nowSec = Math.floor(NOW_MS / 1000);
