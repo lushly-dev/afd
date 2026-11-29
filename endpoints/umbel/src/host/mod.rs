@@ -18,7 +18,7 @@ pub use error::HostError;
 pub use space::SPACE_NOT_FOUND;
 
 use crate::commands::{self, Builtin};
-use crate::events::{EventsError, ProjectingSink, Projector, RepairReport};
+use crate::events::{EventsError, Projector, RepairReport};
 use crate::middleware;
 use crate::plugins::{self, Catalog, CompiledPlugin, ErasureDrain, LoadedPlugins, LoadedSkill};
 use crate::principal::{Authentication, Principal, Transport};
@@ -28,8 +28,7 @@ use crate::workspace::{Workspace, codes};
 use afd::server::{McpServer, SkillCatalog};
 use afd::{
     Actor, ApprovalMiddlewareOptions, Clock, CommandContext, CommandDefinition, CommandInterface,
-    CommandRegistry, DirectClient, JournalRecorder, create_approval_middleware,
-    get_bootstrap_commands,
+    CommandRegistry, DirectClient, create_approval_middleware, get_bootstrap_commands,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -392,7 +391,10 @@ impl HostBuilder {
             Arc::new(OnceLock::new());
         let plan_cell: Arc<OnceLock<surfaces::FirstClassPlan>> = Arc::new(OnceLock::new());
         let loaded_cell: Arc<OnceLock<Arc<LoadedPlugins>>> = Arc::new(OnceLock::new());
-        let projector = Arc::new(Projector::new(Arc::clone(&workspace)));
+        let projector = Arc::new(Projector::with_clock(
+            Arc::clone(&workspace),
+            self.clock.clone(),
+        ));
         let stores: Hub = Arc::new(Stores::new(Arc::clone(&workspace)));
         let meaning = Arc::new(crate::meaning::MeaningHub::load(
             Arc::clone(&workspace),
@@ -609,11 +611,12 @@ impl HostBuilder {
         )?;
         #[cfg(feature = "auth")]
         let _ = policy_cell.set(Arc::downgrade(&scope_policy));
-        install_journal(
+        journal_redact::install_journal(
             &registry,
             &workspace,
             &projector,
-            digest_commands(&loaded),
+            &loaded,
+            journal_redact::digest_commands(&loaded),
             stash,
             journal.as_ref(),
         );
@@ -1079,7 +1082,7 @@ fn open_journal_policies(
         .open(
             workspace.layout().journal_ahead_file(),
             clock,
-            digest_commands(loaded),
+            journal_redact::digest_commands(loaded),
         )
         .map_err(|problem| {
             HostError::config_invalid(
@@ -1104,72 +1107,6 @@ fn terminal_prompts(loaded: &LoadedPlugins) -> crate::authority::Prompts {
         }
     }
     prompts
-}
-
-/// The digest commands and their kept keys, fixed at seal (phase 3 section 7.1): the plugin
-/// commands declared `journal.mode = "digest"`, and the built-ins journaled so (`store-records-reindex`,
-/// `store-records-eval`, and `store-documents-hold`; records host specification, section 12), whose
-/// kept inputs are all non-content metadata.
-fn digest_commands(loaded: &LoadedPlugins) -> digest::DigestCommands {
-    #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
-    let mut commands: digest::DigestCommands = loaded
-        .gate
-        .iter()
-        .filter_map(|(name, entry)| entry.digest.clone().map(|keep| (name.clone(), keep)))
-        .collect();
-    #[cfg(feature = "store-embedded")]
-    for (name, kept) in [
-        (
-            commands::STORE_RECORDS_REINDEX,
-            commands::STORE_RECORDS_REINDEX_KEPT,
-        ),
-        (
-            commands::STORE_RECORDS_EVAL,
-            commands::STORE_RECORDS_EVAL_KEPT,
-        ),
-        (
-            commands::STORE_DOCUMENTS_HOLD,
-            commands::STORE_DOCUMENTS_HOLD_KEPT,
-        ),
-    ] {
-        commands.insert(
-            name.to_owned(),
-            kept.iter().map(|key| (*key).to_owned()).collect(),
-        );
-    }
-    commands
-}
-
-/// The journal recorder: the outermost layer, so the stamps are in the journaled result and the
-/// journal alone is enough to rebuild every stream. Its redact step first puts back the host
-/// metadata a sealed result left out (phase 5 section 9.3), so every entry records it whole, then
-/// reduces the entry of every digest command, on every route that records: a direct call, a
-/// batch item, a pipe or pipeline step, each journaled under its own name. It drops the entry of
-/// every command declaring `secret` ([`journal_redact::entry`]).
-fn install_journal(
-    registry: &CommandRegistry,
-    workspace: &Workspace,
-    projector: &Arc<Projector>,
-    digests: digest::DigestCommands,
-    stash: Arc<crate::positions::Stash>,
-    journal: Option<&Arc<crate::journal_policy::Policies>>,
-) {
-    let projecting: Arc<dyn afd::JournalSink> =
-        Arc::new(ProjectingSink::new(Arc::clone(projector)));
-    // The policies' sink holds or drops what the journal cannot take (D208); without policies
-    // the journal is the projecting sink alone, fail-open as before (D66).
-    let sink: Arc<dyn afd::JournalSink> = match journal {
-        Some(journal) => Arc::new(crate::journal_policy::PolicySink::new(projecting, journal)),
-        None => projecting,
-    };
-    registry.set_journal(
-        JournalRecorder::new(sink)
-            .with_record_failures(workspace.config().journal.record_failures)
-            .with_redact_info(move |record, info| {
-                journal_redact::entry(&digests, &stash, record, info.secret)
-            })
-            .with_on_error(|message| tracing::error!("journal: {message}")),
-    );
 }
 
 /// A sealed host: the registry, the workspace, and the surfaces built over them.

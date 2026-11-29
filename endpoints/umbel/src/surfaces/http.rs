@@ -55,8 +55,8 @@ use axum::routing::get;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
-use std::net::IpAddr;
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, OnceLock};
 use tower::Service;
 #[cfg(feature = "auth")]
 use tower::ServiceExt;
@@ -65,6 +65,104 @@ use tower::ServiceExt;
 use afd::server::auth::{
     AuthRefusal, Authorization, Credentials, ProtectedResource, RuleCode, TokenVerifier,
 };
+
+/// The request header a local caller sends without `Authorization` to ask a mode-`none` server
+/// to prove it holds `state/keys/http.token` before the caller ever sends the token (#3212).
+pub const LOOPBACK_CHALLENGE_HEADER: &str = "x-umbel-challenge";
+
+/// The response header a mode-`none` server attaches to its `401 UNAUTHORIZED` reply when a
+/// request carried a valid [`LOOPBACK_CHALLENGE_HEADER`] (64 lowercase hex characters).
+pub const LOOPBACK_CHALLENGE_PROOF_HEADER: &str = "x-umbel-challenge-proof";
+
+/// Domain separator for [`loopback_challenge_proof`].
+const CHALLENGE_DOMAIN: &[u8] = b"umbel-loopback-challenge-v1\0";
+
+/// Generate a fresh 32-byte OS-random challenge nonce as 64 lowercase hexadecimal characters.
+///
+/// # Errors
+/// When the operating system's random source fails.
+pub fn loopback_challenge_nonce() -> std::io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(hex_lower(&bytes))
+}
+
+/// Compute the expected [`LOOPBACK_CHALLENGE_PROOF_HEADER`] for `token`, `nonce_hex`
+/// (64 lowercase hexadecimal characters), and the server's bound loopback `address`:
+/// `HMAC-SHA256(SHA-256(token), domain || address || "\0" || nonce)`.
+/// Binding to `address` ensures a proof from a live host on another port cannot be replayed on a
+/// stale-port listener (#3212). Returns `None` when `nonce_hex` is not 64 lowercase hex chars.
+#[must_use]
+pub fn loopback_challenge_proof(
+    token: &str,
+    nonce_hex: &str,
+    address: SocketAddr,
+) -> Option<String> {
+    let nonce = decode_hex32(nonce_hex)?;
+    let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    Some(hex_lower(&challenge_mac(&key, address, &nonce)))
+}
+
+/// Constant-time check that `proof_hex` is the valid challenge proof for `token`, `nonce_hex`,
+/// and `address`.
+#[must_use]
+pub fn loopback_challenge_verify(
+    token: &str,
+    nonce_hex: &str,
+    address: SocketAddr,
+    proof_hex: &str,
+) -> bool {
+    let Some(expected) = loopback_challenge_proof(token, nonce_hex, address) else {
+        return false;
+    };
+    if proof_hex.len() != expected.len() {
+        return false;
+    }
+    proof_hex
+        .as_bytes()
+        .iter()
+        .zip(expected.as_bytes().iter())
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
+fn challenge_mac(key: &[u8; 32], address: SocketAddr, nonce: &[u8; 32]) -> [u8; 32] {
+    let addr = address.to_string();
+    let mut message = Vec::with_capacity(CHALLENGE_DOMAIN.len() + addr.len() + 1 + nonce.len());
+    message.extend_from_slice(CHALLENGE_DOMAIN);
+    message.extend_from_slice(addr.as_bytes());
+    message.push(0);
+    message.extend_from_slice(nonce);
+    crate::positions::hmac_sha256(key, &message)
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn decode_hex32(text: &str) -> Option<[u8; 32]> {
+    let raw = text.as_bytes();
+    if raw.len() != 64 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(32);
+    for &[hi_ch, lo_ch] in raw.as_chunks::<2>().0 {
+        let hi = nibble(hi_ch)?;
+        let lo = nibble(lo_ch)?;
+        out.push((hi << 4) | lo);
+    }
+    out.try_into().ok()
+}
 
 /// The names a loopback `Host` header may carry, which AFD's default also allows.
 const LOOPBACK_NAMES: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
@@ -104,6 +202,9 @@ pub struct HttpServer {
     person: Option<Arc<crate::person::service::PersonService>>,
     /// `http.trusted_proxies`: the peers whose connections open with a PROXY protocol header.
     proxies: Arc<[IpAddr]>,
+    /// Populated from `listener.local_addr()` in [`Self::serve`] so mode-`none` challenge proofs
+    /// bind to the actual bound socket endpoint (#3212).
+    bound_addr: Option<Arc<OnceLock<SocketAddr>>>,
 }
 
 impl std::fmt::Debug for HttpServer {
@@ -138,6 +239,11 @@ impl HttpServer {
         listener: tokio::net::TcpListener,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
+        if let Some(slot) = &self.bound_addr
+            && let Ok(addr) = listener.local_addr()
+        {
+            let _ = slot.set(addr);
+        }
         #[cfg(feature = "auth")]
         let tls = self.tls;
         #[cfg(not(feature = "auth"))]
@@ -180,9 +286,11 @@ pub(crate) fn server(
     #[cfg(not(feature = "auth"))]
     {
         refuse_without_auth(workspace)?;
+        let bound_addr = Arc::new(OnceLock::new());
         Ok(HttpServer {
-            router: router(server, workspace, None)?,
+            router: router(server, workspace, None, Arc::clone(&bound_addr))?,
             proxies: Arc::from(Vec::new()),
+            bound_addr: Some(bound_addr),
         })
     }
     #[cfg(feature = "auth")]
@@ -190,8 +298,14 @@ pub(crate) fn server(
         let config = workspace.config();
         // Usage events (section 12.1): one observer, and one writer, per surface.
         let observer = crate::usage::observe::Observer::start(workspace, usage);
+        let mut bound_addr = None;
         let router = match config.auth.mode {
-            AuthMode::None => router(server, workspace, Some(observer))?,
+            AuthMode::None => {
+                let slot = Arc::new(OnceLock::new());
+                let built = router(server, workspace, Some(observer), Arc::clone(&slot))?;
+                bound_addr = Some(slot);
+                built
+            }
             AuthMode::Oauth => {
                 let verifier: Arc<dyn TokenVerifier> = match verifier {
                     Some(verifier) => verifier,
@@ -224,6 +338,7 @@ pub(crate) fn server(
             tls,
             person: person.filter(|_| config.auth.mode.is_hosted()).cloned(),
             proxies: Arc::from(config.http.trusted_proxies.clone()),
+            bound_addr,
         })
     }
 }
@@ -298,7 +413,7 @@ pub(crate) fn plain_router(
         let observer = Some(crate::usage::observe::Observer::start(workspace, usage));
         #[cfg(not(feature = "auth"))]
         let observer = None;
-        return router(server, workspace, observer);
+        return router(server, workspace, observer, Arc::new(OnceLock::new()));
     };
     Err(not_served(
         key,
@@ -317,6 +432,7 @@ fn router(
     server: &McpServer,
     workspace: &Workspace,
     observer: Option<Observed>,
+    bound_addr: Arc<OnceLock<SocketAddr>>,
 ) -> Result<Router, HostError> {
     let token = workspace.http_token()?;
     let service = server
@@ -352,7 +468,11 @@ fn router(
             Ok(response)
         }
     });
-    let bearer = Arc::new(Bearer::new(&token, &workspace.layout().http_token()));
+    let bearer = Arc::new(Bearer::new(
+        &token,
+        &workspace.layout().http_token(),
+        bound_addr,
+    ));
     Ok(Router::new()
         .route("/health", get(health))
         .fallback_service(mcp)
@@ -638,10 +758,15 @@ type Observed = std::convert::Infallible;
 struct Bearer {
     digest: [u8; 32],
     refusal: String,
+    bound_addr: Arc<OnceLock<SocketAddr>>,
 }
 
 impl Bearer {
-    fn new(token: &str, token_file: &std::path::Path) -> Self {
+    fn new(
+        token: &str,
+        token_file: &std::path::Path,
+        bound_addr: Arc<OnceLock<SocketAddr>>,
+    ) -> Self {
         Self {
             digest: Sha256::digest(token.as_bytes()).into(),
             refusal: json!({
@@ -652,6 +777,7 @@ impl Bearer {
                 ),
             })
             .to_string(),
+            bound_addr,
         }
     }
 
@@ -678,12 +804,28 @@ impl Bearer {
             == 0
     }
 
-    fn refuse(&self) -> Response {
+    fn refuse(&self, headers: &HeaderMap) -> Response {
         let mut response = json_response(StatusCode::UNAUTHORIZED, &self.refusal);
         response.headers_mut().insert(
             header::WWW_AUTHENTICATE,
             header::HeaderValue::from_static("Bearer realm=\"umbel\""),
         );
+        // When a local caller sends a challenge nonce without a token, prove knowledge of the
+        // token's digest bound to this listener's socket address while still refusing with 401
+        // (D32, #3212).
+        if let Some(&addr) = self.bound_addr.get()
+            && let Some(nonce_hex) = headers
+                .get(LOOPBACK_CHALLENGE_HEADER)
+                .and_then(|value| value.to_str().ok())
+            && let Some(nonce) = decode_hex32(nonce_hex)
+        {
+            let proof = hex_lower(&challenge_mac(&self.digest, addr, &nonce));
+            if let Ok(value) = header::HeaderValue::from_str(&proof) {
+                response
+                    .headers_mut()
+                    .insert(LOOPBACK_CHALLENGE_PROOF_HEADER, value);
+            }
+        }
         response
     }
 }
@@ -696,6 +838,87 @@ async fn require_bearer(
     if bearer.permits(request.headers()) {
         next.run(request).await
     } else {
-        bearer.refuse()
+        bearer.refuse(request.headers())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn loopback_challenge_proof_binds_token_nonce_and_address() {
+        let nonce = loopback_challenge_nonce().unwrap();
+        assert_eq!(nonce.len(), 64);
+        assert!(
+            nonce
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        );
+
+        let addr_a: SocketAddr = "127.0.0.1:41001".parse().unwrap();
+        let addr_b: SocketAddr = "127.0.0.1:41002".parse().unwrap();
+        let proof = loopback_challenge_proof("secret-token", &nonce, addr_a).unwrap();
+        assert!(loopback_challenge_verify(
+            "secret-token",
+            &nonce,
+            addr_a,
+            &proof
+        ));
+        // Relaying a proof minted for another listener's port must fail verification.
+        assert!(!loopback_challenge_verify(
+            "secret-token",
+            &nonce,
+            addr_b,
+            &proof
+        ));
+        assert!(!loopback_challenge_verify(
+            "other-token",
+            &nonce,
+            addr_a,
+            &proof
+        ));
+        // Uppercase or malformed nonces are rejected.
+        assert!(loopback_challenge_proof("secret-token", &nonce.to_uppercase(), addr_a).is_none());
+        assert!(loopback_challenge_proof("secret-token", "abcd", addr_a).is_none());
+    }
+
+    #[test]
+    fn bearer_refusal_emits_bound_challenge_proof_only_for_valid_nonce() {
+        let addr: SocketAddr = "127.0.0.1:41009".parse().unwrap();
+        let slot = Arc::new(OnceLock::new());
+        let _ = slot.set(addr);
+        let bearer = Bearer::new("token-abc", Path::new("state/keys/http.token"), slot);
+
+        let nonce = loopback_challenge_nonce().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            LOOPBACK_CHALLENGE_HEADER,
+            header::HeaderValue::from_str(&nonce).unwrap(),
+        );
+        let response = bearer.refuse(&headers);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let proof = response
+            .headers()
+            .get(LOOPBACK_CHALLENGE_PROOF_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("valid nonce receives proof header");
+        assert!(loopback_challenge_verify("token-abc", &nonce, addr, proof));
+
+        // Invalid / uppercase nonce produces a plain 401 with no proof header.
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert(
+            LOOPBACK_CHALLENGE_HEADER,
+            header::HeaderValue::from_str(&nonce.to_uppercase()).unwrap(),
+        );
+        let bad_response = bearer.refuse(&bad_headers);
+        assert_eq!(bad_response.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            bad_response
+                .headers()
+                .get(LOOPBACK_CHALLENGE_PROOF_HEADER)
+                .is_none()
+        );
     }
 }

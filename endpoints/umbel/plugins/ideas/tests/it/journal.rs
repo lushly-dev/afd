@@ -17,7 +17,13 @@ const STAGE_KEY: &str = "potting-shed-triage-7";
 
 #[tokio::test]
 async fn no_statement_query_or_key_is_journaled_logged_or_in_an_event() {
-    let fx = Fx::new();
+    // Opt into `journal.reads = "all"` (D230) so every read command (`ideas-match`, `ideas-find`,
+    // `ideas-ask`, `ideas-open`, `ideas-export`) is exercised through its digest redactor.
+    let cfg = format!(
+        "{}\n[journal]\nreads = \"all\"\n",
+        config().replace("config_version = 6", "config_version = 9")
+    );
+    let fx = Fx::with(&cfg);
     let captured = fx
         .agent(
             "ideas-capture",

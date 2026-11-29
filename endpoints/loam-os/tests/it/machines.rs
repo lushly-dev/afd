@@ -580,6 +580,7 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         started_at: Some(started.to_owned()),
         ended_at: None,
         dispatch_id: None,
+        stop_unconfirmed: None,
     }
 }
 

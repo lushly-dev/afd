@@ -41,9 +41,14 @@ impl Layout {
         self.state_dir().join("lock")
     }
 
-    /// `state/journal.jsonl`, the AFD journal.
+    /// `state/journal.jsonl`, the active AFD journal segment.
     pub fn journal_file(&self) -> PathBuf {
         self.state_dir().join("journal.jsonl")
+    }
+
+    /// `state/journal/`, closed rotated journal segments (`seg-<first>-<last>.jsonl`, D230).
+    pub fn journal_segments_dir(&self) -> PathBuf {
+        self.state_dir().join("journal")
     }
 
     /// `state/journal.ahead.jsonl`, the write-ahead file of the required journal policy (D208,
@@ -147,6 +152,17 @@ impl Layout {
     /// `state/spaces/<space>/events.jsonl`.
     pub fn events_file(&self, space: &SpaceId) -> PathBuf {
         self.space_state_dir(space).join("events.jsonl")
+    }
+
+    /// `state/spaces/<space>/projection.lock`, the per-space lock for projecting events (D230).
+    pub fn space_projection_lock(&self, space: &SpaceId) -> PathBuf {
+        self.space_state_dir(space).join("projection.lock")
+    }
+
+    /// `state/spaces/<space>/pending/`, per-space markers of journal entries awaiting projection
+    /// (`<seq:020>`, D230).
+    pub fn space_pending_dir(&self, space: &SpaceId) -> PathBuf {
+        self.space_state_dir(space).join("pending")
     }
 
     /// `state/spaces/<space>/cursors/`.

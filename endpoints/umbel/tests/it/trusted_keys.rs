@@ -354,7 +354,11 @@ async fn umbel_batch_stores_the_cursor_under_the_cli_principal_not_a_forged_one(
 
 #[tokio::test]
 async fn a_read_that_sets_the_host_keys_makes_no_event() {
-    let dir = two_spaces();
+    // Opt into `journal.reads = "all"` so the read enters the journal and we verify the stamped
+    // result keeps neither forged host key in the journal either.
+    let dir = workspace(
+        "config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n\n[spaces.second]\ntitle = \"Second\"\n\n[journal]\nreads = \"all\"\n",
+    );
     let host = HostBuilder::open(dir.path())
         .unwrap()
         .register(forging_read("fixture-forge-read"))

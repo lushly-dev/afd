@@ -478,6 +478,7 @@ struct Observed {
     limit: Option<&'static str>,
     usage: Option<UsageRecord>,
     reason: Option<String>,
+    stop_unconfirmed: bool,
     tree: Option<String>,
     steps: Vec<Value>,
     outputs: Vec<OutputRecord>,
@@ -522,6 +523,9 @@ impl Observed {
             // Within `run-settle`'s bound, whatever an error said: a refusal for its length would
             // lose what the supervisor saw.
             input["reason"] = json!(bounded(&reason, REASON_MAX));
+        }
+        if self.stop_unconfirmed {
+            input["stopUnconfirmed"] = json!(true);
         }
         if let Some(tree) = self.tree {
             input["tree"] = json!(tree);
@@ -922,6 +926,9 @@ fn check_out(
             .runtime
             .run_step(container, &spec, &observed.log)
             .map_err(|error| format!("the checkout did not run: {error}"))?;
+        if exit.stop_error.is_some() {
+            observed.stop_unconfirmed = true;
+        }
         if exit.code != Some(0) {
             return Err(format!(
                 "the checkout's `{}` exited with {}",
@@ -987,6 +994,7 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             limit: None,
             usage: None,
             reason: None,
+            stop_unconfirmed: false,
             tree: None,
             steps: job.run.steps.iter().map(|_| json!({})).collect(),
             outputs: job.run.outputs.clone(),
@@ -1014,6 +1022,7 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         limit: None,
         usage: None,
         reason: None,
+        stop_unconfirmed: false,
         tree: None,
         steps: job.run.steps.iter().map(|_| json!({})).collect(),
         outputs: job.run.outputs.clone(),
@@ -1021,6 +1030,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     };
     // Whether the stop of what the steps left running was not confirmed.
     let mut unstopped = false;
+    // Whether the supervisor's cancellation retry explicitly confirmed termination on the runtime.
+    let mut stop_confirmed = false;
     let opened = log
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -1049,12 +1060,13 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             // branch runs on in a machine that says it is ready.
             let quiet = job.runtime.stop_steps(&container);
             unstopped = quiet.is_err();
-            if let Err(error) = &quiet
-                && observed.reason.is_none()
-            {
-                observed.reason = Some(format!(
-                    "what its steps left running may not have stopped: {error}"
-                ));
+            if let Err(error) = &quiet {
+                observed.stop_unconfirmed = true;
+                if observed.reason.is_none() {
+                    observed.reason = Some(format!(
+                        "what its steps left running may not have stopped: {error}"
+                    ));
+                }
             }
             if !job.run.outputs.is_empty() {
                 collect(&job, &container, &mut observed, quiet.is_ok());
@@ -1070,6 +1082,21 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         return;
     }
     if stopped(&job, supervision) {
+        // Common path for every cancelled run (including checkout errors/timeouts): if `run-stop`
+        // signalled cancellation in memory without persisting the final record, confirm
+        // termination here or settle with `stop_unconfirmed = true` (#3240).
+        let persisted_final = job
+            .records
+            .run(&job.run.id)
+            .ok()
+            .flatten()
+            .is_some_and(|run| run.state.is_final());
+        if !persisted_final {
+            let retry_err = job.runtime.stop_steps(&container).is_err();
+            observed.stop_unconfirmed = retry_err;
+            unstopped = retry_err;
+            stop_confirmed = !retry_err;
+        }
         observed.state = RunState::Cancelled;
         observed.failed = None;
         // A cancelled run went over no limit and had no fault, whatever its measures or a step's
@@ -1085,6 +1112,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
     let mut input = observed.into_input(&job.run.id);
     if unstopped {
         input["unstopped"] = json!(true);
+    } else if stop_confirmed {
+        input["stopUnconfirmed"] = json!(false);
     }
     supervision.note_settle();
     match settle(&job.run.id, &input, settles) {

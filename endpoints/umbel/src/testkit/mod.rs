@@ -16,7 +16,7 @@ use crate::workspace::Overrides;
 use crate::{Host, HostBuilder, HostError};
 use afd::{
     Actor, ActorKind, CommandResult, JournalEntry, ReplayJournalOptions, ReplayReport, fixed_clock,
-    parse_journal, replay_journal,
+    replay_journal,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -48,6 +48,7 @@ pub struct TestHostBuilder {
     spaces: Vec<String>,
     clock: i64,
     overrides: Vec<PackOverride>,
+    journal_reads: String,
 }
 
 /// A pack directory the workspace holds for one space (D46).
@@ -210,9 +211,18 @@ impl TestHost {
     /// # Panics
     /// When the journal file cannot be parsed.
     pub async fn replay(&self) -> Result<ReplayOutcome, HostError> {
-        let journal = self.dir.path().join("state/journal.jsonl");
-        let text = std::fs::read_to_string(journal).unwrap_or_default();
-        let entries = parse_journal(&text).unwrap_or_else(|error| panic!("{error}"));
+        let mut entries = Vec::new();
+        crate::journal::stream_entries_after(
+            self.host.workspace().layout(),
+            0,
+            |entry| {
+                entries.push(entry);
+                Ok::<(), String>(())
+            },
+            |path, error| format!("{}: {error}", path.display()),
+            |path, error| format!("{}: {error}", path.display()),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let (recorded, replayable): (Vec<JournalEntry>, Vec<JournalEntry>) =
             entries.into_iter().partition(|entry| {
                 entry
@@ -230,6 +240,7 @@ impl TestHost {
             spaces: self.spaces.clone(),
             clock: self.clock,
             overrides: self.overrides.clone(),
+            journal_reads: "all".to_owned(),
         }
         .boot()?;
         let report = replay_journal(
@@ -254,7 +265,16 @@ impl TestHostBuilder {
             spaces: vec!["main".to_owned()],
             clock: DEFAULT_CLOCK_MS,
             overrides: Vec::new(),
+            journal_reads: "all".to_owned(),
         }
+    }
+
+    /// Set `journal.reads` (`"off"`, `"digest"`, or `"all"`). Defaults to `"all"` in the test kit
+    /// so replay tests record read-only probes alongside mutations.
+    #[must_use]
+    pub fn journal_reads(mut self, reads: impl Into<String>) -> Self {
+        self.journal_reads = reads.into();
+        self
     }
 
     /// The instance configuration, `[plugins.<id>.config]`.
@@ -329,13 +349,20 @@ impl TestHostBuilder {
                 )
             }
         };
-        let config = crate::plugins::single_plugin_config(
+        let mut config = crate::plugins::single_plugin_config(
             &self.spaces,
             &id,
             &source,
             &self.config,
             &self.keys,
         );
+        config.insert(
+            "config_version".into(),
+            i64::from(crate::CONFIG_VERSION).into(),
+        );
+        let mut journal = toml::Table::new();
+        journal.insert("reads".into(), self.journal_reads.clone().into());
+        config.insert("journal".into(), journal.into());
         for over in &self.overrides {
             let target = dir
                 .path()

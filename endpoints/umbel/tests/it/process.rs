@@ -137,24 +137,23 @@ mod stdio {
         let names = parse(&server.stdout_line());
         assert!(tool_names(&names).contains(&"event-list"), "{names}");
         for args in [
-            vec!["event", "ack", "cursor=v0:main:0"],
+            vec!["event", "ack", "cursor=v0:main:0", "consumer=c1"],
+            vec!["event", "ack", "cursor=v0:main:0", "consumer=c2"],
             vec!["event", "list"],
         ] {
             let output = run_once(dir.path(), &args);
             assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
         }
-        // The server answers while the one-shots ran, and the journal holds the entries of the
-        // one-shot processes with contiguous `seq`.
+        // The server answers while the one-shots ran, and the journal holds the mutation entries
+        // of the one-shot processes with contiguous `seq` (reads are skipped under default
+        // `journal.reads = "off"`, D230).
         server.send_line(MODERN_LIST);
         let again = parse(&server.stdout_line());
         assert!(again["result"]["tools"].is_array());
         let journal = std::fs::read_to_string(dir.path().join("state/journal.jsonl")).unwrap();
         let entries = afd::parse_journal(&journal).unwrap();
         let commands: Vec<&str> = entries.iter().map(|entry| entry.command.as_str()).collect();
-        assert!(
-            commands.contains(&"event-ack") && commands.contains(&"event-list"),
-            "{commands:?}"
-        );
+        assert_eq!(commands, ["event-ack", "event-ack"]);
         for (index, entry) in entries.iter().enumerate() {
             assert_eq!(entry.seq, index as u64 + 1);
         }

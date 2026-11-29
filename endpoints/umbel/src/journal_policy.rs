@@ -416,9 +416,22 @@ impl JournalHealth {
         // On a task of its own, so a caller that stops waiting cannot leave a write half done.
         tokio::spawn(async move {
             core.refresh_ahead().await;
-            let mut queue = core.queue.lock().await;
-            core.drain(&mut queue).await;
-            queue.len()
+            let (remaining, drained) = {
+                let mut queue = core.queue.lock().await;
+                let drained = core.drain(&mut queue).await;
+                (queue.len(), drained)
+            };
+            if drained > 0
+                && let Some(projector) = core.projector.as_ref().map(Arc::clone)
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(error) = projector.catch_up_if_pending() {
+                        tracing::error!("projection after journal flush did not finish: {error}");
+                    }
+                })
+                .await;
+            }
+            remaining
         })
         .await
         .unwrap_or_else(|_| self.pending())
@@ -602,6 +615,10 @@ impl Policies {
         self.policies.get(command) == Some(&JournalPolicy::Required)
     }
 
+    pub(crate) fn has_policy(&self, command: &str) -> bool {
+        self.policies.contains_key(command)
+    }
+
     /// Append one record and sync it, off the async runtime; records whether it worked.
     async fn append_ahead(&self, record: &Value) -> io::Result<()> {
         let mut line = serde_json::to_vec(record).map_err(io::Error::other)?;
@@ -738,6 +755,7 @@ pub(crate) fn middleware(policies: Arc<Policies>) -> CommandMiddleware {
 pub(crate) struct SinkCore {
     inner: Arc<dyn JournalSink>,
     policies: Arc<Policies>,
+    projector: Option<Arc<crate::events::Projector>>,
     queue: tokio::sync::Mutex<VecDeque<JournalRecord>>,
 }
 
@@ -764,17 +782,21 @@ impl SinkCore {
     }
 
     /// Write the buffered entries in order, stopping at the first the journal refuses.
-    async fn drain(&self, queue: &mut VecDeque<JournalRecord>) {
+    /// Returns how many buffered entries were written.
+    async fn drain(&self, queue: &mut VecDeque<JournalRecord>) -> usize {
+        let mut drained = 0usize;
         while let Some(front) = queue.front() {
             if self.write(front.clone()).await.is_err() {
                 break;
             }
             queue.pop_front();
+            drained += 1;
         }
         self.policies
             .live
             .pending
             .store(queue.len(), Ordering::SeqCst);
+        drained
     }
 
     async fn refresh_ahead(&self) {
@@ -790,14 +812,20 @@ impl SinkCore {
     }
 }
 
-/// The journal sink with the policies: Umbel's projecting sink under it.
+/// The journal sink with the policies: Umbel's journal-only sink under it (projection runs
+/// outside this sink's queue mutex).
 pub(crate) struct PolicySink(Arc<SinkCore>);
 
 impl PolicySink {
-    pub(crate) fn new(inner: Arc<dyn JournalSink>, policies: &Arc<Policies>) -> Self {
+    pub(crate) fn new(
+        inner: Arc<dyn JournalSink>,
+        policies: &Arc<Policies>,
+        projector: Option<Arc<crate::events::Projector>>,
+    ) -> Self {
         let core = Arc::new(SinkCore {
             inner,
             policies: Arc::clone(policies),
+            projector,
             queue: tokio::sync::Mutex::new(VecDeque::new()),
         });
         let _ = policies.live.core.set(Arc::downgrade(&core));
@@ -826,28 +854,47 @@ impl SinkCore {
         let core = self;
         let live = &core.policies.live;
         let holds = core.holds(&record);
-        let mut queue = core.queue.lock().await;
-        core.drain(&mut queue).await;
-        let error = if queue.is_empty() {
-            match core.write(record.clone()).await {
-                Ok(entry) => return Ok(entry),
-                Err(error) => error,
-            }
-        } else {
-            // Entries already wait: this one must not be written ahead of them.
-            format!("{} earlier entries still wait for the journal", queue.len())
+        let (drained, outcome) = {
+            let mut queue = core.queue.lock().await;
+            let drained = core.drain(&mut queue).await;
+            let written = if queue.is_empty() {
+                core.write(record.clone()).await
+            } else {
+                // Entries already wait: this one must not be written ahead of them.
+                Err(format!(
+                    "{} earlier entries still wait for the journal",
+                    queue.len()
+                ))
+            };
+            let outcome = match written {
+                Ok(entry) => Ok(entry),
+                Err(error) => {
+                    if holds && queue.len() < core.policies.buffer {
+                        queue.push_back(record);
+                        live.pending.store(queue.len(), Ordering::SeqCst);
+                        Err(format!(
+                            "held for the journal ({} waiting): {error}",
+                            queue.len()
+                        ))
+                    } else {
+                        live.dropped.fetch_add(1, Ordering::SeqCst);
+                        Err(format!("dropped: {error}"))
+                    }
+                }
+            };
+            (drained, outcome)
         };
-        if holds && queue.len() < core.policies.buffer {
-            queue.push_back(record);
-            live.pending.store(queue.len(), Ordering::SeqCst);
-            Err(format!(
-                "held for the journal ({} waiting): {error}",
-                queue.len()
-            ))
-        } else {
-            live.dropped.fetch_add(1, Ordering::SeqCst);
-            Err(format!("dropped: {error}"))
+        if drained > 0
+            && let Some(projector) = core.projector.as_ref().map(Arc::clone)
+        {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Err(error) = projector.catch_up_if_pending() {
+                    tracing::error!("projection after journal drain did not finish: {error}");
+                }
+            })
+            .await;
         }
+        outcome
     }
 }
 

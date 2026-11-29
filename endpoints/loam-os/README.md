@@ -387,11 +387,14 @@ What it does not stop: a step can send what it likes to a host its policy allows
 package registry's publish endpoint with a token of its own, or another site served by the same
 CDN under that name, since the proxy does not read the TLS inside a tunnel. That is why
 `registries` lists the package registries and no GitHub host: the C++ build's dependencies are in
-the image instead (`AFD_DEPENDENCY_CACHE`, the [image's README](image/README.md)). And until M2
-retires the repository's shared `downloads` volume, two of its machines running at once can pass
-bytes through a socket file there, so cooperating code under `none` in one can reach what the
-other's step allows, counted by the other's proxy
-([#3240](https://github.com/lushly-dev/afd/issues/3240)).
+the image instead (`AFD_DEPENDENCY_CACHE`, the [image's README](image/README.md)). Until M2 retires the repository's shared `downloads` volume, `run-start` refuses a concurrent run
+on another live machine of the same repository whenever any step of either run allows a different
+host set (`POLICY_CONFLICT`, retryable), including after an unconfirmed `run-stop` until the
+runtime confirms termination or the machine is destroyed, so cooperating code under a narrower
+policy cannot pass traffic through a socket or FIFO on `downloads` to a concurrent step under a
+wider one. Because the shared cache volume is named `loam-os-cache-<repository>` on the container
+runtime, this M1 guard coordinates machines within one Loam OS workspace/host — separate workspaces
+must not share the same container runtime and repository name until M2 retires the shared cache.
 
 The tests: `src/network.rs`'s unit tests (the requests, the decision, the frames, the counts, the
 host's own addresses); `tests/it/network.rs` (each step's policy and counts through the host's
@@ -493,9 +496,11 @@ serving process, so a second process that opened them would make a second host.
   long as it lives (the operating system lets it go however the process ends), and is refused
   (`SERVER_START_FAILED`) while another host holds it. So a workspace has one host, with no race
   between two that start at once. Taking the lock removes any `server.json` a killed host left
-  behind, so once the operating system has let a killed host's lock go, only the lock's holder's
-  announcement is read. A narrow window remains while it lets go, and between a caller's check
-  and its connect ([#3212](https://github.com/lushly-dev/afd/issues/3212)).
+  behind. Before sending `Authorization: Bearer <token>`, the caller also sends a fresh 32-byte
+  challenge nonce (`x-umbel-challenge`, with no token) on the same HTTP/1.1 keep-alive connection
+  and verifies the host's HMAC-SHA256 proof (`x-umbel-challenge-proof` on its 401 reply) against
+  `state/keys/http.token`, so another process bound to a stale port never receives the token
+  even across late lock release or check-to-connect windows.
 - `serve --http` in `auth.mode = "none"` without TLS writes where it listens to
   `state/loamos/server.json` (`v`, `address`, `path`, `pid`) once it is bound, written beside the
   file and renamed over it, and removes it when a stop begins, before the grace for requests in
@@ -511,11 +516,13 @@ serving process, so a second process that opened them would make a second host.
   prints one of its own, with `--format text` too (`umbel::cli::run_forwarding`, Umbel D227).
 - With no host, a call is `SERVICE_UNAVAILABLE` (retryable) and nothing is opened or sent: no
   file, no host holding the lock (a killed host leaves `server.json` behind, and whatever took its
-  port since is not sent the token, outside #3212's window), or nothing answering. The suggestion names the launchd and
+  port since fails the challenge and is never sent the token), or nothing answering. The suggestion names the launchd and
   systemd services of [the image runbook](../../docs/operations/loam-os-image.md#install-the-host-as-a-service)
   and `serve --http`. A token the caller cannot read, or the host does not hold, is
-  `UNAUTHORIZED`. A call that reached the host and got no answer (120 s at most, 64 MiB at most)
-  is `OUTCOME_UNKNOWN`, not retryable, since it may have run: read the machine or run first. A
+  `UNAUTHORIZED`. After the host proves its identity, a call that got no answer (120 s at most,
+  64 MiB at most) is retryable `TIMEOUT` or `CONNECTION_ERROR` for a command in
+  `forward::READ_ONLY`, and `OUTCOME_UNKNOWN` (not retryable, since it may have run: read the
+  machine or run first) for mutations, batches and any other command. A
   refusal before dispatch (the Host check, the body limit, the rate limit) carries Umbel's own
   code and suggestion, or `HTTP_<status>` (retryable for 5xx and 429); a JSON-RPC error is
   `JSON_RPC_ERROR` and an answer that is not a command's result `TOOL_ERROR`, as AFD's MCP
@@ -670,11 +677,13 @@ cannot be written (M1 step 7, `src/recover.rs`; the proposal's
 ## Records
 
 The host keeps a record of every machine and run it made, in the workspace's state and apart from
-the journal: `state/loamos/records/machines/<id>.json` and `state/loamos/records/runs/<id>.json`.
+the journal: `state/loamos/records/machines/<id>.json`, `state/loamos/records/runs/<id>.json`,
+and per-machine indexes at `state/loamos/records/by-machine/<id>.json` and
+`state/loamos/records/active/<id>.json` (so per-machine looks read only that machine's own runs).
 They outlive the process, so a restart rebuilds from them and the runtime
-([Restart](#restart-and-a-journal-that-is-down)). Each record is
-one JSON object with `v: 1`, in the camelCase the commands return, and an unknown field or another
-version is an error that names the file.
+([Restart](#restart-and-a-journal-that-is-down)). Each record is one JSON object with `v: 1`, in
+the camelCase the commands return, and an unknown field or another version is an error that names
+the file.
 
 A write goes to a temporary file beside the record (`.<id>.json.<pid>.<n>.tmp`), is synced, and is
 renamed over the record; on Unix the directory is synced too. A crash therefore leaves the old

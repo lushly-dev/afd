@@ -899,7 +899,10 @@ impl PersonService {
             duration_ms: 0.0,
             tape: None,
         };
-        let sink = crate::events::ProjectingSink::new(Arc::clone(&self.projector));
+        let sink = crate::events::ProjectingSink::new(
+            Arc::clone(&self.projector),
+            self.projector.journal_only_sink(),
+        );
         if let Err(error) = sink.append(record).await {
             tracing::error!(target: "umbel::person", "journal: {error}");
         }

@@ -426,9 +426,10 @@ impl Recover<'_> {
                 // run still running.
                 return unavailable(self.runtime.as_ref(), error);
             }
-            if let Err(StopFailed::Refused(error)) = stopped
+            if let Err(StopFailed::Refused(error)) = &stopped
                 && let Some(machine) = machines.get_mut(&run.machine)
             {
+                ended.stop_unconfirmed = Some(true);
                 machine.state = MachineState::Broken;
                 machine.reason = Some(format!(
                     "what its run left running could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
@@ -437,6 +438,8 @@ impl Recover<'_> {
                     return unfinished(&error);
                 }
                 changed_machines.insert(machine.id.clone());
+            } else if stopped.is_ok() {
+                ended.stop_unconfirmed = None;
             }
             if let Err(error) = self.records.put_run(&ended) {
                 return unfinished(&error);
@@ -453,7 +456,7 @@ impl Recover<'_> {
             .map(|run| run.machine.as_str())
             .collect();
         for machine in machines.values_mut() {
-            if !machine.state.is_active() || machine.state == MachineState::Broken {
+            if !machine.state.is_active() {
                 continue;
             }
             let gone = machine
@@ -462,10 +465,28 @@ impl Recover<'_> {
                 .is_none_or(|name| !present.contains(name));
             let before = machine.clone();
             if gone {
-                machine.state = MachineState::Broken;
-                machine.reason = Some(CONTAINER_GONE.to_owned());
+                // Even an already-broken machine whose container is now absent has nothing left
+                // running in it, so clear any unconfirmed-stop policy holds on its runs.
+                let active_runs = match self.records.active_machine_runs(&machine.id) {
+                    Ok(runs) => runs,
+                    Err(error) => return unfinished(&error),
+                };
+                for mut active in active_runs {
+                    if active.stop_unconfirmed == Some(true) {
+                        active.stop_unconfirmed = None;
+                        if let Err(error) = self.records.put_run(&active) {
+                            return unfinished(&error);
+                        }
+                    }
+                }
+                if machine.state != MachineState::Broken {
+                    machine.state = MachineState::Broken;
+                    machine.reason = Some(CONTAINER_GONE.to_owned());
+                }
                 machine.stop_pending = false;
                 machine.settling = None;
+            } else if machine.state == MachineState::Broken {
+                continue;
             } else if machine.state == MachineState::Busy
                 && !still_running.contains(machine.id.as_str())
             {
@@ -481,11 +502,45 @@ impl Recover<'_> {
                     return unavailable(self.runtime.as_ref(), error);
                 }
                 if let Err(StopFailed::Refused(error)) = stopped {
+                    // Carry any pre-upgrade machine hold (`stop_pending` / `settling.run` /
+                    // `last_run`) onto its run record before clearing `stop_pending`, so the
+                    // policy guard stays active while termination is still unconfirmed.
+                    if let Some(held_run_id) = machine
+                        .settling
+                        .as_ref()
+                        .map(|settling| settling.run.as_str())
+                        .or(machine.last_run.as_deref())
+                    {
+                        let held_run = match self.records.run(held_run_id) {
+                            Ok(run) => run,
+                            Err(error) => return unfinished(&error),
+                        };
+                        if let Some(mut held_run) = held_run
+                            && held_run.stop_unconfirmed != Some(true)
+                        {
+                            held_run.stop_unconfirmed = Some(true);
+                            if let Err(error) = self.records.put_run(&held_run) {
+                                return unfinished(&error);
+                            }
+                        }
+                    }
                     machine.state = MachineState::Broken;
                     machine.reason = Some(format!(
                         "what was left running in it could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
                     ));
                 } else {
+                    let active_runs = match self.records.active_machine_runs(&machine.id) {
+                        Ok(runs) => runs,
+                        Err(error) => return unfinished(&error),
+                    };
+                    for mut active in active_runs {
+                        if active.stop_unconfirmed == Some(true) {
+                            active.stop_unconfirmed = None;
+                            if let Err(error) = self.records.put_run(&active) {
+                                return unfinished(&error);
+                            }
+                        }
+                    }
                     machine.state = MachineState::Ready;
                 }
                 machine.stop_pending = false;
@@ -659,6 +714,7 @@ mod tests {
             started_at: None,
             ended_at: None,
             dispatch_id: None,
+            stop_unconfirmed: None,
         }
     }
 

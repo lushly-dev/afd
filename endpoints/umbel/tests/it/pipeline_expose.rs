@@ -298,9 +298,22 @@ fn entries<'a>(journal: &'a [JournalEntry], command: &str) -> Vec<&'a JournalEnt
         .collect()
 }
 
+fn seal_with_reads_all(
+    text: String,
+    body: &str,
+) -> (tempfile::TempDir, Result<umbel::Host, umbel::HostError>) {
+    let raw = config(&[("expo", body)], "")
+        .replace("config_version = 2", "config_version = 9")
+        .replace("config_version = 3", "config_version = 9")
+        .replace("config_version = 4", "config_version = 9");
+    let dir = support::workspace(&format!("{raw}\n[journal]\nreads = \"all\"\n"));
+    let host = seal(dir.path(), |b| b.with_compiled(plugin(text)));
+    (dir, host)
+}
+
 #[tokio::test]
 async fn result_last_returns_and_journals_only_the_last_steps_data() {
-    let (dir, host) = seal_with(surfaces(), "");
+    let (dir, host) = seal_with_reads_all(surfaces(), "");
     let host = host.unwrap();
     let ids = json!({ "ids": ["p-1", "p-2"], "count": 2 });
 
@@ -359,7 +372,7 @@ async fn result_last_returns_and_journals_only_the_last_steps_data() {
 
 #[tokio::test]
 async fn result_steps_keeps_every_steps_data() {
-    let (dir, host) = seal_with(surfaces(), "");
+    let (dir, host) = seal_with_reads_all(surfaces(), "");
     let host = host.unwrap();
     let result = call(&host, agent("a"), "expo-steps", json!({})).await;
     let steps = result.data.unwrap()["steps"].clone();

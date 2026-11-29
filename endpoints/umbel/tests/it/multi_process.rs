@@ -157,16 +157,31 @@ async fn a_lock_held_past_the_timeout_fails_a_rebuild_and_only_logs_for_a_mutati
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let lock = host.workspace().lock().unwrap();
+    // Under D230, `event-rebuild` takes per-space `projection.lock` (so it does not block journal
+    // appends), while journal appends take `state/lock`. Test timeout refusal on both locks.
+    let space_lock_path = dir.path().join("state/spaces/main/projection.lock");
+    std::fs::create_dir_all(space_lock_path.parent().unwrap()).unwrap();
+    let space_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&space_lock_path)
+        .unwrap();
+    space_lock.lock().unwrap();
     let rebuilt = host
         .cli_client()
         .call("event-rebuild", json!({}), None)
         .await;
-    let error = rebuilt.error.expect("the rebuild cannot take the lock");
+    let error = rebuilt
+        .error
+        .expect("the rebuild cannot take the space projection lock");
     assert_eq!(error.code, "WORKSPACE_LOCK_TIMEOUT");
     assert!(error.suggestion.unwrap().contains("umbel event rebuild"));
     assert_eq!(error.retryable, Some(true));
+    drop(space_lock);
 
+    let lock = host.workspace().lock().unwrap();
     let result = call(
         &host,
         agent("w"),
@@ -184,12 +199,13 @@ async fn a_lock_held_past_the_timeout_fails_a_rebuild_and_only_logs_for_a_mutati
     assert!(log.contains("trace "), "{log}");
     drop(_guard);
 
-    // Neither the entry nor its event was written; the next call works.
+    // The failed `event-rebuild` was journaled because `state/lock` was free while `projection.lock`
+    // was held; `note-remember` during the `state/lock` hold was neither journaled nor projected.
     let commands: Vec<String> = journal_entries(dir.path())
         .iter()
         .map(|entry| entry.command.clone())
         .collect();
-    assert_eq!(commands, ["note-remember"]);
+    assert_eq!(commands, ["note-remember", "event-rebuild"]);
     assert_eq!(events(dir.path(), "main").len(), 1);
     let after = call(&host, agent("w"), "note-remember", json!({"text": "after"})).await;
     assert!(after.success);
@@ -260,11 +276,13 @@ fn many_umbel_processes_append_to_one_journal_with_contiguous_seq() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    // Under default `journal.reads = "off"` (D230), only the 12 `event-ack` mutations are
+    // journaled (while all 12 `event-list` reads still succeed concurrently).
     let journal = journal_entries(dir.path());
-    assert_eq!(journal.len(), 24);
+    assert_eq!(journal.len(), 12);
     assert_eq!(
         journal.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
-        (1..=24).collect::<Vec<_>>()
+        (1..=12).collect::<Vec<_>>()
     );
     let cursors = std::fs::read_dir(dir.path().join("state/spaces/main/cursors"))
         .unwrap()

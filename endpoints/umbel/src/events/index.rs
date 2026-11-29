@@ -190,45 +190,81 @@ impl IndexWriter {
     }
 }
 
-/// The index of a stream written whole (`event-rebuild`): fed each line's `seq` and offset in
-/// order, then written beside the stream.
+/// The index of a stream written whole (`event-rebuild`): streams stride records straight to a
+/// temporary file beside `path` in O(1) memory, then renames it into place on [`Self::finish`].
 pub(crate) struct IndexBuilder {
-    bytes: Vec<u8>,
+    target: PathBuf,
+    temporary: PathBuf,
+    writer: Option<std::io::BufWriter<File>>,
+    error: Option<std::io::Error>,
+    committed: bool,
 }
 
 impl IndexBuilder {
-    pub(crate) fn new() -> Self {
-        Self {
-            bytes: header().to_vec(),
-        }
-    }
-
-    /// Event `seq`'s line starts at `offset`.
-    pub(crate) fn line(&mut self, seq: u64, offset: u64) {
-        if seq.is_multiple_of(STRIDE) {
-            self.bytes.extend_from_slice(&record_bytes(seq, offset));
-        }
-    }
-
-    /// Write the index beside the stream at `path`: a temporary file renamed over the old one.
-    /// Hold the lock.
-    pub(crate) fn write(&self, path: &Path) -> std::io::Result<()> {
+    pub(crate) fn create(path: &Path) -> std::io::Result<Self> {
         let target = index_path(path);
         let temporary = target.with_file_name(format!(
             ".events.idx.{}.{}.tmp",
             std::process::id(),
             crate::host::new_trace_id()
         ));
-        let written = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temporary)
-            .and_then(|mut file| file.write_all(&self.bytes))
-            .and_then(|()| std::fs::rename(&temporary, &target));
-        if written.is_err() {
+            .open(&temporary)?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        if let Err(error) = writer.write_all(&header()) {
+            drop(writer);
             let _ = std::fs::remove_file(&temporary);
+            return Err(error);
         }
-        written
+        Ok(Self {
+            target,
+            temporary,
+            writer: Some(writer),
+            error: None,
+            committed: false,
+        })
+    }
+
+    /// Event `seq`'s line starts at `offset`.
+    pub(crate) fn line(&mut self, seq: u64, offset: u64) {
+        if !seq.is_multiple_of(STRIDE) || self.error.is_some() {
+            return;
+        }
+        if let Some(writer) = self.writer.as_mut()
+            && let Err(error) = writer.write_all(&record_bytes(seq, offset))
+        {
+            self.error = Some(error);
+        }
+    }
+
+    /// Flush and atomically rename the temporary index beside the stream. Hold the lock.
+    pub(crate) fn finish(mut self) -> std::io::Result<()> {
+        if let Some(error) = self.error.take() {
+            return Err(error);
+        }
+        let Some(mut writer) = self.writer.take() else {
+            return Ok(());
+        };
+        writer.flush()?;
+        let file = writer
+            .into_inner()
+            .map_err(std::io::IntoInnerError::into_error)?;
+        // Drop handle before renaming over the destination (required on Windows).
+        drop(file);
+        std::fs::rename(&self.temporary, &self.target)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for IndexBuilder {
+    fn drop(&mut self) {
+        if !self.committed {
+            drop(self.writer.take());
+            let _ = std::fs::remove_file(&self.temporary);
+        }
     }
 }
 
@@ -240,26 +276,77 @@ pub(crate) fn remove_index(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Streaming O(1)-memory verifier for `events.idx` beside a stream (`doctor`).
+pub(crate) struct IndexChecker {
+    reader: Option<std::io::BufReader<File>>,
+    next_number: u64,
+    agrees: bool,
+}
+
+impl IndexChecker {
+    /// Open `events.idx` beside `path` for streaming verification. A missing index or one of
+    /// another format is treated as agreeing (not stale), matching [`index_agrees`].
+    pub(crate) fn open(path: &Path) -> Self {
+        let Ok(file) = File::open(index_path(path)) else {
+            return Self {
+                reader: None,
+                next_number: 1,
+                agrees: true,
+            };
+        };
+        let mut reader = std::io::BufReader::with_capacity(16 * 1024, file);
+        let mut found = [0u8; 16];
+        if reader.read_exact(&mut found).is_err() || found != header() {
+            return Self {
+                reader: None,
+                next_number: 1,
+                agrees: true,
+            };
+        }
+        Self {
+            reader: Some(reader),
+            next_number: 1,
+            agrees: true,
+        }
+    }
+
+    /// Check the next `STRIDE`th event's `(seq, offset)` against the next index record.
+    pub(crate) fn check(&mut self, seq: u64, offset: u64) {
+        if !self.agrees {
+            return;
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        let mut bytes = [0u8; 16];
+        if reader.read_exact(&mut bytes).is_err() {
+            self.reader = None;
+            return;
+        }
+        if bytes != record_bytes(seq, offset) || seq != self.next_number * STRIDE {
+            self.agrees = false;
+        }
+        self.next_number += 1;
+    }
+
+    /// Whether every checked record agreed with the stream.
+    pub(crate) fn agrees(&self) -> bool {
+        self.agrees
+    }
+}
+
 /// Whether the index beside the stream at `path` agrees with `expected`, the `seq` and offset of
 /// every `STRIDE`th event as the stream holds them: each record it has names that line. A missing
 /// index, one of another format and records past the stream are not disagreements (the next
 /// append rebuilds or drops them); a wrong record within the stream is.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn index_agrees(path: &Path, expected: &[(u64, u64)]) -> bool {
-    let Ok(mut file) = File::open(index_path(path)) else {
-        return true;
-    };
-    let mut found = [0u8; 16];
-    if file.read_exact(&mut found).is_err() || found != header() {
-        return true;
-    }
-    for (&(seq, offset), number) in expected.iter().zip(1u64..) {
-        let mut bytes = [0u8; 16];
-        if file.read_exact(&mut bytes).is_err() {
-            return true;
-        }
-        if bytes != record_bytes(seq, offset) || seq != number * STRIDE {
+    let mut checker = IndexChecker::open(path);
+    for &(seq, offset) in expected {
+        checker.check(seq, offset);
+        if !checker.agrees() {
             return false;
         }
     }
-    true
+    checker.agrees()
 }

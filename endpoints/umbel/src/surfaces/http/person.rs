@@ -108,6 +108,7 @@ pub(crate) fn server(
         tls: Some(tls),
         person: None,
         proxies: Arc::from(Vec::new()),
+        bound_addr: None,
     }))
 }
 
@@ -157,6 +158,7 @@ pub(crate) fn local_server(
         tls: None,
         person: None,
         proxies: Arc::from(Vec::new()),
+        bound_addr: None,
     })
 }
 

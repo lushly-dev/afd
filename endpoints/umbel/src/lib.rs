@@ -22,6 +22,7 @@ pub mod workspace;
 
 mod commands;
 mod host;
+pub(crate) mod journal;
 mod journal_policy;
 mod logging;
 pub(crate) mod meaning;
@@ -47,7 +48,10 @@ pub use journal_policy::{
 };
 pub use plugins::{PLUGIN_PROTOCOL_VERSION, WIT_WORLD};
 pub use store::{STORE_GRANTS, codes as store_codes};
-pub use surfaces::http::HttpServer;
+pub use surfaces::http::{
+    HttpServer, LOOPBACK_CHALLENGE_HEADER, LOOPBACK_CHALLENGE_PROOF_HEADER,
+    loopback_challenge_nonce, loopback_challenge_proof, loopback_challenge_verify,
+};
 pub use versions::{
     ARCHIVE_VERSION, BUNDLE_VERSION, CAPTURE_VERSION, CERTIFICATION_VERSION, CONFIG_VERSION,
     CONFIG_VERSIONS, CURATOR_VERSION, CURSOR_FILE_VERSION, CURSOR_VERSION, CURSOR_VERSIONS,

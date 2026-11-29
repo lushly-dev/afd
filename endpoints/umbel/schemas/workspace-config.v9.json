@@ -377,6 +377,32 @@
 					"type": "integer",
 					"minimum": 100,
 					"maximum": 600000
+				},
+				"reads": {
+					"description": "Whether read-only commands are journaled (D230): off (default; only mutations, gated/audit commands and embedder-policy commands are journaled), digest (reads journaled in content-free digest form) or all (all non-auth commands journaled; digest-declared commands stay digest).",
+					"enum": ["off", "digest", "all"]
+				},
+				"segment_bytes": {
+					"description": "Target active journal segment size in bytes before rotation into state/journal/ (D230). Default 16777216 (16 MiB).",
+					"type": "integer",
+					"minimum": 4096,
+					"maximum": 1073741824
+				},
+				"max_segments": {
+					"description": "Maximum closed journal segments retained after rotation (D230); 0 disables the count limit. Default 16.",
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 10000
+				},
+				"max_age_days": {
+					"description": "Maximum age of closed journal segments in days before pruning (D230); 0 disables the age limit. Default 30.",
+					"type": "integer",
+					"minimum": 0,
+					"maximum": 3650
+				},
+				"sync": {
+					"description": "Durability policy for journal appends (D230): group (default; coalesce concurrent writers into one sync_data per batch), always (sync_data on every entry) or none (buffered OS writes without sync_data).",
+					"enum": ["group", "always", "none"]
 				}
 			}
 		},

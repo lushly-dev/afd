@@ -35,9 +35,8 @@ impl CommandHandler for Handler {
         };
         let projector = Arc::clone(&self.projector);
         let rebuilt = blocking(move || {
-            let lock = projector.lock().map_err(|error| error.to_command_error())?;
             projector
-                .rebuild(&lock, &spaces)
+                .rebuild(&spaces)
                 .map_err(|error: EventsError| error.to_command_error())
         })
         .await;

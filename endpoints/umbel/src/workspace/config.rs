@@ -27,6 +27,7 @@ use super::hosted::{
     RateLimits, TOP_KEYS_V5, TlsConfig, UsageConfig, check_bind, check_channel, check_hosted,
     check_public_url, group_claim,
 };
+use super::journal_config::{JOURNAL_KEYS, JOURNAL_KEYS_V9, JournalConfig};
 use super::person::{AssuranceLevel, PersonConfig, SPACE_KEYS_V7, TOP_KEYS_V7, verified_levels};
 use super::plugins_config::{
     GRANT_KEYS, INSTANCE_JOURNAL_ENTRY_KEYS, INSTANCE_JOURNAL_KEYS, INSTANCE_KEYS,
@@ -123,7 +124,6 @@ const HTTP_KEYS: &[&str] = &[
     "allowed_origins",
     "max_body_bytes",
 ];
-const JOURNAL_KEYS: &[&str] = &["record_failures", "lock_timeout_ms"];
 const EVENTS_KEYS: &[&str] = &[];
 const EVENTS_RESERVED: &[&str] = &["retention"];
 const LOG_KEYS: &[&str] = &["level", "format"];
@@ -320,16 +320,6 @@ pub struct HttpConfig {
     /// Version 5, mode `gateway` only: `[http.person]`, the person page's own listener (amendment
     /// from phase 5 step 5b). Without it mode `gateway` serves no verified command.
     pub person: Option<PersonListener>,
-}
-
-/// `[journal]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct JournalConfig {
-    /// Whether failed calls are journaled.
-    pub record_failures: bool,
-    /// How long an append waits for the workspace lock.
-    pub lock_timeout_ms: u64,
 }
 
 /// `[log]`.
@@ -550,7 +540,15 @@ impl ConfigFile {
         let mut sections: Vec<(&str, &[&str], &[&str])> = vec![
             ("mcp", if v7 { MCP_KEYS_V7 } else { MCP_KEYS }, &[]),
             ("http", if v5 { HTTP_KEYS_V5 } else { HTTP_KEYS }, &[]),
-            ("journal", JOURNAL_KEYS, &[]),
+            (
+                "journal",
+                if version >= 9 {
+                    JOURNAL_KEYS_V9
+                } else {
+                    JOURNAL_KEYS
+                },
+                &[],
+            ),
             ("events", EVENTS_KEYS, EVENTS_RESERVED),
             ("log", LOG_KEYS, &[]),
             ("principal", principal_keys, &[]),
@@ -1016,13 +1014,7 @@ impl ConfigFile {
             instructions: mcp.string("instructions")?.unwrap_or_default(),
         };
 
-        let journal = Reader::new(self.section("journal")?, "journal");
-        let journal = JournalConfig {
-            record_failures: journal.boolean("record_failures")?.unwrap_or(true),
-            lock_timeout_ms: journal
-                .integer("lock_timeout_ms", 100, 600_000)?
-                .unwrap_or(10_000),
-        };
+        let journal = super::journal_config::parse(self.section("journal")?, self.version)?;
 
         let log = Reader::new(self.section("log")?, "log");
         let level = log.string("level")?.unwrap_or_else(|| "info".to_owned());

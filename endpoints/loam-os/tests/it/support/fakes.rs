@@ -132,6 +132,9 @@ struct RuntimeState {
     /// Whether a step waits until [`FakeRuntime::release_steps`] lets time move.
     hold: bool,
     released: bool,
+    hold_checkouts: bool,
+    held_checkouts: usize,
+    checkout_exit: Option<StepExit>,
     /// Every checkout command run, by container, and every copy in.
     checkouts: Vec<(String, Vec<String>)>,
     copied_in: Vec<(String, String)>,
@@ -487,6 +490,30 @@ impl FakeRuntime {
         locked(&self.state).disk_delay = delay;
     }
 
+    /// Hold every checkout command until [`Self::release_checkouts`] and optionally override its exit.
+    pub(crate) fn hold_checkouts(&self, exit: Option<StepExit>) {
+        let mut state = locked(&self.state);
+        state.hold_checkouts = true;
+        state.checkout_exit = exit;
+    }
+
+    /// Wait until at least `count` checkout commands are held.
+    pub(crate) fn wait_for_held_checkouts(&self, count: usize) {
+        let mut state = locked(&self.state);
+        while state.held_checkouts < count {
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Release every held checkout command.
+    pub(crate) fn release_checkouts(&self) {
+        locked(&self.state).hold_checkouts = false;
+        self.wake.notify_all();
+    }
+
     /// Make every removal fail with `message`, or succeed again with `None`.
     /// Make every stop from outside fail with `message`, or work again with `None`.
     /// Make the runtime stop answering at the next stop from outside, which then fails as a
@@ -727,10 +754,30 @@ impl Runtime for FakeRuntime {
         log: &Path,
     ) -> Result<StepExit, RuntimeError> {
         let mut state = self.reach()?;
-        let Some(found) = state.containers.get_mut(container) else {
-            return Err(RuntimeError::new(format!("no such container: {container}")));
-        };
         if step.label == CHECKOUT_LABEL {
+            if !state.containers.contains_key(container) {
+                return Err(RuntimeError::new(format!("no such container: {container}")));
+            }
+            if state.hold_checkouts {
+                state.held_checkouts += 1;
+                self.wake.notify_all();
+                while state.hold_checkouts {
+                    state = self
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                state.held_checkouts -= 1;
+            }
+            if let Some(exit) = state.checkout_exit.clone() {
+                state
+                    .checkouts
+                    .push((container.to_owned(), step.args.clone()));
+                return Ok(exit);
+            }
+            let Some(found) = state.containers.get(container) else {
+                return Err(RuntimeError::new(format!("no such container: {container}")));
+            };
             // A checkout where a branch's step wrote hooks or settings would run them: the fake
             // fails it, as a hook that exits non-zero fails a real one.
             let (planted, work) = (found.planted, found.work.clone());
@@ -763,6 +810,9 @@ impl Runtime for FakeRuntime {
                 stop_error: None,
             });
         }
+        let Some(found) = state.containers.get_mut(container) else {
+            return Err(RuntimeError::new(format!("no such container: {container}")));
+        };
         let head = found.head.clone();
         state
             .ran
@@ -1435,6 +1485,26 @@ impl Records for MemoryRecords {
 
     fn runs(&self) -> Result<Vec<RunRecord>, RecordsError> {
         Ok(self.open()?.runs.values().cloned().collect())
+    }
+
+    fn machine_runs(&self, machine: &str) -> Result<Vec<RunRecord>, RecordsError> {
+        Ok(self
+            .open()?
+            .runs
+            .values()
+            .filter(|run| run.machine == machine)
+            .cloned()
+            .collect())
+    }
+
+    fn active_machine_runs(&self, machine: &str) -> Result<Vec<RunRecord>, RecordsError> {
+        Ok(self
+            .open()?
+            .runs
+            .values()
+            .filter(|run| run.machine == machine && loam_os_host::records::is_policy_active(run))
+            .cloned()
+            .collect())
     }
 
     fn run(&self, id: &str) -> Result<Option<RunRecord>, RecordsError> {

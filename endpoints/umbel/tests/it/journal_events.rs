@@ -47,7 +47,9 @@ async fn events_only_for_successful_mutations_in_the_right_stream() {
         json!({"cursor": "v0:main:1"}),
     )
     .await;
-    // A read and a failed call are journaled; none of the above made an event but the two writes.
+    // Under default `journal.reads = "off"` (D230), mutations (and failed mutations) are
+    // journaled while ordinary reads (`note-peek`, `event-list`) are skipped; only the two
+    // successful mutations made events.
     let journal = journal_entries(dir.path());
     assert_eq!(
         journal.iter().map(|e| e.seq).collect::<Vec<_>>(),
@@ -60,8 +62,6 @@ async fn events_only_for_successful_mutations_in_the_right_stream() {
             "note-remember",
             "note-remember",
             "note-explode",
-            "note-peek",
-            "event-list",
             "event-ack"
         ]
     );
@@ -242,11 +242,16 @@ async fn a_failed_projection_leaves_the_marker_and_the_next_append_repairs_first
     )
     .await;
     assert!(result.success, "a sink failure never changes a result");
-    assert!(broken.path().join("state/projection.pending").exists());
+    let second_pending = broken.path().join("state/spaces/second/pending");
+    let pending_count = fs::read_dir(&second_pending).unwrap().flatten().count();
+    assert!(
+        pending_count >= 1,
+        "per-space pending marker stays for second"
+    );
     assert_eq!(journal_entries(broken.path()).len(), 2);
     assert!(path.is_dir());
 
-    // Repair the cause. The next mutation, in another space, first projects the missed event.
+    // Repair the cause. The next mutation in `second` first projects the missed event.
     fs::remove_dir(&path).unwrap();
     call(
         &host,
@@ -262,7 +267,11 @@ async fn a_failed_projection_leaves_the_marker_and_the_next_append_repairs_first
         json!({"space": "main", "text": "d"}),
     )
     .await;
-    assert!(!broken.path().join("state/projection.pending").exists());
+    assert_eq!(
+        fs::read_dir(&second_pending).unwrap().flatten().count(),
+        0,
+        "per-space pending marker cleared after catch-up"
+    );
     for space in ["main", "second"] {
         let strip = |dir: &std::path::Path| -> Vec<Value> {
             events(dir, space)

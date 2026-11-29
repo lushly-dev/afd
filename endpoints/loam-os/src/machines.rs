@@ -489,7 +489,7 @@ impl Machines<'_> {
         {
             let runs = self
                 .records
-                .runs()
+                .machine_runs(&record.id)
                 .map_err(|error| records_unreadable(&error))?;
             let running: Vec<&RunRecord> = runs
                 .iter()
@@ -737,7 +737,7 @@ impl Machines<'_> {
             Ok(None) => return not_found(&input.id),
             Err(error) => return records_unreadable(&error),
         };
-        let runs = match self.records.runs() {
+        let runs = match self.records.machine_runs(&record.id) {
             Ok(runs) => runs,
             Err(error) => return records_unreadable(&error),
         };
@@ -860,7 +860,7 @@ impl Machines<'_> {
         }
         let runs = self
             .records
-            .runs()
+            .machine_runs(&record.id)
             .map_err(|error| records_unreadable(&error))?;
         let running: Vec<&RunRecord> = runs
             .iter()

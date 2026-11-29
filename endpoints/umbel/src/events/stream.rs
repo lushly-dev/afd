@@ -174,6 +174,18 @@ impl StreamWriter {
         self.tail
     }
 
+    /// Flush buffered event writes (and on Unix, the parent directory entry) to disk before
+    /// clearing pending markers.
+    pub(crate) fn sync_data(&self) -> Result<(), EventsError> {
+        self.file
+            .sync_data()
+            .map_err(|error| EventsError::io(&self.path, error))?;
+        if let Some(parent) = self.path.parent() {
+            crate::journal::sync_dir(parent).map_err(|error| EventsError::io(parent, error))?;
+        }
+        Ok(())
+    }
+
     /// Append `event`, which must be `tail().seq + 1`.
     pub(crate) fn append(&mut self, event: &Event) -> Result<(), EventsError> {
         let mut line = event.to_line();
@@ -623,7 +635,7 @@ fn scan_indexed(
     Ok(scan)
 }
 
-fn parse_line(path: &Path, line_number: u64, line: &[u8]) -> Result<Event, EventsError> {
+pub(super) fn parse_line(path: &Path, line_number: u64, line: &[u8]) -> Result<Event, EventsError> {
     let value: Value = serde_json::from_slice(line).map_err(|error| {
         EventsError::damaged(path, format!("line {line_number} is not JSON: {error}"))
     })?;
@@ -1028,15 +1040,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.jsonl");
         stream_of(&path, 13);
-        let mut builder = IndexBuilder::new();
+        let copy = dir.path().join("copy").join("events.jsonl");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        let mut builder = IndexBuilder::create(&copy).unwrap();
         let mut offset = 0u64;
         for seq in 1..=13 {
             builder.line(seq, offset);
             offset += event(seq, seq * 2).to_line().len() as u64 + 1;
         }
-        let copy = dir.path().join("copy").join("events.jsonl");
-        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        builder.write(&copy).unwrap();
+        builder.finish().unwrap();
         assert_eq!(
             std::fs::read(index_path(&copy)).unwrap(),
             std::fs::read(index_path(&path)).unwrap()

@@ -8,6 +8,7 @@ mod config;
 mod discovery;
 mod error;
 mod hosted;
+mod journal_config;
 mod keys;
 mod layout;
 mod person;
@@ -23,6 +24,7 @@ use std::time::Duration;
 
 use afd::{FileJournalSink, JournalFileLock, JournalLockError};
 
+pub use crate::journal::WorkspaceJournalSink;
 pub use access::{AccessToken, PRINCIPAL_KINDS, ReaderEntry, check_member, parse_principal};
 pub use backends::{
     BackendConfig, BackendsConfig, CollectionSource, Connection, DEFAULT_MAX_FREEZE_MINUTES,
@@ -37,8 +39,8 @@ pub use call_limits::{
 pub use config::{
     AccessConfig, AccessGroup, CONFIG_VERSION, CONFIG_VERSIONS, CollectionConfig, CollectionKind,
     Config, ConfigFile, Confirmations, DEFAULT_LOCAL_ID, DEFAULT_MAX_FILE_BYTES,
-    DEFAULT_STORE_LOCK_TIMEOUT_MS, HttpConfig, JournalConfig, KeyScan, LogConfig, LogFormat,
-    McpApprovals, McpConfig, Overrides, PrincipalConfig, SpaceConfig, StoreConfig,
+    DEFAULT_STORE_LOCK_TIMEOUT_MS, HttpConfig, KeyScan, LogConfig, LogFormat, McpApprovals,
+    McpConfig, Overrides, PrincipalConfig, SpaceConfig, StoreConfig,
 };
 pub(crate) use config::{RootProblem, resolve_root};
 pub use discovery::{FoundBy, Located, WORKSPACE_ENV, discover, discover_from_process};
@@ -47,6 +49,11 @@ pub use hosted::{
     AuthConfig, AuthMode, ClaimMatch, ClientAuth, Delegation, GatewayConfig, GroupClaim,
     IntrospectionClient, IssuerConfig, NamespaceConfig, PersonListener, PersonLogin, RateLimits,
     ServicesConfig, TlsConfig, TokenCheck, UsageConfig,
+};
+pub use journal_config::{
+    DEFAULT_JOURNAL_MAX_AGE_DAYS, DEFAULT_JOURNAL_MAX_SEGMENTS, DEFAULT_JOURNAL_SEGMENT_BYTES,
+    JournalConfig, JournalReads, JournalSync, MAX_JOURNAL_MAX_AGE_DAYS, MAX_JOURNAL_MAX_SEGMENTS,
+    MAX_JOURNAL_SEGMENT_BYTES, MIN_JOURNAL_SEGMENT_BYTES,
 };
 pub use keys::{KEY_BYTES, TOKEN_CHARS};
 pub use layout::Layout;
@@ -339,14 +346,17 @@ impl Workspace {
         keys::ensure_token(&self.layout.http_token())
     }
 
-    /// The journal sink in shared mode on `state/journal.jsonl`, locked through `state/lock` and
-    /// waiting `journal.lock_timeout_ms`.
-    pub fn journal_sink(&self) -> FileJournalSink {
-        shared_sink(&self.layout, self.config.journal.lock_timeout_ms)
+    /// The segmented journal sink for this workspace, locked through `state/lock` and waiting
+    /// `journal.lock_timeout_ms`. Appends continue monotonic sequences across closed segments and
+    /// honor `[journal]` rotation and retention; reads stream across closed segments plus the
+    /// active `state/journal.jsonl`.
+    pub fn journal_sink(&self) -> crate::journal::WorkspaceJournalSink {
+        crate::journal::WorkspaceJournalSink::new(self.layout.clone(), self.config.journal.clone())
     }
 
-    /// Take the workspace lock, waiting up to `journal.lock_timeout_ms`. Hold it across one
-    /// append to the journal and its event, and across every repair.
+    /// Take the workspace journal lock (`state/lock`), waiting up to `journal.lock_timeout_ms`.
+    /// Held across journal writes, rotation, pruning, and workspace restore — never across
+    /// per-space event projection (which takes `state/spaces/<space>/projection.lock`).
     ///
     /// # Errors
     /// `WORKSPACE_LOCK_TIMEOUT`; `WORKSPACE_STATE_UNWRITABLE` when the lock file cannot be opened.

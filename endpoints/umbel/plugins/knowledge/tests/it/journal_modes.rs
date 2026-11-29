@@ -14,8 +14,8 @@ const CANARY: &str = "quokkacanary";
 const REASON_CANARY: &str = "bilbyreason";
 const PLAIN_CANARY: &str = "dingoplain";
 
-/// The digest set and the input keys each keeps.
-const DIGEST: [(&str, &[&str]); 10] = [
+/// The proposal digest set (phase 4 section 11.2, D92) exercised at runtime below.
+const PROPOSAL_DIGEST: [(&str, &[&str]); 10] = [
     // Phase 4 step 3b: the drafted path. The batch has no proposal input, and the feed's `after`
     // is a store revision.
     ("knowledge-propose-batch", &["space"]),
@@ -35,6 +35,23 @@ const DIGEST: [(&str, &[&str]); 10] = [
     ("knowledge-auto-approve", &["space", "limit"]),
 ];
 
+/// The full manifest digest set: the proposal commands (D92) plus every read/inspect command
+/// (D230, #1770) so document content never reaches the journal even under `journal.reads = "all"`.
+const READ_DIGEST: [(&str, &[&str]); 12] = [
+    ("knowledge-search", &["space"]),
+    ("knowledge-open", &["space"]),
+    ("knowledge-find", &["space"]),
+    ("knowledge-describe", &["space"]),
+    ("knowledge-list", &["space"]),
+    ("knowledge-changes", &["space"]),
+    ("knowledge-neighbors", &["space"]),
+    ("knowledge-related", &["space"]),
+    ("knowledge-path", &["space"]),
+    ("knowledge-outline", &["space"]),
+    ("knowledge-stale", &["space"]),
+    ("knowledge-eval", &["spaces"]),
+];
+
 fn manifest() -> toml::Table {
     umbel_plugin_knowledge::MANIFEST.parse().unwrap()
 }
@@ -45,7 +62,11 @@ fn the_manifest_declares_the_digest_set_and_nothing_else_changes_mode() {
     for command in manifest["commands"].as_array().unwrap() {
         let name = command["name"].as_str().unwrap();
         let journal = command.get("journal");
-        match DIGEST.iter().find(|(digest, _)| *digest == name) {
+        match PROPOSAL_DIGEST
+            .iter()
+            .chain(READ_DIGEST.iter())
+            .find(|(digest, _)| *digest == name)
+        {
             Some((_, keep)) => {
                 let journal = journal.unwrap_or_else(|| panic!("{name} declares no journal"));
                 assert_eq!(journal["mode"].as_str(), Some("digest"), "{name}");
@@ -98,8 +119,17 @@ fn the_manifest_declares_the_digest_set_and_nothing_else_changes_mode() {
 
 async fn fixture() -> Fx {
     // The stand-in curator is linked, so a draft can be submitted, verified and approved; the
-    // person at the command line, who approves, is `human:ada`.
-    let fx = Fx::with_drafters(&support::drafter::config(&["curator"], "ada"));
+    // person at the command line, who approves, is `human:ada`. Opt into `journal.reads = "all"`
+    // so read-only proposal commands (`knowledge-proposal-feed`, `-list`, `-show`) are also
+    // exercised through the digest redactor.
+    let base = support::drafter::config(&["curator"], "ada")
+        .replace("config_version = 3", "config_version = 9")
+        .replace("config_version = 4", "config_version = 9")
+        .replace("config_version = 5", "config_version = 9")
+        .replace("config_version = 6", "config_version = 9")
+        .replace("config_version = 7", "config_version = 9")
+        .replace("config_version = 8", "config_version = 9");
+    let fx = Fx::with_drafters(&format!("{base}\n[journal]\nreads = \"all\"\n"));
     fx.handbook(
         "runbook.md",
         "---\ntitle: Rolling back\n---\n# Rolling back\n\nUse the previous tag.\n",
@@ -273,7 +303,7 @@ async fn a_canary_in_a_drafted_proposal_never_reaches_the_journal_or_the_events(
     holds_nothing_of("the events", &records::events(&fx), &drafts);
 
     // Each digest command was journaled as a digest, keeping the proposal id and nothing else.
-    for (command, keep) in DIGEST {
+    for (command, keep) in PROPOSAL_DIGEST {
         let entries = records::journal_entries(&fx, command);
         assert!(!entries.is_empty(), "{command} was journaled");
         for entry in entries {
