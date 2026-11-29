@@ -487,6 +487,320 @@ describe('createJournalMiddleware', () => {
 		expect(parent?.tape?.truncated).toBe(true);
 	});
 
+	/** A server with no journal in its own middleware and a secret command reading random (#3093). */
+	function journallessMint() {
+		return createMcpServer({
+			name: 'vault',
+			version: '1',
+			commands: [
+				defineCommand({
+					name: 'token-mint',
+					description: 'Mint a token from random values',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => success({ token: `T-${context?.random?.next()}` }),
+				}),
+			],
+		});
+	}
+
+	it('keeps a secret command off a recording caller’s tape on a server with no journal', async () => {
+		const vault = journallessMint();
+		let draws = 0;
+		const sink = new MemoryJournalSink();
+		const tokens: unknown[] = [];
+		const host = createMcpServer({
+			name: 'host',
+			version: '1',
+			random: { next: () => 0.25 + 0.01 * ++draws },
+			middleware: [createJournalMiddleware(sink)],
+			commands: [
+				defineCommand({
+					name: 'session-open',
+					description: 'Open a session, minting its token on another server',
+					input: z.object({}),
+					handler: async (_input, context) => {
+						tokens.push((await vault.execute('token-mint', {}, context)).data);
+						return success({ opened: true });
+					},
+				}),
+			],
+		});
+		await host.execute('session-open', {});
+		expect(tokens).toEqual([{ token: 'T-0.26' }]);
+		const [entry] = await sink.read();
+		expect(entry?.tape?.random ?? []).toEqual([]);
+		expect(entry?.tape?.truncated).toBe(true);
+	});
+
+	it('leaves the sources of a secret call with no recording caller alone', async () => {
+		const vault = journallessMint();
+		const random = { next: () => 0.5 };
+		const context = { random };
+		const minted = await vault.execute('token-mint', {}, context);
+		expect(minted.data).toEqual({ token: 'T-0.5' });
+	});
+
+	it('marks a DirectClient’s own redacting journal truncated for a secret call it cannot see into', async () => {
+		// The client's middleware wraps the registry with a `next` of its own, so it is not the
+		// engine's chain: the engine keeps the secret call off that recorder's tape as off any parent's.
+		const sink = new MemoryJournalSink();
+		const client = new DirectClient(
+			createDirectRegistry(
+				[
+					defineCommand({
+						name: 'token-mint',
+						description: 'Mint a token from random values',
+						input: z.object({}),
+						secret: true,
+						handler: async (_input, context) => success({ token: `T-${context?.random?.next()}` }),
+					}),
+				],
+				{}
+			),
+			{ middleware: [createJournalMiddleware(sink, { redact: (record) => record })] }
+		);
+		expect((await client.call('token-mint', {})).success).toBe(true);
+		const [entry] = await sink.read();
+		expect(entry?.tape?.random ?? []).toEqual([]);
+		expect(entry?.tape?.truncated).toBe(true);
+	});
+
+	it('keeps a secret call’s reads on both redacting journals in one chain', async () => {
+		const outer = new MemoryJournalSink();
+		const inner = new MemoryJournalSink();
+		let draws = 0;
+		const server = createMcpServer({
+			name: 's',
+			version: '1',
+			random: { next: () => 0.25 + 0.01 * ++draws },
+			middleware: [
+				createJournalMiddleware(outer, { redact: (record) => record }),
+				createJournalMiddleware(inner, { redact: (record) => record }),
+			],
+			commands: [
+				defineCommand({
+					name: 'token-mint',
+					description: 'Mint a token from random values',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => success({ token: `T-${context?.random?.next()}` }),
+				}),
+			],
+		});
+		await server.execute('token-mint', {});
+		for (const sink of [outer, inner]) {
+			const [entry] = await sink.read();
+			expect(entry?.tape?.random).toEqual([0.26]);
+			expect(entry?.tape?.truncated).toBeUndefined();
+		}
+	});
+
+	it('keeps a secret call a recorded secret parent runs on its own context off its tape', async () => {
+		let draws = 0;
+		const sink = new MemoryJournalSink();
+		const server: ReturnType<typeof createMcpServer> = createMcpServer({
+			name: 's',
+			version: '1',
+			random: { next: () => 0.25 + 0.01 * ++draws },
+			middleware: [createJournalMiddleware(sink, { redact: (record) => record })],
+			commands: [
+				defineCommand({
+					name: 'token-mint',
+					description: 'Mint a token from random values',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => success({ token: `T-${context?.random?.next()}` }),
+				}),
+				defineCommand({
+					name: 'vault-open',
+					description: 'Open the vault, minting its token',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => {
+						const salt = context?.random?.next();
+						await server.execute('token-mint', {}, context);
+						return success({ salt });
+					},
+				}),
+			],
+		});
+		await server.execute('vault-open', {});
+		const [child, parent] = await sink.read();
+		expect([child?.command, parent?.command]).toEqual(['token-mint', 'vault-open']);
+		expect(child?.tape?.random).toEqual([0.27]);
+		expect(parent?.tape?.random).toEqual([0.26]);
+		expect(parent?.tape?.truncated).toBe(true);
+	});
+
+	/** A recording host whose `session-open` runs `open(context)` and records its own entry. */
+	function recordingHost(open: (context: CommandContext) => Promise<unknown>) {
+		let draws = 0;
+		const sink = new MemoryJournalSink();
+		const host = createMcpServer({
+			name: 'host',
+			version: '1',
+			random: { next: () => 0.25 + 0.01 * ++draws },
+			middleware: [createJournalMiddleware(sink)],
+			commands: [
+				defineCommand({
+					name: 'session-open',
+					description: 'Open a session, minting its token on another server',
+					input: z.object({}),
+					handler: async (_input, context) => {
+						await open(context ?? {});
+						return success({ opened: true });
+					},
+				}),
+			],
+		});
+		return { host, sink };
+	}
+
+	it('refuses a secret call’s read that reaches a recorder through a host’s own wrapper', async () => {
+		const vault = journallessMint();
+		const tokens: unknown[] = [];
+		const { host, sink } = recordingHost(async (context) => {
+			// A host's own random source around the recording one, forwarding values only.
+			const parent = context.random;
+			const wrapped = { next: () => parent?.next() ?? 0 };
+			tokens.push((await vault.execute('token-mint', {}, { ...context, random: wrapped })).data);
+		});
+		await host.execute('session-open', {});
+		expect(tokens).toEqual([{ token: 'T-0.26' }]);
+		const [entry] = await sink.read();
+		expect(entry?.tape?.random ?? []).toEqual([]);
+		expect(entry?.tape?.truncated).toBe(true);
+	});
+
+	it('keeps a secret handler’s read after its deadline off a recording caller’s tape', async () => {
+		let late: number | undefined;
+		let lateRead!: () => void;
+		const read = new Promise<void>((resolve) => {
+			lateRead = resolve;
+		});
+		const vault = createMcpServer({
+			name: 'vault',
+			version: '1',
+			commands: [
+				defineCommand({
+					name: 'token-mint',
+					description: 'Mint a token, slowly',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => {
+						await new Promise((resolve) => setTimeout(resolve, 40));
+						late = context?.random?.next();
+						lateRead();
+						return success({ token: `T-${late}` });
+					},
+				}),
+			],
+		});
+		const results: unknown[] = [];
+		const { host, sink } = recordingHost(async (context) => {
+			results.push((await vault.execute('token-mint', {}, { ...context, timeout: 5 })).error?.code);
+			// The caller is still recording when the timed-out handler reads.
+			await read;
+		});
+		await host.execute('session-open', {});
+		expect(results).toEqual(['TIMEOUT']);
+		expect(late).toBe(0.26);
+		const [entry] = await sink.read();
+		expect(entry?.tape?.random ?? []).toEqual([]);
+		expect(entry?.tape?.truncated).toBe(true);
+	});
+
+	it('keeps a read a recorded caller’s worker makes for a nested secret call off its tape', async () => {
+		const vault = createMcpServer({
+			name: 'vault',
+			version: '1',
+			commands: [
+				defineCommand({
+					name: 'token-mint',
+					description: 'Mint a token from a value the caller’s worker draws',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => {
+						const draw = (context as { draw?: () => Promise<number | undefined> }).draw;
+						return success({ token: `T-${await draw?.()}` });
+					},
+				}),
+			],
+		});
+		const tokens: unknown[] = [];
+		const { host, sink } = recordingHost(async (context) => {
+			// A worker the caller starts before the secret call, reading the caller's own context.
+			const requests: Array<(value: number | undefined) => void> = [];
+			let wake!: () => void;
+			const woken = new Promise<void>((resolve) => {
+				wake = resolve;
+			});
+			const worker = (async () => {
+				await woken;
+				for (const answer of requests) answer(context.random?.next());
+			})();
+			const draw = () =>
+				new Promise<number | undefined>((resolve) => {
+					requests.push(resolve);
+					wake();
+				});
+			tokens.push((await vault.execute('token-mint', {}, { ...context, draw })).data);
+			await worker;
+		});
+		await host.execute('session-open', {});
+		expect(tokens).toEqual([{ token: 'T-0.26' }]);
+		const [entry] = await sink.read();
+		expect(entry?.tape?.random ?? []).toEqual([]);
+		expect(entry?.tape?.truncated).toBe(true);
+	});
+
+	it('keeps a recorded secret call’s read that work started outside every call makes for it', async () => {
+		// A worker started at boot, outside every secret scope, reading through the call's recorder.
+		const requests: Array<{ context: CommandContext; answer: (value?: number) => void }> = [];
+		let wake: (() => void) | undefined;
+		let stopped = false;
+		const worker = (async () => {
+			while (!stopped) {
+				await new Promise<void>((resolve) => {
+					wake = resolve;
+				});
+				for (const request of requests.splice(0)) request.answer(request.context.random?.next());
+			}
+		})();
+		const sink = new MemoryJournalSink();
+		const server = createMcpServer({
+			name: 's',
+			version: '1',
+			random: { next: () => 0.5 },
+			middleware: [createJournalMiddleware(sink, { redact: (record) => record })],
+			commands: [
+				defineCommand({
+					name: 'token-mint',
+					description: 'Mint a token from a value the worker draws',
+					input: z.object({}),
+					secret: true,
+					handler: async (_input, context) => {
+						// The recorder itself, as a nested call's copy of the context holds it.
+						const copy = { ...context };
+						const value = await new Promise<number | undefined>((answer) => {
+							requests.push({ context: copy, answer });
+							wake?.();
+						});
+						return success({ token: `T-${value}` });
+					},
+				}),
+			],
+		});
+		expect((await server.execute('token-mint', {})).data).toEqual({ token: 'T-0.5' });
+		stopped = true;
+		wake?.();
+		await worker;
+		const [entry] = await sink.read();
+		expect(entry?.tape?.random).toEqual([0.5]);
+		expect(entry?.tape?.truncated).toBeUndefined();
+	});
+
 	it('gives a recorder a handler runs on its own context no declaration to read', async () => {
 		const handlerSink = new MemoryJournalSink();
 		const ownChain = createJournalMiddleware(handlerSink, { filter: () => true });

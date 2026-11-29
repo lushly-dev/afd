@@ -60,6 +60,7 @@ import { applyContextFields, type ContextField } from './context-fields.js';
 import { type ContextState, resolveContextState } from './context-scope.js';
 import { hostState } from './host-state.js';
 import type { IdempotencyCall, IdempotencyStep } from './idempotency-step.js';
+import { offTape } from './journal-off-tape.js';
 import {
 	applyOutputBudget,
 	checkOutputBudgetResult,
@@ -428,7 +429,9 @@ export function createExecutionEngine(deps: ExecutionDeps) {
 		let result: CommandResult;
 		if (step) chainStartedAt = step.clock.now();
 		try {
-			result = await next();
+			// A call to a command declaring `secret` reads off every recording parent's tape, with or
+			// without a journal in this chain (`spec/journal.md`).
+			result = await (command.secret === true ? offTape(context, next) : next());
 		} catch (error) {
 			reportError(error);
 			// The raw message and stack only in devMode, to prevent information leakage.

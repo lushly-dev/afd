@@ -109,6 +109,8 @@ struct IdempotencyRun {
     /// The step's clock: the registry's, never the caller's (S8).
     const Clock& clock;
     CommandContext& context;
+    /// The registry's default actor, which names no one on a connection (S3).
+    const std::optional<Actor>& default_actor;
     /// When the call's chain, and its deadline, started on the step's clock (S7).
     std::int64_t started_at = 0;
     /// Runs the handler.
@@ -131,8 +133,10 @@ CommandResult run_idempotency_step(const std::optional<PreparedIdempotencyCall>&
 /// `result` without a handler-supplied `metadata.idempotentReplay`, which is the engine's (S9).
 CommandResult without_replay_marker(CommandResult result);
 
-/// The principal part of a call's scope (S3, K5), or `std::nullopt` when it cannot be bound.
-std::optional<std::string> idempotency_principal(const CommandContext& context);
+/// The principal part of a call's scope (S3, K5), or `std::nullopt` when it cannot be bound. On a
+/// connection, an actor equal to `default_actor` (the registry's) counts as no identity.
+std::optional<std::string> idempotency_principal(const CommandContext& context,
+                                                 const std::optional<Actor>& default_actor = {});
 
 /// The scope of `principal`, `command` and `key` (K5).
 std::optional<std::string> idempotency_scope(std::string_view principal, std::string_view command,

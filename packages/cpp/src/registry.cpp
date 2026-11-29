@@ -881,6 +881,7 @@ CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const
                           .step = *idempotency_step,
                           .clock = *options_.clock,
                           .context = context,
+                          .default_actor = options_.actor,
                           .started_at = chain_started_at,
                           .handler = [&]() { return definition.handler(input, context); },
                           .on_reserved =

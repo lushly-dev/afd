@@ -422,6 +422,47 @@ TEST_CASE("a hook's verified credentials, with the default actor, scope the key 
     CHECK(again["metadata"]["idempotentReplay"] == true);
     CHECK(runs == 1);
 }
+
+TEST_CASE("the registry's default actor names no one, so a stdio key stays its connection's (S3)") {
+    std::atomic<int> runs{0};
+    const afd::Actor service{.kind = afd::ActorKind::service, .id = "app-server"};
+    afd::CommandRegistry registry({.actor = service, .idempotency = afd::IdempotencyOptions{}});
+    REQUIRE_FALSE(registry.register_command(
+        {.name = "order-place",
+         .description = "Places an order",
+         .handler = [&](const Json&,
+                        afd::CommandContext&) { return afd::success({{"placed", ++runs}}); },
+         .mutation = true,
+         .idempotency = afd::IdempotencySupport::keyed,
+         .expose = {.mcp = true}}));
+    // The hook clears the actor (the registry then applies its default), or names the default
+    // actor under another label: a label never makes an identity.
+    const auto hooked = [&](std::optional<afd::Actor> actor) {
+        auto server = afd::mcp::StdioServer::create(
+            registry,
+            {.tool_strategy = afd::mcp::ToolStrategy::individual,
+             .context_hook = [actor](afd::CommandContext& context, const afd::mcp::RequestInfo&) {
+                 context.actor = actor;
+             }});
+        REQUIRE(server);
+        return std::move(*server);
+    };
+    auto first = hooked(std::nullopt);
+    CHECK(modern_call(*first, "order-place", Json::object(), {{key_meta, "k1"}})["data"] ==
+          Json{{"placed", 1}});
+    CHECK(modern_call(*first, "order-place", Json::object(),
+                      {{key_meta, "k1"}})["metadata"]["idempotentReplay"] == true);
+    // Another connection does not share the first one's key.
+    auto second = hooked(std::nullopt);
+    CHECK(modern_call(*second, "order-place", Json::object(), {{key_meta, "k1"}})["data"] ==
+          Json{{"placed", 2}});
+    afd::Actor relabelled = service;
+    relabelled.label = "Server (renamed)";
+    auto third = hooked(relabelled);
+    CHECK(modern_call(*third, "order-place", Json::object(), {{key_meta, "k1"}})["data"] ==
+          Json{{"placed", 3}});
+    CHECK(runs == 3);
+}
 #endif
 
 // ═══════════════════════════════════════════════════════════════════════════════

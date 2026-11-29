@@ -269,8 +269,13 @@
 		},
 		"single.journal-secret": {
 			"status": "yes",
-			"note": "`secret` on `CommandDefinition`/`defineCommand`; `createJournalMiddleware` reads it from the command the engine runs and passes `{ secret }` to `redact`",
-			"evidence": ["packages/server/src/journal.ts", "packages/server/src/journal.test.ts"]
+			"note": "`secret` on `CommandDefinition`/`defineCommand`; the journal reads it from the command the engine runs and tells `redact`; the engine keeps secret calls off tape (#3093), host wrappers too outside a browser",
+			"evidence": [
+				"packages/server/src/journal.ts",
+				"packages/server/src/journal-off-tape.ts",
+				"packages/server/src/execution.ts",
+				"packages/server/src/journal.test.ts"
+			]
 		},
 		"middleware.chain": {
 			"status": "yes",

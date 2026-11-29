@@ -67,6 +67,8 @@ interface Admitted {
 
 interface Admission {
 	command: AdmissionCommand;
+	/** This call's identity for the journal: opaque, so a recorder that holds it changes nothing. */
+	token: object;
 	/**
 	 * The continuations the engine itself built for this call's middleware chain. Only a
 	 * middleware the engine invoked holds one, so a recorder handed one of these is the engine's;
@@ -162,6 +164,7 @@ export function beginAdmission(context: CommandContext, command: AdmissionComman
 		},
 		admitted: [],
 		steps: new Set(),
+		token: Object.freeze({}),
 	});
 }
 
@@ -291,21 +294,25 @@ export function markEngineNext(context: CommandContext, next: object): void {
 }
 
 /**
- * Whether the command the engine runs for `context` declares `secret`, for the journal: `true` or
- * `false` for a middleware the engine invoked (its `next` is one the engine built), and
- * `undefined` for any other recorder: outside the engine, or one a handler runs itself on the
- * same context, at any time.
+ * What the engine records of the call of `context`, for the journal: for a middleware the engine
+ * invoked (its `next` is one the engine built), and `undefined` for any other recorder: outside
+ * the engine, or one a handler runs itself on the same context, at any time. Its `secret` is
+ * whether the command declares `secret`, and its `token` is the call's identity, by which the
+ * journal tells a recorder of the same call from one of a call it runs inside.
  */
-export function liveSecret(context: CommandContext, next: object): boolean | undefined {
+export function liveDispatch(
+	context: CommandContext,
+	next: object
+): { token: object; secret: boolean } | undefined {
 	const found = record(context);
 	if (!found?.chain || !weakSetHas.call(found.chain, next)) return undefined;
-	return found.command.secret === true;
+	return { token: found.token, secret: found.command.secret === true };
 }
 
 /**
  * Whether the command the engine runs for `context` declares `mutation`, for the retry
  * middleware: `true` or `false` for a middleware the engine invoked, and `undefined` for any other
- * caller, as {@link liveSecret} decides.
+ * caller, as {@link liveDispatch} decides.
  */
 export function liveMutation(context: CommandContext, next: object): boolean | undefined {
 	const found = record(context);
@@ -317,7 +324,7 @@ export function liveMutation(context: CommandContext, next: object): boolean | u
 /**
  * The command's declaration and the call's key, for the retry middleware (`spec/idempotency.md`,
  * R1): for a middleware the engine invoked, and `undefined` for any other caller, as
- * {@link liveSecret} decides.
+ * {@link liveDispatch} decides.
  */
 export function liveRepeatDeclaration(
 	context: CommandContext,

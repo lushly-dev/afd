@@ -24,9 +24,18 @@ import {
 	systemClock,
 	systemRandom,
 } from '@lushly-dev/afd-core';
-import { liveSecret } from './approval-admission.js';
+import { liveDispatch } from './approval-admission.js';
 import { JOURNALED_CONTEXT_FIELDS } from './context-fields.js';
-import { dispatchSource, hasDispatchViews, runWithSources } from './journal-view.js';
+import {
+	DISPATCH,
+	keeps,
+	offTape,
+	secretScope,
+	TAPE,
+	UNTAPED,
+	untaped,
+} from './journal-off-tape.js';
+import { dispatchSource, runWithSources } from './journal-view.js';
 import { EFFECTIVE_OUTPUT_BUDGET } from './output-budget.js';
 
 /** Most bytes of UTF-8 canonical JSON a journaled context field value may take (`spec/journal.md`). */
@@ -89,28 +98,6 @@ export const JOURNAL_REPLAY: unique symbol = Symbol.for('@lushly-dev/afd-server/
 /** A marker that does nothing: what nested calls and inner journal middleware see. */
 const SPENT_REPLAY: JournalReplayMarker = { rewind() {}, end() {} };
 
-/** On a recording clock: the clock it wraps, for timing that must stay off the tape. */
-// Registered, so the recording layers of separately installed copies of afd-server recognise
-// each other's and a tape walk crosses them.
-const UNTAPED = Symbol.for('dev.afd/journal-untaped');
-
-/** On a recording clock and random source: the tape they write to. */
-const TAPE = Symbol.for('dev.afd/journal-tape');
-
-/** The clock under any recording wrappers, so a journal's own timing lands on no tape. */
-function untaped(clock: Clock): Clock {
-	let current: Clock & { [UNTAPED]?: Clock } = clock;
-	while (current[UNTAPED]) current = current[UNTAPED];
-	return current;
-}
-
-/** The random source under any recording wrappers. */
-function untapedRandom(random: RandomSource): RandomSource {
-	let current: RandomSource & { [UNTAPED]?: RandomSource } = random;
-	while (current[UNTAPED]) current = current[UNTAPED];
-	return current;
-}
-
 /** What `redact` is told about the call besides its record. */
 export interface JournalRedactInfo {
 	/**
@@ -119,47 +106,6 @@ export interface JournalRedactInfo {
 	 * read the declaration. Remove the secret, or return `undefined`, whenever it is not `false`.
 	 */
 	secret: boolean | undefined;
-}
-
-/**
- * Run `next` off every tape: a call the journal leaves unrecorded because it may carry a secret
- * reads the clock and random source a recording parent wrapped, which would put the values that
- * built the secret on the parent's tape. Each recording layer's tape is marked `truncated`
- * instead, so its replay says it cannot restore every value. A clock or random source a host
- * wraps around a recording one hides the recording one, so keep the journal's own sources on the
- * context rather than wrapping them.
- */
-async function offTape(context: CommandContext, next: () => Promise<CommandResult>) {
-	// The sources this dispatch reads, never another call's on the same context (#2890).
-	const clock = dispatchSource(context, 'clock');
-	const random = dispatchSource(context, 'random');
-	// Every recording layer's tape, not only the nearest: an outer journal around the parent loses
-	// these reads too, so its replay must also say it cannot restore every value.
-	const tapes: JournalTape[] = [];
-	for (let source = clock as unknown; source; ) {
-		const layer = source as { [TAPE]?: JournalTape; [UNTAPED]?: unknown };
-		if (layer[TAPE]) tapes.push(layer[TAPE]);
-		source = layer[UNTAPED];
-	}
-	for (let source = random as unknown; source; ) {
-		const layer = source as { [TAPE]?: JournalTape; [UNTAPED]?: unknown };
-		if (layer[TAPE] && !tapes.includes(layer[TAPE])) tapes.push(layer[TAPE]);
-		source = layer[UNTAPED];
-	}
-	for (const tape of tapes) tape.truncated = true;
-	// Even with no tape around it: the call then keeps its own scope for its whole length, so a
-	// read it makes is never taken for its parent's once a sibling off-tape call ends (#2890).
-	if (tapes.length === 0 && !hasDispatchViews) return next();
-	return runWithSources(
-		context,
-		{
-			...(clock ? { clock: untaped(clock) } : {}),
-			...(random ? { random: untapedRandom(random) } : {}),
-		},
-		next,
-		// With no tape around it, the scope only guards siblings: never swap a source for it.
-		{ offTape: true, optional: tapes.length === 0 }
-	);
 }
 
 /** The value under {@link JOURNAL_REPLAY}. */
@@ -280,24 +226,34 @@ function recordingSources(
 	clock: Clock,
 	random: RandomSource,
 	tape: JournalTape,
-	maxReads: number
+	maxReads: number,
+	dispatch: object | undefined
 ): { clock: Clock; random: RandomSource } {
+	// The secret scope this call started in: a read from a secret call nested below it, or one
+	// made for such a call while it runs, never reaches this tape (#3093).
+	const scope = secretScope();
 	const keep = (values: number[], value: number) => {
-		if (values.length < maxReads) values.push(value);
+		if (keeps(tape, scope) && values.length < maxReads) values.push(value);
 		else tape.truncated = true;
 	};
-	const recordingClock: Clock & { [UNTAPED]: Clock; [TAPE]: JournalTape } = {
+	const recordingClock: Clock & { [UNTAPED]: Clock; [TAPE]: JournalTape; [DISPATCH]?: object } = {
 		[UNTAPED]: clock,
 		[TAPE]: tape,
+		[DISPATCH]: dispatch,
 		now() {
 			const value = clock.now();
 			keep(tape.clock, value);
 			return value;
 		},
 	};
-	const recordingRandom: RandomSource & { [UNTAPED]: RandomSource; [TAPE]: JournalTape } = {
+	const recordingRandom: RandomSource & {
+		[UNTAPED]: RandomSource;
+		[TAPE]: JournalTape;
+		[DISPATCH]?: object;
+	} = {
 		[UNTAPED]: random,
 		[TAPE]: tape,
+		[DISPATCH]: dispatch,
 		...(random.seed !== undefined ? { seed: random.seed } : {}),
 		next() {
 			const value = random.next();
@@ -375,16 +331,23 @@ export function createJournalMiddleware(
 		// A command declaring `secret` is recorded only when a `redact` can remove the secret: a
 		// filter alone never admits it (`spec/journal.md`). Outside the engine (a DirectClient's
 		// own middleware) the declaration cannot be read, so no call is recorded without `redact`.
-		const secret = liveSecret(context, next);
-		if (secret !== false && givenRedact === undefined) return offTape(context, next);
+		// The engine's token for this call: an off-tape step of the same call leaves its tape whole.
+		const live = liveDispatch(context, next);
+		const secret = live?.secret;
+		const dispatch = live?.token;
+		if (secret !== false && givenRedact === undefined) return offTape(context, next, dispatch);
 		// A secret call, or one whose declaration cannot be read, recorded or skipped by `filter`,
 		// reads off its parent's tape too: its own recording, if any, keeps its reads on its own
 		// entry, for `redact` to drop.
 		// Decided for this call, not for its context, which a concurrent call may share (#2890).
 		if (secret !== false) {
-			return offTape(context, () => record(commandName, input, context, next, secret));
+			return offTape(
+				context,
+				() => record(commandName, input, context, next, secret, dispatch),
+				dispatch
+			);
 		}
-		return record(commandName, input, context, next, secret);
+		return record(commandName, input, context, next, secret, dispatch);
 	};
 
 	/** Record the call, when `filter` admits it, on a tape of its own. */
@@ -393,7 +356,8 @@ export function createJournalMiddleware(
 		input: unknown,
 		context: CommandContext,
 		next: () => Promise<CommandResult>,
-		secret: boolean | undefined
+		secret: boolean | undefined,
+		dispatch: object | undefined
 	): Promise<CommandResult> {
 		if (!filter(commandName)) return next();
 
@@ -415,7 +379,7 @@ export function createJournalMiddleware(
 		const tape: JournalTape = { clock: [], random: [] };
 		// The same context object reaches the handler, so giving this dispatch recording sources on
 		// it records what the handler reads, and only this dispatch's reads.
-		const recording = recordingSources(clock, random, tape, maxTapeReads);
+		const recording = recordingSources(clock, random, tape, maxTapeReads, dispatch);
 
 		// This journal's own timing reads the clock under any outer journal's recorder.
 		const timing = untaped(clock);
