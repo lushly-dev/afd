@@ -299,6 +299,7 @@ status changes.
 | 2026-11-28 | #2784's review | In a browser, an owner sees another person's narrowed connected agent's projects only as a count, in the [specification's follow-ups](phases/3-identity/spec.md#follow-ups) | Open |
 | 2026-11-27 | [#2783](https://github.com/lushly-dev/afd/issues/2783) | The personas tab has no form for a persona's avatar, defaults or emphasis, in the [specification's follow-ups](phases/3-identity/spec.md#follow-ups) | Closed in [#3121](https://github.com/lushly-dev/afd/pull/3121) ([#3017](https://github.com/lushly-dev/afd/issues/3017)) |
 | 2026-11-28 | #3017 | The personas form names an avatar in words with no picture, and cannot reorder what a persona shows first, in the [specification's follow-ups](phases/3-identity/spec.md#follow-ups), for the owner's UX review | Open, filed as [#3105](https://github.com/lushly-dev/afd/issues/3105) |
+| 2026-11-29 | [#2776](https://github.com/lushly-dev/afd/issues/2776) | The row of 2026-11-09 "Share one Better Auth test host between `packages/auth/hosted` and `loam-identity`", filed as #2776: closed in the specification by `@lushly-dev/afd-auth/testing` ([its session](sessions/2026-11-29-t3-loam-shared-better-auth-test-host-2776.md)) | Closed in [#3355](https://github.com/lushly-dev/afd/pull/3355) |
 
 ### Follow-ups: phase 4, settings, experiments, notifications, overlays
 

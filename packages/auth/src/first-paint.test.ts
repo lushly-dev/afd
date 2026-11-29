@@ -65,9 +65,10 @@ it('keeps the Mock’s capabilities out of the main entry', async () => {
 	expect(firstPaint.filter((input) => CAPABILITY_MODULES.some((m) => input.endsWith(m)))).toEqual(
 		[]
 	);
-	// The whole entry: `BetterAuthAdapter` uses the session helpers, never the Mock's records.
+	// The whole entry: `BetterAuthAdapter` uses the session helpers, never the Mock's records or the Node test host.
 	const root = await bundledInputs("export * from './src/index.ts';");
 	expect(root.filter((input) => input.endsWith('src/adapters/mock-directory.ts'))).toEqual([]);
+	expect(root.filter((input) => input.includes('src/testing/'))).toEqual([]);
 });
 
 it('bundles them from /mock-capabilities', async () => {
@@ -77,4 +78,5 @@ it('bundles them from /mock-capabilities', async () => {
 	for (const module of CAPABILITY_MODULES) {
 		expect(inputs.some((input) => input.endsWith(module))).toBe(true);
 	}
+	expect(inputs.filter((input) => input.includes('src/testing/'))).toEqual([]);
 });

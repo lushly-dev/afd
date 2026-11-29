@@ -1,0 +1,12 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"types": ["node"],
+		"outDir": "./dist/testing",
+		"rootDir": "./src/testing",
+		"declaration": true,
+		"declarationMap": true
+	},
+	"include": ["src/testing/**/*"],
+	"exclude": ["node_modules", "dist", "**/*.test.ts"]
+}
