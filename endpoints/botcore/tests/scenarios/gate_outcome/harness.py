@@ -9,12 +9,15 @@ AFD's TypeScript scenario runner (`run.mjs` beside this file) calls, through `cl
 `prepare` writes `<run dir>/repository`, a git checkout whose origin is
 github.com/bench-org/beds and whose origin/main holds the scenario's workflows (and, where the
 world has them, its commits, each landing at its own time), and `<run dir>/github.json`, the
-recorded answers of the scenario's world (world.py): every run, attempt, job and job log, the
-pull requests and issues the GraphQL API gives, or no GitHub at all. `call` runs one gate
+recorded answers of the scenario's world (world.py, world_findings.py): every run, attempt, job
+and job log, the pull requests and issues the GraphQL API gives, the closed pull requests the
+REST API lists with their bodies, or no GitHub at all; and, where the world has them, this
+machine's proof record and pnpm verify runs. `call` runs one gate
 outcome command from that checkout, with `GATE_OUTCOME_RUN` naming the run directory: `gh api`
 is answered from the file, fetching the default branch does nothing, the clock is held at the
 world's `now`, and the record, the machine's name and its settings are the run directory's, so
-nothing of the machine running it is read or written.
+nothing of the machine running it is read or written. The proof record and the verify runs are
+the run directory's too (`proofs/`, `verify/`).
 """
 
 from __future__ import annotations
@@ -73,6 +76,16 @@ def prepare(run_dir: Path, scenario: str) -> None:
         [*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, capture_output=True
     )
     (run_dir / "github.json").write_text(json.dumps(built["github"]), encoding="utf-8")
+    owner, name = world.REPO.split("/")
+    for folder, file, lines in (
+        (run_dir / "proofs" / owner / name, "proofs.jsonl", built.get("proofs")),
+        (run_dir / "verify" / "afd" / "verify-runs" / owner / name, "runs.jsonl",
+         built.get("verify")),
+    ):  # fmt: skip
+        if lines is not None:  # what this machine's proofs and pnpm verify runs recorded
+            folder.mkdir(parents=True)
+            text = "".join(json.dumps(line) + "\n" for line in lines)
+            (folder / file).write_text(text, encoding="utf-8")
 
 
 class Recorded:
@@ -93,6 +106,10 @@ class Recorded:
         if endpoint == "graphql" and query is not None:
             return self._graphql(found, query)
         path, query = urlsplit(endpoint).path, parse_qs(urlsplit(endpoint).query)
+        if path == f"repos/{world.REPO}/pulls":  # closed pull requests, last updated first
+            pulls = sorted(found.get("pull_list", []), key=lambda p: p["updated_at"], reverse=True)
+            page, per_page = int(query["page"][0]), int(query["per_page"][0])
+            return github.Answer(200, pulls[(page - 1) * per_page : page * per_page])
         prefix = f"repos/{world.REPO}/actions/"
         if path.startswith(prefix + "jobs/") and path.endswith("/logs"):
             log = found["logs"].get(path.split("/")[-2])
@@ -174,6 +191,8 @@ def call(command: str, arguments: dict, run_dir: Path) -> dict:
         "BOTCORE_SKILL_USAGE_T3_STORE": "",
         "BOTCORE_SKILL_USAGE_CLAUDE_DIR": "",
         "BOTCORE_DISK_SETTINGS": str(run_dir / "no-machine-settings.toml"),
+        "BOTCORE_PROOF_STATE": str(run_dir / "proofs"),
+        "AFD_VERIFY_RUNS_STATE": str(run_dir / "verify"),
         "GH_PROMPT_DISABLED": "1",
     })  # fmt: skip
     from afd import error

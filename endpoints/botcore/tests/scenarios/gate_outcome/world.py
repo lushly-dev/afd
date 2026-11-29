@@ -408,6 +408,10 @@ def scenario_03() -> dict:
 
 
 def build(scenario: str) -> dict:
+    import world_findings
+
+    if scenario[:3] in world_findings.WORLDS:
+        return world_findings.WORLDS[scenario[:3]]()
     if scenario.startswith("01-"):
         return scenario_01()
     if scenario.startswith("02-"):

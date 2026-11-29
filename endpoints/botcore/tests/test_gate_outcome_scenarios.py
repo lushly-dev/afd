@@ -21,7 +21,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 PLAN = ROOT / "docs/features/active/test-effectiveness/scenarios"
 RUNNER = Path(__file__).resolve().parent / "scenarios" / "gate_outcome" / "run.mjs"
-JOBS = ("01-see-what-ran-and-what-failed", "02-see-the-fix-commits", "03-never-a-silent-zero")
+JOBS = (
+    "01-see-what-ran-and-what-failed", "02-see-the-fix-commits", "03-never-a-silent-zero",
+    "04-follow-a-finding-to-a-check", "05-decline-a-check-with-a-reason",
+    "11-find-where-a-check-would-help",
+)  # fmt: skip
 #: Steps (by index) a later piece builds, with that piece. Each must fail until it is built,
 #: and this test fails once one passes, so the entry is removed with the piece that builds it.
 WAITING: dict[str, dict[int, str]] = {}

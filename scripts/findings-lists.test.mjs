@@ -4,22 +4,40 @@ import { dirname, join } from 'node:path';
 import { it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as lists from './findings-lists.mjs';
-import { CHANNELS, CLASSES } from './findings-lists.mjs';
+import {
+	CHANNELS,
+	CLASSES,
+	DECISIONS,
+	DISPOSITIONS,
+	LABELS,
+	NO_CHECK_REASONS,
+	PROOF_RESULTS,
+	TEST_REQUESTS,
+} from './findings-lists.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RECORD = 'endpoints/botcore/src/botcore/commands/gate_outcome/record.py';
 
-/** The words of a module-level tuple, `NAME = ("a", "b", ...)`, in Botcore's record. */
+/** The words of a module-level tuple, `NAME = ("a", "b", ...)` (`("a",)` for one), in Botcore's record. */
 function botcoreList(source, name) {
 	const match = new RegExp(`^${name} = \\(([^)]*)\\)`, 'm').exec(source);
 	assert.ok(match, `${RECORD} defines ${name} as a tuple`);
 	return [...match[1].matchAll(/"([^"]*)"/g)].map((word) => word[1]);
 }
 
-// Botcore reads what these lists write, so the two copies must agree. The record holds the classes
-// and the Found-by channels today; the collector's piece (lushly-dev/afd#3188) adds the others to it
-// and to this test.
-for (const [name, words] of Object.entries({ CLASSES, CHANNELS }))
+// Botcore reads what these lists write, so the two copies must agree: the collector
+// (lushly-dev/afd#3188) reads findings blocks, proofs and decision files written from them.
+const SHARED = {
+	CLASSES,
+	CHANNELS,
+	TEST_REQUESTS,
+	LABELS,
+	DISPOSITIONS,
+	DECISIONS,
+	NO_CHECK_REASONS,
+	PROOF_RESULTS,
+};
+for (const [name, words] of Object.entries(SHARED))
 	it(`${name} matches Botcore's gate-outcome record`, () => {
 		const source = readFileSync(join(root, RECORD), 'utf8');
 		assert.deepEqual([...words], botcoreList(source, name));

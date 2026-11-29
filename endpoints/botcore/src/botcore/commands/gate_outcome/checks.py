@@ -41,6 +41,7 @@ DEFAULT_REFS = (
 # Where the hourly job fetches the default branch (hourly.py): a ref of its own, so no ref a
 # session works with moves under it
 OWN_REF = "refs/botcore/gate-outcome/default"
+LOCAL_SUITES = "scripts/affected/suites.generated.mjs"  # pnpm verify's generated suites
 LEFTHOOK_FILES = ("lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml")
 # Steps GitHub adds to every job, which no workflow file names: a job's overhead, not checks
 HOUSEKEEPING = {
@@ -66,6 +67,7 @@ class Step:
     shown: str  # as a run names it: its name, or `Run <first line of its command>`
     group: str | None = None  # the hook group it runs
     commands: tuple[str, ...] = ()  # that group's commands
+    command: str | None = None  # the first line of its `run`, named or not
 
 
 @dataclass
@@ -113,6 +115,20 @@ class Known:
     jobs: list[Job] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)  # files that could not be read
     error: str | None = None  # why nothing could be read
+    # The generated local suites' steps that stand in for no workflow step: checks of their
+    # own, `local / <workflow>: <command>`, as `pnpm verify` names its steps
+    local: list[str] = field(default_factory=list)
+    # Each workflow file's pull request path filters, `(paths, paths-ignore)`, either None where
+    # the file sets none: which files its checks are for
+    filters: dict[str, tuple[list[str] | None, list[str] | None]] = field(default_factory=dict)
+
+    def owns(self, file: str, path: str) -> bool:
+        """Whether a workflow's checks are for `path`, as its pull request path filters say: a
+        workflow that names none is for every file."""
+        paths, ignored = self.filters.get(file, (None, None))
+        if paths is not None:
+            return path_matches(path, paths)
+        return not (ignored is not None and path_matches(path, ignored))
 
     @property
     def files(self) -> set[str]:
@@ -266,7 +282,78 @@ def read_known(root: Path) -> Known:
             continue  # a reusable workflow: its jobs are read where a workflow calls it
         reader = _Reader(path.rsplit("/", 1)[-1], texts, scripts, groups, known)
         known.jobs.extend(reader.jobs(data))
+        known.filters[path.rsplit("/", 1)[-1]] = path_filters(data)
+    known.local = local_checks(_show(root, commit, LOCAL_SUITES))
     return known
+
+
+def path_filters(data: dict) -> tuple[list[str] | None, list[str] | None]:
+    """A workflow's pull request `paths` and `paths-ignore` (PyYAML reads `on` as True)."""
+    triggers = data.get("on", data.get(True))
+    event = triggers.get("pull_request") if isinstance(triggers, dict) else None
+    if not isinstance(event, dict):
+        return None, None
+
+    def patterns(key: str) -> list[str] | None:
+        value = event.get(key)
+        return [str(item) for item in value] if isinstance(value, list) else None
+
+    return patterns("paths"), patterns("paths-ignore")
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """GitHub's path filter glob: `**` crosses folders, `*` and `?` do not."""
+    out, index = "", 0
+    while index < len(pattern):
+        char = pattern[index]
+        if pattern.startswith("**", index):
+            out += ".*"
+            index += 2
+            if pattern.startswith("/", index):
+                out = out[:-2] + "(?:.*/)?"
+                index += 1
+            continue
+        out += "[^/]*" if char == "*" else "[^/]" if char == "?" else re.escape(char)
+        index += 1
+    return re.compile(out)
+
+
+def path_matches(path: str, patterns: list[str]) -> bool:
+    """Whether GitHub's filters select `path`: the last pattern that matches decides, and one
+    that begins with `!` takes a path back out."""
+    chosen = False
+    for pattern in patterns:
+        negated = pattern.startswith("!")
+        if _glob(pattern[1:] if negated else pattern).fullmatch(path):
+            chosen = not negated
+    return chosen
+
+
+def local_checks(text: str | None) -> list[str]:
+    """The ids of the generated local suites' steps that have no `origin` (a step with one
+    is the workflow step it names), from the generated file's `SUITES` list."""
+    if not text:
+        return []
+    begun = text.find("export const SUITES = ")
+    if begun < 0:
+        return []
+    try:
+        suites, _ = json.JSONDecoder().raw_decode(text, begun + len("export const SUITES = "))
+    except ValueError:
+        return []
+    found: list[str] = []
+    for suite in suites if isinstance(suites, list) else []:
+        workflow = suite.get("workflow") if isinstance(suite, dict) else None
+        for step in suite.get("steps", []) if isinstance(workflow, str) else []:
+            run = step.get("run") if isinstance(step, dict) else None
+            if isinstance(run, str) and not step.get("origin"):
+                found.append(local_id(f"{workflow}: {run}"[:300]))
+    return sorted(set(found))
+
+
+def local_id(name: str) -> str:
+    """A local step that stands in for no workflow step, by the name `pnpm verify` gives it."""
+    return check_id("local", name)
 
 
 def _parse(text: str | None) -> dict | None:
@@ -440,7 +527,7 @@ def _leg_step(step: Step, combo: dict) -> Step:
     values = _values_of(combo)
     return Step(
         _MATRIX_VALUE.sub(values, step.label), _MATRIX_VALUE.sub(values, step.shown),
-        step.group, step.commands,
+        step.group, step.commands, step.command,
     )  # fmt: skip
 
 
@@ -514,12 +601,13 @@ class _Reader:
         else:
             return None
         where = item.get("working-directory", folder)
+        ran = first if isinstance(run, str) else None
         if not isinstance(run, str) or where not in (None, ".", "./"):
-            return Step(label, shown)
+            return Step(label, shown, command=ran)
         group = self._group(run)
         if group is None or group not in self.groups:
-            return Step(label, shown)
-        return Step(label, shown, group, self.groups[group])
+            return Step(label, shown, command=ran)
+        return Step(label, shown, group, self.groups[group], ran)
 
     def _group(self, command: str, depth: int = 0) -> str | None:
         found = _LEFTHOOK.search(command)

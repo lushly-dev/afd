@@ -1,6 +1,8 @@
-# JTBD scenario for the Test effectiveness proposal. The data is invented. Nothing is built, so
-# this file is checked, not run. Once built it runs against a prepared repository, a recorded
-# set of API answers and a record.
+# JTBD scenario for the Test effectiveness proposal. The data is invented. It runs in Botcore's
+# core tests (endpoints/botcore/tests/test_gate_outcome_scenarios.py) through AFD's scenario
+# runner, against a prepared repository, recorded pull requests and GraphQL answers, this
+# machine's proof record and pnpm verify runs, and a temporary record; the world it reads is
+# described in endpoints/botcore/tests/scenarios/gate_outcome/world_findings.py.
 #
 # Not shown: time passing between the decision and what came later, and the session's own
 # writing (the findings it records, the proof it runs, the decision file that settles a finding
@@ -44,7 +46,7 @@ steps:
             decisions: { check-added: 1, check-unproven: 1, no-check: 1, deferred: 0, open: 1 }
             proofs: { failed-as-expected: 2, passed-without-the-change: 0, failed-otherwise: 0, could-not-replay: 0 }
             proof_runs: { recorded: 1, claimed: 1 }
-            later: { findings: 2, escapes: 1 }
+            later: { findings: 2, escapes: null }
             rates: too-few
           - class: logic
             valid: 2
@@ -52,7 +54,7 @@ steps:
             decisions: { check-added: 1, check-unproven: 0, no-check: 0, deferred: 1, open: 0 }
             proofs: { failed-as-expected: 1, passed-without-the-change: 0, failed-otherwise: 0, could-not-replay: 0 }
             proof_runs: { recorded: 1, claimed: 0 }
-            later: { findings: 0, escapes: 0 }
+            later: { findings: 0, escapes: null }
             rates: too-few
         coverage:
           unreviewed: 2

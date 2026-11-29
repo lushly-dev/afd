@@ -198,6 +198,20 @@ class GitHub:
         """GET `repos/<repo>/<path>` with `params`. Raises NotFound for a 404, Stop when a
         limit is reached, SourceUnreadable for an answer that cannot be used, and
         ServiceUnavailable when GitHub fails twice running."""
+        body = self._get(path, params)
+        if not isinstance(body, dict):
+            raise SourceUnreadable(f"GitHub answered repos/{self.repo}/{path} with no object")
+        return body
+
+    def get_list(self, path: str, **params: object) -> list:
+        """GET `repos/<repo>/<path>` for an answer that is a list (a page of pull requests),
+        raising as `get` does."""
+        body = self._get(path, params)
+        if not isinstance(body, list):
+            raise SourceUnreadable(f"GitHub answered repos/{self.repo}/{path} with no list")
+        return body
+
+    def _get(self, path: str, params: dict[str, object]) -> object:
         self._allowance_due()
         query = urlencode({key: value for key, value in params.items() if value is not None})
         endpoint = f"repos/{self.repo}/{path}" + (f"?{query}" if query else "")
@@ -210,7 +224,7 @@ class GitHub:
             raise NotFound(endpoint)
         if answer.status in (403, 429) and _RATE.search(answer.message):  # noqa: PLR2004
             raise Stop("allowance")
-        if answer.status != 200 or not isinstance(answer.body, dict):  # noqa: PLR2004
+        if answer.status != 200 or not isinstance(answer.body, (dict, list)):  # noqa: PLR2004
             raise SourceUnreadable(
                 f"GitHub answered {answer.status} for {endpoint}: {answer.message or 'no JSON'}"
             )

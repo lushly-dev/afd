@@ -7,7 +7,7 @@ learned later is a newer line for the same id, and a reader keeps the newest. On
 (fold.py) rewrites the record, to put the runs of days older than 180 days in a few lines.
 `state.json` beside it says which spans of time were listed and how the last collection ended.
 
-Five kinds of line, and the fold's two:
+Five kinds of line, the fold's two, and the review evidence's four:
 
 - `run`: one attempt of a workflow run, as the run list or the attempt says: the workflow's
   file and name, the event, the attempt, the revision tested and its base, the pull request's
@@ -35,8 +35,13 @@ Five kinds of line, and the fold's two:
   read, the issues its pull request closes and each issue's state and labels. Its id is
   `commit:<revision>`. Its `v` is the main source's rules (`MAIN_RULES`).
 
+- `review`, `proof`, `verify` and `issue` (evidence.py): a merged pull request's findings
+  block as first read, a proof's run from a machine's own proof record, a local `pnpm verify`
+  run, and the state of an issue a deferred finding names. They are never folded.
+
 Nothing else is kept: no log, no output, no title, no branch name, no file contents, no
-commit subject, message or diff.
+commit subject, message or diff, and of a pull request's body only its findings block, without
+the reason a person gave for declining an improvement.
 
 A machine that names a shared folder (the one skill usage uses, `skill_usage_shared`) also
 writes its record to `<shared>/<machine>/gate-outcome/<owner>/<name>/`, and a reader reads
@@ -68,11 +73,25 @@ LOCK_FILE = "collect.lock"
 SHARED_FOLDER = "gate-outcome"  # inside a machine's folder in the shared one
 KINDS = ("run", "shape", "steps", "group", "commit")
 FOLDED = ("folded-workflow", "folded-check")  # the fold's lines (fold.py)
+# The lines of review findings, proofs, local verify runs and the issues findings were
+# deferred to (evidence.py); never folded
+EVIDENCE = ("review", "proof", "verify", "issue")
 MAIN_RULES = 2  # the version of the rules a commit line is made by (2: records excluded)
 COMMIT_TYPES = ("fix", "revert")
 # How a `Found-by:` line says a bug was found, and its class: the plan's lists
 CHANNELS = ("review", "check", "daily", "use", "sweep", "unknown")
 CLASSES = ("logic", "contract", "parity", "claim", "security", "concurrency", "interface", "other")
+# The rest of the plan's lists, as scripts/findings-lists.mjs writes them (a test holds the two
+# copies together): a request for a test, which is not a class; a reviewer's labels; what the
+# session made of a finding; what was done about a valid one; why no check; the proof's results
+TEST_REQUESTS = ("missing-test",)
+MISSING_TEST = TEST_REQUESTS[0]
+LABELS = ("blocker", "improvement")
+DISPOSITIONS = ("valid", "overlap", "noise", "declined")
+DECISIONS = ("check-added", "no-check", "deferred", "open")
+NO_CHECK_REASONS = ("covered", "judgment", "one-off")
+PROOF_RESULTS = ("failed-as-expected", "passed-without-the-change", "failed-otherwise",
+                 "could-not-replay")  # fmt: skip
 # How reading the age of the last edit of the lines a fix replaces ended: read, or why not
 LAST_EDIT = ("read", "no-lines", "too-many-files", "no-parent", "unreadable")
 ISSUE_STATES = ("open", "closed")
@@ -194,6 +213,10 @@ def checked(line: object) -> dict | None:  # noqa: C901, PLR0911, PLR0912 - one 
         from botcore.commands.gate_outcome.fold import checked_folded
 
         return checked_folded(line)
+    if isinstance(line, dict) and line.get("kind") in EVIDENCE:
+        from botcore.commands.gate_outcome.evidence import checked_evidence
+
+        return checked_evidence(line)
     if not isinstance(line, dict) or line.get("kind") not in KINDS:
         return None
     kind, identifier = line["kind"], line.get("id")
@@ -374,7 +397,8 @@ def parse_lines(data: bytes) -> tuple[list[dict], int]:
             continue
         try:
             line = checked(json.loads(text))
-        except ValueError:
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+            # a line of a wrong shape, a number past a float or nesting past the parser
             line = None
         if line is None:
             unreadable += 1
@@ -431,6 +455,10 @@ def _rank(line: dict, machine: str) -> tuple:
     """Which of two lines for one id wins: the newer rules, then the one that knows the
     attempt's steps (a line that could not read them never displaces one that did), then
     for a run what GitHub last updated, then the later written, then the machine by name."""
+    if line["kind"] in EVIDENCE:
+        from botcore.commands.gate_outcome.evidence import evidence_rank
+
+        return (line["v"], evidence_rank(line), "", line["at"], machine)
     if line["kind"] == "commit":  # one that read GitHub outranks one that could not
         known = line["issues"] is not None
     elif line["kind"] == "steps":
@@ -453,6 +481,10 @@ class Record:
     commits: dict[str, dict] = field(default_factory=dict)  # id -> newest commit line
     shapes: dict[str, dict] = field(default_factory=dict)  # digest -> shape line
     folds: dict[str, dict] = field(default_factory=dict)  # id -> newest folded line
+    reviews: dict[str, dict] = field(default_factory=dict)  # id -> a pull request's findings
+    proofs: dict[str, dict] = field(default_factory=dict)  # id -> a proof's run
+    verifies: dict[str, dict] = field(default_factory=dict)  # id -> a local verify run
+    issues: dict[str, dict] = field(default_factory=dict)  # id -> a deferred finding's issue
     states: dict[str, dict] = field(default_factory=dict)  # machine -> its state
     unreadable: dict[str, int] = field(default_factory=dict)  # machine -> lines not read
     partial: list[str] = field(default_factory=list)  # machines whose copy is not whole
@@ -471,7 +503,8 @@ class Record:
             self._ranks[line["id"]] = rank
             kept = self.folds if line["kind"] in FOLDED else {
                 "run": self.runs, "steps": self.steps, "group": self.groups,
-                "commit": self.commits,
+                "commit": self.commits, "review": self.reviews, "proof": self.proofs,
+                "verify": self.verifies, "issue": self.issues,
             }[line["kind"]]  # fmt: skip
             kept[line["id"]] = line
 
@@ -508,9 +541,14 @@ class Record:
     def empty(self) -> bool:
         """Whether nothing was collected: no line, and no state that says a span was listed.
         A collection that stopped before it read anything leaves a state, and nothing else."""
-        return not (self.runs or self.steps or self.commits or self.folds) and not any(
+        held = self.runs or self.steps or self.commits or self.folds or self.reviews
+        return not (held or self.proofs or self.verifies) and not any(
             (isinstance(state.get("lists"), dict) and state["lists"])
             or (isinstance(state.get("main"), dict) and state["main"].get("days"))
+            or any(
+                isinstance(state.get(source), dict) and state[source].get("spans")
+                for source in ("reviews", "runs")
+            )
             for state in self.states.values()
         )
 
@@ -601,7 +639,8 @@ class SharedUnavailable(OSError):
 
 
 SHARED_STATE = (
-    "version", "machine", "record_id", "repo", "collected_at", "lists", "ci", "main",
+    "version", "machine", "record_id", "repo", "collected_at", "lists", "ci", "main", "reviews",
+    "runs",
 )  # fmt: skip
 
 
@@ -627,6 +666,8 @@ def publish(folder: Path, shared: Path, machine: str, repo: str) -> bool:
     kept = [
         *newest.shapes.values(), *newest.runs.values(), *newest.steps.values(),
         *newest.groups.values(), *newest.commits.values(), *newest.folds.values(),
+        *newest.reviews.values(), *newest.proofs.values(), *newest.verifies.values(),
+        *newest.issues.values(),
     ]  # fmt: skip
     record = b"".join(_serialize(line) for line in sorted(kept, key=lambda line: line["id"]))
     theirs = load_state(target).get("record_id")
