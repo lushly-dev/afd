@@ -501,17 +501,13 @@ steps:
         )
         assert isinstance(mixed_alias, ParseError)
         assert "'equals' is a matcher key but 'not_exists' is not." in mixed_alias.error
-        # Python's not_exists alias is a field name to the TypeScript runner, so it is refused.
+        # Python's not_exists alias is a field name to the TypeScript runner, and so here too.
         alias = parse_scenario(
             scenario.replace("RECOVERY", "{ command: { not_exists: true } }").replace(
                 "suggestion: { contains: 3 }", "suggestion: list"
             )
         )
-        assert isinstance(alias, ParseError)
-        assert alias.error == (
-            "Step 1: Invalid assertion at error.recovery.command: 'not_exists' is a field name to "
-            "the TypeScript runner; use 'notExists'"
-        )
+        assert alias.success, alias
         # Matcher values are judged as the TypeScript runner judges them.
         for good in ("{ length: 2.0 }", "{ gte: 1 }"):
             parsed = parse_scenario(

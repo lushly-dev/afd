@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
 from afd.core.errors import is_command_recovery
+from afd.testing.scenarios.js_regex import compile_js_regex
 from afd.testing.scenarios.types import (
+    _MATCHER_KEYS,
+    TS_MATCHER_KEYS,
     AssertionResult,
     Expectation,
     InvalidExpectationError,
     StepError,
     find_expectation_problems,
-    is_assertion_matcher,
+    is_matcher_with,
 )
 
 # ============================================================================
@@ -113,8 +117,9 @@ def evaluate_result(actual: dict[str, Any], expected: Expectation) -> Evaluation
             elif not is_command_recovery(actual_recovery):
                 recovery_assertions = [_unreadable_recovery(actual_recovery, expected_recovery)]
             else:
+                # With the TypeScript runner's matcher keys, so not_exists names a field here.
                 recovery_assertions = _evaluate_data_assertions(
-                    actual_recovery, expected_recovery, "error.recovery"
+                    actual_recovery, expected_recovery, "error.recovery", TS_MATCHER_KEYS
                 )
             for assertion in recovery_assertions:
                 assertions.append(assertion)
@@ -126,9 +131,9 @@ def evaluate_result(actual: dict[str, Any], expected: Expectation) -> Evaluation
             actual_suggestion = error_dict.get("suggestion")
             suggestion_assertions = (
                 _evaluate_matcher_assertions(
-                    "error.suggestion", actual_suggestion, expected_suggestion
+                    "error.suggestion", actual_suggestion, expected_suggestion, TS_MATCHER_KEYS
                 )
-                if is_assertion_matcher(expected_suggestion, "error.suggestion")
+                if is_matcher_with(expected_suggestion, "error.suggestion", TS_MATCHER_KEYS)
                 else [
                     _evaluate_assertion(
                         "error.suggestion", actual_suggestion, expected_suggestion, "contains"
@@ -167,14 +172,17 @@ def evaluate_result(actual: dict[str, Any], expected: Expectation) -> Evaluation
 
 
 def _evaluate_data_assertions(
-    actual: Any, expected: dict[str, Any], base_path: str
+    actual: Any,
+    expected: dict[str, Any],
+    base_path: str,
+    keys: Collection[str] = _MATCHER_KEYS,
 ) -> list[AssertionResult]:
     """Recursively evaluate data assertions using dot-notation paths."""
     results: list[AssertionResult] = []
 
     for key, expected_value in expected.items():
         path = f"{base_path}.{key}"
-        results.extend(_evaluate_value(path, get_value_at_path(actual, key), expected_value))
+        results.extend(_evaluate_value(path, get_value_at_path(actual, key), expected_value, keys))
 
     return results
 
@@ -183,20 +191,22 @@ def _is_object_like(value: Any) -> bool:
     return isinstance(value, (dict, list))
 
 
-def _evaluate_value(path: str, actual: Any, expected: Any) -> list[AssertionResult]:
+def _evaluate_value(
+    path: str, actual: Any, expected: Any, keys: Collection[str] = _MATCHER_KEYS
+) -> list[AssertionResult]:
     """Evaluate one expected value: a matcher, a nested object of field assertions,
     a list holding objects (matched item by item), or a literal compared with deep equality."""
-    if is_assertion_matcher(expected, path):
-        return _evaluate_matcher_assertions(path, actual, expected)
+    if is_matcher_with(expected, path, keys):
+        return _evaluate_matcher_assertions(path, actual, expected, keys)
     if isinstance(expected, list) and any(_is_object_like(item) for item in expected):
-        return _evaluate_array_assertions(path, actual, expected)
+        return _evaluate_array_assertions(path, actual, expected, keys)
     if isinstance(expected, dict):
-        return _evaluate_data_assertions(actual, expected, path)
+        return _evaluate_data_assertions(actual, expected, path, keys)
     return [_evaluate_assertion(path, actual, expected, "equals")]
 
 
 def _evaluate_array_assertions(
-    path: str, actual: Any, expected: list[Any]
+    path: str, actual: Any, expected: list[Any], keys: Collection[str] = _MATCHER_KEYS
 ) -> list[AssertionResult]:
     """An expected list holding objects is matched item by item: the lists must be the same
     length, and each item is evaluated like any expected value, so an object item checks only
@@ -208,14 +218,15 @@ def _evaluate_array_assertions(
         results.append(_evaluate_assertion(path, actual, len(expected), "length"))
     shared = min(len(items), len(expected))
     for index in range(shared):
-        results.extend(_evaluate_value(f"{path}[{index}]", items[index], expected[index]))
+        results.extend(_evaluate_value(f"{path}[{index}]", items[index], expected[index], keys))
     return results
 
 
 def _evaluate_matcher_assertions(
-    path: str, actual: Any, matcher: dict[str, Any]
+    path: str, actual: Any, matcher: dict[str, Any], keys: Collection[str] = _MATCHER_KEYS
 ) -> list[AssertionResult]:
-    """Evaluate all matchers in an AssertionMatcher dict."""
+    """Evaluate all matchers in an AssertionMatcher dict. ``keys`` are the matcher keys its
+    sub-expectations (``containsMatch``, ``every`` and the like) are read with."""
     results: list[AssertionResult] = []
 
     if "equals" in matcher:
@@ -247,18 +258,22 @@ def _evaluate_matcher_assertions(
         results.append(_evaluate_assertion(path, actual, matcher["includes"], "includes"))
 
     if "containsMatch" in matcher:
-        results.append(_evaluate_assertion(path, actual, matcher["containsMatch"], "containsMatch"))
+        results.append(
+            _evaluate_assertion(path, actual, matcher["containsMatch"], "containsMatch", keys)
+        )
 
     if "containsAll" in matcher:
-        results.append(_evaluate_assertion(path, actual, matcher["containsAll"], "containsAll"))
+        results.append(
+            _evaluate_assertion(path, actual, matcher["containsAll"], "containsAll", keys)
+        )
 
     if "notContainsMatch" in matcher:
         results.append(
-            _evaluate_assertion(path, actual, matcher["notContainsMatch"], "notContainsMatch")
+            _evaluate_assertion(path, actual, matcher["notContainsMatch"], "notContainsMatch", keys)
         )
 
     if "every" in matcher:
-        results.append(_evaluate_assertion(path, actual, matcher["every"], "every"))
+        results.append(_evaluate_assertion(path, actual, matcher["every"], "every", keys))
 
     if "gte" in matcher:
         results.append(_evaluate_assertion(path, actual, matcher["gte"], "gte"))
@@ -277,9 +292,15 @@ def _evaluate_matcher_assertions(
 # ============================================================================
 
 
-def _evaluate_assertion(path: str, actual: Any, expected: Any, matcher: str) -> AssertionResult:
+def _evaluate_assertion(
+    path: str,
+    actual: Any,
+    expected: Any,
+    matcher: str,
+    keys: Collection[str] = _MATCHER_KEYS,
+) -> AssertionResult:
     """Evaluate a single assertion."""
-    passed = _run_matcher(actual, expected, matcher)
+    passed = _run_matcher(actual, expected, matcher, keys)
 
     return AssertionResult(
         path=path,
@@ -319,7 +340,9 @@ def _absent_assertion(path: str, expected: Any) -> AssertionResult:
     )
 
 
-def _run_matcher(actual: Any, expected: Any, matcher: str) -> bool:
+def _run_matcher(
+    actual: Any, expected: Any, matcher: str, keys: Collection[str] = _MATCHER_KEYS
+) -> bool:
     """Run a matcher against actual and expected values."""
     if matcher == "equals":
         return _deep_equal(actual, expected)
@@ -331,10 +354,9 @@ def _run_matcher(actual: Any, expected: Any, matcher: str) -> bool:
 
     elif matcher == "matches":
         if isinstance(actual, str) and isinstance(expected, str):
-            try:
-                return bool(re.search(expected, actual))
-            except re.error:
-                return False
+            # A JavaScript regular expression, as the TypeScript runner reads it.
+            regex, _ = compile_js_regex(expected)
+            return regex is not None and regex.test(actual)
         return False
 
     elif matcher == "exists":
@@ -369,22 +391,22 @@ def _run_matcher(actual: Any, expected: Any, matcher: str) -> bool:
 
     elif matcher == "containsMatch":
         if isinstance(actual, list):
-            return any(_matches_sub_expectation(item, expected) for item in actual)
+            return any(_matches_sub_expectation(item, expected, keys) for item in actual)
         return False
 
     elif matcher == "containsAll":
         if isinstance(actual, list) and isinstance(expected, list):
-            return _matches_all_distinct(actual, expected)
+            return _matches_all_distinct(actual, expected, keys)
         return False
 
     elif matcher == "notContainsMatch":
         if isinstance(actual, list):
-            return all(not _matches_sub_expectation(item, expected) for item in actual)
+            return all(not _matches_sub_expectation(item, expected, keys) for item in actual)
         return False
 
     elif matcher == "every":
         if isinstance(actual, list):
-            return all(_matches_sub_expectation(item, expected) for item in actual)
+            return all(_matches_sub_expectation(item, expected, keys) for item in actual)
         return False
 
     elif matcher == "gte":
@@ -470,12 +492,16 @@ def describe_assertion(path: str, actual: Any, expected: Any, matcher: str, pass
 # ============================================================================
 
 
-def _matches_sub_expectation(actual_item: Any, sub_expected: Any) -> bool:
+def _matches_sub_expectation(
+    actual_item: Any, sub_expected: Any, keys: Collection[str] = _MATCHER_KEYS
+) -> bool:
     """Whether one array element satisfies a recursive sub-expectation."""
-    return all(result.passed for result in _evaluate_value("$", actual_item, sub_expected))
+    return all(result.passed for result in _evaluate_value("$", actual_item, sub_expected, keys))
 
 
-def _matches_all_distinct(actual: list[Any], expected: list[Any]) -> bool:
+def _matches_all_distinct(
+    actual: list[Any], expected: list[Any], keys: Collection[str] = _MATCHER_KEYS
+) -> bool:
     """Whether ``actual`` contains distinct elements matching each sub-expectation in ``expected``
     (order-independent maximum bipartite matching)."""
     if len(expected) == 0:
@@ -486,7 +512,9 @@ def _matches_all_distinct(actual: list[Any], expected: list[Any]) -> bool:
     adjacency: list[list[int]] = []
     for sub_expected in expected:
         candidates = [
-            idx for idx, item in enumerate(actual) if _matches_sub_expectation(item, sub_expected)
+            idx
+            for idx, item in enumerate(actual)
+            if _matches_sub_expectation(item, sub_expected, keys)
         ]
         if not candidates:
             return False

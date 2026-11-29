@@ -1,0 +1,980 @@
+{
+	"$comment": "Cases for the matches matcher, which takes a JavaScript regular expression in both scenario runners (#2608). js-regex-cases.test.ts checks every verdict against RegExp; python/tests/test_scenario_runner_parity.py checks the Python runner against them. pythonUnsupported: JavaScript accepts the pattern, and the Python runner refuses it rather than give another verdict. numbers: String(value) in JavaScript.",
+	"cases": [
+		{
+			"pattern": "^(?<verb>[a-z]+)-\\k<verb>$",
+			"valid": true,
+			"match": ["list-list"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(?P<a>x)",
+			"valid": false
+		},
+		{
+			"pattern": "(?P<a>x)(?P=a)",
+			"valid": false
+		},
+		{
+			"pattern": "^(?<part>x)?\\k<part>$",
+			"valid": true,
+			"match": ["", "xx"],
+			"miss": ["a", "A", "b", "ab"]
+		},
+		{
+			"pattern": "^\\k<part>(?<part>x)$",
+			"valid": true,
+			"match": ["x"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "^(?<$part>x)\\k<$part>$",
+			"valid": true,
+			"match": ["xx"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "^a++$",
+			"valid": false
+		},
+		{
+			"pattern": "a*+",
+			"valid": false
+		},
+		{
+			"pattern": "(?>a)",
+			"valid": false
+		},
+		{
+			"pattern": "(?#c)",
+			"valid": false
+		},
+		{
+			"pattern": "(?i)a",
+			"valid": false
+		},
+		{
+			"pattern": "(?i:a)",
+			"valid": true,
+			"match": ["a", "A", "ab", "aa"],
+			"miss": ["", "b", "x", "xx"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "\\Aa",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a\\Z",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a$",
+			"valid": true,
+			"match": ["a", "aa", "aaa", "ba"],
+			"miss": ["", "A", "b", "ab"]
+		},
+		{
+			"pattern": "^a$",
+			"valid": true,
+			"match": ["a"],
+			"miss": ["", "A", "b", "ab"]
+		},
+		{
+			"pattern": ".",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": ["", "\n", "\r", " "]
+		},
+		{
+			"pattern": "^.$",
+			"valid": true,
+			"match": ["a", "A", "b", "x"],
+			"miss": ["", "ab", "aa", "aaa"]
+		},
+		{
+			"pattern": "[\\s\\S]",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": [""]
+		},
+		{
+			"pattern": "[^]",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": [""]
+		},
+		{
+			"pattern": "[]",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a[]b]",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a[^]b",
+			"valid": true,
+			"match": ["a\nb", "aab"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\S]",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": ["", "\n", "\r", " "]
+		},
+		{
+			"pattern": "[a\\S]",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": ["", "\n", "\r", " "]
+		},
+		{
+			"pattern": "[^a\\S]",
+			"valid": true,
+			"match": ["a\n", "\n", "\r", " "],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[^\\S]",
+			"valid": true,
+			"match": ["a\n", "\n", "\r", " "],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\d-z]",
+			"valid": true,
+			"match": ["-", "z", "list-list", "list-show"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[a-\\d]",
+			"valid": true,
+			"match": ["a", "ab", "aa", "aaa"],
+			"miss": ["", "A", "b", "x"]
+		},
+		{
+			"pattern": "[--a]",
+			"valid": true,
+			"match": ["a", "A", "ab", "aa"],
+			"miss": ["", "b", "x", "xx"]
+		},
+		{
+			"pattern": "[!--]",
+			"valid": true,
+			"match": ["-", "list-list", "list-show", "a{,3}"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[a-]",
+			"valid": true,
+			"match": ["a", "ab", "aa", "aaa"],
+			"miss": ["", "A", "b", "x"]
+		},
+		{
+			"pattern": "[-a]",
+			"valid": true,
+			"match": ["a", "ab", "aa", "aaa"],
+			"miss": ["", "A", "b", "x"]
+		},
+		{
+			"pattern": "[z-a]",
+			"valid": false
+		},
+		{
+			"pattern": "\\d",
+			"valid": true,
+			"match": ["1", "8", "a{,3}", "c1"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\w+",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": ["", "-", "\n", "\r"]
+		},
+		{
+			"pattern": "\\s",
+			"valid": true,
+			"match": ["a\n", "\n", "\r", " "],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\S",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": ["", "\n", "\r", " "]
+		},
+		{
+			"pattern": "\\b",
+			"valid": true,
+			"match": ["a", "A", "b", "ab"],
+			"miss": ["", "-", "\n", "\r"]
+		},
+		{
+			"pattern": "\\bfoo\\b",
+			"valid": true,
+			"match": ["foo", "a foo b"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\B",
+			"valid": true,
+			"match": ["", "ab", "aa", "aaa"],
+			"miss": ["a", "A", "b", "x"]
+		},
+		{
+			"pattern": "\\cA",
+			"valid": true,
+			"match": ["\u0001"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\c1",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\c1]",
+			"valid": true,
+			"match": ["\u0011"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\c_]",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\c",
+			"valid": true,
+			"match": ["\\c"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\x41",
+			"valid": true,
+			"match": ["A", "AB"],
+			"miss": ["", "a", "b", "ab"]
+		},
+		{
+			"pattern": "\\x4",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "A",
+			"valid": true,
+			"match": ["A", "AB"],
+			"miss": ["", "a", "b", "ab"]
+		},
+		{
+			"pattern": "\\u004",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\0",
+			"valid": true,
+			"match": ["\u0000"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\01",
+			"valid": true,
+			"match": ["\u0001"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\1",
+			"valid": true,
+			"match": ["\u0001"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\10",
+			"valid": true,
+			"match": ["\b", "\bx"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(a)\\10",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\8",
+			"valid": true,
+			"match": ["8"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\9",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\1]",
+			"valid": true,
+			"match": ["\u0001"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\8]",
+			"valid": true,
+			"match": ["8"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\b]",
+			"valid": true,
+			"match": ["\b", "\bx"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\B]",
+			"valid": true,
+			"match": ["B", "AB"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\e",
+			"valid": true,
+			"match": ["e"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\k",
+			"valid": true,
+			"match": ["k"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\k]",
+			"valid": true,
+			"match": ["k"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(?<a>x)[\\k]",
+			"valid": false
+		},
+		{
+			"pattern": "(?<a>x)\\k",
+			"valid": false
+		},
+		{
+			"pattern": "(?<a>x)\\k<b>",
+			"valid": false
+		},
+		{
+			"pattern": "a{",
+			"valid": true,
+			"match": ["a{", "a{,3}"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a{,3}",
+			"valid": true,
+			"match": ["a{,3}"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a{2}",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a{2,}",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a{2,3}",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a{3,2}",
+			"valid": false
+		},
+		{
+			"pattern": "{2}",
+			"valid": false
+		},
+		{
+			"pattern": "a{2}{3}",
+			"valid": false
+		},
+		{
+			"pattern": "}",
+			"valid": true,
+			"match": ["a{,3}", "}", "x{2}", "p{L}"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "]",
+			"valid": true,
+			"match": ["]", "a]", "ab]"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a]",
+			"valid": true,
+			"match": ["a]"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "x{2}?",
+			"valid": true,
+			"match": ["xx"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "x??",
+			"valid": true,
+			"match": ["", "a", "A", "b"],
+			"miss": []
+		},
+		{
+			"pattern": "x???",
+			"valid": false
+		},
+		{
+			"pattern": "(?=a)*",
+			"valid": true,
+			"match": ["", "a", "A", "b"],
+			"miss": []
+		},
+		{
+			"pattern": "(?<=a)*",
+			"valid": false
+		},
+		{
+			"pattern": "(?<=a+)b",
+			"valid": true,
+			"match": ["ab", "ab]", "aab", "aba"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<=a)b",
+			"valid": true,
+			"match": ["ab", "ab]", "aab", "aba"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(?<!a)b",
+			"valid": true,
+			"match": ["b", "ba", "a\nb", "a foo b"],
+			"miss": ["", "a", "A", "ab"]
+		},
+		{
+			"pattern": "^*",
+			"valid": false
+		},
+		{
+			"pattern": "\\b*",
+			"valid": false
+		},
+		{
+			"pattern": "(a)\\1",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(a)?\\1",
+			"valid": true,
+			"match": ["", "a", "A", "b"],
+			"miss": []
+		},
+		{
+			"pattern": "(?:(a)|b)+\\1",
+			"valid": true,
+			"match": ["b", "ab", "aa", "aaa"],
+			"miss": ["", "a", "A", "x"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?:(a)\\1)+",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(a\\1)",
+			"valid": true,
+			"match": ["a", "ab", "aa", "aaa"],
+			"miss": ["", "A", "b", "x"]
+		},
+		{
+			"pattern": "(a)|\\1b",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"]
+		},
+		{
+			"pattern": "(?<a>x)|(?<a>y)",
+			"valid": true,
+			"match": ["x", "xx", "y", "\bx"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "a(?=b)",
+			"valid": true,
+			"match": ["ab", "ab]", "aab", "aba"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(?!a)",
+			"valid": true,
+			"match": ["", "a", "A", "b"],
+			"miss": []
+		},
+		{
+			"pattern": "()",
+			"valid": true,
+			"match": ["", "a", "A", "b"],
+			"miss": []
+		},
+		{
+			"pattern": "(|)",
+			"valid": true,
+			"match": ["", "a", "A", "b"],
+			"miss": []
+		},
+		{
+			"pattern": "((a)|b)",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"]
+		},
+		{
+			"pattern": "(",
+			"valid": false
+		},
+		{
+			"pattern": ")",
+			"valid": false
+		},
+		{
+			"pattern": "a)",
+			"valid": false
+		},
+		{
+			"pattern": "\\",
+			"valid": false
+		},
+		{
+			"pattern": "[a",
+			"valid": false
+		},
+		{
+			"pattern": "[a&&b]",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"]
+		},
+		{
+			"pattern": "[a~~b]",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"]
+		},
+		{
+			"pattern": "[a||b]",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"]
+		},
+		{
+			"pattern": "[a--b]",
+			"valid": false
+		},
+		{
+			"pattern": "[[]",
+			"valid": true,
+			"match": ["["],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[a[]",
+			"valid": true,
+			"match": ["a", "ab", "aa", "aaa"],
+			"miss": ["", "A", "b", "x"]
+		},
+		{
+			"pattern": "\\/",
+			"valid": true,
+			"match": ["/"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "/",
+			"valid": true,
+			"match": ["/"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "😀",
+			"valid": true,
+			"match": ["😀"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "^..$",
+			"valid": true,
+			"match": ["ab", "aa", "ba", "xx"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[😀]",
+			"valid": true,
+			"match": ["😀", "\ud83d"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\uD83D",
+			"valid": true,
+			"match": ["😀", "\ud83d"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\p{L}",
+			"valid": true,
+			"match": ["p{L}"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\P{L}",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\n",
+			"valid": true,
+			"match": ["a\n", "\n", "a\nb", "\r\n"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\r\\n",
+			"valid": true,
+			"match": ["\r\n"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\t",
+			"valid": true,
+			"match": ["\t"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\v",
+			"valid": true,
+			"match": ["\u000b"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\f",
+			"valid": true,
+			"match": ["\f"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "a|b",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"]
+		},
+		{
+			"pattern": "$^",
+			"valid": true,
+			"match": [""],
+			"miss": ["a", "A", "b", "ab"]
+		},
+		{
+			"pattern": "^$",
+			"valid": true,
+			"match": [""],
+			"miss": ["a", "A", "b", "ab"]
+		},
+		{
+			"pattern": "\\$",
+			"valid": true,
+			"match": ["$"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\.",
+			"valid": true,
+			"match": ["."],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\(",
+			"valid": true,
+			"match": ["("],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\٣",
+			"valid": true,
+			"match": ["٣", "abc٣", "x٣"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "\\²",
+			"valid": true,
+			"match": ["²"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "[\\٣]",
+			"valid": true,
+			"match": ["٣", "abc٣", "x٣"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(a)(b)(c)\\٣",
+			"valid": true,
+			"match": ["abc٣"],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "^{٣}",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "x{1}{٣}",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		},
+		{
+			"pattern": "(?<=\\1(a))",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<=\\k<n>(?<n>a))b",
+			"valid": true,
+			"match": ["aab"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<\\u0061>x)\\k<a>",
+			"valid": true,
+			"match": ["xx"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<a>x)\\k<\\u0061>",
+			"valid": true,
+			"match": ["xx"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<𝑥>a)\\k<𝑥>",
+			"valid": true,
+			"match": ["aa", "aaa", "aab"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<a\\u200d>x)",
+			"valid": true,
+			"match": ["x", "xx", "\bx", "x{2}"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<゛>x)",
+			"valid": true,
+			"match": ["x", "xx", "\bx", "x{2}"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<é>x)",
+			"valid": true,
+			"match": ["x", "xx", "\bx", "x{2}"],
+			"miss": ["", "a", "A", "b"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<1a>x)",
+			"valid": false
+		},
+		{
+			"pattern": "(?<a-b>x)",
+			"valid": false
+		},
+		{
+			"pattern": "(?<>x)",
+			"valid": false
+		},
+		{
+			"pattern": "(?<n>a)(?<n>b)",
+			"valid": false
+		},
+		{
+			"pattern": "(?<n>a)|(?<n>b)",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "x", "xx"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<n>(?<n>a))",
+			"valid": false
+		},
+		{
+			"pattern": "(?:(?<n>a)|x)|(?<n>b)",
+			"valid": true,
+			"match": ["a", "b", "ab", "aa"],
+			"miss": ["", "A", "y", "-"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?ii:a)",
+			"valid": false
+		},
+		{
+			"pattern": "(?i-i:a)",
+			"valid": false
+		},
+		{
+			"pattern": "(?-:a)",
+			"valid": false
+		},
+		{
+			"pattern": "(?i-m:a)",
+			"valid": true,
+			"match": ["a", "A", "ab", "aa"],
+			"miss": ["", "b", "x", "xx"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?m:a)",
+			"valid": true,
+			"match": ["a", "ab", "aa", "aaa"],
+			"miss": ["", "A", "b", "x"],
+			"pythonUnsupported": true
+		},
+		{
+			"pattern": "(?<n>x)\\k<m>",
+			"valid": false
+		},
+		{
+			"pattern": "a{٣}",
+			"valid": true,
+			"match": [],
+			"miss": ["", "a", "A", "b"]
+		}
+	],
+	"numbers": [
+		{
+			"value": 1,
+			"printed": "1"
+		},
+		{
+			"value": 2,
+			"printed": "2"
+		},
+		{
+			"value": -0.5,
+			"printed": "-0.5"
+		},
+		{
+			"value": 1.5,
+			"printed": "1.5"
+		},
+		{
+			"value": 100000000000000000000,
+			"printed": "100000000000000000000"
+		},
+		{
+			"value": 1e21,
+			"printed": "1e+21"
+		},
+		{
+			"value": 1.5e-7,
+			"printed": "1.5e-7"
+		},
+		{
+			"value": 0.000001,
+			"printed": "0.000001"
+		},
+		{
+			"value": 123456789012345680000,
+			"printed": "123456789012345680000"
+		},
+		{
+			"value": 12345,
+			"printed": "12345"
+		},
+		{
+			"value": 0.1,
+			"printed": "0.1"
+		},
+		{
+			"value": 100,
+			"printed": "100"
+		},
+		{
+			"value": 9007199254740992,
+			"printed": "9007199254740992"
+		},
+		{
+			"value": 5e-324,
+			"printed": "5e-324"
+		},
+		{
+			"value": 1.7976931348623157e308,
+			"printed": "1.7976931348623157e+308"
+		},
+		{
+			"value": -1e-7,
+			"printed": "-1e-7"
+		},
+		{
+			"value": 123.456,
+			"printed": "123.456"
+		}
+	]
+}

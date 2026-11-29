@@ -124,7 +124,8 @@ steps:
         no_keys = parse_scenario(
             yaml_str.replace("suggestion: { contains: todo-list }", "suggestion: { foo: 1 }")
         )
-        assert "has no matcher keys" in no_keys.error
+        # Worded as the TypeScript runner words it (#2608).
+        assert "'error.suggestion' must be a string or a matcher object" in no_keys.error
         not_object = parse_scenario(
             yaml_str.replace("suggestion: { contains: todo-list }", "suggestion: [todo-list]")
         )
