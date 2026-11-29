@@ -97,8 +97,8 @@ export function rustBuildRunning(
 	return lines.some((line) => BUILDERS.has(processName(line)));
 }
 
-/** The default target directories: the environment's, each workspace's resolved Cargo target-dir, and each workspace's own `target/`. */
-export function defaultTargets(root, env = process.env, { homeDir } = {}) {
+/** The default target directories: the environment's, each workspace's resolved Cargo target-dir, and each workspace's own `target/`. A `ceiling` stops the Cargo config walk there, as in `cargo-target.mjs`. */
+export function defaultTargets(root, env = process.env, { homeDir, ceiling } = {}) {
 	let manifests = [];
 	try {
 		manifests = execFileSync('git', ['ls-files', '*Cargo.toml', 'Cargo.toml'], {
@@ -108,7 +108,11 @@ export function defaultTargets(root, env = process.env, { homeDir } = {}) {
 			.split('\n')
 			.filter(Boolean);
 	} catch {}
-	const resolveOpts = homeDir !== undefined ? { env, homeDir } : { env };
+	const resolveOpts = {
+		env,
+		...(homeDir !== undefined ? { homeDir } : {}),
+		...(ceiling !== undefined ? { ceiling } : {}),
+	};
 	const workspaces = manifests.map((manifest) => join(root, dirname(manifest)));
 	const dirs = [
 		env.CARGO_TARGET_DIR,

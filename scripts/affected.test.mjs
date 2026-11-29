@@ -1461,6 +1461,7 @@ test('preflightRustVerify sweeps first, then refuses Rust steps below AFD_VERIFY
 				root,
 				env: { AFD_VERIFY_MIN_DISK_GB: '15' },
 				homeDir: null,
+				ceiling: root,
 				onMessage: (line) => {
 					order.push('message');
 					streamed.push(line);
@@ -1485,6 +1486,7 @@ test('preflightRustVerify sweeps first, then refuses Rust steps below AFD_VERIFY
 		root,
 		env: { AFD_VERIFY_MIN_DISK_GB: '15' },
 		homeDir: null,
+		ceiling: root,
 		runSweep: () => {
 			freeGb = 25;
 			return ['freed 20.5 GB'];
@@ -1506,6 +1508,7 @@ test('preflightRustVerify sweeps first, then refuses Rust steps below AFD_VERIFY
 			root,
 			env: {},
 			homeDir: null,
+			ceiling: root,
 			runSweep: () => {
 				throw new Error('should not sweep');
 			},
@@ -1515,6 +1518,42 @@ test('preflightRustVerify sweeps first, then refuses Rust steps below AFD_VERIFY
 		}),
 		[]
 	);
+});
+
+test('preflightRustVerify reads no Cargo config above its ceiling (#3000)', (t) => {
+	// A config above the ceiling stands in for ~/.cargo/config.toml when TMPDIR is under HOME.
+	const outer = mkdtempSync(join(tmpdir(), 'afd-verify-ceiling-'));
+	t.after(() => rmSync(outer, { recursive: true, force: true }));
+	mkdirSync(join(outer, '.cargo'));
+	writeFileSync(
+		join(outer, '.cargo', 'config.toml'),
+		`[build]\nbuild-dir = ${JSON.stringify(join(outer, 'build').replaceAll('\\', '/'))}\n`
+	);
+	const root = join(outer, 'repo');
+	mkdirSync(join(root, 'endpoints', 'umbel'), { recursive: true });
+	const plan = [
+		{
+			suite: { workflow: 'umbel.yml', tools: ['cargo'] },
+			step: { cwd: 'endpoints/umbel', run: 'cargo test --no-fail-fast --locked' },
+		},
+	];
+	const checked = (options) => {
+		const paths = [];
+		preflightRustVerify(plan, {
+			root,
+			env: {},
+			homeDir: null,
+			runSweep: () => [],
+			statfs: (path) => {
+				paths.push(path);
+				return { bavail: 2 ** 30, bsize: 4096 };
+			},
+			...options,
+		});
+		return paths;
+	};
+	assert.equal(checked({}).length, 2, 'without a ceiling the outer build-dir is read');
+	assert.equal(checked({ ceiling: root }).length, 1);
 });
 
 test('scripts/affected.mjs and its local imports use only node: built-ins so queue.yml runs without node_modules', () => {

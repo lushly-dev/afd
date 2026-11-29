@@ -5,11 +5,13 @@ assert general MCP conformance or invent Rust/C++ hosted transport support.
 """
 
 import asyncio
+import contextlib
 import json
 import os
+import random
 import socket
 import sys
-from contextlib import asynccontextmanager
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,51 +24,105 @@ except ImportError:  # MCP SDK 1.19 compatibility.
     from mcp.client.streamable_http import streamablehttp_client as streamable_http_client
 
 
-@asynccontextmanager
+# Importing ``mcp``, ``pydantic`` and ``uvicorn`` takes the fixture a second or two on an idle
+# machine and grows with load: with the CPU oversubscribed two to three times on Windows, starts
+# took 30-110 s (#3001). A fixture that exits fails at once below, so the deadline only bounds
+# one that hangs, and is generous.
+READY_TIMEOUT_SECONDS = 300
+
+# Below every default ephemeral range (Linux 32768-60999, Windows and macOS 49152-65535). A
+# port from ``bind(0)`` is ephemeral, so while the fixture was still starting, the readiness
+# probe's own socket could be given it and connect to itself, and the test went on to a port
+# nothing served (#3001). With default settings no client socket is given a port from this
+# range; the readiness probe also refuses a self-connect, for a host whose range is wider.
+FIXTURE_PORTS = range(20000, 32000)
+
+
+def free_fixture_port():
+    for port in random.sample(FIXTURE_PORTS, 50):
+        with socket.socket() as listener:
+            try:
+                listener.bind(("127.0.0.1", port))
+            except OSError:  # in use, or reserved (Windows excludes ranges for Hyper-V)
+                continue
+            return port
+    raise AssertionError(f"No free port in {FIXTURE_PORTS} after 50 tries")
+
+
+@contextlib.asynccontextmanager
 async def protocol_server(strategy, transport, *, stateless=False, fixture="protocol_server.py"):
-    # Holding the listener until just before spawning minimizes port reuse races.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    port = free_fixture_port()
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ, PYTHONPATH=str(root / "src"))
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        str(root / "tests/fixtures" / fixture),
-        str(port),
-        strategy,
-        transport,
-        "stateless" if stateless else "stateful",
-        env=env,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    try:
+    loop = asyncio.get_running_loop()
+    # A file, not a pipe: nothing reads it while the test runs, so a pipe could fill and block.
+    with tempfile.TemporaryFile() as stderr:
 
-        async def ready():
-            while process.returncode is None:
-                try:
-                    reader, writer = await asyncio.open_connection("127.0.0.1", port)
-                    writer.close()
-                    await writer.wait_closed()
-                    return
-                except OSError:
-                    await asyncio.sleep(0.02)
-            raise AssertionError(f"Protocol fixture exited: {process.returncode}")
+        def fixture_output():
+            stderr.seek(0)
+            text = stderr.read().decode(errors="replace").strip()
+            return f"; its stderr:\n{text[-4000:]}" if text else "; it wrote nothing to stderr"
 
-        await asyncio.wait_for(ready(), 10)
-        yield f"http://127.0.0.1:{port}" + ("/sse" if transport == "sse" else "/mcp")
-    finally:
-        if process.returncode is None:
-            process.terminate()
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            str(root / "tests/fixtures" / fixture),
+            str(port),
+            strategy,
+            transport,
+            "stateless" if stateless else "stateful",
+            env=env,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=stderr,
+        )
+        serving = False
         try:
-            await asyncio.wait_for(process.wait(), 5)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
+
+            async def ready():
+                while process.returncode is None:
+                    try:
+                        # Bounded, so one stalled connect is retried rather than using the deadline.
+                        _, writer = await asyncio.wait_for(
+                            asyncio.open_connection("127.0.0.1", port), 5
+                        )
+                        connected_to_itself = writer.get_extra_info("sockname")[1] == port
+                        writer.close()
+                        await writer.wait_closed()
+                        if not connected_to_itself:
+                            return
+                    except (OSError, TimeoutError):
+                        pass
+                    await asyncio.sleep(0.05)
+                raise AssertionError(
+                    f"{fixture} exited with {process.returncode}{fixture_output()}"
+                )
+
+            started = loop.time()
+            try:
+                await asyncio.wait_for(ready(), READY_TIMEOUT_SECONDS)
+            except TimeoutError:
+                raise AssertionError(
+                    f"{fixture} did not accept a connection on port {port} within "
+                    f"{loop.time() - started:.0f} s{fixture_output()}"
+                ) from None
+            serving = True
+            yield f"http://127.0.0.1:{port}" + ("/sse" if transport == "sse" else "/mcp")
+        finally:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):  # it exited since the check
+                    process.terminate()
+            elif serving:
+                # pytest shows this for a failing test: a fixture that died mid-test, and why.
+                print(
+                    f"{fixture} exited with {process.returncode}{fixture_output()}", file=sys.stderr
+                )
+            try:
+                await asyncio.wait_for(process.wait(), 5)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
 
 
-@asynccontextmanager
+@contextlib.asynccontextmanager
 async def client_session(url, transport):
     connection = sse_client(url) if transport == "sse" else streamable_http_client(url)
     async with connection as streams, ClientSession(streams[0], streams[1]) as session:
