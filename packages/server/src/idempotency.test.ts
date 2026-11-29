@@ -176,6 +176,23 @@ describe('a direct registry takes a step it is given (S1)', () => {
 describe('the store (S12)', () => {
 	const request = { digest: 'd', reservedAt: 0, expiresAt: 100, leaseEndsAt: 50 };
 
+	it('a store that reports a key held without its record gets OUTCOME_UNKNOWN, not a store failure', async () => {
+		const inner = new InMemoryIdempotencyStore();
+		// A store written in plain JavaScript can break the type and leave `record` out.
+		const store = {
+			reserve: () => ({ reserved: false }),
+			complete: inner.complete.bind(inner),
+			release: inner.release.bind(inner),
+			get: inner.get.bind(inner),
+		} as unknown as IdempotencyStore;
+		const step = createIdempotencyStep({ store });
+		const begun = await step.begin({ scope: 's', digest: 'd', startedAt: 0, deadline: undefined });
+		expect(begun.kind).toBe('answer');
+		if (begun.kind !== 'answer') throw new Error('unreachable');
+		expect(begun.storeFailure).toBeUndefined();
+		expect(begun.result.error?.code).toBe('OUTCOME_UNKNOWN');
+	});
+
 	it('reserves once per scope, and settles only the reservation it was made for', () => {
 		const store = new InMemoryIdempotencyStore();
 		const first = store.reserve('s', request, 0);

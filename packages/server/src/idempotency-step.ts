@@ -22,6 +22,7 @@ import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
 import { hostState } from './host-state.js';
 import {
 	type IdempotencyRecord,
+	type IdempotencyReserveOutcome,
 	type IdempotencyStore,
 	InMemoryIdempotencyStore,
 } from './idempotency-store.js';
@@ -185,10 +186,18 @@ export interface ScopedIdempotencyCall {
 	readonly deadline: number | undefined;
 }
 
-/** What the step decided before the handler: run it under `reservation`, or answer `result`. */
+/**
+ * What the step decided before the handler: run it under `reservation`, or answer `result`.
+ * `storeFailure` holds what the store's `reserve` threw, when it could not reserve the key (S12):
+ * the engine reports it to the host, never to the caller.
+ */
 export type IdempotencyBegin =
 	| { readonly kind: 'run'; readonly reservation: string }
-	| { readonly kind: 'answer'; readonly result: CommandResult };
+	| {
+			readonly kind: 'answer';
+			readonly result: CommandResult;
+			readonly storeFailure?: { readonly error: unknown };
+	  };
 
 /** The step, built once per server or registry and shared by its engines. */
 export interface IdempotencyStep {
@@ -213,7 +222,7 @@ export interface IdempotencyStep {
 	 * @throws when the platform has no WebCrypto
 	 */
 	digest(fields: Record<string, unknown>, input: unknown): Promise<string | undefined>;
-	/** Decide the call (S5). */
+	/** Decide the call (S5). A store that cannot reserve the key is answered, never thrown (S12). */
 	begin(call: ScopedIdempotencyCall): Promise<IdempotencyBegin>;
 	/** Settle the reservation from the handler's result (S6), or as never settled when it threw. */
 	settle(
@@ -254,7 +263,10 @@ export interface IdempotencyStep {
 			handler: () => Promise<CommandResult>;
 			/** Called once the key is reserved (R3). */
 			onReserved: () => void;
-			/** Where a store's failure to settle goes; the handler's result still stands. */
+			/**
+			 * Where the store's own errors go (S12): a failure to reserve, which fails the call, and a
+			 * failure to settle, after which the handler's result still stands.
+			 */
 			reportError: (error: unknown) => void;
 		}
 	): Promise<CommandResult>;
@@ -363,17 +375,32 @@ export function createIdempotencyStep(
 		},
 		async begin(call) {
 			const now = clock.now();
-			const outcome = await store.reserve(
-				call.scope,
-				{
-					digest: call.digest,
-					reservedAt: now,
-					expiresAt: now + options.ttlMs,
-					leaseEndsAt: (call.deadline ?? now) + options.leaseMs,
-				},
-				now
-			);
+			let outcome: IdempotencyReserveOutcome;
+			try {
+				outcome = await store.reserve(
+					call.scope,
+					{
+						digest: call.digest,
+						reservedAt: now,
+						expiresAt: now + options.ttlMs,
+						leaseEndsAt: (call.deadline ?? now) + options.leaseMs,
+					},
+					now
+				);
+			} catch (storeError) {
+				// The store could not reserve the key (S12): nothing ran and the key is not held.
+				return {
+					kind: 'answer',
+					result: { success: false, error: storeFailedError() },
+					storeFailure: { error: storeError },
+				};
+			}
 			if (outcome.reserved) return { kind: 'run', reservation: outcome.reservation };
+			// A store that reports the key held without its record has not failed: something may
+			// hold the key, and nobody can say what (S12).
+			if (!outcome.record) {
+				return { kind: 'answer', result: { success: false, error: outcomeUnknownError() } };
+			}
 			return { kind: 'answer', result: answerFor(outcome.record, call.digest, now) };
 		},
 		async settle(call, reservation, outcome) {
@@ -445,7 +472,10 @@ export function createIdempotencyStep(
 				deadline: prepared.timeoutMs === undefined ? undefined : startedAt + prepared.timeoutMs,
 			};
 			const begun = await this.begin(call);
-			if (begun.kind === 'answer') return begun.result;
+			if (begun.kind === 'answer') {
+				if (begun.storeFailure) reportError(begun.storeFailure.error);
+				return begun.result;
+			}
 			const { reservation } = begun;
 			onReserved();
 			// The cancellation check again, now the key is held (S5): nothing ran, so nothing is kept.
@@ -535,6 +565,19 @@ export function outcomeUnknownError(): CommandError {
 			'Check whether the change was made. If the call is still wanted, send it with a new idempotency key.',
 		retryable: false,
 		recovery: { kind: 'external' },
+		details: { meta: AFD_IDEMPOTENCY_KEY_META_KEY },
+	};
+}
+
+/** The answer to a call whose key the store could not reserve (S12): nothing ran, the key is not held. */
+export function storeFailedError(): CommandError {
+	return {
+		code: 'INTERNAL_ERROR',
+		message: 'The idempotency store could not reserve the key',
+		suggestion:
+			'Nothing ran and the key is not held. Repeat the call shortly with the same idempotency key.',
+		retryable: true,
+		recovery: { kind: 'retry', afterMs: 1000 },
 		details: { meta: AFD_IDEMPOTENCY_KEY_META_KEY },
 	};
 }

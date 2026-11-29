@@ -270,12 +270,15 @@ fn behaviour_of(name: &str) -> Behaviour {
     }
 }
 
-/// A store that cancels a call's signal while it reserves (`cancelledDuringReserve`), over the
-/// default store.
+/// A store that cancels a call's signal while it reserves (`cancelledDuringReserve`), or fails
+/// its next reservation (`reserveFails`, S12), over the default store.
 #[derive(Default)]
 struct HarnessStore {
     inner: InMemoryIdempotencyStore,
     cancel_on_reserve: Mutex<Option<CancellationSignal>>,
+    fail_reserve: std::sync::atomic::AtomicBool,
+    /// What the step gave its error hook (`storeErrorReported`).
+    reported: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -286,6 +289,12 @@ impl IdempotencyStore for HarnessStore {
         request: IdempotencyReservation,
         now: i64,
     ) -> Result<IdempotencyReserveOutcome, String> {
+        if self
+            .fail_reserve
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("the store is unavailable".to_string());
+        }
         let cancel = self.cancel_on_reserve.lock().unwrap().take();
         if let Some(signal) = cancel {
             signal.cancel();
@@ -387,7 +396,11 @@ fn step_world(vectors: &Value, with_step: bool) -> World {
                     .with_ttl_ms(options["ttlMs"].as_u64().unwrap())
                     .with_lease_ms(options["leaseMs"].as_u64().unwrap())
                     .with_clock(Arc::new(clock.clone()))
-                    .with_store(Arc::clone(&store) as Arc<dyn IdempotencyStore>),
+                    .with_store(Arc::clone(&store) as Arc<dyn IdempotencyStore>)
+                    .with_on_error({
+                        let store = Arc::clone(&store);
+                        move |error: &str| store.reported.lock().unwrap().push(error.to_owned())
+                    }),
             )
             .unwrap();
     }
@@ -462,6 +475,18 @@ fn check(result: &Value, expect: &Value, at: &str) {
     }
     if let Some(code) = expect.get("code") {
         assert_eq!(&result["error"]["code"], code, "{at}: code: {result}");
+    }
+    if let Some(message) = expect.get("message") {
+        assert_eq!(
+            &result["error"]["message"], message,
+            "{at}: message: {result}"
+        );
+    }
+    if let Some(suggestion) = expect.get("suggestion") {
+        assert_eq!(
+            &result["error"]["suggestion"], suggestion,
+            "{at}: suggestion: {result}"
+        );
     }
     if let Some(retryable) = expect.get("retryable") {
         assert_eq!(
@@ -690,6 +715,12 @@ async fn step_call(vectors: &Value, world: &World, call: &Value) -> Value {
     }
     let name = call["command"].as_str().unwrap();
     let mut context = call_context(vectors, call);
+    if call["reserveFails"] == true {
+        world
+            .store
+            .fail_reserve
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     if call["cancelledDuringReserve"] == true {
         let signal = CancellationSignal::new();
         *world.store.cancel_on_reserve.lock().unwrap() = Some(signal.clone());
@@ -874,6 +905,14 @@ async fn run_step_case(vectors: &Value, world: &World, case: &Value) {
         }
         let result = step_call(vectors, world, call).await;
         check_step_call(&result, call, &format!("{at}, call {index}"));
+        if call["expect"]["storeErrorReported"] == true {
+            let reported = std::mem::take(&mut *world.store.reported.lock().unwrap());
+            assert_eq!(
+                reported,
+                vec!["the store is unavailable".to_owned()],
+                "{at}, call {index}: the store's error reaches the host's hook"
+            );
+        }
     }
     if let Some((gate, first, first_index)) = held.take() {
         gate.release.notify_one();
@@ -1630,4 +1669,79 @@ async fn concurrent_calls_with_one_key_run_the_handler_once() {
         }
     }
     assert_eq!(state.runs(), 1);
+}
+
+/// A store whose `complete` fails: the step gives its error to the host's hook and the handler's
+/// result stands, and a hook that panics changes nothing (S12).
+#[tokio::test]
+async fn a_store_that_fails_to_settle_reports_it_and_the_result_stands() {
+    #[derive(Default)]
+    struct FailingSettle {
+        inner: InMemoryIdempotencyStore,
+    }
+    #[async_trait]
+    impl IdempotencyStore for FailingSettle {
+        async fn reserve(
+            &self,
+            scope: &str,
+            request: IdempotencyReservation,
+            now: i64,
+        ) -> Result<IdempotencyReserveOutcome, String> {
+            self.inner.reserve(scope, request, now).await
+        }
+        async fn complete(
+            &self,
+            _scope: &str,
+            _reservation: &str,
+            _settlement: IdempotencySettlement,
+        ) -> Result<(), String> {
+            Err("store down".to_owned())
+        }
+        async fn release(&self, scope: &str, reservation: &str) -> Result<(), String> {
+            self.inner.release(scope, reservation).await
+        }
+        async fn get(
+            &self,
+            scope: &str,
+            now: i64,
+        ) -> Result<Option<afd::IdempotencyRecord>, String> {
+            self.inner.get(scope, now).await
+        }
+    }
+    for panics in [false, true] {
+        let state = Arc::new(CaseState::default());
+        let registry = CommandRegistry::new();
+        let spec = Spec {
+            name: "order-place",
+            mutation: true,
+            idempotency: Some(IdempotencySupport::Keyed),
+            approval: false,
+            task: false,
+            behaviour: Behaviour::Place,
+        };
+        registry
+            .register_with_schema(define(&spec, &state), schema())
+            .unwrap();
+        let reported = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&reported);
+        registry
+            .set_idempotency(
+                IdempotencyOptions::new()
+                    .with_store(Arc::new(FailingSettle::default()))
+                    .with_on_error(move |error: &str| {
+                        sink.lock().unwrap().push(error.to_owned());
+                        assert!(!panics, "a hook that panics");
+                    }),
+            )
+            .unwrap();
+        let context = CommandContext::new()
+            .with_actor(ActorKind::Agent)
+            .with_idempotency_key("k1");
+        let result = registry
+            .execute("order-place", json!({ "sku": "a" }), Some(context))
+            .await;
+        assert!(result.success, "panics {panics}: {result:?}");
+        assert_eq!(result.data, Some(json!({ "placed": 1 })));
+        assert_eq!(*reported.lock().unwrap(), vec!["store down".to_owned()]);
+    }
 }

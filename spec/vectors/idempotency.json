@@ -1,5 +1,5 @@
 {
-	"description": "Idempotency keys (spec/idempotency.md): what a command declares (D1, D2), the key (K1 to K6), the engine's step (S1 to S11, S13), retrying (R1 to R3) and the journal. Specification-authored. A language listed in `gaps` loads this file, checks that it is still listed, and skips every case with its issue as the reason; TypeScript runs every case.",
+	"description": "Idempotency keys (spec/idempotency.md): what a command declares (D1, D2), the key (K1 to K6), the engine's step (S1 to S13), retrying (R1 to R3) and the journal. Specification-authored. A language listed in `gaps` loads this file, checks that it is still listed, and skips every case with its issue as the reason; TypeScript runs every case.",
 	"gaps": {},
 	"metaKey": "dev.afd/idempotencyKey",
 	"declaration": {
@@ -333,7 +333,8 @@
 				}
 			},
 			"input": "Every command takes { \"sku\": string, \"count\"?: integer } and its schema keeps both members.",
-			"contextFields": "One declared context field, `project`, a string, not required. A call's `context` gives its values."
+			"contextFields": "One declared context field, `project`, a string, not required. A call's `context` gives its values.",
+			"store": "The step's store is the default in-memory one, which the harness can watch. A call with `reserveFails` has the store's `reserve` fail for that call alone, with the error text `the store is unavailable`: it throws, returns an error, or reports a failure, as the language's store interface does (S12). The host's error hook or log is the harness's, so it can see what reached it."
 		},
 		"cases": [
 			{
@@ -1262,6 +1263,48 @@
 						"expect": {
 							"success": false,
 							"code": "COMMAND_CANCELLED"
+						}
+					},
+					{
+						"command": "order-place",
+						"input": {
+							"sku": "a"
+						},
+						"key": "k1",
+						"expect": {
+							"success": true,
+							"data": {
+								"placed": 1
+							},
+							"replay": false
+						}
+					}
+				],
+				"handlerRuns": 1
+			},
+			{
+				"description": "a store that cannot reserve the key fails the call before the handler, and the key is not held",
+				"rule": "S12",
+				"calls": [
+					{
+						"command": "order-place",
+						"input": {
+							"sku": "a"
+						},
+						"key": "k1",
+						"reserveFails": true,
+						"expect": {
+							"success": false,
+							"code": "INTERNAL_ERROR",
+							"retryable": true,
+							"recovery": {
+								"kind": "retry",
+								"afterMs": 1000
+							},
+							"detailsMeta": "dev.afd/idempotencyKey",
+							"message": "The idempotency store could not reserve the key",
+							"suggestion": "Nothing ran and the key is not held. Repeat the call shortly with the same idempotency key.",
+							"storeErrorReported": true
 						}
 					},
 					{

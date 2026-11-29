@@ -103,7 +103,8 @@ pub enum IdempotencySettlement {
 /// them (S13); [`InMemoryIdempotencyStore`] does not.
 ///
 /// An `Err` is the store's own failure. From [`Self::reserve`] it fails the call before its
-/// handler runs; from the others it leaves the reservation to its lease (S7), and the
+/// handler runs, with a retryable `INTERNAL_ERROR` that says nothing ran and the key is not held
+/// (S12); from the others it leaves the reservation to its lease (S7), and the
 /// handler's result still stands.
 #[async_trait]
 pub trait IdempotencyStore: Send + Sync {

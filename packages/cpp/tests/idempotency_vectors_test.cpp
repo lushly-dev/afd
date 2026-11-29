@@ -315,16 +315,23 @@ TEST_CASE("idempotency.json: key.delivery") {
 
 namespace {
 
-/// The harness's store: the default one, with hooks to cancel a call while its key is reserved.
+/// The harness's store: the default one, with hooks to cancel a call while its key is reserved and
+/// to fail a reservation.
 class HarnessStore final : public afd::IdempotencyStore {
 public:
     afd::InMemoryIdempotencyStore inner;
     /// Fired by the next `reserve`, before it reserves (`cancelledDuringReserve`).
     afd::CancellationSource* cancel_on_reserve = nullptr;
+    /// Whether the next `reserve` reports a failure (`reserveFails`, S12).
+    bool fail_reserve = false;
 
     afd::IdempotencyReserveOutcome reserve(const std::string& scope,
                                            const afd::IdempotencyReservationRequest& request,
                                            std::int64_t now) override {
+        if (fail_reserve) {
+            fail_reserve = false;
+            return afd::IdempotencyReserveOutcome::store_failed("the store is unavailable");
+        }
         if (cancel_on_reserve != nullptr) {
             cancel_on_reserve->cancel();
             cancel_on_reserve = nullptr;
@@ -347,6 +354,8 @@ public:
 struct Harness {
     std::shared_ptr<afd::ManualClock> clock = afd::fixed_clock(0);
     std::shared_ptr<HarnessStore> store = std::make_shared<HarnessStore>();
+    /// What reached the registry's `on_error` (`storeErrorReported`).
+    std::vector<std::string> reported;
     std::mutex mutex;
     int starts = 0;
     bool approved = false;
@@ -472,6 +481,7 @@ void build_registry(Harness& h) {
     const Json& setup = step_setup();
     afd::CommandRegistryOptions options{
         .middleware = {approval_step(h)},
+        .on_error = [&h](std::string_view message) { h.reported.emplace_back(message); },
         .clock = h.clock,
         .context_fields = {afd::ContextField{
             .name = "project", .meta = "dev.example/project", .schema = Json{{"type", "string"}}}},
@@ -548,6 +558,12 @@ void check_call(const Json& value, const Json& e, const std::string& where) {
     }
     if (e.contains("code")) {
         CHECK(member(value, {"error", "code"}) == e.at("code"));
+    }
+    if (e.contains("message")) {
+        CHECK(member(value, {"error", "message"}) == e.at("message"));
+    }
+    if (e.contains("suggestion")) {
+        CHECK(member(value, {"error", "suggestion"}) == e.at("suggestion"));
     }
     if (e.contains("retryable")) {
         CHECK(member(value, {"error", "retryable"}) == e.at("retryable"));
@@ -731,6 +747,9 @@ TEST_CASE("idempotency.json: step") {
                 // The handler returns just past the call's deadline (spec/vectors/README.md).
                 h.outlive_to = h.clock->wall_ms() + spec.at("timeoutMs").get<std::int64_t>() + 1;
             }
+            if (spec.value("reserveFails", false)) {
+                h.store->fail_reserve = true;
+            }
             if (spec.value("cancelledDuringReserve", false)) {
                 afd::CancellationSource cancellation;
                 h.store->cancel_on_reserve = &cancellation;
@@ -738,6 +757,10 @@ TEST_CASE("idempotency.json: step") {
                 continue;
             }
             check_call(call(spec, nullptr), spec.at("expect"), where);
+            if (spec.at("expect").value("storeErrorReported", false)) {
+                CHECK(h.reported == std::vector<std::string>{"the store is unavailable"});
+                h.reported.clear();
+            }
         }
 #if AFD_ENABLE_THREADS
         if (held.joinable()) {

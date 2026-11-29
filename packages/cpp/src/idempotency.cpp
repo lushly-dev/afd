@@ -247,6 +247,16 @@ CommandError input_not_canonical_error(std::string_view command) {
                          {"reason", "input-not-canonical"}}});
 }
 
+CommandError idempotency_store_failed_error() {
+    return create_error(
+        error_codes::INTERNAL_ERROR, "The idempotency store could not reserve the key",
+        {.suggestion = "Nothing ran and the key is not held. Repeat the call shortly with the "
+                       "same idempotency key.",
+         .retryable = true,
+         .recovery = Recovery{.kind = RecoveryKind::retry, .after_ms = 1000},
+         .details = idempotency_meta_details()});
+}
+
 CommandError internal_principal_error() {
     return create_error(
         error_codes::INTERNAL_ERROR, "Internal error",
@@ -398,16 +408,32 @@ CommandResult run_idempotency_step(const std::optional<PreparedIdempotencyCall>&
     if (call->timeout_ms) {
         lease_from = run.started_at + static_cast<std::int64_t>(std::ceil(*call->timeout_ms));
     }
-    IdempotencyReserveOutcome outcome =
-        run.step.store->reserve(*scope,
-                                {.digest = call->digest,
-                                 .reserved_at = now,
-                                 .expires_at = now + run.step.ttl_ms,
-                                 .lease_ends_at = lease_from + run.step.lease_ms},
-                                now);
+    const IdempotencyReservationRequest request{.digest = call->digest,
+                                                .reserved_at = now,
+                                                .expires_at = now + run.step.ttl_ms,
+                                                .lease_ends_at = lease_from + run.step.lease_ms};
+    IdempotencyReserveOutcome outcome;
+#if AFD_HAS_EXCEPTIONS
+    try {
+        outcome = run.step.store->reserve(*scope, request, now);
+    } catch (const std::exception& error) {
+        outcome = IdempotencyReserveOutcome::store_failed(error.what());
+    } catch (...) {
+        outcome =
+            IdempotencyReserveOutcome::store_failed("unknown exception from the idempotency store");
+    }
+#else
+    outcome = run.step.store->reserve(*scope, request, now);
+#endif
+    if (!outcome.reserved && outcome.failure) {
+        // The store could not reserve the key (S12): nothing ran and the key is not held.
+        run.report_error(*outcome.failure);
+        return failure(idempotency_store_failed_error());
+    }
     if (!outcome.reserved) {
         if (!outcome.record) {
-            // A store that reports neither: nobody can say what holds the key.
+            // A store that reports the key held but not by what: something may hold it, so this
+            // is not a failure to reserve (S12), and nobody can say what holds it.
             return failure(idempotency_outcome_unknown_error());
         }
         return idempotency_answer_for(*outcome.record, call->digest, now);

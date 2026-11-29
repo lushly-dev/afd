@@ -26,6 +26,8 @@ the pull request's number.
 
   - **Python** ([#2955](https://github.com/lushly-dev/afd/issues/2955)): merged in #3060. Every case of `spec/vectors/idempotency.json` runs in `python/tests/test_idempotency_vectors.py` (the `continues`, `waits` and `drops` engines' S7 cases skipped as another engine's), and Python has left the file's `gaps`; `python/tests/test_idempotency_engine.py` has the proposal's exit criteria. The todo Python backend declares its nine mutations and serves the step, and its `tests/test_surface.py` finds none undeclared. As the last of the three, it also names `dev.afd/idempotencyKey` in `spec/meta-tools.json`'s `meta` description (and in each language's copy), empties the vectors' `gaps`, and states the shared spec text for all four languages.
 
+- **A failed reservation** ([#3063](https://github.com/lushly-dev/afd/issues/3063)): merged in #3274. S12 names the answer to a store that cannot reserve a key: `INTERNAL_ERROR`, `retryable: true`, `recovery: { kind: "retry", afterMs: 1000 }`, `details.meta`, and a suggestion that nothing ran and the key is not held. The vectors pin it (`reserveFails`), and all four languages answer it. C++'s `IdempotencyReserveOutcome` gained `failure` and `store_failed()`, so a store in a build without exceptions can report one, and Rust's `IdempotencyOptions` gained `with_on_error` for the store's own errors. A store that reports the key held without its record gets `OUTCOME_UNKNOWN` (TypeScript, Python, C++; Rust's type cannot say it).
+
 ## Follow-ups not yet issues
 
 - The todo example's scenarios have jobs 4 and 8 (`backends/typescript/scenarios/10-*` and `11-*`);
@@ -44,6 +46,9 @@ the pull request's number.
 - A lost reservation answers with the existing `OUTCOME_UNKNOWN`, which `spec/error-codes.md`
   lists as transport-specific and not in the shared catalog. It joins the new `idempotency`
   profile with the first implementation. Do not add a third new code.
+- A store's failure to reserve is the core `INTERNAL_ERROR`, retryable, never a new code and never
+  the handler-threw `COMMAND_EXECUTION_ERROR` (S12): the step catches it around `reserve` alone,
+  reports the store's error to the host's hook or log, and the handler never runs.
 - Umbel's and Factory Gateway's keys travel in command input and stay as they are (I5).
 - TypeScript's engine keeps a call's chain running after it answers `TIMEOUT` (S7, `continues`):
   the reservation stays live and is settled when the handler returns. The step reads the server's

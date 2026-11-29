@@ -131,12 +131,25 @@ struct IdempotencyReservationRequest {
     std::int64_t lease_ends_at = 0;
 };
 
-/// What `IdempotencyStore::reserve` did: reserved the key (`reservation` is the new identity), or
-/// found it held (`record` is what holds it).
+/// What `IdempotencyStore::reserve` did: reserved the key (`reservation` is the new identity),
+/// found it held (`record` is what holds it), or could not reserve it (`failure` says why).
 struct IdempotencyReserveOutcome {
     bool reserved = false;
     std::string reservation;
     std::optional<IdempotencyRecord> record;
+    /// Set, with `reserved` false, when the store could not reserve the key and holds nothing
+    /// for it (S12): the call fails with `idempotency_store_failed_error()` before its handler
+    /// runs, and this text goes to `CommandRegistryOptions::on_error`. A store that reports
+    /// neither a reservation, a record nor a failure gets `OUTCOME_UNKNOWN`.
+    std::optional<std::string> failure;
+
+    /// The outcome of a reservation the store could not make, `what` saying why.
+    [[nodiscard]] static IdempotencyReserveOutcome store_failed(std::string what) {
+        return {.reserved = false,
+                .reservation = {},
+                .record = std::nullopt,
+                .failure = std::move(what)};
+    }
 };
 
 /// How a reservation is settled: with the result to keep, or, without one, as never settled (S6).
@@ -146,9 +159,11 @@ struct IdempotencySettlement {
 
 /// The store of the idempotency step (S12). Each method is atomic for its scope and safe to call
 /// from several threads. A store several processes share gives the step's promise across them
-/// (S13); the default does not. A store may throw in builds with exceptions: a throw from
-/// `reserve` fails the call as a handler's does, and one from `complete` or `release` goes to
-/// `CommandRegistryOptions::on_error` while the handler's result stands.
+/// (S13); the default does not. A store that cannot reserve a key returns
+/// `IdempotencyReserveOutcome::store_failed`, or throws in builds with exceptions: either way the
+/// call fails with `idempotency_store_failed_error()` before its handler runs, and the failure's
+/// text goes to `CommandRegistryOptions::on_error` (S12). A throw from `complete` or `release`
+/// goes there too, while the handler's result stands.
 class IdempotencyStore {
 public:
     virtual ~IdempotencyStore() = default;
@@ -234,5 +249,8 @@ CommandError idempotency_key_reused_error();
 CommandError idempotency_in_progress_error();
 /// `OUTCOME_UNKNOWN` from the step (S6, S7): nobody can say whether the earlier call was applied.
 CommandError idempotency_outcome_unknown_error();
+/// The retryable `INTERNAL_ERROR` for a call whose key the store could not reserve (S12): nothing
+/// ran and the key is not held, so the call may be repeated with the same key.
+CommandError idempotency_store_failed_error();
 
 } // namespace afd
