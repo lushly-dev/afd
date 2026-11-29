@@ -8,7 +8,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Active. Proposed and implemented together on 2026-11-17 for Loam's phase 5, step 0c: TypeScript and Rust. Python and C++ parity is [#1466](https://github.com/lushly-dev/afd/issues/1466). Progress in [STATUS.md](./STATUS.md) |
-| Author | jasfalk (drafted with Claude) |
+| Author | The owner (drafted with Claude) |
 | Origin | Loam's [phase 5 specification](../../../../endpoints/loam/docs/phases/5-copilot/spec.md), section 7.2 ("AFD's part"), section 12 and threat T6; decisions D146 (route (a), the owner's answer to Q1) and D150 (the display rules come to AFD, the owner's answer to Q7) |
 | Spec | [`spec/command-metadata.md`](../../../../spec/command-metadata.md): [Approval evidence from an approver client](../../../../spec/approvals.md#approval-evidence-from-an-approver-client) and [Approval display](../../../../spec/approvals.md#approval-display) |
 | Packages | `spec/`, `@lushly-dev/afd-core` (display rules), `@lushly-dev/afd-server` (the carrier), the `afd` crate (both) |

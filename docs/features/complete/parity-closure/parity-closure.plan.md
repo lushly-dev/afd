@@ -9,7 +9,7 @@
 | Field | Value |
 |---|---|
 | Status | Active: accepted 2026-09-27, with every recommendation (D1–D8) |
-| Author | jasfalk |
+| Author | The owner |
 | Updated | 2026-11-13 (lifecycle reconciliation; dated wave snapshots retained) |
 | Tracks | [`docs/language-parity.md`](../../../language-parity.md) |
 | Supersedes | The name-only [Python parity plan](../python-parity/python-parity.plan.md) (see [Tracking](#tracking)). The Rust parity plan is marked complete in #289. |

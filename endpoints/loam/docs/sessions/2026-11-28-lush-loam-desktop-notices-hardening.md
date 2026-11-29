@@ -30,10 +30,10 @@ Left open: the check covers each record's own output folder, not the copies the 
 record is written), so a partial rebuild out of CI's order could still ship older bytes than
 the records describe. CI always runs the full chain, so this was not taken further.
 
-Verified 2026-11-28 on Windows (Hero): the notices unit test 13/13 under the desktop and macOS
-configs, web's `module-record.test.ts` 3/3 (one drives the plugin's `writeBundle`), the
+Verified 2026-11-28 on the Windows machine: the notices unit test 13/13 under the desktop and
+macOS configs, web's `module-record.test.ts` 3/3 (one drives the plugin's `writeBundle`), the
 desktop, web and copilot typechecks, and `build:notices` from freshly built web and copilot
-records. A byte appended to the shell's
-`dist/index.html` made `build:notices` refuse ("has changed since the record was written"); a
-rebuild made it pass. The installers suite was not run here: it needs built installers, and no
-7-Zip is installed on Hero, so the NSIS path is unexercised until a build stages a `.exe`.
+records. A byte appended to the shell's `dist/index.html` made `build:notices` refuse ("has
+changed since the record was written"); a rebuild made it pass. The installers suite was not run
+here: it needs built installers, and no 7-Zip is installed on the Windows machine, so the NSIS
+path is unexercised until a build stages a `.exe`.

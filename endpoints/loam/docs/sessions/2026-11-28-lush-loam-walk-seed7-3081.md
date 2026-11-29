@@ -57,11 +57,11 @@ no mark when its person signs in again (#3081)", takes the walk's path through t
 failed with the walk's own refusal and suggestion.
 
 Failure rates, `test:walk`'s seed 7 with Chromium's CPU throttled 4x through CDP (as in #3074's
-session), three runs at a time on Hero, 2026-11-28. "Forced" runs skip step 102's draw, an
-uncommitted switch used only to measure, which puts the walk on the shifted path; a later fork still
-decides whether a run reaches the failing order. Completed runs only:
+session), three runs at a time on the Windows machine, 2026-11-28. "Forced" runs skip step 102's
+draw, an uncommitted switch used only to measure, which puts the walk on the shifted path; a later
+fork still decides whether a run reaches the failing order. Completed runs only:
 
-| Seed 7, 4x throttled, on Hero | Runs | Failed | Reached the failing order |
+| Seed 7, 4x throttled, on the Windows machine | Runs | Failed | Reached the failing order |
 | --- | --- | --- | --- |
 | Before the fix, `main` at `51034aa6b` | 16 | 1 | 1, which failed |
 | Before the fix, forced | 6 | 1 | 1, which failed |
@@ -80,8 +80,9 @@ Budgets (`pnpm budget`, 2026-11-28): `late-editor` 17,514 to 17,548 of 18,000 an
 
 Not done:
 
-- The session image: no run in a container from `loam-os-session:2898`. Hero's process-launch
-  failures (0xC0000142) came only when the session itself was restarted, so the runs stayed on Hero.
+- The session image: no run in a container from `loam-os-session:2898`. The Windows machine's
+  process-launch failures (0xC0000142) came only when the session itself was restarted, so the runs
+  stayed on the Windows machine.
 - `provider` mode: [#3087](https://github.com/lushly-dev/afd/issues/3087), raised by both reviews; the `provider` unit pins that this fix leaves it alone.
 - A narrow window, traced by the focused review and not run: just after a change of person, before
   the chrome marks a shared editor's draft again, the person's own `editor-close` closes its tab with

@@ -28,7 +28,7 @@ This plan tracks Python name parity only. Behavioral gaps are tracked in the cro
 | Field | Value |
 |---|---|
 | Status | Active |
-| Author | jasfalk |
+| Author | The owner |
 | Updated | 2026-11-13 (status ledger added; historical measurements retained) |
 | Package | `python/src/afd` |
 | Source Of Truth | `uv run --project alfred alfred --workspace . parity --path .` for names; [`docs/language-parity.md`](../../../language-parity.md) for behavior |

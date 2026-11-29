@@ -1,16 +1,17 @@
 # Disk hygiene for development machines
 
-> **Goal:** Random, the MacBook Air, Hero and any contributor's machine stop filling up with
-> worktrees, build output and tool caches, and nobody has to start a cleanup agent by hand.
+> **Goal:** The always-on Mac, the laptop, the Windows machine and any contributor's machine stop
+> filling up with worktrees, build output and tool caches, and nobody has to start a cleanup agent
+> by hand.
 
 | Field | Value |
 | --- | --- |
 | Status | Active since 2026-11-20. Progress in [STATUS.md](./STATUS.md) |
 | Epic | [#1684](https://github.com/lushly-dev/afd/issues/1684) |
-| Author | jasfalk (drafted with Claude Code: Opus 5.5, reviewed by Fable 5.2) |
-| Origin | A Lushly session on 2026-11-20, after the Air's external drive filled in ten days |
+| Author | The owner (drafted with Claude Code: Opus 5.5, reviewed by Fable 5.2) |
+| Origin | A Lushly session on 2026-11-20, after the laptop's external drive filled in ten days |
 | Packages | `endpoints/botcore` (the `disk-*` commands and the `disk-hygiene` skill); adoption in this repository and in [lushly-dev/lushly#2697](https://github.com/lushly-dev/lushly/issues/2697) |
-| Machines | Random (Mac mini), MacBook Air, Hero (Windows x64), contributors |
+| Machines | The always-on Mac (Mac mini), the laptop, the Windows machine (Windows x64), contributors |
 
 ## The problem
 
@@ -18,7 +19,7 @@ Parallel agent sessions each get a git worktree, build in it and leave it behind
 output, test output and tool caches pile up until a drive fills. Until now a cleanup agent was
 started by hand, about once a day, after a drive was already full.
 
-Measured on the MacBook Air on 2026-11-20 (GiB, as `df` and `du` report them):
+Measured on the laptop on 2026-11-20 (GiB, as `df` and `du` report them):
 
 | Location | Before Wave 0 | What it is |
 | --- | --- | --- |
@@ -31,22 +32,23 @@ Measured on the MacBook Air on 2026-11-20 (GiB, as `df` and `du` report them):
 | `~/dev` | 47 Lushly worktrees | Up from 30 twelve hours earlier. T3 Code creates new worktrees here |
 
 Wave 0 deleted the Rust `target/` folders of 18 idle afd worktrees and freed 525 GiB:
-`/Volumes/Dev` went from 53 to 578 GiB free. Random has the same layout with more room (42 GiB
-free internally, 490 GiB on its Dev volume on 2026-11-20).
+`/Volumes/Dev` went from 53 to 578 GiB free. The always-on Mac has the same layout with more room
+(42 GiB free internally, 490 GiB on its Dev volume on 2026-11-20).
 
 ### Why it happens
 
-1. **T3 Code's own worktree cleanup is mostly off.** T3 Code creates a worktree per thread and
-   has a storage cleanup that removes them (see [Who removes what](#who-removes-what)). Every rule
-   is off by default. On 2026-11-20 the Air had only "remove when the thread is deleted" on, and
-   Random had nothing on. Lushly's `end-session` deliberately leaves the worktree to the harness,
-   so nothing else removes it either.
+1. **T3 Code's own worktree cleanup is mostly off.** T3 Code creates a worktree per thread and has
+   a storage cleanup that removes them (see [Who removes what](#who-removes-what)). Every rule is
+   off by default. On 2026-11-20 the laptop had only "remove when the thread is deleted" on, and
+   the always-on Mac had nothing on. Lushly's `end-session` deliberately leaves the worktree to
+   the harness, so nothing else removes it either.
 2. **Idle worktrees keep their Rust output.** This repository already limits Rust output:
    `.cargo/config.toml` turns off incremental builds and `pnpm rust:sweep` evicts stale builds. The
    sweep only runs inside `pnpm verify`, so a worktree nobody returns to keeps everything it built.
-3. **The machines are set up differently.** Random's Cargo config sends build output to
-   `/Volumes/Dev/cargo-build/<hash of the worktree path>`. The Air has no such setting, so output
-   lands inside each worktree. Nothing removes Random's per-path folders when their worktree goes.
+3. **The machines are set up differently.** The always-on Mac's Cargo config sends build output to
+   `/Volumes/Dev/cargo-build/<hash of the worktree path>`. The laptop has no such setting, so
+   output lands inside each worktree. Nothing removes the always-on Mac's per-path folders when
+   their worktree goes.
 4. **The cleanup agent kept what it should delete.** It archived whole worktrees, build output
    included, before removing them. That moved the problem from one disk to the other, and cost
    tokens and supervision on every run.
@@ -85,8 +87,8 @@ a script should not decide.
 
 ## Goals
 
-- No drive on Random, the Air or Hero fills up with development leftovers, and nobody has to
-  start a cleanup agent.
+- No drive on the always-on Mac, the laptop or the Windows machine fills up with development
+  leftovers, and nobody has to start a cleanup agent.
 - Nothing that cannot be rebuilt or restored is deleted automatically. When unsure, report and
   leave the files alone.
 - One tool for macOS, Windows and Linux, shipped with botcore, installed by one setup command,
@@ -308,7 +310,7 @@ max_age_days = 7
 max_gb = 60
 
 [[aged]]
-path = "/Volumes/Dev/cargo-build/*"   # Random's per-worktree Cargo output
+path = "/Volumes/Dev/cargo-build/*"   # the always-on Mac's per-worktree Cargo output
 max_age_days = 7
 ```
 
@@ -402,7 +404,7 @@ Platform traps the implementation must handle and test:
 
 | Phase | Scope | Issues |
 | --- | --- | --- |
-| 0. Relief and facts | Free the Air; T3 Code's cleanup behavior; Hero's layout; pnpm prune; the archives; T3 Code settings on each machine | [#1685](https://github.com/lushly-dev/afd/issues/1685), [#1686](https://github.com/lushly-dev/afd/issues/1686), [#1687](https://github.com/lushly-dev/afd/issues/1687) |
+| 0. Relief and facts | Free the laptop; T3 Code's cleanup behavior; the Windows machine's layout; pnpm prune; the archives; T3 Code settings on each machine | [#1685](https://github.com/lushly-dev/afd/issues/1685), [#1686](https://github.com/lushly-dev/afd/issues/1686), [#1687](https://github.com/lushly-dev/afd/issues/1687) |
 | 1. Report and the safe tiers | Discovery, idle signals, config, `disk-report`, `disk-reclaim` tiers 0 and 1 | [#1688](https://github.com/lushly-dev/afd/issues/1688), [#1689](https://github.com/lushly-dev/afd/issues/1689) |
 | 2. Schedule, skill and rollout | `disk-setup`, `disk-status`, schedulers, low-space behavior, the skill, adoption here and in Lushly, release, rollout to three machines | [#1690](https://github.com/lushly-dev/afd/issues/1690), [#1691](https://github.com/lushly-dev/afd/issues/1691), [#1692](https://github.com/lushly-dev/afd/issues/1692), [#1693](https://github.com/lushly-dev/afd/issues/1693), [lushly#2697](https://github.com/lushly-dev/lushly/issues/2697) |
 | 3. Removing finished worktrees | Tier 2 for worktrees T3 Code does not manage, `disk-keep`, `disk-restore` | [#1694](https://github.com/lushly-dev/afd/issues/1694) |

@@ -429,8 +429,8 @@
 		{
 			"file": "endpoints/loam/docs/STATUS.archive-2026-11-sessions-4.md",
 			"startsWith": "| 2026-11-15 | Handoff, coordi",
-			"length": 1953,
-			"sha256": "b3d1750590ab1aa0a24726bfc4af8c239291a22f063f774e31d24714dfe44311",
+			"length": 1952,
+			"sha256": "0bdec6a013ac24e9f9f25749a5cabcd8db0ee5617277257be7cea316193416c8",
 			"reason": "One session-log entry from before the limit came down to 1,500, frozen at this revision; new entries go in an area table and stay within the limit"
 		},
 		{

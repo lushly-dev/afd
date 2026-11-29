@@ -8,7 +8,7 @@
 | Field | Value |
 |---|---|
 | Status | Complete 2026-11-22 (approved 2026-11-01 under the owner's delegation of 2026-10-31; D47, [#583](https://github.com/lushly-dev/afd/pull/583)). Steps 0 to 5 are done across Rust, TypeScript, Python, C++ and `spec/vectors/mcp-resources.json`. Evidence is in [STATUS.md](STATUS.md) |
-| Author | jasfalk (drafted with Claude) |
+| Author | The owner (drafted with Claude) |
 | Requested by | [Umbel](../../../../endpoints/umbel/docs/STATUS.md), decision [D47](../../../../endpoints/umbel/docs/decisions.md) and step 0a of its [phase 1 plan](../../../../endpoints/umbel/docs/phases/1-plugin-contract/spec.md#step-0-afd-first); [Loam](../../../../endpoints/loam/docs/architecture.md#afd-prerequisites), which needs `ui://` resources and MCP Apps' `_meta.ui.resourceUri` from the same mechanism. Under Umbel's D25 it lands in AFD, spec first, for every language |
 | Packages | `spec/`, `packages/server`, `python/`, `packages/rust`, `packages/cpp` (with the todo backends) |
 | Related | [Skill Knowledge Layer](../../proposed/skill-knowledge-layer/skill-knowledge-layer.proposal.md) (reconciled below); [Hybrid tool strategy](../hybrid-tool-strategy/hybrid-tool-strategy.proposal.md), whose shape this follows; [MCP 2026-07-28 upgrade](../mcp-2026-07-28/proposal.md); [MCP authorization](../mcp-authorization/mcp-authorization.proposal.md), which per-caller resources wait for; [Language parity](../../../language-parity.md) item D2 (C++ `afd::mcp_stdio`, [#341](https://github.com/lushly-dev/afd/issues/341)) |

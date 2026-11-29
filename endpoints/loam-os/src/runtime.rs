@@ -21,8 +21,8 @@ mod measure;
 /// name per line, or one JSON document of disk use.
 const MAX_OUTPUT_BYTES: u64 = 4 << 20;
 
-/// The least time `disk` gets: `system df` reads every image, container and volume, and took
-/// 23.5 s cold and 6.3 s warm on Hero's Docker 29.9.3 (2026-11-27), past the 5 s default.
+/// The least time `disk` gets: `system df` reads every image, container and volume, and took 23.5 s
+/// cold and 6.3 s warm on the Windows machine's Docker 29.9.3 (2026-11-27), past the 5 s default.
 const DISK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The shared memory a machine gets: Chromium needs more than the runtime's 64 MB default (the

@@ -8,5 +8,5 @@
 		"lushly-dev/afd": "rebase",
 		"lushly-dev/lushly": "rebase"
 	},
-	"githubApp": { "appId": 5777732, "installationId": 182417554 }
+	"githubApp": { "appId": 0, "installationId": 0 }
 }

@@ -48,15 +48,15 @@ too, and its minimal case did in 4 of 6 runs) and the adopted group ahead of a d
 
 Failure rates, `test:walk`'s seeds 77, 7 and 5 (2026-11-28):
 
-At Hero's own pace neither place reproduced it: before the fix, 3 runs of the three seeds and 6
-more of seed 77 passed on Hero, and 10 of the three passed in a container from
-`loam-os-session:2898` (amd64, Docker Desktop on Hero). With Chromium's CPU throttled 4x, standing
-in for the lane host's pace, it did. The rows below count completed runs only, leaving out the
-runs stopped to rebuild.
+At the Windows machine's own pace neither place reproduced it: before the fix, 3 runs of the three
+seeds and 6 more of seed 77 passed on the Windows machine, and 10 of the three passed in a container
+from `loam-os-session:2898` (amd64, Docker Desktop on the Windows machine). With Chromium's CPU
+throttled 4x, standing in for the lane host's pace, it did. The rows below count completed runs
+only, leaving out the runs stopped to rebuild.
 
 | Where, 4x throttled | Seed 77 before | Seed 77 after | Seed 5 after the walk's fix | Seed 7 after |
 | --- | --- | --- | --- | --- |
-| Hero (Windows) | failed 5 of 6, each at step 69 | passed 5 of 5 | passed 5 of 5 | failed 1 of 6 |
+| The Windows machine | failed 5 of 6, each at step 69 | passed 5 of 5 | passed 5 of 5 | failed 1 of 6 |
 | The container (Linux) | failed 6 of 6, each at step 69 | passed 7 of 7 | passed 6 of 6 | passed 7 of 7 |
 
 Seed 5's floor failed once in 3 runs after the product fix and before the walk's fix, and passed
@@ -76,8 +76,10 @@ makes no new random draw, so every seed's steps are as they were.
 Budgets, under D115: `editorMinified` 37,000 to 37,800 (37,571) and `editorMoveMinified` 6,400 to
 7,100 (6,772), recorded in `budget.mjs` and the documents specification's deviation 7.
 
-Verified on 2026-11-28 on Hero: `pnpm verify` passed all 19 of its steps on `3704715ee`, among them
-`test:browser`, `test:walk` (all 15 seeds), `test:firefox`, `budget` and `test:mounted`.
+Verified on 2026-11-28 on the Windows machine: `pnpm verify` passed all 19 of its steps on
+`3704715ee`, among them `test:browser`, `test:walk` (all 15 seeds), `test:firefox`, `budget` and
+`test:mounted`.
 
 Not done: the issue's acceptance, ten full `test:walk` runs in a row in the session image on
-`random`, was not run; this session ran on Hero, in a container from `loam-os-session:2898` (amd64).
+the lane host, was not run; this session ran on the Windows machine, in a container from
+`loam-os-session:2898` (amd64).

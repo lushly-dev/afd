@@ -2,7 +2,10 @@
 import json, os, subprocess, sys, time
 ROOT = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=os.path.dirname(os.path.abspath(__file__)),
                       capture_output=True, text=True, check=True).stdout.strip()
-ENV = dict(os.environ, FACTORY_GATEWAY_URL=os.environ.get('FACTORY_GATEWAY_URL', 'http://100.82.142.64:8787'), FACTORY_GATEWAY_ROUTE='owner',
+if not os.environ.get('FACTORY_GATEWAY_URL'):
+    sys.exit('Set FACTORY_GATEWAY_URL to the gateway\'s http://<address>:<port>; the runbook\'s '
+             '"Where callers keep the address" says where it lives.')
+ENV = dict(os.environ, FACTORY_GATEWAY_ROUTE='owner',
            FACTORY_GATEWAY_TOKEN_FILE=os.path.expanduser('~/.config/factory-gateway/owner.token'))
 BIN = None
 def _bin():

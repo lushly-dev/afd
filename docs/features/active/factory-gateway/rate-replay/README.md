@@ -1,7 +1,7 @@
 # G0's rate-limit replay
 
 These scripts answer the proposal's G0 question of whether the App's installation rate limit
-carries a fleet day's reads. They ran once, on 2026-11-23, on `random`. The findings are in
+carries a fleet day's reads. They ran once, on 2026-11-23, on the gateway host. The findings are in
 [STATUS.md](../STATUS.md) under "Rate limit, settled 2026-11-23". REST was measured during the
 replay. GraphQL was computed during it and read live after the gateway's update the same hour.
 `results.json` holds the replays' results and each day's priced demand. It contains no transcript data.
@@ -13,7 +13,8 @@ replay. GraphQL was computed during it and read live after the gateway's update 
 | `replay.py` | Replays one hour of `demand.py`'s output through the deployed gateway with four callers. It reads the App's REST budget from `gateway-status` before and after |
 | `gw.py` | Calls the gateway's owner route through its CLI, as the [runbook](../../../../operations/factory-gateway.md#check-it) does |
 
-To run them again, from the repository root on `random`:
+To run them again, from the repository root on the gateway host, with
+`FACTORY_GATEWAY_URL` set ([where callers keep it](../../../../operations/factory-gateway.md#where-callers-keep-the-address)):
 
 ```bash
 D=docs/features/active/factory-gateway/rate-replay

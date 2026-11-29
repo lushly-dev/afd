@@ -7,10 +7,10 @@
 `UMBEL_TEST_CRASH_AT=<point>` makes `umbel-store-embedded`'s `testkit` crash point call
 `std::process::abort()` (`src/memory/points.rs`), in children that `memory_keyfile.rs`,
 `memory_backup.rs` and `memory_machine_backup.rs` start from the test binary. Where a container
-allows unlimited cores and the kernel's `core_pattern` is `core` (Colima on `random`, so the Loam
-OS session image there), each abort wrote a `core` file into the crate folder, Cargo's working
-directory for integration tests. `pnpm verify` then wrote no record, because the checkout had
-changed.
+allows unlimited cores and the kernel's `core_pattern` is `core` (Colima on the always-on Mac, so
+the Loam OS session image there), each abort wrote a `core` file into the crate folder, Cargo's
+working directory for integration tests. `pnpm verify` then wrote no record, because the checkout
+had changed.
 
 The fix, on every host: `umbel-process` gains `disable_core_dumps()`, a safe function that lowers
 the soft `RLIMIT_CORE` to 0 (its Unix module already holds Umbel's process FFI; a no-op elsewhere),
@@ -24,17 +24,18 @@ instead of hiding behind the directory. No other test in the repository aborts a
 on purpose: the component fixture's `probe-trap` is a WebAssembly trap, and the C++ fuzzers abort
 only on a real bug.
 
-Verified on Hero, 2026-11-27, in a container from the session image built from this branch's
-container file (unchanged from `main`), started with `--ulimit core=-1` and the Docker VM's
-`core_pattern` set to `core` for each run, then restored (Docker Desktop's defaults, a limit of 0
-and a pipe, hide the bug). On `main` at `acbe384de`, `cargo test -p umbel-store-embedded --test
-it memory_` passed 71 and left `?? endpoints/umbel/store-embedded/core` (4 MB). With the fix,
-`cargo test --no-fail-fast --locked -p umbel-store -p umbel-store-embedded -p umbel-process`
+Verified on the Windows machine, 2026-11-27, in a container from the session image built from this
+branch's container file (unchanged from `main`), started with `--ulimit core=-1` and the Docker
+VM's `core_pattern` set to `core` for each run, then restored (Docker Desktop's defaults, a limit
+of 0 and a pipe, hide the bug). On `main` at `acbe384de`, `cargo test -p umbel-store-embedded
+--test it memory_` passed 71 and left `?? endpoints/umbel/store-embedded/core` (4 MB). With the
+fix, `cargo test --no-fail-fast --locked -p umbel-store -p umbel-store-embedded -p umbel-process`
 passed (5, 52, 43, 28 and 160 on the first form; on the final form 159 of 160, the one failure
-`memory_keyfile.rs:153`'s `forget: Busy` under load, [#2728](https://github.com/lushly-dev/afd/issues/2728),
-which then passed 5 of 5 alone), `git status --porcelain --untracked-files=all` was empty and no
-`core` file was anywhere in the container. With the rlimit call removed, 7 crash tests failed on
-the new assertion, and the checkout stayed clean.
+`memory_keyfile.rs:153`'s `forget: Busy` under load,
+[#2728](https://github.com/lushly-dev/afd/issues/2728), which then passed 5 of 5 alone),
+`git status --porcelain --untracked-files=all` was empty and no `core` file was anywhere in the
+container. With the rlimit call removed, 7 crash tests failed on the new assertion, and the
+checkout stayed clean.
 
 Not done here: the issue's second check, a full `pnpm verify --all` in the image that writes its
-record, which needs a run of about two hours on `random`; #2898 stays open for it.
+record, which needs a run of about two hours on the always-on Mac; #2898 stays open for it.

@@ -4,13 +4,13 @@
 //! virtual machine when it has one, [`Runtime::disk_usage`]), which `HOST_FULL` and `host-status`
 //! use, and what carries the host's label, by name, which says what a destroy frees.
 //!
-//! The runtime's own measure (`docker system df`) took 23.5 s cold and 6.3 s warm on Hero, and a
-//! compiled plugin's call has a 25 s deadline (Umbel's `DEFAULT_COMPILED_TIMEOUT_MS`), past which
-//! the caller is answered `OUTCOME_UNKNOWN`, which is not retryable. So no call waits on it for
-//! long: a measure younger than [`FRESH`] is used as it is; an older one is taken again on a
-//! thread of its own, and a call waits for it at most its wait, then goes on with the last
-//! measure it has, or none. The measure that finishes after its caller gave up is kept for the
-//! next call.
+//! The runtime's own measure (`docker system df`) took 23.5 s cold and 6.3 s warm on the Windows
+//! machine, and a compiled plugin's call has a 25 s deadline (Umbel's
+//! `DEFAULT_COMPILED_TIMEOUT_MS`), past which the caller is answered `OUTCOME_UNKNOWN`, which is
+//! not retryable. So no call waits on it for long: a measure younger than [`FRESH`] is used as it
+//! is; an older one is taken again on a thread of its own, and a call waits for it at most its
+//! wait, then goes on with the last measure it has, or none. The measure that finishes after its
+//! caller gave up is kept for the next call.
 
 use std::io::Write as _;
 use std::sync::{Arc, Condvar, Mutex};

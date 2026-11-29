@@ -18,10 +18,10 @@ revision, so no event is projected. A workspace with no policies installs none o
 Windows-only `unused_mut` in `workspace_backup.rs` that failed clippy on Windows is allowed
 there.
 
-Verified on Hero (Windows 11) on 2026-11-27, with `TMP` and `TEMP` at `C:\Users\falki\.tmp-hero`:
-`cargo test --locked -p umbel --test it journal_required` (14 passed), `cargo test --locked -p
-umbel --lib journal_policy` (5 passed), and `cargo clippy --locked -p umbel -p umbel-sdk
---all-targets -- -D warnings` clean. The full `pnpm verify` result is in the pull request.
+Verified on the Windows machine (Windows 11) on 2026-11-27, with `TMP` and `TEMP` at
+`%USERPROFILE%\.tmp-<host>`: `cargo test --locked -p umbel --test it journal_required` (14 passed),
+`cargo test --locked -p umbel --lib journal_policy` (5 passed), and `cargo clippy --locked -p
+umbel -p umbel-sdk --all-targets -- -D warnings` clean. The full `pnpm verify` result is in the pull request.
 
 The first review (Opus 5.5 and GPT-6.2 Astra, both high) found the write-ahead file's directory
 never synced once the open had made the file, a torn last line swallowing the next record, a

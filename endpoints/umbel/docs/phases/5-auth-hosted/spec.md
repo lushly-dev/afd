@@ -1477,9 +1477,9 @@ In hosted modes there are four limits. Counters are shared (10.2), and operators
 requests waiting in one process are decided in arrival order, up to 256 in one `BEGIN IMMEDIATE`
 transaction of the shared store, each seeing the ones counted before it, so concurrent requests
 share commits instead of taking one turn each. Every decision is still made under the store's write
-lock, so the window stays exact across processes. Measured on Hero (Windows 11 Pro, 32 cores),
-release builds, 2026-11-26; "before" is the limit code of `main` at 871c1a98a, and the two HTTP
-rows were run back to back, each build made from its own sources:
+lock, so the window stays exact across processes. Measured on the Windows machine (Windows 11
+Pro, 32 cores), release builds, 2026-11-26; "before" is the limit code of `main` at 871c1a98a, and
+the two HTTP rows were run back to back, each build made from its own sources:
 
 | Measure | Concurrency | Before | After |
 | --- | --- | --- | --- |

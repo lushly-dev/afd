@@ -52,7 +52,7 @@ def principal_id(actor: Any) -> str | None:
 
     An id made only of lowercase letters, digits, ``_`` and ``-`` is kept readable as
     ``<kind>_<id>`` (an agent ``researcher`` is ``agent_researcher``). Any other id (``Alex``,
-    ``lane@random``, an email address, a long subject) becomes ``<kind>-<digest>``, the first
+    ``lane@host-1``, an email address, a long subject) becomes ``<kind>-<digest>``, the first
     32 hex digits of its SHA-256. Every principal is therefore lowercase, valid as a scope id
     and distinct per id, even on a case-insensitive disk where ``Alex`` and ``alex`` would
     otherwise name one file. Kinds are lowercase words, so the two forms never meet, and the

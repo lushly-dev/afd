@@ -8,9 +8,9 @@ Against the [baseline policy](../../../../foundations/specimen/experiments/input
 
 | Item | Value |
 | --- | --- |
-| Host | `random`: Mac16,10, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS 27.0.1 (26A434), Node 24.21.0. The host is shared with other agent sessions over Tailscale |
+| Host | The always-on Mac: Mac16,10, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS 27.0.1 (26A434), Node 24.21.0. The host is shared with other agent sessions over Tailscale |
 | Code | AFD `94756d59`, clean; the compiled `dist` digest covers all 72 files (`ec509da0…db4a`) |
-| Inputs | Lushly `b8906b75` and FAST-AF `24e4eb86`, each its T01 snapshot. The freeze manifests were recorded on `random`: 0 tracked files missing or modified, and every install matches its lockfile. Snapshot digests are `d64b97fc…` and `3510653f…`, byte-identical to the recording Mac's copies. Lushly's snapshot also contains `@lushly/core`, `@lushly/site-renderer` and `@lushly/weather` builds, which its own `type-check:storybook` builds first; without them its Vite dependency scan fails and skips pre-bundling. The driver read every snapshot back unchanged before the session and after each job, outside the measured jobs |
+| Inputs | Lushly `b8906b75` and FAST-AF `24e4eb86`, each its T01 snapshot. The freeze manifests were recorded on the always-on Mac: 0 tracked files missing or modified, and every install matches its lockfile. Snapshot digests are `d64b97fc…` and `3510653f…`, byte-identical to the recording Mac's copies. Lushly's snapshot also contains `@lushly/core`, `@lushly/site-renderer` and `@lushly/weather` builds, which its own `type-check:storybook` builds first; without them its Vite dependency scan fails and skips pre-bundling. The driver read every snapshot back unchanged before the session and after each job, outside the measured jobs |
 | Browser | Each pair used the incumbent's own build: Chromium 153.0.8010.12 for Lushly and 145.0.7632.6 for FAST-AF. The incumbent ran with `--browser.headless --browser.ui=false`; the candidate's build came from `executablePath`. The recorder saw `chrome-headless-shell` as the only browser in every job on both sides, and every candidate capture recorded the expected version |
 | Fonts | The preview-head Google Fonts were recorded on 2026-10-31 and matched T01's digests: Lushly 7/7 files, FAST-AF 143/143, and both stylesheets. The incumbent's test page links and the candidate's wrapper linked the same copies, served from 127.0.0.1 by the driver, outside both measured families. Every font request a runner made was for a recorded copy. Other network traffic was neither blocked nor recorded |
 | Host condition | `quiet.mjs` passed at 03:01:38 UTC after a ten-minute window. Each job then waited for a 20-second settle, and all 12 were quiet. Each job's single-run probes fell between 0.409 and 0.421 s, against a limit of 0.450 s |
@@ -79,7 +79,7 @@ Per-process attribution assigns each process's CPU to the phase in which the pro
 
 ## Build and load budgets
 
-`run-budgets.mjs` ran on `random` at `94756d59`. It built each wrapper project with Specimen's static build and loaded every case in Chromium. It also sized two prototypes from the consumer's own installs:
+`run-budgets.mjs` ran on the always-on Mac at `94756d59`. It built each wrapper project with Specimen's static build and loaded every case in Chromium. It also sized two prototypes from the consumer's own installs:
 
 - **Helpers:** the five functions retained plays import from `storybook/test`: `expect`, `waitFor`, `userEvent`, `fn` and `within`.
 - **Axe:** axe-core's own minified build with a minimal runner.
@@ -109,7 +109,7 @@ Sessions 1–5 are kept as evidence but superseded, for two reasons. First, Vite
 
 - **Slow probes came with the headed incumbent.** In sessions 3–5, 10 of 40 probe readings in incumbent jobs were 0.655–0.674 s, against none of 80 in candidate jobs. In the detached sessions all 16 incumbent-job probes were slow and all 32 candidate-job probes were normal. With the incumbent headless, session 6 had none. The headed browser's processes are the likely cause, but this was not isolated, and the detached effect was not retested headless. Incumbent job CPU differed by only about 1.5% between slow-probe and normal-probe sessions.
 - **The probe revision was withdrawn.** A fastest-of-three probe was briefly adopted, on the theory of random efficiency-core placement. The incumbent-only pattern contradicts that theory, so session 6 used the policy's single-run probe.
-- **Another session's work held the gate.** Agents on `random` ran Lushly browser tests and then a worktree cleanup. Sessions 1 and 2 waited 45 and 69 minutes for a quiet window, sessions 3–5 about 10, and session 6 24. Session 6's kept gate samples show no other session's processes, so they do not confirm what kept it busy.
+- **Another session's work held the gate.** Agents on the always-on Mac ran Lushly browser tests and then a worktree cleanup. Sessions 1 and 2 waited 45 and 69 minutes for a quiet window, sessions 3–5 about 10, and session 6 24. Session 6's kept gate samples show no other session's processes, so they do not confirm what kept it busy.
 
 ## Policy revisions
 
@@ -148,19 +148,19 @@ These are the owner's choices. Option 1 is the only one that keeps today's crite
 
 ## Evidence
 
-The evidence is local and ignored, under `test-results/specimens-t04-20261031/` in the recording worktree: `random/pairs-6` (the verdict session), `random/budgets-6`, `random/pairs-1` to `random/pairs-5`, `random/diagnostics`, `random/manifests` and `fonts/`. The snapshots and the measurement checkout are on `random` under `~/.cache/afd-specimens/`.
+The evidence is local and ignored, under `test-results/specimens-t04-20261031/` in the recording worktree, where `<host>` is the always-on Mac's name: `<host>/pairs-6` (the verdict session), `<host>/budgets-6`, `<host>/pairs-1` to `<host>/pairs-5`, `<host>/diagnostics`, `<host>/manifests` and `fonts/`. The snapshots and the measurement checkout are on the always-on Mac under `~/.cache/afd-specimens/`.
 
 | File | SHA-256 |
 | --- | --- |
-| `random/pairs-6/study.json` | `4487b132d2764cc89d5520545be9fa50413a8a995cc29c1b01bf99e7e327147b` |
-| `random/budgets-6/budgets.json` | `cc461a9610b42e41822ce62069dd35b3b34261c8804ccb9cf7ab0aca69e93bbd` |
-| `random/pairs-5/study.json` | `1571da720f388d21ca8d75b7509326f00f82110666a09d7289c3eaaafb182772` |
-| `random/pairs-4/study.json` | `a4511ad1bc0fc3469ad70ce72adb7911ba5faed83981428bcbb475625ce7062f` |
-| `random/pairs-3/study.json` | `b008421171ac297e4b6499e4540a88362174c0da15cb58fdad9c5b634068b86f` |
-| `random/pairs-2/study.json` | `7d3214b40ed77018094d74b26da581bf5ea7085b0edacd3fea0d252541a2cead` |
-| `random/pairs-1/study.json` | `a623ac814deccae9c9efa45826bcd3316e476fb64d15d27ab1c17ce376501e48` |
-| `random/manifests/fast-af.json` | `fbebbd83e82dbe5aa7f4a3e38d8c74549562e05021566e279e2d6d51abaf742d` |
-| `random/manifests/lushly.json` | `659a48643acb7e6b8fa506f691ff152059e7843c59cf4e3bd6565487418f5403` |
+| `<host>/pairs-6/study.json` | `4487b132d2764cc89d5520545be9fa50413a8a995cc29c1b01bf99e7e327147b` |
+| `<host>/budgets-6/budgets.json` | `cc461a9610b42e41822ce62069dd35b3b34261c8804ccb9cf7ab0aca69e93bbd` |
+| `<host>/pairs-5/study.json` | `1571da720f388d21ca8d75b7509326f00f82110666a09d7289c3eaaafb182772` |
+| `<host>/pairs-4/study.json` | `a4511ad1bc0fc3469ad70ce72adb7911ba5faed83981428bcbb475625ce7062f` |
+| `<host>/pairs-3/study.json` | `b008421171ac297e4b6499e4540a88362174c0da15cb58fdad9c5b634068b86f` |
+| `<host>/pairs-2/study.json` | `7d3214b40ed77018094d74b26da581bf5ea7085b0edacd3fea0d252541a2cead` |
+| `<host>/pairs-1/study.json` | `a623ac814deccae9c9efa45826bcd3316e476fb64d15d27ab1c17ce376501e48` |
+| `<host>/manifests/fast-af.json` | `fbebbd83e82dbe5aa7f4a3e38d8c74549562e05021566e279e2d6d51abaf742d` |
+| `<host>/manifests/lushly.json` | `659a48643acb7e6b8fa506f691ff152059e7843c59cf4e3bd6565487418f5403` |
 | `fonts/fast-af/remote-fonts.json` | `ac9869134b143c56c60f10d82a15227747c0a022b234ad168123c51a135e0ee2` |
 | `fonts/lushly/remote-fonts.json` | `b141e3f1b42a4e4c8ff0df6e6d0255ee939ac7a086e02ece0389b5444fdd102e` |
 

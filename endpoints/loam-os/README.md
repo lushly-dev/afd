@@ -87,14 +87,14 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   space when that is less, is under `min_free_disk_gb`. An unreachable runtime is
   `RUNTIME_UNAVAILABLE` (retryable). A create that fails part way removes what it made, and names
   anything it could not remove.
-- The runtime's disk measures (`system df`) took 23.5 s cold on Hero, and a compiled call's
+- The runtime's disk measures (`system df`) took 23.5 s cold on the Windows machine, and a compiled call's
   deadline is 25 s, past which the caller gets a non-retryable `OUTCOME_UNKNOWN`. So the host
   keeps its last measure (`src/disk.rs`): one under a minute old, taken since the host last made
   or removed anything, is used as it is; otherwise a new one starts on a thread of its own, and
   `machine-create` waits for it at most 8 s, outside the lock, then uses the last measure (marked
   `measureStale` in a refusal's details) or, with none yet, makes the machine with a
-  `DISK_UNMEASURED` warning. A repeat is answered before any measure, and `machine-destroy`
-  never takes one: its `freedGb` comes from the last measure, `null` with none.
+  `DISK_UNMEASURED` warning. A repeat is answered before any measure, and `machine-destroy` never
+  takes one: its `freedGb` comes from the last measure, `null` with none.
 - The container is made idle with the image by digest, the size's processors and memory, no
   network, no capabilities and no new privileges, as `CliRuntime` always makes one, under the
   operator's `machine.user` (the image's own when unset), with the volumes at the operator's
@@ -249,7 +249,7 @@ size's memory, so it cannot swap past it. It holds no disk limit: Docker accepte
 [What M0 measured](../../docs/features/active/loam-os/m1.plan.md#what-m0-measured-that-changes-the-plan)).
 So the supervisor measures each machine while a step runs, every 15 s by default with one of
 these measures in flight at a time, and once more when the step ends, on the run's own thread (a
-measure through the engine takes 6.8 s or more on Hero, so each step's end costs that much):
+measure through the engine takes 6.8 s or more on the Windows machine, so each step's end costs that much):
 
 - **Disk.** A machine's disk is its container's writable layer and its own volumes, `work` and
   `build`. Past the size's `diskGb`, found by either measure, the step is stopped from outside
@@ -290,7 +290,7 @@ Where the host measures (`src/runtime/measure.rs`):
   `sudo -n fstrim -v /var/lib/docker` there after it removes. `colima ssh` hands its arguments to
   a shell in the virtual machine; every one the host passes is a fixed path or a name it made,
   and a volume name read back from a record is held to the letters, digits and `-` the host makes
-  before it is passed. Not yet run on `random`.
+  before it is passed. Not yet run on the lane host.
 - **Plain Docker** (no `vm`: an engine on the host's own computer, or Docker Desktop, whose
   virtual machine the host does not reach): the engine's measure of each volume
   (`system df --verbose`), and `df` of the machine's `work` mount, run in the machine by the
@@ -305,7 +305,7 @@ runs as root in the virtual machine, and the engine measures as root. What does 
 machine, as its user, reads only what the kernel reports: `df`'s file system figures, and the
 container's own control group files, read with the image's `/usr/bin/cat`.
 
-Measured on Hero on 2026-11-29, Docker Desktop 29.9.3, with the machine 1 processor, 1 GB and
+Measured on the Windows machine on 2026-11-29, Docker Desktop 29.9.3, with the machine 1 processor, 1 GB and
 2 GB of disk (`real_limits`): the container held `NanoCpus` 1000000000 and `Memory` and
 `MemorySwap` 1073741824; one measure of the idle machine took 6.8 s, and 34.7 s under load
 (16 KB used); a step holding 2 GB in memory was killed (code 137) and the run was `over-limit` on
@@ -435,10 +435,10 @@ mkdir -p ~/loam-os && cp examples/umbel.toml ~/loam-os/   # then edit the image 
 `ps`, `volume ls`), never with a caller's input. `machine-create` and `machine-destroy` call the
 rest of `CliRuntime` (`volume create`, `run`, `rm`, `volume rm`, `system df`), and runs call
 `exec`, `cp`, `restart`, `top`, `container inspect --size` and `stat`, `df` and `cat` through
-`exec`. Those ran against Docker 29.9.3 on Hero on 2026-11-28 in `real_runtime` and on
+`exec`. Those ran against Docker 29.9.3 on the Windows machine on 2026-11-28 in `real_runtime` and on
 2026-11-29 in `real_limits`, on the M0 session image with the mount paths added; the mirror
-and the checkout's `git` commands also run against real `git` in every test run. Only Docker has been run so far: 29.9.3 on Hero, and
-29.5.2 in Colima on the lane host, `random`, where the launchd service from the image runbook ran
+and the checkout's `git` commands also run against real `git` in every test run. Only Docker has been run so far: 29.9.3 on the Windows machine, and
+29.5.2 in Colima on the lane host, where the launchd service from the image runbook ran
 too (both 2026-11-26). The Podman path is the same command line and has not been tried on a Podman
 host.
 

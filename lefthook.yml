@@ -36,6 +36,10 @@ pre-commit:
       glob: "*.{ts,tsx,js,mjs,cjs,rs,py,cpp,hpp}"
       run: node scripts/check-file-size.mjs {staged_files}
 
+    # No tailnet address in a tracked file: the repository is public (#2472).
+    tailnet-literals:
+      run: node scripts/check-tailnet-literals.mjs {staged_files}
+
     typecheck:
       glob: "*.ts"
       # Only the packages owning the staged files, and their dependents (scripts/affected.mjs).
@@ -106,6 +110,11 @@ pre-push-checks:
     # between stages or importing files leaves links pointing nowhere.
     doc-links:
       run: node scripts/check-doc-links.mjs
+
+    # No tracked file names a machine's tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48):
+    # the repository is public, and a deployment reads its address from the host (#2472).
+    tailnet-literals:
+      run: node scripts/check-tailnet-literals.mjs
 
     # The Factory Gateway's process manifest: landed milestones' files name their commands, and no
     # instruction file, skill, runbook, script, hook or MCP configuration writes around the gateway.
@@ -205,6 +214,11 @@ check:
     # between stages or importing files leaves links pointing nowhere.
     doc-links:
       run: node scripts/check-doc-links.mjs
+
+    # No tracked file names a machine's tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48):
+    # the repository is public, and a deployment reads its address from the host (#2472).
+    tailnet-literals:
+      run: node scripts/check-tailnet-literals.mjs
 
     # The Factory Gateway's process manifest: landed milestones' files name their commands, and no
     # instruction file, skill, runbook, script, hook or MCP configuration writes around the gateway.

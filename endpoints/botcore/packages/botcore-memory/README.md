@@ -24,7 +24,7 @@ The caller is decided by how the call arrives, never by an argument.
   verified, from `botcore.context.current_call()`. Its principal is `<kind>_<id>`
   (`agent_researcher`, `human_alex`) when the id is lowercase letters, digits, `_` and `-`,
   else `<kind>-<digest>` (the first 32 hex digits of the id's SHA-256), as for `Alex` or
-  `lane@random`. Every principal is lowercase, so ids that differ only by case never share a
+  `lane@host-1`. Every principal is lowercase, so ids that differ only by case never share a
   file on a case-insensitive disk.
   `botcore_memory.access.principal_id(actor)` gives it. On the HTTP surface the actor is the
   one the bearer token names; `onBehalfOf` is what the caller claims and is not used.

@@ -871,7 +871,7 @@ def settings_refused(exc: Exception) -> CommandResult[dict]:
             )
         return _failure(
             "INVALID_INPUT", message,
-            "Set skill_usage_machine (for example macbook-air) and skill_usage_shared (a "
+            "Set skill_usage_machine (for example laptop) and skill_usage_shared (a "
             "full path) in the machine settings, or BOTCORE_SKILL_USAGE_MACHINE and "
             "BOTCORE_SKILL_USAGE_SHARED",
         )  # fmt: skip

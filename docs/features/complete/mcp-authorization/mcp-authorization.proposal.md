@@ -7,7 +7,7 @@
 | Field | Value |
 |---|---|
 | Status | Complete 2026-11-24 (epic [#1552](https://github.com/lushly-dev/afd/issues/1552)). Proposed 2026-10-25; approved 2026-11-04 with the [Umbel phase 5 specification](../../../../endpoints/umbel/docs/phases/5-auth-hosted/spec.md#31-afd-first-step-0-d106) (decision D106, under the owner's 2026-10-31 delegation), which amends A4 and A5 (below). Phase 1 (`spec/authorization.md`, `spec/authorization.json`, `spec/command-metadata.md`) landed 2026-11-07 as Umbel step 0a; Rust, TypeScript and Python M1–M8, per-caller `ResourceProvider` and `HumanRelay` are merged on `main`. See [STATUS.md](STATUS.md) for evidence and separate follow-on work. Ranked 2 of 4 among the [MCP 2026-07-28 Phase 7 follow-ons](../mcp-2026-07-28/proposal.md#phase-7-optional-follow-ons-each-its-own-proposal). Answers that plan's open question 5. |
-| Author | jasfalk (drafted with Claude) |
+| Author | The owner (drafted with Claude) |
 | Spec | [Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), [authorization server discovery](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery), RFC 9728, RFC 8707, RFC 6750 |
 | Packages | `spec/`, `packages/core`, `packages/server`, `python/`, `packages/rust` (`server` feature), `packages/auth` (coexistence only) |
 | Related | [Auth adapter](../auth-adapter/) (`@lushly-dev/afd-auth`, application sign-in), [MCP confirmations](../mcp-confirmations/mcp-confirmations.proposal.md) (binds `requestState` to the principal), [MCP tasks](../mcp-tasks/mcp-tasks.proposal.md) (task access checks) |

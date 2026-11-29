@@ -49,7 +49,7 @@ const WATCH: Duration = Duration::from_millis(200);
 const TIMEOUT_GRACE: Duration = Duration::from_secs(60);
 
 /// How often the supervisor measures a running step's machine by default: a measure through the
-/// engine (`system df`) took 6.3 s warm on Hero, and one is in flight at a time.
+/// engine (`system df`) took 6.3 s warm on the Windows machine, and one is in flight at a time.
 pub const DEFAULT_MEASURE_EVERY: Duration = Duration::from_secs(15);
 
 /// The free space below which the runtime's data disk counts as full while a run goes on: what a

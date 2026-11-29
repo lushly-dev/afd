@@ -211,7 +211,7 @@ to Claude or admit every provider ([#2371](https://github.com/lushly-dev/afd/iss
 replaces it: `cell-register`, `lane-status` and `plan-list`'s `next` choose among the admitted
 providers' plans, and with none `cell-register` refuses `NO_CELL_PLAN`. The cell record and
 `cell-register`'s result carry `planProvider`, the provider the foreman starts the cell on. T3 Code's Antigravity
-cache lists no weekly window yet (checked on Hero, 2026-11-28), so until it does no Antigravity
+cache lists no weekly window yet (checked on the Windows machine, 2026-11-28), so until it does no Antigravity
 plan exists and cells stay on Claude. The unused `fable.ceiling` dial is retired. Checked with
 botcore-factory's tests; not yet seen in a fleet run.
 
@@ -289,24 +289,25 @@ The lane host, its slots, Node and the other toolchains.
 
 Pull request [#2697](https://github.com/lushly-dev/afd/pull/2697), for
 [#1309](https://github.com/lushly-dev/afd/issues/1309), after Phase B landed in Lushly
-(lushly-dev/lushly#2956). Covers the `#1309` remainder in the Phase A entry below, short of a full AFD lane run on `random`:
+(lushly-dev/lushly#2956). Covers the `#1309` remainder in the Phase A entry below, short of a full AFD lane run on the always-on Mac:
 
-- **Both directions, one machine:** on the MacBook Air, AFD's `ValidationLock` and Lushly's
+- **Both directions, one machine:** on the laptop, AFD's `ValidationLock` and Lushly's
   `createHostValidationLock` ran as separate processes over one `LUSHLY_FACTORY_HOST_LOCK_DIR`.
   Lushly's `acquire` waited behind AFD's hold (blocker `botcore-factory`) and took the lock
   4.1 s later, as AFD released; AFD's `try_acquire` waited behind Lushly's (blocker
   `lushly-merge-lane`) and took it 4.3 s later. The file ended with no owner and no waiters.
-- **On `random`, against the live lane:** with Lushly's lane holding the real lock for
+- **On the always-on Mac, against the live lane:** with Lushly's lane holding the real lock for
   `pnpm validate:coverage`, AFD's code (Python 3.12, `check_available` with no waiter
   registered) named that hold, its PID and `acquiredAt` as its blocker, so the two languages
   agree on process identity there.
-- **On `random`, the other way (later that day, after #2697 merged):** while Lushly's lane was between validations,
+- **On the always-on Mac, the other way (later that day, after #2697 merged):** while Lushly's lane was between validations,
   AFD's code took the real lock for a probe hold, and Lushly's `tryAcquire`, from a separate
   process, named that hold (`botcore-factory`, `lushly-dev/afd`, its PID) as its blocker. The
   probe then withdrew Lushly's waiter and released AFD's hold, and the file ended with no owner
-  and no waiters. A full AFD lane run beside Lushly's on `random` has not been made.
-- Replaced `run-fleet`'s manual `random` host note (start AFD's lane only while Lushly's is idle)
-  with how the shared lock shows: the lanes now wait for each other (`waitingOnHostLock`).
+  and no waiters. A full AFD lane run beside Lushly's on the always-on Mac has not been
+  made.
+- Replaced `run-fleet`'s manual always-on Mac host note (start AFD's lane only while Lushly's is
+  idle) with how the shared lock shows: the lanes now wait for each other (`waitingOnHostLock`).
 
 #### Shared host validation lock (Phase A: AFD), 2026-11-22
 
@@ -331,7 +332,7 @@ keeping Lushly's non-lane `pnpm validate:final` runs on `final-validation-lock.m
   `lane_status`.
 - Remaining for `#1309`: Phase B in `lushly-dev/lushly` (`scripts/host-validation-lock.mjs` wired
   into `merge-lane-worker.mjs:final()` and `merge-lane-operations.mjs:coverage()`), then Phase C
-  live two-lane check on `random` and removal of the manual host note in `runbook.md`.
+  live two-lane check on the always-on Mac and removal of the manual host note in `runbook.md`.
 
 #### Shared host validation lock approach proposed for #1309, 2026-11-22
 
@@ -534,7 +535,7 @@ seen in a fleet run.
 
 ### The first fleet, 2026-11-16
 
-The first fleet runs on the MacBook Air: one slot, one cell (`cells.max` 1; `host.minFreeGb`
+The first fleet runs on the laptop: one slot, one cell (`cells.max` 1; `host.minFreeGb`
 lowered to 4 while `fseventsd` holds 5 GB), on the Claude week the lane chose. Its cell for #386
 (Opus 5.5 `high`) implemented, reviewed and recorded the review, then was held at enqueue: the
 push of the queue ref ran AFD's full pre-push checks, which outlast the plugin's 60-second
@@ -592,10 +593,10 @@ handled `main-broken` was never resolved, so the next foreman would file it agai
 [#1308](https://github.com/lushly-dev/afd/issues/1308) and
 [#1309](https://github.com/lushly-dev/afd/issues/1309).
 
-Known before the first run: on `random`, Lushly's script lane and this lane share the cores and
-the plugin's host lock cannot see Lushly's, so AFD's lane runs only while Lushly's is idle
+Known before the first run: on the always-on Mac, Lushly's script lane and this lane share the cores
+and the plugin's host lock cannot see Lushly's, so AFD's lane runs only while Lushly's is idle
 ([#1309](https://github.com/lushly-dev/afd/issues/1309); superseded: both lanes now take one host
-validation lock, see the 2026-11-26 Phase C entry under Hosts and toolchains). A read-only probe of the real host on the MacBook Air (2026-11-15) found no
+validation lock, see the 2026-11-26 Phase C entry under Hosts and toolchains). A read-only probe of the real host on the laptop (2026-11-15) found no
 lane host set, no machine probed, and `canStartCell` false there (7.1 GB free against
 `host.minFreeGb` 8).
 
@@ -635,7 +636,7 @@ and the before-and-after screens), `run-fleet`, and one measured AFD fleet run o
 workstation. (Superseded: `run-fleet` merged in #1310, and each piece now has its own line under
 [Phase 1](#phase-1-the-plugin-one-slot).)
 
-### Lane-loop repair on the MacBook Air, 2026-11-15
+### Lane-loop repair on the laptop, 2026-11-15
 
 **Merged:** [PR #1295](https://github.com/lushly-dev/afd/pull/1295) merged on 2026-11-15
 (Pacific) as `a8a1f0f9`, with all ten checks green including `ci-ok`. The account below was written
@@ -676,7 +677,7 @@ pauses the lane; a newer queue ref is preserved. `lane-stop` and `lane-drop` dec
 subprocess effects and git capabilities.
 
 Validation: frozen installs, Ruff lint/format and all 500 plugin tests passed on both Python
-3.11 and 3.12 on the Air. All 24 scenario files parse and validate with fixtures; coverage is
+3.11 and 3.12 on the laptop. All 24 scenario files parse and validate with fixtures; coverage is
 35 of 36 drafted commands across 110 steps (`lane-run` is retained for debugging). The
 plugin suite executes the implemented factory and gateway scenarios, not every later-phase job.
 The focused independent re-check (GPT-6.1 Sol, high) approved the fixes with no remaining

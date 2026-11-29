@@ -494,10 +494,10 @@ dropped the threads.
 A machine says three things in its machine settings (`disk.toml`):
 
 ```toml
-skill_usage_machine = "random"              # its name in the record
+skill_usage_machine = "always-on"           # its name in the record
 skill_usage_shared = "~/Shared/skill-usage"  # a folder every machine can see, as a full path
 skill_usage_collect = false                 # only to turn the hourly collection off
-skill_usage_away = ["hero"]                 # machines a triggers report read here does not wait for
+skill_usage_away = ["windows"]              # machines a triggers report read here does not wait for
 ```
 
 A name is a folder's name on every system: lower case (a shared drive does not tell `Bench`

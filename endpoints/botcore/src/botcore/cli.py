@@ -372,7 +372,7 @@ _store_option = click.option(
 @click.option(
     "--kind", required=True, type=click.Choice(["human", "agent", "service"]), help="Actor kind"
 )
-@click.option("--actor", "actor_id", required=True, help="Actor id, such as lane@random")
+@click.option("--actor", "actor_id", required=True, help="Actor id, such as lane@<host>")
 @click.option("--label", default=None, help="A readable name for the actor")
 def host_token_issue(store: Path, route: str, kind: str, actor_id: str, label: str | None) -> None:
     """Issue a token; prints it once."""

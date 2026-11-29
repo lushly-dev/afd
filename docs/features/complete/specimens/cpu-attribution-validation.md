@@ -65,7 +65,7 @@ The probe contains no Specimen, Vite, Playwright or browser code, yet it inflate
 
 ## Controlled synthetic-load pair
 
-The direct test ran later on 2026-10-31, on a second Mac, `random`: an Apple M4 with 10 logical cores and 24 GiB of memory (the study records these), which a separate readback identified as a Mac16,10 with 4 performance and 6 efficiency cores on macOS 27.0.1 (26A434). Node was 24.21.0. AFD was a clean checkout at `79c99962`, which includes T03's native changes, so the native code differs from the T02 jobs'. The inputs were Lushly's T01 snapshot `b8906b75`, bound by its T02 manifest, and AFD's own `foundations/fast-af` at `79c99962`.
+The direct test ran later on 2026-10-31, on a second machine, the always-on Mac: an Apple M4 with 10 logical cores and 24 GiB of memory (the study records these), which a separate readback identified as a Mac16,10 with 4 performance and 6 efficiency cores on macOS 27.0.1 (26A434). Node was 24.21.0. AFD was a clean checkout at `79c99962`, which includes T03's native changes, so the native code differs from the T02 jobs'. The inputs were Lushly's T01 snapshot `b8906b75`, bound by its T02 manifest, and AFD's own `foundations/fast-af` at `79c99962`.
 
 [`resources/quiet.mjs`](../../../../foundations/specimen/experiments/resources/quiet.mjs) ran first. When it started at 21:19:56 UTC, another agent's Lushly Vitest run was still active; its first two samples were busy, and from 21:20:56 every sample was quiet. It passed at 21:31:02, after 21 consecutive samples, one every 30 seconds, each with at most 1.5 busy cores over its 5-second CPU window, at least 25% free memory and no test, browser or build process from another session. The CPU windows cover about 105 seconds of those ten minutes, not all of it. The pair started at 21:36:51; the 5 minutes 49 seconds between were not observed by the gate, only by each job's admission check and probes. [`run-load-pair.mjs`](../../../../foundations/specimen/experiments/run-load-pair.mjs) then ran each consumer ABBA. The loaded jobs ran beside five busy-loop processes outside the job's family, started two seconds before the job. The workload otherwise had T02's isolated-reuse shape: ten reused-worker batches, ordinary jobs, unchanged admission and limits.
 
@@ -113,6 +113,8 @@ Playwright per-call overhead is therefore the main remaining Node cost. It is a 
 
 Local evidence is in `test-results/specimens-cpu-20261031/` in the recording worktree. Snapshots and manifests are in `~/.cache/afd-specimens/t02-20261031/`, alongside T01's in `~/.cache/afd-specimens/t01-20261031/`. Both are ignored, local and not publication evidence. Each job directory keeps its resource, probe, process and phase receipts.
 
+In the load pair's paths, `<host>` is the always-on Mac's name.
+
 | File | SHA-256 |
 | --- | --- |
 | `study.mjs` (driver: smoke, full, load and profile plans) | `c075c8ee47336a32783d0b34902830b3ef86d8964cc3e356ce961b4c996cf39f` |
@@ -123,8 +125,8 @@ Local evidence is in `test-results/specimens-cpu-20261031/` in the recording wor
 | `load/study.json` | `7c308d111353f41cb2e9ff4364e81d605f41bae37a3a61440ab28e7b22771270` |
 | `profile/study.json` | `526ee7d66d4b6ef0afd10f04882d2dc7e4c666c9c5bd01e18c7cba1708ec5ef7` |
 | `profile-summary.json` | `18bdd96f17ae8a8c49f31f50a8e3c9e3ccd20da27d5ff78944d59bc864df4c52` |
-| Load pair: `specimens-t04-20261031/random/load-pair-1/study.json` | `c3857c0e55e0b32e94643052b209cc090ebf1d87c6059a0efffa3a84a9647ffc` |
-| Load pair: `specimens-t04-20261031/random/quiet.jsonl` (the gate's samples) | `63282a5fe3dcc81a4c751e0a244019a8464ea8c9ec6ccd4e25e270f63af072e5` |
+| Load pair: `specimens-t04-20261031/<host>/load-pair-1/study.json` | `c3857c0e55e0b32e94643052b209cc090ebf1d87c6059a0efffa3a84a9647ffc` |
+| Load pair: `specimens-t04-20261031/<host>/quiet.jsonl` (the gate's samples) | `63282a5fe3dcc81a4c751e0a244019a8464ea8c9ec6ccd4e25e270f63af072e5` |
 | `run-load-pair.mjs` at `79c99962` | `66f921a7755e3b683d5d41622cbbbfe99fe333da13e969d56105bc136d1d5985` |
 
 The measured jobs ran on `cdfbbfb7` plus an earlier form of this change's frozen-snapshot support, which trusted the manifest's recorded file lists. After review, the committed support also re-hashes the snapshot on every read, against a content digest that new manifests record. The T02 manifests were re-recorded with that digest under `manifests/`, and the hardened path passed a smoke job. The digest covers every snapshot file outside `node_modules`; installed dependencies are bound once, by freeze time's lockfile agreement and package digests, and are not re-hashed on each read. Each report's `implementationBefore` and `implementationAfter` digests record the measurement code that actually ran.
