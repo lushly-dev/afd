@@ -167,6 +167,29 @@ they render, and one browser suite (`frontends/shared/test/page-suite.ts`) runs 
 against the backend: add (with the button and with Enter), undo, a clear approved and one denied
 in the page, an agent narrowing the view, and axe.
 
+### MCP Apps Result View (`ui://todo/result-view`)
+
+In the TypeScript backend, `todo-list` declares `toolMeta: { ui: { resourceUri: "ui://todo/result-view" } }`,
+and `createTodoServerOptions` serves the view through `createMcpServer`'s `resources` option as one
+inlined HTML document (`text/html;profile=mcp-app`, built into `backends/typescript/dist/result-view.html`
+by `backends/typescript/scripts/build-result-view.mjs`). The document bundles FAST-AF, Violet's
+`theme-runtime` and `<violet-tool-result-card>`, speaks the MCP Apps `postMessage` bridge
+(`ui/initialize`, `ui/notifications/initialized`, `ui/notifications/host-context-changed`,
+`ui/notifications/tool-input`, `ui/notifications/tool-result`), maps `CommandResult` successes to
+`output-available` and errors (`code`/`message` in the summary, `suggestion` in the body) to
+`output-error`, and applies `hostContext.theme` via `applyVioletThemePreset`.
+
+- `resources/*` is served on `/mcp` (not the legacy `/message` route; see `spec/mcp-resources.md`).
+- Under the example's default `grouped` tool strategy, `ui.resourceUri` is emitted on the `todo`
+  tool's `_meta.actions[]` entry for `todo-list`; MCP Apps hosts that read top-level
+  `tool._meta.ui.resourceUri` directly need `toolStrategy: 'individual'` (or `hybrid` with
+  `todo-list` first-class).
+- A browser-hosted MCP Apps host needs its exact origin listed in `ALLOWED_ORIGINS` (the server
+  already sets `cors: true`).
+- `pnpm test:page` also runs the strict-CSP Chromium harness (`frontends/fast-af/test/result-view.test.ts`),
+  which mounts the served HTML in `<iframe sandbox="allow-scripts" srcdoc>` under MCP Apps' default
+  CSP (`connect-src 'none'`).
+
 ## Mix and Match
 
 The page talks MCP on `/mcp`, so it works with a backend that serves Streamable HTTP. It is

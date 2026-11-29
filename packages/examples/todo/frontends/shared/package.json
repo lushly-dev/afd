@@ -7,6 +7,7 @@
 	"exports": {
 		"./styles.css": "./src/styles.css",
 		"./page-suite": "./test/page-suite.ts",
+		"./result-view-suite": "./test/result-view-suite.ts",
 		"./*": "./src/*.ts"
 	},
 	"scripts": {
