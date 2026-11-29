@@ -25,6 +25,7 @@ pub mod plugins_cli;
 pub mod plugins_engine;
 pub mod plugins_error;
 pub mod plugins_ops;
+pub mod plugins_policy;
 pub mod service;
 pub mod setup_error;
 pub mod setup_ipc;

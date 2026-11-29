@@ -4,6 +4,7 @@
  *   both Models and Plugins tabs (including the active §7.2 consent screen with full 64-char hashes,
  *   uncollapsed D54 native full-shell-trust disclosure, per-part vouching notice, and approver previews).
  * - Untrusted strings in plugin proposals render strictly as text nodes (zero HTML injection).
+ * - An upgrade's consent shows each change to the installed engine policy previous → new, `views` included (#2965).
  * - Desktop `main` empty-model CTA loads lazily inside `loam-panel` and invokes `setup_open({ section: 'models' })`.
  * - `loam-shell.requestReload()` reloads cleanly when all tabs are clean and opens Save & Reload /
  *   Discard & Reload / Cancel when any tab is dirty (Cancel keeps the page usable).
@@ -103,6 +104,36 @@ afterAll(async () => {
 	await distSite?.close();
 });
 
+const PREVIEWS = [
+	{
+		command: 'mail-draft-send',
+		previewCommand: 'mail-draft-show',
+		input: ['draft', 'revision'],
+	},
+];
+
+/** The sample engine's command policy (`ProposalMountPolicy` in plugins_policy.rs), the same before and after. */
+const COMMAND_POLICY = {
+	expose: ['agent', 'palette'],
+	commands: [
+		{
+			name: 'mail-draft-send',
+			expose: ['agent', 'apps'],
+			effects: [],
+			destructive: false,
+			preview: PREVIEWS[0],
+		},
+		{
+			name: 'mail-replyset-submit',
+			expose: ['agent'],
+			effects: ['store-write'],
+			destructive: true,
+		},
+	],
+	previews: PREVIEWS,
+	exposedCommands: ['mail-draft-send', 'mail-replyset-submit'],
+};
+
 const SAMPLE_PROPOSAL = {
 	proposalId: '0123456789abcdef0123456789abcdef',
 	kind: 'upgrade',
@@ -117,6 +148,13 @@ const SAMPLE_PROPOSAL = {
 		version: '0.1.0',
 		bundleSha256: 'b'.repeat(64),
 		engineSha256: 'c'.repeat(64),
+		mount: {
+			authMode: 'approver',
+			labels: 'per-part',
+			approvals: 'shell',
+			views: false,
+			...COMMAND_POLICY,
+		},
 	},
 	apps: [
 		{ id: 'mail', title: 'Mail Mount', kind: 'mounted', grants: [], isNative: false },
@@ -132,16 +170,62 @@ const SAMPLE_PROPOSAL = {
 		authMode: 'approver',
 		labels: 'per-part',
 		approvals: 'shell',
-		previews: [
-			{
-				command: 'mail-draft-send',
-				previewCommand: 'mail-draft-show',
-				input: ['draft', 'revision'],
-			},
-		],
-		exposedCommands: ['mail-draft-send', 'mail-replyset-submit'],
+		views: true,
+		...COMMAND_POLICY,
 	},
 };
+
+/** The cases `plugins_policy.rs`'s units run too, so the two consent screens say the same thing (#2965). */
+const POLICY_CASES = JSON.parse(
+	readFileSync(
+		resolve(REPO_LOAM, 'packages/desktop/src-tauri/tests/policy-changes.cases.json'),
+		'utf8'
+	)
+) as Array<{ name: string; previous: object; new: object; changes: string[] }>;
+
+const VIEWS_NOTICE =
+	"This engine's own pages may open inside Loam, in a sandbox that can read its own pages but cannot run its commands.";
+
+/** The consent screen's policy-change block and views notice for `proposal`, rendered from `setup_state_get`. */
+async function consentPolicy(proposal: unknown) {
+	const context = await browser.newContext({ viewport: { width: 900, height: 760 } });
+	const page = await context.newPage();
+	await page.addInitScript((pending) => {
+		(window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+			async invoke(cmd: string) {
+				if (cmd !== 'setup_state_get') return {};
+				return {
+					mode: 'managed',
+					workspace: { id: 'personal', name: 'Personal' },
+					platform: 'linux',
+					osServiceMechanism: 'systemd --user',
+					allowsFileFallback: false,
+					plugins: [],
+					pendingRevocations: [],
+					bundled: [],
+					models: [],
+					reloadPending: false,
+					pendingProposal: pending,
+				};
+			},
+		};
+	}, proposal);
+	await page.goto(`${hostSetupServer.origin}/#plugins`, { waitUntil: 'networkidle' });
+	await page.waitForSelector('#proposal-section:not([hidden])');
+	const result = await page.evaluate(() => ({
+		changes: [
+			...document.querySelectorAll(
+				'[data-disclosure="policy-changes"] li, [data-disclosure="policy-changes"] p'
+			),
+		].map((node) => node.textContent ?? ''),
+		viewsNotice: document.querySelector('[data-disclosure="engine-views"] p')?.textContent ?? null,
+		commandPolicy: [...document.querySelectorAll('[data-disclosure="command-policy"] li')].map(
+			(node) => node.textContent ?? ''
+		),
+	}));
+	await context.close();
+	return result;
+}
 
 describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model CTA & reload guard', () => {
 	for (const theme of ['light', 'dark', 'high-contrast'] as const) {
@@ -238,6 +322,11 @@ describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model
 						'its reads will run without asking, and its non-destructive edits keep its own policy under taint'
 					),
 					hasApproverBoundary: text.includes("same boundary as the engine's terminal"),
+					policyChanges: [
+						...document.querySelectorAll('[data-disclosure="policy-changes"] li'),
+					].map((li) => li.textContent),
+					viewsNotice:
+						document.querySelector('[data-disclosure="engine-views"] p')?.textContent ?? null,
 				};
 			});
 			expect(consentCheck).toEqual({
@@ -251,6 +340,8 @@ describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model
 				hasD54Wording: true,
 				hasPerPartWording: true,
 				hasApproverBoundary: true,
+				policyChanges: ['Engine pages inside Loam: not allowed → allowed'],
+				viewsNotice: VIEWS_NOTICE,
 			});
 
 			// Axe on Plugins tab + active consent screen
@@ -264,6 +355,62 @@ describe('Step 9d: host-setup accessibility, D54 disclosure, desktop empty-model
 			await context.close();
 		});
 	}
+
+	it('#2965: an upgrade turning views on, and one turning it off, each show the change previous → new', async () => {
+		const engine = SAMPLE_PROPOSAL.engine;
+		const previous = SAMPLE_PROPOSAL.previous;
+		// Views on: the change and 7.2's notice, nothing else of the policy changed.
+		const on = await consentPolicy(SAMPLE_PROPOSAL);
+		expect(on).toMatchObject({
+			changes: ['Engine pages inside Loam: not allowed → allowed'],
+			viewsNotice: VIEWS_NOTICE,
+		});
+		// Views off: the change, and no notice for a page that may no longer open.
+		const off = await consentPolicy({
+			...SAMPLE_PROPOSAL,
+			engine: { ...engine, views: false },
+			previous: { ...previous, mount: { ...previous.mount, views: true } },
+		});
+		expect(off).toMatchObject({
+			changes: ['Engine pages inside Loam: allowed → not allowed'],
+			viewsNotice: null,
+		});
+		// Every case the Rust units run, each change in the same words and order.
+		for (const policyCase of POLICY_CASES) {
+			const rendered = await consentPolicy({
+				...SAMPLE_PROPOSAL,
+				engine: { ...engine, ...policyCase.new },
+				previous: { ...previous, mount: policyCase.previous },
+			});
+			expect(rendered.changes, policyCase.name).toEqual(
+				policyCase.changes.length > 0
+					? policyCase.changes
+					: ["The engine's policy is unchanged from the installed version."]
+			);
+		}
+		const same = await consentPolicy({
+			...SAMPLE_PROPOSAL,
+			previous: { ...previous, mount: { ...previous.mount, views: true } },
+		});
+		expect(same.changes).toEqual(["The engine's policy is unchanged from the installed version."]);
+		expect(same.commandPolicy).toEqual([
+			'Commands it does not list: read-only ones exposed to agent, palette',
+			'mail-draft-send: exposed to agent, apps; previewed by mail-draft-show (draft, revision)',
+			'mail-replyset-submit: exposed to agent; effects store-write; destructive',
+		]);
+		// An upgrade from a version with no engine, and one that removes the engine.
+		const added = await consentPolicy({
+			...SAMPLE_PROPOSAL,
+			previous: { version: '0.1.0', bundleSha256: 'b'.repeat(64) },
+		});
+		expect(added.changes).toEqual(['The installed version has no engine: this upgrade adds one.']);
+		const { engine: _removed, ...withoutEngine } = SAMPLE_PROPOSAL;
+		const removed = await consentPolicy(withoutEngine);
+		expect(removed).toMatchObject({
+			changes: ["This upgrade removes the installed version's engine and its service."],
+			viewsNotice: null,
+		});
+	});
 
 	it('amendment 8.3: desktop empty-model CTA opens setup_open({ section: "models" }) when clicked', async () => {
 		const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });

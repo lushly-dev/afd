@@ -8,8 +8,9 @@ use crate::connection;
 use crate::keychain;
 use crate::materialize::SHELL_BUILD_ID;
 use crate::plugins::{
-    PendingInstallStore, PluginHost, PluginInstallProposalV1, ServiceAction, cancel, confirm,
-    inspect, list_installed, retry_revocation, rotate_token, service_action, uninstall,
+    PendingInstallStore, PluginHost, PluginInstallProposalV1, ServiceAction, cancel, command_text,
+    confirm, defaults_text, inspect, list_installed, policy_changes, retry_revocation,
+    rotate_token, service_action, uninstall,
 };
 use crate::plugins_error::PluginError;
 use serde_json::json;
@@ -141,6 +142,13 @@ fn emit_ok<T: serde::Serialize>(data: &T, json_out: bool, human: impl FnOnce()) 
 /// 7.2's notice for `engine.mount.views = true` (D169), in Loam's own fixed words.
 pub const VIEWS_NOTICE: &str = "This engine's own pages may open inside Loam, in a sandbox that can read its own pages but cannot run its commands.";
 
+/// An upgrade's policy changes, in Loam's own words (7.2; #2965). `host-setup` shows the same words.
+pub const POLICY_CHANGES: &str = "Changes from the installed version:";
+pub const POLICY_UNCHANGED: &str = "The engine's policy is unchanged from the installed version.";
+pub const NO_PREVIOUS_ENGINE: &str = "The installed version has no engine: this upgrade adds one.";
+pub const ENGINE_REMOVED: &str =
+    "This upgrade removes the installed version's engine and its service.";
+
 /// The consent text the CLI prints for `proposal`, in Loam's own words (amendment 7.2).
 fn proposal_text(proposal: &PluginInstallProposalV1) -> String {
     let mut out = String::new();
@@ -197,26 +205,58 @@ fn proposal_text(proposal: &PluginInstallProposalV1) -> String {
             "  Launch: {} serve --port <chosen at install> (login auto-start)",
             engine.artifact_name
         );
+        let policy = &engine.mount;
         say!(
             "  Policy: auth={}, labels={}, approvals={}",
-            engine.auth_mode,
-            engine.labels,
-            engine.approvals
+            policy.auth_mode,
+            policy.labels,
+            policy.approvals
         );
-        if engine.views {
+        if policy.views {
             say!("  {VIEWS_NOTICE}");
         }
-        if !engine.exposed_commands.is_empty() {
-            say!("  Exposed commands: {}", engine.exposed_commands.join(", "));
-        }
-        for p in &engine.previews {
+        say!(
+            "  Commands it does not list: {}",
+            defaults_text(&policy.expose)
+        );
+        for command in &policy.commands {
             say!(
-                "    Approval preview: {} -> {} ({})",
+                "  Command {}: {}",
+                command.name,
+                command_text(Some(command))
+            );
+        }
+        for p in &policy.previews {
+            say!(
+                "    Approval preview: {} → {} ({})",
                 p.command,
                 p.preview_command,
                 p.input.join(", ")
             );
         }
+        // 7.2 on an upgrade: each change to the installed version's policy, previous → new (#2965).
+        if let Some(prev) = &proposal.previous {
+            match &prev.mount {
+                None => say!("  {NO_PREVIOUS_ENGINE}"),
+                Some(previous) => {
+                    let changes = policy_changes(previous, policy);
+                    if changes.is_empty() {
+                        say!("  {POLICY_UNCHANGED}");
+                    } else {
+                        say!("  {POLICY_CHANGES}");
+                        for change in changes {
+                            say!("    {}: {} → {}", change.what, change.previous, change.new);
+                        }
+                    }
+                }
+            }
+        }
+    } else if proposal
+        .previous
+        .as_ref()
+        .is_some_and(|prev| prev.mount.is_some())
+    {
+        say!("  {ENGINE_REMOVED}");
     }
     out
 }
@@ -408,7 +448,37 @@ fn cmd_retry_revocation(host: &PluginHost<'_>, token_id: &str, json_out: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::ProposalEngineSummary;
+    use crate::plugins::{
+        ProposalCommandPolicy, ProposalEngineSummary, ProposalMountPolicy, ProposalPreviewSummary,
+        ProposalPrevious,
+    };
+
+    fn policy(views: bool) -> ProposalMountPolicy {
+        ProposalMountPolicy {
+            auth_mode: "agent".into(),
+            labels: "whole".into(),
+            approvals: "none".into(),
+            views,
+            expose: vec!["agent".into(), "palette".into()],
+            commands: Vec::new(),
+            previews: Vec::new(),
+            exposed_commands: Vec::new(),
+        }
+    }
+
+    /// An upgrade of [`proposal`] from an installed version whose policy is `previous` (`None`: no engine).
+    fn upgrade(previous: Option<ProposalMountPolicy>, views: bool) -> PluginInstallProposalV1 {
+        PluginInstallProposalV1 {
+            kind: "upgrade",
+            previous: Some(ProposalPrevious {
+                version: "0.0.9".into(),
+                bundle_sha256: "c".repeat(64),
+                engine_sha256: previous.as_ref().map(|_| "b".repeat(64)),
+                mount: previous,
+            }),
+            ..proposal(views)
+        }
+    }
 
     fn proposal(views: bool) -> PluginInstallProposalV1 {
         PluginInstallProposalV1 {
@@ -429,12 +499,7 @@ mod tests {
                 artifact_name: "loam-mail".into(),
                 engine_sha256: "b".repeat(64),
                 mount_app: "mail".into(),
-                auth_mode: "agent".into(),
-                labels: "whole".into(),
-                approvals: "none".into(),
-                views,
-                previews: Vec::new(),
-                exposed_commands: Vec::new(),
+                mount: policy(views),
             }),
             previous: None,
         }
@@ -449,5 +514,81 @@ mod tests {
         );
         assert!(!proposal_text(&proposal(false)).contains(VIEWS_NOTICE));
         assert!(!proposal_text(&proposal(false)).contains("pages may open inside Loam"));
+    }
+
+    #[test]
+    fn an_upgrade_that_turns_views_on_shows_the_change_and_the_notice() {
+        // #2965: a policy-only upgrade that turns views on is consented to knowingly (7.2).
+        let text = proposal_text(&upgrade(Some(policy(false)), true));
+        assert!(text.contains(POLICY_CHANGES), "{text}");
+        assert!(
+            text.contains("    Engine pages inside Loam: not allowed → allowed\n"),
+            "{text}"
+        );
+        assert_eq!(text.matches(VIEWS_NOTICE).count(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_that_turns_views_off_shows_the_change_without_the_notice() {
+        let text = proposal_text(&upgrade(Some(policy(true)), false));
+        assert!(text.contains(POLICY_CHANGES), "{text}");
+        assert!(
+            text.contains("    Engine pages inside Loam: allowed → not allowed\n"),
+            "{text}"
+        );
+        assert!(!text.contains(VIEWS_NOTICE));
+    }
+
+    #[test]
+    fn an_upgrade_says_when_the_policy_is_unchanged_or_the_engine_is_new_or_removed() {
+        let same = proposal_text(&upgrade(Some(policy(true)), true));
+        assert!(same.contains(POLICY_UNCHANGED) && !same.contains(POLICY_CHANGES));
+        let added = proposal_text(&upgrade(None, false));
+        assert!(added.contains(NO_PREVIOUS_ENGINE) && !added.contains(POLICY_CHANGES));
+        let removed = proposal_text(&PluginInstallProposalV1 {
+            engine: None,
+            ..upgrade(Some(policy(true)), false)
+        });
+        assert!(removed.contains(ENGINE_REMOVED) && !removed.contains(VIEWS_NOTICE));
+        // An install has nothing to compare.
+        let install = proposal_text(&proposal(true));
+        assert!(!install.contains(POLICY_CHANGES) && !install.contains(POLICY_UNCHANGED));
+    }
+
+    #[test]
+    fn the_command_policy_is_shown_in_full_and_its_changes_follow_the_previews() {
+        let preview = ProposalPreviewSummary {
+            command: "mail-draft-send".into(),
+            preview_command: "mail-draft-show".into(),
+            input: vec!["draft".into()],
+        };
+        let mut before = policy(false);
+        before.commands = vec![ProposalCommandPolicy {
+            name: "mail-draft-send".into(),
+            expose: vec!["palette".into()],
+            effects: Vec::new(),
+            destructive: false,
+            preview: Some(preview.clone()),
+        }];
+        before.previews = vec![preview];
+        let mut after = before.clone();
+        after.commands[0].expose = vec!["apps".into(), "palette".into()];
+        let mut proposal = upgrade(Some(before), false);
+        proposal.engine.as_mut().expect("an engine").mount = after;
+        let text = proposal_text(&proposal);
+        assert!(
+            text.contains(
+                "  Commands it does not list: read-only ones exposed to agent, palette\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("  Command mail-draft-send: exposed to apps, palette; previewed by mail-draft-show (draft)\n"),
+            "{text}"
+        );
+        let preview_at = text.find("Approval preview").expect("the preview line");
+        let changes_at = text.find(POLICY_CHANGES).expect("the changes");
+        assert!(preview_at < changes_at, "{text}");
+        assert!(text.contains("    Command mail-draft-send: exposed to palette; previewed by mail-draft-show (draft) → exposed to apps, palette; previewed by mail-draft-show (draft)\n"), "{text}");
     }
 }

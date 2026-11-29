@@ -828,6 +828,84 @@ fn test_pure_app_install_upgrade_uninstall() {
     assert_eq!(listed[0].version, "0.2.0");
     assert!(revs.is_empty());
 
+    // A proposal compared with v2 is refused once another window or the CLI upgrades past v2 (#2965): its
+    // previous → new no longer holds, so the person inspects again.
+    let v3_path = tmp.path().join("widget-v3.loam-plugin");
+    std::fs::write(
+        &v3_path,
+        pure_app_archive("widget-pack", "widgetapp", "0.3.0", "v3"),
+    )
+    .unwrap();
+    let v4_path = tmp.path().join("widget-v4.loam-plugin");
+    std::fs::write(
+        &v4_path,
+        pure_app_archive("widget-pack", "widgetapp", "0.4.0", "v4"),
+    )
+    .unwrap();
+    let stale = inspect(&host, &v3_path, &store).expect("inspect v3");
+    let other_store = PendingInstallStore::new();
+    let other = inspect(&host, &v4_path, &other_store).expect("inspect v4 elsewhere");
+    confirm(
+        &host,
+        &other.proposal_id,
+        &other.bundle_sha256,
+        false,
+        &other_store,
+    )
+    .expect("confirm v4 elsewhere");
+    let refused = confirm(
+        &host,
+        &stale.proposal_id,
+        &stale.bundle_sha256,
+        false,
+        &store,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, PLUGIN_PROPOSAL_EXPIRED);
+    assert!(
+        !data
+            .join("plugins/.staging")
+            .join(&stale.proposal_id)
+            .exists(),
+        "the stale proposal's staging is removed"
+    );
+    assert_eq!(list_installed(&host).unwrap().0[0].version, "0.4.0");
+
+    // An install proposal is refused the same way once the plugin got installed elsewhere at another bundle.
+    let late_a = tmp.path().join("late-a.loam-plugin");
+    std::fs::write(
+        &late_a,
+        pure_app_archive("widget-late", "lateapp", "0.1.0", "a"),
+    )
+    .unwrap();
+    let late_b = tmp.path().join("late-b.loam-plugin");
+    std::fs::write(
+        &late_b,
+        pure_app_archive("widget-late", "lateapp", "0.1.1", "b"),
+    )
+    .unwrap();
+    let stale_install = inspect(&host, &late_a, &store).expect("inspect late a");
+    assert_eq!(stale_install.kind, "install");
+    let elsewhere = inspect(&host, &late_b, &other_store).expect("inspect late b elsewhere");
+    confirm(
+        &host,
+        &elsewhere.proposal_id,
+        &elsewhere.bundle_sha256,
+        false,
+        &other_store,
+    )
+    .expect("confirm late b elsewhere");
+    let refused_install = confirm(
+        &host,
+        &stale_install.proposal_id,
+        &stale_install.bundle_sha256,
+        false,
+        &store,
+    )
+    .unwrap_err();
+    assert_eq!(refused_install.code, PLUGIN_PROPOSAL_EXPIRED);
+    uninstall(&host, "widget-late").expect("uninstall widget-late");
+
     let un = uninstall(&host, "widget-pack").unwrap();
     assert!(un.uninstalled && un.data_preserved && un.token_revoked);
     assert!(!data.join("plugins/widget-pack").exists());
@@ -1105,7 +1183,7 @@ fn test_engine_install_live_mounts_rotate_upgrade_rollback_uninstall() {
     .unwrap();
     let prop1 = inspect(&host, &v1_path, &store).expect("inspect sim v1");
     // The consent's engine summary carries the engine's views opt-in (D169, amendment 7.2).
-    assert!(prop1.engine.as_ref().expect("an engine").views);
+    assert!(prop1.engine.as_ref().expect("an engine").mount.views);
     let inst1 = confirm(
         &host,
         &prop1.proposal_id,
@@ -1244,7 +1322,23 @@ fn test_engine_install_live_mounts_rotate_upgrade_rollback_uninstall() {
     .unwrap();
     let prop2 = inspect(&host, &v2_path, &store).expect("inspect sim v2");
     assert_eq!(prop2.kind, "upgrade");
-    assert!(!prop2.engine.as_ref().expect("an engine").views);
+    assert!(!prop2.engine.as_ref().expect("an engine").mount.views);
+    // The proposal carries the installed bundle's policy, so consent shows views turned off (#2965, 7.2).
+    let prev2 = prop2
+        .previous
+        .as_ref()
+        .and_then(|prev| prev.mount.as_ref())
+        .expect("the installed version's policy");
+    assert!(prev2.views);
+    let changes2 = loam_desktop::plugins::policy_changes(
+        prev2,
+        &prop2.engine.as_ref().expect("an engine").mount,
+    );
+    assert_eq!(changes2.len(), 1, "only views changed: {changes2:?}");
+    assert_eq!(
+        (changes2[0].previous.as_str(), changes2[0].new.as_str()),
+        ("allowed", "not allowed")
+    );
     let inst2 = confirm(
         &host,
         &prop2.proposal_id,
@@ -1267,6 +1361,46 @@ fn test_engine_install_live_mounts_rotate_upgrade_rollback_uninstall() {
         std::fs::read_to_string(data.join("fixture-state/mail-sim/user-note.txt")).unwrap(),
         "user-data-preserved\n"
     );
+
+    // An upgrade that turns views back on, compared with the installed v2's manifest (#2965), as `host-setup`
+    // reads the proposal: `engine.views` beside `previous.mount.views`.
+    let v2b_path = tmp.path().join("sim-v2b.loam-plugin");
+    std::fs::write(
+        &v2b_path,
+        engine_archive_with_views(
+            "mail-sim",
+            "simapp",
+            "0.2.1",
+            "loam-fixture",
+            "v2b",
+            Some(true),
+        ),
+    )
+    .unwrap();
+    let prop2b = inspect(&host, &v2b_path, &store).expect("inspect sim v2b");
+    let wire = serde_json::to_value(&prop2b).expect("the proposal serializes");
+    assert_eq!(wire["engine"]["views"], json!(true));
+    assert_eq!(wire["engine"]["authMode"], json!("approver"));
+    assert_eq!(wire["previous"]["mount"]["views"], json!(false));
+    assert_eq!(wire["previous"]["mount"]["approvals"], json!("shell"));
+    assert_eq!(
+        wire["previous"]["mount"]["commands"][0]["name"],
+        json!("simapp-send")
+    );
+    let changes2b = loam_desktop::plugins::policy_changes(
+        prop2b
+            .previous
+            .as_ref()
+            .and_then(|prev| prev.mount.as_ref())
+            .expect("the installed version's policy"),
+        &prop2b.engine.as_ref().expect("an engine").mount,
+    );
+    assert_eq!(changes2b.len(), 1, "only views changed: {changes2b:?}");
+    assert_eq!(
+        (changes2b[0].previous.as_str(), changes2b[0].new.as_str()),
+        ("not allowed", "allowed")
+    );
+    cancel(&prop2b.proposal_id, &store).expect("cancel sim v2b");
 
     // 5. Upgrade rollback when v3 fails MCP probe: restores v2 and untouched keychain slot!
     let v3_path = tmp.path().join("sim-v3-bad.loam-plugin");

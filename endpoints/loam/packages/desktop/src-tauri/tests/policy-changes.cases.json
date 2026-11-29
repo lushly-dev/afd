@@ -1,0 +1,325 @@
+[
+	{
+		"name": "an upgrade that turns views on",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": true,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": ["Engine pages inside Loam: not allowed → allowed"]
+	},
+	{
+		"name": "an upgrade that turns views off",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": true,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": ["Engine pages inside Loam: allowed → not allowed"]
+	},
+	{
+		"name": "an upgrade to approver auth with a preview",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-draft-send",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-draft-send",
+						"previewCommand": "mail-draft-show",
+						"input": ["draft"]
+					}
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-draft-send",
+					"previewCommand": "mail-draft-show",
+					"input": ["draft"]
+				}
+			],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Auth: agent → approver",
+			"Approvals: none → shell",
+			"Command mail-draft-send: not listed → not exposed; previewed by mail-draft-show (draft)"
+		]
+	},
+	{
+		"name": "a listed command exposed to more surfaces, its name exposed on both sides",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-draft-show",
+					"expose": ["palette"],
+					"effects": ["inspect"],
+					"destructive": false
+				}
+			],
+			"previews": [],
+			"exposedCommands": ["mail-draft-show"]
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-draft-show",
+					"expose": ["agent", "apps", "palette"],
+					"effects": ["inspect"],
+					"destructive": false
+				}
+			],
+			"previews": [],
+			"exposedCommands": ["mail-draft-show"]
+		},
+		"changes": [
+			"Command mail-draft-show: exposed to palette; effects inspect → exposed to agent, apps, palette; effects inspect"
+		]
+	},
+	{
+		"name": "per-part labels and a command made destructive",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-purge",
+					"expose": [],
+					"effects": ["store-write"],
+					"destructive": false
+				}
+			],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "per-part",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-purge",
+					"expose": [],
+					"effects": ["store-write"],
+					"destructive": true
+				}
+			],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Labels: whole → per-part",
+			"Command mail-purge: not exposed; effects store-write → not exposed; effects store-write; destructive"
+		]
+	},
+	{
+		"name": "the unlisted commands' exposure turned off, and a command dropped from the list",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-old",
+					"expose": ["agent"],
+					"effects": [],
+					"destructive": false
+				}
+			],
+			"previews": [],
+			"exposedCommands": ["mail-old"]
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": false,
+			"expose": [],
+			"commands": [],
+			"previews": [],
+			"exposedCommands": []
+		},
+		"changes": [
+			"Commands it does not list: read-only ones exposed to agent, palette → exposed nowhere",
+			"Command mail-old: exposed to agent → not listed"
+		]
+	},
+	{
+		"name": "commands added on both sides of a listed one, whose preview takes another input",
+		"previous": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-b",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-b",
+						"previewCommand": "mail-b-show",
+						"input": ["id"]
+					}
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-b",
+					"previewCommand": "mail-b-show",
+					"input": ["id"]
+				}
+			],
+			"exposedCommands": []
+		},
+		"new": {
+			"authMode": "approver",
+			"labels": "whole",
+			"approvals": "shell",
+			"views": false,
+			"expose": ["agent", "palette"],
+			"commands": [
+				{
+					"name": "mail-a",
+					"expose": [],
+					"effects": ["external"],
+					"destructive": false
+				},
+				{
+					"name": "mail-b",
+					"expose": [],
+					"effects": [],
+					"destructive": false,
+					"preview": {
+						"command": "mail-b",
+						"previewCommand": "mail-b-show",
+						"input": ["id", "rev"]
+					}
+				},
+				{
+					"name": "mail-c",
+					"expose": ["palette"],
+					"effects": ["inspect"],
+					"destructive": false
+				}
+			],
+			"previews": [
+				{
+					"command": "mail-b",
+					"previewCommand": "mail-b-show",
+					"input": ["id", "rev"]
+				}
+			],
+			"exposedCommands": ["mail-c"]
+		},
+		"changes": [
+			"Command mail-a: not listed → not exposed; effects external",
+			"Command mail-b: not exposed; previewed by mail-b-show (id) → not exposed; previewed by mail-b-show (id, rev)",
+			"Command mail-c: not listed → exposed to palette; effects inspect"
+		]
+	},
+	{
+		"name": "an unchanged policy",
+		"previous": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": true,
+			"expose": ["palette"],
+			"commands": [
+				{
+					"name": "mail-draft-show",
+					"expose": ["agent"],
+					"effects": ["inspect"],
+					"destructive": false
+				}
+			],
+			"previews": [],
+			"exposedCommands": ["mail-draft-show"]
+		},
+		"new": {
+			"authMode": "agent",
+			"labels": "whole",
+			"approvals": "none",
+			"views": true,
+			"expose": ["palette"],
+			"commands": [
+				{
+					"name": "mail-draft-show",
+					"expose": ["agent"],
+					"effects": ["inspect"],
+					"destructive": false
+				}
+			],
+			"previews": [],
+			"exposedCommands": ["mail-draft-show"]
+		},
+		"changes": []
+	}
+]

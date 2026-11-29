@@ -292,6 +292,92 @@
 		}
 	}
 
+	// Amendment 7.2 in Loam's own words, the same as `loam-desktop plugin install` prints (plugins_cli.rs).
+	const VIEWS_NOTICE =
+		"This engine's own pages may open inside Loam, in a sandbox that can read its own pages but cannot run its commands.";
+	const POLICY_CHANGES = 'Changes from the installed version:';
+	const POLICY_UNCHANGED = "The engine's policy is unchanged from the installed version.";
+	const NO_PREVIOUS_ENGINE = 'The installed version has no engine: this upgrade adds one.';
+	const ENGINE_REMOVED = "This upgrade removes the installed version's engine and its service.";
+
+	function viewsText(views) {
+		return views ? 'allowed' : 'not allowed';
+	}
+
+	// How the exposure of commands the policy does not list reads (`defaults_text` in plugins_policy.rs).
+	function defaultsText(expose) {
+		return expose && expose.length > 0
+			? `read-only ones exposed to ${expose.join(', ')}`
+			: 'exposed nowhere';
+	}
+
+	// How one listed command's policy reads (`command_text`); `undefined` is a command the policy does not list.
+	function commandText(c) {
+		if (!c) return 'not listed';
+		const parts = [
+			c.expose && c.expose.length > 0 ? `exposed to ${c.expose.join(', ')}` : 'not exposed',
+		];
+		if (c.effects && c.effects.length > 0) parts.push(`effects ${c.effects.join(', ')}`);
+		if (c.destructive) parts.push('destructive');
+		if (c.preview) {
+			parts.push(
+				`previewed by ${c.preview.previewCommand} (${(c.preview.input || []).join(', ')})`
+			);
+		}
+		return parts.join('; ');
+	}
+
+	// Each part of the engine policy an upgrade changes, previous → new (#2965), with the rules, order and words of
+	// `policy_changes` in plugins_policy.rs; `tests/policy-changes.cases.json` holds both to them.
+	function policyChanges(prev, next) {
+		const rows = [
+			['Auth', prev.authMode, next.authMode],
+			['Labels', prev.labels, next.labels],
+			['Approvals', prev.approvals, next.approvals],
+			['Engine pages inside Loam', viewsText(prev.views), viewsText(next.views)],
+			['Commands it does not list', defaultsText(prev.expose), defaultsText(next.expose)],
+		];
+		const prevCommands = prev.commands || [];
+		const nextCommands = next.commands || [];
+		const names = [...new Set([...prevCommands, ...nextCommands].map((c) => c.name))].sort();
+		for (const name of names) {
+			rows.push([
+				`Command ${name}`,
+				commandText(prevCommands.find((c) => c.name === name)),
+				commandText(nextCommands.find((c) => c.name === name)),
+			]);
+		}
+		return rows.filter(([, before, after]) => before !== after);
+	}
+
+	function renderPolicyChanges(prev, eng) {
+		if (!prev.mount) {
+			return el(
+				'div',
+				{ class: 'callout callout-warn', 'data-disclosure': 'policy-changes' },
+				el('p', { text: NO_PREVIOUS_ENGINE })
+			);
+		}
+		const changes = policyChanges(prev.mount, eng);
+		if (changes.length === 0) {
+			return el(
+				'div',
+				{ class: 'callout callout-info', 'data-disclosure': 'policy-changes' },
+				el('p', { text: POLICY_UNCHANGED })
+			);
+		}
+		const list = el('ul', { class: 'sub-list' });
+		for (const [what, before, after] of changes) {
+			list.appendChild(el('li', { text: `${what}: ${before} → ${after}` }));
+		}
+		return el(
+			'div',
+			{ class: 'callout callout-warn', 'data-disclosure': 'policy-changes' },
+			el('strong', { text: POLICY_CHANGES }),
+			list
+		);
+	}
+
 	function renderProposal() {
 		const section = $('proposal-section');
 		const body = $('proposal-body');
@@ -428,9 +514,25 @@
 				el('dt', { text: 'Auth & approvals' }),
 				el('dd', {
 					text: `auth: ${eng.authMode} · approvals: ${eng.approvals} · labels: ${eng.labels}`,
-				})
+				}),
+				el('dt', { text: 'Engine pages inside Loam' }),
+				el('dd', { text: viewsText(eng.views) })
 			);
 			body.appendChild(el('div', {}, el('strong', { text: 'Local Engine Service' }), engDl));
+
+			if (isUpgrade && p.previous) {
+				body.appendChild(renderPolicyChanges(p.previous, eng));
+			}
+			if (eng.views) {
+				body.appendChild(
+					el(
+						'div',
+						{ class: 'callout callout-info', 'data-disclosure': 'engine-views' },
+						el('strong', { text: 'Engine pages inside Loam (views = true)' }),
+						el('p', { text: VIEWS_NOTICE })
+					)
+				);
+			}
 
 			if (eng.labels === 'per-part') {
 				body.appendChild(
@@ -470,16 +572,31 @@
 					)
 				);
 			}
-			if (eng.exposedCommands && eng.exposedCommands.length > 0) {
-				body.appendChild(
-					el(
-						'div',
-						{},
-						el('strong', { text: 'Exposed commands: ' }),
-						el('code', { text: eng.exposedCommands.join(', ') })
-					)
-				);
+			// The command policy in full, as `loam-desktop plugin install` prints it (#2965).
+			const commandList = el(
+				'ul',
+				{ class: 'sub-list' },
+				el('li', { text: `Commands it does not list: ${defaultsText(eng.expose)}` })
+			);
+			for (const c of eng.commands || []) {
+				commandList.appendChild(el('li', {}, el('code', { text: c.name }), `: ${commandText(c)}`));
 			}
+			body.appendChild(
+				el(
+					'div',
+					{ 'data-disclosure': 'command-policy' },
+					el('strong', { text: 'Command policy' }),
+					commandList
+				)
+			);
+		} else if (isUpgrade && p.previous?.mount) {
+			body.appendChild(
+				el(
+					'div',
+					{ class: 'callout callout-warn', 'data-disclosure': 'policy-changes' },
+					el('p', { text: ENGINE_REMOVED })
+				)
+			);
 		}
 
 		section.hidden = false;
