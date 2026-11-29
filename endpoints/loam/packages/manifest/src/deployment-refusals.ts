@@ -15,6 +15,7 @@ export type DeploymentSchema =
 	| 'deploymentV2'
 	| 'deploymentV3'
 	| 'deploymentV4'
+	| 'deploymentV5'
 	| 'projection';
 
 const PROJECT_KEY = /^\/apps\/[^/]+\/projects\/\d+$/;
@@ -59,7 +60,7 @@ function deploymentRow(
 				code: 'DEPLOYMENT_VERSION_UNSUPPORTED',
 				message: `\`deployment_version\` ${error.message ?? 'is not served'}.`,
 				suggestion:
-					'This shell reads `deployment_version = 1` to `4`; `3` is needed only for `[identity]`, and `4` only for `[host]`.',
+					'This shell reads `deployment_version = 1` to `5`; `3` is needed for `[identity]`, `4` for `[host]`/`[copilot]`, and `5` for `[packs]`.',
 			};
 		}
 		const versionTwo = schema !== 'deployment' ? versionTwoRow(pointer, key) : undefined;
@@ -80,7 +81,9 @@ function deploymentRow(
 		}
 	}
 	const table = ADMITTED_KEYS[
-		schema === 'deploymentV3' || schema === 'deploymentV4' ? 'deploymentV2' : schema
+		schema === 'deploymentV3' || schema === 'deploymentV4' || schema === 'deploymentV5'
+			? 'deploymentV2'
+			: schema
 	] as Readonly<Record<string, readonly string[]>>;
 	if (refusesKey(error)) {
 		const parts = pointer.split('/');

@@ -241,7 +241,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
     - 11a, manifest v4 `agents[]`, `copilot.turn.*` owner settings, confirmation groups (`confirmation-group-act`, T40, D180), panel group controls and job 15 (`confirmation-group-answer`): merged as [#3148](https://github.com/lushly-dev/afd/pull/3148) ([its record](phases/5-copilot/spec.md#step-11a-2026-11-29)).
     - 11b, specialist delegation, agent members and provider swap: implemented on `lush/loam-p5-11b-specialists-delegations`, pending trust review ([its record](phases/5-copilot/spec.md#step-11b-2026-11-29)).
 
-  - 12, agent packs: not started.
+  - 12, agent packs (D44, T42, P5-B7, job 16): implemented on `lush/loam-p5-12-agent-packs`, pending trust review ([its record](phases/5-copilot/spec.md#step-12--agent-packs-2026-11-29)).
 
   - 13, the console complete, Violet through the console, Health native (split 2026-11-29 into independent deliverables):
     - 13a, the console complete and Violet through the console (P5-B8, T43): implemented on `lush/loam-p5-13a-console-violet`, pending independent review ([its record](phases/5-copilot/spec.md#step-13a--console-complete-and-violet-through-the-console-2026-11-29)).

@@ -56,6 +56,16 @@ export interface SpecialistDescriptorV1 {
 	};
 }
 
+/** An active-scope skill from a deployer-installed agent pack (9.6, T42). */
+export interface PackSkillContextV1 {
+	pack: string;
+	id: string;
+	title: string;
+	description: string;
+	/** Non-empty body when the skill is attached for this turn (<= 16 KiB each, <= 64 KiB total). */
+	body?: string;
+}
+
 /** Effective delegation budget returned by the trusted host on `delegate-begin` (9.5). */
 export interface EffectiveDelegationBudgetV1 {
 	calls: number;
@@ -159,6 +169,8 @@ export interface CopilotRuntimeV1 {
 			tools: ReadonlyArray<ToolDescriptorV1>;
 			/** Eligible specialists available for delegation in this turn's scope (9.5). */
 			specialists?: ReadonlyArray<SpecialistDescriptorV1>;
+			/** Active-scope deployer-installed pack skills (9.6, T42). */
+			packSkills?: ReadonlyArray<PackSkillContextV1>;
 			/** Session-scoped 128-bit nonce shared with the trusted host for content framing (5.2, 9.5). */
 			nonce?: string;
 			/** Effective turn loop limits from the kernel's `copilot.turn` settings (4.4, 9.5). */

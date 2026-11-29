@@ -101,6 +101,8 @@ const RUNS: Readonly<Record<string, string>> = Object.freeze({
 	'confirmation-group-answer': 'now',
 	// Step 11b's (milestone B, P5-B5): specialists runtime, copilot-delegate, taint & agent-member checks.
 	'specialist-delegation-budget': 'now',
+	// Step 12's (milestone B, P5-B7): deployer-installed agent packs, pack-list/pack-get, candidate connectors & pack specialist delegation.
+	'agent-pack-loads': 'now',
 });
 
 /** Milestone B's bus jobs, 10 to 13 (the specification's 18, P5-B4): each file's run is that row's. */

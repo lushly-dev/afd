@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { type Browser, type BrowserContext, chromium, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertsFcp, FCP_NOT_ASSERTED, PAINT_CEILINGS } from '../first-paint-budget';
@@ -324,7 +324,7 @@ describe('P2-E1: one first paint', () => {
 		const title = '<img src="/pwned" onerror="document.title=\'pwned\'">Hi';
 		const site = await serveDeployment({
 			config: deploymentFile(deploymentEntry('hello', await packApp('hello'))),
-			rewrite(projection: ProjectionV4) {
+			rewrite(projection: ProjectionV4 | ProjectionV5) {
 				const [hello] = projection.apps;
 				if (!hello?.boot) throw new Error('expected a boot record');
 				hello.boot.title = title;
@@ -379,7 +379,7 @@ describe('P2-E1: one first paint', () => {
 				deploymentEntry('hello', await packApp('hello')),
 				deploymentEntry('tally', await packApp('tally'))
 			),
-			rewrite(projection: ProjectionV4) {
+			rewrite(projection: ProjectionV4 | ProjectionV5) {
 				const [hello] = projection.apps;
 				if (!hello?.boot) throw new Error('expected a boot record');
 				// Hello's manifest says order 10 and tally's 20: the lie puts hello after tally.
@@ -439,7 +439,7 @@ describe('P2-E1: one first paint', () => {
 	it('P2-E1: a projection the reader refuses still paints, with each app unavailable in the rail', async () => {
 		const site: DeploymentSite = await serveDeployment({
 			config: deploymentFile(deploymentEntry('hello', await packApp('hello'))),
-			rewrite(projection: ProjectionV4) {
+			rewrite(projection: ProjectionV4 | ProjectionV5) {
 				const [hello] = projection.apps;
 				return { ...projection, apps: [{ ...hello, url: 'http://127.0.0.1:1/secret' }] };
 			},
@@ -507,6 +507,88 @@ describe('P2-E2: Zod starts jitless, with no CSP violation, in the empty shell a
 			expect(opened.errors).toEqual([]);
 			await opened.context.close();
 			await site.close();
+		}
+	});
+});
+
+describe('P5-B7: agent packs stay out of first paint and authenticate stage-B bytes in Chromium', () => {
+	it('P5-B7: loads authenticated pack-manifest.json in stage B and fails closed on tampered bytes', async () => {
+		const packDir = await mkdtemp(join(tmpdir(), 'loam-browser-pack-'));
+		try {
+			await writeFile(
+				join(packDir, 'SKILL.md'),
+				[
+					'---',
+					'name: browser-pack',
+					'description: Browser verification pack for stage B.',
+					'---',
+					'',
+					'# Browser Pack',
+					'',
+					'Keep responses concise.',
+					'',
+				].join('\n')
+			);
+			const config = [
+				'deployment_version = 5',
+				'',
+				deploymentEntry('hello', await packApp('hello')),
+				'',
+				'[packs.browser-pack]',
+				`path = ${JSON.stringify(packDir)}`,
+				'',
+			].join('\n');
+			const site = await serveDeployment({ config });
+			try {
+				const opened = await openPage(browser, site.origin);
+				const { page } = opened;
+				const beforeMark = await measureFirstPaint(page);
+				expect(beforeMark.some((path) => path.includes('/packs/'))).toBe(false);
+				await stageBEnded(page);
+				await surfacesIdle(page);
+				const listed = (await kernelCall(page, 'pack-list')) as {
+					success: boolean;
+					data?: { packs: Array<{ id: string; skills: number }> };
+				};
+				expect(listed.success).toBe(true);
+				expect(listed.data?.packs).toMatchObject([{ id: 'browser-pack', skills: 1 }]);
+				const got = (await kernelCall(page, 'pack-get', { pack: 'browser-pack' })) as {
+					success: boolean;
+					data?: { pack: { id: string; skills: Array<{ id: string; body?: unknown }> } };
+				};
+				expect(got.success).toBe(true);
+				expect(got.data?.pack.id).toBe('browser-pack');
+				expect(got.data?.pack.skills[0]?.body).toBeUndefined();
+				expect(opened.violations).toEqual([]);
+				expect(opened.errors).toEqual([]);
+				await opened.context.close();
+
+				// Tamper the published pack-manifest.json after deployment write: stage B must fail closed.
+				const manifestPath = join(site.out, 'packs', 'browser-pack', 'pack-manifest.json');
+				const raw = readFileSync(manifestPath, 'utf8');
+				await writeFile(manifestPath, `${raw}\n`);
+				const tampered = await openPage(browser, site.origin);
+				await measureFirstPaint(tampered.page);
+				await stageBEnded(tampered.page);
+				const afterTamper = (await kernelCall(tampered.page, 'pack-list')) as {
+					success: boolean;
+					data?: { packs: unknown[] };
+				};
+				expect(afterTamper.success).toBe(true);
+				expect(afterTamper.data?.packs).toEqual([]);
+				const missingPack = (await kernelCall(tampered.page, 'pack-get', {
+					pack: 'browser-pack',
+				})) as { success: boolean; error?: { code: string } };
+				expect(missingPack.success).toBe(false);
+				expect(missingPack.error?.code).toBe('PACK_NOT_FOUND');
+				expect(tampered.violations).toEqual([]);
+				expect(tampered.errors).toEqual([]);
+				await tampered.context.close();
+			} finally {
+				await site.close();
+			}
+		} finally {
+			await rm(packDir, { recursive: true, force: true });
 		}
 	});
 });

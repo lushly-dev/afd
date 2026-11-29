@@ -16,13 +16,15 @@ import type {
 	DeploymentV2,
 	DeploymentV3,
 	DeploymentV4,
+	DeploymentV5,
 	DeploymentWorkspaceV2,
 	HostKindV1,
 	IdentityV1,
 	ProjectionAppV2,
 	ProjectionAppV4,
 	ProjectionBootV2,
-	ProjectionV4,
+	ProjectionPackV5,
+	ProjectionV5,
 } from '@lushly-dev/loam-manifest';
 import { DEFAULT_WORKSPACE_V2, readProjection } from '@lushly-dev/loam-manifest/validate';
 import {
@@ -36,6 +38,7 @@ import {
 	type StdioMountAccess,
 	secretPaths,
 } from './deployment-analysis.js';
+import type { ResolvedPackEffect } from './pack-check.js';
 import { copyListed, isWithin, listCopy, OUTPUT_MARKER, realish, replaceable } from './tree.js';
 
 export {
@@ -78,7 +81,7 @@ export type WriteDeploymentResult =
 	| {
 			ok: true;
 			out: string;
-			projection: ProjectionV4;
+			projection: ProjectionV5;
 			/** In memory: what the caller's relay needs. */
 			mounts: MountAccess[];
 			/** Each instance the kernel will refuse, and the packages' warnings. */
@@ -165,8 +168,9 @@ export function canonicalJson(value: unknown): string {
 export function generationOf(
 	workspace: DeploymentWorkspaceV2,
 	apps: readonly ProjectionAppV2[],
-	host?: NonNullable<ProjectionV4['host']>,
-	copilot?: NonNullable<ProjectionV4['copilot']>
+	host?: NonNullable<ProjectionV5['host']>,
+	copilot?: NonNullable<ProjectionV5['copilot']>,
+	packs?: readonly ProjectionPackV5[]
 ): string {
 	const entries = apps.map(({ boot: _boot, ...entry }) => entry);
 	const digest = createHash('sha256').update(
@@ -175,6 +179,7 @@ export function generationOf(
 			apps: entries,
 			...(host ? { host } : {}),
 			...(copilot ? { copilot } : {}),
+			...(packs && packs.length > 0 ? { packs } : {}),
 		})
 	);
 	return `sha256-${digest.digest('hex')}`;
@@ -186,16 +191,18 @@ export function generationOf(
  * it (phase 3 specification, 2.2); an earlier file, version 2, so phase 2's projections are unchanged. A
  * version 4 file writes a version 4 projection, which adds the host's kind, and for the hosted server the
  * same-origin path of its trust-record transport under `base_path`, and nothing else of it (phase 6
- * specification, 3.3).
+ * specification, 3.3). A version 5 file writes a version 5 projection with lightweight pack index rows
+ * (phase 5 specification, 9.6).
  */
 export function projectionOf(
-	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4,
+	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5,
 	instances: readonly InstanceEffect[],
 	workspace: DeploymentWorkspaceV2 = DEFAULT_WORKSPACE_V2,
 	findings: readonly DeploymentFinding[] = [],
 	identity: IdentityV1 = { mode: 'local' },
-	kind: HostKindV1 = 'static'
-): ProjectionV4 {
+	kind: HostKindV1 = 'static',
+	packs: readonly ResolvedPackEffect[] = []
+): ProjectionV5 {
 	const apps: Array<ProjectionAppV2 & Pick<ProjectionAppV4, 'labels' | 'approvals' | 'views'>> =
 		instances.map((effect) => {
 			const { id, entry, mounted, prefix, transport } = effect;
@@ -236,14 +243,29 @@ export function projectionOf(
 			};
 		});
 	const version =
-		deployment.deployment_version === 4 ? 4 : deployment.deployment_version === 3 ? 3 : 2;
-	const host: ProjectionV4['host'] =
-		version === 4 ? (kind === 'hosted' ? { kind, kernel: 'api/kernel' } : { kind }) : undefined;
+		deployment.deployment_version === 5
+			? 5
+			: deployment.deployment_version === 4
+				? 4
+				: deployment.deployment_version === 3
+					? 3
+					: 2;
+	const isHostVersion = version === 4 || version === 5;
+	const host: ProjectionV5['host'] = isHostVersion
+		? kind === 'hosted'
+			? { kind, kernel: 'api/kernel' }
+			: { kind }
+		: undefined;
 	// The copilot's providers: each one's id, kind and model, never its key or endpoint (phase 5 specification, 4.1).
-	const providers = deployment.deployment_version === 4 ? deployment.copilot?.providers : undefined;
+	const providers =
+		deployment.deployment_version === 4 || deployment.deployment_version === 5
+			? deployment.copilot?.providers
+			: undefined;
 	const first = providers?.[0];
-	const copilot: ProjectionV4['copilot'] =
-		deployment.deployment_version === 4 && providers && first
+	const copilot: ProjectionV5['copilot'] =
+		(deployment.deployment_version === 4 || deployment.deployment_version === 5) &&
+		providers &&
+		first
 			? {
 					default: deployment.copilot?.default ?? first.id,
 					providers: providers.map(({ id, kind: providerKind, model }) => ({
@@ -253,12 +275,16 @@ export function projectionOf(
 					})),
 				}
 			: undefined;
+	const packRows: ProjectionPackV5[] | undefined =
+		version === 5 && packs.length > 0 ? packs.map((pack) => pack.projection) : undefined;
 	return {
 		deployment_version: version,
-		generation: generationOf(workspace, apps, host, copilot),
+		generation: generationOf(workspace, apps, host, copilot, packRows),
 		workspace: { id: workspace.id, name: workspace.name },
 		sandbox_origin: deployment.sandbox?.origin ?? null,
-		...((deployment.deployment_version === 3 || deployment.deployment_version === 4) &&
+		...((deployment.deployment_version === 3 ||
+			deployment.deployment_version === 4 ||
+			deployment.deployment_version === 5) &&
 		deployment.identity !== undefined
 			? {
 					identity:
@@ -275,6 +301,7 @@ export function projectionOf(
 			: {}),
 		...(host ? { host } : {}),
 		...(copilot ? { copilot } : {}),
+		...(packRows ? { packs: packRows } : {}),
 		apps,
 	};
 }
@@ -282,7 +309,7 @@ export function projectionOf(
 /** A projection the schema refuses stops the write: nothing with an unknown key is ever served. */
 export function checkedProjection(
 	candidate: unknown
-): { ok: true; projection: ProjectionV4 } | { ok: false; refusals: DeploymentFinding[] } {
+): { ok: true; projection: ProjectionV5 } | { ok: false; refusals: DeploymentFinding[] } {
 	const read = readProjection(candidate);
 	return read.ok
 		? { ok: true, projection: read.projection }
@@ -427,8 +454,9 @@ async function pathRefusals(
 	options: WriteDeploymentOptions,
 	dist: string,
 	out: string,
-	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4,
-	instances: readonly InstanceEffect[]
+	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5,
+	instances: readonly InstanceEffect[],
+	packs: readonly ResolvedPackEffect[]
 ): Promise<DeploymentFinding[]> {
 	const found: DeploymentFinding[] = [];
 	if (!existsSync(join(dist, 'index.html'))) {
@@ -437,7 +465,9 @@ async function pathRefusals(
 		);
 	}
 	const secrets = await secretPaths(options.config, deployment);
-	const packages = await Promise.all(instances.map(({ directory }) => realish(directory)));
+	const appDirs = await Promise.all(instances.map(({ directory }) => realish(directory)));
+	const packDirs = await Promise.all(packs.map(({ directory }) => realish(directory)));
+	const packages = [...appDirs, ...packDirs];
 	if (secrets.some((secret) => isWithin(secret, dist))) {
 		found.push(
 			pathRefusal(
@@ -446,6 +476,28 @@ async function pathRefusals(
 				'Keep them outside it.'
 			)
 		);
+	}
+	// Prevent raw pack source files (`.mcp.json`, scripts, etc.) from being published via `--dist` or an app package (T42).
+	for (const [index, pack] of packs.entries()) {
+		const packDir = packDirs[index] as string;
+		if (isWithin(packDir, dist) || isWithin(dist, packDir)) {
+			found.push(
+				pathRefusal(
+					`packs.${pack.id}.path`,
+					`Agent pack \`${pack.id}\` overlaps \`--dist\`, which is copied whole and would publish raw pack files or \`.mcp.json\`.`,
+					'Keep agent pack source directories outside `--dist`.'
+				)
+			);
+		}
+		if (appDirs.some((appDir) => isWithin(packDir, appDir) || isWithin(appDir, packDir))) {
+			found.push(
+				pathRefusal(
+					`packs.${pack.id}.path`,
+					`Agent pack \`${pack.id}\` overlaps a packaged app directory, which is copied whole and would publish raw pack files or \`.mcp.json\`.`,
+					'Keep agent pack source directories outside every app package directory.'
+				)
+			);
+		}
 	}
 	if (
 		[...secrets, dist, ...packages].some((path) => isWithin(path, out)) ||
@@ -560,7 +612,14 @@ export async function writeDeployment(
 	const desktop = analysis.host === 'desktop';
 	const dist = await realish(options.dist);
 	const out = await realish(options.out);
-	const paths = await pathRefusals(options, dist, out, analysis.deployment, analysis.instances);
+	const paths = await pathRefusals(
+		options,
+		dist,
+		out,
+		analysis.deployment,
+		analysis.instances,
+		analysis.packs
+	);
 	if (paths.length > 0) return stop(paths);
 	const checked = checkedProjection(
 		projectionOf(
@@ -569,7 +628,8 @@ export async function writeDeployment(
 			analysis.workspace,
 			analysis.instanceRefusals,
 			analysis.identity,
-			analysis.host
+			analysis.host,
+			analysis.packs
 		)
 	);
 	if (!checked.ok) return stop(checked.refusals);
@@ -644,6 +704,13 @@ export async function writeDeployment(
 	await mkdir(out, { recursive: true });
 	await copyListed(host.copies, out);
 	for (const { id, copies } of packages) await copyListed(copies, join(out, 'apps', id));
+	// Stage-B sanitized pack manifests (phase 5 specification, 9.6): ONLY the sanitized `pack-manifest.json`
+	// is written under `packs/<id>/` — NEVER raw pack files, `.mcp.json`, scripts, or `suggestedToml`.
+	for (const pack of analysis.packs) {
+		const packOut = join(out, 'packs', pack.id);
+		await mkdir(packOut, { recursive: true });
+		await writeFile(join(packOut, 'pack-manifest.json'), pack.manifestText);
+	}
 	await writeFile(join(out, 'deployment.json'), `${JSON.stringify(projection, null, '\t')}\n`);
 	await writeFile(join(out, 'index.html'), page);
 	// For a static host that answers a missing path with `404.html` and nothing else (6.2).
@@ -660,7 +727,7 @@ export async function writeDeployment(
 		];
 		// And the desktop's inbound switch (10.8, D137): on unless `[host] inbound = false`, read by the Rust host alone.
 		const inbound =
-			analysis.deployment?.deployment_version === 4
+			analysis.deployment?.deployment_version === 4 || analysis.deployment?.deployment_version === 5
 				? analysis.deployment.host?.inbound !== false
 				: true;
 		const text = `${JSON.stringify(desktop ? { mounts, inbound } : { mounts }, null, '\t')}\n`;

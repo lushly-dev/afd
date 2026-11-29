@@ -21,6 +21,7 @@ import type {
 	ManifestV4,
 	ProjectionMountedV1,
 	ProjectionV4,
+	ProjectionV5,
 	SpecialistBudgetV1,
 } from '@lushly-dev/loam-manifest';
 import type {
@@ -280,7 +281,12 @@ export interface KernelPorts {
 	/** The document's base, which a package's relative path resolves against. */
 	readonly baseUrl: string;
 	fetchJson(url: string): Promise<unknown>;
-	fetchText(url: string): Promise<string>;
+	fetchText(url: string, options?: { signal?: AbortSignal; maxBytes?: number }): Promise<string>;
+	/** Raw bounded byte fetch (phase 5 specification, 9.6): preserves exact published bytes (including BOM) for SHA-256 verification before UTF-8 decoding. */
+	fetchBytes?(
+		url: string,
+		options?: { signal?: AbortSignal; maxBytes?: number }
+	): Promise<Uint8Array<ArrayBuffer>>;
 	importNative(url: string): Promise<AppDefinitionV1>;
 	/** `admit`, the kernel's gate on every message the frame sends. */
 	openHandlerFrame(instance: string, html: string, admit?: FrameAdmit): Promise<HandlerFrame>;
@@ -310,7 +316,7 @@ export interface KernelPorts {
 
 /** What stage B reads: the validated projection and the ports, or why the reader refused it. */
 export type AppsLoad =
-	| { deployment: ProjectionV4; ports: KernelPorts }
+	| { deployment: ProjectionV4 | ProjectionV5; ports: KernelPorts }
 	| {
 			/** The reader's message: each entry is listed `failed` with `DEPLOYMENT_INVALID`. */
 			refused: string;
@@ -343,7 +349,7 @@ export interface KernelOptions {
 	/** Required when `deployment` lists an app. */
 	ports?: KernelPorts;
 	/** With no `boot`: the validated projection, and `createKernel` runs stage B before it resolves. */
-	deployment?: ProjectionV4;
+	deployment?: ProjectionV4 | ProjectionV5;
 	/** What `readBoot` read. With it, `createKernel` resolves after stage A. */
 	boot?: BootProjectionV2;
 	/** What stage B reads. Required with `boot` when it lists an app. */

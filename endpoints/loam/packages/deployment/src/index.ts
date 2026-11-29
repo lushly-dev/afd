@@ -8,6 +8,16 @@
  */
 
 export * from './deployment.js';
+export {
+	checkPackDirectory,
+	computePackDigest,
+	type PackCheckOptions,
+	type PackCheckReport,
+	type ParsedMcpConnector,
+	type ParsedPackSpecialist,
+	type ResolvedPackEffect,
+} from './pack-check.js';
+export { resolvePackForDeployment } from './pack-resolve.js';
 export { parseManifestToml } from './toml.js';
 export {
 	type CopyOptions,

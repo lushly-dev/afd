@@ -5,7 +5,7 @@
 
 import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { NotificationV1 } from '@lushly-dev/loam-sdk';
+import type { NotificationV1, PromptSchemaV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { Opener } from '../overlays/commands.js';
 import type { OverlayStore } from '../overlays/store.js';
@@ -139,6 +139,30 @@ export interface ConfirmationDeps {
 	): Promise<CommandResult | ReshowV1>;
 	/** Phase 5's suggestion records (its 6.1), which `palette-run`'s "Run it" opens and runs once. */
 	suggestions?: import('./palette-run.js').SuggestionReader;
+	/** Phase 5's agent pack palette prompt commands (9.6): human-confirmed prompt sent via `copilot-message-send`. */
+	packCommand?(
+		qualifiedId: string,
+		scope: ScopeV1
+	):
+		| {
+				title: string;
+				description: string;
+				template: string;
+				hasParameters: boolean;
+				schema: PromptSchemaV1;
+				render(input: unknown): { ok: true; text: string } | { ok: false; message: string };
+		  }
+		| undefined;
+	/** Check whether a copilot provider is configured before closing a pack prompt or starting a session (9.6). */
+	checkPackPromptProvider?(): CommandResult<never> | undefined;
+	/** Replay-only lookup of a recorded pack `palette-run` open result so offline replay stays in step. */
+	recordedResult?(traceId: string | undefined): CommandResult | undefined;
+	/** Send a rendered pack command prompt via `copilot-message-send` (9.6, T42). */
+	runPackPrompt?(
+		text: string,
+		scope: ScopeV1,
+		fields: Record<string | symbol, unknown>
+	): Promise<CommandResult>;
 	/** What a call's confirmation-row reads and writes tell the journal's order (#2117). */
 	recordOrder?(
 		traceId: string | undefined,

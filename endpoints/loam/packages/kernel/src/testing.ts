@@ -26,7 +26,7 @@ import {
 	type ReplayReport,
 	replayJournal,
 } from '@lushly-dev/afd-server/direct';
-import type { IdentityV1, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { IdentityV1, ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import type { AppearanceV0 } from './appearance.js';
@@ -162,7 +162,7 @@ export interface ReplayKernelOptions {
 	 */
 	keep?: boolean;
 	/** The recording kernel's deployment. */
-	deployment?: ProjectionV4;
+	deployment?: ProjectionV4 | ProjectionV5;
 	/** Ports that serve the deployment's packages in process, so a view replays with no iframe. */
 	ports?: KernelPorts;
 	/** The recording kernel's identity (phase 3 specification, 2.1). */
@@ -713,10 +713,18 @@ export async function replayKernel(
 		// The journal's actor, whatever the replay's one Mock holds, so a refusal stays one (10).
 		// On a principal-gated kernel, `principalGate` sets `context.actor` to the admitted principal's frozen actor
 		// (the WeakMap key `principals.of` reads), so `actorOf` must not replace it with a plain journal copy.
-		// A `shell-open` entry's result alone: what answers a `mounted-ui` open's `mountedView` (phase 5's 9.3).
+		// A `shell-open` or pack `palette-run` entry's result: answers offline replay when remote/pack assets are absent.
 		recordedResult(traceId) {
 			const entry = traceId === undefined ? undefined : byTrace.get(traceId);
-			return entry?.command === 'shell-open' ? entry.result : undefined;
+			if (entry?.command === 'shell-open') return entry.result;
+			if (
+				entry?.command === 'palette-run' &&
+				typeof (entry.input as { command?: unknown } | undefined)?.command === 'string' &&
+				(entry.input as { command: string }).command.startsWith('pack:')
+			) {
+				return entry.result;
+			}
+			return undefined;
 		},
 		actorOf(traceId) {
 			if (options.gate === 'principal') return undefined;

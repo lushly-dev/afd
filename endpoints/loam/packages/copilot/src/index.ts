@@ -16,10 +16,16 @@ export {
 	type UnitComposeV1,
 } from './compose.js';
 export {
+	buildSystemPrompt,
 	contentBlock,
 	DELEGATION_INPUT_MAX_BYTES,
 	delegationContentBlock,
 	messagesFor,
+	PACK_SKILL_BODY_MAX_BYTES,
+	PACK_SKILL_CATALOG_MAX_BYTES,
+	PACK_SKILL_CATALOG_MAX_ENTRIES,
+	packSkillBlock,
+	packSkillCatalogBlock,
 	SPECIALIST_PROMPT,
 	SYSTEM_PROMPT,
 	serverClaimBlock,

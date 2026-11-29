@@ -78,6 +78,9 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	'event-list',
 	// And `shell-open`, governed by the agent's autonomy, default `act` (D170).
 	'shell-open',
+	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.
+	'pack-list',
+	'pack-get',
 ] as const);
 
 /**

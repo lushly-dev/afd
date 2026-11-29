@@ -102,7 +102,7 @@ export async function copilotKeySet(
 	}
 	const { deployment } = read;
 	const provider =
-		deployment.deployment_version === 4
+		deployment.deployment_version === 4 || deployment.deployment_version === 5
 			? deployment.copilot?.providers?.find(({ id }) => id === input.provider)
 			: undefined;
 	if (!provider)

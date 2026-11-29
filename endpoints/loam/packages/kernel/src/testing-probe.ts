@@ -219,7 +219,9 @@ export function probeDeployment(
 /** One package a fixture serves. */
 export interface FixturePackage {
 	/** Read as the raw `app-manifest.json`, so a refusal can be tested. */
-	manifest: unknown;
+	manifest?: unknown;
+	/** Read as the raw `pack-manifest.json` for a stage-B agent pack (`packs/<id>/`). */
+	packManifest?: unknown;
 	definition?: AppDefinitionV1;
 	/** Called for the import, in place of the definition. */
 	importError?: Error;
@@ -259,13 +261,52 @@ export function createFixturePorts(packages: Record<string, FixturePackage>): Fi
 			if (found?.path === 'app-manifest.json' && found.pkg.manifest !== undefined) {
 				return found.pkg.manifest;
 			}
+			if (found?.path === 'pack-manifest.json' && found.pkg.packManifest !== undefined) {
+				return found.pkg.packManifest;
+			}
 			throw new Error(`Not found: ${url}`);
 		},
 		async fetchText(url) {
 			const found = find(url);
+			if (found?.path === 'pack-manifest.json' && found.pkg.packManifest !== undefined) {
+				if (found.pkg.packManifest instanceof Uint8Array) {
+					return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+						found.pkg.packManifest
+					);
+				}
+				return typeof found.pkg.packManifest === 'string'
+					? found.pkg.packManifest
+					: `${JSON.stringify(found.pkg.packManifest, null, '\t')}\n`;
+			}
 			const text = found?.pkg.files?.[found.path];
 			if (text === undefined) throw new Error(`Not found: ${url}`);
 			return text;
+		},
+		async fetchBytes(url, options) {
+			const found = find(url);
+			let bytes: Uint8Array<ArrayBuffer>;
+			if (found?.path === 'pack-manifest.json' && found.pkg.packManifest !== undefined) {
+				if (found.pkg.packManifest instanceof Uint8Array) {
+					bytes = new Uint8Array(new ArrayBuffer(found.pkg.packManifest.byteLength));
+					bytes.set(found.pkg.packManifest);
+				} else {
+					const text =
+						typeof found.pkg.packManifest === 'string'
+							? found.pkg.packManifest
+							: `${JSON.stringify(found.pkg.packManifest, null, '\t')}\n`;
+					bytes = new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
+				}
+			} else {
+				const text = found?.pkg.files?.[found.path];
+				if (text === undefined) throw new Error(`Not found: ${url}`);
+				bytes = new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
+			}
+			if (options?.maxBytes !== undefined && bytes.byteLength > options.maxBytes) {
+				throw new Error(
+					`Response exceeds maximum size (${bytes.byteLength} > ${options.maxBytes} bytes): ${url}`
+				);
+			}
+			return bytes;
 		},
 		async importNative(url) {
 			imports.push(url);

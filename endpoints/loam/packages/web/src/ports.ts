@@ -31,10 +31,54 @@ export interface MountChunk {
 	createDesktopMountTransport(instance: string, options?: { era?: 'modern' }): MountTransport;
 }
 
-async function ok(url: string): Promise<Response> {
-	const response = await fetch(url);
+async function ok(url: string, signal?: AbortSignal): Promise<Response> {
+	const response = await fetch(url, signal ? { signal } : undefined);
 	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
 	return response;
+}
+
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+async function readBoundedBytes(
+	response: Response,
+	maxBytes: number
+): Promise<Uint8Array<ArrayBuffer>> {
+	const len = Number(response.headers.get('content-length'));
+	if (Number.isFinite(len) && len > maxBytes) {
+		await response.body?.cancel();
+		throw new Error(`Response exceeds ${maxBytes} bytes`);
+	}
+	if (!response.body) {
+		const bytes = new Uint8Array(await response.arrayBuffer());
+		if (bytes.byteLength > maxBytes) {
+			throw new Error(`Response exceeds ${maxBytes} bytes`);
+		}
+		return bytes;
+	}
+	const reader = response.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				await reader.cancel();
+				throw new Error(`Response exceeds ${maxBytes} bytes`);
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const out = new Uint8Array(new ArrayBuffer(total));
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return out;
 }
 
 /** `base` is the deployment's root, absolute, which every relative URL a port receives resolves against. */
@@ -49,7 +93,18 @@ export function webPorts(
 	return {
 		baseUrl: base,
 		fetchJson: async (url) => (await ok(url)).json(),
-		fetchText: async (url) => (await ok(url)).text(),
+		fetchBytes: async (url, options) => {
+			const response = await ok(url, options?.signal);
+			return options?.maxBytes !== undefined
+				? readBoundedBytes(response, options.maxBytes)
+				: new Uint8Array(await response.arrayBuffer());
+		},
+		fetchText: async (url, options) => {
+			const response = await ok(url, options?.signal);
+			return options?.maxBytes !== undefined
+				? STRICT_UTF8.decode(await readBoundedBytes(response, options.maxBytes))
+				: response.text();
+		},
 		async importNative(url) {
 			const module = (await import(/* @vite-ignore */ url)) as {
 				default: Awaited<ReturnType<KernelPorts['importNative']>>;

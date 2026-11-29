@@ -22,7 +22,7 @@ import {
 	type TestAuthHost,
 	type TestAuthHostOptions,
 } from '@lushly-dev/loam-identity/testing';
-import type { ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import {
 	type Browser,
 	type BrowserContext,
@@ -273,7 +273,7 @@ export interface DeploymentSite extends HeldRequests {
 	log: LoggedRequest[];
 	/** The directory `writeDeployment` wrote. */
 	out: string;
-	projection: ProjectionV4;
+	projection: ProjectionV4 | ProjectionV5;
 	/** With `sandbox: true`, the second origin that serves `sandbox/`, and its log. */
 	sandbox?: { origin: string; log: LoggedRequest[] };
 	/** With `mounts: true`, the test-only relay at `mounts/<instance>/mcp`, and its log. */
@@ -361,7 +361,7 @@ export async function serveDeployment(options: {
 	sandbox?: true;
 	mounts?: true;
 	/** Serve this in place of the projection `writeDeployment` wrote: a hostile or lying one (E1). */
-	rewrite?: (projection: ProjectionV4) => unknown;
+	rewrite?: (projection: ProjectionV4 | ProjectionV5) => unknown;
 	/** `site.base_path`, written into the file and served as the site's prefix (6.2). Default `/`. */
 	basePath?: string;
 	/**

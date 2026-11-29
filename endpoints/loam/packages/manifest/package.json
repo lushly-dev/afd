@@ -18,6 +18,10 @@
 			"types": "./dist/validate.d.ts",
 			"import": "./dist/validate.js"
 		},
+		"./json-schema": {
+			"types": "./dist/json-schema.d.ts",
+			"import": "./dist/json-schema.js"
+		},
 		"./server": {
 			"types": "./dist/server.d.ts",
 			"import": "./dist/server.js"
@@ -34,11 +38,14 @@
 		"./schemas/deployment.v2.json": "./schemas/deployment.v2.json",
 		"./schemas/deployment.v3.json": "./schemas/deployment.v3.json",
 		"./schemas/deployment.v4.json": "./schemas/deployment.v4.json",
+		"./schemas/deployment.v5.json": "./schemas/deployment.v5.json",
 		"./schemas/loam-plugin.v1.json": "./schemas/loam-plugin.v1.json",
+		"./schemas/pack-manifest.v1.json": "./schemas/pack-manifest.v1.json",
 		"./schemas/projection.v1.json": "./schemas/projection.v1.json",
 		"./schemas/projection.v2.json": "./schemas/projection.v2.json",
 		"./schemas/projection.v3.json": "./schemas/projection.v3.json",
 		"./schemas/projection.v4.json": "./schemas/projection.v4.json",
+		"./schemas/projection.v5.json": "./schemas/projection.v5.json",
 		"./schemas/server.v1.json": "./schemas/server.v1.json"
 	},
 	"scripts": {

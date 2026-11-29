@@ -107,6 +107,7 @@ import {
 import { createJournalWrappers, type JournalWrappers } from './journal-wrappers.js';
 import { createLocalWorkspaceCommands } from './local-workspace-commands.js';
 import { createMountedApprovals } from './mounted-approvals.js';
+import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
 
 export { createOverlayStore } from '../overlays/store.js';
@@ -285,6 +286,8 @@ export interface LateParts {
 	begin(): Promise<void>;
 	/** Stage B's app loader (phase 3 spec 13). */
 	readApps(): Promise<AppsLoad | { unavailable: string }>;
+	/** Install stage-B loaded agent packs (phase 5 spec 9.6). */
+	setPacks(items: readonly import('../apps/packs-loader.js').LoadedPackData[]): void;
 	/** `app-instance-refresh` for each mounted instance (13). */
 	startInstances(): Promise<void>;
 	/** Stage B's journaled boot work (deployment apply, trash expiry, settles; skipped in replay). */
@@ -369,6 +372,7 @@ export async function createLateParts(
 		if (deps.disposed?.()) throw new Error('The kernel was disposed');
 	};
 	endIfDisposed();
+	const packs = createPacksRuntime({ scope: deps.scope });
 	const copilot: CopilotParts = copilotPartsOf(createCopilotParts, deps, documents, {
 		settings: () => settings,
 		autonomy: () => autonomy,
@@ -383,6 +387,7 @@ export async function createLateParts(
 			deps.host === 'desktop' ||
 			typeof (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__
 				?.invoke === 'function',
+		packs: () => packs,
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
 	const definitionOf = (
@@ -863,6 +868,7 @@ export async function createLateParts(
 			askedFor: (command) => confirmPromptOf(command) ?? released.askedFor(command),
 			previewFor: released.previewFor,
 			release: released.release,
+			...packPromptBindings(packs, deps),
 			// Phase 5's `ask` of a command that declares none (its 6.1, 6.2), in the shell's words.
 			genericAsked: (command, enforced) =>
 				genericAskedFor(definitionOf(command), deps.apps().owners.get(command)?.instance, enforced),
@@ -909,15 +915,6 @@ export async function createLateParts(
 			appTitle: (instance) => ownerTitle(deps.summaries(), instance),
 			projectName: (project) => deps.scope.project(project)?.name,
 			personLabel,
-			runNow: (iface, name, input, fields) =>
-				deps.runNow?.(iface, name, input, fields) ??
-				Promise.resolve(
-					DOCUMENT_KIT.kernelFailure(
-						'HUMAN_REQUIRED',
-						'This kernel cannot run a confirmed call',
-						'None: only a kernel runs one'
-					)
-				),
 			runBoot: (name, input) => deps.runBoot(name, input) as Promise<CommandResult>,
 			replaying: () => deps.internals?.replaying === true,
 			noteInbox: (context) => deps.scope.note(context.traceId, { inbox: true }),
@@ -1019,6 +1016,7 @@ export async function createLateParts(
 				editorOwner: editor.owner,
 				documentRows: rows,
 				settingRows: () => settings?.rows,
+				packCommandRows: () => packs.paletteRows,
 				appTitle: (instance) => ownerTitle(deps.summaries(), instance),
 				desktop: () => desktop,
 				// A signed-out `provider` page lists only the signed-out commands, filtered before the search ranks (2.1, I4).
@@ -1087,6 +1085,7 @@ export async function createLateParts(
 			...limitCommands.commands,
 			bus.command,
 			shellOpen.command,
+			...packs.commands,
 			...keybindingCommands,
 			...createShellKeyCommands(SHELL_KEY_ACTIONS, deps.performShellKey),
 			...(deps.localWorkspace ? createLocalWorkspaceCommands(deps.localWorkspace) : []),
@@ -1293,14 +1292,13 @@ export async function createLateParts(
 					!(deps.gated && PAGE_STATE_COMMANDS.test(command.name)) &&
 					!HUMAN_COMMANDS.includes(command.name) &&
 					!OWNER_COMMANDS.includes(command.name) &&
-					// The copilot's commands are served to no agent (phase 5 specification, 3.3).
+					// The copilot's and agent packs' commands are not served on the hosted MCP surface (9.6).
 					command.category !== 'copilot' &&
-					// Phase 4 serves none of its commands over MCP (its section 13, Q5): its settings, nor an overlay, which
-					// only a person, an app or the agent interface opens (6.1).
+					command.category !== 'pack' &&
+					// Phase 4 serves none of its commands over MCP (its section 13, Q5).
 					command.category !== 'setting' &&
 					// The shell's inbox by name (the reviews' item 9): an app's own command of that category stays served.
 					!SHELL_NOTIFICATION_COMMANDS.has(command.name) &&
-					// And its confirmations (phase 4's 7.2, section 13): no MCP caller raises one, so none reads one.
 					!command.name.startsWith('confirmation-') &&
 					!MCP_UNSERVED_OVERLAYS.has(command.name)
 			),
@@ -1462,30 +1460,31 @@ export async function createLateParts(
 		async readApps() {
 			try {
 				const listed = deps.deployment;
+				const hasListed =
+					listed !== undefined &&
+					(listed.apps.length > 0 ||
+						('packs' in listed && Array.isArray(listed.packs) && listed.packs.length > 0));
 				const loaded = deps.boot
 					? await deps.appsLoader?.()
-					: listed === undefined || listed.apps.length === 0
+					: !hasListed
 						? undefined
 						: ({
 								deployment: listed,
 								...(deps.ports !== undefined ? { ports: deps.ports } : {}),
 							} as AppsLoad);
-				// The projection's host, whatever its apps do next (phase 4 specification, 13).
 				if (loaded && 'deployment' in loaded) {
 					hostKind =
 						(loaded.deployment as { host?: { kind: 'static' | 'hosted' | 'desktop' } }).host
 							?.kind ?? 'static';
-					// The limits read again now the host is known: a hosted `provider` one keeps the defaults (R3).
 					await settings?.readLimits();
 				}
-				// A boot with no loader: every app is listed `failed`, never the shell.
 				return loaded ?? { unavailable: 'no apps loader' };
 			} catch (cause) {
-				// A loader that throws refuses every app with its message, and never the shell (D66).
 				reportLate(cause);
 				return { unavailable: String((cause as Error)?.message ?? cause) };
 			}
 		},
+		setPacks: packs.setLoaded,
 		async startInstances() {
 			const instances = deps.apps().mountedInstances();
 			const fields = deps.instanceFields ?? {};

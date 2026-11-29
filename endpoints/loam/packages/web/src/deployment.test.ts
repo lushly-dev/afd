@@ -100,4 +100,37 @@ describe('webPorts', () => {
 			globalThis.fetch = fetched;
 		}
 	});
+
+	it('preserves raw UTF-8 BOM bytes in fetchBytes/bounded fetchText and enforces maxBytes (#1)', async () => {
+		const ports = webPorts(page, BASE, null, noView, noMount);
+		const payload = new TextEncoder().encode('{"ok":true}');
+		const bomPayload = new Uint8Array(3 + payload.byteLength);
+		bomPayload.set([0xef, 0xbb, 0xbf], 0);
+		bomPayload.set(payload, 3);
+
+		const fetched = globalThis.fetch;
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith('bom.json')) return new Response(bomPayload);
+			if (url.endsWith('huge.json')) return new Response(new Uint8Array(64));
+			return new Response(new Uint8Array([0xff, 0xfe]));
+		}) as typeof fetch;
+		try {
+			const raw = await ports.fetchBytes?.('https://shell.example/bom.json', { maxBytes: 1024 });
+			expect(Array.from(raw?.subarray(0, 3) ?? [])).toEqual([0xef, 0xbb, 0xbf]);
+			expect(raw?.byteLength).toBe(bomPayload.byteLength);
+
+			const text = await ports.fetchText('https://shell.example/bom.json', { maxBytes: 1024 });
+			expect(text.charCodeAt(0)).toBe(0xfeff);
+
+			await expect(
+				ports.fetchBytes?.('https://shell.example/huge.json', { maxBytes: 32 })
+			).rejects.toThrow(/exceeds 32 bytes/);
+			await expect(
+				ports.fetchText('https://shell.example/bad-utf8.json', { maxBytes: 32 })
+			).rejects.toThrow();
+		} finally {
+			globalThis.fetch = fetched;
+		}
+	});
 });

@@ -26,5 +26,85 @@
 			"grants": [{ "name": "calls", "reason": "Reads the tally's count beside a checklist." }],
 			"calls": [{ "app": "tally", "commands": ["tally-get"] }]
 		}
-	}
+	},
+	"packs": [
+		{
+			"projection": {
+				"id": "reviewer-pack",
+				"title": "Reviewer Pack",
+				"version": "1.0.0",
+				"bundleSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"manifestSha256": "16be1ee7ce5e612feb4d4179dba3f2bc3c047d79da93412d9da40c17633ebca4",
+				"enabled": true,
+				"scopeLevels": ["workspace", "project"],
+				"package": "packs/reviewer-pack/"
+			},
+			"manifest": {
+				"pack_version": 1,
+				"id": "reviewer-pack",
+				"title": "Reviewer Pack",
+				"version": "1.0.0",
+				"description": "Code review skills, palette prompt commands, and a bounded checker specialist.",
+				"bundleSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"skills": [
+					{
+						"id": "code-review",
+						"title": "Code Review",
+						"description": "Checklist for reviewing changes safely.",
+						"body": "Check invariants, error handling, and scope boundaries before approving changes."
+					}
+				],
+				"commands": [
+					{
+						"id": "review-diff",
+						"title": "Review diff",
+						"description": "Ask the copilot to review changes for a target.",
+						"parameters": [
+							{
+								"name": "target",
+								"title": "Target",
+								"type": "string",
+								"default": "HEAD"
+							}
+						],
+						"template": "Review the changes for {{target}} carefully."
+					}
+				],
+				"specialists": [
+					{
+						"id": "checker",
+						"title": "Checker",
+						"description": "Checks tally state using only its allow-listed tools.",
+						"instructions": "Inspect the tally count with tally-get and report a concise summary.",
+						"tools": [
+							{
+								"tool": "tally-get",
+								"instance": "tally",
+								"app": "tally"
+							}
+						],
+						"input_schema": {
+							"type": "object",
+							"properties": {
+								"goal": { "type": "string", "minLength": 1, "maxLength": 512 }
+							},
+							"required": ["goal"],
+							"additionalProperties": false
+						},
+						"budget": {
+							"calls": 4,
+							"rounds": 3
+						}
+					}
+				],
+				"candidateConnectors": [
+					{
+						"id": "tracker",
+						"transport": "stdio",
+						"status": "candidate"
+					}
+				]
+			}
+		}
+	]
 }

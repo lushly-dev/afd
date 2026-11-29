@@ -8,6 +8,7 @@ import { approvalsRefusals } from './approvals-rules.js';
 import { deploymentRefusals } from './deployment-refusals.js';
 import { keyOf } from './pointers.js';
 import type { IdentityMethodV1, IdentityV1 } from './read-boot.js';
+import { isReservedPackId } from './read-pack.js';
 import { saysShellName } from './shell-name.js';
 import type {
 	DeploymentRead,
@@ -16,6 +17,7 @@ import type {
 	DeploymentV2,
 	DeploymentV3,
 	DeploymentV4,
+	DeploymentV5,
 	DeploymentWorkspaceV2,
 	HostKindV1,
 } from './types.js';
@@ -24,10 +26,11 @@ import {
 	validateDeploymentV2,
 	validateDeploymentV3,
 	validateDeploymentV4,
+	validateDeploymentV5,
 } from './validate-host.generated.js';
 
 /** Every version this reader reads. */
-type AnyDeployment = DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4;
+type AnyDeployment = DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5;
 
 /** An instance entry of any version: version 4 adds `labels`, `approvals` and `views` (phase 5 specification, 5.1, 7.2, 9.3). */
 type Instance = DeploymentV1['apps'][string] &
@@ -187,6 +190,7 @@ const SITE_SEGMENTS = [
 	'apps',
 	'assets',
 	'mounts',
+	'packs',
 	'sandbox',
 	'p',
 	'~',
@@ -219,7 +223,7 @@ function shadowsHostRoute(path: string): boolean {
  * neither a deployment's own file nor the workspace, whose routes start there.
  */
 function identityRefusals(
-	deployment: DeploymentV3 | DeploymentV4,
+	deployment: DeploymentV3 | DeploymentV4 | DeploymentV5,
 	workspace: string
 ): DeploymentRefusal[] {
 	const identity = deployment.identity;
@@ -257,7 +261,7 @@ function identityRefusals(
 	}
 	// I1 of step 3's review (phase 6 specification, 3.4): in version 4 the provider's prefix never shadows the hosted
 	// server's own routes, the MCP route, the origin's well-known paths, `api/kernel` and `api/health`.
-	if (path !== undefined && deployment.deployment_version === 4 && shadowsHostRoute(path)) {
+	if (path !== undefined && deployment.deployment_version >= 4 && shadowsHostRoute(path)) {
 		refuse(
 			'/path',
 			'`path` would take routes the hosted server answers itself: `mcp`, `.well-known`, `api`, `api/kernel` and `api/health`.',
@@ -316,7 +320,10 @@ export function copilotEndpointAllowed(endpoint: string): boolean {
  * and on any host but the desktop no kind but `test` (`COPILOT_PROVIDER_HOST`): only the desktop's Rust host holds
  * a key until milestone C gives the hosted server its model route.
  */
-function copilotRefusals(deployment: DeploymentV4, host: HostKindV1): DeploymentRefusal[] {
+function copilotRefusals(
+	deployment: DeploymentV4 | DeploymentV5,
+	host: HostKindV1
+): DeploymentRefusal[] {
 	const copilot = deployment.copilot;
 	if (copilot === undefined) return [];
 	const refusals: DeploymentRefusal[] = [];
@@ -399,7 +406,9 @@ function copilotRefusals(deployment: DeploymentV4, host: HostKindV1): Deployment
 /** The identity a read deployment carries: `[identity]` with its defaults, or `local`. */
 function identityOf(deployment: AnyDeployment): IdentityV1 {
 	const identity =
-		deployment.deployment_version === 3 || deployment.deployment_version === 4
+		deployment.deployment_version === 3 ||
+		deployment.deployment_version === 4 ||
+		deployment.deployment_version === 5
 			? deployment.identity
 			: undefined;
 	if (identity?.mode !== 'provider') return { mode: 'local' };
@@ -477,9 +486,40 @@ function reservedTitles(deployment: AnyDeployment): DeploymentRefusal[] {
 	});
 }
 
-/** The host a file names: version 4's `[host] kind`, else `static`, as versions 1 to 3 read (phase 6 specification, 3.3). */
+/** The host a file names: version 4/5's `[host] kind`, else `static`, as versions 1 to 3 read (phase 6 specification, 3.3). */
 export function hostKindOf(deployment: AnyDeployment): HostKindV1 {
-	return (deployment.deployment_version === 4 ? deployment.host?.kind : undefined) ?? 'static';
+	return (
+		(deployment.deployment_version === 4 || deployment.deployment_version === 5
+			? deployment.host?.kind
+			: undefined) ?? 'static'
+	);
+}
+
+/** Version 5's `[packs]` rules beyond the schema (phase 5 specification, 9.6): reserved ids and count limit. */
+function packRefusals(deployment: DeploymentV5): DeploymentRefusal[] {
+	const packs = deployment.packs;
+	if (packs === undefined) return [];
+	const refusals: DeploymentRefusal[] = [];
+	const ids = Object.keys(packs);
+	if (ids.length > 32) {
+		refusals.push({
+			code: 'PACK_INVALID',
+			key: 'packs',
+			message: 'At most 32 agent packs may be configured in a deployment.',
+			suggestion: 'Keep at most 32 entries under `[packs]`.',
+		});
+	}
+	for (const id of ids) {
+		if (isReservedPackId(id)) {
+			refusals.push({
+				code: 'PACK_INVALID',
+				key: keyOf(`/packs/${id}`),
+				message: `Pack id \`${id}\` is a reserved shell domain.`,
+				suggestion: 'Choose a pack id that does not collide with a shell domain.',
+			});
+		}
+	}
+	return refusals;
 }
 
 /**
@@ -525,49 +565,71 @@ function hostFindings(
 }
 
 /**
- * Reads versions 1 to 4; a version 1 file means the `personal` workspace and `/`, a file before 3, or one
- * with no `[identity]`, the `local` identity (phase 3 specification, 2.2), and a file before 4, or one with no
- * `[host]`, the `static` host (phase 6 specification, 3.3).
+ * Reads versions 1 to 5; a version 1 file means the `personal` workspace and `/`, a file before 3, or one
+ * with no `[identity]`, the `local` identity (phase 3 specification, 2.2), a file before 4, or one with no
+ * `[host]`, the `static` host (phase 6 specification, 3.3), and version 5 adds `[packs]` (phase 5 specification, 9.6).
  */
 export function readDeployment(json: unknown): DeploymentRead {
 	const version = (json as { deployment_version?: unknown } | null)?.deployment_version;
 	const [validate, schema] =
-		version === 4
-			? ([validateDeploymentV4, 'deploymentV4'] as const)
-			: version === 3
-				? ([validateDeploymentV3, 'deploymentV3'] as const)
-				: version === 2
-					? ([validateDeploymentV2, 'deploymentV2'] as const)
-					: ([validateDeployment, 'deployment'] as const);
+		version === 5
+			? ([validateDeploymentV5, 'deploymentV5'] as const)
+			: version === 4
+				? ([validateDeploymentV4, 'deploymentV4'] as const)
+				: version === 3
+					? ([validateDeploymentV3, 'deploymentV3'] as const)
+					: version === 2
+						? ([validateDeploymentV2, 'deploymentV2'] as const)
+						: ([validateDeployment, 'deployment'] as const);
 	if (!validate(json)) {
-		// Any `[identity]` key out of shape is its own code (2.2), and version 4's workspace ids name the hosted
-		// server's segments too (phase 6 specification, 3.3), here and not in the page's shared rows.
+		const isV4Plus = schema === 'deploymentV4' || schema === 'deploymentV5';
+		const isV3Plus = schema === 'deploymentV3' || isV4Plus;
+		// Any `[identity]` key out of shape is its own code (2.2), version 4/5's workspace ids name the hosted
+		// server's segments too (phase 6 specification, 3.3), and `[packs]` under version < 5 is refused cleanly (9.6).
 		const refusals = deploymentRefusals(validate.errors ?? [], schema).map((refusal) =>
-			schema === 'deploymentV4' && refusal.key === 'workspace.id'
+			!isV4Plus && refusal.key === 'packs'
 				? {
 						...refusal,
 						message:
-							"`workspace.id` must be lowercase letters, digits and `-`, at most 63, and not a name a deployment's own files or the hosted server's routes use.",
-						suggestion: `${refusal.suggestion.replace(/ and `404\.html` are reserved\.$/, ', `404.html`')}, \`api\`, \`mcp\` and \`.well-known\` are reserved.`,
+							'`packs` is a key of version 5, and this deployment file is an earlier version.',
+						suggestion: 'Set `deployment_version = 5` to configure `[packs]`.',
 					}
-				: schema === 'deploymentV4' && refusal.key.startsWith('copilot')
+				: schema === 'deploymentV4' && refusal.key === 'packs'
 					? {
 							...refusal,
-							code: 'DEPLOYMENT_COPILOT_INVALID' as const,
-							message: `\`${refusal.key}\` is not a copilot setting this shell reads.`,
-							suggestion:
-								'Write `[copilot]` with `default` and `[[copilot.providers]]` tables of `id`, `kind` and `model`, with `endpoint` and `key` where the kind takes them.',
+							message:
+								'`packs` is a key of version 5, and this deployment file says `deployment_version = 4`.',
+							suggestion: 'Set `deployment_version = 5` to configure `[packs]`.',
 						}
-					: (schema === 'deploymentV3' || schema === 'deploymentV4') &&
-							refusal.key.startsWith('identity')
+					: schema === 'deploymentV5' && refusal.key.startsWith('packs')
 						? {
 								...refusal,
-								code: 'DEPLOYMENT_IDENTITY_INVALID' as const,
-								message: `\`${refusal.key}\` is not an identity this shell reads.`,
-								suggestion:
-									'Write `[identity]` with `mode`, `provider = "better-auth"`, `organization`, `path` and `methods`, and nothing else.',
+								code: 'PACK_INVALID' as const,
 							}
-						: refusal
+						: isV4Plus && refusal.key === 'workspace.id'
+							? {
+									...refusal,
+									message:
+										"`workspace.id` must be lowercase letters, digits and `-`, at most 63, and not a name a deployment's own files or the hosted server's routes use.",
+									suggestion: `${refusal.suggestion.replace(/ and `404\.html` are reserved\.$/, ', `404.html`')}, \`api\`, \`mcp\` and \`.well-known\` are reserved.`,
+								}
+							: isV4Plus && refusal.key.startsWith('copilot')
+								? {
+										...refusal,
+										code: 'DEPLOYMENT_COPILOT_INVALID' as const,
+										message: `\`${refusal.key}\` is not a copilot setting this shell reads.`,
+										suggestion:
+											'Write `[copilot]` with `default` and `[[copilot.providers]]` tables of `id`, `kind` and `model`, with `endpoint` and `key` where the kind takes them.',
+									}
+								: isV3Plus && refusal.key.startsWith('identity')
+									? {
+											...refusal,
+											code: 'DEPLOYMENT_IDENTITY_INVALID' as const,
+											message: `\`${refusal.key}\` is not an identity this shell reads.`,
+											suggestion:
+												'Write `[identity]` with `mode`, `provider = "better-auth"`, `organization`, `path` and `methods`, and nothing else.',
+										}
+									: refusal
 		);
 		return { ok: false, refusals, warnings: [] };
 	}
@@ -579,14 +641,17 @@ export function readDeployment(json: unknown): DeploymentRead {
 		...reservedInstances(deployment),
 		...reservedTitles(deployment),
 		...Object.entries(deployment.apps).flatMap(([id, entry]) => instanceRefusals(id, entry)),
-		...(deployment.deployment_version === 3 || deployment.deployment_version === 4
+		...(deployment.deployment_version === 3 ||
+		deployment.deployment_version === 4 ||
+		deployment.deployment_version === 5
 			? identityRefusals(deployment, id)
 			: []),
+		...(deployment.deployment_version === 5 ? packRefusals(deployment) : []),
 	];
 	if (refusals.length > 0) return { ok: false, refusals, warnings: [] };
 	const identity = identityOf(deployment);
 	const host = hostKindOf(deployment);
-	if (deployment.deployment_version === 4) {
+	if (deployment.deployment_version === 4 || deployment.deployment_version === 5) {
 		const copilot = copilotRefusals(deployment, host);
 		if (copilot.length > 0) return { ok: false, refusals: copilot, warnings: [] };
 	}

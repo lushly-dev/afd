@@ -459,6 +459,8 @@ export interface CopilotWiringRefs {
 	personSession(name: string): boolean;
 	/** True once the applied projection or kernel host is `'desktop'` (amendment 8.3). */
 	isDesktop?(): boolean;
+	/** Stage-B agent packs runtime (phase 5 specification, 9.6). */
+	packs?(): import('./packs.js').PacksRuntime;
 }
 
 /**
@@ -704,11 +706,25 @@ export function copilotPartsOf(
 					} as CommandContext)
 			),
 		turnLimits: () => refs.settings()?.copilotTurnLimits(),
-		specialists: () => deps.apps().specialists?.() ?? [],
+		specialists: () => [
+			...(deps.apps().specialists?.() ?? []),
+			...(refs.packs?.().specialists() ?? []),
+		],
 		canOpenApp: (instance, project) =>
 			canOpen(deps.apps(), deps.scope, instance, project) === undefined,
 		resolveProject: (ref) => deps.scope.project(ref)?.id,
 		agentMemberOf: (id) => deps.scope.agents?.get(id),
+		ownerOf: (name) => {
+			const owner = deps.apps().owners.get(name);
+			return owner ? { instance: owner.instance, app: owner.app } : undefined;
+		},
+		isAppReady: (instance) =>
+			deps
+				.apps()
+				.summaries()
+				.some((app) => app.instance === instance && app.state === 'ready'),
+		projectSlugOf: (projectId) => deps.scope.projects.get(projectId)?.slug,
+		packSkills: (scope, text) => refs.packs?.().skillsFor(scope, text) ?? [],
 	});
 }
 

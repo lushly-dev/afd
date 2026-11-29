@@ -784,7 +784,10 @@ export async function createKernelParts(
 
 	/** The apps, once the late commands are in. One app's failure, or the runtime's, never stops the shell. */
 	async function loadAppsStage(): Promise<void> {
-		const listsApps = boot ? boot.apps.length > 0 : (options.deployment?.apps.length ?? 0) > 0;
+		const listsApps = boot
+			? boot.apps.length > 0 || boot.hasPacks === true
+			: (options.deployment?.apps.length ?? 0) > 0 ||
+				Boolean((options.deployment as { packs?: unknown[] } | undefined)?.packs?.length);
 		if (!listsApps) {
 			// An empty projection with a row of another generation unlists what the row's listed (4.1).
 			applying = { generation, workspace, apps: [] };
@@ -826,6 +829,7 @@ export async function createKernelParts(
 			const loadedApps = await loadApps({
 				deployment,
 				...(loaded.ports !== undefined ? { ports: loaded.ports } : {}),
+				...(lateParts ? { onPacks: lateParts.setPacks } : {}),
 				store: options.store,
 				taken: new Set(fixed.map((command) => command.name)),
 				state,

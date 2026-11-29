@@ -7,8 +7,8 @@
 import { type AnyTextAdapter, chat, maxIterations } from '@tanstack/ai';
 import { composeOf, composeUnit, oneAtATime } from './compose.js';
 import {
+	buildSystemPrompt,
 	messagesFor,
-	SYSTEM_PROMPT,
 	serverClaimBlock,
 	sessionNonce,
 	toolResultText,
@@ -132,7 +132,7 @@ export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntim
 			const stream = chat({
 				adapter,
 				messages: messagesFor(input.history, input.text, input.attachments, blockValue),
-				systemPrompts: [SYSTEM_PROMPT],
+				systemPrompts: [buildSystemPrompt(input.packSkills, blockValue)],
 				tools,
 				...(subagents && subagents.agents.length > 0
 					? { subagents: { agents: subagents.agents, limits: subagents.limits } }
