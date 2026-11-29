@@ -579,6 +579,7 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         log: None,
         started_at: Some(started.to_owned()),
         ended_at: None,
+        dispatch_id: None,
     }
 }
 
@@ -722,16 +723,19 @@ async fn records_that_cannot_be_read_refuse_with_a_retry() {
 async fn a_create_writes_its_intent_first_and_a_journal_that_is_down_refuses_it() {
     let seeded = seeded();
     let id = create(&seeded.host, "fix/tokens").await["machine"]["id"].clone();
-    // The intent keeps only the names the caller chose (D224, digest mode).
+    // The intent keeps none of the caller's text (D224, digest mode): no branch (#3166) and no
+    // name the host might refuse.
     let ahead = seeded.storage.ahead();
     let intent = ahead
         .iter()
         .find(|record| record["kind"] == "intent")
         .unwrap_or_else(|| panic!("no intent in {ahead:?}"));
     assert_eq!(intent["command"], "machine-create", "{intent}");
-    assert_eq!(
-        intent["input"],
-        json!({ "repository": "example-repo", "for": "fix/tokens" }),
+    // With no time to live given, it keeps no input at all.
+    assert_eq!(intent.get("input"), None, "{intent}");
+    let text = intent.to_string();
+    assert!(
+        !text.contains("example-repo") && !text.contains("fix/tokens"),
         "{intent}"
     );
 

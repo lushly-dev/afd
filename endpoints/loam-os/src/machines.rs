@@ -157,6 +157,12 @@ pub(crate) fn runtime_unavailable(runtime: &dyn Runtime, error: &RuntimeError) -
     .with_retryable(true)
 }
 
+/// `outcome`, naming the record it was about for the event the host projects of it: a machine
+/// (`m-…`) or a run (`r-…`), by id, so the event log says what each change was about (job 11).
+pub(crate) fn naming(outcome: Outcome, kind: &str, id: &str) -> Outcome {
+    outcome.with_metadata("dev.umbel/record", json!({ "kind": kind, "id": id }))
+}
+
 fn not_found(id: &str) -> Outcome {
     failure(
         "NOT_FOUND",
@@ -560,7 +566,11 @@ impl Machines<'_> {
             };
             return Err(records_unwritable(&error, &what));
         }
-        let outcome = success(json!({ "machine": self.view(&record), "created": true }));
+        let outcome = naming(
+            success(json!({ "machine": self.view(&record), "created": true })),
+            "machine",
+            &record.id,
+        );
         Ok(if unmeasured {
             outcome.with_warning(
                 "DISK_UNMEASURED",
@@ -784,12 +794,16 @@ impl Machines<'_> {
         let now = now_ms(cx)?;
         let actor = actor(cx);
         let removed = self.remove(&record, &running, &actor, now, input.reason.as_deref())?;
-        Ok(success(json!({
-            "destroyed": true,
-            "changed": true,
-            "freedGb": removed.freed_gb,
-            "removed": { "container": removed.container, "volumes": removed.volumes },
-        })))
+        Ok(naming(
+            success(json!({
+                "destroyed": true,
+                "changed": true,
+                "freedGb": removed.freed_gb,
+                "removed": { "container": removed.container, "volumes": removed.volumes },
+            })),
+            "machine",
+            &record.id,
+        ))
     }
 
     /// Remove a machine's container and its own volumes, end the runs it cut short, then record

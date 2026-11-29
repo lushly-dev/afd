@@ -110,6 +110,14 @@ pub struct CallContext {
     /// The host fills it for a compiled plugin only; a component (WIT worlds 1.0.0 and 1.1.0) and
     /// a mounted server always see none.
     pub host_task: Option<HostTask>,
+    /// The call's dispatch id (D221, D229): the id the registry gave this execution, by which the
+    /// host keys its own record of the call, such as a required command's journal intent. It is
+    /// the host's random draw, never a caller's text, so a plugin may keep it in a record of its
+    /// own to tie that record to the intent after a crash.
+    ///
+    /// The host fills it for a compiled plugin's command only; a component (WIT worlds 1.0.0 and 1.1.0) and
+    /// a mounted server always see none.
+    pub dispatch_id: Option<String>,
 }
 
 /// A task the host runs in a plugin as itself, with no caller ([`CallContext::host_task`]).

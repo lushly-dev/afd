@@ -21,8 +21,9 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   data disk as `HOST_FULL` counts it ([Limits](#limits)), `null` with a `DISK_UNMEASURED` warning
   when the measure has not answered within its wait.
 - The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), the
-  limits the supervisor enforces (M1 step 5) and each step's network through the host's proxy
-  (M1 step 6), below.
+  limits the supervisor enforces (M1 step 5), each step's network through the host's proxy
+  (M1 step 6), and what a caller can see of a machine and of the host's record (M1 step 9,
+  [Seeing](#seeing)), below.
 - Configuration checks in `workspace-doctor` (`plugins.config_checks`). These catch an image not
   pinned by digest, a repository naming an image or size that does not exist, disk too small for
   the most machines of the largest size, a default time to live over its maximum, a mount path
@@ -31,11 +32,16 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
 - Each command's journal policy (`JOURNAL_POLICIES` in `src/lib.rs`): what starts something is
   `required` (`machine-create`, `run-start`), what stops something `buffered` (`machine-destroy`,
   `run-stop`, `run-settle`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
-  `run-get`, `run-wait`, `run-log`); a test fails when a command in the manifest has none. A
+  `machine-inspect`, `run-get`, `run-wait`, `run-log`); a test fails when a command in the
+  manifest has none. Every command is journaled in digest mode, keeping only the input keys
+  `DIGEST_KEEP` lists ([Seeing](#seeing)). A
   required call's intent is written before its handler runs and keeps the input keys its
-  manifest's digest mode keeps (Umbel D224), so `machine-create` keeps only `repository`, `for`,
-  `image`, `size` and `ttlMinutes`, and `run-start` only `machine`, `head` and `base`, none of
-  which can hold a secret; a test holds every required command's kept keys to that list
+  manifest's digest mode keeps (Umbel D224), before anything is looked up, so what it keeps is
+  the caller's to the letter, refused or not. It keeps only values of a fixed shape no caller can
+  write words into: `machine-create` its `ttlMinutes`, and `run-start` its `head` and `base`,
+  40 hexadecimal digits by the schema. Not a branch (`for`, #3166), nor a name (`repository`,
+  `image`, `size`) or a machine's id, whose shapes allow words and which the handler may refuse
+  as unknown; the records keep them once a call succeeds. A test holds every required command's kept keys to that list
   (`REQUIRED_KEEP_ALLOWED`), and another pins the list itself. `install`
   builds the host the same way for the binary and the tests, and the host's own calls (the
   supervisor's and the reaper's, from M1 step 4) go through `call_as_service`, so each has a
@@ -44,8 +50,8 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
 - The `Runtime` trait (`src/runtime.rs`): make and remove labelled containers and volumes, run a
   step and report its exit, kill a run's processes from outside, copy a file in and an output
   out, read usage and disk, measure a machine's disk and the runtime's data disk
-  (`disk_usage`), read a machine's memory control group (`memory`) and count its processes
-  (`process_count`), and trim (`trim`). `src/runtime/measure.rs` holds the measures, for plain
+  (`disk_usage`), read a machine's memory control group (`memory`), count and list its
+  processes from outside (`process_count`, `processes`), and trim (`trim`). `src/runtime/measure.rs` holds the measures, for plain
   Docker and for Colima ([Limits](#limits)).
   `CliRuntime` drives the Docker or Podman command line with each value as an argument of its
   own, never through a shell, and is tested against stand-in scripts. That holds for a program;
@@ -59,8 +65,8 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   mirror of each repository that fills it.
 
 There is no fake in `src/`: the fakes live in the test tree (`tests/it/support/fakes.rs`), so the
-shipped binary has one runtime and one configuration schema. `machine-inspect`, `host-prune`
-and `checkpoint-*` arrive in the later steps of M1 and in M2
+shipped binary has one runtime and one configuration schema. `host-prune` and `checkpoint-*`
+arrive in the later steps of M1 and in M2
 ([the M1 plan](../../docs/features/active/loam-os/m1.plan.md)).
 
 The plugin drives the runtime's command line with no `http` grant, and what a caller gives
@@ -133,7 +139,7 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
 
 Over MCP, the first-class tools are the proposal's eight (`host-status`, `machine-create`,
 `machine-get`, `machine-destroy`, `run-start`, `run-get`, `run-wait` and `run-stop`), and
-`machine-list` and `run-log` are reached through discovery. MCP's cap is eight first-class tools
+`machine-list`, `machine-inspect` and `run-log` are reached through discovery. MCP's cap is eight first-class tools
 and Umbel puts `workspace-show` and `event-list` first, so the eight need the operator's
 `mcp.first_class_tools`, which the example sets; without it `run-wait` and `run-stop` are left
 to discovery (Umbel D31, D45). The manifest's
@@ -164,8 +170,11 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   the mirror's fetch then holds as its head. The supervisor's fetch and bundle each get 30
   minutes. It records the run
   `running` and the machine `busy`, and hands the run to the supervisor. Its journal intent keeps
-  only `machine`, `head` and `base`, so a refused `run-start` writes its steps nowhere (a test
-  reads the journal and the write-ahead file for them).
+  only `head` and `base`, so a refused `run-start` writes its steps nowhere (a test reads the
+  journal and the write-ahead file for them), and the run's record names its machine. The record
+  also keeps the call's dispatch id (Umbel D229), the key of its intent, so after a crash an
+  unsettled intent finds its run (`records::run_of_dispatch`; step 7 reconciles with it), even
+  when two machines ran the same commits.
 - The supervisor works each run on a thread of its own, one run at a time in a machine; a run
   stopped, or whose machine was destroyed, while it waited for the one before it runs nothing.
   On a machine that has run before it first removes the container and the `work` volume and
@@ -217,8 +226,8 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   `limits.compiled_calls` turns (16 by default) for as long as it waits, and the supervisor's
   `run-settle` needs a turn too, so waits must always leave one free: with every turn taken by
   waits, a settle waits for one of them to answer `waitExpired`. `run-log` pages through the whole log
-  or one step's part of it by byte position, labelled `trust: "content"`. Every run command is
-  journaled in digest mode, so no log line or output enters the journal.
+  or one step's part of it by byte position, labelled `trust: "content"`. Every command is
+  journaled in digest mode, so no log line or output enters the journal ([Seeing](#seeing)).
 - `run-stop` reads the run under the lock `run-start` and `run-settle` hold, so a stop that comes
   after its run ended never touches the next run in the machine. It stops the steps from outside
   (the runtime restarts the container with no grace), records the run `cancelled` and the
@@ -407,6 +416,68 @@ of 177 steps. The eight that failed fetch from a registry while they run (a pinn
 into a fresh project, wheel smoke tests), so a validate step runs under `registries`, which still
 refuses every other host, until [#3251](https://github.com/lushly-dev/afd/issues/3251) makes them
 offline (STATUS has the details).
+
+## Seeing
+
+What a caller can see of a machine from outside, and what the host's record holds (M1 step 9,
+`src/inspect.rs`; the proposal's
+[What a machine says is content](../../docs/features/active/loam-os/loam-os.proposal.md#what-a-machine-says-is-content)).
+
+- `machine-inspect` takes a machine's id and answers what the runtime reports of it, labelled
+  `trust: "content"`: the run in progress (`run { id, step, elapsedSeconds }`, the step the
+  supervisor is in and how long it has run, both `null` before the first step starts and
+  between two steps, while the host restarts the container and starts the next relay; `run` is
+  `null` with none running), the twenty busiest processes (`processes[] { pid, command,
+  cpuPercent, memoryMb, elapsedSeconds }`, by processor use, then memory; each command line cut
+  at 2,000 characters, as a log line is) with `processesTotal`, and `mounts[] { name, usedGb }`
+  for `work`, `build` and `downloads` (the repository's shared cache). The machine's own idle
+  processes (`docker-init` and `sleep`) are left out of both, as `machine-get`'s `processCount`
+  leaves them. Refusals: `NOT_FOUND`, and `MACHINE_NOT_READY` for a machine destroyed or broken,
+  whose state `details.state` names, or whose container the runtime no longer has
+  (`details.container: "missing"`; destroy it and make it again). A runtime that does not answer,
+  or a container that is there and not running, is `RUNTIME_UNAVAILABLE` (retryable), since the
+  listing is the answer.
+- **It runs nothing in the machine** (the proposal's job 15). The processes come from the
+  runtime's own listing, `top <container> -o pid,pcpu,rss,etimes,args`, which the engine answers
+  from its own host's `ps` (Docker 29.9.3 on the Windows machine, 2026-11-29). Podman is given its own
+  descriptors (`pid pcpu rss etime args`), which it reads without running `ps` in the container
+  (it would for a descriptor it does not know); a stand-in test pins them, a size with its unit is
+  read as one, and an `etime` in another form leaves `elapsedSeconds` `null`. Untried on a Podman
+  host. A listing in another form is an error naming the row by its number, never its text. The mounts come from the host's kept measure of what carries its label (`system df`, as a
+  destroy's `freedGb` does, `src/disk.rs`): one taken within the minute and since the host last
+  made or removed anything is used as it is; otherwise a new one starts and the call waits for it
+  at most the 8 s `machine-create` waits, then answers with the last one and a `DISK_STALE`
+  warning, or with each `usedGb` `null` and a `DISK_UNMEASURED` warning when there is none. A test
+  compares every call into the fake machine before and after a look.
+- **A running step's log.** A step's place in the run's log reaches its record when the run is
+  settled, so until then the supervisor keeps where each step started (and ended, once it has),
+  and `run-log` with `step` reads a step in progress from its start to where the log ended
+  before its place was read (a step after it writes only once it has ended, so a page never holds
+  the next step's lines; a test replays that moment): the hung
+  step's lines can be read while the run still runs (job 15). The fake runtime writes a step's log
+  as it starts, so a test reads a hung step's lines by its label.
+- **The event log names who and what.** Every command that changes something names its record
+  for the event the host projects of it (`dev.umbel/record`, `{ kind: "machine" | "run", id }`):
+  `machine-create`, `machine-destroy`, `run-start`, `run-stop` and `run-settle`. A call that
+  changed nothing (a repeated create, a stop of an ended run) projects no event. The host's own
+  calls go through the registry as `service` actors (`call_as_service`), so `event-list` shows
+  the supervisor's `run-settle` as `{ kind: "service", id: "supervisor" }` beside its callers'
+  calls, and the reaper's `machine-destroy` (step 8) as `reaper`; a test calls `machine-destroy`
+  as the reaper will.
+- **Every command is journaled as a digest.** Each manifest entry has `journal = { mode =
+  "digest", keep = [...] }`, so an entry keeps its metadata and only those input keys, and never
+  the result's data: `host-status` keeps none; `machine-get`, `machine-inspect`, `run-get`,
+  `run-wait`, `run-log`, `run-stop` and `run-settle` the id; `machine-list` its `state` and
+  `limit`, not its `repository` and `for` filters, whose text is the caller's even when they
+  match nothing; `machine-destroy` `id` and `force`, not the caller's `reason`, which the
+  machine's record keeps; and the required commands only a time and commits (above). An entry
+  for a call the handler refused keeps no input at all. A test puts markers in a branch, in both
+  list filters and in a refused repository, image, size and machine, and finds them in neither the
+  journal, the write-ahead file nor the event log.
+  `DIGEST_KEEP` in `src/lib.rs` lists them, and a test pins the list and holds the manifest to it.
+  So no log line, output file, process command line, step or refused input reaches the journal or
+  the event log, which a test checks with a marker in each, after checking that the answers carry
+  them.
 
 ## One host, many callers
 

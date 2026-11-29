@@ -109,6 +109,15 @@ impl RuntimeError {
         }
     }
 
+    /// An error saying `message`, from a runtime that answered that the object it was asked about
+    /// does not exist ([`Self::is_missing`]).
+    pub fn missing(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            missing: true,
+        }
+    }
+
     /// Whether the runtime ran and answered that the object it was asked about does not exist,
     /// as opposed to not answering at all.
     pub fn is_missing(&self) -> bool {
@@ -294,6 +303,22 @@ pub struct Memory {
     pub peak_bytes: Option<u64>,
 }
 
+/// One process in a machine, as the runtime's own process listing reports it from outside
+/// (`top`). Its command line was written by the code under validation, so it is content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Process {
+    /// Its id, as the runtime's host numbers it.
+    pub pid: u64,
+    /// Its whole command line.
+    pub command: String,
+    /// Processor use, in percent of one processor, over its life.
+    pub cpu_percent: f64,
+    /// Resident memory, in bytes.
+    pub memory_bytes: u64,
+    /// How long it has run, when the listing says in a form the host reads.
+    pub elapsed_seconds: Option<u64>,
+}
+
 /// The virtual machine a runtime's engine runs in, when the host must measure and trim inside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Vm {
@@ -412,6 +437,13 @@ pub trait Runtime: Send + Sync {
     /// # Errors
     /// A [`RuntimeError`] when the runtime does not answer.
     fn process_count(&self, container: &str) -> Result<u64, RuntimeError>;
+
+    /// The processes running in the container beside its own idle ones, from the runtime's own
+    /// listing (`top`), which runs nothing in the container (M1 step 9, `machine-inspect`).
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime does not answer or the listing cannot be read.
+    fn processes(&self, container: &str) -> Result<Vec<Process>, RuntimeError>;
 
     /// Start the relay ([`RELAY`]) in the container `container` for one step, as [`RELAY_USER`],
     /// through the runtime's own `exec`: the machine's only way to the host's proxy, since it
@@ -878,6 +910,10 @@ impl Runtime for CliRuntime {
 
     fn process_count(&self, container: &str) -> Result<u64, RuntimeError> {
         measure::process_count(self, container)
+    }
+
+    fn processes(&self, container: &str) -> Result<Vec<Process>, RuntimeError> {
+        measure::processes(self, container)
     }
 
     fn open_relay(&self, container: &str) -> Result<RelayIo, RuntimeError> {

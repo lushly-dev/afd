@@ -4,7 +4,7 @@
 		"machine": {
 			"type": "string",
 			"pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
-			"description": "The machine to run in, by id (machine-create gives it). Kept in the journal's intent, so it is held to an id's shape"
+			"description": "The machine to run in, by id (machine-create gives it). Not kept in the journal's intent, which keeps only head and base; the run's record names it"
 		},
 		"head": {
 			"type": "string",

@@ -21,19 +21,17 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 6 (#2918), `host-status`, the machine commands and the run commands are built,
-/// with the supervisor running beside the host as `main` runs it, measuring each running step's
-/// machine and stopping it at its limits, and each step's connections going through the host's
-/// own proxy, which the fake runtime's relay reaches with what the fixture says a step tried:
+/// As of M1 step 9 (#2921), `host-status`, the machine commands with `machine-inspect` and the
+/// run commands are built, with the supervisor running beside the host as `main` runs it,
+/// measuring each running step's machine and stopping it at its limits, each step's connections
+/// going through the host's own proxy, which the fake runtime's relay reaches with what the
+/// fixture says a step tried, and every change naming its record for the event log:
 ///
-/// - 01 to 09, 14, 17 and 18 run in full. 14 and 17 complete at step 4, not at step 7: the
-///   journal's refusals and buffered stops were built in steps 1 and 3, the runtime's refusals in
-///   steps 3 and 4, and a failed run with no recorded fault reads as the branch's, the proposal's
-///   rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
+/// - 01 to 09, 11, 14, 15, 17 and 18 run in full. 14 and 17 complete at step 4, not at step 7:
+///   the journal's refusals and buffered stops were built in steps 1 and 3, the runtime's
+///   refusals in steps 3 and 4, and a failed run with no recorded fault reads as the branch's, the
+///   proposal's rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
 /// - 10: `host-status` does not yet say when the host restarted (step 7).
-/// - 11: a machine, a run, its end and the event log's entries; the entries' `record` is step
-///   9's.
-/// - 15: a machine and a run; then `machine-inspect` (step 9).
 /// - 16: a host short of disk, measured whole, refuses a machine and says how full it is; then
 ///   `host-prune` (step 8).
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
@@ -47,9 +45,9 @@ const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("08-leave-nothing-behind", 10, &[]),
     ("09-refuse-what-is-not-offered", 10, &[]),
     ("10-restart-without-a-false-pass", 0, &[]),
-    ("11-see-what-ran-and-who-asked", 4, &[]),
+    ("11-see-what-ran-and-who-asked", 6, &[]),
     ("14-keep-stopping-when-the-record-is-down", 6, &[]),
-    ("15-see-inside-without-touching", 2, &[]),
+    ("15-see-inside-without-touching", 6, &[]),
     ("16-clear-leftovers-and-old-records", 2, &[]),
     ("17-tell-host-trouble-from-a-branch-failure", 5, &[]),
     ("18-reproduce-a-failure-in-a-machine", 9, &[]),
@@ -351,10 +349,22 @@ fn fixture_of(scenario: &Value) -> Value {
 
 /// Call one step as the test actor, after resolving its references. The fake clock cannot move
 /// between steps, so a run's steps are held until a step waits for it: `run-wait` lets them run.
+/// A step that looks inside a machine (`machine-inspect`) lets them run as far as a step that
+/// hangs, which then hangs until it is stopped, so there is a run in progress to look at.
 async fn call(seeded: &fixture::Seeded, step: &Value, outputs: &[Value]) -> Value {
     let command = step["command"].as_str().unwrap();
     if command == "run-wait" {
         seeded.runtime.release_steps();
+    }
+    if command == "machine-inspect" {
+        seeded.runtime.release_steps_to_hang();
+        assert!(
+            seeded
+                .runtime
+                .wait_for_a_hang(std::time::Duration::from_secs(10)),
+            "no step hangs for machine-inspect to see ({})",
+            step["description"]
+        );
     }
     let input = resolve(step.get("input").unwrap_or(&json!({})), outputs);
     let result = crate::support::call_as(&seeded.host, "scenario", command, input).await;

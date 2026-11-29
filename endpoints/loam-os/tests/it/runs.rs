@@ -438,30 +438,78 @@ async fn a_refused_secret_is_written_nowhere_and_an_intent_keeps_only_the_machin
         .into_iter()
         .find(|record| record["kind"] == "intent" && record["command"] == "run-start")
         .unwrap();
-    assert_eq!(
-        intent["input"],
-        json!({ "machine": id, "head": PASSES }),
-        "{intent}"
+    assert_eq!(intent["input"], json!({ "head": PASSES }), "{intent}");
+}
+
+#[tokio::test]
+async fn each_run_names_the_call_that_made_it_so_an_intent_finds_its_run() {
+    // Two machines run the same commits: the intents, which keep only the commits, cannot tell
+    // the runs apart; the dispatch id each run's record keeps can.
+    let seeded = seeded();
+    let first = machine(&seeded, "fix/one").await;
+    let second = machine(&seeded, "fix/two").await;
+    let runs: Vec<String> = {
+        let mut ids = Vec::new();
+        for machine in [&first, &second] {
+            let started = ok(&seeded.host, "run-start", validate(PASSES, machine)).await;
+            ids.push(started["run"]["id"].as_str().unwrap().to_owned());
+        }
+        ids
+    };
+    let intents: Vec<Value> = seeded
+        .storage
+        .ahead()
+        .into_iter()
+        .filter(|record| record["kind"] == "intent" && record["command"] == "run-start")
+        .collect();
+    assert_eq!(intents.len(), 2, "{intents:?}");
+    assert_eq!(intents[0]["input"], intents[1]["input"], "the same commits");
+    for ((intent, run), machine) in intents.iter().zip(&runs).zip([&first, &second]) {
+        let dispatch = intent["dispatchId"].as_str().unwrap();
+        let found = loam_os_host::records::run_of_dispatch(seeded.records.as_ref(), dispatch)
+            .unwrap()
+            .unwrap_or_else(|| panic!("no run for {dispatch}"));
+        assert_eq!(&found.id, run);
+        assert_eq!(&found.machine, machine);
+        assert_eq!(found.dispatch_id.as_deref(), Some(dispatch));
+    }
+    assert_ne!(intents[0]["dispatchId"], intents[1]["dispatchId"]);
+    assert!(
+        loam_os_host::records::run_of_dispatch(seeded.records.as_ref(), "no-such-dispatch")
+            .unwrap()
+            .is_none()
     );
+}
+
+#[tokio::test]
+async fn a_log_for_an_id_no_run_can_have_is_refused_before_any_path_is_made() {
+    let seeded = seeded();
+    for id in [
+        "../../journal",
+        "r-1/../../x",
+        "r-1\\..\\x",
+        "..",
+        "/etc/passwd",
+    ] {
+        let error = call(
+            &seeded.host,
+            "run-log",
+            json!({ "id": id, "step": "validate" }),
+        )
+        .await
+        .error
+        .unwrap();
+        assert_eq!(error.code, "NOT_FOUND", "{id}");
+    }
 }
 
 #[test]
 fn the_keys_a_required_intent_may_keep_are_pinned() {
-    // Each is a name the operator offers, a branch, a time, a record id or a commit id: none can
-    // hold a secret (D224). A key added here needs that argument.
-    assert_eq!(
-        REQUIRED_KEEP_ALLOWED,
-        [
-            "repository",
-            "for",
-            "image",
-            "size",
-            "ttlMinutes",
-            "machine",
-            "head",
-            "base"
-        ]
-    );
+    // Each is a value of a fixed shape no caller can write words into: a whole number, or a
+    // commit of 40 hexadecimal digits by the schema (D224). Not a branch (#3166), a name or an id,
+    // which the intent would keep even when the handler refuses them. A key added here needs that
+    // argument.
+    assert_eq!(REQUIRED_KEEP_ALLOWED, ["ttlMinutes", "head", "base"]);
     let manifest = Manifest::parse(MANIFEST, "manifests/compiled.toml").unwrap();
     let keep = |name: &str| {
         let journal = manifest
@@ -473,7 +521,7 @@ fn the_keys_a_required_intent_may_keep_are_pinned() {
         assert_eq!(journal.mode, JournalMode::Digest, "{name}");
         journal.keep
     };
-    assert_eq!(keep("run-start"), ["machine", "head", "base"]);
+    assert_eq!(keep("run-start"), ["head", "base"]);
     // What returns a machine's log lines or outputs keeps no result in the journal.
     for name in ["run-get", "run-wait", "run-log", "run-stop", "run-settle"] {
         assert_eq!(keep(name), ["id"], "{name}");
@@ -593,7 +641,7 @@ async fn a_forced_destroy_ends_its_run_and_wakes_its_waiter() {
 #[tokio::test]
 async fn a_process_without_a_supervisor_starts_no_run() {
     let fixture = fixture::load("fixtures/host.json", None);
-    // As the command line's own process builds the plugin: no supervision.
+    // As an embedder's process may build the plugin: no supervision.
     let seeded = fixture::seed_with(&fixture, |plugin| plugin.without_supervision());
     let id = machine(&seeded, "fix/tokens").await;
     let error = call(&seeded.host, "run-start", validate(PASSES, &id))

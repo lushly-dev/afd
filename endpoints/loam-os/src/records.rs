@@ -338,6 +338,27 @@ pub struct RunRecord {
     /// When it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,
+    /// The dispatch id of the `run-start` call that made it (Umbel D221, D229): the key of that
+    /// call's journal intent, which keeps only the commits, so after a crash the intent finds its
+    /// run by this ([`run_of_dispatch`]). The host's draw, never a caller's text. Absent on a
+    /// record written before M1 step 9, which reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+}
+
+/// The run that the call with dispatch id `dispatch` made, if any: how an unsettled `run-start`
+/// intent, which keeps no machine and no run, is tied to its run (step 7 reconciles with it).
+///
+/// # Errors
+/// A [`RecordsError`] when the runs' records cannot be read.
+pub fn run_of_dispatch(
+    records: &dyn Records,
+    dispatch: &str,
+) -> Result<Option<RunRecord>, RecordsError> {
+    Ok(records
+        .runs()?
+        .into_iter()
+        .find(|run| run.dispatch_id.as_deref() == Some(dispatch)))
 }
 
 /// Where the host keeps its records.
@@ -691,6 +712,7 @@ mod tests {
             log: None,
             started_at: Some("2030-02-03T10:00:00Z".to_owned()),
             ended_at: None,
+            dispatch_id: None,
         }
     }
 

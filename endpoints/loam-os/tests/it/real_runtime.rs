@@ -10,7 +10,8 @@
 //! Its first run checks the checkout, names a file, a link and a directory as outputs (the last
 //! two come back omitted), and plants a `post-checkout` hook, a `core.fsmonitor` setting and a
 //! global git setting that would each write a marker; its second run checks that the checkout
-//! ran none of them; its third is stopped from outside.
+//! ran none of them; its third is stopped from outside. `real_limits` and `real_inspect`, beside
+//! it, run the limits (step 5) and `machine-inspect` (step 9) the same way.
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -367,6 +368,96 @@ async fn real_limits() {
     eprintln!("host-status capacity: {}", status["capacity"]);
     let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
     eprintln!("destroyed: {destroyed:#}");
+}
+
+/// `machine-inspect` against the real runtime (M1 step 9), run by hand on an image with the relay
+/// (`endpoints/loam-os/image`, from step 6) as [`real_runtime`] is:
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> cargo test --test it real_inspect -- --ignored --nocapture
+/// ```
+///
+/// A step that keeps a processor busy and a `sleep` beside it: the look names the step, lists
+/// both processes from the engine's `top` with the busy one first (the step's relay is listed
+/// too, idle), and each mount; the run is still running afterwards, and is stopped from outside.
+#[tokio::test]
+#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE with the relay"]
+async fn real_inspect() {
+    let trial = trial(
+        "cpus = 1\nmemory_gb = 1\ndisk_gb = 2",
+        std::time::Duration::from_secs(2),
+    );
+    let host = trial.host.as_ref();
+    let machine = ok(
+        host,
+        "machine-create",
+        json!({ "repository": "trial", "for": "fix/inspect" }),
+    )
+    .await;
+    let id = machine["machine"]["id"].as_str().unwrap().to_owned();
+    let started = ok(
+        host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": trial.head,
+            "steps": [step("busy", &["sh", "-c", "sleep 600 & yes > /dev/null"])],
+        }),
+    )
+    .await;
+    let run = started["run"]["id"].clone();
+    let mut seen = Value::Null;
+    for _ in 0..60 {
+        let begun = std::time::Instant::now();
+        seen = ok(host, "machine-inspect", json!({ "id": id })).await;
+        eprintln!("machine-inspect in {:?}", begun.elapsed());
+        // Until both are listed and the busy one leads: the relay is listed beside them.
+        let commands: Vec<&str> = seen["processes"]
+            .as_array()
+            .map(|listed| {
+                listed
+                    .iter()
+                    .filter_map(|p| p["command"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let both = commands.first() == Some(&"yes") && commands.contains(&"sleep 600");
+        let measured = seen["mounts"][0]["usedGb"].is_number();
+        if seen["run"]["step"] == "busy" && both && measured {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    eprintln!("machine-inspect: {seen:#}");
+    assert_eq!(seen["trust"], "content");
+    assert_eq!(seen["run"]["id"], run);
+    assert_eq!(seen["run"]["step"], "busy", "{seen:#}");
+    let commands: Vec<&str> = seen["processes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|process| process["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(commands.first(), Some(&"yes"), "{seen:#}");
+    assert!(commands.contains(&"sleep 600"), "{seen:#}");
+    assert!(
+        seen["processes"][0]["cpuPercent"].as_f64().unwrap() > 1.0,
+        "{seen:#}"
+    );
+    let mounts: Vec<&str> = seen["mounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mount| mount["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(mounts, ["work", "build", "downloads"]);
+    assert!(seen["mounts"][0]["usedGb"].is_number(), "{seen:#}");
+
+    let got = ok(host, "run-get", json!({ "id": run })).await;
+    assert_eq!(got["run"]["state"], "running");
+    let stopped = ok(host, "run-stop", json!({ "id": run, "reason": "Looked" })).await;
+    assert_eq!(stopped["run"]["state"], "cancelled");
+    ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
 }
 
 /// A step under `policy` that passes only when the shell line `line` does.

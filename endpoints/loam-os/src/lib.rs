@@ -2,7 +2,8 @@
 //! binary on Umbel's host library (the [Loam OS proposal](../../docs/features/active/loam-os/loam-os.proposal.md)).
 //!
 //! It ships `host-status`, the configuration checks `workspace-doctor` runs, the machine
-//! commands (`machine-create`, `machine-get`, `machine-list`, `machine-destroy`) and the run
+//! commands (`machine-create`, `machine-get`, `machine-list`, `machine-inspect`,
+//! `machine-destroy`) and the run
 //! commands (`run-start`, `run-get`, `run-wait`, `run-stop`, `run-log`, and the supervisor's own
 //! `run-settle`, on no surface), and keeps the host's records of machines and runs ([`records`]).
 //! The runs themselves are worked by the [`supervisor`], which the binary's `main` runs beside
@@ -16,6 +17,7 @@
 pub mod config;
 mod disk;
 pub mod forward;
+mod inspect;
 mod machines;
 pub mod network;
 mod outputs;
@@ -38,6 +40,7 @@ use umbel_sdk::{Asset, Cx, Outcome, Plugin, failure, success};
 
 use config::Config;
 pub use disk::DEFAULT_DISK_WAIT;
+pub use inspect::BUSIEST;
 use records::{FileRecords, Records};
 pub use runs::{RUN_WAIT_MAX_MS, TAIL_LINES};
 use runtime::{CliRuntime, Runtime};
@@ -58,18 +61,19 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Each command's journal policy (Umbel D208, D221, D224): what starts something is
 /// `required`, what stops something `buffered`, and reads `droppable`. Every command the plugin
-/// serves has one, set as the command is added, in the manifest's order.
+/// serves has one, set as the command is added, in the manifest's order. Every command is
+/// journaled in digest mode too ([`DIGEST_KEEP`]), so no result enters the journal.
 ///
 /// A `required` command's intent keeps the input keys its manifest's digest mode keeps before
-/// the handler has judged them (D224), so those keys hold no secret: `machine-create` keeps the
-/// operator's names a caller chose (`repository`, `image`, `size`), a branch name and a time, and
-/// `run-start` the machine and the commits (`machine`, `head`, `base`), so a refused `run-start`
-/// writes its steps nowhere.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 11] = [
+/// the handler has judged them (D224), so it keeps only values of a fixed shape no caller can
+/// write words into ([`REQUIRED_KEEP_ALLOWED`]): `machine-create` its time to live, and
+/// `run-start` its commits (`head`, `base`), so a refused `run-start` writes its steps nowhere.
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 12] = [
     ("host-status", JournalPolicy::Droppable),
     ("machine-create", JournalPolicy::Required),
     ("machine-get", JournalPolicy::Droppable),
     ("machine-list", JournalPolicy::Droppable),
+    ("machine-inspect", JournalPolicy::Droppable),
     ("machine-destroy", JournalPolicy::Buffered),
     ("run-start", JournalPolicy::Required),
     ("run-get", JournalPolicy::Droppable),
@@ -79,18 +83,33 @@ pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 11] = [
     ("run-settle", JournalPolicy::Buffered),
 ];
 
-/// The input keys a `required` command's intent may keep: none of them can hold a secret (a name
-/// the operator offers, a branch, a time, a record id or a commit id). A test holds the manifest's
-/// `journal.keep` of every required command to it, and another pins this list.
-pub const REQUIRED_KEEP_ALLOWED: [&str; 8] = [
-    "repository",
-    "for",
-    "image",
-    "size",
-    "ttlMinutes",
-    "machine",
-    "head",
-    "base",
+/// The input keys a `required` command's intent may keep. The intent is written before the
+/// handler has judged anything, so what it keeps is the caller's to the letter, refused or not: only
+/// a value of a fixed shape no caller can write words into may stay (a whole number; a commit, 40
+/// hexadecimal digits, by the schema). Not a branch (#3166), nor a name or an id: a name the schema
+/// accepts may be one the host refuses, and an id's shape allows words. A test holds the
+/// manifest's `journal.keep` of every required command to it, and another pins this list.
+pub const REQUIRED_KEEP_ALLOWED: [&str; 3] = ["ttlMinutes", "head", "base"];
+
+/// The input keys each command's journal entry keeps (its manifest's digest mode, M1 step 9): the
+/// entry keeps its metadata and these, and neither the input's other keys nor the result, so no
+/// log line, output, process or caller's text enters the journal or the event log. A required
+/// command's are [`REQUIRED_KEEP_ALLOWED`]'s; the others' entries are written after the handler,
+/// and keep no input when it refused, so theirs are a record id, a state or a number the call was
+/// answered for. A test holds the manifest to this list, command by command.
+pub const DIGEST_KEEP: [(&str, &[&str]); 12] = [
+    ("host-status", &[]),
+    ("machine-create", &["ttlMinutes"]),
+    ("machine-get", &["id"]),
+    ("machine-list", &["state", "limit"]),
+    ("machine-inspect", &["id"]),
+    ("machine-destroy", &["id", "force"]),
+    ("run-start", &["head", "base"]),
+    ("run-get", &["id"]),
+    ("run-wait", &["id"]),
+    ("run-stop", &["id"]),
+    ("run-log", &["id"]),
+    ("run-settle", &["id"]),
 ];
 
 /// What a `JOURNAL_UNAVAILABLE` refusal tells the caller to do.
@@ -408,6 +427,14 @@ impl Plugin for LoamOs {
             "machine-destroy" => machines.destroy(input, cx),
             "machine-get" => machines.get(input),
             "machine-list" => machines.list(input),
+            "machine-inspect" => inspect::Inspect {
+                runtime: &runtime,
+                records,
+                disk: &self.disk,
+                disk_wait,
+                supervision: self.supervision.as_ref(),
+            }
+            .inspect(input),
             other => failure(
                 "COMMAND_NOT_FOUND",
                 &format!("the Loam OS host has no command `{other}`"),

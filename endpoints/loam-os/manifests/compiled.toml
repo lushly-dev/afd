@@ -44,6 +44,9 @@ input_schema = "schemas/host-status.input.json"
 category = "host"
 version = "1.0.0"
 first_class = true
+# Every command is journaled in digest mode (M1 step 9), so no result enters the journal: a read
+# keeps only what names what it read.
+journal = { mode = "digest", keep = [] }
 examples = [{ title = "Read the host", input = {} }]
 
 [[commands]]
@@ -54,8 +57,11 @@ input_schema = "schemas/machine-create.input.json"
 category = "machine"
 version = "1.0.0"
 first_class = true
-# The intent is written before the handler runs (D224), so it keeps only names and a time.
-journal = { mode = "digest", keep = ["repository", "for", "image", "size", "ttlMinutes"] }
+# The intent is written before the handler runs (D224), so it keeps only a value of a fixed shape
+# no caller can write words into: the time. Not `for`, a branch (#3166), nor `repository`, `image`
+# or `size`: a name the schema accepts may still be one the host refuses, and then it is only the
+# caller's text. The machine's record keeps all of them once the call succeeds.
+journal = { mode = "digest", keep = ["ttlMinutes"] }
 examples = [{ title = "A machine for a branch", input = { repository = "afd", for = "fix/tokens" } }]
 
 [[commands]]
@@ -66,6 +72,7 @@ input_schema = "schemas/machine-get.input.json"
 category = "machine"
 version = "1.0.0"
 first_class = true
+journal = { mode = "digest", keep = ["id"] }
 examples = [{ title = "Read a machine", input = { id = "m-0123456789" } }]
 
 [[commands]]
@@ -75,7 +82,19 @@ effects = ["inspect"]
 input_schema = "schemas/machine-list.input.json"
 category = "machine"
 version = "1.0.0"
+# The filters `repository` and `for` are the caller's text, kept by no entry.
+journal = { mode = "digest", keep = ["state", "limit"] }
 examples = [{ title = "The active machines", input = { state = "active" } }]
+
+[[commands]]
+name = "machine-inspect"
+description = "See inside a machine from outside, without touching it: the run in progress and its step, the twenty busiest processes with processesTotal, and what each mount holds, as the runtime reports them. Runs nothing in the machine. Process command lines are the machine's word (trust: content)."
+effects = ["inspect"]
+input_schema = "schemas/machine-inspect.input.json"
+category = "machine"
+version = "1.0.0"
+journal = { mode = "digest", keep = ["id"] }
+examples = [{ title = "Look inside a machine", input = { id = "m-0123456789" } }]
 
 [[commands]]
 name = "machine-destroy"
@@ -86,6 +105,8 @@ category = "machine"
 version = "1.0.0"
 first_class = true
 destructive = true
+# The reason is the caller's text and stays in the machine's record, not in the journal.
+journal = { mode = "digest", keep = ["id", "force"] }
 examples = [{ title = "Destroy a machine", input = { id = "m-0123456789", reason = "Validated" } }]
 
 [config]
@@ -99,9 +120,10 @@ input_schema = "schemas/run-start.input.json"
 category = "run"
 version = "1.0.0"
 first_class = true
-# The intent is written before the handler runs (D224), so it keeps only the machine and the
-# commits: a refused run-start writes its steps nowhere.
-journal = { mode = "digest", keep = ["machine", "head", "base"] }
+# The intent is written before the handler runs (D224), so it keeps only the commits, each 40
+# hexadecimal digits: a refused run-start writes its steps nowhere. Not `machine`: an id's shape
+# allows words, and the run's record names its machine.
+journal = { mode = "digest", keep = ["head", "base"] }
 examples = [{ title = "Validate a head", input = { machine = "m-0123456789", head = "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3", steps = [{ label = "validate", args = ["pnpm", "verify"], network = "none", timeoutSeconds = 5400 }] } }]
 
 [[commands]]

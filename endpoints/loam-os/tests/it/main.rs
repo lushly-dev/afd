@@ -4,6 +4,8 @@
 mod fakes;
 mod forward;
 mod host_status;
+mod inspect;
+mod journal;
 mod limits;
 mod machines;
 mod network;

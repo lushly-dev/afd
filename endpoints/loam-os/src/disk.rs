@@ -39,6 +39,11 @@ struct State {
     measuring: bool,
     /// Bumped by each measure that ends, so a waiter knows one did.
     ended: u64,
+    /// When the labelled part of the last measure that had one ended, and `changes` when that
+    /// measure started.
+    labelled_at: Option<(Instant, u64)>,
+    /// Bumped each time a measure's labelled part ends, or a measure ends without one.
+    labelled_ended: u64,
 }
 
 /// One measure: the runtime's whole data disk, and what carries the host's label by name, when
@@ -91,9 +96,90 @@ impl DiskGauge {
             }));
         }
         let seen = state.ended;
+        Self::start(&self.inner, &mut state, runtime);
+        let deadline = Instant::now() + wait;
+        while state.ended == seen {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            state = ended
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        let fresh = state.ended != seen;
+        match (&state.last, &state.error) {
+            // The measure that just ended failed: the runtime did not answer.
+            (_, Some((_, error))) if fresh => Err(error.clone()),
+            (Some((at, disk)), _) => Ok(Some(Measured {
+                disk: disk.clone(),
+                stale: at.elapsed() >= FRESH || state.changes != state.measured_at,
+            })),
+            (None, _) => Ok(None),
+        }
+    }
+
+    /// What carries the host's label, by name (`machine-inspect`'s mounts): a measure no older
+    /// than [`FRESH`], and taken since the host last made or removed anything, if one can be had
+    /// within `wait`; else the last one, however old, marked stale; else `None`. The labelled
+    /// part of a measure follows its whole-disk part, and is the slower of the two.
+    pub(crate) fn labelled(
+        &self,
+        runtime: Arc<dyn Runtime>,
+        wait: Duration,
+    ) -> Option<(Disk, bool)> {
+        let (mutex, ended) = &*self.inner;
+        let mut state = locked(mutex);
+        let fresh = |state: &State| {
+            state
+                .labelled_at
+                .is_some_and(|(at, changes)| at.elapsed() < FRESH && changes == state.changes)
+        };
+        let deadline = Instant::now() + wait;
+        while !fresh(&state) {
+            let seen = state.labelled_ended;
+            let before = state.labelled_at;
+            Self::start(&self.inner, &mut state, Arc::clone(&runtime));
+            while state.labelled_ended == seen {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                state = ended
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+            // Out of time, or the labelled part failed and left the last measure as it was: that
+            // is the answer, and a failing runtime is not asked again in a loop. Otherwise what
+            // ended began before the host's last change, so the loop measures again.
+            if state.labelled_ended == seen || state.labelled_at == before {
+                break;
+            }
+        }
+        let stale = !fresh(&state);
+        // What ended during the wait began before the host's last change, or its labelled part
+        // failed: measure again, so the next call has a newer one, as `DISK_STALE` says.
+        if stale && !state.measuring {
+            Self::start(&self.inner, &mut state, runtime);
+        }
+        state
+            .last
+            .as_ref()
+            .and_then(|(_, disk)| disk.labelled.clone())
+            .map(|disk| (disk, stale))
+    }
+
+    /// Start a measure on a thread of its own, unless one is running.
+    fn start(
+        inner: &Arc<(Mutex<State>, Condvar)>,
+        state: &mut std::sync::MutexGuard<'_, State>,
+        runtime: Arc<dyn Runtime>,
+    ) {
         if !state.measuring {
             state.measuring = true;
-            let inner = Arc::clone(&self.inner);
+            let inner = Arc::clone(inner);
             let started_at = state.changes;
             std::thread::spawn(move || {
                 let (mutex, ended) = &*inner;
@@ -122,6 +208,7 @@ impl DiskGauge {
                         Err(error) => {
                             state.error = Some((Instant::now(), error));
                             state.measuring = false;
+                            state.labelled_ended += 1;
                             return;
                         }
                     }
@@ -135,34 +222,15 @@ impl DiskGauge {
                 let mut state = locked(mutex);
                 if let (Some(labelled), Some((_, last))) = (labelled, state.last.as_mut()) {
                     last.labelled = Some(labelled);
+                    state.labelled_at = Some((Instant::now(), started_at));
                 }
                 state.measuring = false;
+                state.labelled_ended += 1;
                 // A caller that came in meanwhile found this measure running and started none:
                 // it is woken now, with the measure kept.
                 state.ended += 1;
                 ended.notify_all();
             });
-        }
-        let deadline = Instant::now() + wait;
-        while state.ended == seen {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            state = ended
-                .wait_timeout(state, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
-        }
-        let fresh = state.ended != seen;
-        match (&state.last, &state.error) {
-            // The measure that just ended failed: the runtime did not answer.
-            (_, Some((_, error))) if fresh => Err(error.clone()),
-            (Some((at, disk)), _) => Ok(Some(Measured {
-                disk: disk.clone(),
-                stale: at.elapsed() >= FRESH || state.changes != state.measured_at,
-            })),
-            (None, _) => Ok(None),
         }
     }
 

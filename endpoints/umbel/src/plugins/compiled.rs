@@ -359,6 +359,7 @@ pub(super) fn call_context(
         person_check: services.person_check(),
         preview_page: services.preview_page(),
         host_task: services.host_task(),
+        dispatch_id: context.dispatch_id().map(str::to_owned),
     }
 }
 
