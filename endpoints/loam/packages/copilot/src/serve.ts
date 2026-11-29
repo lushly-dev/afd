@@ -22,6 +22,7 @@ interface RunMessage {
 	history: ContextMessageV1[];
 	attachments?: AttachedContentV1[];
 	provider: CopilotProviderV1;
+	limits?: { iterations?: number; outputTokens?: number };
 }
 
 /** Serve one session's ports with `runtime`. Returns a stop, which aborts every run. */
@@ -56,6 +57,7 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 						? { attachments: message.attachments }
 						: {}),
 					tools,
+					...(message.limits ? { limits: message.limits } : {}),
 				},
 				{ agent, model, signal: controller.signal }
 			);

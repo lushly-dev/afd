@@ -95,7 +95,12 @@ const KEY_ROWS: Readonly<Record<string, Row>> = {
 	'/component': umbel('component'),
 	'/packs': umbel('packs'),
 	'/commands/*/confirm': umbel('commands[].confirm'),
-	'/agent': later('agent', 5),
+	'/agent': {
+		code: 'MANIFEST_SURFACE_UNAVAILABLE',
+		message:
+			'`agent` is not a key in Loam: specialists are declared under `[[agents]]` at `manifest_version = 4`.',
+		suggestion: 'Declare specialists under `[[agents]]` and set `manifest_version = 4`.',
+	},
 	'/ui/documents/*/panel': {
 		code: 'MANIFEST_SURFACE_UNAVAILABLE',
 		message: '`ui.documents[].panel` is not served: no document type needs a panel yet.',
@@ -253,11 +258,20 @@ function refusalFor(pointer: string, error: ValidatorError, document: unknown): 
 				};
 			}
 			break;
+		case '/agents/*/id':
+			if (error.keyword === 'not') {
+				return {
+					code: 'MANIFEST_ID_RESERVED',
+					message: `\`${key}\` \`${String(valueAt(document, pointer))}\` is reserved by the shell.`,
+					suggestion: 'Choose another specialist id: `copilot` and `main` are reserved.',
+				};
+			}
+			break;
 		case '/manifest_version':
 			return {
 				code: 'MANIFEST_VERSION_UNSUPPORTED',
 				message: said,
-				suggestion: 'This shell reads `manifest_version` 1, 2 or 3.',
+				suggestion: 'This shell reads `manifest_version` 1, 2, 3 or 4.',
 			};
 		case '/commands/*/effects/*':
 		case '/mount/tools/*/effects/*':

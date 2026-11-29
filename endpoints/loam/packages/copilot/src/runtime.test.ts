@@ -418,4 +418,77 @@ describe('the unit composer (7.3)', () => {
 		);
 		expect(await drain(unanswered.body)).toContain(NO_SCRIPT);
 	});
+
+	it('forwards configured turn outputTokens and iterations limits to TanStack runtime (4.4, 9.5)', async () => {
+		const seenBodies: Array<Record<string, unknown>> = [];
+		const launcher = createInProcessLauncher();
+		const a = new MessageChannel();
+		const m = new MessageChannel();
+		const p = new MessageChannel();
+		launcher.launch('test', {
+			agent: a.port2,
+			model: m.port2,
+			panel: p.port2,
+		} as unknown as RuntimePortsV1);
+		const encoder = new TextEncoder();
+		let toolCalls = 0;
+		a.port1.onmessage = ({ data }) => {
+			const msg = data as { id: number; key: string };
+			if (msg.key === 'listCommands') {
+				a.port1.postMessage({
+					id: msg.id,
+					result: [
+						{
+							name: 'demo-ping',
+							description: 'Ping',
+							inputSchema: { type: 'object', properties: {} },
+						},
+					],
+				});
+			} else if (msg.key === 'call') {
+				toolCalls += 1;
+				a.port1.postMessage({ id: msg.id, result: { success: true, data: { n: toolCalls } } });
+			}
+		};
+		let turn = 0;
+		m.port1.onmessage = ({ data }) => {
+			const msg = data as { id: number; key: string; body?: Record<string, unknown> };
+			if (msg.key !== 'send') return;
+			turn += 1;
+			if (msg.body) seenBodies.push(msg.body);
+			const stream = `mst_lim_${turn}`;
+			m.port1.postMessage({ id: msg.id, stream });
+			const sse =
+				`event: message_start\ndata: {"type":"message_start","message":{"id":"m${turn}","role":"assistant","content":[],"model":"scripted","usage":{"input_tokens":10,"output_tokens":0}}}\n\n` +
+				`event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_${turn}","name":"demo-ping","input":{}}}\n\n` +
+				'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n' +
+				'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}\n\n' +
+				'event: message_stop\ndata: {"type":"message_stop"}\n\n';
+			m.port1.postMessage({ key: 'chunk', stream, chunk: encoder.encode(sse) });
+			m.port1.postMessage({ key: 'done', stream, status: 200 });
+		};
+		const ended = new Promise<void>((resolve) => {
+			p.port1.onmessage = ({ data }) => {
+				if ((data as { key?: string }).key === 'end') resolve();
+			};
+		});
+		p.port1.postMessage({
+			key: 'run',
+			runId: 'run_lim',
+			threadId: 'cps_lim',
+			text: 'hello',
+			history: [],
+			provider: { id: 'test', kind: 'test', model: 'scripted' },
+			limits: { iterations: 2, outputTokens: 32_768 },
+		});
+		await ended;
+		launcher.reset();
+		a.port1.close();
+		m.port1.close();
+		p.port1.close();
+		expect(seenBodies[0]?.max_tokens).toBe(32_768);
+		// Must stop at the configured 2-iteration cap instead of the default 16 iterations.
+		expect(seenBodies).toHaveLength(2);
+		expect(toolCalls).toBe(2);
+	});
 });

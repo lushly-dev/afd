@@ -1,0 +1,162 @@
+/**
+ * @fileoverview Dependency and public-surface interfaces for the copilot kernel chunk (`commands.ts`).
+ */
+
+import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
+import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { ConfirmationAskedV1, ResourceLinkV1 } from '@lushly-dev/loam-sdk';
+import type { DataAdapter } from '@lushly-dev/local-db';
+import type { DocumentKit } from '../scope/command-kit.js';
+import type { ScopeV1 } from '../scope/records.js';
+import type { ContextField } from '../types.js';
+import type { AutonomyModeV1, Enforcement } from './enforce.js';
+import type { HealthReasonV1 } from './health.js';
+import type {
+	AttachedContentV1,
+	CopilotConfirmationCardV1,
+	CopilotOptionsV1,
+	CopilotTraceV1,
+	CopilotTurnLimitsV1,
+} from './types.js';
+
+/** What the copilot chunk needs from the kernel. */
+export interface CopilotDeps {
+	/** Custom suggestion getter when no provider is configured (desktop no-terminal amendment, 8.3). */
+	providerMissing?: (() => string | undefined) | undefined;
+	/** The workspace store: the person's sessions and turns, each carrying `person`. */
+	store: DataAdapter;
+	workspace: string;
+	options?: CopilotOptionsV1 | undefined;
+	kit: Pick<
+		DocumentKit,
+		'define' | 'success' | 'kernelFailure' | 'personOf' | 'callNow' | 'z' | 'projectNotFound'
+	>;
+	/** Whether the call's actor may enter its scope (6.1's order: access before the mode). Absent: every scope. */
+	enterable?(context: CommandContext): boolean;
+	isMutation(name: string): boolean;
+	/** A mounted instance's command: its result is the server's, `content` whole unless its entry says `per-part` (5.1). */
+	isMounted(name: string): boolean;
+	/** Mounted command metadata: instance, `labels`, whether named, and deployer text (4.5, 5.1). */
+	mountOf?(
+		name: string
+	):
+		| { instance: string; labels: 'whole' | 'per-part'; named: boolean; deployerText: string }
+		| undefined;
+	/** A native or view app's command whose app holds the `http` grant (5.3). Absent: none does. */
+	holdsHttp?(name: string): boolean;
+	/** Whether an instance holds the `http` grant (9.3: `shell-open`'s route under taint). */
+	instanceHoldsHttp?(instance: string): boolean;
+	/** The mounted instances whose servers' words a shell read's result can carry (a catalog, B1). Absent: none. */
+	mountWordsOf?(
+		name: string,
+		input: unknown,
+		result: CommandResult
+	): { whole: string[]; vouched: string[] };
+	/** The owning instance of an app's command. */
+	instanceOf(name: string): string | undefined;
+	/** The shell's name for a mounted instance's own tool, as its server names it (7.3's submit). Absent: none. */
+	commandOfTool?(instance: string, tool: string): string | undefined;
+	/** The agent interface's commands with their input schemas, as its registry lists them. */
+	agentCommands(): Array<{ name: string; description: string; inputSchema?: unknown }>;
+	/**
+	 * Run `name` on the agent interface as `copilot` for the person, in `scope`, with `trace`: the kernel's minted
+	 * options, the only path that sets the trace (3.2).
+	 */
+	callAsCopilot(
+		name: string,
+		input: unknown,
+		trace: CopilotTraceV1,
+		scope: ScopeV1 | 'workspace'
+	): Promise<CommandResult>;
+	/** The kernel's own journaled work, for `copilot-turn-settle`. */
+	runBoot(name: string, input: unknown): Promise<CommandResult>;
+	/** Commands no agent may run: `HUMAN_COMMANDS` and `OWNER_COMMANDS`, never listed for the copilot. */
+	humanOnly(name: string): boolean;
+	/** Writes whose own handler refuses agents with `HUMAN_REQUIRED` hand-off (phase 4's 3.2). */
+	handlerRefuses?(name: string, input: unknown): boolean;
+	/** Commands `listCommands` never reports. */
+	internal(name: string): boolean;
+	/** `sha256:` and the hex SHA-256 of canonical JSON. */
+	digest(value: unknown): Promise<string>;
+	/** The kernel's clock. */
+	now(): number;
+	/** The person the kernel decides for now: a turn acts only while it is still its session's person (3.2). */
+	person(): string;
+	/** 4.2's resolution for one call (6.1), phase 4's `resolveAutonomy` over the rows and the person's cap. */
+	resolve?(
+		name: string,
+		context: CommandContext
+	): Promise<{ mode: AutonomyModeV1; chain: ConfirmationAskedV1['chain'] } | undefined>;
+	/** A destructive or approval-held command, at most `ask` for an agent (6.1), by which. */
+	heldBy?(name: string): 'destructive' | 'approval' | undefined;
+	/** A refusal a command's own path makes before it runs, which no question may precede (6.1's order). */
+	preflight?(name: string, context: CommandContext): CommandResult<never> | undefined;
+	/** Whether the journal records a call of `name` (approval health counts what a replay sees). Absent: all. */
+	journaled?(name: string, context?: CommandContext): boolean;
+	/** A command that declares a `confirm_prompt` (phase 4's 7.2). */
+	declares?(name: string): boolean;
+	/** Never asked or suggested (6.1), beside `humanOnly`, `handlerRefuses` and `internal`: person-session commands. */
+	personSession?(name: string): boolean;
+	/** A confirmation of the person's, as a card draws it and the waiting turn reads its state (3.5, 6.2). */
+	confirmationOf?(
+		id: string,
+		person: string,
+		/** `reader`: a caller reading it, whose access to its scope is checked, an absent actor included. */
+		options?: { now?: number; reader?: { actor: unknown }; traceId?: string | undefined }
+	): Promise<CopilotConfirmationCardV1 | undefined>;
+	/** `decideAccess` on a record's scope, for the actor reading it now (the inbox's rule). Absent: every scope. */
+	allows?(actor: unknown, scope: ScopeV1): boolean;
+	/** The person's confirmations an agent raised that still wait, for approval health's `expired` (6.3). */
+	pendingAsked?(
+		person: string,
+		traceId?: string
+	): Promise<Array<{ command: string; scope: ScopeV1; reason: HealthReasonV1; createdAt: number }>>;
+	/** Withdraw the person's pending confirmations a turn raised, by session+turn or id (3.5). */
+	withdraw?(
+		context: CommandContext | undefined,
+		match: { session: string; turn: number } | { id: string },
+		person: string
+	): Promise<number>;
+	/** Read one attached resource link as the calling person under `decideAccess` (3.5, 5.1). */
+	readAttachment?(
+		link: ResourceLinkV1,
+		context?: CommandContext
+	): Promise<AttachedContentV1 | CommandResult<never>>;
+	/** Current workspace `copilot.turn.*` limits (4.4 / 9.5); defaults when absent. */
+	turnLimits?(): CopilotTurnLimitsV1 | undefined;
+}
+
+export interface CopilotParts {
+	/** The seven commands of 3.5, in this order. */
+	commands: ZodCommandDefinition[];
+	/** `copilot-port-refuse`, which `INTERNAL_COMMANDS` keeps out of every list. */
+	internal: ZodCommandDefinition[];
+	/** `copilot-turn-settle`, in `BOOT_ONLY`. */
+	bootOnly: ZodCommandDefinition[];
+	/** `copilotSession`, `turn` and `trace`, declared on both registries from stage B (3.2). */
+	contextFields: ContextField[];
+	/**
+	 * After access, before the confirmations' gate (6.1's order): the mode of every top-level call on the agent interface,
+	 * the copilot's and any other agent's, from phase 4's `resolveAutonomy` (`enforce.ts`).
+	 */
+	gate: CommandMiddleware;
+	/** Stop every running turn, as a change of person or sign-out does (3.2). */
+	stopAll(stoppedBy: 'session-changed' | 'person'): Promise<void>;
+	/** Told by phase 4's confirmations when an agent's confirmation is raised or ends (6.3, 3.5). */
+	observe(
+		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn',
+		row: {
+			id: string;
+			person: string;
+			scope: ScopeV1;
+			createdAt: number;
+			confirmation: { command: string; asked?: ConfirmationAskedV1; session?: string };
+		},
+		replacedBy?: {
+			id: string;
+			confirmation: { expiresAt: number };
+		}
+	): Promise<void>;
+	/** The person's live suggestion, and its run, for `palette-run`'s "Run it" (6.1). */
+	suggestions: Pick<Enforcement, 'suggestion' | 'ran'>;
+}

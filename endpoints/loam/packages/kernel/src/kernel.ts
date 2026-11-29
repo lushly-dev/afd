@@ -121,6 +121,7 @@ const LATE_WRAPPED_COMMANDS: readonly string[] = [
 	'notification-push',
 	'notification-list',
 	'notification-act',
+	'confirmation-group-act',
 	'overlay-list',
 	'popover-open',
 ];
@@ -710,8 +711,8 @@ export async function createKernelParts(
 		lateParts = parts;
 		// Stage B's catch-up of the bus from the durable journal (phase 5's 9.2): what a crash or a sink error left.
 		void parts.bus.catchUp().catch(() => {});
-		internals.recordedRun = (confirmation, command, result) =>
-			parts.confirmations.recorded(confirmation, command, result);
+		internals.recordedRun = (confirmation, command, result, origin, preDispatchRefusal) =>
+			parts.confirmations.recorded(confirmation, command, result, origin, preDispatchRefusal);
 		contextFields = [
 			...KERNEL_CONTEXT_FIELDS,
 			...parts.copilot.contextFields,
@@ -1086,8 +1087,20 @@ export async function createKernelParts(
 		// A running wrapper's child, started whether or not its entry is ever written (step 6's eighth round; #2107).
 		const wrappers = lateParts?.wrappers;
 		const origin = (fields as { origin?: unknown }).origin;
-		if (typeof origin === 'string') wrappers?.started(origin, 'origin');
+		const confirmation = (fields as { confirmation?: unknown }).confirmation;
+		if (typeof origin === 'string')
+			wrappers?.started(
+				origin,
+				'origin',
+				typeof confirmation === 'string' ? confirmation : undefined
+			);
 		if (typeof fields.parent === 'string') wrappers?.started(fields.parent, 'parent');
+		if (fields === BOOT_FIELDS && name === 'prompt-settle') {
+			const settle = (input as { settle?: { id?: unknown; state?: unknown } } | undefined)?.settle;
+			if (typeof settle?.id === 'string') {
+				wrappers?.startedSettle(settle.id, settle.state === 'declined' ? 'declined' : 'confirmed');
+			}
+		}
 		let result: CommandResult<T>;
 		// A wrapper is tracked while it runs: its entry, written before `execute` returns, forwards its children's.
 		const wrapping = wrappers?.begin(name, traceId) === true;
@@ -1221,7 +1234,7 @@ export async function createKernelParts(
 	);
 
 	const kernel: LoamKernel = {
-		version: 6,
+		version: 7,
 		bindShellKeys(perform) {
 			performShellKey = perform;
 			return () => {

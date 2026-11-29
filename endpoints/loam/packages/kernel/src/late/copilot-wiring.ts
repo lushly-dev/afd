@@ -18,7 +18,7 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import { appCallGranted } from '../call-grant.js';
 import { INTERNAL_COMMANDS } from '../commands.js';
 import type { CopilotConfirmationCardV1, CopilotParts } from '../copilot/commands.js';
-import type { AttachedContentV1 } from '../copilot/types.js';
+import type { AttachedContentV1, CopilotTurnLimitsV1 } from '../copilot/types.js';
 import {
 	DOCUMENT_TABLE,
 	type DocumentCheck,
@@ -63,12 +63,18 @@ export async function confirmationCardOf(
 	workspace: string,
 	id: string,
 	person: string,
-	now: number
+	now: number,
+	live?: {
+		heldBy?: (command: string) => 'destructive' | 'approval' | undefined;
+		declares?: (command: string) => boolean;
+	}
 ): Promise<CopilotConfirmationCardV1 | undefined> {
 	if (!ID.test(id)) return undefined;
 	const row = await store.get<Row>(TABLE, id);
 	if (!isConfirmation(row, workspace, person)) return undefined;
 	const record = row.confirmation;
+	const liveHeld = live?.heldBy?.(record.command);
+	const declaredPrompt = live?.declares?.(record.command) === true;
 	return {
 		id: row.id,
 		state: stateOf(record, now),
@@ -80,7 +86,10 @@ export async function confirmationCardOf(
 		input: structuredClone(record.input ?? {}),
 		scope: row.scope,
 		danger: record.danger === true,
+		...(liveHeld !== undefined ? { heldBy: liveHeld } : {}),
+		...(declaredPrompt ? { declaredPrompt: true as const } : {}),
 		...(record.session !== undefined ? { session: record.session } : {}),
+		...(record.group !== undefined ? { group: record.group } : {}),
 		...(record.trace !== undefined
 			? { raisedBy: { turn: record.trace.turn, call: record.trace.call } }
 			: {}),
@@ -251,7 +260,15 @@ export function mountPreflight(
  * no reader.
  */
 export const readerCard =
-	(store: DataAdapter, scope: ScopeRuntime, clock: () => number) =>
+	(
+		store: DataAdapter,
+		scope: ScopeRuntime,
+		clock: () => number,
+		live?: {
+			heldBy?: (command: string) => 'destructive' | 'approval' | undefined;
+			declares?: (command: string) => boolean;
+		}
+	) =>
 	async (
 		id: string,
 		person: string,
@@ -262,7 +279,8 @@ export const readerCard =
 			scope.workspace.id,
 			id,
 			person,
-			options.now ?? clock()
+			options.now ?? clock(),
+			live
 		);
 		if (card && options.reader && !scope.allows(options.reader.actor as AccessActorV1, card.scope))
 			return undefined;
@@ -416,7 +434,12 @@ export function holdsGrant(apps: AppsRuntime, name: string, grant: string): bool
 
 /** What the copilot's wiring reads of `late/`, built after it: each by a getter, read at a call, never at the wiring. */
 export interface CopilotWiringRefs {
-	settings(): { refusesAgent(name: string, input: unknown): boolean } | undefined;
+	settings():
+		| {
+				refusesAgent(name: string, input: unknown): boolean;
+				copilotTurnLimits(): CopilotTurnLimitsV1;
+		  }
+		| undefined;
 	autonomy(): Pick<Autonomy, 'resolveFor'>;
 	confirmations(): Pick<Confirmations, 'withdraw' | 'chain'>;
 	definitionOf(name: string): (ZodCommandDefinition & { approval?: unknown }) | undefined;
@@ -634,15 +657,12 @@ export function copilotPartsOf(
 			}
 			// Serialize with the person's confirmation writes so a reshow batch and its observe swap
 			// are never observed mid-transition (#2307).
-			return refs
-				.confirmations()
-				.chain(person, () =>
-					readerCard(deps.store, deps.scope, () => deps.clock?.now() ?? Date.now())(
-						id,
-						person,
-						options
-					)
-				);
+			return refs.confirmations().chain(person, () =>
+				readerCard(deps.store, deps.scope, () => deps.clock?.now() ?? Date.now(), {
+					heldBy: (name) => heldByOf(name, refs.definitionOf(name), deps.apps()),
+					declares: (name) => refs.confirmPromptOf(name) !== undefined,
+				})(id, person, options)
+			);
 		},
 		allows: (actor, scope) => deps.scope.allows(actor as AccessActorV1, scope),
 		pendingAsked: (person, traceId) => {
@@ -675,6 +695,7 @@ export function copilotPartsOf(
 						clock: { now: () => deps.clock?.now() ?? Date.now() },
 					} as CommandContext)
 			),
+		turnLimits: () => refs.settings()?.copilotTurnLimits(),
 	});
 }
 

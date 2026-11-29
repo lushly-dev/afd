@@ -200,6 +200,7 @@ describe('P4-E1: the settings section by keyboard, and under axe (15)', () => {
 			'Notifications',
 			'Limits',
 			'Documents',
+			'Copilot turns',
 		]);
 		await view.locator('[role="treeitem"][aria-selected="true"]').focus();
 		await page.keyboard.press('ArrowDown');

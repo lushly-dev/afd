@@ -55,6 +55,7 @@ export function withBootActions(
 				grants: [],
 				contexts: [],
 				skills: [],
+				specialists: [],
 				warnings: [],
 				notices: [],
 				statusItems: {},

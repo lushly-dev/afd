@@ -14,7 +14,7 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ManifestV3, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
+import type { ManifestV4, ProjectionAppV1, ProjectionMountedV1 } from '@lushly-dev/loam-manifest';
 import { deriveMutation, mountCommandName } from '@lushly-dev/loam-manifest/validate';
 import { z } from 'zod';
 import type { CommandOwner } from '../apps-runtime.js';
@@ -596,7 +596,7 @@ export const isMetaTool = (name: string): boolean => /^\s*afd[^a-z0-9]/i.test(na
  */
 export async function discoverInstance(
 	entry: Pick<ProjectionAppV1, 'instance' | 'prefix' | 'expose' | 'commands'>,
-	manifest: ManifestV3,
+	manifest: ManifestV4,
 	transport: MountTransport,
 	signal?: AbortSignal
 ): Promise<InstanceCatalogV1> {
@@ -799,7 +799,7 @@ export const MOUNTED_VIEW_LIMITS = Object.freeze({
 export interface MountedHostOptions {
 	record: AppRecord;
 	entry: ProjectionAppV1;
-	manifest: ManifestV3;
+	manifest: ManifestV4;
 	host: AppsHost;
 	ports: KernelPorts;
 	/** The runtime's live list and map, which the kernel's registries read from. */

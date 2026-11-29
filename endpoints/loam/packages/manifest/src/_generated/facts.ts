@@ -24,7 +24,8 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"native",
 			"view",
 			"app",
-			"calls"
+			"calls",
+			"agents"
 		],
 		"/plugin": [
 			"id",
@@ -366,7 +367,25 @@ export const ADMITTED_KEYS: Record<string, Record<string, readonly string[]>> = 
 			"app",
 			"commands"
 		],
-		"/calls/*/commands": []
+		"/calls/*/commands": [],
+		"/agents": [],
+		"/agents/*": [
+			"id",
+			"title",
+			"description",
+			"instructions",
+			"tools",
+			"input_schema",
+			"budget"
+		],
+		"/agents/*/tools": [],
+		"/agents/*/budget": [
+			"calls",
+			"rounds",
+			"inputTokens",
+			"outputTokens",
+			"seconds"
+		]
 	},
 	"deployment": {
 		"": [

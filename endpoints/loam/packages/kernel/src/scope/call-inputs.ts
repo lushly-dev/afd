@@ -172,6 +172,12 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'palette-run': { command: 'project-get' },
 	'confirmation-get': { notification: 'ntf_0000000000000000' },
 	'confirmation-withdraw': { notification: 'ntf_0000000000000000' },
+	// Phase 5's step 11a (9.5, T40): a human-only confirmation group action, with a nonexistent group.
+	'confirmation-group-act': {
+		group: 'cps_0000000000000000/1',
+		answer: 'decline',
+		confirmations: ['ntf_0000000000000000'],
+	},
 	// Phase 4's step 10: the limits' usage, an owner's read of the workspace (section 11).
 	'limit-usage-get': {},
 	// Phase 4's step 7: the bindings in force, the person's own overrides among them (8.5).

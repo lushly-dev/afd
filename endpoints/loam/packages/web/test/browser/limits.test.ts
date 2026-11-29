@@ -96,6 +96,7 @@ describe('P4-E10: the limits', () => {
 			'Notifications',
 			'Limits',
 			'Documents',
+			'Copilot turns',
 		]);
 		expect(new URL(page.url()).pathname).toMatch(/\/~\/settings\/loam\.limits$/);
 		for (const [key, value] of [

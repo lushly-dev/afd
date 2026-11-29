@@ -64,6 +64,17 @@ export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.fre
 		{ tools: [{ name: 'mailfix-replyset-next', input: { replyset: 'rs_1' } }] },
 		{ text: 'Both replies are composed.' },
 	],
+	/** Approve or decline a plan's pending confirmations as a group: two untainted policy-ask calls in one turn. */
+	'plan-two-asks': [
+		{
+			tools: [
+				{ name: 'hello-greet', input: { name: 'Ada' } },
+				{ name: 'hello-greet', input: { name: 'Bea' } },
+			],
+		},
+		{ text: 'Proposed two greetings waiting for your confirmation.' },
+		{ text: 'Both greetings have been handled.' },
+	],
 });
 
 /** The first part, at any depth, with a sender's name in `from` and a `text`: a unit's message part. */

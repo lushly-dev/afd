@@ -322,7 +322,8 @@ export function createShellOpen(
 					plugin !== undefined &&
 					target.target !== undefined &&
 					!target.target.startsWith(`${plugin}.`) &&
-					!target.target.startsWith('loam.')
+					!target.target.startsWith('loam.') &&
+					!target.target.startsWith('copilot.')
 				)
 					return noSuchSetting();
 				opened = await run(

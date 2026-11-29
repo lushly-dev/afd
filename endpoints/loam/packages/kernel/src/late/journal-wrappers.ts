@@ -15,6 +15,7 @@ import type { JournalFilterContext } from '../journal-redact.js';
 export const JOURNAL_WRAPPERS: readonly string[] = Object.freeze([
 	'palette-run',
 	'notification-act',
+	'confirmation-group-act',
 ]);
 
 /** At most this many wrappers are tracked at once; another runs untracked and journals no result data. */
@@ -37,6 +38,14 @@ interface Wrapper {
 	nestedGateRefusal?: GateRefusalV1;
 	/** The confirmations' runs it made, by id. */
 	runs: Map<string, Outcome>;
+	/** The confirmation ids whose runs this wrapper started by `origin`, whether or not their entries were kept. */
+	startedRuns: Set<string>;
+	/** Confirmation ids whose `BOOT_ONLY` `prompt-settle` started during this wrapper. */
+	startedSettles: Set<string>;
+	/** Confirmation ids whose `prompt-settle` entry was accepted by the journal sink. */
+	acceptedSettles: Set<string>;
+	/** Confirmation ids whose `BOOT_ONLY` `prompt-settle` started with `state === 'declined'`, independent of sink acceptance. */
+	declinedRuns: Set<string>;
 	/** The command its action runs (the act's). */
 	action?: string;
 	/** Whether it started a run by `origin`, and an action by `parent`, whether or not their entries were written. */
@@ -68,10 +77,17 @@ export interface JournalProvenance {
 	 */
 	noteGateRefusal(parent: string, command: string, result: CommandResult): void;
 	/** A call a running wrapper started, by `origin` or as a nested `parent`, before its entry is written, if ever. */
-	started(trace: string, via: 'origin' | 'parent'): void;
+	started(trace: string, via: 'origin' | 'parent', confirmation?: string): void;
+	/** A `BOOT_ONLY` `prompt-settle` started for `confirmation`, recorded before its sink append runs. */
+	startedSettle(confirmation: string, state: 'confirmed' | 'declined'): void;
 	/** Whether a wrapper started a run by `origin`, or an action nested by `parent`. */
 	startedOrigin(trace: string | undefined): boolean;
 	startedNested(trace: string | undefined): boolean;
+	startedRun(trace: string | undefined, confirmation: unknown): boolean;
+	/** Whether a confirmation run started by this wrapper was settled `declined` (access loss) via `prompt-settle`. */
+	declinedRun(trace: string | undefined, confirmation: unknown): boolean;
+	/** Whether any confirmation run started by this wrapper has no sink-accepted child entry. */
+	hasMissingRun(trace: string | undefined): boolean;
 	/** Whether a wrapper is tracked now. */
 	tracked(trace: string | undefined): boolean;
 	origin(trace: string | undefined): Outcome | undefined;
@@ -81,6 +97,8 @@ export interface JournalProvenance {
 	action(trace: string | undefined): string | undefined;
 	/** A confirmation's run, of whichever running wrapper made it. */
 	run(confirmation: unknown): Outcome | undefined;
+	/** A confirmation's run made by this specific running wrapper. */
+	runFor(trace: string | undefined, confirmation: unknown): Outcome | undefined;
 }
 
 /**
@@ -103,7 +121,8 @@ export interface JournalWrappers {
 	observeGate(gate: CommandMiddleware, onFinally?: (traceId: string) => void): CommandMiddleware;
 	begin(name: string, traceId: string): boolean;
 	end(traceId: string): void;
-	started(traceId: string, via: 'origin' | 'parent'): void;
+	started(traceId: string, via: 'origin' | 'parent', confirmation?: string): void;
+	startedSettle(confirmation: string, state: 'confirmed' | 'declined'): void;
 	appended(entry: JournalRecord): void;
 	redact: WrapperRedact;
 }
@@ -120,7 +139,13 @@ export function createJournalProvenance(limit = TRACKED_WRAPPERS): JournalProven
 	return {
 		begin(trace) {
 			if (running.size >= limit) return false;
-			running.set(trace, { runs: new Map() });
+			running.set(trace, {
+				runs: new Map(),
+				startedRuns: new Set(),
+				startedSettles: new Set(),
+				acceptedSettles: new Set(),
+				declinedRuns: new Set(),
+			});
 			return true;
 		},
 		end(trace) {
@@ -146,6 +171,18 @@ export function createJournalProvenance(limit = TRACKED_WRAPPERS): JournalProven
 					if (typeof confirmation === 'string') wrapper.runs.set(confirmation, record.result);
 				}
 			}
+			if (record.command === 'prompt-settle') {
+				const settle = (record.input as { settle?: { id?: unknown; state?: unknown } } | undefined)
+					?.settle;
+				if (typeof settle?.id === 'string') {
+					for (const wrapper of running.values()) {
+						if (wrapper.startedRuns.has(settle.id)) {
+							wrapper.acceptedSettles.add(settle.id);
+							if (settle.state === 'declined') wrapper.declinedRuns.add(settle.id);
+						}
+					}
+				}
+			}
 		},
 		noteReturned(trace) {
 			const wrapper = running.get(trace);
@@ -168,14 +205,39 @@ export function createJournalProvenance(limit = TRACKED_WRAPPERS): JournalProven
 			wrapper.nestedGateRefusal = { command, result: clean };
 		},
 		returned: (trace) => of(trace)?.returned === true,
-		started(trace, via) {
+		started(trace, via, confirmation) {
 			const wrapper = running.get(trace);
 			if (!wrapper) return;
-			if (via === 'origin') wrapper.startedOrigin = true;
-			else wrapper.startedNested = true;
+			if (via === 'origin') {
+				wrapper.startedOrigin = true;
+				if (typeof confirmation === 'string') wrapper.startedRuns.add(confirmation);
+			} else wrapper.startedNested = true;
+		},
+		startedSettle(confirmation, state) {
+			for (const wrapper of running.values()) {
+				if (wrapper.startedRuns.has(confirmation)) {
+					wrapper.startedSettles.add(confirmation);
+					if (state === 'declined') wrapper.declinedRuns.add(confirmation);
+				}
+			}
 		},
 		startedOrigin: (trace) => of(trace)?.startedOrigin === true,
 		startedNested: (trace) => of(trace)?.startedNested === true,
+		startedRun: (trace, confirmation) =>
+			typeof confirmation === 'string' && of(trace)?.startedRuns.has(confirmation) === true,
+		declinedRun: (trace, confirmation) =>
+			typeof confirmation === 'string' && of(trace)?.declinedRuns.has(confirmation) === true,
+		hasMissingRun(trace) {
+			const wrapper = of(trace);
+			if (!wrapper) return false;
+			for (const id of wrapper.startedRuns) {
+				if (!wrapper.runs.has(id)) return true;
+			}
+			for (const id of wrapper.startedSettles) {
+				if (!wrapper.acceptedSettles.has(id)) return true;
+			}
+			return false;
+		},
 		tracked: (trace) => of(trace) !== undefined,
 		origin: (trace) => of(trace)?.origin,
 		nested: (trace) => of(trace)?.nested,
@@ -188,6 +250,10 @@ export function createJournalProvenance(limit = TRACKED_WRAPPERS): JournalProven
 				if (found) return found;
 			}
 			return undefined;
+		},
+		runFor(trace, confirmation) {
+			if (typeof confirmation !== 'string') return undefined;
+			return of(trace)?.runs.get(confirmation);
 		},
 	};
 }
@@ -469,6 +535,62 @@ export function redactWrapped(
 			};
 		}
 	}
+	if (command === 'confirmation-group-act' && record.result) {
+		if (provenance && !provenance.tracked(record.traceId)) return closedEntry(record, record.input);
+		if (record.result.success && data && Array.isArray(data.results)) {
+			const KERNEL_PRE_DISPATCH = new Set([
+				'CONFIRMATION_DECLINED',
+				'CONFIRMATION_GROUP_CHANGED',
+				'CONFIRMATION_GROUP_INDIVIDUAL_REQUIRED',
+			]);
+			// Check every started child run for a sink-accepted entry regardless of whether it succeeded or failed.
+			let missingChild = provenance?.hasMissingRun(record.traceId) === true;
+			const nextResults = data.results.map((item) => {
+				const entry = objectOf(item);
+				if (!entry) return item;
+				const child = provenance?.runFor(record.traceId, entry.confirmation);
+				const started = provenance?.startedRun(record.traceId, entry.confirmation) === true;
+				if (started && !child) missingChild = true;
+				const err = objectOf(entry.error);
+				if (entry.state !== 'failed' || !err) return item;
+				const code = typeof err.code === 'string' ? err.code : 'COMMAND_FAILED';
+				// Access loss after claim settles `declined` via `BOOT_ONLY` `prompt-settle` and returns the
+				// kernel-owned `CONFIRMATION_DECLINED` refusal, never forwarding the child's access error.
+				if (
+					provenance?.declinedRun(record.traceId, entry.confirmation) &&
+					code === 'CONFIRMATION_DECLINED'
+				) {
+					return entry;
+				}
+				if (child && !child.success && child.error) {
+					return {
+						...entry,
+						error: {
+							code: child.error.code,
+							message: child.error.message,
+							...(child.error.suggestion ? { suggestion: child.error.suggestion } : {}),
+						},
+					};
+				}
+				if (provenance && !started && KERNEL_PRE_DISPATCH.has(code)) {
+					return entry;
+				}
+				return {
+					...entry,
+					error: { code, message: '' },
+				};
+			});
+			const nextData = { ...data, results: nextResults };
+			const nextRecord = {
+				...record,
+				...(input ? { input } : {}),
+				result: { ...record.result, data: nextData },
+			};
+			return missingChild
+				? ({ ...nextRecord, unreplayable: true, lossy: true } as unknown as JournalRecord)
+				: nextRecord;
+		}
+	}
 	return {
 		...record,
 		...(input ? { input } : {}),
@@ -490,7 +612,8 @@ export function createJournalWrappers(
 		observeGate: (gate, onFinally) => observeGate(tracker, gate, onFinally),
 		begin: (name, traceId) => JOURNAL_WRAPPERS.includes(name) && tracker.begin(traceId),
 		end: (traceId) => tracker.end(traceId),
-		started: (traceId, via) => tracker.started(traceId, via),
+		started: (traceId, via, confirmation) => tracker.started(traceId, via, confirmation),
+		startedSettle: (confirmation, state) => tracker.startedSettle(confirmation, state),
 		appended: (entry) => tracker.appended(entry),
 		noteAction: (trace, command) => tracker.noteAction(trace, command),
 		noteReturned: (trace) => tracker.noteReturned(trace),

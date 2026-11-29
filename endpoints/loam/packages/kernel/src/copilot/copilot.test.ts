@@ -937,6 +937,7 @@ describe('the agent port’s kernel half (3.2, P5-A2)', () => {
 		expect(Object.keys(second).sort()).toEqual([
 			'history',
 			'key',
+			'limits',
 			'provider',
 			'runId',
 			'text',

@@ -9,7 +9,7 @@
 
 import type { JournalEntry } from '@lushly-dev/afd-core';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
-import type { ManifestV3 } from '@lushly-dev/loam-manifest';
+import type { ManifestV4 } from '@lushly-dev/loam-manifest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KEPT } from '../../scenarios/mailfix-mount.js';
 import { P5_CALLER, p5Base, type SeededKernel } from '../../scenarios/seeds.js';
@@ -172,7 +172,7 @@ describe('P5-B1: native calls grants on createAppCallRegistry', () => {
 
 	it('P5-B1: raises a confirmation for an apps call as apps, and re-runs it there once confirmed, re-checking the grant', async () => {
 		const overlay = {
-			[CALLEE]: (manifest: ManifestV3): ManifestV3 => ({
+			[CALLEE]: (manifest: ManifestV4): ManifestV4 => ({
 				...manifest,
 				commands: (manifest.commands ?? []).map((command) =>
 					command.name === RESET
@@ -180,7 +180,7 @@ describe('P5-B1: native calls grants on createAppCallRegistry', () => {
 						: command
 				),
 			}),
-			[CALLER]: (manifest: ManifestV3): ManifestV3 => ({
+			[CALLER]: (manifest: ManifestV4): ManifestV4 => ({
 				...manifest,
 				calls: [...(manifest.calls ?? []), { app: CALLEE, commands: [RESET] }],
 			}),
@@ -218,7 +218,7 @@ describe('P5-B1: native calls grants on createAppCallRegistry', () => {
 
 	it('P5-B1: never lets a sandboxed view frame call another app, native or mounted, though its port may', async () => {
 		const overlay = {
-			[CALLER]: (manifest: ManifestV3): ManifestV3 => ({
+			[CALLER]: (manifest: ManifestV4): ManifestV4 => ({
 				...manifest,
 				calls: [...(manifest.calls ?? []), { app: 'mailfix', commands: ['mailfix-thread-open'] }],
 			}),
@@ -261,7 +261,7 @@ describe('P5-B1: native calls grants on createAppCallRegistry', () => {
 
 	it('P5-B1: refuses an embed’s mutation EMBED_READ_ONLY once admitted, and CALL_NOT_GRANTED otherwise', async () => {
 		const overlay = {
-			[CALLEE]: (manifest: ManifestV3): ManifestV3 => ({
+			[CALLEE]: (manifest: ManifestV4): ManifestV4 => ({
 				...manifest,
 				commands: (manifest.commands ?? []).map((command) =>
 					command.name === RESET
@@ -269,7 +269,7 @@ describe('P5-B1: native calls grants on createAppCallRegistry', () => {
 						: command
 				),
 			}),
-			[CALLER]: (manifest: ManifestV3): ManifestV3 => ({
+			[CALLER]: (manifest: ManifestV4): ManifestV4 => ({
 				...manifest,
 				calls: [...(manifest.calls ?? []), { app: CALLEE, commands: [RESET] }],
 			}),

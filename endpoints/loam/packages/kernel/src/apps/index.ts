@@ -8,7 +8,7 @@ import type { CommandContext, CommandError, CommandResult } from '@lushly-dev/af
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { createAppCallRegistry } from '@lushly-dev/afd-server/direct';
 import {
-	type ManifestV3,
+	type ManifestV4,
 	NOTICES_V1,
 	type ProjectionAppV1,
 	SHELL_DOMAINS_V1,
@@ -129,7 +129,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 
 	function hostFor(
 		record: AppRecord,
-		manifest: ManifestV3,
+		manifest: ManifestV4,
 		packageUrl: string,
 		config: Readonly<Record<string, unknown>>,
 		granted: ReadonlySet<string>
@@ -230,7 +230,7 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 			return invoke(name, input, context);
 		};
 
-	function admit(record: AppRecord, entry: ProjectionAppV1, manifest: ManifestV3) {
+	function admit(record: AppRecord, entry: ProjectionAppV1, manifest: ManifestV4) {
 		const { kind } = record;
 		const instanceRefusal =
 			kind !== 'mounted' && entry.instance !== entry.app

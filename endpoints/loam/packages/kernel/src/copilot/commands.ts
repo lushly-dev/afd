@@ -7,13 +7,9 @@
  * first paint or `late` reaches it through {@link CopilotDeps}' kit, as `late-documents`' does (2.4).
  */
 
-import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { ConfirmationAskedV1, ResourceLinkV1 } from '@lushly-dev/loam-sdk';
-import type { DataAdapter } from '@lushly-dev/local-db';
-import type { DocumentKit } from '../scope/command-kit.js';
 import type { ScopeV1 } from '../scope/records.js';
-import type { ContextField } from '../types.js';
 import {
 	ATTACH_JSON,
 	attachSchema,
@@ -21,17 +17,16 @@ import {
 	rebuildAttachments,
 	validateAttachments,
 } from './attachments.js';
+import type { CopilotDeps, CopilotParts } from './deps.js';
 import {
-	type AutonomyModeV1,
 	createEnforcement,
 	type DecisionV1,
-	type Enforcement,
 	SUGGESTION_ID,
 	SUGGESTION_TABLE,
 	type SuggestionV1,
 } from './enforce.js';
 import { copilotContextFields } from './fields.js';
-import { type ApprovalHealthV1, createHealth, type HealthReasonV1 } from './health.js';
+import { type ApprovalHealthV1, createHealth } from './health.js';
 import { forRuntime, listTools } from './labels.js';
 import {
 	AGENT_CHANNELS,
@@ -43,22 +38,24 @@ import {
 	writesRecords,
 } from './pending.js';
 import { createTaint } from './taint.js';
-import type {
-	AttachedContentV1,
-	CopilotAgentCapabilityV1,
-	CopilotCallV1,
-	CopilotConfirmationCardV1,
-	CopilotOptionsV1,
-	CopilotProviderV1,
-	CopilotSessionV1,
-	CopilotSuggestionCardV1,
-	CopilotTraceV1,
-	CopilotTurnOutcomeV1,
-	CopilotTurnV1,
-	ToolDescriptorV1,
+import {
+	type AttachedContentV1,
+	COPILOT_TURN_LIMITS_DEFAULTS,
+	type CopilotAgentCapabilityV1,
+	type CopilotCallV1,
+	type CopilotConfirmationCardV1,
+	type CopilotProviderV1,
+	type CopilotSessionV1,
+	type CopilotSuggestionCardV1,
+	type CopilotTraceV1,
+	type CopilotTurnLimitsV1,
+	type CopilotTurnOutcomeV1,
+	type CopilotTurnV1,
+	type ToolDescriptorV1,
 } from './types.js';
 import { createUnits, unitInvalid } from './units.js';
 
+export type { CopilotDeps, CopilotParts } from './deps.js';
 export type { CopilotConfirmationCardV1, CopilotSuggestionCardV1 } from './types.js';
 
 /** The person's records (3.4): sessions listed by `person`, turns by `session`. */
@@ -108,111 +105,6 @@ const REPLY_MAX = 65_536;
 const TITLE_MAX = 80;
 const SESSION_ID = /^cps_[0-9a-f]{16}$/;
 
-/** What the copilot chunk needs from the kernel. */
-export interface CopilotDeps {
-	/** Custom suggestion getter when no provider is configured (desktop no-terminal amendment, 8.3). */
-	providerMissing?: (() => string | undefined) | undefined;
-	/** The workspace store: the person's sessions and turns, each carrying `person`. */
-	store: DataAdapter;
-	workspace: string;
-	options?: CopilotOptionsV1 | undefined;
-	kit: Pick<
-		DocumentKit,
-		'define' | 'success' | 'kernelFailure' | 'personOf' | 'callNow' | 'z' | 'projectNotFound'
-	>;
-	/** Whether the call's actor may enter its scope (6.1's order: access before the mode). Absent: every scope. */
-	enterable?(context: CommandContext): boolean;
-	isMutation(name: string): boolean;
-	/** A mounted instance's command: its result is the server's, `content` whole unless its entry says `per-part` (5.1). */
-	isMounted(name: string): boolean;
-	/** Mounted command metadata: instance, `labels`, whether named, and deployer text (4.5, 5.1). */
-	mountOf?(
-		name: string
-	):
-		| { instance: string; labels: 'whole' | 'per-part'; named: boolean; deployerText: string }
-		| undefined;
-	/** A native or view app's command whose app holds the `http` grant (5.3). Absent: none does. */
-	holdsHttp?(name: string): boolean;
-	/** Whether an instance holds the `http` grant (9.3: `shell-open`'s route under taint). */
-	instanceHoldsHttp?(instance: string): boolean;
-	/** The mounted instances whose servers' words a shell read's result can carry (a catalog, B1). Absent: none. */
-	mountWordsOf?(
-		name: string,
-		input: unknown,
-		result: CommandResult
-	): { whole: string[]; vouched: string[] };
-	/** The owning instance of an app's command. */
-	instanceOf(name: string): string | undefined;
-	/** The shell's name for a mounted instance's own tool, as its server names it (7.3's submit). Absent: none. */
-	commandOfTool?(instance: string, tool: string): string | undefined;
-	/** The agent interface's commands with their input schemas, as its registry lists them. */
-	agentCommands(): Array<{ name: string; description: string; inputSchema?: unknown }>;
-	/**
-	 * Run `name` on the agent interface as `copilot` for the person, in `scope`, with `trace`: the kernel's minted
-	 * options, the only path that sets the trace (3.2).
-	 */
-	callAsCopilot(
-		name: string,
-		input: unknown,
-		trace: CopilotTraceV1,
-		scope: ScopeV1 | 'workspace'
-	): Promise<CommandResult>;
-	/** The kernel's own journaled work, for `copilot-turn-settle`. */
-	runBoot(name: string, input: unknown): Promise<CommandResult>;
-	/** Commands no agent may run: `HUMAN_COMMANDS` and `OWNER_COMMANDS`, never listed for the copilot. */
-	humanOnly(name: string): boolean;
-	/** Writes whose own handler refuses agents with `HUMAN_REQUIRED` hand-off (phase 4's 3.2). */
-	handlerRefuses?(name: string, input: unknown): boolean;
-	/** Commands `listCommands` never reports. */
-	internal(name: string): boolean;
-	/** `sha256:` and the hex SHA-256 of canonical JSON. */
-	digest(value: unknown): Promise<string>;
-	/** The kernel's clock. */
-	now(): number;
-	/** The person the kernel decides for now: a turn acts only while it is still its session's person (3.2). */
-	person(): string;
-	/** 4.2's resolution for one call (6.1), phase 4's `resolveAutonomy` over the rows and the person's cap. */
-	resolve?(
-		name: string,
-		context: CommandContext
-	): Promise<{ mode: AutonomyModeV1; chain: ConfirmationAskedV1['chain'] } | undefined>;
-	/** A destructive or approval-held command, at most `ask` for an agent (6.1), by which. */
-	heldBy?(name: string): 'destructive' | 'approval' | undefined;
-	/** A refusal a command's own path makes before it runs, which no question may precede (6.1's order). */
-	preflight?(name: string, context: CommandContext): CommandResult<never> | undefined;
-	/** Whether the journal records a call of `name` (approval health counts what a replay sees). Absent: all. */
-	journaled?(name: string, context?: CommandContext): boolean;
-	/** A command that declares a `confirm_prompt` (phase 4's 7.2). */
-	declares?(name: string): boolean;
-	/** Never asked or suggested (6.1), beside `humanOnly`, `handlerRefuses` and `internal`: person-session commands. */
-	personSession?(name: string): boolean;
-	/** A confirmation of the person's, as a card draws it and the waiting turn reads its state (3.5, 6.2). */
-	confirmationOf?(
-		id: string,
-		person: string,
-		/** `reader`: a caller reading it, whose access to its scope is checked, an absent actor included. */
-		options?: { now?: number; reader?: { actor: unknown }; traceId?: string | undefined }
-	): Promise<CopilotConfirmationCardV1 | undefined>;
-	/** `decideAccess` on a record's scope, for the actor reading it now (the inbox's rule). Absent: every scope. */
-	allows?(actor: unknown, scope: ScopeV1): boolean;
-	/** The person's confirmations an agent raised that still wait, for approval health's `expired` (6.3). */
-	pendingAsked?(
-		person: string,
-		traceId?: string
-	): Promise<Array<{ command: string; scope: ScopeV1; reason: HealthReasonV1; createdAt: number }>>;
-	/** Withdraw the person's pending confirmations a turn raised, by session+turn or id (3.5). */
-	withdraw?(
-		context: CommandContext | undefined,
-		match: { session: string; turn: number } | { id: string },
-		person: string
-	): Promise<number>;
-	/** Read one attached resource link as the calling person under `decideAccess` (3.5, 5.1). */
-	readAttachment?(
-		link: ResourceLinkV1,
-		context?: CommandContext
-	): Promise<AttachedContentV1 | CommandResult<never>>;
-}
-
 /** One turn while it runs: what 3.4 records, kept in memory until it settles. */
 interface Running {
 	turn: CopilotTurnV1;
@@ -224,6 +116,8 @@ interface Running {
 	timer?: ReturnType<typeof setTimeout>;
 	/** What the turn spent before this run: a continuation keeps the turn's limits (3.5, 4.4). */
 	spent: Spent;
+	/** Effective `copilot.turn.*` limits snapshotted when the turn started (4.4 / 9.5). */
+	limits: CopilotTurnLimitsV1;
 	/** When this run started, on the kernel's clock. */
 	startedAt: number;
 	/** The confirmations this turn raised that may still wait, with their `expiresAt` (3.5). */
@@ -248,6 +142,8 @@ interface Waiting {
 	session: CopilotSessionV1;
 	pending: Map<string, number>;
 	spent: Spent;
+	/** Effective `copilot.turn.*` limits carried across continuations of this turn. */
+	limits: CopilotTurnLimitsV1;
 	timer?: ReturnType<typeof setTimeout>;
 	checking?: Promise<void>;
 	/** The write that made it `waiting`, which an end waits for, so its own write lands last. */
@@ -255,41 +151,6 @@ interface Waiting {
 }
 
 const turnId = (session: string, seq: number) => `${session}~${String(seq).padStart(6, '0')}`;
-
-export interface CopilotParts {
-	/** The seven commands of 3.5, in this order. */
-	commands: ZodCommandDefinition[];
-	/** `copilot-port-refuse`, which `INTERNAL_COMMANDS` keeps out of every list. */
-	internal: ZodCommandDefinition[];
-	/** `copilot-turn-settle`, in `BOOT_ONLY`. */
-	bootOnly: ZodCommandDefinition[];
-	/** `copilotSession`, `turn` and `trace`, declared on both registries from stage B (3.2). */
-	contextFields: ContextField[];
-	/**
-	 * After access, before the confirmations' gate (6.1's order): the mode of every top-level call on the agent interface,
-	 * the copilot's and any other agent's, from phase 4's `resolveAutonomy` (`enforce.ts`).
-	 */
-	gate: CommandMiddleware;
-	/** Stop every running turn, as a change of person or sign-out does (3.2). */
-	stopAll(stoppedBy: 'session-changed' | 'person'): Promise<void>;
-	/** Told by phase 4's confirmations when an agent's confirmation is raised or ends (6.3, 3.5). */
-	observe(
-		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn',
-		row: {
-			id: string;
-			person: string;
-			scope: ScopeV1;
-			createdAt: number;
-			confirmation: { command: string; asked?: ConfirmationAskedV1; session?: string };
-		},
-		replacedBy?: {
-			id: string;
-			confirmation: { expiresAt: number };
-		}
-	): Promise<void>;
-	/** The person's live suggestion, and its run, for `palette-run`'s "Run it" (6.1). */
-	suggestions: Pick<Enforcement, 'suggestion' | 'ran'>;
-}
 
 export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	const { store, kit } = deps;
@@ -497,7 +358,13 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		};
 		// Held as waiting from before the write, so a stop or a new message during it finds the turn (the review's gap).
 		const held: Waiting | undefined = waits
-			? { turn: copy(turn), session: live.session, pending: live.pending, spent }
+			? {
+					turn: copy(turn),
+					session: live.session,
+					pending: live.pending,
+					spent,
+					limits: { ...live.limits },
+				}
 			: undefined;
 		if (held) waiting.set(session, held);
 		// Any other end withdraws the turn's pending confirmations (3.5): a stop, a limit, a failure, a change of person,
@@ -588,7 +455,12 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			return;
 		}
 		const seq = held.turn.seq;
-		const live = runningFor(session, { ...copy(held.turn), state: 'running' }, held.spent);
+		const live = runningFor(
+			session,
+			{ ...copy(held.turn), state: 'running' },
+			held.spent,
+			held.limits
+		);
 		live.replyBefore = held.turn.reply;
 		running.set(session.id, live);
 		armTimer(live);
@@ -626,6 +498,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					rounds: held.spent.rounds,
 					unitOutput: held.spent.unitOutput ?? 0,
 				},
+				limits: { ...live.limits },
 			});
 		} catch {
 			await finish(session.id, seq, {
@@ -635,8 +508,19 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		}
 	}
 
+	/** Effective `copilot.turn.*` limits for a new turn (4.4 / 9.5). */
+	const currentLimits = (): CopilotTurnLimitsV1 => ({
+		...COPILOT_TURN_LIMITS_DEFAULTS,
+		...(deps.turnLimits?.() ?? {}),
+	});
+
 	/** A running turn's record in memory, with what it spent before (4.4). */
-	function runningFor(session: CopilotSessionV1, turn: CopilotTurnV1, spent: Spent): Running {
+	function runningFor(
+		session: CopilotSessionV1,
+		turn: CopilotTurnV1,
+		spent: Spent,
+		limits: CopilotTurnLimitsV1
+	): Running {
 		let resolve!: (turn: CopilotTurnV1) => void;
 		const settled = new Promise<CopilotTurnV1>((done) => {
 			resolve = done;
@@ -649,6 +533,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			settled,
 			resolve,
 			spent: structuredClone(spent),
+			limits: { ...limits },
 			startedAt: deps.now(),
 			pending: new Map(),
 			replyBefore: '',
@@ -657,7 +542,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 
 	/** 4.4's seconds, less what the turn spent before: past them it stops with `stoppedBy: 'limit'`. */
 	function armTimer(live: Running): void {
-		const left = Math.max(0, TURN_LIMITS.seconds * 1000 - live.spent.elapsedMs);
+		const left = Math.max(0, live.limits.seconds * 1000 - live.spent.elapsedMs);
 		live.timer = setTimeout(
 			() => void finish(live.session.id, live.turn.seq, { state: 'stopped', stoppedBy: 'limit' }),
 			left
@@ -745,7 +630,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					return refuse('Not a command the copilot calls', ['name']);
 				live.spent.calls += 1;
 				const callId = `cpc_${String(live.spent.calls).padStart(4, '0')}`;
-				if (live.spent.calls > TURN_LIMITS.calls) {
+				if (live.spent.calls > live.limits.calls) {
 					void finish(session.id, live.turn.seq, {
 						state: 'stopped',
 						stoppedBy: 'limit',
@@ -765,7 +650,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				const instance = deps.instanceOf(name);
 				// A unit (7.3): the runtime's composer is given it, and the parent nothing of it but its id and state.
 				const opened = labels?.unit
-					? units.decide(name, answered, labels, trace, live.revoked)
+					? units.decide(name, answered, labels, trace, live.revoked, live.limits.units)
 					: undefined;
 				if (opened?.limit)
 					void finish(session.id, live.turn.seq, { state: 'stopped', stoppedBy: 'limit' });
@@ -885,7 +770,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				// Only a confirmation this session raised (6.2); the kernel's own read checks the session again.
 				// A read is a call of the turn's, under its limit (4.4), charged before its lookup (the re-check's B6).
 				live.spent.calls += 1;
-				if (live.spent.calls > TURN_LIMITS.calls) {
+				if (live.spent.calls > live.limits.calls) {
 					void finish(session.id, live.turn.seq, { state: 'stopped', stoppedBy: 'limit' });
 					return refuse('The turn reached its limit of calls', ['confirmation']);
 				}
@@ -1072,12 +957,17 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				starting.delete(session.id);
 				if (waiting.has(session.id)) void check(session.id);
 			}
-			const live = runningFor(session, copy(turn), {
-				calls: 0,
-				rounds: 0,
-				elapsedMs: 0,
-				usage: { inputTokens: 0, outputTokens: 0 },
-			});
+			const live = runningFor(
+				session,
+				copy(turn),
+				{
+					calls: 0,
+					rounds: 0,
+					elapsedMs: 0,
+					usage: { inputTokens: 0, outputTokens: 0 },
+				},
+				currentLimits()
+			);
 			const { settled } = live;
 			running.set(session.id, live);
 			if (epoch !== startedAt || deps.person() !== session.person) {
@@ -1097,6 +987,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					agent: capabilityFor(live),
 					settle: (outcome) => void finish(session.id, turn.seq, outcome),
 					signal: live.controller.signal,
+					limits: { ...live.limits },
 				});
 			} catch {
 				await finish(session.id, turn.seq, {

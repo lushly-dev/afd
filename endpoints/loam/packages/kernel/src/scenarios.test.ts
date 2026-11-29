@@ -97,6 +97,8 @@ const RUNS: Readonly<Record<string, string>> = Object.freeze({
 	'events-since-cursor': 'now',
 	'plugin-catches-up-from-engine': 'now',
 	'open-what-was-asked': 'now',
+	// Step 11a's (milestone B, P5-B5): confirmation groups (plan approval).
+	'confirmation-group-answer': 'now',
 });
 
 /** Milestone B's bus jobs, 10 to 13 (the specification's 18, P5-B4): each file's run is that row's. */

@@ -1033,15 +1033,15 @@
 			"suggestion": "bind_space"
 		},
 		{
-			"id": "version-four",
+			"id": "version-five",
 			"base": "native",
 			"set": {
-				"/manifest_version": 4
+				"/manifest_version": 5
 			},
 			"accepted": false,
 			"code": "MANIFEST_VERSION_UNSUPPORTED",
 			"key": "manifest_version",
-			"suggestion": "1, 2 or 3"
+			"suggestion": "1, 2, 3 or 4"
 		},
 		{
 			"id": "version-two-native",
@@ -6876,7 +6876,7 @@
 			"accepted": false,
 			"code": "MANIFEST_SURFACE_UNAVAILABLE",
 			"key": "agent",
-			"suggestion": "phase 5"
+			"suggestion": "[[agents]]"
 		},
 		{
 			"id": "catalog-id-under-surfaces",

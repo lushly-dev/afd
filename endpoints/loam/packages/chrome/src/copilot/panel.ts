@@ -130,8 +130,24 @@ const styles = css`
 		font-family: var(--violet-font-family-mono);
 	}
 	.card-why,
-	.card-ended {
+	.card-ended,
+	.group-reason {
 		color: var(--violet-color-text-secondary);
+	}
+	.confirmation-group-header {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: var(--violet-space-stack-tight);
+		padding: var(--violet-space-stack-group) var(--violet-space-inline-group);
+		border: 1px solid var(--violet-color-border-subtle);
+		border-radius: var(--violet-radius-control);
+		background: var(--violet-color-surface-card);
+	}
+	.group-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-group);
 	}
 	.suggestion {
 		display: flex;

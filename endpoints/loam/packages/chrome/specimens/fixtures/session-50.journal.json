@@ -17,11 +17,11 @@
 		"result": {
 			"success": true,
 			"data": {
-				"kernelInterface": 6,
+				"kernelInterface": 7,
 				"layoutState": 0,
 				"storeInterface": 1,
 				"tokenContract": 1,
-				"manifestVersion": 3,
+				"manifestVersion": 4,
 				"appProtocol": 1,
 				"surfaceCatalog": 1,
 				"compositionLibrary": 1,
@@ -2055,11 +2055,11 @@
 		"result": {
 			"success": true,
 			"data": {
-				"kernelInterface": 6,
+				"kernelInterface": 7,
 				"layoutState": 0,
 				"storeInterface": 1,
 				"tokenContract": 1,
-				"manifestVersion": 3,
+				"manifestVersion": 4,
 				"appProtocol": 1,
 				"surfaceCatalog": 1,
 				"compositionLibrary": 1,

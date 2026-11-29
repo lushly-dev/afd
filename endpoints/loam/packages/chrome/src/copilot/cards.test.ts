@@ -4,8 +4,16 @@
  * Chromium tests (`web/test/browser/copilot-cards.test.ts`).
  */
 
+import type { CopilotConfirmationCardV1 } from '@lushly-dev/loam-kernel/copilot';
 import { describe, expect, it } from 'vitest';
-import { askedWords, endedWords, inputWords, taintWords } from './cards.js';
+import {
+	askedWords,
+	CONFIRMATION_GROUP_MAX,
+	endedWords,
+	groupConfirmBlocker,
+	inputWords,
+	taintWords,
+} from './cards.js';
 
 describe('the panel’s card words (6.2)', () => {
 	it('says why it asked: the chain of rows, a destructive command, and taint’s sources', () => {
@@ -53,5 +61,91 @@ describe('the panel’s card words (6.2)', () => {
 		expect(endedWords('pending')).toBe('Waiting for you');
 		expect(taintWords([])).toBe('');
 		expect(taintWords(['mail', 'counter'])).toBe('This answer may repeat text from mail, counter');
+	});
+
+	it('allows batch confirm only for <= 20 untainted, non-destructive, non-approval policy asks (9.5, T40, D180)', () => {
+		const policyCard = (
+			id: string,
+			overrides: Partial<CopilotConfirmationCardV1> = {}
+		): CopilotConfirmationCardV1 => ({
+			id,
+			state: 'pending',
+			title: 'Greet',
+			header: 'Copilot',
+			prompt: 'Ask',
+			command: 'hello-greet',
+			input: { name: 'Ada' },
+			scope: { workspace: 'personal' },
+			danger: false,
+			group: 'cps_1/1',
+			asked: {
+				mode: 'ask',
+				reason: 'policy',
+				sources: [],
+				chain: [{ id: 'default', mode: 'ask', as: 'mode' }],
+			},
+			expiresAt: 1_000,
+			...overrides,
+		});
+
+		expect(groupConfirmBlocker([policyCard('ntf_1'), policyCard('ntf_2')])).toBeNull();
+		expect(
+			groupConfirmBlocker([policyCard('ntf_1'), policyCard('ntf_2', { danger: true })])
+		).toContain('destructive');
+		expect(
+			groupConfirmBlocker([
+				policyCard('ntf_1'),
+				policyCard('ntf_2', {
+					asked: {
+						mode: 'ask',
+						reason: 'policy',
+						sources: [],
+						chain: [{ id: 'approval', mode: 'ask', as: 'ceiling' }],
+					},
+				}),
+			])
+		).toContain('approval-held');
+		expect(
+			groupConfirmBlocker([policyCard('ntf_1'), policyCard('ntf_2', { asked: undefined })])
+		).toContain('approval-held');
+		expect(
+			groupConfirmBlocker([
+				policyCard('ntf_1'),
+				policyCard('ntf_2', {
+					asked: {
+						mode: 'ask',
+						reason: 'taint',
+						sources: ['mailfix'],
+						chain: [{ id: 'taint', mode: 'ask', as: 'ceiling' }],
+					},
+				}),
+			])
+		).toContain('tainted');
+		expect(
+			groupConfirmBlocker([policyCard('ntf_1'), policyCard('ntf_2', { heldBy: 'destructive' })])
+		).toContain('destructive');
+		expect(
+			groupConfirmBlocker([policyCard('ntf_1'), policyCard('ntf_2', { heldBy: 'approval' })])
+		).toContain('approval-held');
+		expect(
+			groupConfirmBlocker([policyCard('ntf_1'), policyCard('ntf_2', { declaredPrompt: true })])
+		).toContain('approval-held');
+		expect(
+			groupConfirmBlocker([
+				policyCard('ntf_1'),
+				policyCard('ntf_2', {
+					asked: {
+						mode: 'ask',
+						reason: 'unit',
+						sources: [],
+						chain: [{ id: 'default', mode: 'ask', as: 'mode' }],
+					},
+				}),
+			])
+		).toContain('individual-only');
+		const many = Array.from({ length: CONFIRMATION_GROUP_MAX + 1 }, (_, i) =>
+			policyCard(`ntf_${i}`)
+		);
+		expect(groupConfirmBlocker(many)).toContain(`up to ${CONFIRMATION_GROUP_MAX}`);
 	});
 });

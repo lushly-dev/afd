@@ -11,6 +11,7 @@ import type {
 	ManifestV1,
 	ManifestV2,
 	ManifestV3,
+	ManifestV4,
 	ProjectionV1,
 	ProjectionV2,
 	ProjectionV3,
@@ -26,6 +27,7 @@ export type {
 	ManifestV1,
 	ManifestV2,
 	ManifestV3,
+	ManifestV4,
 	ProjectionV1,
 	ProjectionV2,
 	ProjectionV3,
@@ -53,6 +55,21 @@ export type ProjectionBootV2 = NonNullable<ProjectionAppV2['boot']>;
 /** A projection entry of a mounted instance. */
 export type ProjectionMountedV1 = ProjectionAppV1 & { prefix: string; transport: 'http' | 'stdio' };
 
+/** A specialist declared under `[[agents]]` in a version 4 manifest (phase 5 specification, 9.5). */
+export type SpecialistManifestV1 = NonNullable<ManifestV4['agents']>[number];
+
+/** Per-delegation budget ceiling for a manifest specialist (phase 5 specification, 9.5). */
+export type SpecialistBudgetV1 = NonNullable<SpecialistManifestV1['budget']>;
+
+/** Default per-delegation budget for a manifest specialist (phase 5 specification, 9.5). */
+export const SPECIALIST_BUDGET_DEFAULTS_V1: Readonly<Required<SpecialistBudgetV1>> = Object.freeze({
+	calls: 10,
+	rounds: 4,
+	inputTokens: 100_000,
+	outputTokens: 4_096,
+	seconds: 60,
+});
+
 /** A code a manifest's refusal or warning can carry. */
 export type ManifestRefusalCode =
 	| 'BINDING_MODEL_UNAVAILABLE'
@@ -65,6 +82,7 @@ export type ManifestRefusalCode =
 	| 'MANIFEST_ACCOUNT_MOUNTED'
 	| 'MANIFEST_ACCOUNT_SURFACE_UNKNOWN'
 	| 'MANIFEST_AFD_CONTRACT'
+	| 'MANIFEST_AGENTS_MOUNTED_FORBIDDEN'
 	| 'MANIFEST_APPROVAL_UNAVAILABLE'
 	| 'MANIFEST_BUDGET_INVALID'
 	| 'MANIFEST_BUDGET_UNAVAILABLE'
@@ -107,6 +125,7 @@ export type ManifestRefusalCode =
 	| 'MANIFEST_SETTINGS_LIMIT'
 	| 'MANIFEST_SETTINGS_MOUNTED'
 	| 'MANIFEST_SKILL_NAME'
+	| 'MANIFEST_SPECIALIST_TOOL_INVALID'
 	| 'MANIFEST_SUMMARY_INVALID'
 	| 'MANIFEST_SURFACE_KIND'
 	| 'MANIFEST_SURFACE_UNAVAILABLE'
@@ -164,7 +183,7 @@ export type ManifestRefusal = Refusal<ManifestRefusalCode>;
 export type DeploymentRefusal = Refusal<DeploymentRefusalCode>;
 
 export type ManifestRead =
-	| { ok: true; manifest: ManifestV3; warnings: ManifestRefusal[] }
+	| { ok: true; manifest: ManifestV4; warnings: ManifestRefusal[] }
 	| { ok: false; refusals: ManifestRefusal[]; warnings: ManifestRefusal[] };
 
 /** A deployment's workspace (phase 2 specification, 4.2). */

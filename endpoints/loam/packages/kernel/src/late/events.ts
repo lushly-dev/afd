@@ -232,7 +232,10 @@ export function projectEntry(
 		const section = str(input.section);
 		if (!section) return out;
 		const level = input.level;
-		const plugin = section.startsWith('loam.') ? undefined : section.split('.')[0];
+		const plugin =
+			section.startsWith('loam.') || section.startsWith('copilot.')
+				? undefined
+				: section.split('.')[0];
 		// The table's `instance`: the app's that owns the section, by its plugin id.
 		const owning =
 			plugin === undefined ? undefined : apps.summaries?.().find((app) => app.app === plugin);

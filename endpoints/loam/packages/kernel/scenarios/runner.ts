@@ -111,7 +111,12 @@ export async function runScenario(
 			// suggestion says. Only then, so a file can still assert the code itself.
 			if (
 				command === 'copilot-message-send' &&
-				scenario.steps.slice(0, index).some((step) => step.command === 'notification-act')
+				scenario.steps
+					.slice(0, index)
+					.some(
+						(step) =>
+							step.command === 'notification-act' || step.command === 'confirmation-group-act'
+					)
 			) {
 				for (let attempt = 0; ; attempt += 1) {
 					const sent = await host.call(command, input, scope);

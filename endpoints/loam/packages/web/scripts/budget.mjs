@@ -34,17 +34,17 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * recorded in `ceiling-amendments.mjs` (D161), which `ceiling-raises.mjs` checks.
  */
 export const CEILINGS = Object.freeze({
-	jsMinified: 358_200, // D115: shell keys (348,039, 5ade6c0f4); #2645 (348,354, 871c1a98a); step 10's 9.1; its 9.2, 348,711; #2846's journal seams, 349,276 (55548acc8); #2675's idempotency keys, 352,572 (7f994c7e4); #2786's sign-on URL cut, 353,363; #2890's per-dispatch journal sources, 355,499 with #2786 merged (5d9fcf79f); #2883's switcher press, 353,241 before #2786, and 356,008 beside #2890; #3093's engine off-tape step for `secret` commands, 356,948 with `main` at `a19b708e1` merged (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 357,747 (ef6d0b0b7).
+	jsMinified: 358_600, // D115: shell keys (348,039, 5ade6c0f4); #2645 (348,354, 871c1a98a); step 10's 9.1; its 9.2, 348,711; #2846's journal seams, 349,276 (55548acc8); #2675's idempotency keys, 352,572 (7f994c7e4); #2786's sign-on URL cut, 353,363; #2890's per-dispatch journal sources, 355,499 with #2786 merged (5d9fcf79f); #2883's switcher press, 353,241 before #2786, and 356,008 beside #2890; #3093's engine off-tape step for `secret` commands, 356,948 with `main` at `a19b708e1` merged (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 357,747 (ef6d0b0b7); phase 5 step 11a rebased onto #3174 (`5eb5a944a`), 358,219.
 	jsGzip: 107_600, // D115: local workspace export and shell key commands (103,742 on 5ade6c0f4); #2846's journal seams, 104,017 to 104,223 (55548acc8); #2675's idempotency keys, 105,362 (7f994c7e4); #2890's per-dispatch journal sources, 106,217 (a6c86277e); #2883, #2727 and #2843, 105,757 beside #2786; #3093's engine off-tape step, 106,876 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 107,125 (ef6d0b0b7).
 	cssMinified: 12_600,
 	fontsBytes: 116_000,
 	kernelMinified: 171_500, // D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 171,071 (ef6d0b0b7).
-	lateMinified: 173_600, // D115: 150,050 (5ade6c0f4); step 10's 9.1 to 150,062, its 9.2 to 163,695, its 9.3 to 171,015; its mounted-ui slot (#2719), 171,002 to 172,785; #2784 (`account-agent-update`'s projects, against `main` at `2462564f`), 173,078 to 173,273; #2781's `agent-member-withdraw` names, 173,280 merged with acd726d0c.
+	lateMinified: 176_000, // D115: 150,050 (5ade6c0f4); step 10's 9.1–9.3 & #2719/#2784/#2781 to 173,280; phase 5 step 11a live card heldBy/declares, journal-wrappers group redaction and settle tracking, and cross-tab copilot.turn sync (measured 175,632).
 	lateDocumentsMinified: 13_800,
 	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
 	lateIdentityMinified: 70_600, // D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
-	lateCopilotMinified: 49_100, // D115 (measured 48,645 against cdaf8e1ff): #1508 copilot-message-send attachment validation, read, atomic taint and resume
-	lateSettingsMinified: 130_500,
+	lateCopilotMinified: 51_000, // D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring
+	lateSettingsMinified: 142_200, // D115 (measured 141,720): phase 5 step 11a `copilot.turn` owner section + `confirmation-group-act` with T40/D180 live TOCTOU guard and origin-bound replay
 	lateHostedMinified: 6_200,
 	copilotPanelGzip: 72_800,
 	copilotRuntimeAnthropicGzip: 120_000,
@@ -54,7 +54,7 @@ export const CEILINGS = Object.freeze({
 	accountMenuMinified: 6_000,
 	accountMinified: 52_500, // D115: phase 5 step 10's 9.2 (the SDK's events): 40,241 to 40,951; #2784 (the agents tab's access dialog, against `main` at `2462564f`), 40,951 to 44,407; 44,467 with `main` at `f166dd38f` merged; 44,621 with the refused-save focus fix; #2781's Withdraw on the sponsor's row, 45,105 merged with acd726d0c; #2783's personas tab, 48,867 merged with 11ef07b83; #3017's avatar, defaults and emphasis fields, 48,867 to 51,825 against `main` at `9681fcce`.
 	urlMinified: 6_900,
-	appsMinified: 481_500, // D115: phase 5 step 10's 9.1, 473,988 to 478,337; its 9.2, to 478,642; its 9.3 (mounted views), to 480,912; #2846's journal seams, to 481,004.
+	appsMinified: 498_000, // D115: phase 5 step 10's 9.1–9.3, #2846 to 481,004; phase 5 step 11a manifest v4 `agents[]` validator, `agentRules`, and `app-get` `specialists` (measured 496,855).
 	surfacesMinified: 104_500, // #2755 (D174's floor): 103,036 at `7d0135d8`; phase 5 step 10's 9.2 to 103,680, raised; D115: its mounted-ui slot (#2719), 104,121 to 104,299.
 	viewMinified: 30_100,
 	consoleMinified: 91_222,

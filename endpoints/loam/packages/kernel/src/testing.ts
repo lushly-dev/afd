@@ -622,7 +622,10 @@ export async function replayKernel(
 	const recordedOrigins = new Set(
 		ordered.flatMap((entry) => {
 			const origin = entry.context?.origin;
-			return typeof origin === 'string' && answeredFromRecord(entry) ? [origin] : [];
+			if (typeof origin !== 'string' || !answeredFromRecord(entry)) return [];
+			// Group acts reconstruct per item (combining settled mounted/native children with direct denials), so a
+			// recorded child must never short-circuit the parent group act from executing its remaining replay steps.
+			return byTrace.get(origin)?.command === 'confirmation-group-act' ? [] : [origin];
 		})
 	);
 	let nextRedirect: SignInOutcome | undefined;
@@ -795,9 +798,11 @@ export async function replayKernel(
 					) {
 						const origin = entry.context?.origin;
 						const act = typeof origin === 'string' ? byTrace.get(origin) : undefined;
-						const actInput = act?.input as { notification?: unknown; answer?: unknown } | undefined;
-						if (
-							act?.command === 'notification-act' &&
+						const actInput = act?.input as
+							| { notification?: unknown; confirmations?: unknown; answer?: unknown }
+							| undefined;
+						const validAct =
+							act !== undefined &&
 							act.seq > entry.seq &&
 							traceBaseOf(act.traceId) === traceBaseOf(entry.traceId) &&
 							act.context?.parent === undefined &&
@@ -805,11 +810,61 @@ export async function replayKernel(
 							act.contextDigest.interface === 'palette' &&
 							act.actor?.kind !== 'agent' &&
 							act.result.success === true &&
+							actInput?.answer === 'confirm';
+						const singleConfirmed =
+							validAct &&
+							act.command === 'notification-act' &&
 							(act.result.data as { state?: unknown } | undefined)?.state === 'confirmed' &&
-							actInput?.notification === confirmation &&
-							actInput?.answer === 'confirm'
+							actInput?.notification === confirmation;
+						const groupResults = (
+							act?.result.data as
+								| { results?: ReadonlyArray<{ confirmation?: unknown; state?: unknown }> }
+								| undefined
+						)?.results;
+						const groupListed =
+							validAct &&
+							act.command === 'confirmation-group-act' &&
+							Array.isArray(actInput?.confirmations) &&
+							actInput.confirmations.includes(confirmation) &&
+							Array.isArray(groupResults) &&
+							groupResults.some(
+								(item) =>
+									item.confirmation === confirmation &&
+									(item.state === 'confirmed' || item.state === 'failed')
+							);
+						// Kernel-owned distinction: `prompt-settle` is BOOT_ONLY and runs iff the child was settled
+						// (even if the child returned error code `CONFIRMATION_GROUP_INDIVIDUAL_REQUIRED`). A recorded
+						// pre-dispatch refusal in `confirmedRun` returns before `prompt-settle`, leaving the row pending.
+						const settledAfter =
+							act !== undefined &&
+							ordered.some(
+								(candidate) =>
+									candidate.seq > entry.seq &&
+									candidate.seq < act.seq &&
+									candidate.command === 'prompt-settle' &&
+									(candidate.input as { settle?: { id?: unknown } } | undefined)?.settle?.id ===
+										confirmation
+							);
+						if (singleConfirmed || (groupListed && settledAfter)) {
+							internals.recordedRun?.(
+								confirmation,
+								entry.command,
+								entry.result,
+								typeof origin === 'string' ? origin : undefined
+							);
+						} else if (
+							groupListed &&
+							!settledAfter &&
+							entry.context?.replay === 'recorded' &&
+							entry.result.success === false
 						) {
-							internals.recordedRun?.(confirmation, entry.command, entry.result);
+							internals.recordedRun?.(
+								confirmation,
+								entry.command,
+								entry.result,
+								typeof origin === 'string' ? origin : undefined,
+								true
+							);
 						}
 					}
 					if (entry.command === 'app-instance-refresh' && entry.result.success) {

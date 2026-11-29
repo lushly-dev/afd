@@ -67,5 +67,11 @@ export interface KernelPartsInternals {
 		flush(): Promise<void>;
 	};
 	/** Set by the kernel for replay: a confirmed run answered from record, with command and result (#1656). */
-	recordedRun?(confirmation: string, command: string, result: CommandResult): void;
+	recordedRun?(
+		confirmation: string,
+		command: string,
+		result: CommandResult,
+		origin?: string,
+		preDispatchRefusal?: true
+	): void;
 }
