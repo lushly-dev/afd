@@ -21,9 +21,12 @@ from botcore.host import (
 )
 from botcore.host_surfaces import create_host_cli, create_host_mcp_server
 from botcore.plugin import (
+    BOTCORE_PLUGIN_API,
     BotCorePlugin,
+    LoadedPlugins,
     PluginRegistry,
     discover_plugins,
+    load_plugins,
 )
 from botcore.registry import (
     get_client,
@@ -57,7 +60,10 @@ __all__ = [
     # Plugin
     "PluginRegistry",
     "BotCorePlugin",
+    "BOTCORE_PLUGIN_API",
+    "LoadedPlugins",
     "discover_plugins",
+    "load_plugins",
     # Registry
     "registry",
     "get_client",

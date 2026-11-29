@@ -703,25 +703,37 @@ def build_host(
     """
     from botcore import commands
     from botcore.config import load_config
-    from botcore.plugin import PluginRegistry, discover_plugins
+    from botcore.plugin import PluginRegistry, discover_plugins, load_plugins
     from botcore.server import build_docs
 
-    selected = discover_plugins(plugins)
     registry = PluginRegistry(cli_name=name, mcp_name=name)
-    with use_context(context):
+    loaded_config: list[Any] = []
+
+    def configs(selected: dict[str, Any]) -> dict[str, Any]:
         config = load_config(workspace=context.target, discovered_plugins=selected, selection=True)
-        for plugin_name in sorted(selected):
-            plugin = selected[plugin_name]
-            if getattr(plugin, "host_context_safe", False) is not True:
-                raise ValueError(
-                    f"Plugin {plugin_name} needs a per-host adapter declaring host_context_safe"
-                )
-            configure = getattr(plugin, "configure", None)
-            if callable(configure) and plugin_name in config.plugins:
-                configure(config.plugins[plugin_name])
-            before = {command.__name__ for command in registry.commands}, set(registry.policies)
-            plugin.register(registry)
-            _refuse_foreign_policies(plugin_name, registry, *before)
+        loaded_config.append(config)
+        return config.plugins
+
+    def admit(plugin_name: str, plugin: Any) -> None:
+        if getattr(plugin, "host_context_safe", False) is not True:
+            raise ValueError(
+                f"Plugin {plugin_name} needs a per-host adapter declaring host_context_safe"
+            )
+
+    def check(plugin_name: str, own: PluginRegistry) -> None:
+        _refuse_foreign_policies(plugin_name, own, set(), set())
+
+    with use_context(context):
+        # An explicit selection: any plugin that fails to load refuses the host.
+        selected = load_plugins(
+            plugins,
+            registry=registry,
+            configs=configs,
+            admit=admit,
+            check=check,
+            discover=discover_plugins,
+        ).plugins
+    config = loaded_config[0]
     host = CommandHost(name, context)
     host.plugins = dict(selected)
     host.skills = HostSkills(

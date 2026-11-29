@@ -70,6 +70,8 @@ class FactoryPlugin:
 
     # Audited for per-host state: nothing module-global; each host binds its own Factory.
     host_context_safe = True
+    #: The Botcore plugin API this plugin is written against (botcore.plugin.BOTCORE_PLUGIN_API).
+    botcore_plugin_api = 1
 
     def __init__(self) -> None:
         self._config = FactoryConfig()

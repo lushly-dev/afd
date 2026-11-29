@@ -98,7 +98,8 @@ async def _dispatch_command(
         from botcore.registry import get_client
 
         client = get_client()
-    except (ImportError, AttributeError):
+    except Exception:  # A registry that cannot load (an invalid botcore.toml) is no dispatcher.
+        logger.exception("Botcore's command registry could not load")
         return error(
             "DISPATCH_UNAVAILABLE",
             f"Command dispatcher is not available for '{command}'.",
