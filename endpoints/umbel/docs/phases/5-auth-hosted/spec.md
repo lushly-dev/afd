@@ -333,7 +333,7 @@ standards. All hold; three hold in part.
 | 19 | Stored version 0 cursors break stdio consumers | Holds (`event_ack.rs:50-66`) | Stored cursor files keep positions; only cursor strings handed to non-`process` callers are sealed; version 0 strings stay valid for `process` (9.3) |
 | 20 | `client_credentials` detection unimplementable | Holds | An explicit rule per issuer: `services.clients` and `services.claim`, plus `sub == client_id` (4.1) |
 | 21 | Claim-derived groups make the identity provider a visibility source | Holds | Said in 4.5 and question 4 |
-| 22 | Tasks outlive their token and keep content | Holds | A task stops at its token's `exp`, re-checks readability per batch, and is admitted only for results without content (12.2) |
+| 22 | Tasks outlive their token and keep content | Holds, as amended | A task stops at its token's `exp`, re-checks readability per batch, and is admitted only for results without content (12.2); its finished result lasts its TTL for the same principal with a refreshed token (D228), and a caller who lost its space finds it unknown (Amendments from #3011) |
 | 23 | Memory recall bounded by recency | Holds | BM25 per reader filter in Rust over every readable match, with a refusal past a ceiling instead of truncation (9.2) |
 | 24 | Field norms are quantized; the eval claim was wrong | Holds in part: tantivy's own `total_num_tokens` is exact, but summing per-document norms is not | Exact per-chunk token counts in a fast field; the eval gate must pass within its tolerance, with no claim of equality (9.1) |
 | 25 | Gateway and mTLS details | Holds | `htu` against `http.public_url`; the ceiling as a meet in the scope order; `client_auth = "ca"` with pins for gateways; bound tokens need in-process TLS; a 401 shape (4.4, 2.2) |
@@ -1527,7 +1527,8 @@ are counts and ids, never content.
 - `id`: 128 random bits, base32;
 - `owner`: `{ effectivePrincipal, actor, issuer, clientId }`;
 - `command`, `space`, `status`, `createdAt`, `lastUpdatedAt`;
-- `ttlMs`, default 3 600 000 and never past the starting token's `exp`; `pollIntervalMs`;
+- `ttlMs`, AFD's: the run budget and an hour while working, then an hour after it finished, past the starting
+  token's `exp` ([Amendments from #2506](#amendments-from-2506)); `pollIntervalMs`;
 - `statusMessage`: a phase name only;
 - `lease`: `{ process, until }`;
 - `result` or `error`.
@@ -1539,7 +1540,9 @@ are counts and ids, never content.
 - **No content.** A result carrying `dev.umbel/trust: "content"` fails the task. Manifest version 5 refuses `task`
   on read commands (2.3), so no content is retained.
 - **Revocation reaches a task.** It stops with `TASK_TOKEN_EXPIRED` at its starting token's `exp`, so a task
-  never outlives the authorization that started it (3.2's lifetime cap). Before each batch it rebuilds the reader
+  never runs past the authorization that started it (3.2's lifetime cap). Its result, that notice included, is
+  kept for its owner, who reads it with any later token of the same principal, until its TTL ends
+  ([Amendments from #2506](#amendments-from-2506)). Before each batch it rebuilds the reader
   filter from the current configuration and the stored scopes, and stops with `TASK_SPACE_UNREADABLE` when the
   space is no longer readable.
 - **Lost tasks.** A dead process (lease not renewed for 10 seconds) means `TASK_LOST`.
@@ -2595,7 +2598,7 @@ rows marked "(review)".
 | 3.3, 12.2: what the store sees (AFD) | `TaskStore::create(record)`; AFD's record carries the binding only | `TaskStore::create_for(record, TaskCall)` (default: `create`), which the server now calls with the command, the input as given and the context the command will run with. Umbel's store keeps its owner fields, the space and whether the command is a mutation, and refuses a bare `create` | 12.2's owner and space are Umbel's; the rule that a store keeps neither input nor credentials is written on the type |
 | 12.2: the space | "A task belongs to one space" | The input's `space` when it is a well-formed space id, else the default space, **whether or not it exists or is readable**: the access check, when the task runs, answers 5.4's one answer exactly as for an inline call | A creation that depended on the space would be an existence oracle |
 | 12.2, 11: bounds | "Bounded per owner and overall" (no numbers) | AFD's defaults: 32 tasks per owner and 256 in all, finished tasks counted until purged, a finished task making room as in AFD's in-memory store; results at most 1 MiB; at most 64 running per process; one `RATE_LIMITED` answer for every limit. (review) The total is shared by every owner: a full store, and a finished task dropped early to make room, reflect everyone's activity together (never whose), which an owner can observe; section 11's per-token call limit bounds how fast anyone makes tasks | The bounds AFD's store keeps, and one answer that names no one |
-| 12.2, follow-up of 2026-11-07: the grace | "`ttlMs` ... never past the starting token's `exp`"; the grace left to step 8 | Each task's TTL ends **60 seconds after its token's `exp`**, and inside that minute the store keeps **only a notice**: `TASK_TOKEN_EXPIRED` written by the runner once the token had expired, or the store's `TASK_LOST`. Any other outcome, a result, a failure or a cancellation, is gone at the token's `exp`, answered as an unknown id and purged | Nothing a command produced outlives its authorization, and the owner, polling with a new token, still learns why its task stopped (section 14, point 6) |
+| 12.2, follow-up of 2026-11-07: the grace (**superseded 2026-11-28 by [Amendments from #2506](#amendments-from-2506)**) | "`ttlMs` ... never past the starting token's `exp`"; the grace left to step 8 | Each task's TTL ends **60 seconds after its token's `exp`**, and inside that minute the store keeps **only a notice**: `TASK_TOKEN_EXPIRED` written by the runner once the token had expired, or the store's `TASK_LOST`. Any other outcome, a result, a failure or a cancellation, is gone at the token's `exp`, answered as an unknown id and purged | Nothing a command produced outlives its authorization, and the owner, polling with a new token, still learns why its task stopped (section 14, point 6) |
 | 12.2: notices (review) | A completed result whose error code was `TASK_TOKEN_EXPIRED` or `TASK_LOST` was kept as it came | Such a result is replaced by the host's own canonical notice (its code, the host's message and suggestion, retryable unless the command is a mutation), dropping everything else the command put in it; and only `TASK_TOKEN_EXPIRED` written at or after the token's `exp` lasts the grace | A code is the plugin's to choose; what outlives the token must be the host's words alone |
 | Follow-up of 2026-11-08: gateway tasks | "Decide whether a gateway task may outlive its assertion" | **It may not.** A gateway caller's credentials expire with its assertion (at most 60 seconds), so its task stops then with `TASK_TOKEN_EXPIRED`; the owner, polling with fresh assertions for the same subject and client, sees that notice for a minute. A job longer than an assertion runs in mode `oauth` | No credential vouches for the caller after the assertion's `exp` |
 | 12.2: lost tasks (review) | "A dead process (lease not renewed for 10 seconds) means `TASK_LOST`" | A working task is leased for 10 seconds to the store instance that created it (a random 128-bit process name per process, so a restart is a new process). **Only its runner renews the lease**, through AFD's new `TaskStore::heartbeat` at every check (about once a second), never a `tasks/*` read; a heartbeat after the lease ran out revives nothing. Any process that reads a working task whose lease ran out, its own included, completes it once and atomically with `TASK_LOST`: a dead runner and a hung one alike. **A runner whose task another process ended stops** (AFD's `Stop::Lost`: the signal fires, so the plugin is refused its next host call, and nothing is written over the end), and `tasks/cancel` of such a task stops it where it still runs | A lost task is lost everywhere, and its work stops where it ran |
@@ -2814,6 +2817,22 @@ or the plugin's words.
 covers a verified draft whose source another process forgot: it is redacted and withdrawn before
 `knowledge-proposal-show` answers, its canary is out of the store's files, the journal and the events, and a second read
 changes nothing.
+
+## Amendments from #2506
+
+The owner decided on 2026-11-26 ([#2506](https://github.com/lushly-dev/afd/issues/2506)) that a finished task's
+result stays readable past the starting token's expiry, for the same principal using a refreshed token, still capped
+by the task's own TTL. AFD's [`spec/tasks.md`](../../../../../spec/tasks.md) says so since
+[#2975](https://github.com/lushly-dev/afd/pull/2975): the token bounds a task's run, not its result. This
+supersedes step 8's grace (the row "12.2, follow-up of 2026-11-07: the grace") and D127's "no content retained past
+authorization" for task results, by D228.
+
+| Where | It said | It says now | Why |
+| --- | --- | --- | --- |
+| 12.2: `ttlMs` | "Never past the starting token's `exp`", ended by step 8 a minute after it | AFD's TTL: `maxRunMs` and an hour while working (two hours by default), an hour after the task finished once it has. `options()` no longer calls `with_ttl_capped_at_token_expiry`, and `SqliteTasks` writes `content_until_ms` equal to `expires_ms` and reads it nowhere (the column stays, at `user_version` 2: version 1's rows are dropped at the upgrade by #3011's amendment, and a row #3011's own build wrote before this change keeps the `expires_ms` it was given then, capped at the starting token's `exp` plus a minute) | Claude Code expects a result kept at least an hour after the task finished, and polls with whatever token it holds then |
+| 12.2: revocation | "A task never outlives the authorization that started it" | Unchanged for the run: it stops with `TASK_TOKEN_EXPIRED` at the starting token's `exp`, and a result that arrives after it is not delivered. The finished task, that notice included, is kept for its owner, the same principal binding (actor, issuer, subject, client), whatever token it now holds | The owner check is by principal; the token only ever bounded the run in AFD |
+| Step 8: gateway tasks | "A gateway task never outlives its assertion", the notice kept a minute | A gateway task still stops at its assertion's `exp` (at most 60 seconds), so a long job still runs in mode `oauth`; its notice and any result last its TTL for the same subject and client polling with fresh assertions, and not for another client | The decision is about results, which no caller but the owner reaches |
+| 12.2: notices | A command's own failure named like the notice was gone at the token's `exp` | It lasts the TTL as any result does; the host still replaces a command's `TASK_TOKEN_EXPIRED` or `TASK_LOST` with its own canonical notice | With no grace there is no notice-only window to protect |
 
 ## Amendments from #1771: indexed event reads
 
