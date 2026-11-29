@@ -9,6 +9,16 @@
 		},
 		"fault": { "type": "string", "enum": ["branch", "host", "network"] },
 		"failed": { "type": "string", "maxLength": 64 },
+		"limit": { "type": "string", "enum": ["memory", "disk"] },
+		"usage": {
+			"type": "object",
+			"description": "What the run's machine used, as the supervisor measured it",
+			"properties": {
+				"diskBytes": { "type": "integer", "minimum": 0 },
+				"peakMemoryBytes": { "type": "integer", "minimum": 0 }
+			},
+			"additionalProperties": false
+		},
 		"reason": { "type": "string", "maxLength": 2000 },
 		"tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
 		"log": { "type": "string", "maxLength": 4096 },

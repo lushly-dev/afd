@@ -30,6 +30,9 @@ source = "compiled:loamos"
 
 [plugins.loamos.config.runtime]
 kind = "docker"
+# On a lane host whose engine runs in Colima, the host measures disk and trims inside its
+# virtual machine:
+# vm = { kind = "colima", profile = "default" }
 
 [plugins.loamos.config.images.session]
 reference = "loam-os-session@sha256:0000000000000000000000000000000000000000000000000000000000000000"

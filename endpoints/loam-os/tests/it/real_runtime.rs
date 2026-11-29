@@ -60,9 +60,18 @@ fn step(label: &str, args: &[&str]) -> Value {
     json!({ "label": label, "args": args, "network": "none", "timeoutSeconds": 300 })
 }
 
-#[tokio::test]
-#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE"]
-async fn real_runtime() {
+/// A workspace whose host drives the real runtime on `LOAM_OS_TRIAL_IMAGE`, with a repository of
+/// two commits (`base`, then `head` adding `out/record.json`), machines of `size` (a TOML table's
+/// body) and the supervisor measuring a running step's machine every `every`.
+struct Trial {
+    _dir: tempfile::TempDir,
+    host: Arc<umbel::Host>,
+    source: std::path::PathBuf,
+    head: String,
+    base: String,
+}
+
+fn trial(size: &str, every: std::time::Duration) -> Trial {
     let image =
         std::env::var("LOAM_OS_TRIAL_IMAGE").expect("LOAM_OS_TRIAL_IMAGE=<name>@sha256:<hex>");
     let (dir, root) = workspace("");
@@ -104,9 +113,7 @@ timeout_ms = 30000
 reference = "{image}"
 
 [plugins.loamos.config.sizes.small]
-cpus = 2
-memory_gb = 2
-disk_gb = 10
+{size}
 
 [plugins.loamos.config.policies.none]
 hosts = []
@@ -121,7 +128,7 @@ machines = 2
 "#
     );
     std::fs::write(root.join("umbel.toml"), config).unwrap();
-    let (supervision, supervisor) = loam_os_host::supervisor::supervision();
+    let (supervision, supervisor) = loam_os_host::supervisor::supervision_measuring_every(every);
     let host = Arc::new(crate::support::host(
         &root,
         loam_os_host::plugin().with_supervision(supervision),
@@ -129,9 +136,25 @@ machines = 2
         None,
     ));
     supervise(&host, supervisor);
+    Trial {
+        _dir: dir,
+        host,
+        source,
+        head,
+        base,
+    }
+}
 
+#[tokio::test]
+#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE"]
+async fn real_runtime() {
+    let trial = trial(
+        "cpus = 2\nmemory_gb = 2\ndisk_gb = 10",
+        loam_os_host::supervisor::DEFAULT_MEASURE_EVERY,
+    );
+    let (host, source, head, base) = (trial.host.as_ref(), &trial.source, &trial.head, &trial.base);
     let machine = ok(
-        &host,
+        host,
         "machine-create",
         json!({ "repository": "trial", "for": "fix/trial" }),
     )
@@ -142,7 +165,7 @@ machines = 2
     // The first run checks out `head` with `main` and `origin/main` at `base`, then plants what
     // would run in a later checkout if the host reused anything of this one.
     let first = finish(
-        &host,
+        host,
         json!({
             "machine": id,
             "head": head,
@@ -167,17 +190,17 @@ machines = 2
     assert_eq!(first["state"], "passed", "{first:#}");
     assert_eq!(
         first["tree"],
-        git(&source, &["rev-parse", &format!("{head}^{{tree}}")])
+        git(source, &["rev-parse", &format!("{head}^{{tree}}")])
     );
     let lines = ok(
-        &host,
+        host,
         "run-log",
         json!({ "id": first["id"], "step": "refs" }),
     )
     .await;
     assert_eq!(lines["lines"], json!([head, base, base]), "{lines}");
     let count = ok(
-        &host,
+        host,
         "run-log",
         json!({ "id": first["id"], "step": "objects" }),
     )
@@ -197,7 +220,7 @@ machines = 2
 
     // The second run starts from a new container and work volume: nothing planted ran.
     let second = finish(
-        &host,
+        host,
         json!({
             "machine": id,
             "head": head,
@@ -216,15 +239,129 @@ machines = 2
 
     // A run that never ends is stopped from outside.
     let started = ok(
-        &host,
+        host,
         "run-start",
         json!({ "machine": id, "head": head, "steps": [step("hang", &["sleep", "600"])] }),
     )
     .await;
     let run = started["run"]["id"].clone();
     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-    let stopped = ok(&host, "run-stop", json!({ "id": run })).await;
+    let stopped = ok(host, "run-stop", json!({ "id": run })).await;
     assert_eq!(stopped["run"]["state"], "cancelled", "{stopped:#}");
-    let destroyed = ok(&host, "machine-destroy", json!({ "id": id, "force": true })).await;
+    let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
+    eprintln!("destroyed: {destroyed:#}");
+}
+
+/// The limits against the real runtime (M1 step 5), run by hand as [`real_runtime`] is:
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-trial@sha256:<hex> cargo test --test it real_limits -- --ignored --nocapture
+/// ```
+///
+/// A machine of 1 processor, 1 GB and 2 GB of disk: the runtime holds its processors and memory;
+/// the host measures its disk once and prints it; a step that holds 2 GB in memory is killed by
+/// the kernel and is over its memory; a step that writes 3 GB into `build` is over its disk; and
+/// the machine is idle afterwards.
+#[tokio::test]
+#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE"]
+async fn real_limits() {
+    use loam_os_host::runtime::{CliRuntime, MachineDisk, Runtime};
+
+    let trial = trial(
+        "cpus = 1\nmemory_gb = 1\ndisk_gb = 2",
+        std::time::Duration::from_secs(2),
+    );
+    let host = trial.host.as_ref();
+    let machine = ok(
+        host,
+        "machine-create",
+        json!({ "repository": "trial", "for": "fix/limits" }),
+    )
+    .await;
+    let id = machine["machine"]["id"].as_str().unwrap().to_owned();
+    let container = loam_os_host::runtime::container_name(&id);
+    eprintln!("machine {id}");
+
+    // The runtime holds the size's processors and memory.
+    let inspected = Command::new("docker")
+        .args([
+            "container",
+            "inspect",
+            "--format",
+            "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}",
+            &container,
+        ])
+        .output()
+        .unwrap();
+    let limits = String::from_utf8_lossy(&inspected.stdout).trim().to_owned();
+    eprintln!("runtime limits: {limits}");
+    assert_eq!(limits, "1000000000 1073741824 1073741824");
+
+    // One measure of the idle machine, as the supervisor takes it.
+    let runtime = CliRuntime::new("docker", "docker", std::time::Duration::from_secs(30));
+    let volumes: Vec<String> = machine["machine"]["mounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mount| match mount["name"].as_str().unwrap() {
+            "downloads" => loam_os_host::runtime::cache_volume_name("trial"),
+            other => loam_os_host::runtime::volume_name(&id, other),
+        })
+        .collect();
+    let disk = MachineDisk {
+        container: container.clone(),
+        volumes,
+        probe: "/loam/work".to_owned(),
+    };
+    let started = std::time::Instant::now();
+    let measured = runtime.disk_usage(Some(&disk)).unwrap();
+    eprintln!(
+        "idle machine's disk, measured in {:?}: {measured:?}",
+        started.elapsed()
+    );
+    eprintln!("its memory: {:?}", runtime.memory(&container).unwrap());
+    eprintln!(
+        "its processes: {}",
+        runtime.process_count(&container).unwrap()
+    );
+    eprintln!("the whole disk: {:?}", runtime.disk_usage(None).unwrap());
+
+    let head = &trial.head;
+    let over_memory = finish(
+        host,
+        json!({
+            "machine": id,
+            "head": head,
+            "steps": [step("hold", &["sh", "-c", "head -c 2000000000 /dev/zero | tail"])],
+        }),
+    )
+    .await;
+    eprintln!("over its memory: {over_memory:#}");
+    assert_eq!(over_memory["state"], "over-limit", "{over_memory:#}");
+    assert_eq!(over_memory["limit"], "memory");
+
+    // The machine's `build` keeps what this writes, so a later run of it is over its disk too.
+    let started = std::time::Instant::now();
+    let over_disk = finish(
+        host,
+        json!({
+            "machine": id,
+            "head": head,
+            "steps": [step("fill", &["dd", "if=/dev/zero", "of=/loam/build/fill", "bs=1M", "count=3000"])],
+        }),
+    )
+    .await;
+    eprintln!("over its disk in {:?}: {over_disk:#}", started.elapsed());
+    assert_eq!(over_disk["state"], "over-limit", "{over_disk:#}");
+    assert_eq!(over_disk["limit"], "disk");
+    assert_eq!(over_disk["fault"], "branch");
+
+    let got = ok(host, "machine-get", json!({ "id": id })).await;
+    eprintln!("machine-get: {got:#}");
+    assert_eq!(got["machine"]["state"], "ready");
+    assert_eq!(got["machine"]["processCount"], 0);
+    let status = ok(host, "host-status", json!({})).await;
+    eprintln!("host-status capacity: {}", status["capacity"]);
+    let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
     eprintln!("destroyed: {destroyed:#}");
 }

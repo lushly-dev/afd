@@ -17,10 +17,11 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   runtime is `reachable: false`, and records it cannot read leave `capacity.machines.active` and
   the `unlisted` counts `null` with a `RECORDS_UNREADABLE` warning. The journal is Umbel's required
   mode (D208, D221, D224): `journal.mode` is `required`, and `writable`, `pending` and `dropped`
-  are read live from Umbel's `JournalHealth` handle. `capacity.usedGb` stays `null` until M1
-  step 5 measures disk inside the runtime's virtual machine.
-- The machine commands (M1 step 3) and the run commands with their supervisor (M1 step 4),
-  below.
+  are read live from Umbel's `JournalHealth` handle. `capacity.usedGb` is the runtime's whole
+  data disk as `HOST_FULL` counts it ([Limits](#limits)), `null` with a `DISK_UNMEASURED` warning
+  when the measure has not answered within its wait.
+- The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), and the
+  limits the supervisor enforces (M1 step 5), below.
 - Configuration checks in `workspace-doctor` (`plugins.config_checks`). These catch an image not
   pinned by digest, a repository naming an image or size that does not exist, disk too small for
   the most machines of the largest size, a default time to live over its maximum, a mount path
@@ -41,7 +42,10 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
 - The records of machines and runs (`src/records.rs`, below).
 - The `Runtime` trait (`src/runtime.rs`): make and remove labelled containers and volumes, run a
   step and report its exit, kill a run's processes from outside, copy a file in and an output
-  out, and read usage and disk.
+  out, read usage and disk, measure a machine's disk and the runtime's data disk
+  (`disk_usage`), read a machine's memory control group (`memory`) and count its processes
+  (`process_count`), and trim (`trim`). `src/runtime/measure.rs` holds the measures, for plain
+  Docker and for Colima ([Limits](#limits)).
   `CliRuntime` drives the Docker or Podman command line with each value as an argument of its
   own, never through a shell, and is tested against stand-in scripts. That holds for a program;
   a `runtime.command` that is a Windows batch file runs under `cmd.exe`, which Rust escapes the
@@ -78,12 +82,12 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   `created: false` and no event, even on a full host; another image (or the same name on a new
   digest) or size is `ALREADY_EXISTS`, naming it in `details.machineId`; a `broken` one is
   destroyed and replaced. Then capacity: `HOST_FULL` (retryable) for the count of machines not
-  destroyed, and for disk when `capacity.disk_gb` minus what the runtime reports for labelled
-  objects is under `min_free_disk_gb`. Until step 5 measures the runtime's whole disk, that is all
-  the host counts, so scenario 16's nearly full host is not refused yet. An unreachable runtime is
+  destroyed, and for disk when `capacity.disk_gb` minus what the runtime's whole data disk holds
+  (the host's objects, its images and everything else, [Limits](#limits)), or the disk's own free
+  space when that is less, is under `min_free_disk_gb`. An unreachable runtime is
   `RUNTIME_UNAVAILABLE` (retryable). A create that fails part way removes what it made, and names
   anything it could not remove.
-- The runtime's disk measure (`system df`) took 23.5 s cold on Hero, and a compiled call's
+- The runtime's disk measures (`system df`) took 23.5 s cold on Hero, and a compiled call's
   deadline is 25 s, past which the caller gets a non-retryable `OUTCOME_UNKNOWN`. So the host
   keeps its last measure (`src/disk.rs`): one under a minute old, taken since the host last made
   or removed anything, is used as it is; otherwise a new one starts on a thread of its own, and
@@ -101,11 +105,17 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   `host-status` counts a configured repository's cache as listed.
 - `machine-get` returns the machine (`credentials: []`, `network.default: none`, its mounts,
   limits and expiry), its last ten runs and `runsTotal`, and once destroyed `destroyedBy` and
-  `reason`. The draft's `processCount` and `usage` wait for the steps that measure them (5 and 9).
+  `reason`. A machine not destroyed also has `processCount`, the processes running in it beside
+  its own idle ones, counted from outside (`top`), `null` when the runtime does not answer; and
+  `usage { diskGb, peakMemoryGb }`, the disk at the supervisor's last measure and the most memory
+  any run used, from the runs' records and, while the host runs, the supervisor's measures of a
+  run in progress; both `null` before the first run.
 - `machine-list` filters by `repository`, `for` and `state` (`active` is every state but
   `destroyed`) and pages by id with `limit` and `cursor`.
 - `machine-destroy` removes the container and the machine's own volumes, keeps the shared cache
-  and the records, and says what it removed and freed. Again, it changes nothing
+  and the records, and says what it removed and freed. It then trims the runtime's data disk on
+  a thread of its own ([Limits](#limits)), so the destroy does not wait for it. Again, it changes
+  nothing
   (`changed: false`, no event). A machine with a run active is `RUN_ACTIVE` unless `force` is
   true, which cancels the run's record.
 - Records that cannot be read or written are `RECORDS_UNREADABLE` and `RECORDS_UNWRITABLE`, both
@@ -227,7 +237,79 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   --ignored`, with an image that makes the mount paths. Its first run checks the refs and the
   object count of the checkout and plants a `post-checkout` hook, a `core.fsmonitor` setting
   and a global one; the second checks none of them reached it; the third is stopped from
-  outside.
+  outside. `real_limits`, beside it, runs [the limits](#limits) the same way.
+
+## Limits
+
+A machine's size gives it processors, memory and disk (M1 step 5). The runtime holds the first
+two: the container is made with `--cpus`, and with `--memory` and `--memory-swap` both at the
+size's memory, so it cannot swap past it. It holds no disk limit: Docker accepted
+`--storage-opt size=1G` and a container wrote 1.5 GB past it (the M1 plan's
+[What M0 measured](../../docs/features/active/loam-os/m1.plan.md#what-m0-measured-that-changes-the-plan)).
+So the supervisor measures each machine while a step runs, every 15 s by default with one of
+these measures in flight at a time, and once more when the step ends, on the run's own thread (a
+measure through the engine takes 6.8 s or more on Hero, so each step's end costs that much):
+
+- **Disk.** A machine's disk is its container's writable layer and its own volumes, `work` and
+  `build`. Past the size's `diskGb`, found by either measure, the step is stopped from outside
+  and the run is `over-limit` with `limit: "disk"` and `fault: "branch"`, its reason naming what
+  the breaching measure found. A machine's `build` keeps what a run wrote, so a later run of a
+  machine that is past its quota is over it at once; the reason says to destroy it.
+- **The shared cache is not counted.** The repository's `downloads` volume is written by all its
+  machines and kept by a destroy, so counting it would put one branch's fault on what others
+  wrote. Its growth falls to the host's disk reserve below, so a branch that fills it is stopped
+  as the host's fault, which the lane requeues and pauses on for the operator, until M2 retires the
+  shared cache. A cell's smaller size therefore needs room only for its own `work` and `build`.
+- **The host's disk.** When the runtime's data disk has under 1 GB left
+  (`HOST_DISK_RESERVE_BYTES`) while the machine is within its quota, the step is stopped and the
+  run is `over-limit` with `limit: "disk"`, `fault: "host"` and `reason: "host-disk-full"`, which
+  the lane requeues without an ejection. A step that ended on a full disk counts only if it
+  failed. The machine's own quota is judged first, whichever measure found each.
+- **Memory.** A step that failed after the kernel killed one of its processes at the machine's
+  memory limit (its control group's `memory.events` `oom_kill` count rose during the step) is
+  `over-limit` with `limit: "memory"` and `fault: "branch"`. The count before the step is read
+  just before it, or else taken from the last measure; with neither, no kill is claimed. The most
+  it used is read from `memory.peak` (Linux 5.19 and later). A step that survived a kill and
+  passed has passed.
+- **Unmeasured.** The data disk is read before the machine's own disk, so a machine measure that
+  fails still lets a full disk be seen. A run whose machine disk could not be measured at all, or
+  whose last measure failed, ends as its steps did, with a reason that says its `diskGb` was not,
+  or may not have been, enforced.
+- **Not counted: a file deleted while a process holds it open.** `du`, `system df` and
+  `container inspect --size` miss it, and `df` does not, so a branch that fills the disk that way
+  is stopped as the host's fault, not the branch's.
+
+Where the host measures (`src/runtime/measure.rs`):
+
+- **Colima** (`runtime.vm = { kind = "colima", profile = "default" }`): inside its virtual machine
+  through `colima ssh`, as root with `sudo -n`: `du -sx` of each volume's directory under
+  `/var/lib/docker/volumes`, and `df` of `/var/lib/docker` for the data disk. The disk file on
+  the Mac grows as machines write and shrinks only after `fstrim` (STATUS, "Disk limits and which
+  disk"), so it is never what is counted, and `machine-destroy` runs
+  `sudo -n fstrim -v /var/lib/docker` there after it removes. `colima ssh` hands its arguments to
+  a shell in the virtual machine; every one the host passes is a fixed path or a name it made,
+  and a volume name read back from a record is held to the letters, digits and `-` the host makes
+  before it is passed. Not yet run on `random`.
+- **Plain Docker** (no `vm`: an engine on the host's own computer, or Docker Desktop, whose
+  virtual machine the host does not reach): the engine's measure of each volume
+  (`system df --verbose`), and `df` of the machine's `work` mount, run in the machine by the
+  image's path (`/usr/bin/df`), for the data disk. An engine with no virtual machine has no disk
+  file to trim, and the host does not reach Docker Desktop's to trim it, so `trim` does nothing
+  there.
+  `host-status` and `HOST_FULL` add up the engine's own `system df`, with no free space to read.
+
+Both read the writable layer from the engine (`container inspect --size`). No measure of what a
+machine holds runs as the machine's user, whose files a branch can make unreadable to it: `du`
+runs as root in the virtual machine, and the engine measures as root. What does run in the
+machine, as its user, reads only what the kernel reports: `df`'s file system figures, and the
+container's own control group files, read with the image's `/usr/bin/cat`.
+
+Measured on Hero on 2026-11-29, Docker Desktop 29.9.3, with the machine 1 processor, 1 GB and
+2 GB of disk (`real_limits`): the container held `NanoCpus` 1000000000 and `Memory` and
+`MemorySwap` 1073741824; one measure of the idle machine took 6.8 s, and 34.7 s under load
+(16 KB used); a step holding 2 GB in memory was killed (code 137) and the run was `over-limit` on
+memory, with a peak of 1.07 GB; and a step writing 3 GB into `build` was `over-limit` on disk at
+3.15 GB, found by the measure at the step's end, since it wrote in 3.5 s.
 
 ## Records
 
@@ -296,8 +378,9 @@ mkdir -p ~/loam-os && cp examples/umbel.toml ~/loam-os/   # then edit the image 
 `host-status` drives the runtime through `docker` or `podman` with fixed arguments (`version`,
 `ps`, `volume ls`), never with a caller's input. `machine-create` and `machine-destroy` call the
 rest of `CliRuntime` (`volume create`, `run`, `rm`, `volume rm`, `system df`), and runs call
-`exec`, `cp`, `restart` and `stat` through `exec`. Those ran against Docker 29.9.3 on Hero on
-2026-11-28 in `real_runtime`, on the M0 session image with the mount paths added; the mirror
+`exec`, `cp`, `restart`, `top`, `container inspect --size` and `stat`, `df` and `cat` through
+`exec`. Those ran against Docker 29.9.3 on Hero on 2026-11-28 in `real_runtime` and on
+2026-11-29 in `real_limits`, on the M0 session image with the mount paths added; the mirror
 and the checkout's `git` commands also run against real `git` in every test run. Only Docker has been run so far: 29.9.3 on Hero, and
 29.5.2 in Colima on the lane host, `random`, where the launchd service from the image runbook ran
 too (both 2026-11-26). The Podman path is the same command line and has not been tried on a Podman

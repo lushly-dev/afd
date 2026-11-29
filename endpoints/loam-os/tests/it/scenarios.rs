@@ -21,27 +21,26 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 4 (#2916), `host-status`, the machine commands and the run commands are built,
-/// with the supervisor running beside the host as `main` runs it:
+/// As of M1 step 5 (#2917), `host-status`, the machine commands and the run commands are built,
+/// with the supervisor running beside the host as `main` runs it, measuring each running step's
+/// machine and stopping it at its limits:
 ///
-/// - 01, 02, 05 to 09, 14, 17 and 18 run in full. 14 and 17 complete here, not at step 7: the
-///   journal's refusals and buffered stops were built in steps 1 and 3, the runtime's refusals in
-///   step 3 and here, and a failed run with no recorded fault reads as the branch's, the
+/// - 01, 02, 04 to 09, 14, 17 and 18 run in full. 14 and 17 complete at step 4, not at step 7:
+///   the journal's refusals and buffered stops were built in steps 1 and 3, the runtime's
+///   refusals in steps 3 and 4, and a failed run with no recorded fault reads as the branch's, the
 ///   proposal's rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
 /// - 03: a machine and a run; the result's per-step connections are the proxy's (step 6).
-/// - 04: a machine and a run; the fake plays a step over its memory as a pass until the host
-///   enforces limits (step 5).
 /// - 10: `host-status` does not yet say when the host restarted (step 7).
 /// - 11: a machine, a run, its end and the event log's entries; the entries' `record` is step
 ///   9's.
 /// - 15: a machine and a run; then `machine-inspect` (step 9).
-/// - 16: a host short of disk refuses a machine only once the host measures its whole disk
-///   (step 5): until then it counts what carries its label, 56 of the fixture's 395 GB.
+/// - 16: a host short of disk, measured whole, refuses a machine and says how full it is; then
+///   `host-prune` (step 8).
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("01-validate-a-head-in-a-machine", 5, &[]),
     ("02-give-a-machine-no-credential", 5, &[]),
     ("03-reach-only-what-the-step-may", 2, &[]),
-    ("04-stop-a-run-over-its-limits", 2, &[]),
+    ("04-stop-a-run-over-its-limits", 8, &[]),
     ("05-read-a-failure-in-brief", 5, &[]),
     ("06-push-on-a-machine-validation", 5, &[]),
     ("07-stop-a-run-now", 9, &[]),
@@ -51,7 +50,7 @@ const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("11-see-what-ran-and-who-asked", 4, &[]),
     ("14-keep-stopping-when-the-record-is-down", 6, &[]),
     ("15-see-inside-without-touching", 2, &[]),
-    ("16-clear-leftovers-and-old-records", 0, &[]),
+    ("16-clear-leftovers-and-old-records", 2, &[]),
     ("17-tell-host-trouble-from-a-branch-failure", 5, &[]),
     ("18-reproduce-a-failure-in-a-machine", 9, &[]),
 ];
@@ -362,6 +361,14 @@ async fn call(seeded: &fixture::Seeded, step: &Value, outputs: &[Value]) -> Valu
     serde_json::to_value(&result).unwrap()
 }
 
+/// A fresh host from a scenario's fixture. The clock cannot move between a scenario's steps, so
+/// a step that never ends reaches its time limit by the script, not by waiting (scenario 04).
+fn seed(fixture: &Value) -> fixture::Seeded {
+    let seeded = fixture::seed(fixture);
+    seeded.runtime.reach_timeouts_at_once();
+    seeded
+}
+
 /// Run one file as its row says: `runs` steps in order, then the next one, which must not pass
 /// yet, then each step of `alone` on a fresh host.
 async fn play(name: &str, runs: usize, alone: &[usize]) {
@@ -373,7 +380,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
         steps.len()
     );
     let fixture = fixture_of(&scenario);
-    let seeded = fixture::seed(&fixture);
+    let seeded = seed(&fixture);
     let mut outputs: Vec<Value> = Vec::new();
     for (index, step) in steps.iter().enumerate().take(runs) {
         let result = call(&seeded, step, &outputs).await;
@@ -399,7 +406,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
             !refers(step),
             "{name} step {index} reads an earlier step, so it cannot run alone"
         );
-        let fresh = fixture::seed(&fixture);
+        let fresh = seed(&fixture);
         let result = call(&fresh, step, &[]).await;
         let failed = evaluate(&result, &step["expect"]);
         assert!(

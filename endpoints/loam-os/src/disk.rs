@@ -1,4 +1,8 @@
-//! The host's measure of the disk what carries its label uses, kept between calls.
+//! The host's measure of its runtime's disk, kept between calls, and the trim after a destroy.
+//!
+//! The measure is the runtime's whole data disk, taken where its containers write (inside its
+//! virtual machine when it has one, [`Runtime::disk_usage`]), which `HOST_FULL` and `host-status`
+//! use, and what carries the host's label, by name, which says what a destroy frees.
 //!
 //! The runtime's own measure (`docker system df`) took 23.5 s cold and 6.3 s warm on Hero, and a
 //! compiled plugin's call has a 25 s deadline (Umbel's `DEFAULT_COMPILED_TIMEOUT_MS`), past which
@@ -6,13 +10,13 @@
 //! long: a measure younger than [`FRESH`] is used as it is; an older one is taken again on a
 //! thread of its own, and a call waits for it at most its wait, then goes on with the last
 //! measure it has, or none. The measure that finishes after its caller gave up is kept for the
-//! next call. M1 step 5 replaces what is measured (the runtime's whole disk, inside its virtual
-//! machine), not this.
+//! next call.
 
+use std::io::Write as _;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::runtime::{Disk, Runtime, RuntimeError};
+use crate::runtime::{Disk, DiskUsage, Runtime, RuntimeError};
 
 /// How long a measure is used without measuring again.
 pub(crate) const FRESH: Duration = Duration::from_secs(60);
@@ -24,7 +28,7 @@ pub const DEFAULT_DISK_WAIT: Duration = Duration::from_secs(8);
 #[derive(Debug, Default)]
 struct State {
     /// The last measure that answered, and when it was taken.
-    last: Option<(Instant, Disk)>,
+    last: Option<(Instant, HostDisk)>,
     /// The last measure's error, when the runtime did not answer it.
     error: Option<(Instant, RuntimeError)>,
     /// How many times the host has made or removed something.
@@ -37,11 +41,19 @@ struct State {
     ended: u64,
 }
 
+/// One measure: the runtime's whole data disk, and what carries the host's label by name, when
+/// the runtime answered that too.
+#[derive(Debug, Clone)]
+pub(crate) struct HostDisk {
+    pub(crate) usage: DiskUsage,
+    pub(crate) labelled: Option<Disk>,
+}
+
 /// What a call gets: a measure, and whether it is older than [`FRESH`] or older than something
 /// the host made or removed.
 #[derive(Debug, Clone)]
 pub(crate) struct Measured {
-    pub(crate) disk: Disk,
+    pub(crate) disk: HostDisk,
     pub(crate) stale: bool,
 }
 
@@ -84,23 +96,49 @@ impl DiskGauge {
             let inner = Arc::clone(&self.inner);
             let started_at = state.changes;
             std::thread::spawn(move || {
-                // A measure that panics still ends, so `measuring` never stays set.
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.disk()))
-                        .unwrap_or_else(|_| {
-                            Err(RuntimeError::new("the runtime's disk measure panicked"))
-                        });
                 let (mutex, ended) = &*inner;
-                let mut state = locked(mutex);
-                match result {
-                    Ok(disk) => {
-                        state.last = Some((Instant::now(), disk));
-                        state.error = None;
-                        state.measured_at = started_at;
+                // First the whole data disk, which `HOST_FULL` and `host-status` wait for: it is
+                // published, and its waiters woken, before the slower measure of each object.
+                // A measure that panics still ends, so `measuring` never stays set.
+                let usage = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    runtime.disk_usage(None)
+                }))
+                .unwrap_or_else(|_| Err(RuntimeError::new("the runtime's disk measure panicked")));
+                {
+                    let mut state = locked(mutex);
+                    state.ended += 1;
+                    ended.notify_all();
+                    match usage {
+                        Ok(usage) => {
+                            // What a destroy frees, from the last measure until this one's.
+                            let labelled = state
+                                .last
+                                .as_ref()
+                                .and_then(|(_, last)| last.labelled.clone());
+                            state.last = Some((Instant::now(), HostDisk { usage, labelled }));
+                            state.error = None;
+                            state.measured_at = started_at;
+                        }
+                        Err(error) => {
+                            state.error = Some((Instant::now(), error));
+                            state.measuring = false;
+                            return;
+                        }
                     }
-                    Err(error) => state.error = Some((Instant::now(), error)),
+                }
+                // Then what carries the host's label, by name, which only a destroy's `freedGb`
+                // reads; the last one is kept when this fails.
+                let labelled =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.disk()))
+                        .ok()
+                        .and_then(Result::ok);
+                let mut state = locked(mutex);
+                if let (Some(labelled), Some((_, last))) = (labelled, state.last.as_mut()) {
+                    last.labelled = Some(labelled);
                 }
                 state.measuring = false;
+                // A caller that came in meanwhile found this measure running and started none:
+                // it is woken now, with the measure kept.
                 state.ended += 1;
                 ended.notify_all();
             });
@@ -128,16 +166,74 @@ impl DiskGauge {
         }
     }
 
-    /// The last measure, however old, without measuring.
+    /// What carries the host's label, from the last measure however old, without measuring.
     pub(crate) fn last(&self) -> Option<Disk> {
         locked(&self.inner.0)
             .last
             .as_ref()
-            .map(|(_, disk)| disk.clone())
+            .and_then(|(_, disk)| disk.labelled.clone())
     }
 
     /// Mark the last measure out of date, after the host removed or made something.
     pub(crate) fn invalidate(&self) {
         locked(&self.inner.0).changes += 1;
+    }
+}
+
+/// The trim after a destroy, on a thread of its own so no call waits for it: `fstrim` took 6 s in
+/// Colima's virtual machine (STATUS, "Disk limits and which disk"). One trim runs at a time; a
+/// destroy during one asks for one more after it, which trims what that destroy freed.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Trimmer {
+    inner: Arc<Mutex<TrimState>>,
+}
+
+#[derive(Debug, Default)]
+struct TrimState {
+    running: bool,
+    again: bool,
+}
+
+impl Trimmer {
+    /// Trim the runtime's data disk once more, after what has just been removed.
+    pub(crate) fn trim(&self, runtime: Arc<dyn Runtime>) {
+        {
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.running {
+                state.again = true;
+                return;
+            }
+            state.running = true;
+        }
+        let inner = Arc::clone(&self.inner);
+        std::thread::spawn(move || {
+            loop {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.trim()))
+                        .unwrap_or_else(|_| Err(RuntimeError::new("the trim panicked")));
+                // Best effort: what the trim did not give back stays in the virtual machine's
+                // disk file until the next trim, and nothing the host measures counts it.
+                if let Err(error) = result {
+                    // Never `eprintln!`, which panics when standard error cannot be written (a
+                    // broken pipe) and would leave `running` set, so no trim would run again.
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "loam-os: the trim after a destroy failed: {error}"
+                    );
+                }
+                let mut state = inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.again {
+                    state.again = false;
+                } else {
+                    state.running = false;
+                    return;
+                }
+            }
+        });
     }
 }

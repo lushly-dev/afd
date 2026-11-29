@@ -6,12 +6,16 @@
 //! checks is still shown as it is, so the operator sees what the host sees.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use umbel::JournalHealth;
 use umbel_sdk::{Outcome, success};
 
 use crate::config::Config;
+use crate::disk::DiskGauge;
+use crate::machines::gb;
 use crate::records::Records;
 use crate::runtime::{Runtime, cache_volume_name};
 use crate::{HOST_NAME, HOST_VERSION};
@@ -77,12 +81,20 @@ fn journal(health: Option<&JournalHealth>) -> Value {
 
 pub(crate) fn host_status(
     config: &Config,
-    runtime: &dyn Runtime,
+    runtime: &Arc<dyn Runtime>,
     records: Option<&dyn Records>,
     health: Option<&JournalHealth>,
+    disk: (&DiskGauge, Duration),
 ) -> Outcome {
     let version = runtime.version();
     let reachable = version.is_ok();
+    // The runtime's whole data disk, as `machine-create`'s `HOST_FULL` counts it, waited for at
+    // most the gauge's wait (src/disk.rs).
+    let measured = reachable.then(|| disk.0.measure(Arc::clone(runtime), disk.1));
+    let used_gb = match &measured {
+        Some(Ok(Some(measured))) => Some(gb(measured.disk.usage.used_bytes)),
+        _ => None,
+    };
     let listed = listed(config, records);
     let labelled = if reachable {
         Some(runtime.labelled())
@@ -173,8 +185,7 @@ pub(crate) fn host_status(
             },
             "diskGb": config.capacity.disk_gb,
             "minFreeDiskGb": config.capacity.min_free_disk_gb,
-            // Measured from step 5, inside the runtime's virtual machine (the M1 plan).
-            "usedGb": null,
+            "usedGb": used_gb,
         },
         "unlisted": unlisted,
         "retention": {
@@ -182,6 +193,17 @@ pub(crate) fn host_status(
             "logsDays": config.retention.logs_days,
         },
     }));
+    let outcome = match measured {
+        Some(Ok(None)) => outcome.with_warning(
+            "DISK_UNMEASURED",
+            "the runtime had not answered how much of its disk is used within the host's wait, so capacity.usedGb is null; the measure goes on, and the next call uses it",
+        ),
+        Some(Err(error)) => outcome.with_warning(
+            "DISK_UNMEASURED",
+            &format!("the runtime did not say how much of its disk is used: {error}"),
+        ),
+        _ => outcome,
+    };
     match listed {
         Ok(_) => outcome,
         Err(error) => outcome.with_warning("RECORDS_UNREADABLE", &error),

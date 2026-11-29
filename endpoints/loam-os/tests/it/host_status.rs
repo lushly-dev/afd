@@ -137,7 +137,9 @@ async fn host_status_names_the_host_its_runtime_and_the_image_by_digest() {
         data["unlisted"],
         json!({ "containers": 2, "volumes": 5, "error": null })
     );
-    assert_eq!(data["capacity"]["usedGb"], Value::Null);
+    // The runtime's whole data disk, as the runtime measures it (step 5): this fake's holds
+    // nothing but the labelled objects, which are empty.
+    assert_eq!(data["capacity"]["usedGb"], 0.0);
     assert_eq!(
         data["retention"],
         json!({ "recordsDays": 30, "logsDays": 7 })
