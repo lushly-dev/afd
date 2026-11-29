@@ -86,6 +86,7 @@ async function start(): Promise<void> {
 		}
 		if (text.includes('reject')) throw new Error('This sheet refuses that text');
 		const result = await view.client.call('sheet-write', { document: id, text });
+		sheet.write = result;
 		if (!result.success) throw new Error(result.error?.message ?? 'Not saved');
 		saved = text;
 		view.reportDirty(area.value !== saved);

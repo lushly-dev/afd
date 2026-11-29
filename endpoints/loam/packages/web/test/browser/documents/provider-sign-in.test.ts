@@ -85,4 +85,58 @@ describe('P3-E1: a sign-in on the page loads the apps a signed-out boot did not 
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
 	}, 60_000);
+
+	it('P3-E1: a signed-out toast loads the surfaces with no app listed, and a later sign-in moves main’s landing from "No apps yet" to "Choose an app" (#3222)', async () => {
+		const opened = await openShell(browser, site.root, { agents: 'ask' });
+		const { page } = opened;
+		const shell = () =>
+			page.evaluate(() => {
+				const element = document.querySelector('loam-shell') as unknown as {
+					apps: unknown;
+					appCount: number;
+					landing: string;
+				};
+				return { loaded: Boolean(element.apps), apps: element.appCount, landing: element.landing };
+			});
+		const heading = () => page.locator('loam-main h1').textContent();
+		await page.waitForFunction(
+			() => (document.querySelector('loam-shell') as unknown as { urlBooted: boolean }).urlBooted
+		);
+		expect(await shell()).toEqual({ loaded: false, apps: 0, landing: 'No apps yet' });
+		// A signed-out toast loads the surfaces chunk while no app is listed, leaving main on the empty shell's landing.
+		const toasted = (await kernelCall(page, 'toast-show', { message: 'Signed-out notice' })) as {
+			success: boolean;
+			error?: unknown;
+		};
+		expect(toasted.success, JSON.stringify(toasted.error)).toBe(true);
+		await page.waitForFunction(() =>
+			Boolean((document.querySelector('loam-shell') as unknown as { apps: unknown }).apps)
+		);
+		// Wait for `AppSurfaces.start()` (`prepare()`) to finish while signed out, so only `#appsListed` can update `landing`.
+		await page.evaluate(() =>
+			(
+				document.querySelector('loam-shell') as unknown as {
+					apps?: { start(): Promise<void> };
+				}
+			).apps?.start()
+		);
+		await settle(page);
+		expect(await shell()).toEqual({ loaded: true, apps: 0, landing: 'No apps yet' });
+		// Once a sign-in lists an app, `#appsListed` moves main's landing from "No apps yet" to "Choose an app".
+		const answer = (await kernelCall(page, 'auth-sign-in', {
+			method: 'credentials',
+			email: 'bea@example.com',
+			password: PASSWORD,
+		})) as { success: boolean; error?: unknown };
+		expect(answer.success, JSON.stringify(answer.error)).toBe(true);
+		await page.waitForFunction(
+			() => (document.querySelector('loam-shell') as unknown as { appCount: number }).appCount > 0
+		);
+		await settle(page);
+		await expect.poll(heading).toBe('Choose an app');
+		expect((await shell()).landing).toBe('Choose an app');
+		expect(opened.violations).toEqual([]);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+	}, 60_000);
 });
