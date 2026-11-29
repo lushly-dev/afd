@@ -1,6 +1,7 @@
 {
   "tag": "violet-dialog",
   "summary": "Modal, non-modal or alert dialog on the native dialog element, with title, body and footer slots; opened by the open attribute or show().",
+  "implements": ["dialog.modal"],
   "usage": [
     {
       "id": "dialog.open",
@@ -31,7 +32,7 @@
     },
     {
       "id": "dialog.focus",
-      "text": "On close, focus returns to the element focused when it opened, even inside another component's shadow root. A body that overflows becomes a tab stop so keyboard users can scroll it."
+      "text": "On close, focus returns to the element focused when it opened, even across shadow roots. An overflowing body becomes a tab stop so keyboard users can scroll it."
     }
   ],
   "roles": [

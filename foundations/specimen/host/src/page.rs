@@ -415,6 +415,31 @@ impl Page<'_> {
                     }
                 }
             }
+            // A modal `<dialog>` opened via `showModal()` makes `#specimen-root` inert in
+            // Blink's AXTree and hoists the dialog directly under `RootWebArea`, so
+            // `Accessibility.queryAXTree` rooted at `#specimen-root` finds nothing. Fall back
+            // to the full AXTree scoped to `#specimen-root`'s DOM subtree (through shadow roots).
+            if nodes.is_empty() && !roles.is_empty() {
+                let (subtree, full_tree) = futures::future::try_join(
+                    self.subtree(root),
+                    self.send("Accessibility.getFullAXTree", json!({})),
+                )
+                .await?;
+                let allowed = backend_ids(&subtree);
+                for node in filter_full_ax_nodes(
+                    full_tree.get("nodes").and_then(Value::as_array),
+                    root,
+                    &allowed,
+                    &roles,
+                    &name_match,
+                ) {
+                    if let Some(backend) = node.get("backendDOMNodeId").and_then(Value::as_i64)
+                        && seen.insert(backend)
+                    {
+                        nodes.push(node);
+                    }
+                }
+            }
             let object = if nodes.len() == 1 {
                 match nodes[0].get("backendDOMNodeId") {
                     Some(backend) => self
@@ -695,6 +720,12 @@ impl Page<'_> {
         Ok(())
     }
 
+    /// Resolve a target, retrying `TARGET_NOT_FOUND` until `deadline` so elements that mount or
+    /// open asynchronously after a prior action still resolve within the expectation budget.
+    async fn target_until(&self, name: &str, target: &Value, deadline: Instant) -> Result<String> {
+        retry_not_found(deadline, || self.target(name, target)).await
+    }
+
     /// Evaluate a portable `a11y` expectation against Chromium's accessibility tree, polling up
     /// to `timeoutMs` (default 1000 ms).
     async fn expect_a11y(
@@ -712,7 +743,7 @@ impl Page<'_> {
             .unwrap_or(1000);
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
-            let object = self.target(name, target).await?;
+            let object = self.target_until(name, target, deadline).await?;
             let partial = self
                 .send(
                     "Accessibility.getPartialAXTree",
@@ -816,11 +847,23 @@ impl Page<'_> {
             match expectation.get("target").and_then(Value::as_str) {
                 Some(name) => {
                     let target = targets.get(name).cloned().unwrap_or(Value::Null);
-                    let object = self.target(name, &target).await?;
+                    let timeout_ms = expectation
+                        .get("timeoutMs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(1000);
+                    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+                    let object = self.target_until(name, &target, deadline).await?;
+                    let remaining_ms = deadline
+                        .saturating_duration_since(Instant::now())
+                        .as_millis() as u64;
+                    let mut bounded = expectation.clone();
+                    if let Some(obj) = bounded.as_object_mut() {
+                        obj.insert("timeoutMs".to_string(), json!(remaining_ms));
+                    }
                     self.call(
                         &object,
                         "function (expectation) { return window.__specimen.expect(expectation, this); }",
-                        json!([{ "value": expectation }]),
+                        json!([{ "value": bounded }]),
                     )
                     .await?;
                 }
@@ -1185,6 +1228,31 @@ fn filter_ax_nodes(nodes: Option<&Vec<Value>>, root: i64, matcher: &NameMatch) -
         .collect()
 }
 
+fn filter_full_ax_nodes(
+    nodes: Option<&Vec<Value>>,
+    root: i64,
+    allowed: &HashSet<i64>,
+    roles: &[String],
+    matcher: &NameMatch,
+) -> Vec<Value> {
+    filter_ax_nodes(nodes, root, matcher)
+        .into_iter()
+        .filter(|node| {
+            node.get("backendDOMNodeId")
+                .and_then(Value::as_i64)
+                .is_some_and(|id| allowed.contains(&id))
+        })
+        .filter(|node| {
+            let mapped = cdp_role_name(
+                node.pointer("/role/value")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            );
+            roles.contains(&mapped)
+        })
+        .collect()
+}
+
 fn check_target_match(
     name: &str,
     target: &Value,
@@ -1205,190 +1273,27 @@ fn check_target_match(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        NameMatch, TargetError, check_target_match, describe_target, filter_ax_nodes,
-        target_cdp_roles, theme_media,
-    };
-    use serde_json::json;
-
-    #[test]
-    fn high_contrast_is_the_light_scheme_with_more_contrast() {
-        assert_eq!(theme_media("light"), ("light", "no-preference"));
-        assert_eq!(theme_media("dark"), ("dark", "no-preference"));
-        assert_eq!(theme_media("high-contrast"), ("light", "more"));
-    }
-
-    #[test]
-    fn selector_target_match_distinguishes_zero_one_and_many() {
-        let target = json!({ "selector": "button.primary" });
-
-        let zero = check_target_match("save", &target, 0, None).unwrap_err();
-        assert_eq!(zero.code(), "TARGET_NOT_FOUND");
-        assert!(zero.to_string().contains("save"));
-        assert!(zero.to_string().contains("button.primary"));
-        assert!(zero.suggestion().contains("review page"));
-        assert!(zero.suggestion().contains("role"));
-        assert_eq!(zero.details(), json!({ "count": 0, "target": "save" }));
-
-        let resolved = check_target_match("save", &target, 1, Some("obj-1".into())).unwrap();
-        assert_eq!(resolved, "obj-1");
-
-        let disappeared = check_target_match("save", &target, 1, None).unwrap_err();
-        assert_eq!(disappeared.code(), "TARGET_NOT_FOUND");
-
-        let many = check_target_match("save", &target, 3, Some("obj-1".into())).unwrap_err();
-        assert_eq!(many.code(), "TARGET_AMBIGUOUS");
-        assert!(many.to_string().contains("3"));
-        assert!(many.suggestion().contains("3"));
-        assert!(many.suggestion().contains("name"));
-        assert!(many.suggestion().contains("review page"));
-        assert_eq!(many.details(), json!({ "count": 3, "target": "save" }));
-    }
-
-    #[test]
-    fn role_target_match_distinguishes_zero_one_and_many() {
-        let root = 10;
-        let ax_nodes = vec![
-            json!({ "backendDOMNodeId": root, "ignored": false, "name": { "value": "Root" } }),
-            json!({ "backendDOMNodeId": 11, "ignored": true, "name": { "value": "Hidden" } }),
-            json!({ "backendDOMNodeId": 12, "ignored": false, "name": { "value": "  Share\u{200b}  " } }),
-            json!({ "backendDOMNodeId": 13, "ignored": false, "name": { "value": "Export" } }),
-        ];
-
-        // Zero matches for { role, name }
-        let print_target = json!({ "role": "button", "name": "Print" });
-        let print_matcher = NameMatch::from_target(&print_target);
-        let print_nodes = filter_ax_nodes(Some(&ax_nodes), root, &print_matcher);
-        assert_eq!(print_nodes.len(), 0);
-        let not_found =
-            check_target_match("print", &print_target, print_nodes.len() as u64, None).unwrap_err();
-        assert_eq!(not_found.code(), "TARGET_NOT_FOUND");
-        assert!(
-            not_found
-                .to_string()
-                .contains("role \"button\", name \"Print\"")
-        );
-        assert!(not_found.suggestion().contains("review page"));
-        assert_eq!(
-            not_found.details(),
-            json!({ "count": 0, "target": "print" })
-        );
-
-        // One match for { role, name } with whitespace/zero-width normalization
-        let share_target = json!({ "role": "button", "name": "Share" });
-        let share_matcher = NameMatch::from_target(&share_target);
-        let share_nodes = filter_ax_nodes(Some(&ax_nodes), root, &share_matcher);
-        assert_eq!(share_nodes.len(), 1);
-        let one = check_target_match(
-            "share",
-            &share_target,
-            share_nodes.len() as u64,
-            Some("obj-share".into()),
-        )
-        .unwrap();
-        assert_eq!(one, "obj-share");
-
-        // Multiple matches for { role } without name
-        let role_only = json!({ "role": "button" });
-        let all_buttons = filter_ax_nodes(Some(&ax_nodes), root, &NameMatch::Any);
-        assert_eq!(all_buttons.len(), 2);
-        let ambiguous =
-            check_target_match("action", &role_only, all_buttons.len() as u64, None).unwrap_err();
-        assert_eq!(
-            ambiguous,
-            TargetError::Ambiguous {
-                name: "action".into(),
-                target: "role \"button\"".into(),
-                count: 2,
+async fn retry_not_found<F, Fut>(deadline: Instant, mut resolve: F) -> Result<String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    loop {
+        match resolve().await {
+            Ok(object) => return Ok(object),
+            Err(err)
+                if matches!(
+                    err.downcast_ref::<TargetError>(),
+                    Some(TargetError::NotFound { .. })
+                ) && Instant::now() < deadline =>
+            {
+                sleep(Duration::from_millis(10)).await;
             }
-        );
-        assert_eq!(ambiguous.code(), "TARGET_AMBIGUOUS");
-        assert!(ambiguous.to_string().contains("2 elements"));
-        assert!(ambiguous.suggestion().contains("2"));
-        assert!(ambiguous.suggestion().contains("name"));
-        assert!(ambiguous.suggestion().contains("review page"));
-        assert_eq!(
-            ambiguous.details(),
-            json!({ "count": 2, "target": "action" })
-        );
-    }
-
-    #[test]
-    fn anonymous_target_omits_target_field_from_details() {
-        let target = json!({ "role": "button" });
-        let err = check_target_match("", &target, 2, None).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            "Target (role \"button\") matched 2 elements; expected 1"
-        );
-        assert_eq!(err.details(), json!({ "count": 2 }));
-    }
-
-    #[test]
-    fn role_target_ignores_virtual_ax_nodes_without_backend_dom_node_id() {
-        let root = 10;
-        let virtual_only = vec![json!({
-            "ignored": false,
-            "name": { "value": "Share" }
-        })];
-        let target = json!({ "role": "button", "name": "Share" });
-        let matcher = NameMatch::from_target(&target);
-
-        let none = filter_ax_nodes(Some(&virtual_only), root, &matcher);
-        assert_eq!(none.len(), 0);
-        let not_found = check_target_match("share", &target, none.len() as u64, None).unwrap_err();
-        assert_eq!(not_found.code(), "TARGET_NOT_FOUND");
-
-        let mixed = vec![
-            json!({ "ignored": false, "name": { "value": "Share" } }),
-            json!({ "backendDOMNodeId": 12, "ignored": false, "name": { "value": "Share" } }),
-        ];
-        let matched = filter_ax_nodes(Some(&mixed), root, &matcher);
-        assert_eq!(matched.len(), 1);
-        let resolved = check_target_match(
-            "share",
-            &target,
-            matched.len() as u64,
-            Some("obj-share".into()),
-        )
-        .unwrap();
-        assert_eq!(resolved, "obj-share");
-    }
-
-    #[test]
-    fn supports_role_sets_and_prefix_or_substring_name_matchers() {
-        let root = 1;
-        let target = json!({ "role": ["combobox", "button", "img"], "nameStartsWith": "Fruit" });
-        assert_eq!(
-            target_cdp_roles(&target),
-            vec!["combobox", "button", "image"]
-        );
-        assert_eq!(
-            describe_target(&target),
-            "role [\"combobox\", \"button\", \"img\"], nameStartsWith \"Fruit\""
-        );
-
-        let nodes = vec![
-            json!({ "backendDOMNodeId": 2, "ignored": false, "name": { "value": "Fruit Direct seed" } }),
-            json!({ "backendDOMNodeId": 3, "ignored": false, "name": { "value": "fruit lowercase" } }),
-            json!({ "backendDOMNodeId": 4, "ignored": false, "name": { "value": "Choose Fruit" } }),
-        ];
-        let starts = filter_ax_nodes(Some(&nodes), root, &NameMatch::from_target(&target));
-        assert_eq!(starts.len(), 1);
-        assert_eq!(starts[0]["backendDOMNodeId"], json!(2));
-
-        let contains_target = json!({ "role": ["textbox", "searchbox"], "nameContains": "Fruit" });
-        assert_eq!(
-            describe_target(&contains_target),
-            "role [\"textbox\", \"searchbox\"], nameContains \"Fruit\""
-        );
-        let contains = filter_ax_nodes(
-            Some(&nodes),
-            root,
-            &NameMatch::from_target(&contains_target),
-        );
-        assert_eq!(contains.len(), 2);
+            Err(err) => return Err(err),
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "page_tests.rs"]
+mod tests;

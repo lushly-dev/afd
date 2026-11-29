@@ -64,11 +64,23 @@ function validityTarget(element: Element): Element {
 	return element;
 }
 
+/** True when `element` is anchored to the viewport (fixed-position or top-layer modal). */
+function isViewportAnchored(element: Element): boolean {
+	try {
+		if (element.matches(':modal')) return true;
+	} catch {
+		// Older engines without `:modal` fall through to computed position.
+	}
+	return getComputedStyle(element).position === 'fixed';
+}
+
 /**
  * Host-climb for `layout` (Patterns spec §3.2): walk `el` → enclosing shadow hosts to the nearest
- * custom element host (tag containing `-`); if `el` is not inside a shadow root, evaluate `el`.
+ * custom element host (tag containing `-`); if `el` is not inside a shadow root, or is anchored
+ * to the viewport (e.g. a top-layer modal `<dialog>` whose host is a 0×0 wrapper), evaluate `el`.
  */
 function layoutTarget(element: Element): Element {
+	if (isViewportAnchored(element)) return element;
 	for (
 		let root = element.getRootNode();
 		root instanceof ShadowRoot;
@@ -183,7 +195,8 @@ function checkLayout(
 		};
 	}
 	if (layout.noOverflow !== undefined) {
-		const containerRect = mountRoot?.getBoundingClientRect();
+		const anchored = isViewportAnchored(subject);
+		const containerRect = anchored ? undefined : mountRoot?.getBoundingClientRect();
 		const minLeft = containerRect ? containerRect.left : 0;
 		const maxRight = containerRect ? containerRect.right : innerWidth;
 		const internalOverflow = subject.scrollWidth > subject.clientWidth + 1;

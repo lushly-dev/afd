@@ -1,0 +1,200 @@
+{
+  "pattern": "select",
+  "summary": "Single-choice popup control for picking one option from a short, fixed list.",
+  "status": "stable",
+  "scope": "control",
+  "facets": {
+    "behavior": ["form-associated", "keyboard"],
+    "purpose": ["single-choice"],
+    "structure": ["popup"]
+  },
+  "useWhen": [
+    {
+      "id": "select.use-when",
+      "text": "Use when the user chooses one value from a short, fixed set of options."
+    }
+  ],
+  "avoidWhen": [
+    {
+      "id": "select.avoid-when",
+      "text": "Avoid for free-text entry, multiple selection, or long lists that need search or filtering."
+    }
+  ],
+  "keep": [
+    {
+      "id": "select.named",
+      "text": "Exposes an accessible name and starts collapsed.",
+      "gate": "named"
+    },
+    {
+      "id": "select.opens",
+      "text": "Activating the control opens the popup list.",
+      "gate": "opens-on-click"
+    },
+    {
+      "id": "select.escape",
+      "text": "Escape closes the list and returns focus.",
+      "gate": "escape-closes"
+    },
+    {
+      "id": "select.keyboard",
+      "text": "Arrows and Enter choose, fire change, close and return focus.",
+      "gate": "keyboard-select"
+    },
+    {
+      "id": "select.form",
+      "text": "Submits the chosen value under its form name.",
+      "gate": "form-submits-value"
+    },
+    {
+      "id": "select.disabled",
+      "text": "When disabled, exposes disabled state, stays collapsed and submits nothing.",
+      "gate": "disabled-inert"
+    },
+    {
+      "id": "select.invalid",
+      "text": "Required with no choice fails constraint validation.",
+      "gate": "invalid-validity"
+    },
+    {
+      "id": "select.narrow",
+      "text": "Fits 390 px width without overflow or outer margin.",
+      "gate": "fits-narrow"
+    }
+  ],
+  "customize": [
+    {
+      "id": "select.presentation",
+      "text": "Option order, trigger chrome, icons and descriptions vary by library."
+    }
+  ],
+  "setups": {
+    "default": {
+      "text": "Mount a select labeled \"Size\" with name \"size\" and Small (value \"s\", selected), Medium (value \"m\") and Large (value \"l\") options inside a form.",
+      "targets": {
+        "control": {
+          "role": ["combobox", "button"],
+          "nameStartsWith": "Size"
+        }
+      }
+    },
+    "disabled": {
+      "text": "Mount a disabled select labeled \"Size\" with name \"size\" and Small (value \"s\", selected) and Medium (value \"m\") options inside a form.",
+      "targets": {
+        "control": {
+          "role": ["combobox", "button"],
+          "nameStartsWith": "Size"
+        }
+      }
+    },
+    "invalid": {
+      "text": "Mount a required select labeled \"Size\" with name \"size\", no chosen option, and Small and Medium options inside a form.",
+      "targets": {
+        "control": {
+          "role": ["combobox", "button"],
+          "nameStartsWith": "Size"
+        }
+      }
+    }
+  },
+  "gates": {
+    "named": {
+      "setup": "default",
+      "scenario": [
+        {
+          "id": "check-name",
+          "expect": {
+            "target": "control",
+            "a11y": {
+              "role": ["combobox", "button"],
+              "nameContains": "Size",
+              "expanded": false
+            }
+          }
+        }
+      ]
+    },
+    "opens-on-click": {
+      "setup": "default",
+      "scenario": [
+        { "id": "click-open", "action": { "click": "control" } },
+        { "id": "is-open", "expect": { "target": "control", "a11y": { "expanded": true } } }
+      ]
+    },
+    "escape-closes": {
+      "setup": "default",
+      "scenario": [
+        { "id": "open", "action": { "press": "Enter", "target": "control" } },
+        { "id": "is-open", "expect": { "target": "control", "a11y": { "expanded": true } } },
+        { "id": "esc", "action": { "press": "Escape" } },
+        { "id": "closed", "expect": { "target": "control", "a11y": { "expanded": false } } },
+        { "id": "focus-back", "expect": { "target": "control", "focus": true } }
+      ]
+    },
+    "keyboard-select": {
+      "setup": "default",
+      "scenario": [
+        { "id": "open", "action": { "press": "Enter", "target": "control" } },
+        { "id": "is-open", "expect": { "target": "control", "a11y": { "expanded": true } } },
+        { "id": "next", "action": { "press": "ArrowDown" } },
+        { "id": "commit", "action": { "press": "Enter" } },
+        {
+          "id": "changed",
+          "expect": { "event": "change", "target": "control", "since": "commit" }
+        },
+        { "id": "closed", "expect": { "target": "control", "a11y": { "expanded": false } } },
+        { "id": "focus-back", "expect": { "target": "control", "focus": true } },
+        {
+          "id": "form-updated",
+          "expect": { "target": "control", "form": { "name": "size", "value": "m" } }
+        }
+      ]
+    },
+    "form-submits-value": {
+      "setup": "default",
+      "scenario": [
+        {
+          "id": "initial-form",
+          "expect": { "target": "control", "form": { "name": "size", "value": "s" } }
+        }
+      ]
+    },
+    "disabled-inert": {
+      "setup": "disabled",
+      "scenario": [
+        {
+          "id": "is-disabled",
+          "expect": { "target": "control", "a11y": { "disabled": true, "expanded": false } }
+        },
+        {
+          "id": "no-form-value",
+          "expect": { "target": "control", "form": { "name": "size", "value": null } }
+        }
+      ]
+    },
+    "invalid-validity": {
+      "setup": "invalid",
+      "scenario": [
+        { "id": "not-valid", "expect": { "target": "control", "validity": { "valid": false } } }
+      ]
+    },
+    "fits-narrow": {
+      "setup": "default",
+      "context": {
+        "viewport": { "width": 390, "height": 844 }
+      },
+      "scenario": [
+        {
+          "id": "narrow-layout",
+          "expect": {
+            "target": "control",
+            "layout": {
+              "noOverflow": true,
+              "noOuterMargin": true
+            }
+          }
+        }
+      ]
+    }
+  }
+}

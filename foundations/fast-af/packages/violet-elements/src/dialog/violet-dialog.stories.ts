@@ -405,3 +405,42 @@ export const Open: Story = {
     return result;
   },
 };
+
+function renderPatternModalDialog(initiallyOpen: boolean): HTMLElement {
+  const result = renderDialog({
+    type: "modal",
+    padding: "medium",
+    noCloseButton: false,
+    noBackdrop: false,
+    title: "Confirm action",
+    body: "Review the change before confirming.",
+    showFooter: true,
+  });
+  const trigger = result.querySelector("violet-button");
+  if (trigger) {
+    trigger.textContent = "Open dialog";
+  }
+  const element = result.querySelector("violet-dialog") as VioletDialog;
+  if (initiallyOpen) {
+    element.setAttribute("open", "");
+  }
+  return result;
+}
+
+export const PatternDialogModalClosed: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "dialog.modal", setup: "closed" },
+    },
+  },
+  render: () => renderPatternModalDialog(false),
+};
+
+export const PatternDialogModalOpen: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "dialog.modal", setup: "open" },
+    },
+  },
+  render: () => renderPatternModalDialog(true),
+};

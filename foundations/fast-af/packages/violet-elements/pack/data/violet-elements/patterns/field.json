@@ -1,0 +1,289 @@
+{
+	"avoidWhen": [
+		{
+			"id": "field.avoid-when",
+			"text": "Avoid when the user picks from a small fixed list of known options."
+		}
+	],
+	"customize": [
+		{
+			"id": "field.presentation",
+			"text": "Width, line count, leading/trailing icons and helper layout vary by library."
+		}
+	],
+	"facets": {
+		"behavior": [
+			"form-associated",
+			"validation"
+		],
+		"purpose": [
+			"text-entry"
+		],
+		"structure": [
+			"inline"
+		]
+	},
+	"format": 2,
+	"gates": {
+		"accepts-text": {
+			"scenario": [
+				{
+					"action": {
+						"fill": "control",
+						"value": "grace@example.com"
+					},
+					"id": "type"
+				},
+				{
+					"expect": {
+						"event": "input",
+						"since": "type",
+						"target": "control"
+					},
+					"id": "input-fired"
+				},
+				{
+					"expect": {
+						"form": {
+							"name": "email",
+							"value": "grace@example.com"
+						},
+						"target": "control"
+					},
+					"id": "form-updated"
+				}
+			],
+			"setup": "default"
+		},
+		"disabled-inert": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"disabled": true
+						},
+						"target": "control"
+					},
+					"id": "is-disabled"
+				},
+				{
+					"expect": {
+						"form": {
+							"name": "email",
+							"value": null
+						},
+						"target": "control"
+					},
+					"id": "no-form-value"
+				}
+			],
+			"setup": "disabled"
+		},
+		"fits-narrow": {
+			"context": {
+				"viewport": {
+					"height": 844,
+					"width": 390
+				}
+			},
+			"scenario": [
+				{
+					"expect": {
+						"layout": {
+							"noOuterMargin": true,
+							"noOverflow": true
+						},
+						"target": "control"
+					},
+					"id": "narrow-layout"
+				}
+			],
+			"setup": "default"
+		},
+		"focusable": {
+			"scenario": [
+				{
+					"action": {
+						"focus": "control"
+					},
+					"id": "focus-control"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "control"
+					},
+					"id": "has-focus"
+				}
+			],
+			"setup": "default"
+		},
+		"form-submits-initial": {
+			"scenario": [
+				{
+					"expect": {
+						"form": {
+							"name": "email",
+							"value": "ada@example.com"
+						},
+						"target": "control"
+					},
+					"id": "initial-form"
+				}
+			],
+			"setup": "default"
+		},
+		"invalid-aria": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"invalid": true,
+							"role": [
+								"textbox",
+								"searchbox"
+							]
+						},
+						"target": "control"
+					},
+					"id": "is-invalid"
+				}
+			],
+			"setup": "invalid"
+		},
+		"invalid-validity": {
+			"scenario": [
+				{
+					"expect": {
+						"target": "control",
+						"validity": {
+							"valid": false
+						}
+					},
+					"id": "not-valid"
+				}
+			],
+			"setup": "invalid"
+		},
+		"named": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"name": "Email",
+							"role": [
+								"textbox",
+								"searchbox"
+							]
+						},
+						"target": "control"
+					},
+					"id": "check-name"
+				}
+			],
+			"setup": "default"
+		}
+	},
+	"implementations": [
+		{
+			"kind": "component",
+			"linkage": "instance",
+			"tag": "violet-text-area"
+		},
+		{
+			"kind": "component",
+			"linkage": "instance",
+			"tag": "violet-text-field"
+		}
+	],
+	"keep": [
+		{
+			"gate": "named",
+			"id": "field.named",
+			"text": "Exposes a textbox role with its accessible name."
+		},
+		{
+			"gate": "form-submits-initial",
+			"id": "field.form",
+			"text": "Submits its value under its form name."
+		},
+		{
+			"gate": "focusable",
+			"id": "field.focusable",
+			"text": "Editable control receives keyboard focus."
+		},
+		{
+			"gate": "accepts-text",
+			"id": "field.edits",
+			"text": "Typing dispatches input and updates the submitted form value."
+		},
+		{
+			"gate": "disabled-inert",
+			"id": "field.disabled",
+			"text": "When disabled, exposes disabled state and submits nothing."
+		},
+		{
+			"gate": "invalid-aria",
+			"id": "field.invalid-a11y",
+			"text": "Invalid state exposes aria-invalid on the textbox."
+		},
+		{
+			"gate": "invalid-validity",
+			"id": "field.invalid-form",
+			"text": "Required empty or invalid fails constraint validation."
+		},
+		{
+			"gate": "fits-narrow",
+			"id": "field.narrow",
+			"text": "Fits 390 px width without overflow or outer margin."
+		}
+	],
+	"pattern": "field",
+	"scope": "control",
+	"setups": {
+		"default": {
+			"targets": {
+				"control": {
+					"name": "Email",
+					"role": [
+						"textbox",
+						"searchbox"
+					]
+				}
+			},
+			"text": "Mount a text entry field labeled \"Email\" with name \"email\" and initial value \"ada@example.com\" inside a form."
+		},
+		"disabled": {
+			"targets": {
+				"control": {
+					"name": "Email",
+					"role": [
+						"textbox",
+						"searchbox"
+					]
+				}
+			},
+			"text": "Mount a disabled text entry field labeled \"Email\" with name \"email\" and value \"ada@example.com\" inside a form."
+		},
+		"invalid": {
+			"targets": {
+				"control": {
+					"name": "Email",
+					"role": [
+						"textbox",
+						"searchbox"
+					]
+				}
+			},
+			"text": "Mount a required, invalid empty text entry field labeled \"Email\" with name \"email\" and an error message inside a form."
+		}
+	},
+	"status": "stable",
+	"summary": "Labeled text entry control with form participation and validation state.",
+	"useWhen": [
+		{
+			"id": "field.use-when",
+			"text": "Use when the user enters free-form single-line or multi-line text inside or outside a form."
+		}
+	]
+}

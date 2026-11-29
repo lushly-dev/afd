@@ -22,12 +22,7 @@
 			{
 				"basis": "authored",
 				"id": "select.focus",
-				"text": "Opening moves focus into the list, where arrow keys, Home and End move the highlight and Enter or Space chooses. Escape and choosing return focus to the trigger."
-			},
-			{
-				"basis": "authored",
-				"id": "select.error",
-				"text": "While invalid, the rendered error message replaces the supporting text and is linked to the trigger as its description."
+				"text": "In the open list, Home and End move the highlight to the first or last option and Space also chooses an option."
 			}
 		]
 	},
@@ -182,11 +177,56 @@
 			"basis": "observed",
 			"from": "components-select--invalid",
 			"html": "<div style=\"min-block-size: 16rem; padding-block-end: 9rem; box-sizing: border-box;\"><form><violet-select error-text=\"Please choose a propagation path.\" invalid label=\"Propagation path\" name=\"propagation-path\" placeholder=\"Select a path\" required supporting-text=\"Choose the default path for this crop plan.\" value=\"direct\"><violet-option aria-selected=\"false\" id=\"violet-option-1\" label role=\"option\" value=\"broadcast\">Broadcast sowing<span slot=\"description\">Quick coverage for open beds.</span></violet-option><violet-option active aria-selected=\"true\" id=\"violet-option-2\" label role=\"option\" selected value=\"direct\">Direct seed<span slot=\"description\">Most common field workflow.</span></violet-option><violet-option aria-selected=\"false\" id=\"violet-option-3\" label role=\"option\" value=\"transplant\">Tray transplant<span slot=\"description\">Best for controlled starts.</span></violet-option><violet-option aria-disabled=\"true\" aria-selected=\"false\" disabled id=\"violet-option-4\" label role=\"option\" value=\"hydroponic\">Hydroponic<span slot=\"description\">Unavailable for this field.</span></violet-option></violet-select></form></div>"
+		},
+		{
+			"basis": "observed",
+			"from": "components-select--pattern-select-default",
+			"html": "<form><violet-select error-text label=\"Size\" name=\"size\" placeholder=\"Choose a size\" supporting-text value=\"s\"><violet-option active aria-selected=\"true\" id=\"violet-option-1\" label role=\"option\" selected value=\"s\">Small</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-2\" label role=\"option\" value=\"m\">Medium</violet-option><violet-option aria-selected=\"false\" id=\"violet-option-3\" label role=\"option\" value=\"l\">Large</violet-option></violet-select></form>"
 		}
 	],
 	"format": 2,
 	"gaps": [],
 	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "select.named"
+				},
+				{
+					"basis": "verified",
+					"id": "select.opens"
+				},
+				{
+					"basis": "verified",
+					"id": "select.escape"
+				},
+				{
+					"basis": "verified",
+					"id": "select.keyboard"
+				},
+				{
+					"basis": "verified",
+					"id": "select.form"
+				},
+				{
+					"basis": "verified",
+					"id": "select.disabled"
+				},
+				{
+					"basis": "verified",
+					"id": "select.invalid"
+				},
+				{
+					"basis": "verified",
+					"id": "select.narrow"
+				}
+			],
+			"library": "violet-elements",
+			"pattern": "select"
+		}
+	],
 	"rules": [
 		"a11y.managed",
 		"field.label",
@@ -233,7 +273,7 @@
 		{
 			"basis": "authored",
 			"id": "select.open",
-			"text": "It opens on click, Enter, Space or the arrow keys, from the open attribute, or with show(); it closes on choice, Escape, an outside press or focus leaving. No event reports opening or closing."
+			"text": "Opens on click, Enter, Space or arrows, from the open attribute, or with show(); closes on choice, Escape, an outside press or focus leaving. No event reports opening or closing."
 		},
 		{
 			"basis": "authored",

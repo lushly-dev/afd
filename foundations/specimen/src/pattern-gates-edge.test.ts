@@ -544,4 +544,204 @@ export const Plain = { render: () => document.createElement('example-select') };
 			await bench.close();
 		}
 	}, 60_000);
+
+	it('resolves modal <dialog> AX targets inside shadow roots, retries late mounts, and checks modal layout against the viewport', async () => {
+		const dir = join(root, 'modal-dialog');
+		await mkdir(join(dir, 'specimens', 'patterns', 'dialog.modal'), { recursive: true });
+		const modalPattern: PatternFile = {
+			pattern: 'dialog.modal',
+			summary: 'Modal dialog.',
+			status: 'stable',
+			scope: 'control',
+			setups: {
+				open: {
+					text: 'Open modal dialog with Confirm action and outside button.',
+					targets: {
+						dialog: { role: 'dialog', name: 'Confirm action' },
+						confirm: { role: 'button', name: 'Confirm' },
+						outside: { role: 'button', name: 'Outside' },
+					},
+				},
+			},
+			keep: [
+				{ id: 'dialog-modal.inside', text: 'Inside button resolves.', gate: 'inside-button' },
+				{ id: 'dialog-modal.outside', text: 'Outside button is inert.', gate: 'outside-inert' },
+				{ id: 'dialog-modal.layout', text: 'Dialog fits narrow viewport.', gate: 'fits-narrow' },
+			],
+			gates: {
+				'inside-button': {
+					setup: 'open',
+					scenario: [
+						{ id: 'check-confirm', expect: { target: 'confirm', a11y: { role: 'button' } } },
+					],
+				},
+				'outside-inert': {
+					setup: 'open',
+					scenario: [
+						{
+							id: 'check-outside',
+							expect: { target: 'outside', a11y: { role: 'button' }, timeoutMs: 120 },
+						},
+					],
+				},
+				'fits-narrow': {
+					setup: 'open',
+					context: { viewport: { width: 390, height: 844 } },
+					scenario: [
+						{
+							id: 'check-layout',
+							expect: {
+								target: 'dialog',
+								layout: { minWidth: 200, minHeight: 80, noOverflow: true },
+							},
+						},
+					],
+				},
+			},
+		};
+		await writeFile(
+			join(dir, 'specimens', 'patterns', 'dialog.modal', 'pattern.json'),
+			JSON.stringify(modalPattern, null, '\t')
+		);
+		await writeFile(
+			join(dir, 'manifest.json'),
+			JSON.stringify({
+				schemaVersion: '1.0.0',
+				modules: [
+					{
+						kind: 'javascript-module',
+						path: 'specimens.js',
+						declarations: [
+							{
+								kind: 'class',
+								name: 'ExampleModalDialog',
+								tagName: 'example-modal-dialog',
+								customElement: true,
+							},
+						],
+					},
+				],
+			})
+		);
+		await writeFile(
+			join(dir, 'specimens.js'),
+			`if (!customElements.get('example-modal-dialog')) {
+	class ExampleModalDialog extends HTMLElement {
+		constructor() {
+			super();
+			this.attachShadow({ mode: 'open' });
+		}
+		connectedCallback() {
+			const width = this.getAttribute('dialog-width') || '300px';
+			const delay = Number(this.getAttribute('delay-ms') || '0');
+			this.shadowRoot.innerHTML = \`
+				<style>
+					:host { display: inline; }
+					dialog { box-sizing: border-box; width: \${width}; max-width: none; min-height: 120px; padding: 16px; border: 1px solid #333; }
+				</style>
+				<dialog aria-label="Confirm action">
+					<button type="button">Confirm</button>
+				</dialog>
+			\`;
+			const dlg = this.shadowRoot.querySelector('dialog');
+			if (delay > 0) {
+				setTimeout(() => dlg.showModal(), delay);
+			} else {
+				dlg.showModal();
+			}
+		}
+	}
+	customElements.define('example-modal-dialog', ExampleModalDialog);
+}
+const wrap = (attrs) => {
+	const box = document.createElement('div');
+	box.innerHTML = \`<button type="button">Outside</button><example-modal-dialog \${attrs}></example-modal-dialog>\`;
+	return box;
+};
+export const FittingDialog = { render: () => wrap('dialog-width="300px"') };
+export const LateMountDialog = { render: () => wrap('dialog-width="300px" delay-ms="80"') };
+export const OverflowDialog = { render: () => wrap('dialog-width="500px"') };
+`
+		);
+		await writeFile(
+			join(dir, 'specimen.config.json'),
+			JSON.stringify(
+				{
+					manifest: './manifest.json',
+					specimens: [
+						{
+							id: 'fitting-dialog',
+							title: 'Dialog/Fitting',
+							module: './specimens.js',
+							exportName: 'FittingDialog',
+							component: 'example-modal-dialog',
+							patternSetup: { pattern: 'dialog.modal', setup: 'open' },
+						},
+						{
+							id: 'late-dialog',
+							title: 'Dialog/Late',
+							module: './specimens.js',
+							exportName: 'LateMountDialog',
+							component: 'example-modal-dialog',
+							patternSetup: { pattern: 'dialog.modal', setup: 'open' },
+						},
+						{
+							id: 'overflow-dialog',
+							title: 'Dialog/Overflow',
+							module: './specimens.js',
+							exportName: 'OverflowDialog',
+							component: 'example-modal-dialog',
+							patternSetup: { pattern: 'dialog.modal', setup: 'open' },
+						},
+					],
+				},
+				null,
+				'\t'
+			)
+		);
+
+		const bench = await createSpecimenBench({ root: dir });
+		try {
+			// Inside button resolves through getFullAXTree fallback scoped to #specimen-root.
+			const inside = gateRunSchema.parse(
+				await bench.run({ id: 'fitting-dialog--gate--inside-button', capture: 'none' })
+			);
+			expect(inside.outcome.status).toBe('passed');
+
+			// Outside sibling button is inert while the modal <dialog> is open -> TARGET_NOT_FOUND.
+			const outside = gateRunSchema.parse(
+				await bench.run({ id: 'fitting-dialog--gate--outside-inert', capture: 'none' })
+			);
+			expect(outside.outcome.status).toBe('failed');
+			expect(outside.outcome.failures[0]).toMatchObject({
+				stepId: 'check-outside',
+				code: 'TARGET_NOT_FOUND',
+			});
+
+			// Late-mounted modal dialog resolves via target_until polling.
+			const late = gateRunSchema.parse(
+				await bench.run({ id: 'late-dialog--gate--inside-button', capture: 'none' })
+			);
+			expect(late.outcome.status).toBe('passed');
+
+			// layoutTarget measures the top-layer <dialog> itself (not the 0x0 inline host):
+			// 300px fits in 390px viewport and meets minWidth: 200, minHeight: 80.
+			const fits = gateRunSchema.parse(
+				await bench.run({ id: 'fitting-dialog--gate--fits-narrow', capture: 'none' })
+			);
+			expect(fits.outcome.status).toBe('passed');
+
+			// 500px <dialog> overflows the 390px viewport and MUST fail noOverflow.
+			const overflow = gateRunSchema.parse(
+				await bench.run({ id: 'overflow-dialog--gate--fits-narrow', capture: 'none' })
+			);
+			expect(overflow.outcome.status).toBe('failed');
+			expect(overflow.outcome.failures[0]).toMatchObject({
+				stepId: 'check-layout',
+				kind: 'layout',
+			});
+		} finally {
+			await bench.close();
+		}
+	}, 60_000);
 });

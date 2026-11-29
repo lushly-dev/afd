@@ -1,0 +1,350 @@
+{
+	"avoidWhen": [
+		{
+			"id": "select.avoid-when",
+			"text": "Avoid for free-text entry, multiple selection, or long lists that need search or filtering."
+		}
+	],
+	"customize": [
+		{
+			"id": "select.presentation",
+			"text": "Option order, trigger chrome, icons and descriptions vary by library."
+		}
+	],
+	"facets": {
+		"behavior": [
+			"form-associated",
+			"keyboard"
+		],
+		"purpose": [
+			"single-choice"
+		],
+		"structure": [
+			"popup"
+		]
+	},
+	"format": 2,
+	"gates": {
+		"disabled-inert": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"disabled": true,
+							"expanded": false
+						},
+						"target": "control"
+					},
+					"id": "is-disabled"
+				},
+				{
+					"expect": {
+						"form": {
+							"name": "size",
+							"value": null
+						},
+						"target": "control"
+					},
+					"id": "no-form-value"
+				}
+			],
+			"setup": "disabled"
+		},
+		"escape-closes": {
+			"scenario": [
+				{
+					"action": {
+						"press": "Enter",
+						"target": "control"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"expanded": true
+						},
+						"target": "control"
+					},
+					"id": "is-open"
+				},
+				{
+					"action": {
+						"press": "Escape"
+					},
+					"id": "esc"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"expanded": false
+						},
+						"target": "control"
+					},
+					"id": "closed"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "control"
+					},
+					"id": "focus-back"
+				}
+			],
+			"setup": "default"
+		},
+		"fits-narrow": {
+			"context": {
+				"viewport": {
+					"height": 844,
+					"width": 390
+				}
+			},
+			"scenario": [
+				{
+					"expect": {
+						"layout": {
+							"noOuterMargin": true,
+							"noOverflow": true
+						},
+						"target": "control"
+					},
+					"id": "narrow-layout"
+				}
+			],
+			"setup": "default"
+		},
+		"form-submits-value": {
+			"scenario": [
+				{
+					"expect": {
+						"form": {
+							"name": "size",
+							"value": "s"
+						},
+						"target": "control"
+					},
+					"id": "initial-form"
+				}
+			],
+			"setup": "default"
+		},
+		"invalid-validity": {
+			"scenario": [
+				{
+					"expect": {
+						"target": "control",
+						"validity": {
+							"valid": false
+						}
+					},
+					"id": "not-valid"
+				}
+			],
+			"setup": "invalid"
+		},
+		"keyboard-select": {
+			"scenario": [
+				{
+					"action": {
+						"press": "Enter",
+						"target": "control"
+					},
+					"id": "open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"expanded": true
+						},
+						"target": "control"
+					},
+					"id": "is-open"
+				},
+				{
+					"action": {
+						"press": "ArrowDown"
+					},
+					"id": "next"
+				},
+				{
+					"action": {
+						"press": "Enter"
+					},
+					"id": "commit"
+				},
+				{
+					"expect": {
+						"event": "change",
+						"since": "commit",
+						"target": "control"
+					},
+					"id": "changed"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"expanded": false
+						},
+						"target": "control"
+					},
+					"id": "closed"
+				},
+				{
+					"expect": {
+						"focus": true,
+						"target": "control"
+					},
+					"id": "focus-back"
+				},
+				{
+					"expect": {
+						"form": {
+							"name": "size",
+							"value": "m"
+						},
+						"target": "control"
+					},
+					"id": "form-updated"
+				}
+			],
+			"setup": "default"
+		},
+		"named": {
+			"scenario": [
+				{
+					"expect": {
+						"a11y": {
+							"expanded": false,
+							"nameContains": "Size",
+							"role": [
+								"combobox",
+								"button"
+							]
+						},
+						"target": "control"
+					},
+					"id": "check-name"
+				}
+			],
+			"setup": "default"
+		},
+		"opens-on-click": {
+			"scenario": [
+				{
+					"action": {
+						"click": "control"
+					},
+					"id": "click-open"
+				},
+				{
+					"expect": {
+						"a11y": {
+							"expanded": true
+						},
+						"target": "control"
+					},
+					"id": "is-open"
+				}
+			],
+			"setup": "default"
+		}
+	},
+	"implementations": [
+		{
+			"kind": "component",
+			"linkage": "instance",
+			"tag": "violet-select"
+		}
+	],
+	"keep": [
+		{
+			"gate": "named",
+			"id": "select.named",
+			"text": "Exposes an accessible name and starts collapsed."
+		},
+		{
+			"gate": "opens-on-click",
+			"id": "select.opens",
+			"text": "Activating the control opens the popup list."
+		},
+		{
+			"gate": "escape-closes",
+			"id": "select.escape",
+			"text": "Escape closes the list and returns focus."
+		},
+		{
+			"gate": "keyboard-select",
+			"id": "select.keyboard",
+			"text": "Arrows and Enter choose, fire change, close and return focus."
+		},
+		{
+			"gate": "form-submits-value",
+			"id": "select.form",
+			"text": "Submits the chosen value under its form name."
+		},
+		{
+			"gate": "disabled-inert",
+			"id": "select.disabled",
+			"text": "When disabled, exposes disabled state, stays collapsed and submits nothing."
+		},
+		{
+			"gate": "invalid-validity",
+			"id": "select.invalid",
+			"text": "Required with no choice fails constraint validation."
+		},
+		{
+			"gate": "fits-narrow",
+			"id": "select.narrow",
+			"text": "Fits 390 px width without overflow or outer margin."
+		}
+	],
+	"pattern": "select",
+	"scope": "control",
+	"setups": {
+		"default": {
+			"targets": {
+				"control": {
+					"nameStartsWith": "Size",
+					"role": [
+						"combobox",
+						"button"
+					]
+				}
+			},
+			"text": "Mount a select labeled \"Size\" with name \"size\" and Small (value \"s\", selected), Medium (value \"m\") and Large (value \"l\") options inside a form."
+		},
+		"disabled": {
+			"targets": {
+				"control": {
+					"nameStartsWith": "Size",
+					"role": [
+						"combobox",
+						"button"
+					]
+				}
+			},
+			"text": "Mount a disabled select labeled \"Size\" with name \"size\" and Small (value \"s\", selected) and Medium (value \"m\") options inside a form."
+		},
+		"invalid": {
+			"targets": {
+				"control": {
+					"nameStartsWith": "Size",
+					"role": [
+						"combobox",
+						"button"
+					]
+				}
+			},
+			"text": "Mount a required select labeled \"Size\" with name \"size\", no chosen option, and Small and Medium options inside a form."
+		}
+	},
+	"status": "stable",
+	"summary": "Single-choice popup control for picking one option from a short, fixed list.",
+	"useWhen": [
+		{
+			"id": "select.use-when",
+			"text": "Use when the user chooses one value from a short, fixed set of options."
+		}
+	]
+}

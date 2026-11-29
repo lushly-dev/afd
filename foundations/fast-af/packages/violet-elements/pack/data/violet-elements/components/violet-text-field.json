@@ -354,6 +354,46 @@
 		}
 	],
 	"import": "@lushly-dev/violet-elements",
+	"patterns": [
+		{
+			"keep": [
+				{
+					"basis": "verified",
+					"id": "field.named"
+				},
+				{
+					"basis": "verified",
+					"id": "field.form"
+				},
+				{
+					"basis": "verified",
+					"id": "field.focusable"
+				},
+				{
+					"basis": "verified",
+					"id": "field.edits"
+				},
+				{
+					"basis": "verified",
+					"id": "field.disabled"
+				},
+				{
+					"basis": "verified",
+					"id": "field.invalid-a11y"
+				},
+				{
+					"basis": "verified",
+					"id": "field.invalid-form"
+				},
+				{
+					"basis": "verified",
+					"id": "field.narrow"
+				}
+			],
+			"library": "violet-elements",
+			"pattern": "field"
+		}
+	],
 	"rules": [
 		"event.input-once",
 		"field.aria-label",

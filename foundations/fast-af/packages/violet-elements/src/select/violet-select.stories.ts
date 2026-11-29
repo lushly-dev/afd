@@ -268,3 +268,59 @@ export const GroupedOptions: Story = {
     });
   },
 };
+
+function renderPatternSelect(options: {
+  disabled?: boolean;
+  required?: boolean;
+  invalid?: boolean;
+  value?: string;
+}): HTMLElement {
+  const form = document.createElement("form");
+  const select = document.createElement("violet-select") as VioletSelect;
+  select.label = "Size";
+  select.name = "size";
+  select.placeholder = "Choose a size";
+  select.disabled = Boolean(options.disabled);
+  select.required = Boolean(options.required);
+  select.invalid = Boolean(options.invalid);
+  if (options.invalid) {
+    select.errorText = "Please choose a size.";
+  }
+  if (options.value !== undefined) {
+    select.value = options.value;
+  }
+  select.append(
+    createOption("Small", "s"),
+    createOption("Medium", "m"),
+    createOption("Large", "l"),
+  );
+  form.append(select);
+  return form;
+}
+
+export const PatternSelectDefault: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "select", setup: "default" },
+    },
+  },
+  render: () => renderPatternSelect({ value: "s" }),
+};
+
+export const PatternSelectDisabled: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "select", setup: "disabled" },
+    },
+  },
+  render: () => renderPatternSelect({ value: "s", disabled: true }),
+};
+
+export const PatternSelectInvalid: Story = {
+  parameters: {
+    specimen: {
+      patternSetup: { pattern: "select", setup: "invalid" },
+    },
+  },
+  render: () => renderPatternSelect({ required: true }),
+};
