@@ -15,7 +15,7 @@ npm install @lushly-dev/specimen@preview zod
 npx playwright@<version> install --only-shell chromium
 ```
 
-npm installs the prebuilt native host for your system with it: Linux on glibc (x64 and arm64) or macOS (arm64 and x64). Windows x64 is supported in this checkout; build its host from source until the maintainer first releases `@lushly-dev/specimen-host-win32-x64`. Specimen renders in Chromium's headless shell, so install the one its Playwright names. Specimen pins Playwright to one release (1.64.1), because the host mirrors that release's Chromium switches and finds the shell through its browser registry; a project that overrides it to another release fails at the first render, naming both versions. The first render that cannot find the shell says which version to install.
+npm installs the prebuilt native host for your system with it: Linux on glibc (x64 and arm64) or macOS (arm64 and x64). Windows x64 is supported in this checkout; build its host from source until the maintainer first releases `@lushly-dev/specimen-host-win32-x64`. Specimen renders in Chromium's headless shell, so install the one its Playwright names. Specimen pins Playwright to one release (1.65.1), because the host mirrors that release's Chromium switches and finds the shell through its browser registry; a project that overrides it to another release fails at the first render, naming both versions. The first render that cannot find the shell says which version to install.
 
 Listing, rendering, comparing and every AFD command but `specimen-build` need nothing more. Two parts of Specimen use packages it declares as optional peers, so a project installs them only when it uses that part, at the ranges Specimen's manifest states:
 
@@ -510,7 +510,7 @@ The static preview applies the theme attribute, CSS `color-scheme` (`light` for 
 
 ## Native host
 
-Rendering runs in `specimen-host`, a Rust binary in [`host/`](host). It bundles the bench page and each case with Rolldown, serves every bundle generation from memory on 127.0.0.1 (each render under its own path, so the source digest names exactly the files that render loaded), and drives Chromium's headless shell over CDP through `--remote-debugging-pipe`. Pages get the environment Playwright 1.64 gives them: the same launch switches, default font families and context emulation. A changed source file rebuilds the bundle before the next render.
+Rendering runs in `specimen-host`, a Rust binary in [`host/`](host). It bundles the bench page and each case with Rolldown, serves every bundle generation from memory on 127.0.0.1 (each render under its own path, so the source digest names exactly the files that render loaded), and drives Chromium's headless shell over CDP through `--remote-debugging-pipe`. Pages get the environment Playwright 1.65 gives them: the same launch switches, default font families and context emulation. A changed source file rebuilds the bundle before the next render.
 
 Two things differ from Playwright's defaults:
 

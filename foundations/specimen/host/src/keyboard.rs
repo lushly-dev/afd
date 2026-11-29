@@ -1,7 +1,7 @@
 //! The real keyboard a retained play reaches through `vitest/browser`'s `userEvent.keyboard`.
 //! The text is read as testing-library's key syntax, as Vitest reads it, and each key is sent as
 //! Playwright's keyboard sends it, so the page gets trusted events and real focus navigation.
-//! The layout, key descriptions and macOS editing commands are Playwright 1.64's, from
+//! The layout, key descriptions and macOS editing commands are Playwright 1.65's, from
 //! `keyboard_data.json`; `host.test.ts` fails when the pinned release moves without them.
 
 use crate::page::Page;

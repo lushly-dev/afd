@@ -1,6 +1,6 @@
 //! One page's CDP session: its environment, scenario targets and actions with Playwright's
 //! actionability checks, and evaluation. The checks, fill and retry intervals are
-//! Playwright 1.64's; `host.test.ts` fails when the pinned release moves without them.
+//! Playwright 1.65's; `host.test.ts` fails when the pinned release moves without them.
 
 use crate::a11y_expect::check_a11y_node;
 use crate::aria;
@@ -53,7 +53,9 @@ pub struct Viewport {
 }
 
 pub const FRAME: &str = "new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))";
-/// Helpers from Playwright's injected script, prefixed to the functions run on a target.
+/// Helpers from Playwright's injected script, prefixed to the functions run on a target. Two
+/// are Specimen's: the follow-label list adds `[role=switch]`, a labelled control like the
+/// checkbox and radio roles it lists, and `delegated` fills a `delegatesFocus` host's control.
 const HELPERS: &str = r#"
     const tagName = (element) => typeof element.tagName === 'string' ? element.tagName.toUpperCase() : '';
     const parentOrHost = (element) => element.parentElement || (element.parentNode && element.parentNode.nodeType === 11 && element.parentNode.host) || null;
@@ -63,7 +65,7 @@ const HELPERS: &str = r#"
         if (behavior === 'none') return element;
         if (!element.matches('input, textarea, select') && !element.isContentEditable)
             element = element.closest('button, [role=button], [role=checkbox], [role=radio]') || element;
-        if (behavior === 'follow-label' && !element.matches('a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]') && !element.isContentEditable) {
+        if (behavior === 'follow-label' && !element.matches('a, input, textarea, button, select, option, optgroup, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]') && !element.isContentEditable) {
             const label = element.closest('label');
             if (label && label.control) element = label.control;
         }
@@ -112,9 +114,19 @@ const HELPERS: &str = r#"
     const readonlyRoles = ['checkbox', 'combobox', 'grid', 'gridcell', 'listbox', 'radiogroup', 'slider', 'spinbutton', 'textbox', 'columnheader', 'rowheader', 'searchbox', 'switch', 'treegrid'];
     const readonly = (element, role) => {
         if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tagName(element))) return element.hasAttribute('readonly');
-        if (readonlyRoles.includes(role)) return element.getAttribute('aria-readonly') === 'true';
+        if (readonlyRoles.includes(role)) return (element.getAttribute('aria-readonly') || '').toLowerCase() === 'true';
         if (element.isContentEditable) return false;
         return 'error';
+    };
+    const inert = (element) => {
+        for (let node = element; node; node = parentOrHost(node)) if (node.hasAttribute('inert')) return true;
+        return false;
+    };
+    // The control a fill of a `delegatesFocus` host reaches inside its shadow root.
+    const delegated = (element) => {
+        if (tagName(element) === 'INPUT' || tagName(element) === 'TEXTAREA' || element.isContentEditable) return element;
+        if (!element.shadowRoot || !element.shadowRoot.delegatesFocus) return element;
+        return element.shadowRoot.querySelector('input, textarea, [contenteditable]') || element;
     };
 "#;
 /// Returns the element Playwright checks `enabled` and `editable` on.
@@ -136,6 +148,8 @@ const STATES: &str = r#"async function (states, role) {
         if (!element || !element.isConnected) throw new Error('Element is not attached to the DOM');
         if (state === 'visible' && !visible(element)) return 'visible';
         if (state === 'enabled' && disabled(element, role)) return 'enabled';
+        // A fill waits on the control it changes, which may be inside a host's shadow root.
+        if (state === 'non-inert' && inert(states.includes('editable') ? delegated(element) : element)) return 'non-inert';
         if (state === 'editable') {
             const value = readonly(element, role);
             if (value === 'error') throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
@@ -177,16 +191,7 @@ const FILL: &str = r#"function (value) {
     HELPERS;
     let element = retarget(this, 'follow-label');
     if (!element) throw new Error('Element is not attached to the DOM');
-    if (
-        tagName(element) !== 'INPUT' &&
-        tagName(element) !== 'TEXTAREA' &&
-        !element.isContentEditable &&
-        element.shadowRoot &&
-        element.shadowRoot.delegatesFocus
-    ) {
-        const inner = element.shadowRoot.querySelector('input, textarea, [contenteditable]');
-        if (inner) element = inner;
-    }
+    element = delegated(element);
     if (tagName(element) === 'INPUT') {
         const type = element.type.toLowerCase();
         const set = ['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week'];
@@ -196,12 +201,10 @@ const FILL: &str = r#"function (value) {
             value = value.trim();
             if (Number.isNaN(Number(value))) throw new Error('Cannot type text into input[type=number]');
         }
-        if (type === 'color') value = value.toLowerCase();
         if (set.includes(type)) {
             value = value.trim();
             element.focus();
             element.value = value;
-            if (element.value !== value) throw new Error('Malformed value');
             element.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
             element.dispatchEvent(new Event('change', { bubbles: true }));
             return 'done';
@@ -217,12 +220,14 @@ const FILL: &str = r#"function (value) {
         return 'needsinput';
     }
     if (!element.isContentEditable) throw new Error('Element is not an <input>, <textarea> or [contenteditable] element');
+    let focusTarget = element;
+    while (focusTarget.isContentEditable && focusTarget.parentElement?.isContentEditable) focusTarget = focusTarget.parentElement;
+    focusTarget.focus();
     const range = document.createRange();
     range.selectNodeContents(element);
     const selection = getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    element.focus();
     return 'needsinput';
 }"#;
 /// Playwright's retry intervals for actionability.
@@ -510,9 +515,9 @@ impl Page<'_> {
         kind: &str,
     ) -> Result<(String, Option<(f64, f64)>)> {
         let states: &[&str] = match kind {
-            "click" => &["visible", "enabled", "stable"],
+            "click" => &["visible", "enabled", "stable", "non-inert"],
             "hover" => &["visible", "stable"],
-            _ => &["visible", "enabled", "editable"],
+            _ => &["visible", "enabled", "editable", "non-inert"],
         };
         let mut object = self.target(name, target).await?;
         for attempt in 0.. {
@@ -963,6 +968,17 @@ pub async fn prepare(page: &Page<'_>, context: &Value) -> Result<Viewport> {
             .map(|(method, params)| page.send(method, params.clone())),
     )
     .await?;
+    // Playwright 1.65 gives a page's dedicated workers its user agent override too, so a
+    // worker's `navigator.language` is the context's locale.
+    page.cdp
+        .attach_workers(
+            &page.session,
+            vec![(
+                "Emulation.setUserAgentOverride".into(),
+                json!({ "userAgent": "", "acceptLanguage": locale }),
+            )],
+        )
+        .await?;
     emulate(page, context).await
 }
 

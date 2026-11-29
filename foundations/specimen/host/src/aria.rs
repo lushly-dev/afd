@@ -1,6 +1,6 @@
 //! The ARIA snapshot of the mount root from Chromium's own accessibility tree
 //! (`Accessibility.getFullAXTree`), written in the indented YAML form of Playwright's ARIA
-//! snapshots: `- role "name" [state]`, with text as `- text:` lines, as Playwright 1.64 writes
+//! snapshots: `- role "name" [state]`, with text as `- text:` lines, as Playwright 1.65 writes
 //! them; `host.test.ts` fails when the pinned release moves without this file.
 //!
 //! Ignored nodes, `generic`, `none` and `presentation` nodes and Chromium's internal roles
@@ -304,7 +304,14 @@ fn needs_quotes(text: &str) -> bool {
         || js_numeric(text)
         || matches!(
             text.to_lowercase().as_str(),
-            "y" | "n" | "yes" | "no" | "true" | "false" | "on" | "off" | "null"
+            "y" | "n" | "yes" | "no" | "true" | "false" | "on" | "off" | "null" | "~"
+        )
+        || matches!(
+            text.strip_prefix(['+', '-'])
+                .unwrap_or(text)
+                .to_lowercase()
+                .as_str(),
+            ".inf" | ".nan"
         )
 }
 
@@ -722,6 +729,13 @@ mod tests {
         assert_eq!(scalar("a: b"), "\"a: b\"");
         assert_eq!(scalar("a\tb #c"), "\"a\\tb #c\"");
         assert_eq!(scalar("x\u{85}"), "\"x\\x85\"");
+        // Playwright 1.65 quotes YAML's null and its infinities and not-a-number too.
+        for text in ["~", ".inf", "+.INF", "-.Inf", ".NaN", "+.nan"] {
+            assert!(scalar(text).starts_with('"'), "{text}");
+        }
+        for text in ["~a", "inf", ".info", "nan"] {
+            assert_eq!(scalar(text), text);
+        }
     }
 
     #[test]

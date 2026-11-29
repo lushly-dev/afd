@@ -31,8 +31,8 @@ ARG NODE_SHA256_AMD64=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f814
 ARG NODE_SHA256_ARM64=89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd
 # pnpm: the root package.json's `packageManager` field.
 ARG PNPM_VERSION=12.22.0
-# Playwright: the one version in pnpm-lock.yaml (`playwright@1.64.1`, `@playwright/test@1.64.1`).
-ARG PLAYWRIGHT_VERSION=1.64.1
+# Playwright: the one version in pnpm-lock.yaml (`playwright@1.65.1`, `@playwright/test@1.65.1`).
+ARG PLAYWRIGHT_VERSION=1.65.1
 # Rust: every rust-toolchain.toml in the repository pins channel 1.100.0 with clippy and
 # rustfmt on the minimal profile; endpoints/umbel/rust-toolchain.toml adds wasm32-wasip2.
 # MSRV 1.97 (umbel.yml) and nightly (rust.yml) are remote-only legs of `pnpm verify`, so the

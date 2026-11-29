@@ -395,3 +395,112 @@ export const DeclarativeClosed = {
 		return element;
 	},
 } satisfies SpecimenDefinition;
+
+class DelegatedColor extends HTMLElement {
+	constructor() {
+		super();
+		const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+		root.innerHTML = '<div inert><input type="color" aria-label="Colour"></div>';
+	}
+}
+customElements.define('specimen-delegated-color', DelegatedColor);
+
+/**
+ * Playwright 1.65's fill (#901). Each control starts inert or read-only and is released 300 ms
+ * after the fill before it, so a fill that waits records `false` for the state when its input arrives. The
+ * nested editor records the element that has focus, and a malformed date fills as empty.
+ */
+export const Actionable = {
+	render: () => {
+		const container = document.createElement('div');
+		const record = (name: string, value: string) => {
+			container.dataset[name] = value;
+		};
+		const gate = document.createElement('div');
+		gate.inert = true;
+		const date = document.createElement('input');
+		date.type = 'date';
+		date.setAttribute('aria-label', 'Date');
+		// Each control is released 300 ms after the fill before it lands, so every fill starts
+		// while its own control is still held.
+		const release = (action: () => void) => setTimeout(action, 300);
+		date.addEventListener('input', () => {
+			record('dateInert', String(gate.inert));
+			release(() => wrapper()?.removeAttribute('inert'));
+		});
+		gate.append(date);
+		const delegated = document.createElement('specimen-delegated-color');
+		delegated.setAttribute('role', 'textbox');
+		delegated.setAttribute('aria-label', 'Colour field');
+		const wrapper = () => delegated.shadowRoot?.querySelector('div');
+		delegated.addEventListener('input', () => {
+			record('delegatedInert', String(wrapper()?.hasAttribute('inert')));
+			release(() => readonly.removeAttribute('aria-readonly'));
+		});
+		const readonly = document.createElement('div');
+		readonly.id = 'readonly';
+		readonly.contentEditable = 'true';
+		readonly.setAttribute('role', 'textbox');
+		readonly.setAttribute('aria-label', 'Notes');
+		readonly.setAttribute('aria-readonly', 'TRUE');
+		readonly.addEventListener('input', () =>
+			record('readonlyAtInput', String(readonly.hasAttribute('aria-readonly')))
+		);
+		const outer = document.createElement('div');
+		outer.id = 'outer';
+		outer.contentEditable = 'true';
+		outer.setAttribute('aria-label', 'Editor');
+		const inner = document.createElement('span');
+		inner.id = 'inner';
+		inner.contentEditable = 'true';
+		inner.textContent = 'old';
+		outer.append(inner);
+		outer.addEventListener('input', () => record('editorFocus', document.activeElement?.id ?? ''));
+		const malformed = document.createElement('input');
+		malformed.type = 'date';
+		malformed.id = 'malformed';
+		malformed.setAttribute('aria-label', 'Malformed');
+		malformed.addEventListener('input', () => record('malformedValue', malformed.value));
+		container.append(gate, delegated, readonly, outer, malformed);
+		release(() => {
+			gate.inert = false;
+		});
+		return container;
+	},
+	targets: {
+		date: { selector: 'input[type=date]:not(#malformed)' },
+		delegated: { selector: 'specimen-delegated-color' },
+		readonly: { selector: '#readonly' },
+		inner: { selector: '#inner' },
+		malformed: { selector: '#malformed' },
+	},
+	scenario: [
+		{ action: { fill: 'date', value: '2026-11-29' } },
+		{ action: { fill: 'delegated', value: '#00ff00' } },
+		{ action: { fill: 'readonly', value: 'note' } },
+		{ action: { fill: 'inner', value: 'new' } },
+		{ action: { fill: 'malformed', value: 'not-a-date' } },
+		{ capture: 'filled' },
+	],
+} satisfies SpecimenDefinition;
+
+/** A dedicated worker reports its `navigator.language`, which Playwright 1.65 sets to the locale. */
+export const WorkerLocale = {
+	render: (): MountHandle => {
+		const element = document.createElement('p');
+		element.textContent = 'Worker';
+		const source = 'postMessage(navigator.language)';
+		const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+		return {
+			element,
+			ready: new Promise<void>((resolve) => {
+				worker.onmessage = (event) => {
+					element.dataset.workerLanguage = String(event.data);
+					element.dataset.pageLanguage = navigator.language;
+					worker.terminate();
+					resolve();
+				};
+			}),
+		};
+	},
+} satisfies SpecimenDefinition;

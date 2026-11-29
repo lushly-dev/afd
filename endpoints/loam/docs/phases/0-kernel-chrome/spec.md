@@ -1404,9 +1404,15 @@ documents arrive in phase 2.
 | A1 `createPaletteIndex` search per query | 5,000 entries, 200 fixed queries | p95 ≤ 8 ms | Phase 0 |
 | A2 `replayKernel` | 10,000 entries of mixed shell commands | ≤ 2,000 ms in total | Phase 0 |
 | A3 `diffJournals` | 2 × 10,000 entries | ≤ 500 ms | Phase 0 |
-| A4 Reference index rebuild | 2,000 documents, 20,000 links | ≤ 500 ms | Phase 2 |
+| A4 Reference index rebuild | 2,000 documents, 20,000 links | ≤ 1,000 ms | Phase 2 |
 | A5 Content indexing | 2,000 documents, 20 MB of text | ≤ 3,000 ms | Phase 2, when search lands |
 
+- **A4, raised 2026-11-29.** A4 was 500 ms. Chromium 159 (Playwright 1.65.1,
+  [#901](https://github.com/lushly-dev/afd/issues/901)) took it over
+  `IndexedDbAdapter` from 152, 165 and 157 ms (Chromium 156, three runs on `main`) to
+  694 and 670 ms (two runs of [#3350](https://github.com/lushly-dev/afd/pull/3350)),
+  the memory figure staying 24 to 33 ms. The owner raised it to 1,000 ms;
+  [#3371](https://github.com/lushly-dev/afd/issues/3371) finds out why it slowed.
 - **Measurement.** `web`'s `test:browser` runs A1 to A3 in one measurement
   file that reports and asserts, on `ubuntu-latest`, recorded with each run.
 - **Admission.** A Rust WebAssembly module is admitted for an operation only

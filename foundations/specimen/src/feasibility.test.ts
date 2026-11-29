@@ -1,5 +1,5 @@
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer, type RequestListener } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { type Browser, chromium } from 'playwright';
@@ -28,23 +28,19 @@ function roles(capture: Observation): Record<string, ElementObservation['accessi
 	);
 }
 
-async function serveEventStream(): Promise<{ url: string; close(): Promise<void> }> {
-	const server = createServer((_request, response) => {
-		response.writeHead(200, {
-			'Content-Type': 'text/event-stream',
-			'Access-Control-Allow-Origin': '*',
-			'Cache-Control': 'no-cache',
-		});
-		response.write('data: ready\n\n');
-	});
+async function serveLoopback(
+	handler: RequestListener,
+	hostname = '127.0.0.1'
+): Promise<{ url: string; close(): Promise<void> }> {
+	const server = createServer(handler);
 	await new Promise<void>((resolveListen, reject) => {
 		server.once('error', reject);
 		server.listen(0, '127.0.0.1', resolveListen);
 	});
 	const address = server.address();
-	if (!address || typeof address === 'string') throw new Error('No stream server address');
+	if (!address || typeof address === 'string') throw new Error('No loopback server address');
 	return {
-		url: `http://127.0.0.1:${address.port}/events`,
+		url: `http://${hostname}:${address.port}`,
 		close: () =>
 			new Promise<void>((resolveClose, reject) => {
 				server.closeAllConnections();
@@ -123,6 +119,128 @@ describe('native specimen feasibility in Chromium', () => {
 			expect(filled.channels.dom.raw).toContain('data-submitted="frame-value"');
 			expect(filled.channels.dom.raw).toContain('data-clicked-before-input="true"');
 		}
+	});
+
+	it('fills as Playwright 1.65 does: after inert and read-only clear, focusing the outer editor', async () => {
+		const filled = await bench.render({ id: 'actionable', checkpoint: 'filled' });
+		const root = filled.channels.dom.raw;
+		// Each fill waited until its control was released: inert (also inside a delegatesFocus
+		// host's shadow root) or read-only by `aria-readonly="TRUE"`.
+		expect(root).toContain('data-date-inert="false"');
+		expect(root).toContain('data-delegated-inert="false"');
+		expect(root).toContain('data-readonly-at-input="false"');
+		// A nested contenteditable is filled with its outermost editable ancestor focused. Chromium
+		// 159 focuses it on selecting the text in either order, so this records the result only.
+		expect(root).toContain('data-editor-focus="outer"');
+		// A malformed date no longer fails the fill: the browser leaves the field empty.
+		expect(root).toContain('data-malformed-value=""');
+	});
+
+	it("gives a dedicated worker the context's locale", async () => {
+		const capture = await bench.render({
+			id: 'worker-locale',
+			context: { locale: 'fr-FR' },
+		});
+		expect(capture.channels.dom.raw).toContain('data-page-language="fr-FR"');
+		expect(capture.channels.dom.raw).toContain('data-worker-language="fr-FR"');
+	});
+
+	describe('worker target attachment', () => {
+		let frameSite: Awaited<ReturnType<typeof serveLoopback>>;
+		let workerBench: Awaited<ReturnType<typeof createSpecimenBench>>;
+
+		beforeAll(async () => {
+			// The bench runs on 127.0.0.1. These headers put the cross-site localhost
+			// frame in a separate renderer in the pinned Chromium headless shell.
+			frameSite = await serveLoopback((_request, response) => {
+				response.writeHead(200, {
+					'Content-Type': 'text/html',
+					'Cross-Origin-Opener-Policy': 'same-origin',
+					'Cross-Origin-Embedder-Policy': 'require-corp',
+					'Cross-Origin-Resource-Policy': 'cross-origin',
+					'Origin-Agent-Cluster': '?1',
+				});
+				response.end(`<script>
+					const script = new Blob(['postMessage(navigator.language)'], { type: 'text/javascript' });
+					const worker = new Worker(URL.createObjectURL(script));
+					worker.onmessage = e => parent.postMessage(e.data, '*');
+				</script>`);
+			}, 'localhost');
+			const project = join(artifacts, 'worker-targets');
+			await mkdir(join(project, 'public'), { recursive: true });
+			await writeFile(
+				join(project, 'public', 'sw.js'),
+				'self.onmessage = e => e.ports[0].postMessage("active");'
+			);
+			await writeFile(
+				join(project, 'workers.js'),
+				`
+				export const Service = {
+					render() {
+						const element = document.createElement('p');
+						const ready = (async () => {
+							await navigator.serviceWorker.register('/sw.js');
+							const registration = await navigator.serviceWorker.ready;
+							const channel = new MessageChannel();
+							const reply = new Promise(resolve => { channel.port1.onmessage = e => resolve(e.data); });
+							registration.active.postMessage('ping', [channel.port2]);
+							element.textContent = await reply;
+							channel.port1.close();
+						})();
+						return { element, ready };
+					},
+				};
+				export const Frame = {
+					render() {
+						const element = document.createElement('iframe');
+						element.src = ${JSON.stringify(frameSite.url)};
+						const ready = new Promise(resolve => {
+							const receive = event => {
+								if (event.source !== element.contentWindow || event.origin !== new URL(element.src).origin) return;
+								element.dataset.workerLanguage = event.data;
+								removeEventListener('message', receive);
+								resolve();
+							};
+							addEventListener('message', receive);
+						});
+						return { element, ready };
+					},
+				};
+			`
+			);
+			await writeFile(
+				join(project, 'specimen.config.json'),
+				JSON.stringify({
+					specimens: ['Service', 'Frame'].map((name) => ({
+						id: name.toLowerCase(),
+						title: name,
+						module: './workers.js',
+						exportName: name,
+					})),
+					staticDirs: ['./public'],
+					network: { allow: [frameSite.url] },
+				})
+			);
+			workerBench = await createSpecimenBench({ root: project });
+		});
+
+		afterAll(async () => {
+			try {
+				await workerBench?.close();
+			} finally {
+				await frameSite?.close();
+			}
+		});
+
+		it('lets a service worker register, activate and answer the page', async () => {
+			const capture = await workerBench.render({ id: 'service', timeoutMs: 8000 });
+			expect(capture.channels.dom.raw).toContain('>active</p>');
+		});
+
+		it('gives a dedicated worker in an out-of-process iframe the page locale', async () => {
+			const capture = await workerBench.render({ id: 'frame', context: { locale: 'fr-FR' } });
+			expect(capture.channels.dom.raw).toContain('data-worker-language="fr-FR"');
+		});
 	});
 
 	it('reports accessible-name and label-relationship changes', async () => {
@@ -458,7 +576,14 @@ export const MultiDocMotion = {
 	});
 
 	it('captures a ready specimen without awaiting an application event stream to end', async () => {
-		const server = await serveEventStream();
+		const server = await serveLoopback((_request, response) => {
+			response.writeHead(200, {
+				'Content-Type': 'text/event-stream',
+				'Access-Control-Allow-Origin': '*',
+				'Cache-Control': 'no-cache',
+			});
+			response.write('data: ready\n\n');
+		});
 		const project = await realpath(await mkdtemp(join(tmpdir(), 'specimen-stream-')));
 		let streamingBench: Awaited<ReturnType<typeof createSpecimenBench>> | undefined;
 		try {

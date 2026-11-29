@@ -61,7 +61,7 @@
 		"axe-core": "4.14.0",
 		"better-auth": "1.7.26",
 		"fake-indexeddb": "^6.2.8",
-		"playwright": "^1.64.1",
+		"playwright": "^1.65.1",
 		"rimraf": "^6.1.4",
 		"typescript": "^7.0.2",
 		"vite": "^8.3.0",
