@@ -49,6 +49,27 @@ describe('withContextDefaults', () => {
 		expect(context).toEqual(original);
 		expect(context).not.toBe(original);
 	});
+
+	it('copies an actor whose fields are getters, reading each once', () => {
+		let reads = 0;
+		class Session {
+			readonly kind = 'human' as const;
+			readonly tenant = 'acme';
+			get id() {
+				reads += 1;
+				return 'user-1';
+			}
+			get label() {
+				return 'Ada';
+			}
+		}
+		const actor = new Session();
+		const context = withContextDefaults({ actor });
+		expect(context.actor).toEqual({ kind: 'human', tenant: 'acme', id: 'user-1', label: 'Ada' });
+		expect(context.actor).not.toBe(actor);
+		expect(reads).toBe(1);
+		expect('onBehalfOf' in (context.actor ?? {})).toBe(false);
+	});
 });
 
 describe('core registry', () => {
