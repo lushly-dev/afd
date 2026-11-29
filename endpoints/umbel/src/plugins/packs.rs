@@ -257,6 +257,9 @@ pub(crate) struct PackState {
     pub(crate) origin: PackOrigin,
     pub(crate) version: String,
     pub(crate) files: usize,
+    /// For an override that breaks a rule of section 8.2, the host's `PACK_INVALID` message and
+    /// suggestion; `version` is then empty and `files` 0. Calls that read it are refused (D222).
+    pub(crate) problem: Option<(String, String)>,
 }
 
 /// One instance's packs. The defaults are read at `seal`; each space's override is checked at
@@ -316,6 +319,11 @@ impl PackSet {
         self.entries.keys().map(String::as_str)
     }
 
+    /// The spaces the instance is enabled for, the only ones with overrides.
+    pub(crate) fn spaces(&self) -> &[SpaceId] {
+        &self.spaces
+    }
+
     /// The effective copy of `pack` in `space` as the disk holds it now: the space's override,
     /// found and checked against section 8.2's rules on this call, else the plugin's default
     /// (D222). `None` when the plugin declares no such pack.
@@ -359,22 +367,38 @@ impl PackSet {
         Some(override_copy(source, &label, pack, &self.plugin).map(Arc::new))
     }
 
-    /// Every pack's state in every one of the instance's spaces, as `plugin-show` reports it from
-    /// `seal`. A space whose override is invalid is left out.
-    pub(crate) fn states(&self) -> Vec<(String, Vec<PackState>)> {
+    /// Every pack's state in each of the instance's spaces that `keep` accepts, as the disk holds
+    /// it now, found and checked as a call finds it (D222): `plugin-show` and the doctor report
+    /// what the next call would read. An override that breaks a rule is a state with its
+    /// `problem`.
+    pub(crate) fn states(&self, keep: &dyn Fn(&str) -> bool) -> Vec<(String, Vec<PackState>)> {
         self.entries
             .keys()
             .map(|id| {
                 let states = self
                     .spaces
                     .iter()
+                    .filter(|space| keep(space.as_str()))
                     .filter_map(|space| {
-                        let copy = self.effective(id, space)?.ok()?;
-                        Some(PackState {
-                            space: space.as_str().to_owned(),
-                            origin: copy.origin,
-                            version: copy.version.clone(),
-                            files: copy.files,
+                        let space_name = space.as_str().to_owned();
+                        Some(match self.effective(id, space)? {
+                            Ok(copy) => PackState {
+                                space: space_name,
+                                origin: copy.origin,
+                                version: copy.version.clone(),
+                                files: copy.files,
+                                problem: None,
+                            },
+                            Err(error) => PackState {
+                                space: space_name,
+                                origin: PackOrigin::Override,
+                                version: String::new(),
+                                files: 0,
+                                problem: Some((
+                                    error.message().to_owned(),
+                                    error.suggestion().to_owned(),
+                                )),
+                            },
                         })
                     })
                     .collect();

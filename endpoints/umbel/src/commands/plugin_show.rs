@@ -8,8 +8,8 @@
 use super::plugin_list::summary;
 use super::{Builtin, expose_everywhere_but_the_palette, returns_object, validation_error};
 use crate::plugins::{
-    GrantReport, InstanceReport, JournalDecl, LoadedPlugins, Manifest, MountReport, PipelineState,
-    PluginKind, TRUST_NOTE, Transport,
+    GrantReport, InstanceReport, JournalDecl, LoadedPlugins, Manifest, MountReport, PackState,
+    PipelineState, PluginKind, TRUST_NOTE, Transport,
 };
 use crate::workspace::Workspace;
 use afd::{CommandContext, CommandDefinition, CommandHandler, CommandResult, failure, success};
@@ -70,28 +70,45 @@ fn grant_item(grant: &GrantReport, hosted: bool) -> Value {
 }
 
 /// Each pack with, per space of the instance (`shown`), whether the plugin's default or the
-/// space's override serves it (D46).
-fn packs(instance: &InstanceReport, manifest: &Manifest, shown: &dyn Fn(&str) -> bool) -> Value {
+/// space's override serves it (D46), as the next call would find it (D222, `states`). An override
+/// that breaks the host's rules shows `invalid: true`, with the host's message as `problem` to a
+/// caller listed every space (`hosted` false): the message can name a file of the override.
+fn packs(
+    states: &[(String, Vec<PackState>)],
+    manifest: &Manifest,
+    shown: &dyn Fn(&str) -> bool,
+    hosted: bool,
+) -> Value {
     Value::Array(
         manifest
             .packs
             .iter()
             .map(|pack| {
-                let spaces: Vec<Value> = instance
-                    .packs
+                let spaces: Vec<Value> = states
                     .iter()
                     .find(|(id, _)| *id == pack.id)
                     .map(|(_, states)| {
                         states
                             .iter()
                             .filter(|state| shown(&state.space))
-                            .map(|state| {
-                                json!({
+                            .map(|state| match &state.problem {
+                                None => json!({
                                     "space": state.space,
                                     "source": state.origin.as_str(),
                                     "version": state.version,
                                     "files": state.files,
-                                })
+                                }),
+                                Some((message, _)) => {
+                                    let mut item = json!({
+                                        "space": state.space,
+                                        "source": state.origin.as_str(),
+                                        "invalid": true,
+                                    });
+                                    if !hosted {
+                                        item["problem"] = json!(message);
+                                    }
+                                    item
+                                }
                             })
                             .collect()
                     })
@@ -237,8 +254,14 @@ fn instructions_served(workspace: &Workspace, loaded: &LoadedPlugins, text: &str
 }
 
 /// `instance` in full, to a caller listed `listed` (`None`: every space); `served` says whether
-/// the server's instructions carry its paragraph.
-fn show(instance: &InstanceReport, listed: Option<&[String]>, hosted: bool, served: bool) -> Value {
+/// the server's instructions carry its paragraph, and `states` are its packs as calls read them.
+fn show(
+    instance: &InstanceReport,
+    states: &[(String, Vec<PackState>)],
+    listed: Option<&[String]>,
+    hosted: bool,
+    served: bool,
+) -> Value {
     let shown = |space: &str| listed.is_none_or(|listed| listed.iter().any(|s| s == space));
     let mut data = Map::new();
     let mut about = summary(instance);
@@ -314,7 +337,10 @@ fn show(instance: &InstanceReport, listed: Option<&[String]>, hosted: bool, serv
         None => commands,
     };
     data.insert("commands".into(), Value::Array(commands));
-    data.insert("packs".into(), packs(instance, manifest, &shown));
+    data.insert(
+        "packs".into(),
+        packs(states, manifest, &shown, listed.is_some()),
+    );
     if let Some(mount) = &instance.mount {
         data.insert("mount".into(), mount_summary(mount));
     }
@@ -358,12 +384,33 @@ impl CommandHandler for Handler {
         };
         let loaded = self.loaded.get().cloned().unwrap_or_default();
         let listed = crate::access::listed_spaces(self.workspace.config(), &context);
+        let visible = loaded.instance(id).is_some_and(|instance| {
+            super::plugin_list::visible_instance(instance, listed.as_deref())
+        });
+        // The packs as the next call would read them, for the spaces shown only: that reads the
+        // disk, so off the runtime's threads (D222).
+        let states = if visible {
+            let (loaded, id, listed) = (Arc::clone(&loaded), id.to_owned(), listed.clone());
+            tokio::task::spawn_blocking(move || {
+                let shown =
+                    |space: &str| listed.as_ref().is_none_or(|l| l.iter().any(|s| s == space));
+                loaded
+                    .instance(&id)
+                    .map(|instance| loaded.pack_states(instance, &shown))
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         match loaded
             .instance(id)
             .filter(|instance| super::plugin_list::visible_instance(instance, listed.as_deref()))
         {
             Some(instance) => success(show(
                 instance,
+                &states,
                 listed.as_deref(),
                 crate::plugins::loader::person_mcp_served(self.workspace.config()),
                 instance

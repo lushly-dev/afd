@@ -83,7 +83,7 @@ pub(crate) struct Shared {
     /// The spaces the instance is enabled for.
     pub(crate) spaces: Vec<SpaceId>,
     /// The plugin's packs; each space's override is found on each call that reads it (D46, D222).
-    pub(crate) packs: PackSet,
+    pub(crate) packs: Arc<PackSet>,
     pub(crate) workspace: Arc<Workspace>,
     pub(crate) projector: Arc<Projector>,
     /// The stores of the workspace's spaces.
@@ -554,7 +554,7 @@ impl CallServices {
             granted: BTreeSet::new(),
             config: Value::Null,
             spaces: vec![space.clone()],
-            packs,
+            packs: Arc::new(packs),
             workspace,
             projector,
             stores,

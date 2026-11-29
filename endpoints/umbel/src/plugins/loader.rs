@@ -18,7 +18,7 @@ use afd::{
 };
 use serde_json::Value;
 
-use super::check_targets::{ConfigCheck, PackCheck};
+use super::check_targets::{ConfigCheck, LivePacks, PackCheckSource};
 use super::compiled::{CompiledPlugin, PluginCommand, has_space_property};
 use super::compiled_gate::gated;
 #[cfg(feature = "component")]
@@ -31,7 +31,7 @@ use super::manifest::{
 };
 #[cfg(feature = "mounted")]
 use super::mounted;
-use super::packs::{PackOrigin, PackSet, PackState};
+use super::packs::{PackSet, PackState};
 use super::pipelines::{self, Known, PipelinePlan, PipelineState};
 use super::skills::{LoadedSkill, read_skill};
 use super::source::{CompiledCatalog, ResolvedSource, resolve_source};
@@ -205,10 +205,11 @@ pub(crate) struct LoadedPlugins {
     pub instructions: Vec<crate::surfaces::mcp::InstructionsPart>,
     /// Every skill of every loaded instance, in `plugins.enabled` order and manifest order.
     pub skills: Vec<LoadedSkill>,
-    /// Every space override of a loaded compiled instance's pack, which the doctor's
-    /// `plugins.pack_checks` hands to the plugin's own check (D172), in instance order, then pack
-    /// and space order.
-    pub pack_checks: Vec<PackCheck>,
+    /// Every loaded compiled instance, whose space overrides the doctor's `plugins.pack_checks`
+    /// finds when it runs and hands to the plugin's own check (D172, D222), in instance order.
+    pub pack_checks: Vec<PackCheckSource>,
+    /// Each loaded instance's packs, as its calls read them (D222), by instance id.
+    pub live_packs: BTreeMap<String, LivePacks>,
     /// Every loaded compiled instance, whose own configuration check the doctor's
     /// `plugins.config_checks` runs, in instance order.
     pub config_checks: Vec<ConfigCheck>,
@@ -318,8 +319,10 @@ struct Prepared {
     spaces: Vec<String>,
     /// The instance's skills that no earlier instance of the same plugin already ships.
     skills: Vec<LoadedSkill>,
-    /// A compiled instance's space overrides, for the doctor (D172).
-    pack_checks: Vec<PackCheck>,
+    /// A compiled instance's source of space overrides, for the doctor (D172).
+    pack_check: Option<PackCheckSource>,
+    /// The instance's packs, as its calls read them (D222).
+    live_packs: LivePacks,
     /// A compiled instance's configuration check, for the doctor.
     config_check: Option<ConfigCheck>,
     /// A compiled instance that sweeps erasures (phase 5 section 8.5).
@@ -470,7 +473,8 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
             &prepared.manifest,
         );
         loaded.skills.extend(prepared.skills);
-        loaded.pack_checks.extend(prepared.pack_checks);
+        loaded.pack_checks.extend(prepared.pack_check);
+        loaded.live_packs.insert(id.clone(), prepared.live_packs);
         loaded.config_checks.extend(prepared.config_check);
         loaded.sweepers.extend(prepared.sweeper);
         loaded.instances.push(prepared.report);
@@ -879,14 +883,14 @@ fn prepare(
 
     // 5b. The packs: the plugin's defaults and the spaces' overrides, checked now (D46) and each
     // override again on each call that reads it (D222).
-    let packs = PackSet::load(
+    let packs = Arc::new(PackSet::load(
         &workspace.layout().spaces_dir(),
         &manifest.plugin.id,
         &manifest.packs,
         &resolved.files,
         &spaces,
-    )?;
-    let pack_states = packs.states();
+    )?);
+    let pack_states = packs.states(&|_| true);
 
     // The skills, read and checked before any plugin code runs (section 8.3).
     let skills = read_skills(instance, manifest, files)?;
@@ -956,7 +960,8 @@ fn prepare(
             suggestions,
             spaces: enabled,
             skills,
-            pack_checks: Vec::new(),
+            pack_check: None,
+            live_packs: LivePacks(Arc::clone(&packs)),
             config_check: None,
             sweeper: None,
         });
@@ -973,7 +978,7 @@ fn prepare(
         granted,
         config: configuration,
         spaces: spaces.clone(),
-        packs,
+        packs: Arc::clone(&packs),
         workspace: Arc::clone(workspace),
         projector: Arc::clone(inputs.projector),
         stores: Arc::clone(inputs.stores),
@@ -1007,26 +1012,15 @@ fn prepare(
         records_default_access: instance.records_default_access,
         meaning: Arc::clone(inputs.meaning),
     });
-    let pack_checks: Vec<PackCheck> = match &resolved.compiled {
-        Some(plugin) => pack_states
-            .iter()
-            .flat_map(|(pack, states)| {
-                states
-                    .iter()
-                    .filter(|state| state.origin == PackOrigin::Override)
-                    .map(|state| PackCheck {
-                        instance: instance.id.clone(),
-                        required,
-                        pack: pack.clone(),
-                        space: state.space.clone(),
-                        plugin: Arc::clone(plugin),
-                        services: services.clone(),
-                        in_flight: Arc::new(tokio::sync::Mutex::new(())),
-                    })
-            })
-            .collect(),
-        None => Vec::new(),
-    };
+    let pack_check = resolved.compiled.as_ref().map(|plugin| {
+        PackCheckSource::new(
+            instance.id.clone(),
+            required,
+            LivePacks(Arc::clone(&packs)),
+            Arc::clone(plugin),
+            services.clone(),
+        )
+    });
     let config_check = resolved.compiled.as_ref().map(|plugin| ConfigCheck {
         instance: instance.id.clone(),
         required,
@@ -1154,7 +1148,8 @@ fn prepare(
         suggestions,
         spaces: space_names,
         skills,
-        pack_checks,
+        pack_check,
+        live_packs: LivePacks(packs),
         config_check,
         sweeper,
     })
