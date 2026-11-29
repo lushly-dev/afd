@@ -12,7 +12,9 @@
  *   - the Contract column of the README's implementations table disagrees with them;
  *   - the README's Rust badge differs from rust-version in packages/rust/Cargo.toml;
  *   - a skill's degit command in the README pins a release tag other than the npm packages'
- *     version (`@lushly-dev/afd-core@<version>`).
+ *     version (`@lushly-dev/afd-core@<version>`);
+ *   - a major afd-npm changeset is pending and a manifest range on a group package would not
+ *     admit the next version (scripts/release/major-ranges.mjs, #3089).
  *
  * With --write, it rewrites the version cells of those documents (the Version and Contract rows,
  * the Contract column, the Rust badge and the skill pins) from the manifests and constants instead of failing on
@@ -25,6 +27,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadInventory, readDistribution } from './release/control.mjs';
+import { pendingMajorRanges } from './release/major-ranges.mjs';
 
 const root = process.cwd();
 const WRITE = process.argv.includes('--write');
@@ -53,6 +56,8 @@ const CONTRACT_SOURCES = {
 };
 
 const problems = [];
+/** The release inventory, once the afd-npm fixed group read back without a problem. */
+let cleanInventory = null;
 
 function problem(message, suggestion) {
 	problems.push({ message, suggestion });
@@ -87,6 +92,7 @@ function required(file) {
 // ─── Implementation versions ─────────────────────────────────────────────────
 
 function typescriptVersion() {
+	const before = problems.length;
 	const versions = new Map();
 	let inventory;
 	try {
@@ -118,6 +124,7 @@ function typescriptVersion() {
 			'They are one fixed Changesets group; version them with pnpm version-packages'
 		);
 	}
+	if (problems.length === before) cleanInventory = inventory;
 	return distinct[0] ?? null;
 }
 
@@ -151,6 +158,22 @@ const versions = {
 };
 for (const [language, version] of Object.entries(versions)) {
 	if (version === null) problem(`Could not read the ${language} version`, 'Check its manifest');
+}
+
+// ─── Ranges a pending major would break ──────────────────────────────────────
+
+if (cleanInventory !== null) {
+	try {
+		const { next, broken } = pendingMajorRanges(root, cleanInventory);
+		for (const { manifest, field, name, range, suggestion } of broken) {
+			problem(
+				`${manifest} ${field} has ${name} "${range}", which the pending afd-npm major ${next} does not satisfy; the version pull request's frozen install would fail`,
+				`Widen it to "${suggestion}", and the range tests/consumers/*/verify-artifacts.mjs asserts with it`
+			);
+		}
+	} catch (error) {
+		problem(error.message, 'Fix the pending changesets or the release inventory');
+	}
 }
 
 // ─── Contract version ────────────────────────────────────────────────────────

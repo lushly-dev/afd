@@ -5813,11 +5813,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "5f22e3b465ff1c8e9a81e40562a48440bfca741b4069f3921d994f38c3252bb5",
+      "current_import_sha256": "3c47e6950ca69ef28c4f67f32ea896645e55f8b31c7d5c3484204d1788103d16",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210)"
+      "import_reason": "Add Design Decisions Phase 2 side-by-side comparison (specimen-compare, compare.html viewer, CLI, MCP server, and browser tests) (#2210); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946)"
     },
     {
       "path": "foundations/specimen/src/compare-page.ts",
@@ -6965,11 +6965,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "cf30c6873b1538bd07aa64b2b4ba4b44485ca326c73ac5c2a9746cf7ec53585c",
+      "current_import_sha256": "40c9da6182251a14ce9734b84b37952a6bb7d73cfd5d316394aaadf3b7943fda",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561)"
+      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946)"
     },
     {
       "path": "foundations/specimen/src/panel-schema.ts",
@@ -7025,11 +7025,11 @@
       "upstream_sha256": null,
       "staged_path": null,
       "staged_sha256": null,
-      "current_import_sha256": "ef72772a9984acedf90cba341da8816989d7e690f1234933c1fdf44c581b23e7",
+      "current_import_sha256": "c5260bffb0990871c8540edfc41b643f54dc425735ae67128a6913b7c72c2c2a",
       "stage_classification": "post-import-addition",
       "stage_reason": "New local work with no selected upstream or staging predecessor",
       "import_classification": "added-after-import",
-      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561)"
+      "import_reason": "Add Agent-First Design Phase C1 modality-enforced panel-walk runner (#2561); Retry a refused panel-walk screenshot once and wait for compare-bench images to decode (#2817, #2946)"
     },
     {
       "path": "foundations/specimen/src/panel-walk.ts",

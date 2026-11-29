@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createSpecimenBench } from './bench.js';
-import { assertWalkTargetAllowed } from './panel-browser.js';
+import { assertWalkTargetAllowed, captureScreenshot } from './panel-browser.js';
 import {
 	MODALITY_TOOL_POLICIES,
 	type PanelWalkDriver,
@@ -625,5 +625,61 @@ describe('panel-walk (Phase C1 unit & sandbox contracts)', () => {
 		});
 		expect(prompt).toContain('Today in the application is 2030-05-01.');
 		expect(prompt).toContain('viewport 1280x800');
+	});
+});
+
+describe('captureScreenshot (#2817)', () => {
+	const refusal = () =>
+		new Error(
+			'page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot'
+		);
+	let pauses: number[] = [];
+	const noPause = async (ms: number) => {
+		pauses.push(ms);
+	};
+
+	it('retries once when Chromium refuses a capture', async () => {
+		let calls = 0;
+		pauses = [];
+		const png = Buffer.from('png');
+		const options: unknown[] = [];
+		const page = {
+			screenshot: async (option: unknown) => {
+				options.push(option);
+				calls++;
+				if (calls === 1) throw refusal();
+				return png;
+			},
+		};
+		expect(await captureScreenshot(page as never, noPause)).toBe(png);
+		expect(calls).toBe(2);
+		expect(pauses).toEqual([250]);
+		expect(options).toEqual([{ type: 'png' }, { type: 'png' }]);
+	});
+
+	it('throws a second refusal and never retries other errors', async () => {
+		let calls = 0;
+		const refusing = {
+			screenshot: async () => {
+				calls++;
+				throw refusal();
+			},
+		};
+		await expect(captureScreenshot(refusing as never, noPause)).rejects.toThrow(
+			'Unable to capture screenshot'
+		);
+		expect(calls).toBe(2);
+
+		calls = 0;
+		pauses = [];
+		const closed = {
+			screenshot: async () => {
+				calls++;
+				throw new Error('Target page, context or browser has been closed');
+			},
+		};
+		await expect(captureScreenshot(closed as never, noPause)).rejects.toThrow('closed');
+		expect(calls).toBe(1);
+		expect(pauses).toEqual([]);
 	});
 });

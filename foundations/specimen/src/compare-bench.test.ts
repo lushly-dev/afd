@@ -201,12 +201,15 @@ export const Grouped = {
 				.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-variant-id')));
 			expect(cardIds).toEqual(['toolbar--dense', 'toolbar--airy', 'toolbar--grouped']);
 
-			// Screenshots load with positive natural dimensions.
+			// Screenshots load with positive natural dimensions, read once each has decoded (#2946).
 			const loadedShots = await page.locator('article.compare-card img').evaluateAll((imgs) =>
-				imgs.map((img) => {
-					const el = img as HTMLImageElement;
-					return { alt: el.alt, complete: el.complete, width: el.naturalWidth };
-				})
+				Promise.all(
+					imgs.map(async (img) => {
+						const el = img as HTMLImageElement;
+						await el.decode().catch(() => undefined);
+						return { alt: el.alt, complete: el.complete, width: el.naturalWidth };
+					})
+				)
 			);
 			expect(loadedShots).toHaveLength(3);
 			for (const shot of loadedShots) {
@@ -316,12 +319,24 @@ export const Grouped = {
 			await page.waitForSelector('html[data-specimen-compare="ready"]');
 			expect(builtFailed).toEqual([]);
 			expect(await page.locator('article.compare-card').count()).toBe(3);
-			const builtShots = await page.locator('article.compare-card img').evaluateAll((imgs) =>
-				imgs.every((img) => {
-					const el = img as HTMLImageElement;
-					return el.complete && el.naturalWidth > 0;
-				})
-			);
+			// `ready` can precede image decoding under load (#2946): wait for each image to decode,
+			// which rejects for a broken one, before reading its width.
+			const builtShots = await page
+				.locator('article.compare-card img')
+				.evaluateAll(async (imgs) => {
+					const loaded = await Promise.all(
+						imgs.map(async (img) => {
+							const el = img as HTMLImageElement;
+							try {
+								await el.decode();
+							} catch {
+								return false;
+							}
+							return el.complete && el.naturalWidth > 0;
+						})
+					);
+					return loaded.every(Boolean);
+				});
 			expect(builtShots).toBe(true);
 			await page.close();
 		} finally {
