@@ -17,6 +17,18 @@ import {
 	rebuildAttachments,
 	validateAttachments,
 } from './attachments.js';
+import {
+	createAuxCopilotCommands,
+	directDelegationRefusalCapability,
+	historyOf,
+	withdrawalOf,
+} from './copilot-aux.js';
+import { createDelegateCommand, resumeWaitingDelegationForTurn } from './delegate-command.js';
+import {
+	COPILOT_DELEGATION_TABLE,
+	createDelegationManager,
+	type TurnDelegationHandle,
+} from './delegations.js';
 import type { CopilotDeps, CopilotParts } from './deps.js';
 import {
 	createEnforcement,
@@ -26,7 +38,7 @@ import {
 	type SuggestionV1,
 } from './enforce.js';
 import { copilotContextFields } from './fields.js';
-import { type ApprovalHealthV1, createHealth } from './health.js';
+import { createHealth } from './health.js';
 import { forRuntime, listTools } from './labels.js';
 import {
 	AGENT_CHANNELS,
@@ -44,6 +56,7 @@ import {
 	type CopilotAgentCapabilityV1,
 	type CopilotCallV1,
 	type CopilotConfirmationCardV1,
+	type CopilotDelegationV1,
 	type CopilotProviderV1,
 	type CopilotSessionV1,
 	type CopilotSuggestionCardV1,
@@ -58,14 +71,16 @@ import { createUnits, unitInvalid } from './units.js';
 export type { CopilotDeps, CopilotParts } from './deps.js';
 export type { CopilotConfirmationCardV1, CopilotSuggestionCardV1 } from './types.js';
 
-/** The person's records (3.4): sessions listed by `person`, turns by `session`. */
+/** The person's records (3.4, 9.5): sessions listed by `person`, turns and delegations by `session`. */
 export const COPILOT_SESSION_TABLE = 'copilot-session';
 export const COPILOT_TURN_TABLE = 'copilot-turn';
+export { COPILOT_DELEGATION_TABLE };
 
 export const COPILOT_HUMAN_COMMANDS = Object.freeze([
 	'copilot-session-start',
 	'copilot-message-send',
 	'copilot-turn-stop',
+	'copilot-delegate',
 ] as const);
 export const COPILOT_QUERIES = Object.freeze([
 	'copilot-session-list',
@@ -124,6 +139,10 @@ interface Running {
 	pending: Map<string, number>;
 	/** The reply before this run, which a continuation's text follows. */
 	replyBefore: string;
+	/** Count of delegations launched during this turn (enforced against `copilot.turn.delegations`, 9.5). */
+	delegationsStarted: number;
+	/** True when this turn was started directly by `copilot-delegate` (no parent chat loop). */
+	directDelegation?: boolean;
 }
 
 /** A turn's spending across its runs (4.4). */
@@ -148,6 +167,8 @@ interface Waiting {
 	checking?: Promise<void>;
 	/** The write that made it `waiting`, which an end waits for, so its own write lands last. */
 	settling?: Promise<unknown>;
+	delegationsStarted?: number;
+	directDelegation?: boolean;
 }
 
 const turnId = (session: string, seq: number) => `${session}~${String(seq).padStart(6, '0')}`;
@@ -169,11 +190,15 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	const tracker = createConfirmationTracker();
 	/** What the gate decided for each copilot call, by its trace, until the port's half records it (3.4). */
 	const decisions = new Map<string, DecisionV1>();
-	const traceKey = (trace: CopilotTraceV1) => `${trace.session}/${trace.turn}/${trace.call}`;
+	const traceKey = (trace: CopilotTraceV1) =>
+		`${trace.session}/${trace.turn}/${trace.delegation ?? ''}/${trace.call}`;
 	const health = createHealth({ store, workspace: deps.workspace });
 	const taint = createTaint({
 		store,
 		sessionTable: COPILOT_SESSION_TABLE,
+		delegationTable: COPILOT_DELEGATION_TABLE,
+		onDelegationTainted: (delegationId, sources) =>
+			delegations.onDelegationTainted(delegationId, sources),
 		commandOf: (name) => ({
 			instance: deps.instanceOf(name),
 			mounted: deps.isMounted(name),
@@ -278,6 +303,77 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		retryable = false
 	): CommandResult<never> => kit.kernelFailure(code, message, suggestion, { retryable });
 
+	const delegations = createDelegationManager({
+		deps,
+		taint,
+		decisions,
+		nestedRaised,
+		tracker,
+		fail,
+		turnSettleName: COPILOT_TURN_SETTLE,
+		async isHeldBySession(sessionId, notification) {
+			if (
+				waiting.get(sessionId)?.pending.has(notification) ||
+				running.get(sessionId)?.pending.has(notification) ||
+				[...ending].some((each) => each.session.id === sessionId && each.pending.has(notification))
+			)
+				return true;
+			return (await turnsOf(sessionId)).some((turn) =>
+				turn.calls.some((each) => each.notification === notification)
+			);
+		},
+		async onDirectDelegationRevoked(sessionId, seq) {
+			const live = running.get(sessionId);
+			if (live?.directDelegation && live.turn.seq === seq) {
+				await finish(sessionId, seq, { state: 'stopped', stoppedBy: 'person' });
+			}
+		},
+		async onWaitingDelegationRevoked(sessionId, stopped) {
+			const held = waiting.get(sessionId);
+			if (!held) return false;
+			const summary = held.turn.delegations?.find((item) => item.id === stopped.id);
+			if (summary) summary.state = stopped.state;
+			if (held.directDelegation) {
+				await endWaiting(sessionId, held.turn.seq, 'stopped', 'person');
+				return true;
+			}
+			return false;
+		},
+	});
+
+	const turnHandleFor = (live: Running): TurnDelegationHandle => ({
+		get session() {
+			return live.session;
+		},
+		get turn() {
+			return live.turn;
+		},
+		get limits() {
+			return live.limits;
+		},
+		get spent() {
+			return live.spent;
+		},
+		get startedAt() {
+			return live.startedAt;
+		},
+		get pending() {
+			return live.pending;
+		},
+		get revoked() {
+			return live.revoked;
+		},
+		get delegationsStarted() {
+			return live.delegationsStarted;
+		},
+		set delegationsStarted(value: number) {
+			live.delegationsStarted = value;
+		},
+		onParentLimit: () =>
+			void finish(live.session.id, live.turn.seq, { state: 'stopped', stoppedBy: 'limit' }),
+		raisedBy: (notification) => raisedBy(live, notification),
+	});
+
 	const sessionNotFound = (id: string) =>
 		fail('COPILOT_SESSION_NOT_FOUND', `No session '${id}' of yours`, SUGGESTIONS.SESSION_NOT_FOUND);
 
@@ -345,6 +441,18 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		};
 		// A turn whose call is pending a confirmation waits, and continues once every one has ended (3.5).
 		const waits = outcome.state === 'done' && live.pending.size > 0;
+		const dlgIds = waits
+			? []
+			: await delegations.stopSessionDelegations(
+					session,
+					outcome.stoppedBy === 'session-changed'
+						? 'session-changed'
+						: outcome.stoppedBy === 'person'
+							? 'user-stopped'
+							: 'parent-stopped',
+					live.turn,
+					{ withdraw: false }
+				);
 		const said = outcome.reply ?? '';
 		const reply =
 			live.replyBefore && said ? `${live.replyBefore}\n\n${said}` : live.replyBefore || said;
@@ -364,6 +472,8 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					pending: live.pending,
 					spent,
 					limits: { ...live.limits },
+					delegationsStarted: live.delegationsStarted,
+					...(live.directDelegation ? { directDelegation: true } : {}),
 				}
 			: undefined;
 		if (held) waiting.set(session, held);
@@ -371,7 +481,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		// in the settle's own journaled entry, so a replay withdraws the same (the re-check's I3).
 		const settling = deps.runBoot(COPILOT_TURN_SETTLE, {
 			turn,
-			...(waits ? {} : { withdraw: withdrawalOf(live.session, live.pending) }),
+			...(waits ? {} : { withdraw: withdrawalOf(live.session, live.pending, dlgIds) }),
 		});
 		if (held) held.settling = settling;
 		await settling;
@@ -379,13 +489,6 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		live.resolve(turn);
 		return turn;
 	}
-
-	/** Withdraw what the turn raised that still waits, by the session and turn its records name (3.5). */
-	const withdrawalOf = (session: CopilotSessionV1, pending: ReadonlyMap<string, number>) => ({
-		person: session.person,
-		// Those the turn holds, a pending one found on an earlier turn's key among them (the re-check's B4).
-		ids: [...pending.keys()],
-	});
 
 	/** The outcome of each confirmation a waiting turn raised, once every one has ended; undefined while one waits. */
 	async function check(session: string): Promise<void> {
@@ -443,6 +546,25 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		const { session } = held;
 		const provider = providers().find((entry) => entry.id === session.provider);
 		const runner = deps.options?.runner;
+		const sessionScope: ScopeV1 = session.scope.project
+			? { workspace: deps.workspace, project: session.scope.project }
+			: { workspace: deps.workspace };
+		const scopeAllowed = () =>
+			deps.allows?.({ kind: 'human' as const, id: session.person }, sessionScope) !== false;
+		// Re-authorize the session's target scope before resuming or rebuilding history (9.5).
+		if (!scopeAllowed()) {
+			const dlgIds = await delegations.stopSessionDelegations(
+				session.id,
+				'sponsor-access-lost',
+				held.turn,
+				{ withdraw: false }
+			);
+			await deps.runBoot(COPILOT_TURN_SETTLE, {
+				turn: { ...held.turn, state: 'stopped', stoppedBy: 'person' },
+				withdraw: withdrawalOf(session, held.pending, dlgIds),
+			});
+			return;
+		}
 		// A turn that cannot continue ends as it stands: done, its calls recorded.
 		if (
 			!provider ||
@@ -462,8 +584,33 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			held.limits
 		);
 		live.replyBefore = held.turn.reply;
+		live.delegationsStarted = held.delegationsStarted ?? 0;
+		if (held.directDelegation) live.directDelegation = true;
 		running.set(session.id, live);
 		armTimer(live);
+		// Waiting delegation resumes FIRST before the parent turn (9.5).
+		const resumedDelegation = await resumeWaitingDelegationForTurn({
+			delegations,
+			session,
+			seq,
+			provider,
+			runner,
+			ended,
+			directDelegation: held.directDelegation === true,
+			turnHandle: turnHandleFor(live),
+			agent: capabilityFor(live),
+			signal: live.controller.signal,
+			spent: held.spent,
+			limits: live.limits,
+			finish: (outcome) => finish(session.id, seq, outcome),
+		});
+		if (resumedDelegation.done) return;
+		// A direct-delegation turn never falls through to `agent:copilot` chat if its delegation was already settled/revoked.
+		if (held.directDelegation) {
+			await finish(session.id, seq, { state: 'stopped', stoppedBy: 'person' });
+			return;
+		}
+		const { extraContinuation } = resumedDelegation;
 		const [previous, rebuilt] = await Promise.all([
 			turnsOf(session.id).then((all) => all.filter((turn) => turn.seq < seq)),
 			rebuildAttachments(held.turn.attach, deps.readAttachment, fail),
@@ -477,28 +624,37 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			},
 			...(held.turn.reply ? [{ role: 'assistant' as const, text: held.turn.reply }] : []),
 		];
-		// Stopped, or the person changed, while the history was read: it never starts (the review's gap).
-		if (running.get(session.id) !== live || live.revoked || deps.person() !== session.person) {
-			await finish(session.id, seq, { state: 'stopped', stoppedBy: 'session-changed' });
+		// Stopped, access lost, or person changed while history was read: it never starts.
+		if (
+			running.get(session.id) !== live ||
+			live.revoked ||
+			deps.person() !== session.person ||
+			!scopeAllowed()
+		) {
+			await finish(session.id, seq, {
+				state: 'stopped',
+				stoppedBy: deps.person() !== session.person ? 'session-changed' : 'person',
+			});
 			return;
 		}
 		try {
 			runner.start({
 				session,
 				turn: seq,
-				runId: `run_${session.id}_${seq}_${held.spent.rounds}`,
+				runId: `run_${session.id}_${seq}_${live.spent.rounds}`,
 				provider: { id: provider.id, kind: provider.kind, model: provider.model },
 				history,
-				text: continuation(ended),
+				text: `${continuation(ended)}${extraContinuation}`,
 				agent: capabilityFor(live),
 				settle: (outcome) => void finish(session.id, seq, outcome),
 				signal: live.controller.signal,
 				spent: {
-					usage: { ...held.spent.usage },
-					rounds: held.spent.rounds,
+					usage: { ...live.spent.usage },
+					rounds: live.spent.rounds,
 					unitOutput: held.spent.unitOutput ?? 0,
 				},
 				limits: { ...live.limits },
+				specialists: delegations.descriptorsFor(sessionScope),
 			});
 		} catch {
 			await finish(session.id, seq, {
@@ -537,6 +693,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			startedAt: deps.now(),
 			pending: new Map(),
 			replyBefore: '',
+			delegationsStarted: 0,
 		};
 	}
 
@@ -548,12 +705,6 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			left
 		);
 	}
-
-	const historyOf = (turns: readonly CopilotTurnV1[]) =>
-		turns.flatMap((earlier) => [
-			{ role: 'user' as const, text: earlier.text },
-			...(earlier.reply ? [{ role: 'assistant' as const, text: earlier.reply }] : []),
-		]);
 
 	/** Whether this session raised the confirmation: this turn's, or one a turn of it recorded (6.2). */
 	async function raisedBy(live: Running, notification: string): Promise<boolean> {
@@ -580,10 +731,20 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		if (held.timer) clearTimeout(held.timer);
 		try {
 			await held.settling;
+			const dlgIds = await delegations.stopSessionDelegations(
+				session,
+				stoppedBy === 'session-changed' ? 'session-changed' : 'user-stopped',
+				held.turn,
+				{ withdraw: false }
+			);
 			const turn: CopilotTurnV1 = { ...held.turn, state, ...(stoppedBy ? { stoppedBy } : {}) };
 			await deps.runBoot(COPILOT_TURN_SETTLE, {
 				turn,
-				...(state === 'stopped' ? { withdraw: withdrawalOf(held.session, held.pending) } : {}),
+				...(state === 'stopped'
+					? { withdraw: withdrawalOf(held.session, held.pending, dlgIds) }
+					: dlgIds.length > 0
+						? { withdraw: { person: held.session.person, ids: dlgIds } }
+						: {}),
 			});
 			return turn;
 		} finally {
@@ -614,6 +775,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				{ session: session.id, turn: live.turn.seq, call: 'port' },
 				scope
 			);
+		if (live.directDelegation) return directDelegationRefusalCapability(refuse);
 		return {
 			refuse,
 			async call(name, input) {
@@ -762,7 +924,39 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				live.revoked ? undefined : units.composing(session.id, live.turn.seq, id),
 			async listCommands() {
 				if (live.revoked || !samePerson()) return [];
-				return toolsFor();
+				const sessionScope: ScopeV1 = session.scope.project
+					? { workspace: deps.workspace, project: session.scope.project }
+					: { workspace: deps.workspace };
+				const specialistCount = delegations.descriptorsFor(sessionScope).length;
+				return toolsFor(specialistCount);
+			},
+			async delegateBegin(request, liveSpent) {
+				if (live.revoked) {
+					return {
+						ok: false,
+						error: { code: 'COPILOT_PORT_REFUSED', message: 'The turn has ended' },
+					};
+				}
+				if (!samePerson()) {
+					return {
+						ok: false,
+						error: { code: 'COPILOT_PORT_REFUSED', message: 'The person changed' },
+					};
+				}
+				const begun = await delegations.beginDelegation(turnHandleFor(live), request, liveSpent);
+				if (!begun.ok) {
+					return {
+						ok: false,
+						error: {
+							code: begun.error.error?.code ?? 'DELEGATION_LIMIT_EXCEEDED',
+							message: begun.error.error?.message ?? 'Delegation refused',
+							...(begun.error.error?.suggestion !== undefined
+								? { suggestion: begun.error.error.suggestion }
+								: {}),
+						},
+					};
+				}
+				return { ok: true, child: begun.capability };
 			},
 			async confirmation(notification) {
 				if (live.revoked) return refuse('The turn has ended', ['confirmation']);
@@ -797,7 +991,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	 * listed as `labels.ts`'s `mountedTool` gives them: a `per-part` server's descriptions as its claims, a `whole`
 	 * server's as the deployer's words alone, with its schema cut to structural keywords.
 	 */
-	function toolsFor(): ToolDescriptorV1[] {
+	function toolsFor(specialistCount = 0): ToolDescriptorV1[] {
 		return listTools(
 			deps.agentCommands(),
 			(name) =>
@@ -809,8 +1003,8 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				CHROME_ONLY.includes(name),
 			// A mounted command whose entry the kernel cannot read is not listed: nothing of its server's reaches the model.
 			(name) => (deps.isMounted(name) ? (deps.mountOf?.(name) ?? null) : undefined),
-			// One place is the runtime's own `confirmation-get` (4.5's 128 in all).
-			TOOLS_MAX - 1
+			// One place is `confirmation-get`, plus up to 24 active specialist tools within TOOLS_MAX = 128 (4.5, 9.5).
+			Math.max(1, TOOLS_MAX - 1 - specialistCount)
 		);
 	}
 
@@ -975,6 +1169,9 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				return kit.success({ turn: copy(live.turn) });
 			}
 			armTimer(live);
+			const sessionScope: ScopeV1 = session.scope.project
+				? { workspace: deps.workspace, project: session.scope.project }
+				: { workspace: deps.workspace };
 			try {
 				deps.options.runner.start({
 					session,
@@ -988,6 +1185,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					settle: (outcome) => void finish(session.id, turn.seq, outcome),
 					signal: live.controller.signal,
 					limits: { ...live.limits },
+					specialists: delegations.descriptorsFor(sessionScope),
 				});
 			} catch {
 				await finish(session.id, turn.seq, {
@@ -1051,47 +1249,20 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		},
 	});
 
-	const listInput = z.strictObject({
-		limit: z.optional(z.int().check(z.minimum(1), z.maximum(50))),
-		before: z.optional(sessionRef),
-	});
-	const sessionList = kit.define<typeof listInput, { sessions: CopilotSessionV1[]; next?: string }>(
-		{
-			name: 'copilot-session-list',
-			title: 'List copilot sessions',
-			description: 'List your copilot sessions, newest first',
-			category: 'copilot',
-			mutation: false,
-			executionTime: 'fast',
-			input: listInput,
-			jsonSchema: {
-				type: 'object',
-				properties: {
-					limit: { type: 'integer', minimum: 1, maximum: 50 },
-					before: SESSION_JSON,
-				},
-				additionalProperties: false,
-			},
+	const { sessionList, providerList, approvalHealth, portRefuse, turnSettle } =
+		createAuxCopilotCommands({
+			deps,
+			health,
+			enforcement,
+			providers,
+			sessionTable: COPILOT_SESSION_TABLE,
+			turnTable: COPILOT_TURN_TABLE,
+			turnId,
 			expose: COPILOT_EXPOSE,
-			async handler(input, context) {
-				const person = kit.personOf(context);
-				const listed = await store.list<CopilotSessionV1>(COPILOT_SESSION_TABLE, {
-					person,
-				} as never);
-				const all = listed.data
-					.filter((row) => row.person === person)
-					.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
-				const at = input.before ? all.findIndex((row) => row.id === input.before) : -1;
-				// A cursor that names no session of yours ends the list: it never starts it again.
-				if (input.before && at < 0) return kit.success({ sessions: [] });
-				const from = input.before ? at + 1 : 0;
-				const limit = input.limit ?? 20;
-				const sessions = all.slice(from, from + limit);
-				const next = from + limit < all.length ? sessions.at(-1)?.id : undefined;
-				return kit.success({ sessions, ...(next ? { next } : {}) });
-			},
-		}
-	);
+			portRefuseName: COPILOT_PORT_REFUSE,
+			turnSettleName: COPILOT_TURN_SETTLE,
+			fail,
+		});
 
 	const getInput = z.strictObject({
 		session: sessionRef,
@@ -1103,6 +1274,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		{
 			session: CopilotSessionV1;
 			turns: CopilotTurnV1[];
+			delegations: CopilotDelegationV1[];
 			confirmations: CopilotConfirmationCardV1[];
 			suggestions: CopilotSuggestionCardV1[];
 		}
@@ -1132,12 +1304,20 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			const turns = (await turnsOf(session.id))
 				.filter((turn) => turn.seq >= from)
 				.slice(0, input.limit ?? 20);
-			// The panel's cards, from the kernel's records alone, by the ids the agent port's half recorded (3.2, 6.2).
+			const sessionDelegations = await delegations.listForSession(
+				session.id,
+				new Set(turns.map((turn) => turn.seq))
+			);
+			// The panel's cards, from the kernel's records alone, by the ids the agent port's half recorded (3.2, 6.2, 9.5).
 			const confirmations: CopilotConfirmationCardV1[] = [];
 			const suggestions: CopilotSuggestionCardV1[] = [];
 			const now = kit.callNow(context);
 			const seen = new Set<string>();
-			for (const call of turns.flatMap((turn) => turn.calls)) {
+			const allCalls = [
+				...turns.flatMap((turn) => turn.calls),
+				...sessionDelegations.flatMap((dlg) => dlg.calls),
+			];
+			for (const call of allCalls) {
 				// One card per confirmation, however many calls found it (re-check 2).
 				if (call.notification !== undefined && !seen.has(call.notification)) {
 					seen.add(call.notification);
@@ -1169,141 +1349,57 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					}
 				}
 			}
-			return kit.success({ session, turns, confirmations, suggestions });
-		},
-	});
-
-	const empty = z.strictObject({});
-	const providerList = kit.define<
-		typeof empty,
-		{ providers: Array<CopilotProviderV1 & { default: boolean }> }
-	>({
-		name: 'copilot-provider-list',
-		title: 'List copilot models',
-		description: 'List the models this deployment offers the copilot, never a key or an endpoint',
-		category: 'copilot',
-		mutation: false,
-		executionTime: 'fast',
-		input: empty,
-		jsonSchema: { type: 'object', properties: {}, additionalProperties: false },
-		expose: COPILOT_EXPOSE,
-		async handler() {
-			const configured = providers();
-			const chosen = configured.some((entry) => entry.id === deps.options?.default)
-				? deps.options?.default
-				: configured[0]?.id;
 			return kit.success({
-				providers: configured.map(({ id, kind, model }) => ({
-					id,
-					kind,
-					model,
-					default: id === chosen,
-				})),
+				session,
+				turns,
+				delegations: sessionDelegations,
+				confirmations,
+				suggestions,
 			});
 		},
 	});
 
-	const healthInput = z.strictObject({
-		project: z.optional(sessionRef),
-		since: z.optional(z.number().check(z.minimum(0))),
-	});
-	const approvalHealth = kit.define<typeof healthInput, ApprovalHealthV1>({
-		name: 'approval-health-get',
-		title: 'Show approval health',
-		description:
-			'How often agents asked you, what you approved and what ran without asking, per command',
-		category: 'copilot',
-		mutation: false,
-		executionTime: 'fast',
-		input: healthInput,
-		jsonSchema: {
-			type: 'object',
-			properties: {
-				project: { type: 'string', minLength: 1, maxLength: 64 },
-				since: { type: 'number', minimum: 0 },
+	const delegateCommand = createDelegateCommand({
+		deps,
+		delegations,
+		providers,
+		own,
+		sessionNotFound,
+		newSessionId,
+		scopeOf,
+		currentLimits,
+		isBusy: (id) => running.has(id) || starting.has(id),
+		fail,
+		directOps: {
+			sessionTable: COPILOT_SESSION_TABLE,
+			turnTable: COPILOT_TURN_TABLE,
+			waitMs: MESSAGE_WAIT_MS,
+			turnId,
+			epoch: () => epoch,
+			markStarting: (id) => starting.add(id),
+			unmarkStarting: (id) => starting.delete(id),
+			endWaiting,
+			turnsOf,
+			startLive(session, turn, limits) {
+				const live = runningFor(
+					session,
+					copy(turn),
+					{ calls: 0, rounds: 0, elapsedMs: 0, usage: { inputTokens: 0, outputTokens: 0 } },
+					limits
+				);
+				live.directDelegation = true;
+				return {
+					handle: turnHandleFor(live),
+					settled: live.settled,
+					signal: live.controller.signal,
+					agent: capabilityFor(live),
+					activate: () => {
+						running.set(session.id, live);
+						armTimer(live);
+					},
+					finish: (outcome) => finish(session.id, turn.seq, outcome),
+				};
 			},
-			additionalProperties: false,
-		},
-		expose: COPILOT_EXPOSE,
-		async handler(input, context) {
-			const person = kit.personOf(context);
-			// 6.3's daily counters, and the confirmations still waiting, so what expired is what was asked less the rest.
-			const pending = (await deps.pendingAsked?.(person, context.traceId)) ?? [];
-			const keys = pending.map((row) =>
-				enforcement.keyOf(person, row.command, row.scope, row.reason, row.createdAt)
-			);
-			const read = await health.read(
-				person,
-				{ project: input.project, since: input.since, now: kit.callNow(context) },
-				keys
-			);
-			// No setting removes a destructive or approval-held command's ask, or its own `confirm_prompt`'s: not flagged.
-			const fixed = (command: string) =>
-				deps.heldBy?.(command) !== undefined || deps.declares?.(command) === true;
-			return kit.success({ ...read, flags: read.flags.filter((flag) => !fixed(flag.command)) });
-		},
-	});
-
-	// ─── Internal and boot-only ───────────────────────────────────────────────
-
-	const refuseInput = z.strictObject({
-		reason: z.string().check(z.maxLength(128)),
-		keys: z.array(z.string().check(z.maxLength(64))).check(z.maxLength(32)),
-	});
-	const portRefuse = kit.define<typeof refuseInput, never>({
-		name: COPILOT_PORT_REFUSE,
-		description: 'The agent port’s refusal of a message it does not define, journaled (internal)',
-		category: 'copilot',
-		mutation: false,
-		executionTime: 'fast',
-		input: refuseInput,
-		jsonSchema: { type: 'object' },
-		async handler(input) {
-			return fail(
-				'COPILOT_PORT_REFUSED',
-				`The copilot's port refused a message: ${input.reason}${input.keys.length ? ` (${input.keys.join(', ')})` : ''}`,
-				SUGGESTIONS.PORT_REFUSED
-			);
-		},
-	});
-
-	const settleInput = z.strictObject({
-		turn: z.optional(z.unknown()),
-		withdraw: z.optional(
-			z.strictObject({
-				person: z.string().check(z.minLength(1), z.maxLength(256)),
-				ids: z.array(z.string().check(z.maxLength(64))).check(z.maxLength(200)),
-			})
-		),
-	});
-	const turnSettle = kit.define<typeof settleInput, { turn: CopilotTurnV1 }>({
-		name: COPILOT_TURN_SETTLE,
-		description: 'The kernel’s record of how a copilot turn ended (boot-only)',
-		category: 'copilot',
-		mutation: true,
-		executionTime: 'fast',
-		input: settleInput,
-		jsonSchema: { type: 'object' },
-		async handler(input, context) {
-			const ended = input.withdraw as { person: string; ids: string[] } | undefined;
-			// With no turn, a late call's own confirmation alone (its turn already ended and was written).
-			if (input.turn === undefined) {
-				for (const each of ended?.ids ?? [])
-					await deps.withdraw?.(context, { id: each }, ended?.person ?? '');
-				return kit.success({ turn: undefined as never });
-			}
-			const turn = input.turn as CopilotTurnV1;
-			const id = turnId(turn.session, turn.seq);
-			const row = { id, ...turn };
-			if (await store.get(COPILOT_TURN_TABLE, id)) await store.update(COPILOT_TURN_TABLE, id, row);
-			else await store.create(COPILOT_TURN_TABLE, row);
-			// An ended turn's pending confirmations go with it (3.5): those it raised, by the session and turn stored on
-			// them, and those it holds by id.
-			if (ended) {
-				await deps.withdraw?.(context, { session: turn.session, turn: turn.seq }, ended.person);
-				for (const each of ended.ids) await deps.withdraw?.(context, { id: each }, ended.person);
-			}
-			return kit.success({ turn });
 		},
 	});
 
@@ -1314,6 +1410,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			sessionStart,
 			messageSend,
 			turnStop,
+			delegateCommand,
 			sessionList,
 			sessionGet,
 			providerList,
@@ -1326,6 +1423,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		gate: (name, input, context, next) =>
 			taint.record(name, input, context, () => enforcement.gate(name, input, context, next)),
 		suggestions: { suggestion: enforcement.suggestion, ran: enforcement.ran },
+		onCommitted: delegations.onCommitted,
 		async observe(event, row, replacedBy) {
 			// A changed preview replaces the confirmation in place (7.2): swap the tracked id before any
 			// await so a concurrent check never sees the withdrawn original, resumes the turn early and
@@ -1338,6 +1436,10 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					{ id: replacedBy.id, expiresAt: replacedBy.confirmation.expiresAt },
 					[running.get(session), waiting.get(session)]
 				);
+				delegations.replaceConfirmation(session, row.id, {
+					id: replacedBy.id,
+					expiresAt: replacedBy.confirmation.expiresAt,
+				});
 			}
 			const asked = row.confirmation.asked;
 			// Approval health counts an agent's confirmations alone, by the day it was raised (6.3).
@@ -1371,6 +1473,9 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					endWaiting(session, undefined, 'stopped', stoppedBy)
 				),
 			]);
+			await delegations.stopAll(
+				stoppedBy === 'session-changed' ? 'session-changed' : 'user-stopped'
+			);
 			// A change of person also removes every runtime: the frame goes, with whatever it held (3.2).
 			if (stoppedBy === 'session-changed') {
 				tracker.clear();

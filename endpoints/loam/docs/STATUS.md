@@ -238,8 +238,8 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
   - B0b, milestone B's remaining amendment (sections 9.5 to 9.10, jobs 14 to 17, T39 to T44, P5-B5 to P5-B10, D179 to D181): approved 2026-11-28 in [#2852](https://github.com/lushly-dev/afd/pull/2852).
 
   - 11, specialists, delegations, groups, provider swap, in two parts (split 2026-11-29 for clean trust review):
-    - 11a, manifest v4 `agents[]`, `copilot.turn.*` owner settings, confirmation groups (`confirmation-group-act`, T40, D180), panel group controls and job 15 (`confirmation-group-answer`): implemented on `lush/loam-p5-11a-manifest-v4-confirm-groups`, pending trust review ([its record](phases/5-copilot/spec.md#step-11a-2026-11-29)).
-    - 11b, specialist delegation, agent members and provider swap: not started.
+    - 11a, manifest v4 `agents[]`, `copilot.turn.*` owner settings, confirmation groups (`confirmation-group-act`, T40, D180), panel group controls and job 15 (`confirmation-group-answer`): merged as [#3148](https://github.com/lushly-dev/afd/pull/3148) ([its record](phases/5-copilot/spec.md#step-11a-2026-11-29)).
+    - 11b, specialist delegation, agent members and provider swap: implemented on `lush/loam-p5-11b-specialists-delegations`, pending trust review ([its record](phases/5-copilot/spec.md#step-11b-2026-11-29)).
 
   - 12, agent packs: not started.
 

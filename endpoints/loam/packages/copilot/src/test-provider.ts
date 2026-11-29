@@ -6,7 +6,7 @@
  * other text answers "No script" with no tool call. It imports nothing of TanStack, so a page can hold it.
  */
 
-import { UNIT_PROMPT } from './context.js';
+import { SPECIALIST_PROMPT, UNIT_PROMPT } from './context.js';
 
 /** One model round of a script. */
 export type ScriptRoundV1 =
@@ -33,6 +33,8 @@ export interface TestProviderOptionsV1 {
 	compose?: (text: string) => string;
 	/** Between two chunks. Default 1 ms. */
 	delayMs?: number;
+	/** Wire SSE format emitted by the scripted provider. Default `'anthropic'` (also used for `kind = "test"`). */
+	format?: 'anthropic' | 'openai';
 }
 
 export interface TestProviderV1 {
@@ -50,14 +52,19 @@ export const NO_SCRIPT = 'No script';
 
 type Message = { role?: string; content?: unknown };
 
+const textPartsOf = (content: unknown): string[] => {
+	if (typeof content === 'string') return [content];
+	if (!Array.isArray(content)) return [];
+	return (
+		content.filter((part) => (part as { type?: string })?.type === 'text') as Array<{
+			text?: string;
+		}>
+	).map((part) => part.text ?? '');
+};
+
 const textOf = (content: unknown): string | undefined => {
-	if (typeof content === 'string') return content;
-	if (!Array.isArray(content)) return undefined;
-	const parts = content.filter((part) => (part as { type?: string })?.type === 'text') as Array<{
-		text?: string;
-	}>;
-	if (parts.length === 0) return undefined;
-	return parts.map((part) => part.text ?? '').join('');
+	const parts = textPartsOf(content);
+	return parts.length > 0 ? parts.join('') : undefined;
 };
 
 /** Loam's message that a waiting turn's confirmations have ended (phase 5's 3.5): it continues the person's script. */
@@ -76,30 +83,137 @@ function position(body: Record<string, unknown>): {
 	const users: Array<{ at: number; text: string }> = [];
 	messages.forEach((message, index) => {
 		if (message.role !== 'user') return;
-		const found = textOf(message.content);
-		if (found !== undefined) users.push({ at: index, text: found });
+		for (const part of textPartsOf(message.content)) {
+			users.push({ at: index, text: part });
+		}
 	});
 	const last = users.at(-1);
 	const rounds = (from: number) =>
 		messages.slice(from + 1).filter((message) => message.role === 'assistant').length;
-	if (last && last.text.startsWith(ANSWERED_PREFIX)) {
+	if (last?.text.startsWith(ANSWERED_PREFIX)) {
 		const person = [...users].reverse().find((each) => !each.text.startsWith(ANSWERED_PREFIX));
 		return { text: person?.text ?? '', round: rounds(last.at), answered: true };
 	}
 	return { text: last?.text ?? '', round: last ? rounds(last.at) : 0, answered: false };
 }
 
+/** Read the system prompt from either Anthropic (`body.system`) or OpenAI (`messages[role=system]`). */
+function systemTextOf(body: Record<string, unknown>): string {
+	const direct = textOf(body.system);
+	if (direct !== undefined) return direct;
+	const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
+	const sys = messages.find((message) => message.role === 'system');
+	return (sys ? textOf(sys.content) : undefined) ?? '';
+}
+
 /** Whether a request is a unit composer's: its system prompt is Loam's composer prompt (7.3). */
 function composing(body: Record<string, unknown>): string | undefined {
-	const system = textOf(body.system) ?? '';
+	const system = systemTextOf(body);
 	if (!system.startsWith(UNIT_PROMPT.split('\n')[0] as string)) return undefined;
 	const messages = (Array.isArray(body.messages) ? body.messages : []) as Message[];
-	return textOf(messages[0]?.content) ?? '';
+	const user = messages.find((message) => message.role === 'user');
+	return textOf(user?.content) ?? '';
+}
+
+/** Extract `script:<name>` from plain text, or from a specialist's JSON input payload (9.5). */
+function scriptNameOf(body: Record<string, unknown>, text: string): string | undefined {
+	const direct = /^script:([a-z0-9-]{1,64})/.exec(text)?.[1];
+	if (direct) return direct;
+	const system = systemTextOf(body);
+	if (!system.startsWith(SPECIALIST_PROMPT.split('\n')[0] as string)) return undefined;
+	const trimmed = text.trim();
+	if (!trimmed.startsWith('{')) return undefined;
+	try {
+		const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+		if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+		for (const value of Object.values(parsed)) {
+			if (typeof value !== 'string') continue;
+			const matched = /^script:([a-z0-9-]{1,64})/.exec(value)?.[1];
+			if (matched) return matched;
+		}
+	} catch {
+		// Not JSON.
+	}
+	return undefined;
 }
 
 const sse = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
 let messages = 0;
+
+function renderedOpenAi(round: ScriptRoundV1 | undefined, text?: string): string[] {
+	const id = `chatcmpl_test_${++messages}`;
+	const base = { id, object: 'chat.completion.chunk', created: 1_700_000_000, model: 'test' };
+	const chunk = (data: unknown) => `data: ${JSON.stringify(data)}\n\n`;
+	const out: string[] = [];
+	const tools = round && 'tools' in round ? round.tools : undefined;
+	if (tools) {
+		tools.forEach((tool, index) => {
+			out.push(
+				chunk({
+					...base,
+					choices: [
+						{
+							index: 0,
+							delta: {
+								...(index === 0 ? { role: 'assistant' } : {}),
+								tool_calls: [
+									{
+										index,
+										id: `call_${id}_${index}`,
+										type: 'function',
+										function: { name: tool.name, arguments: JSON.stringify(tool.input) },
+									},
+								],
+							},
+							finish_reason: null,
+						},
+					],
+				})
+			);
+		});
+		out.push(
+			chunk({
+				...base,
+				choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+				usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+			}),
+			'data: [DONE]\n\n'
+		);
+		return out;
+	}
+	const pieces =
+		text !== undefined
+			? [text]
+			: round && 'text' in round
+				? typeof round.text === 'string'
+					? [round.text]
+					: [...round.text]
+				: ['Done.'];
+	pieces.forEach((piece, index) => {
+		out.push(
+			chunk({
+				...base,
+				choices: [
+					{
+						index: 0,
+						delta: { ...(index === 0 ? { role: 'assistant' } : {}), content: piece },
+						finish_reason: null,
+					},
+				],
+			})
+		);
+	});
+	out.push(
+		chunk({
+			...base,
+			choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+			usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+		}),
+		'data: [DONE]\n\n'
+	);
+	return out;
+}
 
 function rendered(round: ScriptRoundV1 | undefined, text?: string): string[] {
 	const id = `msg_test_${++messages}`;
@@ -194,6 +308,7 @@ const wait = (ms: number, signal: AbortSignal) =>
 export function createTestProvider(options: TestProviderOptionsV1): TestProviderV1 {
 	const bodies: Record<string, unknown>[] = [];
 	const delay = options.delayMs ?? 1;
+	const render = options.format === 'openai' ? renderedOpenAi : rendered;
 	return {
 		bodies,
 		async send(body, signal) {
@@ -203,7 +318,7 @@ export function createTestProvider(options: TestProviderOptionsV1): TestProvider
 			const encoder = new TextEncoder();
 			const unit = composing(body);
 			if (unit !== undefined) {
-				const chunks = rendered(undefined, options.compose ? options.compose(unit) : NO_SCRIPT);
+				const chunks = render(undefined, options.compose ? options.compose(unit) : NO_SCRIPT);
 				return {
 					status: 200,
 					body: (async function* () {
@@ -212,7 +327,7 @@ export function createTestProvider(options: TestProviderOptionsV1): TestProvider
 				};
 			}
 			const { text, round, answered } = position(body);
-			const name = /^script:([a-z0-9-]{1,64})/.exec(text)?.[1];
+			const name = scriptNameOf(body, text);
 			const script = name ? options.scripts[name] : undefined;
 			// After Loam's message, the rounds after the script's `answered` mark play.
 			const mark = script?.findIndex((each) => 'answered' in each) ?? -1;
@@ -224,14 +339,14 @@ export function createTestProvider(options: TestProviderOptionsV1): TestProvider
 			async function* stream(): AsyncGenerator<Uint8Array> {
 				if (step && 'hang' in step) {
 					// The stream opens and then holds, so the turn runs until it is stopped.
-					yield encoder.encode(rendered(undefined, '')[0] as string);
+					yield encoder.encode(render(undefined, '')[0] as string);
 					await new Promise<void>((resolve) => {
 						if (signal.aborted) return resolve();
 						signal.addEventListener('abort', () => resolve(), { once: true });
 					});
 					return;
 				}
-				const chunks = script ? rendered(step) : rendered(undefined, NO_SCRIPT);
+				const chunks = script ? render(step) : render(undefined, NO_SCRIPT);
 				for (const chunk of chunks) {
 					if (signal.aborted) return;
 					await wait(delay, signal);

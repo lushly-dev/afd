@@ -8,7 +8,12 @@ import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
 import { defineCommand, type ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ManifestRefusal, ManifestV4, ProjectionAppV1 } from '@lushly-dev/loam-manifest';
 import { z } from 'zod';
-import { type AppCommandRowV1, type AppsRuntime, unknownApp } from '../apps-runtime.js';
+import {
+	type AppCommandRowV1,
+	type AppSpecialistRuntimeV1,
+	type AppsRuntime,
+	unknownApp,
+} from '../apps-runtime.js';
 import { kernelFailure, LoamKernelError } from '../errors.js';
 import { appLayoutId, firstLayoutOf } from '../layout.js';
 import { shellModalOpen } from '../overlays/store.js';
@@ -59,6 +64,8 @@ export interface AppRecord {
 		| 'skills'
 		| 'specialists'
 	>;
+	/** Full runtime specialist descriptors with instructions and compiled validators (9.5). */
+	readonly specialistDefs: readonly AppSpecialistRuntimeV1[];
 	/** Its commands' full names, empty when refused. */
 	commands: readonly string[];
 	/** The status items the manifest declares. */
@@ -299,6 +306,18 @@ export function createOperations(
 			[...records.values()]
 				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
 				.map((record) => summaryOf(record, host)),
+		specialists: () =>
+			[...records.values()]
+				.sort((a, b) => a.order - b.order || (a.instance < b.instance ? -1 : 1))
+				.flatMap((record) =>
+					stateOf(record, host) === 'ready'
+						? record.specialistDefs.map((specialist) => ({
+								...specialist,
+								tools: [...specialist.tools],
+								budget: { ...specialist.budget },
+							}))
+						: []
+				),
 		detail(instance, project) {
 			const record = records.get(instance);
 			if (!record) return unknownApp(instance);

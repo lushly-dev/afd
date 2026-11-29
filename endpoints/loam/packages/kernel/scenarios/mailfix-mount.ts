@@ -247,7 +247,7 @@ export function mountedMailfix(
  * instance, which a tainted turn's call must ask before (L2).
  */
 export const MAILFIXAPP_MANIFEST = {
-	manifest_version: 2,
+	manifest_version: 4,
 	protocol: 1,
 	plugin: {
 		id: 'mailfixapp',
@@ -307,6 +307,15 @@ export const MAILFIXAPP_MANIFEST = {
 				required: ['thread'],
 				additionalProperties: false,
 			},
+		},
+	],
+	agents: [
+		{
+			id: 'triager',
+			title: 'Mail Triager',
+			description: 'Inspects a mail thread through mailfixapp and returns a brief summary.',
+			instructions: 'Read the requested mail thread using mailfixapp-thread-peek and summarize it.',
+			tools: ['mailfixapp-thread-peek'],
 		},
 	],
 } as unknown as ManifestV4;

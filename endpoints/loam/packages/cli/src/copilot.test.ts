@@ -136,6 +136,30 @@ describe('deployment write with `[copilot]` (4.1, 4.2)', () => {
 		if (process.platform !== 'win32') expect(statSync(modelsOut).mode & 0o777).toBe(0o600);
 	});
 
+	it('P5-B6: swaps `[copilot].default` across provider kinds via `deployment write` without code or manifest changes', async () => {
+		const paths = await layout(file('desktop'));
+		const modelsOut = join(paths.root, 'private/models.json');
+		const first = await writeDeployment({ ...paths, modelsOut, platform: process.platform });
+		expect(first.ok).toBe(true);
+		const proj1 = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
+		expect(proj1.copilot.default).toBe('claude');
+		expect(proj1.copilot.providers.find((p: { id: string }) => p.id === 'claude')?.kind).toBe(
+			'anthropic'
+		);
+
+		// Swap ONLY `[copilot].default` in loam.deployment.toml from `claude` (anthropic) to `local` (openai-compatible).
+		const swappedToml = file('desktop', COPILOT.replace('default = "claude"', 'default = "local"'));
+		await put(paths.root, 'deploy/loam.deployment.toml', swappedToml);
+		const second = await writeDeployment({ ...paths, modelsOut, platform: process.platform });
+		expect(second.ok).toBe(true);
+		const proj2 = JSON.parse(readFileSync(join(paths.out, 'deployment.json'), 'utf8'));
+		expect(proj2.copilot.default).toBe('local');
+		expect(proj2.copilot.providers.find((p: { id: string }) => p.id === 'local')?.kind).toBe(
+			'openai-compatible'
+		);
+		expect(readProjection(proj2).ok).toBe(true);
+	});
+
 	it('needs `--models-out` on the desktop for a provider but `test`, and refuses it on any other host', async () => {
 		const desktop = await layout(file('desktop'));
 		const missing = await writeDeployment({ ...desktop, platform: process.platform });

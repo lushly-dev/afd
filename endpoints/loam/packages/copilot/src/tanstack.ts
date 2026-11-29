@@ -13,6 +13,7 @@ import {
 	sessionNonce,
 	toolResultText,
 } from './context.js';
+import { buildSpecialistSubagents, runSpecialistStream } from './subagents.js';
 import type {
 	AgUiEventV1,
 	CommandResultLike,
@@ -45,14 +46,21 @@ export const RUNTIME_LIMITS = Object.freeze({ iterations: 16, outputTokens: 16_3
 export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntimeV1 {
 	/** A session's random value for its content blocks (5.2), for the life of this runtime. */
 	const nonces = new Map<string, string>();
+	const nonceFor = (sessionId: string, provided?: string): string => {
+		if (provided && /^[0-9a-f]{32}$/.test(provided)) {
+			nonces.set(sessionId, provided);
+			return provided;
+		}
+		let nonce = nonces.get(sessionId);
+		if (!nonce) {
+			nonce = sessionNonce();
+			nonces.set(sessionId, nonce);
+		}
+		return nonce;
+	};
 	return {
 		async *turn(input, ports) {
-			let nonce = nonces.get(input.session.id);
-			if (!nonce) {
-				nonce = sessionNonce();
-				nonces.set(input.session.id, nonce);
-			}
-			const blockValue = nonce;
+			const blockValue = nonceFor(input.session.id, input.nonce);
 			const adapter = adapterFor(input.provider, ports.model.fetchFor(input.provider));
 			/**
 			 * A call's result as the session's model is told it. A unit (7.3) is composed apart, in a fresh context over the
@@ -105,6 +113,19 @@ export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntim
 						),
 				},
 			];
+			const subagents =
+				input.specialists && input.specialists.length > 0
+					? await buildSpecialistSubagents({
+							adapterFor,
+							specialists: input.specialists,
+							sessionId: input.session.id,
+							runId: input.runId,
+							provider: input.provider,
+							nonce: blockValue,
+							parentAgent: ports.agent,
+							...(input.limits ? { limits: input.limits } : {}),
+						})
+					: undefined;
 			const abortController = new AbortController();
 			if (ports.signal.aborted) abortController.abort();
 			ports.signal.addEventListener('abort', () => abortController.abort(), { once: true });
@@ -113,6 +134,9 @@ export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntim
 				messages: messagesFor(input.history, input.text, input.attachments, blockValue),
 				systemPrompts: [SYSTEM_PROMPT],
 				tools,
+				...(subagents && subagents.agents.length > 0
+					? { subagents: { agents: subagents.agents, limits: subagents.limits } }
+					: {}),
 				abortController,
 				agentLoopStrategy: maxIterations(
 					typeof input.limits?.iterations === 'number' && input.limits.iterations >= 1
@@ -130,7 +154,30 @@ export function createTanStackRuntime(adapterFor: AdapterFactory): CopilotRuntim
 							: RUNTIME_LIMITS.outputTokens,
 				},
 			} as never) as AsyncIterable<AgUiEventV1>;
-			for await (const event of stream) yield event;
+			for await (const event of stream) {
+				// Subagent-scoped text events belong to child delegations, never the parent assistant's reply.
+				if (
+					event.type === 'TEXT_MESSAGE_CONTENT' &&
+					typeof (event as { subagentRunId?: unknown }).subagentRunId === 'string'
+				) {
+					continue;
+				}
+				yield event;
+			}
+		},
+		async *delegate(input, ports) {
+			const blockValue = nonceFor(input.session.id, input.nonce);
+			yield* runSpecialistStream(
+				adapterFor,
+				{
+					sessionId: input.session.id,
+					runId: input.runId,
+					provider: input.provider,
+					nonce: blockValue,
+					delegation: input.delegation,
+				},
+				ports
+			);
 		},
 	};
 }

@@ -20,11 +20,14 @@ import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-d
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { KernelFieldContext } from '../context-fields.js';
 import { type LabelledCommandV1, labelResult, mergeLabels, type ResultLabelsV1 } from './labels.js';
-import type { CopilotSessionV1, CopilotTraceV1 } from './types.js';
+import type { CopilotDelegationV1, CopilotSessionV1, CopilotTraceV1 } from './types.js';
 import { marksUnit } from './units.js';
 
 /** A confirmed run's labels, by its confirmation's id (5.1, 6.2). */
 export const OUTCOME_LABELS_TABLE = 'copilot-outcome-labels';
+
+/** Specialist delegation records table (9.5). */
+export const COPILOT_DELEGATION_TABLE = 'copilot-delegation';
 
 /** One confirmed run's labels, kept with the confirmation's id. Each carries `person`, as every row of the store. */
 export interface OutcomeLabelsV1 {
@@ -43,6 +46,10 @@ export interface TaintDeps {
 	store: DataAdapter;
 	/** The copilot's session table (3.4). */
 	sessionTable: string;
+	/** The copilot's delegation table (9.5): atomically updated beside `sessionTable` on delegation taint. */
+	delegationTable?: string;
+	/** Notified when taint sources are added to an active delegation so live memory matches the store (9.5). */
+	onDelegationTainted?(delegation: string, sources: readonly string[]): void;
 	/** What 5.1 needs of a command. */
 	commandOf(name: string): LabelledCommandV1;
 	/**
@@ -77,11 +84,14 @@ export interface Taint {
 		turnId: string,
 		turnRow: Record<string, unknown>
 	): Promise<CopilotSessionV1 | undefined>;
+	/** Atomically persist a delegation record serialized on the session's taint queue so taint writes never race (9.5). */
+	writeDelegation(session: string, delegation: CopilotDelegationV1): Promise<CopilotDelegationV1>;
 	/** The labels of a top-level traced call, once, for the agent port's half (3.4). */
 	take(trace: CopilotTraceV1): ResultLabelsV1 | undefined;
 }
 
-const keyOf = (trace: CopilotTraceV1) => `${trace.session}/${trace.turn}/${trace.call}`;
+const keyOf = (trace: CopilotTraceV1) =>
+	`${trace.session}/${trace.turn}/${trace.delegation ?? ''}/${trace.call}`;
 
 /** A stored outcome whose run kept no labels: content whole, tainting from `confirmation` (the review's B9). */
 const UNLABELLED: ResultLabelsV1 = Object.freeze({
@@ -108,17 +118,93 @@ export function createTaint(deps: TaintDeps): Taint {
 		return (row?.taint ?? []).map((each) => each.source);
 	}
 
-	function taint(session: string, sources: readonly string[], at: number): Promise<unknown> {
+	function taint(
+		session: string,
+		sources: readonly string[],
+		at: number,
+		delegationId?: string
+	): Promise<unknown> {
 		const before = writing.get(session) ?? Promise.resolve();
 		const mine = before.then(async () => {
 			const row = await store.get<CopilotSessionV1>(deps.sessionTable, session);
-			if (!row) return;
-			const known = new Set(row.taint.map((each) => each.source));
-			const added = sources.filter((source) => !known.has(source));
-			if (added.length === 0) return;
-			await store.update(deps.sessionTable, session, {
-				taint: [...row.taint, ...[...new Set(added)].map((source) => ({ source, at }))],
-			} as never);
+			const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
+			const dlg =
+				delegationId !== undefined
+					? await store.get<CopilotDelegationV1>(dlgTable, delegationId)
+					: undefined;
+			const knownSession = new Set((row?.taint ?? []).map((each) => each.source));
+			const addedSession = row
+				? [...new Set(sources.filter((source) => !knownSession.has(source)))]
+				: [];
+			const knownDlg = new Set(dlg?.taint ?? []);
+			const addedDlg = dlg ? [...new Set(sources.filter((source) => !knownDlg.has(source)))] : [];
+			if (addedSession.length === 0 && addedDlg.length === 0) return;
+			const ops: Array<{ method: 'PUT'; path: string; body: unknown }> = [];
+			if (row && addedSession.length > 0) {
+				ops.push({
+					method: 'PUT',
+					path: `/${deps.sessionTable}/${encodeURIComponent(session)}`,
+					body: {
+						...row,
+						taint: [...row.taint, ...addedSession.map((source) => ({ source, at }))],
+					},
+				});
+			}
+			if (dlg && addedDlg.length > 0) {
+				const nextTaint = [...dlg.taint, ...addedDlg];
+				ops.push({
+					method: 'PUT',
+					path: `/${dlgTable}/${encodeURIComponent(dlg.id)}`,
+					body: {
+						...dlg,
+						taint: nextTaint,
+						tainted: dlg.inheritedTaint.length > 0 || nextTaint.length > 0,
+					},
+				});
+			}
+			if (ops.length === 1) {
+				const [op] = ops;
+				if (op && row && addedSession.length > 0) {
+					await store.update(deps.sessionTable, session, {
+						taint: (op.body as CopilotSessionV1).taint,
+					} as never);
+				} else if (op && dlg && addedDlg.length > 0) {
+					await store.update(dlgTable, dlg.id, op.body as never);
+				}
+			} else if (ops.length > 1) {
+				const { summary } = await store.batch(ops);
+				if (summary.failed > 0)
+					throw new Error(`The store could not update taint for '${session}'`);
+			}
+			if (delegationId !== undefined && addedDlg.length > 0) {
+				deps.onDelegationTainted?.(delegationId, addedDlg);
+			}
+		});
+		const settled = mine.catch(() => {});
+		writing.set(session, settled);
+		void settled.then(() => {
+			if (writing.get(session) === settled) writing.delete(session);
+		});
+		return mine;
+	}
+
+	function writeDelegation(
+		session: string,
+		delegation: CopilotDelegationV1
+	): Promise<CopilotDelegationV1> {
+		const before = writing.get(session) ?? Promise.resolve();
+		const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
+		const mine = before.then(async () => {
+			const existing = await store.get<CopilotDelegationV1>(dlgTable, delegation.id);
+			const mergedTaint = [...new Set([...(existing?.taint ?? []), ...delegation.taint])];
+			const next: CopilotDelegationV1 = {
+				...delegation,
+				taint: mergedTaint,
+				tainted: delegation.inheritedTaint.length > 0 || mergedTaint.length > 0,
+			};
+			if (existing) await store.update(dlgTable, delegation.id, next as never);
+			else await store.create(dlgTable, next as never);
+			return next;
 		});
 		const settled = mine.catch(() => {});
 		writing.set(session, settled);
@@ -306,7 +392,8 @@ export function createTaint(deps: TaintDeps): Taint {
 				}
 			}
 		}
-		if (labels.sources.length > 0) await taint(trace.session, labels.sources, deps.now(context));
+		if (labels.sources.length > 0)
+			await taint(trace.session, labels.sources, deps.now(context), trace.delegation);
 		return result;
 	};
 
@@ -359,6 +446,7 @@ export function createTaint(deps: TaintDeps): Taint {
 		record,
 		sourcesOf,
 		commitTurn,
+		writeDelegation,
 		take(trace) {
 			const key = keyOf(trace);
 			const labels = taken.get(key);

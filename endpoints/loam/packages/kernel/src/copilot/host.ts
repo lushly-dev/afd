@@ -5,21 +5,30 @@
  * kernel, the model's transport or the panel: a message with a key its port does not define is refused.
  */
 
+import {
+	type ActiveChildPorts,
+	closeChildPorts,
+	type HostDelegationBridge,
+	newSessionNonce,
+	openChildPorts,
+} from './host-delegation.js';
 import type {
 	CopilotAgentCapabilityV1,
+	CopilotDelegationCapabilityV1,
 	CopilotProviderKindV1,
 	CopilotProviderV1,
 	CopilotRunnerV1,
 	CopilotRunV1,
+	DelegationBudgetV1,
 } from './types.js';
 import { AGENT_PORT_KEYS, MODEL_PORT_KEYS, PANEL_EVENT_FIELDS, PANEL_PORT_KEYS } from './types.js';
 import { composerBodyIs, UNIT_LIMITS } from './units.js';
 
 /** A `MessagePort`, as the DOM and Node both give one. */
 export interface PortLike {
-	postMessage(message: unknown): void;
-	onmessage: ((event: { data: unknown }) => void) | null;
-	close(): void;
+	postMessage(message: unknown, transfer?: unknown[]): void;
+	onmessage: ((event: { data: unknown; ports?: readonly PortLike[] }) => void) | null;
+	close?(): void;
 }
 
 /** A session's three ports, the runtime's halves. */
@@ -125,6 +134,14 @@ interface SessionState {
 	 */
 	units: Map<string, { rounds: number; output: number }>;
 	unitOutput: number;
+	/** Session-scoped 128-bit nonce shared with the runtime worker for content/delegation framing (5.2, 9.5). */
+	nonce: string;
+	/** Active child delegation ports while a child runs; parent dispatch is paused whenever this is set (9.5). */
+	activeChild?: ActiveChildPorts;
+	/** True while `delegate-begin` admission is in flight; reserves the session synchronously before any await (9.5). */
+	pendingChild: boolean;
+	/** Recently settled child capabilities in this turn so `delegate-end` stays idempotent after limit/stop. */
+	settledChildren: Map<string, CopilotDelegationCapabilityV1>;
 }
 
 type Checked =
@@ -180,6 +197,12 @@ export function panelEvent(
 	if (event === null || typeof event !== 'object' || Array.isArray(event)) return undefined;
 	const type = (event as { type?: unknown }).type;
 	if (typeof type !== 'string' || !Object.hasOwn(PANEL_EVENT_FIELDS, type)) return undefined;
+	if (
+		type === 'TEXT_MESSAGE_CONTENT' &&
+		typeof (event as { subagentRunId?: unknown }).subagentRunId === 'string'
+	) {
+		return undefined;
+	}
 	const copy: Record<string, string> & { type: string } = { type };
 	for (const field of PANEL_EVENT_FIELDS[type] ?? []) {
 		const value = (event as Record<string, unknown>)[field];
@@ -245,6 +268,73 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 		return agent.refuse(text, keys);
 	}
 
+	function delegationBridgeFor(state: SessionState, run: CopilotRunV1): HostDelegationBridge {
+		return {
+			sessionNonce: state.nonce,
+			run,
+			live: () => state.live && state.run === run,
+			usage: state.usage,
+			unitOutput: () => state.unitOutput,
+			rounds: () => state.rounds,
+			addParentRound: () => {
+				state.rounds += 1;
+			},
+			addParentTokens: (inputDelta, outputDelta) => {
+				if (state.run !== run) return;
+				state.usage.inputTokens += inputDelta;
+				state.usage.outputTokens += outputDelta;
+			},
+			onParentLimit: () => {
+				if (state.run === run && state.live) {
+					end(state, run, { state: 'stopped', stoppedBy: 'limit', parentLimitExceeded: true });
+				}
+			},
+			setModelCode: (code) => {
+				if (state.run === run) state.modelCode = code;
+			},
+			nextStreamId: () => `mst_${++streams}`,
+			transport: options.transport,
+			createUsageReader: (kind) => new UsageReader(kind),
+			checkPortMessage,
+			refuseOn: (port, reason, keys) => refuseOn(state, port, reason, keys),
+			refuseChildAgent: async (childCap, reason, keys) => {
+				state.refusals += 1;
+				if (state.refusals > PORT_BUDGETS.refusals) {
+					if (state.run && state.live) {
+						end(state, state.run, { state: 'failed', failure: { code: 'COPILOT_PORT_REFUSED' } });
+					}
+					return { success: false, error: refusal(reason) };
+				}
+				return childCap.refuse(reason, keys);
+			},
+			limits: MODEL_PORT_LIMITS,
+			onClosed: (child, reason) => {
+				if (state.activeChild === child) state.activeChild = undefined;
+				state.settledChildren.set(child.capability.id, child.capability);
+				if (state.settledChildren.size > 16) {
+					state.settledChildren.delete(state.settledChildren.keys().next().value as string);
+				}
+				if (
+					run.directDelegation?.capability === child.capability &&
+					state.run === run &&
+					state.live
+				) {
+					if (reason?.code === 'DELEGATION_LIMIT_EXCEEDED') {
+						end(state, run, {
+							state: 'stopped',
+							stoppedBy: 'limit',
+							parentLimitExceeded: reason.parentLimitExceeded === true,
+						});
+					} else if (reason?.code === 'COPILOT_STOPPED') {
+						end(state, run, { state: 'stopped', stoppedBy: 'person' });
+					} else {
+						end(state, run, { state: 'done' });
+					}
+				}
+			},
+		};
+	}
+
 	function serveAgent(state: SessionState): void {
 		state.agent.onmessage = async ({ data }) => {
 			if (!capability(state)) return;
@@ -257,19 +347,195 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			}
 			const agent = capability(state) as CopilotAgentCapabilityV1;
 			const { message } = checked;
+			const directCap = state.live ? state.run?.directDelegation?.capability : undefined;
+			const matchingDirectEnd =
+				directCap !== undefined &&
+				message.key === 'delegate-end' &&
+				typeof message.delegation === 'string' &&
+				message.delegation === directCap.id;
+			// Direct specialist runs permanently refuse all parent agent dispatch (except matching `delegate-end`, which settles the direct run).
+			if (directCap !== undefined && !matchingDirectEnd) {
+				const refused = await refuseOn(
+					state,
+					'agent',
+					'Parent agent dispatch is refused during a direct delegation run',
+					[message.key]
+				);
+				state.agent.postMessage({ id: message.id, result: plain(refused) });
+				return;
+			}
+			// Pause parent agent dispatch while a child delegation is starting or active (9.5, T39): only matching `delegate-end` passes.
+			if (
+				state.pendingChild ||
+				(state.activeChild !== undefined &&
+					!(
+						message.key === 'delegate-end' &&
+						typeof message.delegation === 'string' &&
+						message.delegation === state.activeChild.capability.id
+					))
+			) {
+				const refused = await refuseOn(
+					state,
+					'agent',
+					'Parent agent dispatch is paused while a child delegation is active',
+					[message.key]
+				);
+				state.agent.postMessage({ id: message.id, result: plain(refused) });
+				return;
+			}
 			let result: unknown;
 			let input: unknown;
 			try {
 				// JSON alone crosses into the kernel: no BigInt, cycle or prototype the clone let through.
-				input = message.key === 'call' ? plain(message.input ?? {}) : undefined;
+				input =
+					message.key === 'call' || message.key === 'delegate-begin'
+						? plain(message.input ?? {})
+						: undefined;
 			} catch {
 				input = undefined;
 			}
 			if (!state.live) {
 				result = await refuseOn(state, 'agent', 'No turn is running', [message.key]);
+			} else if (message.key === 'delegate-begin') {
+				const run = state.run;
+				if (state.streams.size > 0) {
+					result = await refuseOn(
+						state,
+						'agent',
+						'Cannot start a delegation while a parent model stream is active',
+						['delegate-begin']
+					);
+				} else if (
+					!run ||
+					!agent.delegateBegin ||
+					typeof message.specialist !== 'string' ||
+					message.specialist.length === 0 ||
+					message.specialist.length > 128 ||
+					input === undefined
+				) {
+					result = await refuseOn(state, 'agent', 'A specialist id and JSON input are needed', [
+						'specialist',
+					]);
+				} else {
+					const parsedBudget = parseDelegationBudget(message.budget);
+					if (!parsedBudget.ok) {
+						result = await refuseOn(
+							state,
+							'agent',
+							'A delegation budget must only contain positive integer calls, rounds, inputTokens, outputTokens, or seconds',
+							['budget']
+						);
+					} else {
+						const budget = parsedBudget.value;
+						const agentMember =
+							typeof message.agentMember === 'string' ? message.agentMember : undefined;
+						// Reserve synchronously BEFORE awaiting `delegateBegin` so concurrent messages in the same tick are refused.
+						state.pendingChild = true;
+						try {
+							const begun = await agent.delegateBegin(
+								{
+									specialist: message.specialist,
+									input,
+									...(budget !== undefined ? { budget } : {}),
+									...(agentMember !== undefined ? { agentMember } : {}),
+								},
+								{
+									rounds: state.rounds,
+									inputTokens: state.usage.inputTokens,
+									outputTokens: state.usage.outputTokens - state.unitOutput,
+								}
+							);
+							if (!begun.ok) {
+								state.agent.postMessage({ id: message.id, result: plain(begun) });
+								return;
+							}
+							if (!state.live || state.run !== run || begun.child.signal.aborted) {
+								await begun.child.end('stopped', undefined, undefined, state.nonce);
+								state.agent.postMessage({
+									id: message.id,
+									result: plain({
+										ok: false,
+										error: refusal('The turn ended while starting delegation'),
+									}),
+								});
+								return;
+							}
+							const { child, transfer } = openChildPorts(
+								begun.child,
+								delegationBridgeFor(state, run)
+							);
+							state.activeChild = child;
+							state.agent.postMessage(
+								{
+									id: message.id,
+									result: plain({
+										ok: true,
+										delegation: begun.child.id,
+										budget: begun.child.budget,
+										tools: begun.child.tools,
+										instructions: begun.child.instructions,
+										input: begun.child.input,
+										...(begun.child.guidance !== undefined
+											? { guidance: begun.child.guidance }
+											: {}),
+									}),
+								},
+								[transfer[0], transfer[1]]
+							);
+							return;
+						} finally {
+							state.pendingChild = false;
+						}
+					}
+				}
+			} else if (message.key === 'delegate-end') {
+				const id = typeof message.delegation === 'string' ? message.delegation : '';
+				const active = state.activeChild?.capability.id === id ? state.activeChild : undefined;
+				const cap = active?.capability ?? state.settledChildren.get(id);
+				if (!cap) {
+					result = await refuseOn(state, 'agent', 'No active delegation with that id', [
+						'delegation',
+					]);
+				} else {
+					const endState =
+						message.state === 'limit' || message.state === 'stopped' || message.state === 'failed'
+							? message.state
+							: 'done';
+					const output = typeof message.output === 'string' ? message.output : undefined;
+					const rawCode = message.errorCode;
+					const errorCode =
+						typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(rawCode)
+							? rawCode
+							: endState === 'failed' || rawCode !== undefined
+								? 'RUN_ERROR'
+								: undefined;
+					if (active) {
+						state.activeChild = undefined;
+						closeChildPorts(active);
+						state.settledChildren.set(id, cap);
+					}
+					if (state.run?.directDelegation?.capability === cap && state.live) {
+						if (output !== undefined) state.reply = output.slice(0, REPLY_MAX);
+						end(
+							state,
+							state.run,
+							endState === 'failed'
+								? { state: 'failed', failure: { code: errorCode ?? 'RUN_ERROR' } }
+								: endState === 'limit'
+									? { state: 'stopped', stoppedBy: 'limit', parentLimitExceeded: false }
+									: endState === 'stopped'
+										? { state: 'stopped', stoppedBy: 'person' }
+										: { state: 'done' }
+						);
+					}
+					result = await cap.end(endState, output, errorCode, state.nonce);
+				}
 			} else if (message.key === 'call') {
 				result =
-					typeof message.name === 'string' && message.name.length <= 128 && input !== undefined
+					typeof message.name === 'string' &&
+					message.name.trim().length > 0 &&
+					message.name.length <= 128 &&
+					input !== undefined
 						? await agent.call(message.name, input)
 						: await refuseOn(state, 'agent', 'A command name and a JSON input are needed', [
 								'name',
@@ -322,6 +588,14 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			const run = state.run;
 			// Only the session's own provider, and only while its turn runs (4.2).
 			if (!run || !state.live) return refuse(id, 'No turn is running');
+			// Direct specialist runs permanently refuse parent model dispatch (9.5).
+			if (run.directDelegation !== undefined) {
+				return refuse(id, 'Parent model dispatch is refused during a direct delegation run');
+			}
+			// Pause parent model dispatch while a child delegation is starting or active (9.5, T39).
+			if (state.pendingChild || state.activeChild !== undefined) {
+				return refuse(id, 'Parent model dispatch is paused while a child delegation is active');
+			}
 			if (message.provider !== run.provider.id) return refuse(id, 'Not this session’s provider');
 			// 4.4's rounds, and one request at a time, counted here: the runtime's own loop limit is untrusted.
 			if (state.streams.size >= MODEL_PORT_LIMITS.concurrent)
@@ -332,6 +606,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			let spent: { rounds: number; output: number } | undefined;
 			const maxRounds = run.limits?.iterations ?? MODEL_PORT_LIMITS.rounds;
 			const maxOutputTokens = run.limits?.outputTokens ?? MODEL_PORT_LIMITS.outputTokens;
+			const maxInputTokens = run.limits?.inputTokens ?? MODEL_PORT_LIMITS.inputTokens;
 			if (unit !== undefined) {
 				const context = typeof unit === 'string' ? run.agent.composing(unit) : undefined;
 				if (typeof unit !== 'string' || context === undefined)
@@ -347,6 +622,14 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 					return refuse(id, 'The unit reached its limit of output tokens');
 			} else if (state.rounds >= maxRounds) {
 				refuse(id, 'The turn reached its limit of model rounds');
+				end(state, run, { state: 'stopped', stoppedBy: 'limit' });
+				return;
+			} else if (state.usage.inputTokens >= maxInputTokens) {
+				refuse(id, 'The turn reached its limit of input tokens');
+				end(state, run, { state: 'stopped', stoppedBy: 'limit' });
+				return;
+			} else if (state.usage.outputTokens - state.unitOutput >= maxOutputTokens * maxRounds) {
+				refuse(id, 'The turn reached its limit of output tokens');
 				end(state, run, { state: 'stopped', stoppedBy: 'limit' });
 				return;
 			}
@@ -397,6 +680,10 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 	): Promise<void> {
 		const usage = new UsageReader(run.provider.kind);
 		const sentBytes = new TextEncoder().encode(JSON.stringify(body)).length;
+		const estimatedInputTokens = Math.ceil(sentBytes / 4);
+		const maxInputTokens = run.limits?.inputTokens ?? MODEL_PORT_LIMITS.inputTokens;
+		const maxOutputTokens = run.limits?.outputTokens ?? MODEL_PORT_LIMITS.outputTokens;
+		const maxRounds = run.limits?.iterations ?? MODEL_PORT_LIMITS.rounds;
 		let bytes = 0;
 		let status = 200;
 		let code: string | undefined;
@@ -412,9 +699,26 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				bytes += chunk.byteLength;
 				if (bytes > MODEL_PORT_LIMITS.streamBytes) {
 					code = 'MODEL_STREAM_LIMIT';
+					controller.abort();
 					break;
 				}
 				usage.read(chunk);
+				// Always enforce the max of reported usage and streamed-byte estimate BEFORE forwarding each chunk.
+				const effectiveInput = Math.max(usage.input, estimatedInputTokens);
+				const effectiveOutput = Math.max(
+					usage.output,
+					usage.sawOutput ? Math.ceil(usage.streamedOutputBytes / 4) : Math.ceil(bytes / 4)
+				);
+				const inputOver = state.usage.inputTokens + effectiveInput > maxInputTokens;
+				const outputOver = unit
+					? unit.output + effectiveOutput > UNIT_LIMITS.outputTokens
+					: state.usage.outputTokens - state.unitOutput + effectiveOutput >
+						maxOutputTokens * maxRounds;
+				if (inputOver || outputOver) {
+					if (inputOver || !unit) code = 'MODEL_STREAM_LIMIT';
+					controller.abort();
+					break;
+				}
 				state.model.postMessage({ key: 'chunk', stream, chunk });
 			}
 		} catch (error) {
@@ -430,9 +734,17 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 		// nothing of its usage (a server that does not report it) is counted from its bytes, a token for every four,
 		// so the turn's limits still bind (step 2's trust review).
 		if (state.run === run) {
-			const counted = usage.input > 0 || usage.output > 0;
-			const output = counted ? usage.output : Math.ceil(bytes / 4);
-			state.usage.inputTokens += counted ? usage.input : Math.ceil(sentBytes / 4);
+			const output = Math.max(
+				usage.output,
+				usage.sawOutput ? Math.ceil(usage.streamedOutputBytes / 4) : Math.ceil(bytes / 4)
+			);
+			const input =
+				code === 'MODEL_STREAM_LIMIT'
+					? Math.max(usage.input, estimatedInputTokens)
+					: usage.sawInput
+						? usage.input
+						: estimatedInputTokens;
+			state.usage.inputTokens += input;
 			state.usage.outputTokens += output;
 			// A composer's output counts toward its unit, apart from the turn's output limit (7.3, 4.4).
 			if (unit) {
@@ -443,9 +755,6 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 		}
 		if (code) status = status >= 400 ? status : 502;
 		state.model.postMessage({ key: 'done', stream, status, ...(code ? { code } : {}) });
-		const maxInputTokens = run.limits?.inputTokens ?? MODEL_PORT_LIMITS.inputTokens;
-		const maxOutputTokens = run.limits?.outputTokens ?? MODEL_PORT_LIMITS.outputTokens;
-		const maxRounds = run.limits?.iterations ?? MODEL_PORT_LIMITS.rounds;
 		if (
 			state.run === run &&
 			state.live &&
@@ -453,7 +762,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				state.usage.outputTokens - state.unitOutput > maxOutputTokens * maxRounds ||
 				code === 'MODEL_STREAM_LIMIT')
 		) {
-			end(state, run, { state: 'stopped', stoppedBy: 'limit' });
+			end(state, run, { state: 'stopped', stoppedBy: 'limit', parentLimitExceeded: true });
 		}
 	}
 
@@ -474,8 +783,20 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 						? message.code
 						: 'RUN_ERROR';
 				if (message.state === 'done') end(state, run, { state: 'done' });
-				else if (message.state === 'limit')
-					end(state, run, { state: 'stopped', stoppedBy: 'limit' });
+				else if (message.state === 'limit') {
+					const maxRounds = run.limits?.iterations ?? MODEL_PORT_LIMITS.rounds;
+					const maxInput = run.limits?.inputTokens ?? MODEL_PORT_LIMITS.inputTokens;
+					const maxOutput = run.limits?.outputTokens ?? MODEL_PORT_LIMITS.outputTokens;
+					const parentOver =
+						state.rounds >= maxRounds ||
+						state.usage.inputTokens >= maxInput ||
+						state.usage.outputTokens - state.unitOutput >= maxOutput * maxRounds;
+					end(state, run, {
+						state: 'stopped',
+						stoppedBy: 'limit',
+						parentLimitExceeded: run.directDelegation !== undefined ? parentOver : true,
+					});
+				}
 				// The transport's code, when a request failed, is the trusted one: the runtime's is its own reading of it.
 				else end(state, run, { state: 'failed', failure: { code: state.modelCode ?? code } });
 				return;
@@ -504,32 +825,63 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			state: 'done' | 'failed' | 'stopped';
 			stoppedBy?: 'person' | 'limit' | 'session-changed';
 			failure?: { code: string };
+			parentLimitExceeded?: boolean;
 		}
 	): void {
 		if (state.run !== run || !state.live) return;
 		state.live = false;
+		state.pendingChild = false;
+		if (state.activeChild) {
+			const child = state.activeChild;
+			state.activeChild = undefined;
+			closeChildPorts(
+				child,
+				outcome.state === 'failed' && outcome.failure?.code
+					? { code: outcome.failure.code, message: `Delegation failed: ${outcome.failure.code}` }
+					: undefined
+			);
+		}
 		for (const controller of state.streams.values()) controller.abort();
 		state.panel.postMessage({ key: 'abort', runId: run.runId });
-		// The panel's client hears the run end however it ended, so a stopped run never leaves it waiting.
-		emit(run.session.id, {
-			runId: run.runId,
-			event:
+		const direct = run.directDelegation?.capability;
+		const finalize = (replyText: string) => {
+			// The panel's client hears the run end however it ended, so a stopped run never leaves it waiting.
+			emit(run.session.id, {
+				runId: run.runId,
+				event:
+					outcome.state === 'failed'
+						? {
+								type: 'RUN_ERROR',
+								runId: run.runId,
+								threadId: run.session.id,
+								message: `The turn failed: ${outcome.failure?.code ?? 'RUN_ERROR'}`,
+							}
+						: { type: 'RUN_FINISHED', runId: run.runId, threadId: run.session.id },
+			});
+			run.settle({
+				...outcome,
+				reply: replyText,
+				usage: { ...state.usage },
+				rounds: state.rounds,
+				unitOutput: state.unitOutput,
+			});
+		};
+		if (direct) {
+			const endState =
 				outcome.state === 'failed'
-					? {
-							type: 'RUN_ERROR',
-							runId: run.runId,
-							threadId: run.session.id,
-							message: `The turn failed: ${outcome.failure?.code ?? 'RUN_ERROR'}`,
-						}
-					: { type: 'RUN_FINISHED', runId: run.runId, threadId: run.session.id },
-		});
-		run.settle({
-			...outcome,
-			reply: state.reply,
-			usage: { ...state.usage },
-			rounds: state.rounds,
-			unitOutput: state.unitOutput,
-		});
+					? 'failed'
+					: outcome.state === 'stopped'
+						? outcome.stoppedBy === 'limit'
+							? 'limit'
+							: 'stopped'
+						: 'done';
+			void direct.end(endState, state.reply, outcome.failure?.code, state.nonce).then(
+				(ended) => finalize(ended.state === 'done' ? (ended.output ?? '') : ''),
+				() => finalize('')
+			);
+			return;
+		}
+		finalize(state.reply);
 	}
 
 	function open(run: CopilotRunV1): SessionState {
@@ -556,6 +908,9 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			events: 0,
 			units: new Map(),
 			unitOutput: 0,
+			nonce: newSessionNonce(),
+			pendingChild: false,
+			settledChildren: new Map(),
 		};
 		serveAgent(state);
 		serveModel(state);
@@ -570,16 +925,26 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 	}
 
 	function close(state: SessionState): void {
+		state.pendingChild = false;
+		if (state.activeChild) {
+			closeChildPorts(state.activeChild);
+			state.activeChild = undefined;
+		}
 		for (const controller of state.streams.values()) controller.abort();
-		state.agent.close();
-		state.model.close();
-		state.panel.close();
+		state.agent.close?.();
+		state.model.close?.();
+		state.panel.close?.();
 	}
 
 	return {
 		start(run) {
 			const state = open(run);
 			if (state.run && state.live) end(state, state.run, { state: 'stopped', stoppedBy: 'person' });
+			if (state.activeChild) {
+				closeChildPorts(state.activeChild);
+				state.activeChild = undefined;
+			}
+			state.pendingChild = false;
 			state.run = run;
 			state.live = true;
 			state.reply = '';
@@ -590,6 +955,7 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			state.modelCode = undefined;
 			state.events = 0;
 			state.units = new Map();
+			state.settledChildren.clear();
 			// A continuation counts on from what its turn's composers spent, apart from its own output (3.5, 4.4).
 			state.unitOutput = run.spent?.unitOutput ?? 0;
 			run.signal.addEventListener(
@@ -597,6 +963,11 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				() => {
 					if (state.run !== run || !state.live) return;
 					state.live = false;
+					state.pendingChild = false;
+					if (state.activeChild) {
+						closeChildPorts(state.activeChild);
+						state.activeChild = undefined;
+					}
 					for (const controller of state.streams.values()) controller.abort();
 					state.panel.postMessage({ key: 'abort', runId: run.runId });
 					// The kernel ended the turn (a stop, a limit, a change of person): the panel's client hears it end.
@@ -607,6 +978,40 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				},
 				{ once: true }
 			);
+			if (run.directDelegation) {
+				const direct = run.directDelegation;
+				const { child, transfer } = openChildPorts(
+					direct.capability,
+					delegationBridgeFor(state, run)
+				);
+				state.activeChild = child;
+				state.panel.postMessage(
+					{
+						key: 'run-delegation',
+						runId: run.runId,
+						threadId: run.session.id,
+						provider: plain(run.provider),
+						nonce: state.nonce,
+						delegation: plain({
+							delegation: direct.capability.id,
+							specialist: direct.capability.specialist,
+							instructions: direct.capability.instructions,
+							...(direct.capability.guidance !== undefined
+								? { guidance: direct.capability.guidance }
+								: {}),
+							input: direct.input,
+							budget: direct.capability.budget,
+							tools: direct.capability.tools,
+							...(direct.replyBefore !== undefined ? { replyBefore: direct.replyBefore } : {}),
+							...(direct.continuationText !== undefined
+								? { continuationText: direct.continuationText }
+								: {}),
+						}),
+					},
+					[transfer[0], transfer[1]]
+				);
+				return;
+			}
 			// The panel port carries in only the run, the thread and the text (3.2); the history and the provider are
 			// the kernel's, from its records, never the panel's copy.
 			state.panel.postMessage({
@@ -619,11 +1024,17 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 					? { attachments: plain(run.attachments) }
 					: {}),
 				provider: plain(run.provider),
+				nonce: state.nonce,
+				...(run.specialists && run.specialists.length > 0
+					? { specialists: plain(run.specialists) }
+					: {}),
 				...(run.limits
 					? {
 							limits: {
 								iterations: Math.max(1, run.limits.iterations - (run.spent?.rounds ?? 0)),
 								outputTokens: run.limits.outputTokens,
+								delegations: run.limits.delegations,
+								seconds: run.limits.seconds,
 							},
 						}
 					: {}),
@@ -660,6 +1071,38 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 	};
 }
 
+const DELEGATION_BUDGET_KEYS = new Set([
+	'calls',
+	'rounds',
+	'inputTokens',
+	'outputTokens',
+	'seconds',
+]);
+
+function parseDelegationBudget(
+	raw: unknown
+): { ok: true; value: Partial<DelegationBudgetV1> | undefined } | { ok: false } {
+	if (raw === undefined) return { ok: true, value: undefined };
+	const proto =
+		raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+			? Object.getPrototypeOf(raw)
+			: undefined;
+	if (proto !== Object.prototype && proto !== null) return { ok: false };
+	const out: Partial<DelegationBudgetV1> = {};
+	try {
+		const rec = raw as Record<string, unknown>;
+		for (const key of Object.keys(rec)) {
+			if (!DELEGATION_BUDGET_KEYS.has(key)) return { ok: false };
+			const val = rec[key];
+			if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 1) return { ok: false };
+			out[key as keyof DelegationBudgetV1] = val;
+		}
+	} catch {
+		return { ok: false };
+	}
+	return { ok: true, value: out };
+}
+
 /**
  * Reads token usage from a provider's server-sent events as they pass (4.4): Anthropic's `message_start` and
  * `message_delta`, which the test provider speaks too, and Chat Completions' final `usage`. Best effort over
@@ -668,15 +1111,36 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 export class UsageReader {
 	input = 0;
 	output = 0;
+	sawInput = false;
+	sawOutput = false;
+	#contentBytes = 0;
 	#pending = '';
+	#pendingRawBytes = 0;
 	#message = 0;
 	readonly #decoder = new TextDecoder();
+	readonly #encoder = new TextEncoder();
 	constructor(readonly kind: CopilotProviderKindV1) {}
 
+	/** Estimated output content bytes streamed so far (counting raw bytes of any incomplete SSE line). */
+	get streamedOutputBytes(): number {
+		return this.#contentBytes + this.#pendingRawBytes;
+	}
+
 	read(chunk: Uint8Array): void {
+		const lastNl = chunk.lastIndexOf(0x0a);
+		if (lastNl >= 0) {
+			this.#pendingRawBytes = chunk.byteLength - (lastNl + 1);
+		} else {
+			this.#pendingRawBytes += chunk.byteLength;
+		}
 		const text = this.#pending + this.#decoder.decode(chunk, { stream: true });
 		const lines = text.split('\n');
 		this.#pending = lines.pop() ?? '';
+		const addText = (value: unknown) => {
+			if (typeof value === 'string' && value.length > 0) {
+				this.#contentBytes += this.#encoder.encode(value).byteLength;
+			}
+		};
 		for (const line of lines) {
 			if (!line.startsWith('data:')) continue;
 			const json = line.slice(5).trim();
@@ -690,27 +1154,81 @@ export class UsageReader {
 			const count = (value: unknown) =>
 				typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 			if (this.kind === 'anthropic' || this.kind === 'test') {
+				if (data.type === 'content_block_start') {
+					const block = data.content_block as Record<string, unknown> | undefined;
+					if (block) {
+						addText(block.text);
+						addText(block.thinking);
+						if (
+							block.input !== null &&
+							typeof block.input === 'object' &&
+							Object.keys(block.input as Record<string, unknown>).length > 0
+						) {
+							addText(JSON.stringify(block.input));
+						}
+					}
+				} else if (data.type === 'content_block_delta') {
+					const delta = data.delta as Record<string, unknown> | undefined;
+					if (delta) {
+						addText(delta.text);
+						addText(delta.partial_json);
+						addText(delta.thinking);
+					}
+				}
 				const usage =
 					(data.message as { usage?: Record<string, unknown> } | undefined)?.usage ??
 					(data.usage as Record<string, unknown> | undefined);
 				if (!usage) continue;
 				// `message_delta`'s count is the message's so far, so only what it adds is counted.
 				if (data.type === 'message_start') {
-					this.input += count(usage.input_tokens);
-					this.#message = count(usage.output_tokens);
-					this.output += this.#message;
+					const incIn = count(usage.input_tokens);
+					if (incIn > 0) {
+						this.input += incIn;
+						this.sawInput = true;
+					}
+					const incOut = count(usage.output_tokens);
+					if (incOut > 0) {
+						this.#message = incOut;
+						this.output += this.#message;
+						this.sawOutput = true;
+					}
 				} else if (data.type === 'message_delta') {
 					const now = count(usage.output_tokens);
 					if (now > this.#message) {
 						this.output += now - this.#message;
 						this.#message = now;
+						this.sawOutput = true;
 					}
 				}
 			} else {
+				const choices = Array.isArray(data.choices) ? data.choices : [];
+				for (const rawChoice of choices) {
+					const delta = (rawChoice as { delta?: Record<string, unknown> } | undefined)?.delta;
+					if (!delta) continue;
+					addText(delta.content);
+					addText(delta.reasoning_content);
+					addText(delta.reasoning);
+					if (Array.isArray(delta.tool_calls)) {
+						for (const tc of delta.tool_calls) {
+							const fn = (tc as { function?: Record<string, unknown> } | undefined)?.function;
+							if (!fn) continue;
+							addText(fn.name);
+							addText(fn.arguments);
+						}
+					}
+				}
 				const usage = data.usage as Record<string, unknown> | undefined;
 				if (!usage) continue;
-				this.input += count(usage.prompt_tokens);
-				this.output += count(usage.completion_tokens);
+				const incIn = count(usage.prompt_tokens);
+				if (incIn > 0) {
+					this.input += incIn;
+					this.sawInput = true;
+				}
+				const incOut = count(usage.completion_tokens);
+				if (incOut > 0) {
+					this.output += incOut;
+					this.sawOutput = true;
+				}
 			}
 		}
 	}

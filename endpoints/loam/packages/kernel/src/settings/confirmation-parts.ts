@@ -176,8 +176,19 @@ export interface EnforcedV1 {
 	/** The copilot's session, which the key holds (6.2), and its turn's group and trace. */
 	session?: string;
 	group?: string;
-	trace?: { session: string; turn: number; call: string };
+	trace?: { session: string; turn: number; call: string; delegation?: string };
 }
+
+/**
+ * Confirmation dedup scope key (6.2, 9.5): includes delegation ownership when raised inside a specialist
+ * delegation so parent turns and child delegations never collide on the same pending row or group.
+ */
+export const dedupKeyExtra = (
+	enforced: { session?: string; trace?: { session?: string; delegation?: string } } | undefined
+): string | undefined =>
+	enforced?.trace?.delegation
+		? `${enforced.session ?? ''}/${enforced.trace.delegation}`
+		: enforced?.session;
 
 /** The kernel's own field on a call `palette-run` makes: the input prompt its confirmation replaces (R15). */
 export const REPLACES = Symbol('replaces');

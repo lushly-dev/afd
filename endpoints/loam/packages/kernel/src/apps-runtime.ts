@@ -67,11 +67,36 @@ export type AppCommandRowV1 = CommandSummary & {
 	approval?: 'required';
 };
 
+/** Full runtime specialist descriptor for a ready app (phase 5 specification, 9.5). */
+export interface AppSpecialistRuntimeV1 {
+	id: string;
+	qualifiedId: string;
+	instance: string;
+	title: string;
+	description: string;
+	instructions: string;
+	tools: string[];
+	budget: {
+		calls: number;
+		rounds: number;
+		inputTokens: number;
+		outputTokens: number;
+		seconds: number;
+	};
+	inputSchema?: Record<string, unknown>;
+	/** Validates against the manifest's `input_schema` (compiled via `fromJsonSchema` in the `apps` chunk). */
+	validateInput?(
+		input: unknown
+	): { ok: true; value: Record<string, unknown> } | { ok: false; message: string };
+}
+
 /** What the app commands do, once `apps/` has loaded. */
 export interface AppsRuntime {
 	readonly commands: readonly ZodCommandDefinition[];
 	readonly owners: ReadonlyMap<string, CommandOwner>;
 	readonly keybindings: readonly AppKeybinding[];
+	/** Ready apps' declared specialists with instructions and compiled input validators (9.5). */
+	specialists?(): AppSpecialistRuntimeV1[];
 	/**
 	 * The port of `instance`.
 	 *

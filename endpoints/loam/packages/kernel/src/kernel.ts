@@ -669,10 +669,16 @@ export async function createKernelParts(
 				personal,
 				pending,
 				personas,
-				callAsCopilot(name, input, trace, asScope) {
-					const made: CallOptions = { agent: 'copilot', scope: asScope, trace };
+				callAsCopilot(name, input, trace, asScope, agent) {
+					const made: CallOptions = { agent: agent?.id ?? 'copilot', scope: asScope, trace };
 					minted.add(made);
-					return run('agent', name, input, made);
+					return run(
+						'agent',
+						name,
+						input,
+						made,
+						agent ? { actor: { kind: 'agent', id: agent.id, onBehalfOf: agent.onBehalfOf } } : {}
+					);
 				},
 				agentCommands: () => registries.agent.listCommands(),
 				paletteCommands: () => registries.palette.listCommands(),
@@ -1018,9 +1024,9 @@ export async function createKernelParts(
 		const mine = minted.has(callOptions);
 		const trace = traces.of(iface, mine ? callOptions.trace : undefined, fields);
 		if (iface === 'agent' && !actor && !gated) {
-			// `copilot` is reserved: only the kernel's own options name it (3.2).
+			// `copilot` is minted only by the kernel's own options (3.2); delegated `agt_*` passes `fields.actor` (9.5).
 			const named = mine
-				? ({ kind: 'agent', id: 'copilot' } as Actor)
+				? ({ kind: 'agent', id: callOptions.agent ?? 'copilot' } as Actor)
 				: (lateParts?.agentActor(callOptions.agent) ?? failure(lateFailure ?? lateUnavailable()));
 			if ('success' in named) return finishRerun(rerun, named);
 			actor = named;
@@ -1140,6 +1146,9 @@ export async function createKernelParts(
 			...seen,
 		};
 		emit(event);
+		// Live revocation of agent-member delegations on committed membership/project/agent changes (9.5, T41, D179).
+		const revoking = event.success ? lateParts?.copilot.onCommitted?.(name) : undefined;
+		if (revoking) await revoking;
 		// A change of person stops every copilot turn and removes its runtimes (phase 5 specification, 3.2). A `local`
 		// deployment marks no `actorChanged` (its records are everyone's), yet its person changes on a sign-in or a
 		// sign-out, which phase 5's step 2 decided to treat the same way: any that succeeds stops the copilot.

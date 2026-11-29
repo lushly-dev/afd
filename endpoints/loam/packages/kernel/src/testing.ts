@@ -874,6 +874,14 @@ export async function replayKernel(
 						};
 						if (typeof instance === 'string') parts.applyCatalog(instance, catalog);
 					}
+					if (entry.command === 'copilot-turn-settle' && entry.result.success) {
+						const settleContext: CommandContext & Record<symbol, unknown> = {
+							...context,
+							[CALL_MARK]: 'run',
+							...(options.gate === 'principal' ? { [KERNEL_OWN]: 'boot' } : {}),
+						};
+						await parts.registries.boot.execute('copilot-turn-settle', input, settleContext);
+					}
 					return entry.result;
 				}
 				// A call `run` made, as each entry was: the actor's changes replay as they ran (3.4).

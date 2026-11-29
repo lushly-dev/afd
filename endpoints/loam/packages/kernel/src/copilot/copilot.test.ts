@@ -938,6 +938,7 @@ describe('the agent port’s kernel half (3.2, P5-A2)', () => {
 			'history',
 			'key',
 			'limits',
+			'nonce',
 			'provider',
 			'runId',
 			'text',

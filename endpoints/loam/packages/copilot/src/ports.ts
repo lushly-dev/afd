@@ -9,31 +9,94 @@ import type {
 	AgentPortV1,
 	CommandResultLike,
 	CopilotProviderV1,
+	DelegationBeginResultV1,
+	DelegationEndResultV1,
+	EffectiveDelegationBudgetV1,
 	ModelPortV1,
 	PortLike,
 	ToolDescriptorV1,
 } from './types.js';
 
-/** The agent port's runtime half: `call`, `listCommands` and `confirmation`, each answered by id. */
+/** The agent port's runtime half: `call`, `listCommands`, `confirmation`, `unit`, and delegation control (3.2, 9.5). */
 export class AgentPort implements AgentPortV1 {
 	#next = 1;
-	readonly #pending = new Map<number, (result: unknown) => void>();
+	#closed?: { code: string; message: string };
+	#signal?: AbortSignal;
+	#onAbort?: () => void;
+	readonly #pending = new Map<
+		number,
+		(reply: { result: unknown; ports?: readonly PortLike[] }) => void
+	>();
 
-	constructor(private readonly port: PortLike) {
-		port.onmessage = ({ data }) => {
-			const { id, result } = (data ?? {}) as { id?: number; result?: unknown };
-			if (typeof id !== 'number') return;
-			this.#pending.get(id)?.(result);
-			this.#pending.delete(id);
+	constructor(
+		private readonly port: PortLike,
+		signal?: AbortSignal
+	) {
+		port.onmessage = ({ data, ports }) => {
+			const msg = (data ?? {}) as {
+				id?: number;
+				key?: string;
+				result?: unknown;
+				code?: string;
+				message?: string;
+			};
+			if (msg.key === 'closed') {
+				this.close(
+					typeof msg.code === 'string' ? msg.code : 'COPILOT_STOPPED',
+					typeof msg.message === 'string' ? msg.message : 'Port closed'
+				);
+				return;
+			}
+			if (typeof msg.id !== 'number') return;
+			this.#pending.get(msg.id)?.({ result: msg.result, ...(ports ? { ports } : {}) });
+			this.#pending.delete(msg.id);
 		};
+		if (signal) {
+			this.#signal = signal;
+			this.#onAbort = () => this.close('COPILOT_STOPPED', 'Aborted');
+			if (signal.aborted) this.#onAbort();
+			else signal.addEventListener('abort', this.#onAbort, { once: true });
+		}
 	}
 
-	#ask(message: Record<string, unknown>): Promise<unknown> {
+	/** Settle all pending requests cleanly when the port or run tears down (9.5). */
+	close(code = 'COPILOT_STOPPED', message = 'Port closed'): void {
+		if (this.#closed) return;
+		this.#closed = { code, message };
+		if (this.#signal && this.#onAbort) {
+			this.#signal.removeEventListener('abort', this.#onAbort);
+			this.#onAbort = undefined;
+		}
+		const terminal = { result: { success: false, error: { code, message } } };
+		for (const resolve of this.#pending.values()) resolve(terminal);
+		this.#pending.clear();
+	}
+
+	#askWithPorts(
+		message: Record<string, unknown>
+	): Promise<{ result: unknown; ports?: readonly PortLike[] }> {
+		if (this.#closed) {
+			return Promise.resolve({ result: { success: false, error: this.#closed } });
+		}
 		const id = this.#next++;
 		return new Promise((resolve) => {
 			this.#pending.set(id, resolve);
-			this.port.postMessage({ id, ...message });
+			try {
+				this.port.postMessage({ id, ...message });
+			} catch {
+				this.#pending.delete(id);
+				resolve({
+					result: {
+						success: false,
+						error: { code: 'COPILOT_STOPPED', message: 'Port is closed' },
+					},
+				});
+			}
 		});
+	}
+
+	async #ask(message: Record<string, unknown>): Promise<unknown> {
+		return (await this.#askWithPorts(message)).result;
 	}
 
 	call(name: string, input: unknown): Promise<CommandResultLike> {
@@ -51,6 +114,73 @@ export class AgentPort implements AgentPortV1 {
 
 	unit(unit: string, text: string): Promise<CommandResultLike> {
 		return this.#ask({ key: 'unit', unit, text }) as Promise<CommandResultLike>;
+	}
+
+	async delegateBegin(request: {
+		specialist: string;
+		input: unknown;
+		budget?: Partial<EffectiveDelegationBudgetV1>;
+		agentMember?: string;
+	}): Promise<DelegationBeginResultV1> {
+		const message: Record<string, unknown> = {
+			key: 'delegate-begin',
+			specialist: request.specialist,
+			input: request.input ?? {},
+			...(request.budget !== undefined ? { budget: request.budget } : {}),
+			...(request.agentMember !== undefined ? { agentMember: request.agentMember } : {}),
+		};
+		const { result, ports } = await this.#askWithPorts(message);
+		const reply = (result ?? {}) as Record<string, unknown>;
+		if (reply.ok !== true) {
+			const error = (reply.error ?? {
+				code: 'COPILOT_PORT_REFUSED',
+				message: 'Delegation was refused',
+			}) as { code: string; message?: string; suggestion?: string };
+			return { ok: false, error };
+		}
+		const [agentPort, modelPort] = ports ?? [];
+		if (!agentPort || !modelPort) {
+			return {
+				ok: false,
+				error: {
+					code: 'COPILOT_PORT_REFUSED',
+					message: 'Child delegation ports were not transferred',
+				},
+			};
+		}
+		return {
+			ok: true,
+			delegation: String(reply.delegation ?? ''),
+			budget: reply.budget as EffectiveDelegationBudgetV1,
+			tools: Array.isArray(reply.tools) ? (reply.tools as ToolDescriptorV1[]) : [],
+			instructions: String(reply.instructions ?? ''),
+			...(typeof reply.guidance === 'string' ? { guidance: reply.guidance } : {}),
+			...(Object.hasOwn(reply, 'input') ? { input: reply.input } : {}),
+			agentPort,
+			modelPort,
+		};
+	}
+
+	async delegateEnd(request: {
+		delegation: string;
+		state: 'done' | 'limit' | 'stopped' | 'failed';
+		output?: string;
+		errorCode?: string;
+	}): Promise<DelegationEndResultV1> {
+		const message: Record<string, unknown> = {
+			key: 'delegate-end',
+			delegation: request.delegation,
+			state: request.state,
+			...(request.output !== undefined ? { output: request.output } : {}),
+			...(request.errorCode !== undefined ? { errorCode: request.errorCode } : {}),
+		};
+		const reply = (await this.#ask(message)) as DelegationEndResultV1 | undefined;
+		return (
+			reply ?? {
+				ok: false,
+				error: { code: 'COPILOT_PORT_REFUSED', message: 'Delegation end was refused' },
+			}
+		);
 	}
 
 	/** Any message, for the tests that check the kernel's half refuses it. */
@@ -76,11 +206,17 @@ interface Answer {
 /** The model port's runtime half: `send({ provider, body })` gives a stream id, and its chunks arrive by id. */
 export class ModelPort implements ModelPortV1 {
 	#next = 1;
+	#closed?: { code: string; message: string };
+	#signal?: AbortSignal;
+	#onAbort?: () => void;
 	readonly #answers = new Map<number, Answer>();
 	readonly #streams = new Map<string, Sink>();
 	readonly #status = new Map<string, (status: number) => void>();
 
-	constructor(private readonly port: PortLike) {
+	constructor(
+		private readonly port: PortLike,
+		signal?: AbortSignal
+	) {
 		port.onmessage = ({ data }) => {
 			const message = (data ?? {}) as {
 				id?: number;
@@ -89,8 +225,16 @@ export class ModelPort implements ModelPortV1 {
 				chunk?: Uint8Array;
 				status?: number;
 				code?: string;
+				message?: string;
 				error?: { code?: string; message?: string };
 			};
+			if (message.key === 'closed') {
+				this.close(
+					typeof message.code === 'string' ? message.code : 'COPILOT_STOPPED',
+					typeof message.message === 'string' ? message.message : 'Model port closed'
+				);
+				return;
+			}
 			if (typeof message.id === 'number') {
 				const answer = this.#answers.get(message.id);
 				this.#answers.delete(message.id);
@@ -108,7 +252,9 @@ export class ModelPort implements ModelPortV1 {
 							this.#streams.set(stream, { controller });
 						},
 						cancel: () => {
-							this.port.postMessage({ key: 'cancel', stream });
+							try {
+								this.port.postMessage({ key: 'cancel', stream });
+							} catch {}
 							this.#streams.delete(stream);
 						},
 					});
@@ -118,49 +264,138 @@ export class ModelPort implements ModelPortV1 {
 			}
 			const sink = message.stream ? this.#streams.get(message.stream) : undefined;
 			if (!sink || !message.stream) return;
-			if (message.key === 'chunk' && message.chunk) sink.controller.enqueue(message.chunk);
+			if (message.key === 'chunk' && message.chunk) {
+				try {
+					sink.controller.enqueue(message.chunk);
+				} catch {}
+			}
 			if (message.key === 'done') {
 				this.#streams.delete(message.stream);
 				this.#status.get(message.stream)?.(message.status ?? 200);
 				this.#status.delete(message.stream);
 				if ((message.status ?? 200) >= 400) {
 					const code = message.code ?? 'MODEL_REFUSED';
-					sink.controller.enqueue(
-						new TextEncoder().encode(
-							`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: code, message: code } })}\n\n`
-						)
-					);
+					try {
+						sink.controller.enqueue(
+							new TextEncoder().encode(
+								`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: code, message: code } })}\n\n`
+							)
+						);
+					} catch {}
 				}
-				sink.controller.close();
+				try {
+					sink.controller.close();
+				} catch {}
 			}
 		};
+		if (signal) {
+			this.#signal = signal;
+			this.#onAbort = () => this.close('COPILOT_STOPPED', 'Aborted');
+			if (signal.aborted) this.#onAbort();
+			else signal.addEventListener('abort', this.#onAbort, { once: true });
+		}
+	}
+
+	/** Reject pending requests and close active streams cleanly when the port or run tears down (9.5). */
+	close(code = 'COPILOT_STOPPED', message = 'Model port closed'): void {
+		if (this.#closed) return;
+		this.#closed = { code, message };
+		if (this.#signal && this.#onAbort) {
+			this.#signal.removeEventListener('abort', this.#onAbort);
+			this.#onAbort = undefined;
+		}
+		for (const answer of this.#answers.values()) {
+			const error = new Error(message);
+			(error as Error & { code?: string }).code = code;
+			answer.reject(error);
+		}
+		this.#answers.clear();
+		const encodedError = new TextEncoder().encode(
+			`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: code, message } })}\n\n`
+		);
+		for (const [stream, sink] of this.#streams) {
+			this.#status.get(stream)?.(502);
+			this.#status.delete(stream);
+			try {
+				sink.controller.enqueue(encodedError);
+			} catch {}
+			try {
+				sink.controller.close();
+			} catch {}
+		}
+		this.#streams.clear();
+		this.#status.clear();
 	}
 
 	fetchFor(provider: CopilotProviderV1, options: { unit?: string } = {}): typeof fetch {
 		return async (input, init) => {
+			if (this.#closed) {
+				const error = new Error(this.#closed.message);
+				(error as Error & { code?: string }).code = this.#closed.code;
+				throw error;
+			}
+			const signal = init?.signal ?? undefined;
+			if (signal?.aborted) {
+				throw new DOMException('Aborted', 'AbortError');
+			}
 			const request = new Request(input as RequestInfo, init);
 			const body = JSON.parse(await request.text()) as Record<string, unknown>;
 			const id = this.#next++;
 			const { stream, readable } = await new Promise<OpenedStream>((resolve, reject) => {
-				this.#answers.set(id, { resolve, reject });
-				this.port.postMessage({
-					id,
-					key: 'send',
-					provider: provider.id,
-					body,
-					...(options.unit !== undefined ? { unit: options.unit } : {}),
+				if (this.#closed) {
+					const error = new Error(this.#closed.message);
+					(error as Error & { code?: string }).code = this.#closed.code;
+					reject(error);
+					return;
+				}
+				const onPreAbort = () => {
+					if (!this.#answers.delete(id)) return;
+					reject(new DOMException('Aborted', 'AbortError'));
+				};
+				if (signal) {
+					if (signal.aborted) {
+						reject(new DOMException('Aborted', 'AbortError'));
+						return;
+					}
+					signal.addEventListener('abort', onPreAbort, { once: true });
+				}
+				this.#answers.set(id, {
+					resolve: (opened) => {
+						signal?.removeEventListener('abort', onPreAbort);
+						resolve(opened);
+					},
+					reject: (error) => {
+						signal?.removeEventListener('abort', onPreAbort);
+						reject(error);
+					},
 				});
+				try {
+					this.port.postMessage({
+						id,
+						key: 'send',
+						provider: provider.id,
+						body,
+						...(options.unit !== undefined ? { unit: options.unit } : {}),
+					});
+				} catch {
+					signal?.removeEventListener('abort', onPreAbort);
+					this.#answers.delete(id);
+					const error = new Error('Model port is closed');
+					(error as Error & { code?: string }).code = 'COPILOT_STOPPED';
+					reject(error);
+				}
 			});
 			const abort = () => {
 				const sink = this.#streams.get(stream);
 				if (!sink) return;
-				this.port.postMessage({ key: 'cancel', stream });
+				try {
+					this.port.postMessage({ key: 'cancel', stream });
+				} catch {}
 				this.#streams.delete(stream);
 				try {
 					sink.controller.error(new DOMException('Aborted', 'AbortError'));
 				} catch {}
 			};
-			const signal = init?.signal ?? undefined;
 			if (signal?.aborted) abort();
 			else signal?.addEventListener('abort', abort, { once: true });
 			// The answer's status is the provider's, known before its first chunk only to the trusted host; a stream

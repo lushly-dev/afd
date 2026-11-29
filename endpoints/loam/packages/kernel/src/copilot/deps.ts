@@ -6,8 +6,9 @@ import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-d
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ConfirmationAskedV1, ResourceLinkV1 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
+import type { AppSpecialistRuntimeV1 } from '../apps-runtime.js';
 import type { DocumentKit } from '../scope/command-kit.js';
-import type { ScopeV1 } from '../scope/records.js';
+import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
 import type { AutonomyModeV1, Enforcement } from './enforce.js';
 import type { HealthReasonV1 } from './health.js';
@@ -66,7 +67,8 @@ export interface CopilotDeps {
 		name: string,
 		input: unknown,
 		trace: CopilotTraceV1,
-		scope: ScopeV1 | 'workspace'
+		scope: ScopeV1 | 'workspace',
+		agent?: { id: string; onBehalfOf: string }
 	): Promise<CommandResult>;
 	/** The kernel's own journaled work, for `copilot-turn-settle`. */
 	runBoot(name: string, input: unknown): Promise<CommandResult>;
@@ -124,10 +126,18 @@ export interface CopilotDeps {
 	): Promise<AttachedContentV1 | CommandResult<never>>;
 	/** Current workspace `copilot.turn.*` limits (4.4 / 9.5); defaults when absent. */
 	turnLimits?(): CopilotTurnLimitsV1 | undefined;
+	/** Ready apps' specialists with instructions and compiled input validators (9.5). */
+	specialists?(): AppSpecialistRuntimeV1[];
+	/** Whether an app instance is enabled and may open in `project` (9.5). Absent: allowed. */
+	canOpenApp?(instance: string, project?: string): boolean;
+	/** Resolve a project reference (id or slug) to its project id, or undefined if missing (9.5). */
+	resolveProject?(ref: string): string | undefined;
+	/** Look up an installed Phase 3 `AgentMemberV1` by id from `scope.agents` (9.5, T41). */
+	agentMemberOf?(id: string): AgentMemberV1 | undefined;
 }
 
 export interface CopilotParts {
-	/** The seven commands of 3.5, in this order. */
+	/** The copilot commands (3.5 and 9.5 `copilot-delegate`). */
 	commands: ZodCommandDefinition[];
 	/** `copilot-port-refuse`, which `INTERNAL_COMMANDS` keeps out of every list. */
 	internal: ZodCommandDefinition[];
@@ -142,6 +152,12 @@ export interface CopilotParts {
 	gate: CommandMiddleware;
 	/** Stop every running turn, as a change of person or sign-out does (3.2). */
 	stopAll(stoppedBy: 'session-changed' | 'person'): Promise<void>;
+	/**
+	 * Live revocation hook called after committed commands (9.5, T41, D179): returns a Promise only for the 6
+	 * revocation mutators (`project-update`, `membership-settle`, `agent-member-settle`, `agent-member-update`,
+	 * `agent-member-withdraw`, `agent-member-remove`), stopping affected agent-member delegations immediately.
+	 */
+	onCommitted?(command: string): Promise<void> | undefined;
 	/** Told by phase 4's confirmations when an agent's confirmation is raised or ends (6.3, 3.5). */
 	observe(
 		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn',

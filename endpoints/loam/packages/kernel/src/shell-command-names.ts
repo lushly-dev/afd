@@ -119,6 +119,8 @@ export const SHELL_COMMAND_NAMES = [
 	'copilot-session-start',
 	'copilot-message-send',
 	'copilot-turn-stop',
+	// Phase 5's step 11b (9.5): direct specialist delegation.
+	'copilot-delegate',
 	'copilot-session-list',
 	'copilot-session-get',
 	'copilot-provider-list',
