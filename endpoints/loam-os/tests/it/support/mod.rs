@@ -58,6 +58,18 @@ pub(crate) fn host(
         .unwrap()
 }
 
+/// Run `supervisor` beside `host`, as the binary's `main` runs it beside the server, when a
+/// test runs on an async runtime.
+pub(crate) fn supervise(
+    host: &std::sync::Arc<umbel::Host>,
+    supervisor: loam_os_host::supervisor::Supervisor,
+) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        let host = std::sync::Arc::clone(host);
+        runtime.spawn(async move { supervisor.run(&host).await });
+    }
+}
+
 /// Call `name` with `input` as the test actor `id`, as every scenario step is called.
 pub(crate) async fn call_as(
     host: &umbel::Host,

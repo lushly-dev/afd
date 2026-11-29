@@ -215,6 +215,41 @@
 			},
 			"additionalProperties": false,
 			"default": {}
+		},
+		"steps": {
+			"type": "object",
+			"description": "What every run's steps get",
+			"properties": {
+				"max_timeout_seconds": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 604800,
+					"default": 21600,
+					"description": "The longest a step may run: run-start refuses a timeoutSeconds above it, and a step that names none gets it. Six hours by default, since a cold pnpm verify --all took up to 12,716 s in M0's measurements"
+				}
+			},
+			"additionalProperties": false,
+			"default": {}
+		},
+		"outputs": {
+			"type": "object",
+			"description": "The files a run hands back",
+			"properties": {
+				"max_bytes": {
+					"type": "integer",
+					"minimum": 0,
+					"default": 104857600,
+					"description": "The largest output the host copies out of a machine; a larger one is listed as omitted (too-large) with its size"
+				}
+			},
+			"additionalProperties": false,
+			"default": {}
+		},
+		"secret_patterns": {
+			"type": "array",
+			"description": "Regular expressions (Rust's regex syntax) for values that look like a credential. run-start refuses any step argument, environment name or value, label or output path that matches one with SECRET_IN_INPUT, before the steps are written anywhere. They detect; they do not guarantee",
+			"items": { "type": "string", "minLength": 1 },
+			"default": []
 		}
 	},
 	"additionalProperties": false

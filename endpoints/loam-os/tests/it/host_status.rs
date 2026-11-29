@@ -406,7 +406,21 @@ fn every_command_the_manifest_declares_has_a_journal_policy() {
 
 #[tokio::test]
 async fn a_workspace_without_the_plugin_gets_no_journal_policies() {
-    let config = EXAMPLE
+    // Without the plugin, its first-class tools name no command, so the list goes too.
+    let (before, rest) = EXAMPLE
+        .split_once(
+            "
+[mcp]
+",
+        )
+        .unwrap();
+    let after = &rest[rest
+        .find(
+            "
+[plugins]",
+        )
+        .unwrap()..];
+    let config = format!("{before}{after}")
         .replace("enabled = [\"loamos\"]", "enabled = []")
         .split("\n[plugins.loamos]")
         .next()

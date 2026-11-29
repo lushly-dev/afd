@@ -1,0 +1,18 @@
+{
+	"type": "object",
+	"properties": {
+		"id": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64,
+			"description": "The run's id (run-start gives it)"
+		},
+		"timeoutMs": {
+			"type": "integer",
+			"minimum": 0,
+			"description": "How long to wait for the run to end, at most 20000 per call; waitExpired says when it had not ended. Call again to wait longer"
+		}
+	},
+	"required": ["id"],
+	"additionalProperties": false
+}

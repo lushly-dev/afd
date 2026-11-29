@@ -109,6 +109,12 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 RUN userdel -r ubuntu 2>/dev/null || true; \
     useradd --create-home --uid 1000 --shell /bin/bash agent
 
+# The mount points of a machine's three volumes (the host's machine.mounts defaults), owned by
+# the user: a new volume takes the ownership of the directory it is mounted on, so the host's
+# checkout in `work` and the steps' writes to `build` and `downloads` run as `agent`.
+RUN mkdir -p /loam/work /loam/build /loam/downloads && \
+    chown agent:agent /loam/work /loam/build /loam/downloads
+
 USER agent
 WORKDIR /home/agent
 # The toolchains the image owns live under the user's home: ~/.cargo/bin and ~/.rustup (Rust),

@@ -26,6 +26,7 @@ fn spec(name: &str, volume: &str) -> ContainerSpec {
 
 fn step(timeout_ms: u64) -> StepSpec {
     StepSpec {
+        label: "validate".to_owned(),
         args: vec!["pnpm".to_owned(), "verify".to_owned()],
         env: BTreeMap::new(),
         workdir: None,

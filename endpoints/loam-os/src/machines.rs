@@ -97,6 +97,9 @@ pub(crate) struct Machines<'a> {
     /// Held while a machine is made or destroyed, so two calls never both take the last seat or
     /// both make a machine for one branch.
     pub(crate) lock: &'a Mutex<()>,
+    /// What the run commands share with the supervisor: a destroy that cuts runs short stops
+    /// their supervisor and wakes their waiters.
+    pub(crate) supervision: Option<&'a std::sync::Arc<crate::supervisor::Supervision>>,
 }
 
 /// What the records hold for a branch that asks for a machine.
@@ -109,11 +112,11 @@ enum Existing {
     Repeat(Outcome),
 }
 
-fn round2(value: f64) -> f64 {
+pub(crate) fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, Outcome> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, Outcome> {
     // Umbel has checked the input against the command's schema; this only meets a schema and
     // this type disagreeing.
     serde_json::from_value(input).map_err(|error| {
@@ -125,7 +128,7 @@ fn parse<T: serde::de::DeserializeOwned>(input: Value) -> Result<T, Outcome> {
     })
 }
 
-fn records_unreadable(error: &impl std::fmt::Display) -> Outcome {
+pub(crate) fn records_unreadable(error: &impl std::fmt::Display) -> Outcome {
     failure(
         "RECORDS_UNREADABLE",
         &format!("the host's records cannot be read: {error}"),
@@ -134,7 +137,7 @@ fn records_unreadable(error: &impl std::fmt::Display) -> Outcome {
     .with_retryable(true)
 }
 
-fn records_unwritable(error: &impl std::fmt::Display, what: &str) -> Outcome {
+pub(crate) fn records_unwritable(error: &impl std::fmt::Display, what: &str) -> Outcome {
     failure(
         "RECORDS_UNWRITABLE",
         &format!("the host's record could not be written: {error}; {what}"),
@@ -143,7 +146,7 @@ fn records_unwritable(error: &impl std::fmt::Display, what: &str) -> Outcome {
     .with_retryable(true)
 }
 
-fn runtime_unavailable(runtime: &dyn Runtime, error: &RuntimeError) -> Outcome {
+pub(crate) fn runtime_unavailable(runtime: &dyn Runtime, error: &RuntimeError) -> Outcome {
     failure(
         "RUNTIME_UNAVAILABLE",
         &format!("the {} runtime did not do what the host asked: {error}", runtime.kind()),
@@ -184,7 +187,7 @@ pub(crate) fn iso(ms: i64) -> String {
     )
 }
 
-fn now_ms(cx: &Cx) -> Result<i64, Outcome> {
+pub(crate) fn now_ms(cx: &Cx) -> Result<i64, Outcome> {
     cx.now_ms().map_err(|error| {
         failure(
             "HOST_CONFIG_UNREADABLE",
@@ -196,8 +199,13 @@ fn now_ms(cx: &Cx) -> Result<i64, Outcome> {
 
 /// A fresh `m-` id of ten base-36 characters from the call's random source.
 fn draw_id(cx: &Cx) -> Result<String, Outcome> {
+    draw(cx, "m-")
+}
+
+/// A fresh id of `prefix` and ten base-36 characters from the call's random source.
+pub(crate) fn draw(cx: &Cx, prefix: &str) -> Result<String, Outcome> {
     const DIGITS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    let mut id = String::from("m-");
+    let mut id = String::from(prefix);
     for _ in 0..2 {
         let draw = cx.random().map_err(|error| {
             failure(
@@ -218,7 +226,7 @@ fn draw_id(cx: &Cx) -> Result<String, Outcome> {
 }
 
 /// The actor of the call, as a record names it.
-fn actor(cx: &Cx) -> ActorRecord {
+pub(crate) fn actor(cx: &Cx) -> ActorRecord {
     ActorRecord {
         kind: cx.call().actor_kind.clone(),
         id: cx.call().actor_id.clone(),
@@ -587,16 +595,10 @@ impl Machines<'_> {
                     .to_owned(),
             });
         }
-        let reference = self
-            .config
-            .images
-            .get(&image.name)
-            .map(|found| found.reference.clone())
-            .unwrap_or_default();
         self.runtime.create_container(&ContainerSpec {
             name: container.to_owned(),
             machine: id.to_owned(),
-            image: reference,
+            image: reference_of(self.config, image),
             cpus: size.cpus,
             memory_gb: size.memory_gb,
             mounts,
@@ -781,6 +783,9 @@ impl Machines<'_> {
         let (container, volumes, freed) = removed?;
         // A destroy that cuts runs short ends them: they did not pass.
         for run in running {
+            if let Some(supervision) = self.supervision {
+                supervision.cancel(&run.id);
+            }
             let mut ended = (*run).clone();
             ended.state = RunState::Cancelled;
             ended.reason = Some("its machine was destroyed".to_owned());
@@ -805,6 +810,9 @@ impl Machines<'_> {
                 "its container and volumes are removed and its record still says it is active",
             )
         })?;
+        if let Some(supervision) = self.supervision {
+            supervision.ended();
+        }
         Ok(Removed {
             container,
             volumes,
@@ -908,6 +916,57 @@ impl Machines<'_> {
             "size": existing.size,
         })))
     }
+}
+
+/// The image `image` names, by the digest it was recorded with: the configuration's name for it
+/// and that digest, so a machine made again runs what it was made on.
+fn reference_of(config: &Config, image: &ImageRecord) -> String {
+    let name = config
+        .images
+        .get(&image.name)
+        .and_then(|found| {
+            found
+                .reference
+                .split_once('@')
+                .map(|(name, _)| name.to_owned())
+        })
+        .unwrap_or_else(|| image.name.clone());
+    format!("{name}@{}", image.digest)
+}
+
+/// The container `record`'s machine is made with, as `machine-create` made it: its own `work`
+/// and `build` and its repository's cache, at the operator's paths, as the operator's user, with
+/// the limits it was made with. `None` when the record keeps no image or volumes.
+pub(crate) fn container_spec(config: &Config, record: &MachineRecord) -> Option<ContainerSpec> {
+    let image = record.image.as_ref()?;
+    let limits = record.limits.or_else(|| {
+        record
+            .size
+            .as_ref()
+            .and_then(|size| config.sizes.get(size))
+            .map(limits_of)
+    })?;
+    let mounts = crate::runtime::MOUNTS
+        .iter()
+        .filter_map(|mount| {
+            Some(Mount {
+                volume: record.volumes.get(*mount)?.clone(),
+                target: config.machine.mounts.path(mount)?.to_owned(),
+            })
+        })
+        .collect();
+    Some(ContainerSpec {
+        name: record
+            .container
+            .clone()
+            .unwrap_or_else(|| container_name(&record.id)),
+        machine: record.id.clone(),
+        image: reference_of(config, image),
+        cpus: limits.cpus,
+        memory_gb: limits.memory_gb,
+        mounts,
+        user: config.machine.user.clone(),
+    })
 }
 
 /// What a destroy removed.

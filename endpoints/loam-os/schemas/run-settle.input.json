@@ -1,0 +1,52 @@
+{
+	"type": "object",
+	"description": "What the host's supervisor observed of a run's end. Only the supervisor calls it",
+	"properties": {
+		"id": { "type": "string", "minLength": 1, "maxLength": 64 },
+		"state": {
+			"type": "string",
+			"enum": ["passed", "failed", "timed-out", "over-limit", "cancelled", "lost"]
+		},
+		"fault": { "type": "string", "enum": ["branch", "host", "network"] },
+		"failed": { "type": "string", "maxLength": 64 },
+		"reason": { "type": "string", "maxLength": 2000 },
+		"tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+		"log": { "type": "string", "maxLength": 4096 },
+		"steps": {
+			"type": "array",
+			"maxItems": 32,
+			"items": {
+				"type": "object",
+				"properties": {
+					"code": { "type": "integer" },
+					"timedOut": { "type": "boolean" },
+					"durationMs": { "type": "integer", "minimum": 0 },
+					"logStart": { "type": "integer", "minimum": 0 },
+					"logEnd": { "type": "integer", "minimum": 0 }
+				},
+				"additionalProperties": false
+			}
+		},
+		"outputs": {
+			"type": "array",
+			"maxItems": 16,
+			"items": {
+				"type": "object",
+				"properties": {
+					"name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+					"bytes": { "type": "integer", "minimum": 0 },
+					"sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+					"location": { "type": "string", "maxLength": 4096 },
+					"omitted": {
+						"type": "string",
+						"enum": ["missing", "link", "not-a-file", "too-large", "not-collected"]
+					}
+				},
+				"required": ["name"],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": ["id", "state"],
+	"additionalProperties": false
+}

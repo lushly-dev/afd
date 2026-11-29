@@ -26,11 +26,11 @@ reason = "Reads the operator's configuration: the container runtime, repositorie
 
 [[grants]]
 name = "clock"
-reason = "Stamps when a machine was made, when it expires and when it was destroyed."
+reason = "Stamps when a machine was made, when it expires and when it was destroyed, and when a run started and ended."
 
 [[grants]]
 name = "random"
-reason = "Draws each machine's id."
+reason = "Draws each machine's and each run's id."
 
 # The container runtime is driven through its command line with no `http` grant: the plugin is
 # trusted compiled code (D42, D205), and a caller's values reach the runtime only as arguments of
@@ -90,3 +90,71 @@ examples = [{ title = "Destroy a machine", input = { id = "m-0123456789", reason
 
 [config]
 schema = "schemas/config.schema.json"
+
+[[commands]]
+name = "run-start"
+description = "Run steps in a machine on a commit: the host fetches head (and base, or the base branch's head) into its own mirror, checks out a fresh clone holding only those with main and origin/main at base, and runs each step as an argument list under its named network policy. Returns the run, running; read it with run-get or run-wait. A value that looks like a credential is refused."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/run-start.input.json"
+category = "run"
+version = "1.0.0"
+first_class = true
+# The intent is written before the handler runs (D224), so it keeps only the machine and the
+# commits: a refused run-start writes its steps nowhere.
+journal = { mode = "digest", keep = ["machine", "head", "base"] }
+examples = [{ title = "Validate a head", input = { machine = "m-0123456789", head = "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3", steps = [{ label = "validate", args = ["pnpm", "verify"], network = "none", timeoutSeconds = 5400 }] } }]
+
+[[commands]]
+name = "run-get"
+description = "Read one run: what ran (each step as it was given, with its exit code and duration), on which commit, base, tree, image and size; its state, and where the fault lay when it did not pass; the failing step's last log lines and the log's location; and its outputs. Log lines and outputs are the machine's word (trust: content)."
+effects = ["inspect"]
+input_schema = "schemas/run-get.input.json"
+category = "run"
+version = "1.0.0"
+first_class = true
+journal = { mode = "digest", keep = ["id"] }
+examples = [{ title = "Read a run", input = { id = "r-0123456789" } }]
+
+[[commands]]
+name = "run-wait"
+description = "Wait for a run to end, at most timeoutMs (and at most 20000 in one call), then return it as run-get does, with waitExpired true when it had not ended. Call again to wait longer."
+effects = ["inspect"]
+input_schema = "schemas/run-wait.input.json"
+category = "run"
+version = "1.0.0"
+first_class = true
+journal = { mode = "digest", keep = ["id"] }
+examples = [{ title = "Wait for a run", input = { id = "r-0123456789", timeoutMs = 20000 } }]
+
+[[commands]]
+name = "run-stop"
+description = "Stop a run now: the host kills its processes from outside, without asking the code to stop, and records it cancelled. Stopping a run that has ended changes nothing."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/run-stop.input.json"
+category = "run"
+version = "1.0.0"
+first_class = true
+journal = { mode = "digest", keep = ["id"] }
+examples = [{ title = "Stop a run", input = { id = "r-0123456789", reason = "The branch left the queue" } }]
+
+[[commands]]
+name = "run-log"
+description = "Page through a run's log, or one step's part of it, a page of lines at a time. The lines are the machine's word (trust: content)."
+effects = ["inspect"]
+input_schema = "schemas/run-log.input.json"
+category = "run"
+version = "1.0.0"
+journal = { mode = "digest", keep = ["id"] }
+examples = [{ title = "The failing step's log", input = { id = "r-0123456789", step = "validate", limit = 50 } }]
+
+# The supervisor's own: it settles a run with what it observed, as the host's `service` actor
+# through the registry. On no surface, so no caller can settle a run.
+[[commands]]
+name = "run-settle"
+description = "Record what the host's supervisor observed of a run's end. Only the supervisor calls it."
+effects = ["plugin-state"]
+input_schema = "schemas/run-settle.input.json"
+category = "run"
+version = "1.0.0"
+expose = { mcp = false, agent = false, cli = false, palette = false }
+journal = { mode = "digest", keep = ["id"] }

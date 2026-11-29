@@ -1,0 +1,24 @@
+{
+	"type": "object",
+	"properties": {
+		"id": { "type": "string", "minLength": 1, "maxLength": 64, "description": "The run's id" },
+		"step": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$",
+			"description": "One step's part of the log, by its label; the whole log when absent"
+		},
+		"limit": {
+			"type": "integer",
+			"minimum": 1,
+			"maximum": 1000,
+			"description": "The most lines on a page (200 when absent)"
+		},
+		"cursor": {
+			"type": "string",
+			"pattern": "^[0-9]{1,20}$",
+			"description": "The nextCursor of the page before"
+		}
+	},
+	"required": ["id"],
+	"additionalProperties": false
+}

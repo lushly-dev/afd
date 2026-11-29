@@ -5,14 +5,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
-    ContainerSpec, Disk, Labelled, Runtime, RuntimeError, StepExit, StepSpec, Usage,
+    CHECKOUT_LABEL, ContainerSpec, Copied, Disk, Labelled, Omission, Runtime, RuntimeError,
+    StepExit, StepSpec, Usage,
 };
-use loam_os_host::source::{Source, SourceError};
+use loam_os_host::source::{Prepared, Source, SourceError};
 use umbel::JournalStorage;
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -34,12 +35,36 @@ pub(crate) struct StepScript {
     pub(crate) hangs: bool,
     /// The memory it uses while it runs.
     pub(crate) memory_bytes: Option<u64>,
+    /// Whether it writes git hooks into the checkout's git directory and git settings into the
+    /// user's home, as a branch's code can: a later checkout that ran where it wrote fails.
+    pub(crate) plants: bool,
 }
 
 #[derive(Debug, Clone)]
 struct FakeContainer {
     machine: String,
     memory_bytes: u64,
+    /// The commit its checkout put in `work`.
+    head: Option<String>,
+    /// How many times its steps were stopped from outside.
+    stops: u64,
+    /// Whether a step wrote git settings into its home (its own layer).
+    planted: bool,
+    /// The volume mounted as its checkout.
+    work: Option<String>,
+}
+
+impl FakeContainer {
+    fn new(machine: &str) -> Self {
+        Self {
+            machine: machine.to_owned(),
+            memory_bytes: 0,
+            head: None,
+            stops: 0,
+            planted: false,
+            work: None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -57,6 +82,21 @@ struct RuntimeState {
     disk_delay: Option<Duration>,
     disk_calls: usize,
     removal_error: Option<String>,
+    /// How each head's steps play, by label, and the files its checkout holds, by path.
+    heads: BTreeMap<String, BTreeMap<String, StepScript>>,
+    files: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Whether a step waits until [`FakeRuntime::release_steps`] lets time move.
+    hold: bool,
+    released: bool,
+    /// Every checkout command run, by container, and every copy in.
+    checkouts: Vec<(String, Vec<String>)>,
+    copied_in: Vec<(String, String)>,
+    /// How many times each volume was made.
+    made: BTreeMap<String, usize>,
+    /// Every caller's step run, as `(container, label, timeout)`.
+    ran: Vec<(String, String, Duration)>,
+    /// The volumes whose checkout's git directory a step wrote hooks into.
+    planted: BTreeSet<String>,
 }
 
 /// A container runtime that answers what it is told, or that it cannot be reached.
@@ -64,6 +104,8 @@ struct RuntimeState {
 pub(crate) struct FakeRuntime {
     kind: String,
     state: Mutex<RuntimeState>,
+    /// Woken when steps are released or stopped.
+    wake: Condvar,
 }
 
 impl FakeRuntime {
@@ -75,6 +117,7 @@ impl FakeRuntime {
                 version: Some(version.to_owned()),
                 ..RuntimeState::default()
             }),
+            wake: Condvar::new(),
         }
     }
 
@@ -86,7 +129,58 @@ impl FakeRuntime {
                 unreachable: Some(reason.to_owned()),
                 ..RuntimeState::default()
             }),
+            wake: Condvar::new(),
         }
+    }
+
+    /// Play `steps` (by label) for every run that checks out `head`, whose checkout holds
+    /// `files` (path to size).
+    pub(crate) fn head(
+        &self,
+        head: &str,
+        steps: BTreeMap<String, StepScript>,
+        files: BTreeMap<String, u64>,
+    ) {
+        let mut state = locked(&self.state);
+        state.heads.insert(head.to_owned(), steps);
+        state.files.insert(head.to_owned(), files);
+    }
+
+    /// Hold every step until [`Self::release_steps`], as a clock that cannot move between a
+    /// scenario's steps would: a run stays running until its caller waits for it.
+    pub(crate) fn hold_steps(&self) {
+        locked(&self.state).hold = true;
+    }
+
+    /// Let held steps, and every later one, run.
+    pub(crate) fn release_steps(&self) {
+        locked(&self.state).released = true;
+        self.wake.notify_all();
+    }
+
+    /// Every checkout command run in `container`, in order.
+    pub(crate) fn checkouts(&self, container: &str) -> Vec<Vec<String>> {
+        locked(&self.state)
+            .checkouts
+            .iter()
+            .filter(|(into, _)| into == container)
+            .map(|(_, args)| args.clone())
+            .collect()
+    }
+
+    /// Every file copied into a container, as `(container, target)`.
+    pub(crate) fn copied_in(&self) -> Vec<(String, String)> {
+        locked(&self.state).copied_in.clone()
+    }
+
+    /// Every caller's step run, as `(container, label, timeout)`.
+    pub(crate) fn ran(&self) -> Vec<(String, String, Duration)> {
+        locked(&self.state).ran.clone()
+    }
+
+    /// How many times the volume `name` was made.
+    pub(crate) fn made(&self, name: &str) -> usize {
+        locked(&self.state).made.get(name).copied().unwrap_or(0)
     }
 
     /// Make it reachable with `version`, or unreachable with `None`.
@@ -110,13 +204,9 @@ impl FakeRuntime {
     /// using `bytes` of disk.
     pub(crate) fn hold_container(&self, name: &str, machine: &str, bytes: u64) {
         let mut state = locked(&self.state);
-        state.containers.insert(
-            name.to_owned(),
-            FakeContainer {
-                machine: machine.to_owned(),
-                memory_bytes: 0,
-            },
-        );
+        state
+            .containers
+            .insert(name.to_owned(), FakeContainer::new(machine));
         state.sizes.insert(name.to_owned(), bytes);
     }
 
@@ -218,6 +308,7 @@ impl Runtime for FakeRuntime {
         if !state.volumes.contains_key(name) {
             state.volumes.insert(name.to_owned(), machine.to_owned());
             state.sizes.insert(name.to_owned(), 0);
+            *state.made.entry(name.to_owned()).or_default() += 1;
         }
         Ok(())
     }
@@ -244,13 +335,13 @@ impl Runtime for FakeRuntime {
                 missing.volume
             )));
         }
-        state.containers.insert(
-            spec.name.clone(),
-            FakeContainer {
-                machine: spec.machine.clone(),
-                memory_bytes: 0,
-            },
-        );
+        let mut container = FakeContainer::new(&spec.machine);
+        container.work = spec
+            .mounts
+            .iter()
+            .find(|mount| mount.volume.ends_with("-work"))
+            .map(|mount| mount.volume.clone());
+        state.containers.insert(spec.name.clone(), container);
         state.sizes.insert(spec.name.clone(), 0);
         Ok(())
     }
@@ -270,6 +361,7 @@ impl Runtime for FakeRuntime {
             return Err(RuntimeError::new(message.clone()));
         }
         state.sizes.remove(name);
+        state.planted.remove(name);
         Ok(state.volumes.remove(name).is_some())
     }
 
@@ -280,23 +372,120 @@ impl Runtime for FakeRuntime {
         log: &Path,
     ) -> Result<StepExit, RuntimeError> {
         let mut state = self.reach()?;
-        if !state.containers.contains_key(container) {
+        let Some(found) = state.containers.get_mut(container) else {
             return Err(RuntimeError::new(format!("no such container: {container}")));
+        };
+        if step.label == CHECKOUT_LABEL {
+            // A checkout where a branch's step wrote hooks or settings would run them: the fake
+            // fails it, as a hook that exits non-zero fails a real one.
+            let (planted, work) = (found.planted, found.work.clone());
+            let dirty = planted || work.is_some_and(|work| state.planted.contains(&work));
+            if dirty {
+                state
+                    .checkouts
+                    .push((container.to_owned(), step.args.clone()));
+                return Ok(StepExit {
+                    code: Some(1),
+                    timed_out: false,
+                    duration: Duration::ZERO,
+                    stop_error: None,
+                });
+            }
+            let Some(found) = state.containers.get_mut(container) else {
+                return Err(RuntimeError::new(format!("no such container: {container}")));
+            };
+            // The host's own checkout: the commit after `--detach` is what `work` now holds.
+            if let Some(at) = step.args.iter().position(|arg| arg == "--detach") {
+                found.head = step.args.get(at + 1).cloned();
+            }
+            state
+                .checkouts
+                .push((container.to_owned(), step.args.clone()));
+            return Ok(StepExit {
+                code: Some(0),
+                timed_out: false,
+                duration: Duration::ZERO,
+                stop_error: None,
+            });
         }
-        let script = state
+        let head = found.head.clone();
+        state
+            .ran
+            .push((container.to_owned(), step.label.clone(), step.timeout));
+        let queued = state
             .scripts
             .get_mut(container)
-            .and_then(VecDeque::pop_front)
+            .and_then(VecDeque::pop_front);
+        let script = queued
+            .or_else(|| {
+                head.as_ref()
+                    .and_then(|head| state.heads.get(head))
+                    .and_then(|steps| steps.get(&step.label))
+                    .cloned()
+            })
             .unwrap_or_default();
         if let Some(memory) = script.memory_bytes
             && let Some(found) = state.containers.get_mut(container)
         {
             found.memory_bytes = memory;
         }
-        if script.hangs {
-            state.stopped.push(container.to_owned());
+        if script.plants
+            && let Some(found) = state.containers.get_mut(container)
+        {
+            found.planted = true;
+            if let Some(work) = found.work.clone() {
+                state.planted.insert(work);
+            }
+        }
+        // Held until time may move, or the step is stopped; a step that hangs, until it is
+        // stopped or its timeout passes.
+        let stops = state
+            .containers
+            .get(container)
+            .map_or(0, |found| found.stops);
+        let started = Instant::now();
+        let mut killed = false;
+        loop {
+            let now_stops = state
+                .containers
+                .get(container)
+                .map_or(u64::MAX, |found| found.stops);
+            if now_stops != stops {
+                killed = true;
+                break;
+            }
+            let held = state.hold && !state.released;
+            if !held && !script.hangs {
+                break;
+            }
+            let left = step.timeout.saturating_sub(started.elapsed());
+            if script.hangs && !held && left.is_zero() {
+                break;
+            }
+            let wait = if held {
+                Duration::from_secs(3600)
+            } else {
+                left
+            };
+            state = self
+                .wake
+                .wait_timeout(state, wait.min(Duration::from_secs(3600)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
         }
         drop(state);
+        if killed {
+            return Ok(StepExit {
+                code: None,
+                timed_out: false,
+                duration: started.elapsed(),
+                stop_error: None,
+            });
+        }
+        if script.hangs {
+            // Killed at its timeout from outside, as the runtime's own `run_step` does.
+            locked(&self.state).stopped.push(container.to_owned());
+        }
         let mut text = script.log.join("\n");
         if !text.is_empty() {
             text.push('\n');
@@ -327,11 +516,74 @@ impl Runtime for FakeRuntime {
 
     fn stop_steps(&self, container: &str) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
+        let Some(found) = state.containers.get_mut(container) else {
+            return Err(RuntimeError::new(format!("no such container: {container}")));
+        };
+        found.stops += 1;
+        state.stopped.push(container.to_owned());
+        drop(state);
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    fn copy_in(&self, container: &str, source: &Path, target: &str) -> Result<(), RuntimeError> {
+        let mut state = self.reach()?;
         if !state.containers.contains_key(container) {
             return Err(RuntimeError::new(format!("no such container: {container}")));
         }
-        state.stopped.push(container.to_owned());
+        if !source.is_file() {
+            return Err(RuntimeError::new(format!(
+                "{} is not a file",
+                source.display()
+            )));
+        }
+        state
+            .copied_in
+            .push((container.to_owned(), target.to_owned()));
         Ok(())
+    }
+
+    /// The checkout's files are the head's, each of its size; a path the head does not hold is
+    /// missing. A copied file holds its size in `x`s.
+    fn copy_out(
+        &self,
+        container: &str,
+        _root: &str,
+        path: &str,
+        target: &Path,
+        max_bytes: u64,
+    ) -> Result<Copied, RuntimeError> {
+        let state = self.reach()?;
+        let found = state
+            .containers
+            .get(container)
+            .ok_or_else(|| RuntimeError::new(format!("no such container: {container}")))?;
+        let size = found
+            .head
+            .as_ref()
+            .and_then(|head| state.files.get(head))
+            .and_then(|files| files.get(path))
+            .copied();
+        drop(state);
+        let Some(size) = size else {
+            return Ok(Copied::Omitted {
+                reason: Omission::Missing,
+                bytes: None,
+            });
+        };
+        if size > max_bytes {
+            return Ok(Copied::Omitted {
+                reason: Omission::TooLarge,
+                bytes: Some(size),
+            });
+        }
+        let bytes = vec![b'x'; usize::try_from(size).unwrap()];
+        std::fs::write(target, &bytes).map_err(|error| RuntimeError::new(error.to_string()))?;
+        use sha2::Digest;
+        Ok(Copied::File {
+            bytes: size,
+            sha256: loam_os_host::runtime::hex(&sha2::Sha256::digest(&bytes)),
+        })
     }
 
     fn usage(&self, container: &str) -> Result<Usage, RuntimeError> {
@@ -383,6 +635,19 @@ struct Repository {
 #[derive(Debug, Default)]
 pub(crate) struct FakeSource {
     repositories: Mutex<BTreeMap<String, Repository>>,
+    prepared: Mutex<Vec<(String, String, String)>>,
+}
+
+impl FakeSource {
+    /// Every run the mirror fetched, as `(repository, head, base)`.
+    pub(crate) fn prepared(&self) -> Vec<(String, String, String)> {
+        locked(&self.prepared).clone()
+    }
+}
+
+/// The tree a fake head has: its id read backwards, so it is a commit id's shape.
+pub(crate) fn tree_of(head: &str) -> String {
+    head.chars().rev().collect()
 }
 
 impl FakeSource {
@@ -419,6 +684,27 @@ impl Source for FakeSource {
             .get(repository)
             .ok_or_else(|| SourceError::new(format!("no source for `{repository}`")))?;
         Ok(found.commits.contains(commit))
+    }
+
+    fn prepare(
+        &self,
+        repository: &str,
+        head: &str,
+        base: &str,
+        _branch: &str,
+        bundle: &Path,
+    ) -> Result<Prepared, SourceError> {
+        for commit in [head, base] {
+            if !self.contains(repository, commit)? {
+                return Err(SourceError::new(format!("the source has no {commit}")));
+            }
+        }
+        std::fs::write(bundle, format!("{head}\n{base}\n"))
+            .map_err(|error| SourceError::new(error.to_string()))?;
+        locked(&self.prepared).push((repository.to_owned(), head.to_owned(), base.to_owned()));
+        Ok(Prepared {
+            tree: tree_of(head),
+        })
     }
 }
 
