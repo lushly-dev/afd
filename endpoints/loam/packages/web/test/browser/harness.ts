@@ -34,6 +34,7 @@ import {
 	type Page,
 	webkit,
 } from 'playwright';
+import { onTestFailed } from 'vitest';
 import { createMountRelay, type MountRelay } from '../mounted/mount-relay';
 
 /** The engines a suite can launch (#706): Chromium for every suite, Firefox and WebKit for those `vitest.engines.config.ts` names. */
@@ -79,6 +80,29 @@ export interface LoggedRequest {
 	path: string;
 	bytes: number;
 	status: number;
+	/** Why a file that is there could not be read: its error code, with `status` 500. */
+	error?: string;
+}
+
+/** Read errors a loaded Windows host gives for a file that is there, briefly: a scan's or an indexer's open handle, or no handle free. */
+const TRANSIENT_READ = new Set(['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE', 'EAGAIN']);
+
+const missing = (error: unknown) =>
+	['ENOENT', 'ENOTDIR', 'EISDIR', 'ENAMETOOLONG', 'EINVAL'].includes(
+		(error as NodeJS.ErrnoException).code ?? ''
+	);
+
+/** `readFile`, tried again for up to a second while the error is one a busy host gives for a file that is there (#3109). */
+async function readServed(file: string): Promise<Buffer> {
+	for (let tries = 1; ; tries++) {
+		try {
+			return await readFile(file);
+		} catch (error) {
+			if (tries >= 20 || !TRANSIENT_READ.has((error as NodeJS.ErrnoException).code ?? ''))
+				throw error;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+	}
 }
 
 /**
@@ -148,10 +172,10 @@ async function serveDirectory(
 			(request.headers.accept ?? '').includes('text/html');
 		try {
 			let served = file;
-			const body = await readFile(file).catch((error: unknown) => {
-				if (!page) throw error;
+			const body = await readServed(file).catch((error: unknown) => {
+				if (!page || !missing(error)) throw error;
 				served = join(root, 'index.html');
-				return readFile(served);
+				return readServed(served);
 			});
 			log.push({ path, bytes: body.length, status: 200 });
 			response.writeHead(200, {
@@ -159,9 +183,18 @@ async function serveDirectory(
 				...options.headers?.(path),
 			});
 			response.end(body);
-		} catch {
-			log.push({ path, bytes: 0, status: 404 });
-			response.writeHead(404).end();
+		} catch (error) {
+			// Only a file that is not there is a 404. Any other failure to read one that is (#3109) is the server's,
+			// said with its reason, so a test that fails on it names the cause rather than a missing chunk.
+			if (missing(error)) {
+				log.push({ path, bytes: 0, status: 404 });
+				response.writeHead(404).end();
+				return;
+			}
+			const reason = (error as NodeJS.ErrnoException).code ?? String(error);
+			console.error(`serveDirectory: ${path} could not be read (${reason})`);
+			log.push({ path, bytes: 0, status: 500, error: reason });
+			response.writeHead(500).end();
 		}
 	};
 	const server: Server = options.tls
@@ -517,6 +550,38 @@ export async function newEngineContext(
 	return context;
 }
 
+/**
+ * When the test that opened `watched` fails, print what its page recorded: its errors in full, and each request
+ * that failed or was answered 400 or over, with the reason. A flake on a loaded host then names the error a check
+ * saw truncated, or which fetch failed and why (#3109). Not asserted: a navigation aborts requests as it should.
+ * A page opened in a `beforeAll` reports nothing, and one shared by later tests reports only for the test that
+ * opened it.
+ */
+function reportOnFailure(watched: ShellPage): void {
+	const requests: string[] = [];
+	try {
+		onTestFailed(() => {
+			console.error(
+				[
+					`${watched.page.url()} recorded:`,
+					...watched.errors.map((error) => `  error: ${error}`),
+					...watched.violations.map((violation) => `  violation: ${violation}`),
+					...requests.map((request) => `  request: ${request}`),
+				].join('\n')
+			);
+		});
+	} catch {
+		// Opened outside a test, in a `beforeAll`: nothing to report against, so nothing is kept.
+		return;
+	}
+	watched.page.on('requestfailed', (request) =>
+		requests.push(`${request.url()} failed: ${request.failure()?.errorText ?? 'unknown'}`)
+	);
+	watched.page.on('response', (response) => {
+		if (response.status() >= 400) requests.push(`${response.url()} answered ${response.status()}`);
+	});
+}
+
 /** Open a page in a fresh context that records CSP violations and errors. */
 export async function openPage(
 	browser: Browser,
@@ -549,6 +614,7 @@ export async function openPage(
 		} else watched.errors.push(message.text());
 	});
 	await page.addInitScript(CSP_PROBE);
+	reportOnFailure(watched);
 	const response = await page.goto(url);
 	watched.responsePolicy = response?.headers()['content-security-policy'] ?? null;
 	await page.waitForFunction(() => document.documentElement.dataset.loamHost !== undefined);
