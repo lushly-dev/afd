@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -118,6 +119,11 @@ class CheckSpec:
     # Inputs found by the check itself; declared globs would visit trees it never reads.
     find_inputs: Callable[[Path], list[Path]] | None = None
     default_severity: Severity = "required"
+    # Optional target-scoped runner that also receives the target's declared repository_root.
+    run_with_root: Callable[[Path, str, Path | None], dict] | None = None
+    # Additional repository-root inputs read when a target declares repository_root.
+    repository_evidence_paths: tuple[str, ...] = ()
+    repository_evidence_languages: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -325,6 +331,249 @@ def _agent_skills_mirror(path: Path, language: str) -> dict:
     }
 
 
+COVERAGE_RATCHETS_PATH = "scripts/policy/coverage-ratchets.json"
+_COVERAGE_RATCHET_METRICS = frozenset({"statements", "branches", "functions", "lines"})
+
+
+def _coverage_ratchets_roots(target_path: Path, repository_root: Path | None) -> list[Path]:
+    """Return directories from target_path up to repository_root (inclusive), failing closed."""
+    current = target_path.resolve()
+    stop = repository_root.resolve() if repository_root is not None else current
+    if not current.is_relative_to(stop):
+        return [current]
+    roots: list[Path] = [current]
+    while current != stop:
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+        roots.append(current)
+    return roots
+
+
+def _valid_ratchet_unit_path(config_root: Path, raw_path: object) -> Path | None:
+    if not isinstance(raw_path, str) or not raw_path or "\\" in raw_path:
+        return None
+    parts = raw_path.split("/")
+    if raw_path.startswith("/") or ".." in parts or (len(raw_path) >= 2 and raw_path[1] == ":"):
+        return None
+    resolved = (config_root / raw_path).resolve()
+    if not resolved.is_relative_to(config_root):
+        return None
+    return resolved
+
+
+def _unit_has_positive_floors(groups: object) -> bool:
+    if not isinstance(groups, list) or not groups:
+        return False
+    for group in groups:
+        if not isinstance(group, dict):
+            return False
+        floors = group.get("floors")
+        if not isinstance(floors, dict) or not floors:
+            return False
+        for metric, value in floors.items():
+            if metric not in _COVERAGE_RATCHET_METRICS:
+                return False
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+                or value <= 0
+                or value > 100
+            ):
+                return False
+    return True
+
+
+def _read_coverage_ratchets(config_root: Path) -> set[Path] | None:
+    """Read gated unit directories from scripts/policy/coverage-ratchets.json if present."""
+    config_file = config_root / COVERAGE_RATCHETS_PATH
+    if not config_file.is_file():
+        return None
+    data = json.loads(config_file.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("units"), list):
+        raise ValueError("coverage-ratchets config must declare a units list")
+    resolved_root = config_root.resolve()
+    units: set[Path] = set()
+    for entry in data["units"]:
+        if not isinstance(entry, dict):
+            continue
+        unit_path = _valid_ratchet_unit_path(resolved_root, entry.get("path"))
+        if unit_path is not None and _unit_has_positive_floors(entry.get("groups")):
+            units.add(unit_path)
+    return units
+
+
+def _coverage_thresholds(path: Path, language: str, repository_root: Path | None = None) -> dict:
+    """Keep the source coverage check while counting units gated by coverage-ratchets.json."""
+    if language != "typescript":
+        return checks.check_coverage_thresholds(path, language)
+
+    # Check target's own root vitest.config.ts before reading any ratchets config so an
+    # unrelated malformed ancestor ratchets file cannot break a self-gated target.
+    vitest = path / "vitest.config.ts"
+    if vitest.exists() and "thresholds" in vitest.read_text(encoding="utf-8"):
+        return {
+            "status": "pass",
+            "message": "vitest.config.ts has coverage thresholds",
+            "metric": "yes",
+        }
+
+    target_resolved = path.resolve()
+    repo_root_resolved = repository_root.resolve() if repository_root is not None else None
+    roots = _coverage_ratchets_roots(target_resolved, repo_root_resolved)
+    own_ratchets = _read_coverage_ratchets(roots[0])
+    ancestor_ratchets: list[tuple[Path, set[Path]]] = []
+    for ancestor in roots[1:]:
+        found = _read_coverage_ratchets(ancestor)
+        if found is not None:
+            ancestor_ratchets.append((ancestor, found))
+
+    all_ratchets: set[Path] = set(own_ratchets or ())
+    for _, found in ancestor_ratchets:
+        all_ratchets.update(found)
+
+    if own_ratchets is not None and target_resolved in own_ratchets:
+        return {
+            "status": "pass",
+            "message": f"Coverage floors configured in {COVERAGE_RATCHETS_PATH}",
+            "metric": "yes",
+        }
+    for ancestor, found in ancestor_ratchets:
+        if target_resolved in found:
+            rel = target_resolved.relative_to(ancestor).as_posix()
+            rel_config = (
+                (ancestor / COVERAGE_RATCHETS_PATH).relative_to(repo_root_resolved).as_posix()
+                if repo_root_resolved is not None
+                else COVERAGE_RATCHETS_PATH
+            )
+            return {
+                "status": "pass",
+                "message": f"Coverage floors configured in {rel_config} ({rel})",
+                "metric": "yes",
+                "_evidence_base": "repository_root",
+                "_evidence_paths": [rel_config],
+            }
+
+    pkg_configs = sorted(path.glob("packages/*/vitest.config.ts"))
+    if pkg_configs:
+        vitest_gated = {c for c in pkg_configs if "thresholds" in c.read_text(encoding="utf-8")}
+        ratchet_gated = {
+            c for c in pkg_configs if c not in vitest_gated and c.parent.resolve() in all_ratchets
+        }
+        gated_count = len(vitest_gated) + len(ratchet_gated)
+        if gated_count:
+            uses_ancestor = bool(
+                ratchet_gated
+                and repo_root_resolved is not None
+                and not (
+                    own_ratchets is not None
+                    and all(c.parent.resolve() in own_ratchets for c in ratchet_gated)
+                )
+            )
+            if ratchet_gated and uses_ancestor and repo_root_resolved is not None:
+                matched_configs: list[str] = []
+                if own_ratchets is not None and any(
+                    c.parent.resolve() in own_ratchets for c in ratchet_gated
+                ):
+                    matched_configs.append(
+                        (target_resolved / COVERAGE_RATCHETS_PATH)
+                        .relative_to(repo_root_resolved)
+                        .as_posix()
+                    )
+                for ancestor, found in ancestor_ratchets:
+                    if any(c.parent.resolve() in found for c in ratchet_gated):
+                        matched_configs.append(
+                            (ancestor / COVERAGE_RATCHETS_PATH)
+                            .relative_to(repo_root_resolved)
+                            .as_posix()
+                        )
+                rel_target = target_resolved.relative_to(repo_root_resolved).as_posix()
+                pkg_glob = (
+                    f"{rel_target}/packages/*/vitest.config.ts"
+                    if rel_target != "."
+                    else "packages/*/vitest.config.ts"
+                )
+                config_list = ", ".join(matched_configs)
+                return {
+                    "status": "pass",
+                    "message": (
+                        f"{gated_count}/{len(pkg_configs)} package configs have thresholds "
+                        f"({len(ratchet_gated)} via {config_list})"
+                    ),
+                    "metric": f"{gated_count}/{len(pkg_configs)}",
+                    "_evidence_base": "repository_root",
+                    "_evidence_paths": [pkg_glob, *matched_configs],
+                }
+            if ratchet_gated:
+                message = (
+                    f"{gated_count}/{len(pkg_configs)} package configs have thresholds "
+                    f"({len(ratchet_gated)} via {COVERAGE_RATCHETS_PATH})"
+                )
+            else:
+                message = f"{gated_count}/{len(pkg_configs)} package configs have thresholds"
+            return {
+                "status": "pass",
+                "message": message,
+                "metric": f"{gated_count}/{len(pkg_configs)}",
+            }
+        fail_result: dict = {
+            "status": "fail",
+            "message": f"{len(pkg_configs)} package vitest configs but none have thresholds",
+            "suggestion": (
+                "Add coverage.thresholds to package vitest configs or register units in "
+                f"{COVERAGE_RATCHETS_PATH}"
+            ),
+        }
+        if ancestor_ratchets and repo_root_resolved is not None:
+            rel_target = target_resolved.relative_to(repo_root_resolved).as_posix()
+            prefix = f"{rel_target}/" if rel_target != "." else ""
+            fail_result["_evidence_base"] = "repository_root"
+            fail_result["_evidence_paths"] = [
+                f"{prefix}packages/*/vitest.config.ts",
+                *[
+                    (ancestor / COVERAGE_RATCHETS_PATH).relative_to(repo_root_resolved).as_posix()
+                    for ancestor, _ in ancestor_ratchets
+                ],
+            ]
+        return fail_result
+
+    if own_ratchets:
+        existing_ts_units = [
+            unit
+            for unit in own_ratchets
+            if unit.is_dir()
+            and ((unit / "package.json").is_file() or (unit / "vitest.config.ts").is_file())
+        ]
+        if existing_ts_units:
+            count = len(existing_ts_units)
+            return {
+                "status": "pass",
+                "message": f"{count} unit(s) configured in {COVERAGE_RATCHETS_PATH}",
+                "metric": str(count),
+            }
+
+    fallback = checks.check_coverage_thresholds(path, language)
+    if fallback.get("status") == "fail" and ancestor_ratchets and repo_root_resolved is not None:
+        rel_target = target_resolved.relative_to(repo_root_resolved).as_posix()
+        prefix = f"{rel_target}/" if rel_target != "." else ""
+        return {
+            **fallback,
+            "_evidence_base": "repository_root",
+            "_evidence_paths": [
+                f"{prefix}vitest.config.ts",
+                f"{prefix}packages/*/vitest.config.ts",
+                f"{prefix}botcore.toml",
+                *[
+                    (ancestor / COVERAGE_RATCHETS_PATH).relative_to(repo_root_resolved).as_posix()
+                    for ancestor, _ in ancestor_ratchets
+                ],
+            ],
+        }
+    return fallback
+
+
 CHECKS: dict[str, CheckSpec] = {
     "node_version_alignment": CheckSpec(
         _node_alignment,
@@ -359,9 +608,17 @@ CHECKS: dict[str, CheckSpec] = {
         scope="repository",
     ),
     "coverage_thresholds": CheckSpec(
-        checks.check_coverage_thresholds,
+        _coverage_thresholds,
         frozenset({"typescript", "python"}),
-        evidence_paths=("vitest.config.ts", "packages/*/vitest.config.ts", "botcore.toml"),
+        evidence_paths=(
+            "vitest.config.ts",
+            "packages/*/vitest.config.ts",
+            "botcore.toml",
+            COVERAGE_RATCHETS_PATH,
+        ),
+        run_with_root=_coverage_thresholds,
+        repository_evidence_paths=(COVERAGE_RATCHETS_PATH,),
+        repository_evidence_languages=frozenset({"typescript"}),
     ),
     "dead_code_tool": CheckSpec(
         checks.check_dead_code_tool,
@@ -432,7 +689,7 @@ def _escapes(root: Path, candidate: Path) -> bool:
     ) and not candidate.resolve().is_relative_to(root)
 
 
-def _boundary_issue(root: Path, spec: CheckSpec) -> str | None:
+def _boundary_issue(root: Path, spec: CheckSpec, repository_root: Path | None = None) -> str | None:
     """Refuse a check whose declared inputs resolve outside the selected target.
 
     Only the inputs a check reads are inspected, so unrelated links (for example a
@@ -455,6 +712,16 @@ def _boundary_issue(root: Path, spec: CheckSpec) -> str | None:
                 and any(_escapes(root, entry) for entry in candidate.resolve().rglob("*"))
             ):
                 return "A declared input resolves outside the selected target"
+    if repository_root is not None and spec.repository_evidence_paths:
+        repo_boundary = repository_root.resolve()
+        for ancestor in _coverage_ratchets_roots(root, repo_boundary)[1:]:
+            for declared in spec.repository_evidence_paths:
+                candidates = (
+                    list(ancestor.glob(declared)) if "*" in declared else [ancestor / declared]
+                )
+                for candidate in candidates:
+                    if _escapes(repo_boundary, candidate):
+                        return "A declared input resolves outside the selected target"
     return None
 
 
@@ -473,7 +740,16 @@ def _evaluate(target: Target, check_id: str, spec: CheckSpec, policy: Policy, is
     if check_id in policy.disabled:
         return "disabled", "Explicitly disabled by selected policy", evidence, None
     try:
-        boundary = issue or _boundary_issue(base, spec)
+        repo_boundary_root = (
+            target.repository_root
+            if not reads_root
+            and (
+                not spec.repository_evidence_languages
+                or target.language in spec.repository_evidence_languages
+            )
+            else None
+        )
+        boundary = issue or _boundary_issue(base, spec, repo_boundary_root)
     except (OSError, RuntimeError):
         boundary = "Target boundary could not be inspected"
     if boundary:
@@ -485,10 +761,17 @@ def _evaluate(target: Target, check_id: str, spec: CheckSpec, policy: Policy, is
         remediation = "Install the declared tool or disable this check explicitly"
         return "unavailable", "A declared required tool is unavailable", evidence, remediation
     try:
-        result = spec.run(base, target.language)
+        if spec.run_with_root is not None and not reads_root:
+            result = spec.run_with_root(base, target.language, target.repository_root)
+        else:
+            result = spec.run(base, target.language)
         status = {"pass": "passed", "fail": "failed"}.get(result["status"], result["status"])
         if status not in STATUSES:
             raise ValueError("Invalid check outcome")
+        if result.get("_evidence_base") is not None:
+            evidence["base"] = result["_evidence_base"]
+        if result.get("_evidence_paths") is not None:
+            evidence["paths"] = list(result["_evidence_paths"])
         if result.get("metric") is not None:
             evidence["metric"] = str(result["metric"])
         return status, result["message"], evidence, result.get("suggestion")

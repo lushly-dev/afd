@@ -1133,3 +1133,101 @@ assert.deepEqual(
 		rmSync(consumerRoot, { recursive: true, force: true });
 	}
 });
+
+/**
+ * Find C++ files that test AFD_HAS_EXCEPTIONS without first including detail/exceptions.hpp,
+ * or that test it with #ifdef/#ifndef (which is always wrong because exceptions.hpp defines it
+ * to 0 or 1). An undefined macro in `#if AFD_HAS_EXCEPTIONS` evaluates to 0 and silently drops
+ * tests or exception guards in every build (#3237).
+ */
+function findUnguardedCppExceptionMacros(entries) {
+	const violations = [];
+	let checked = 0;
+	for (const { path, content } of entries) {
+		if (path === 'packages/cpp/src/detail/exceptions.hpp') continue;
+		const lines = content.split(/\r?\n/);
+		let includeLine = -1;
+		let firstUseLine = -1;
+		for (let i = 0; i < lines.length; i += 1) {
+			const line = lines[i];
+			if (includeLine < 0 && /^\s*#\s*include\s+["<]detail\/exceptions\.hpp[">]/.test(line)) {
+				includeLine = i + 1;
+			}
+			if (
+				/^\s*#\s*(?:ifdef|ifndef)\s+AFD_HAS_EXCEPTIONS\b/.test(line) ||
+				/^\s*#\s*(?:if|elif)\b.*\bdefined\s*(?:\(\s*AFD_HAS_EXCEPTIONS\s*\)|AFD_HAS_EXCEPTIONS\b)/.test(
+					line
+				)
+			) {
+				violations.push(
+					`${path}:${i + 1}: use #if AFD_HAS_EXCEPTIONS with #include "detail/exceptions.hpp", not #ifdef/#ifndef/defined()`
+				);
+				if (firstUseLine < 0) firstUseLine = i + 1;
+				continue;
+			}
+			if (/^\s*#\s*(?:if|elif)\b.*\bAFD_HAS_EXCEPTIONS\b/.test(line)) {
+				if (firstUseLine < 0) firstUseLine = i + 1;
+			}
+		}
+		if (firstUseLine > 0) {
+			checked += 1;
+			if (includeLine < 0 || includeLine > firstUseLine) {
+				violations.push(
+					`${path}:${firstUseLine}: uses AFD_HAS_EXCEPTIONS without a preceding #include "detail/exceptions.hpp"`
+				);
+			}
+		}
+	}
+	return { checked, violations };
+}
+
+test('C++ files using AFD_HAS_EXCEPTIONS include detail/exceptions.hpp first (#3237)', () => {
+	// Verify the check itself against violating, passing, and no-op synthetic inputs.
+	const synthetic = findUnguardedCppExceptionMacros([
+		{ path: 'missing.cpp', content: '#if AFD_HAS_EXCEPTIONS\nint x;\n#endif\n' },
+		{
+			path: 'late.cpp',
+			content: '#if AFD_HAS_EXCEPTIONS\n#endif\n#include "detail/exceptions.hpp"\n',
+		},
+		{
+			path: 'ifdef.cpp',
+			content: '#include "detail/exceptions.hpp"\n#ifdef AFD_HAS_EXCEPTIONS\n#endif\n',
+		},
+		{
+			path: 'defined.cpp',
+			content: '#include "detail/exceptions.hpp"\n#if defined(AFD_HAS_EXCEPTIONS)\n#endif\n',
+		},
+		{
+			path: 'good.cpp',
+			content: '#include "detail/exceptions.hpp"\n#if AFD_HAS_EXCEPTIONS\n#endif\n',
+		},
+		{ path: 'noop.cpp', content: 'int plain() { return 0; }\n' },
+	]);
+	assert.equal(synthetic.checked, 5);
+	assert.equal(synthetic.violations.length, 4);
+	assert.match(synthetic.violations[0], /missing\.cpp:1:/);
+	assert.match(synthetic.violations[1], /late\.cpp:1:/);
+	assert.match(synthetic.violations[2], /ifdef\.cpp:2:/);
+	assert.match(synthetic.violations[3], /defined\.cpp:2:/);
+
+	// Scan the real packages/cpp tree (stripped GIT_* env so direct runs inside git hooks stay pinned).
+	const cleanEnv = Object.fromEntries(
+		Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
+	);
+	const cppFiles = execFileSync(
+		'git',
+		['ls-files', '--cached', '--others', '--exclude-standard', '--', 'packages/cpp'],
+		{
+			cwd: repoRoot,
+			env: cleanEnv,
+			encoding: 'utf8',
+		}
+	)
+		.split(/\r?\n/)
+		.filter((file) => /\.(?:[ch](?:pp|xx)?|cc)$/.test(file) && existsSync(join(repoRoot, file)));
+	const result = findUnguardedCppExceptionMacros(
+		cppFiles.map((path) => ({ path, content: read(path) }))
+	);
+	assert.ok(result.checked > 0, 'expected C++ files using AFD_HAS_EXCEPTIONS');
+	assert.deepEqual(result.violations, []);
+});

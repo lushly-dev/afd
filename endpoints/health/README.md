@@ -104,7 +104,7 @@ rules run, coverage is met, CI succeeds or a repository is secure.
 | `ci_present` | A workflow mentioning test and build that runs on pull requests or branch pushes; one only run by tags, releases, schedules or by hand doesn't count |
 | `dependabot_configured` | `.github/dependabot.yml` |
 | `commitlint_configured` | A commitlint config (TypeScript) |
-| `coverage_thresholds` | Vitest thresholds or Botcore `coverage_threshold` |
+| `coverage_thresholds` | Vitest thresholds, coverage-ratchets floors (`scripts/policy/coverage-ratchets.json`), or Botcore `coverage_threshold` |
 | `dead_code_tool` | knip (TypeScript) or vulture (Python) declared |
 | `gitattributes_lf` | `eol=lf` in `.gitattributes` |
 | `changesets_configured` | `.changeset/` and its tooling |
@@ -120,7 +120,7 @@ that root: `node_version_alignment`, `agent_skills_mirror`, `lefthook_configured
 `changesets_configured`, `last_commit` and `dependency_version_drift`. `linter_strict` and
 `dead_code_tool` read it for TypeScript, whose Biome and knip configuration sits at the
 root, and the target for Python, where each unit has its own `pyproject.toml`.
-`coverage_thresholds` always reads the target. Such an outcome has `evidence.base = "repository_root"`, the report's target row records the root,
+`coverage_thresholds` reads the target and, when `repository_root` is declared, also checks `scripts/policy/coverage-ratchets.json` up to that root. When a check reads `repository_root`, its outcome has `evidence.base = "repository_root"`, the report's target row records the root,
 and the root also counts as audited, so reports can't be written inside it. A target
 without a root is treated as its own repository, as before.
 
