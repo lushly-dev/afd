@@ -21,6 +21,8 @@ export type {
 	McpTool,
 	McpToolCallParams,
 	McpToolCallResult,
+	ServerContract,
+	ServerContractProfile,
 } from '@lushly-dev/afd-core';
 export {
 	MODERN_PROTOCOL_VERSION,

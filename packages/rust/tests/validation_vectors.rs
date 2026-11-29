@@ -82,6 +82,20 @@ async fn shared_validation_vectors() {
                 let error = serde_json::to_value(result.error.unwrap()).unwrap();
                 assert_eq!(error["code"], test["error"]["code"], "{label}");
                 assert_eq!(error["message"], test["error"]["message"], "{label}");
+                let normalize_recovery = |rec: Option<&Value>| -> Option<Value> {
+                    rec.map(|v| {
+                        let mut obj = v.clone();
+                        if let Some(needs) = obj.get("needs") {
+                            obj["needs"] = sorted(needs).into();
+                        }
+                        obj
+                    })
+                };
+                assert_eq!(
+                    normalize_recovery(error.get("recovery")),
+                    normalize_recovery(test["error"].get("recovery")),
+                    "{label}: recovery mismatch: {error}"
+                );
                 let exact_message = test
                     .get("exactMessage")
                     .and_then(Value::as_bool)

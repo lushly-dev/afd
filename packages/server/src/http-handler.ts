@@ -2,8 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Actor, CommandContext, CommandError, StreamChunk } from '@lushly-dev/afd-core';
+import type {
+	Actor,
+	CommandContext,
+	CommandError,
+	ServerContract,
+	StreamChunk,
+} from '@lushly-dev/afd-core';
 import {
+	AFD_CONTRACT_META_KEY,
 	checkBatchLimits,
 	createErrorChunk,
 	createFailedBatchResult,
@@ -119,6 +126,8 @@ export interface HttpHandlerDeps extends HttpSecurityOptions {
 	actor?: Actor;
 	/** MCP Tasks runtime for refusing `task: 'required'` on the 2025 `/message` lane. */
 	tasks?: TaskRuntime;
+	/** Contract advertisement included on the 2024-11-05 `/message` `initialize` result. */
+	contract?: ServerContract;
 	/** Maximum commands accepted in a single batch (default: 500). */
 	maxBatchSize?: number;
 	/** Maximum parallelism accepted in a single batch (default: 16). */
@@ -433,6 +442,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 					protocolVersion: '2024-11-05',
 					capabilities: { tools: {} },
 					serverInfo: { name, version },
+					...(deps.contract && { _meta: { [AFD_CONTRACT_META_KEY]: deps.contract } }),
 				})
 			);
 			return;
@@ -572,6 +582,7 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 						message: devMode && error instanceof Error ? error.message : 'Stream execution failed',
 						suggestion: 'Retry the command or contact the server operator',
 						retryable: true,
+						recovery: { kind: 'external' },
 					},
 					0,
 					true

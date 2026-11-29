@@ -48,6 +48,7 @@ pub(crate) fn key_in_arguments(arguments: Option<&Map<String, Value>>) -> Option
             "Remove \"{AFD_APPROVAL_META_KEY}\" from the input: approval evidence is never input. Only a client the server names an approver sends it, in _meta, on the retry a person approved."
         ))
         .with_retryable(false)
+        .with_recovery(crate::errors::Recovery::external())
     })
 }
 

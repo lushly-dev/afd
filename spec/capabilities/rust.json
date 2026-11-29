@@ -667,6 +667,15 @@
 			"note": "(`register_bootstrap_commands`)",
 			"evidence": ["packages/rust/src/commands.rs"]
 		},
+		"mcp.contract-advertisement": {
+			"status": "yes",
+			"note": "`McpServer` advertises `_meta[\"dev.afd/contract\"]` on `server/discover` and `initialize`; checked against `spec/vectors/contract-advertisement.json`",
+			"evidence": [
+				"packages/rust/src/contract.rs",
+				"packages/rust/src/server.rs",
+				"packages/rust/tests/contract_advertisement_vectors.rs"
+			]
+		},
 		"mcp.context-tools": {
 			"status": "yes",
 			"note": "(`register_context_commands`; `McpServer::with_contexts`)",
@@ -728,6 +737,11 @@
 			"evidence": ["endpoints/umbel/tests/it/manifest_core.rs"]
 		},
 		"tooling.mcp-client": {
+			"status": "na",
+			"note": "no remote client (D6)",
+			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
+		},
+		"tooling.client-contract": {
 			"status": "na",
 			"note": "no remote client (D6)",
 			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]

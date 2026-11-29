@@ -270,6 +270,7 @@ export interface McpInitializeResult {
 		name: string;
 		version: string;
 	};
+	_meta?: Record<string, unknown>;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

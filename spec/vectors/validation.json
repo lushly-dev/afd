@@ -97,6 +97,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received number. Unknown field(s): zeta, alpha. Expected fields: title, filter, items",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -187,6 +190,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "Unrecognized key: \"extra\". Unknown field(s): extra. Expected fields: title, filter",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -215,6 +221,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "filter: Unrecognized keys: \"b\", \"c\". Expected fields: title, filter",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -238,6 +247,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- title: Invalid input: expected string, received number\n- Unrecognized key: \"extra\". Unknown field(s): extra. Expected fields: title, filter",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -383,6 +395,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "count: Invalid input: expected number, received string. Unknown field(s): count. Expected fields: title",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -444,6 +459,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received number. Expected fields: title, priority, done",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -469,6 +488,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- title: Too small: expected string to have >=1 characters\n- priority: Invalid option: expected one of \"low\"|\"medium\"|\"high\"\n- done: Invalid input: expected boolean, received string. Expected fields: title, priority, done",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title", "priority", "done"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -500,6 +523,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received undefined. Missing required field(s): title. Expected fields: title, priority, done",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -525,6 +552,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received undefined. Unknown field(s): extra. Missing required field(s): title. Expected fields: title, priority, done",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -548,6 +578,9 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "Invalid input: expected object, received array. Expected fields: title, priority, done",
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"errors": [
 								{
@@ -598,6 +631,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- zulu: Invalid input: expected string, received number\n- alpha: Invalid input: expected number, received undefined\n- mike.0: Invalid input: expected string, received number\n- mike: Too small: expected array to have >=2 items. Missing required field(s): alpha. Expected fields: zulu, alpha, mike",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["alpha", "zulu", "mike"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -681,6 +718,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- count: Invalid input: expected number, received undefined\n- level: Invalid option: expected one of \"low\"|\"high\"\n- label: Invalid input: expected string, received undefined\n- value: Invalid input. Missing required field(s): count, level, label, value. Expected fields: count, level, label, value",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["count", "level", "label", "value"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -780,6 +821,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- filter.tags.1: Invalid input: expected string, received number\n- filter.range.from: Invalid input: expected number, received string\n- items.1.id: Invalid input: expected number, received string. Expected fields: filter, items",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["filter", "items"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -818,6 +863,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "filter.range: Invalid input: expected object, received undefined. Expected fields: filter, items",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["filter"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -869,6 +918,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "code: Too small: expected string to have >=2 characters. Expected fields: code",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["code"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -911,6 +964,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "code: Too big: expected string to have <=3 characters. Expected fields: code",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["code"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -977,6 +1034,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "one: Too big: expected string to have <=1 characters. Expected fields: one, two, five",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["one"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1009,6 +1070,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "two: Too big: expected string to have <=2 characters. Expected fields: one, two, five",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["two"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1145,6 +1210,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "s: Invalid input: expected string, received number. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["s"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1176,6 +1245,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "n: Invalid input: expected number, received string. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["n"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1207,6 +1280,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "n: Invalid input: expected number, received boolean. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["n"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1238,6 +1315,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "i: Invalid input: expected int, received number. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["i"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1269,6 +1350,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "i: Invalid input: expected number, received string. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["i"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1300,6 +1385,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "i: Too big: expected int to be <=9007199254740991. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["i"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1330,6 +1419,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "b: Invalid input: expected boolean, received string. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["b"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1361,6 +1454,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "b: Invalid input: expected boolean, received number. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["b"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1392,6 +1489,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "o: Invalid input: expected object, received array. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["o"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1423,6 +1524,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "a: Invalid input: expected array, received object. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["a"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1454,6 +1559,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "nul: Invalid input: expected null, received number. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["nul"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1485,6 +1594,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "ns: Invalid input: expected string, received number. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["ns"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1516,6 +1629,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "sn: Invalid input. Expected fields: s, n, i, b, o, a, nul, ns, sn",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["sn"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1576,6 +1693,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "priority: Invalid option: expected one of \"low\"|\"medium\"|\"high\". Expected fields: priority, level, mixed",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["priority"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1598,6 +1719,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "priority: Invalid option: expected one of \"low\"|\"medium\"|\"high\". Expected fields: priority, level, mixed",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["priority"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1621,6 +1746,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "level: Invalid option: expected one of 1|2|3. Expected fields: priority, level, mixed",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["level"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1644,6 +1773,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "mixed: Invalid option: expected one of \"a\"|1|null. Expected fields: priority, level, mixed",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["mixed"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1704,6 +1837,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Too small: expected string to have >=1 characters. Expected fields: title",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1726,6 +1863,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Too big: expected string to have <=5 characters. Expected fields: title",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1801,6 +1942,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "inclusive: Too small: expected number to be >=1. Expected fields: inclusive, exclusive, count",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["inclusive"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1823,6 +1968,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "inclusive: Too big: expected number to be <=10. Expected fields: inclusive, exclusive, count",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["inclusive"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1845,6 +1994,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "exclusive: Too small: expected number to be >0. Expected fields: inclusive, exclusive, count",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["exclusive"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1867,6 +2020,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "exclusive: Too big: expected number to be <1. Expected fields: inclusive, exclusive, count",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["exclusive"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1889,6 +2046,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "count: Too small: expected number to be >=0. Expected fields: inclusive, exclusive, count",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["count"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1943,6 +2104,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "tags: Too small: expected array to have >=1 items. Expected fields: tags",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["tags"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1965,6 +2130,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "tags: Too big: expected array to have <=3 items. Expected fields: tags",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["tags"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -1987,6 +2156,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "tags.1: Too small: expected string to have >=1 characters. Expected fields: tags",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["tags"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2009,6 +2182,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "tags.0: Invalid input: expected string, received number. Expected fields: tags",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["tags"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2072,6 +2249,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "id: Too small: expected string to have >=1 characters. Expected fields: id, related",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["id"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2095,6 +2276,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "related.1: Invalid input: expected string, received number. Expected fields: id, related",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["related"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2116,6 +2301,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "id: Invalid input: expected string, received undefined. Missing required field(s): id. Expected fields: id, related",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["id"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2181,6 +2370,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "related.0: Too small: expected string to have >=1 characters. Expected fields: id, related",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["related"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2284,6 +2477,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "data.related.0: Too small: expected string to have >=1 characters. Expected fields: success, data, error, metadata",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["data"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2309,6 +2506,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "data.id: Invalid input: expected string, received number. Expected fields: success, data, error, metadata",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["data"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2373,6 +2574,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- t: Invalid input: expected nonoptional, received undefined\n- r: Invalid input: expected nonoptional, received undefined. Missing required field(s): t, r. Expected fields: t, f, r, a",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["t", "r"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2406,6 +2611,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- f: Invalid input: expected never, received number\n- a.0: Invalid input: expected never, received number. Expected fields: t, f, r, a",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["f", "a"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2516,6 +2725,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "root.children.0.children.0.name: Invalid input: expected string, received number. Expected fields: root",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["root"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2588,6 +2801,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "children.0.name: Invalid input: expected string, received undefined. Expected fields: name, children",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["children"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2647,6 +2864,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received number. Expected fields: title, legacy",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2716,6 +2937,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "note: Invalid input: expected string, received null. Expected fields: title, note, done, label, filter",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["note"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2740,6 +2965,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "done: Invalid input: expected boolean, received null. Expected fields: title, note, done, label, filter",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["done"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2763,6 +2992,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received null. Expected fields: title, note, done, label, filter",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2802,6 +3035,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "filter.limit: Invalid input: expected number, received null. Expected fields: title, note, done, label, filter",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["filter"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2826,6 +3063,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "filter: Invalid input: expected object, received null. Expected fields: title, note, done, label, filter",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["filter"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -2986,6 +3227,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "threshold: Too small: expected number to be >=5. Expected fields: priority, tags, filter, items, threshold",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["threshold"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3037,6 +3282,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "title: Invalid input: expected string, received undefined. Missing required field(s): title. Expected fields: count, title",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["title"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3062,6 +3311,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "count: Invalid input: expected number, received null. Expected fields: count, title",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["count"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3109,6 +3362,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "- values.0: Invalid input: expected string, received number\n- values.1: Invalid input: expected string, received number\n- values.2: Invalid input: expected string, received number\n- values.3: Invalid input: expected string, received number\n- values.4: Invalid input: expected string, received number\n- values.5: Invalid input: expected string, received number\n- values.6: Invalid input: expected string, received number\n- values.7: Invalid input: expected string, received number\n- values.8: Invalid input: expected string, received number\n- values.9: Invalid input: expected string, received number\n- values.10: Invalid input: expected string, received number\n- values.11: Invalid input: expected string, received number\n- values.12: Invalid input: expected string, received number\n- values.13: Invalid input: expected string, received number\n- values.14: Invalid input: expected string, received number\n- values.15: Invalid input: expected string, received number\n- values.16: Invalid input: expected string, received number\n- values.17: Invalid input: expected string, received number\n- values.18: Invalid input: expected string, received number\n- values.19: Invalid input: expected string, received number\n- values.20: Invalid input: expected string, received number\n- values.21: Invalid input: expected string, received number\n- values.22: Invalid input: expected string, received number\n- values.23: Invalid input: expected string, received number\n- values.24: Invalid input: expected string, received number\n- values.25: Invalid input: expected string, received number\n- values.26: Invalid input: expected string, received number\n- values.27: Invalid input: expected string, received number\n- values.28: Invalid input: expected string, received number\n- values.29: Invalid input: expected string, received number\n- values.30: Invalid input: expected string, received number\n- values.31: Invalid input: expected string, received number\n- values.32: Invalid input: expected string, received number\n- values.33: Invalid input: expected string, received number\n- values.34: Invalid input: expected string, received number\n- values.35: Invalid input: expected string, received number\n- values.36: Invalid input: expected string, received number\n- values.37: Invalid input: expected string, received number\n- values.38: Invalid input: expected string, received number\n- values.39: Invalid input: expected string, received number\n- values.40: Invalid input: expected string, received number\n- values.41: Invalid input: expected string, received number\n- values.42: Invalid input: expected string, received number\n- values.43: Invalid input: expected string, received number\n- values.44: Invalid input: expected string, received number\n- values.45: Invalid input: expected string, received number\n- values.46: Invalid input: expected string, received number\n- values.47: Invalid input: expected string, received number\n- values.48: Invalid input: expected string, received number\n- values.49: Invalid input: expected string, received number\n- values.50: Invalid input: expected string, received number\n- values.51: Invalid input: expected string, received number\n- values.52: Invalid input: expected string, received number\n- values.53: Invalid input: expected string, received number\n- values.54: Invalid input: expected string, received number\n- values.55: Invalid input: expected string, received number\n- values.56: Invalid input: expected string, received number\n- values.57: Invalid input: expected string, received number\n- values.58: Invalid input: expected string, received number\n- values.59: Invalid input: expected string, received number\n- values.60: Invalid input: expected string, received number\n- values.61: Invalid input: expected string, received number\n- values.62: Invalid input: expected string, received number\n- values.63: Invalid input: expected string, received number\n- values.64: Invalid input: expected string, received number\n- values.65: Invalid input: expected string, received number\n- values.66: Invalid input: expected string, received number\n- values.67: Invalid input: expected string, received number\n- values.68: Invalid input: expected string, received number\n- values.69: Invalid input: expected string, received number\n- values.70: Invalid input: expected string, received number\n- values.71: Invalid input: expected string, received number\n- values.72: Invalid input: expected string, received number\n- values.73: Invalid input: expected string, received number\n- values.74: Invalid input: expected string, received number\n- values.75: Invalid input: expected string, received number\n- values.76: Invalid input: expected string, received number\n- values.77: Invalid input: expected string, received number\n- values.78: Invalid input: expected string, received number\n- values.79: Invalid input: expected string, received number\n- values.80: Invalid input: expected string, received number\n- values.81: Invalid input: expected string, received number\n- values.82: Invalid input: expected string, received number\n- values.83: Invalid input: expected string, received number\n- values.84: Invalid input: expected string, received number\n- values.85: Invalid input: expected string, received number\n- values.86: Invalid input: expected string, received number\n- values.87: Invalid input: expected string, received number\n- values.88: Invalid input: expected string, received number\n- values.89: Invalid input: expected string, received number\n- values.90: Invalid input: expected string, received number\n- values.91: Invalid input: expected string, received number\n- values.92: Invalid input: expected string, received number\n- values.93: Invalid input: expected string, received number\n- values.94: Invalid input: expected string, received number\n- values.95: Invalid input: expected string, received number\n- values.96: Invalid input: expected string, received number\n- values.97: Invalid input: expected string, received number\n- values.98: Invalid input: expected string, received number\n- values.99: Invalid input: expected string, received number. Expected fields: values. Showing first 100 validation issues; fix these and retry",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["values"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3773,6 +4030,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "slug: Invalid string: must match pattern /^[a-z]+(-[a-z]+)*$/. Expected fields: slug, code",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["slug"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3796,6 +4057,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "code: Invalid string: must match pattern /[0-9]/. Expected fields: slug, code",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["code"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3860,6 +4125,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "email: Invalid email address. Expected fields: email, id, at",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["email"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3882,6 +4151,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "id: Invalid UUID. Expected fields: email, id, at",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["id"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3904,6 +4177,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "at: Invalid ISO datetime. Expected fields: email, id, at",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["at"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3954,6 +4231,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "version: Invalid input: expected \"v1\". Expected fields: version",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["version"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3976,6 +4257,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "version: Invalid input: expected \"v1\". Expected fields: version",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["version"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -3996,6 +4281,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "version: Invalid input: expected \"v1\". Missing required field(s): version. Expected fields: version",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["version"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4117,6 +4406,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "target: Invalid input. Expected fields: target, parent",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["target"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4241,6 +4534,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "value: Invalid input: more than one option matched. Expected fields: value, shape",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["value"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4263,6 +4560,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "value: Invalid input. Expected fields: value, shape",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["value"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4305,6 +4606,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "shape.r: Invalid input: expected number, received string. Expected fields: value, shape",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["shape"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4330,6 +4635,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "shape.kind: Invalid discriminator value. Expected 'circle' | 'square'. Expected fields: value, shape",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["shape"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4403,6 +4712,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "code: Too small: expected string to have >=2 characters. Expected fields: code, parent",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["code"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4425,6 +4738,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "code: Too big: expected string to have <=4 characters. Expected fields: code, parent",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["code"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4448,6 +4765,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "parent: Too small: expected string to have >=1 characters. Expected fields: code, parent",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["parent"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4492,6 +4813,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "legacy: Invalid input: expected never, received number. Expected fields: legacy",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["legacy"]
+						},
 						"details": {
 							"errors": [
 								{
@@ -4543,6 +4868,10 @@
 						"code": "VALIDATION_ERROR",
 						"message": "Input validation failed",
 						"suggestion": "step: Invalid number: must be a multiple of 5. Expected fields: step",
+						"recovery": {
+							"kind": "fix-input",
+							"needs": ["step"]
+						},
 						"details": {
 							"errors": [
 								{

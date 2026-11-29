@@ -84,6 +84,7 @@ export function createScopeAuthority(options: ScopeAuthorityOptions): ScopeAutho
 		code: 'INSUFFICIENT_SCOPE',
 		message: 'The access token lacks a scope this call needs',
 		suggestion: resource.forbiddenBody(missing).suggestion,
+		recovery: { kind: 'external' },
 		details: { scopes: [...missing] },
 		retryable: false,
 	});

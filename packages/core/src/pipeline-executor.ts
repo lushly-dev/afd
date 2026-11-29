@@ -299,6 +299,7 @@ export async function executePipeline(
 				message: `Pipeline timeout exceeded (${options.timeoutMs}ms)`,
 				suggestion: 'Increase timeoutMs or reduce the number of pipeline steps',
 				retryable: true,
+				recovery: { kind: 'external' },
 			},
 		};
 		let result: CommandResult;
@@ -405,12 +406,7 @@ export async function executePipeline(
 					alias: remainingStep.as,
 					command: remainingStep.command,
 					status: 'skipped',
-					error: {
-						code: 'PIPELINE_TIMEOUT',
-						message: `Pipeline timeout exceeded (${options.timeoutMs}ms)`,
-						retryable: true,
-						suggestion: 'Increase timeoutMs or reduce the number of pipeline steps',
-					},
+					error: timeoutResult.error,
 					executionTimeMs: 0,
 				});
 			}

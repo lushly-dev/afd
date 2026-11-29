@@ -13,6 +13,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
+from afd.core.actor import Actor, ActorKind
+
+StepActor = Actor | ActorKind
+"""Step-level principal override: shorthand ``ActorKind`` or a full :class:`Actor`."""
+
+StepScope = str | dict[str, Any]
+"""Step-level scope/tenant/workspace override: non-empty string or plain JSON object."""
+
 # ============================================================================
 # Scenario Definition
 # ============================================================================
@@ -70,6 +78,24 @@ class AssertionMatcher:
     between: tuple[float, float] | None = None
     """Value is between min and max (inclusive)."""
 
+    contains_match: Any | None = None
+    """Array contains at least one element matching the sub-expectation (YAML: ``containsMatch``)."""
+
+    contains_all: list[Any] | None = None
+    """Array contains distinct elements matching every sub-expectation (YAML: ``containsAll``)."""
+
+    not_contains_match: Any | None = None
+    """Array contains no element matching the sub-expectation (YAML: ``notContainsMatch``)."""
+
+    every: Any | None = None
+    """Every element of the array matches the sub-expectation (vacuously true for ``[]``)."""
+
+    min_length: int | None = None
+    """Array or string length is at least N (YAML: ``minLength``)."""
+
+    max_length: int | None = None
+    """Array or string length is at most N (YAML: ``maxLength``)."""
+
 
 @dataclass
 class Expectation:
@@ -117,6 +143,13 @@ class Step:
     follow: FollowExpectation | None = None
     """Follow the refusal's ``error.recovery`` (``spec/recovery.md``) and check that it gets
     further. Only on a step that expects a failure; see :class:`FollowExpectation`."""
+
+    actor: StepActor | None = None
+    """Optional principal override for this step only (and its ``follow`` calls)."""
+
+    scope: StepScope | None = None
+    """Optional tenant/workspace/project scope override for this step only (and its ``follow``
+    calls), attached to ``context.extra["scope"]``."""
 
 
 @dataclass
@@ -425,7 +458,13 @@ _MATCHER_KEYS = frozenset(
         "not_exists",
         "notExists",
         "length",
+        "minLength",
+        "maxLength",
         "includes",
+        "containsMatch",
+        "containsAll",
+        "notContainsMatch",
+        "every",
         "gte",
         "lte",
         "between",
@@ -497,10 +536,12 @@ def _matcher_value_problem(key: str, value: Any) -> str | None:
         return None
     if key in ("exists", "notExists", "not_exists"):
         return None if isinstance(value, bool) else "expects true or false"
-    if key == "length":
+    if key in ("length", "minLength", "maxLength"):
         # As JavaScript's Number.isInteger: 2.0 is an integer.
         ok = _is_finite_number(value) and float(value).is_integer() and value >= 0
         return None if ok else "expects a non-negative integer"
+    if key == "containsAll":
+        return None if isinstance(value, list) else "expects an array of sub-expectations"
     if key in ("gte", "lte"):
         return None if _is_finite_number(value) else "expects a number"
     if key == "between":
@@ -512,7 +553,7 @@ def _matcher_value_problem(key: str, value: Any) -> str | None:
             and value[0] <= value[1]
         )
         return None if ok else "expects [min, max] with min <= max"
-    return None  # equals and includes take any value
+    return None  # equals, includes, containsMatch, notContainsMatch, every take any value
 
 
 def _collect_problems(expected: dict[str, Any], base_path: str, problems: list[str]) -> None:
@@ -531,6 +572,11 @@ def _collect_value_problems(value: Any, path: str, problems: list[str]) -> None:
             problem = _matcher_value_problem(matcher_key, matcher_value)
             if problem:
                 problems.append(f"Invalid assertion at {path}: '{matcher_key}' {problem}")
+            elif matcher_key in ("containsMatch", "notContainsMatch", "every"):
+                _collect_value_problems(matcher_value, f"{path}.{matcher_key}", problems)
+            elif matcher_key == "containsAll" and isinstance(matcher_value, list):
+                for index, item in enumerate(matcher_value):
+                    _collect_value_problems(item, f"{path}.containsAll[{index}]", problems)
     elif isinstance(value, list):
         # Items of an array that holds objects are evaluated item by item, so check them too.
         for index, item in enumerate(value):
@@ -548,7 +594,13 @@ _TS_MATCHER_KEYS = (
     "exists",
     "notExists",
     "length",
+    "minLength",
+    "maxLength",
     "includes",
+    "containsMatch",
+    "containsAll",
+    "notContainsMatch",
+    "every",
     "gte",
     "lte",
     "between",
@@ -580,6 +632,11 @@ def _collect_recovery_problems(value: Any, path: str, problems: list[str]) -> No
             problem = _matcher_value_problem(key, matcher_value)
             if problem:
                 problems.append(f"Invalid assertion at {path}: '{key}' {problem}")
+            elif key in ("containsMatch", "notContainsMatch", "every"):
+                _collect_recovery_problems(matcher_value, f"{path}.{key}", problems)
+            elif key == "containsAll" and isinstance(matcher_value, list):
+                for index, item in enumerate(matcher_value):
+                    _collect_recovery_problems(item, f"{path}.containsAll[{index}]", problems)
     elif "not_exists" in value:
         problems.append(
             f"Invalid assertion at {path}: 'not_exists' is a field name to the TypeScript runner; "

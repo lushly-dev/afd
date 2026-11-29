@@ -35,6 +35,7 @@ from afd._client_errors import (
     _outcome_unknown_result,
     _parse_command_result,
 )
+from afd.core.contract import ServerContract, parse_server_contract
 from afd.core.errors import CommandError
 from afd.core.idempotency import AFD_IDEMPOTENCY_KEY_META_KEY
 from afd.core.result import CommandResult, failure, success
@@ -327,6 +328,21 @@ class McpClient:
             and self._transport is not None
             and self._transport.state == TransportState.CONNECTED
         )
+
+    @property
+    def server_contract(self) -> ServerContract | None:
+        """The AFD contract advertised by the server in ``_meta["dev.afd/contract"]`` (#1927).
+
+        Returns a frozen :class:`ServerContract` when connected to a server that advertised
+        a valid contract, or ``None`` when disconnected, absent, or malformed.
+        """
+        if not self.is_connected() or self._transport is None:
+            return None
+        contract = getattr(self._transport, "server_contract", None)
+        if isinstance(contract, ServerContract):
+            return contract
+        meta = getattr(self._transport, "_handshake_meta", None)
+        return parse_server_contract(meta)
 
     # ── Tool queries ──────────────────────────────────────────────────────
 

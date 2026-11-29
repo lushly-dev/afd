@@ -702,11 +702,59 @@ impl CompiledSchema {
                 "Showing first {limit} validation issues; fix these and retry"
             ));
         }
+        let recovery = Self::validation_recovery(&errors, &missing, &unexpected);
         Err(Box::new(
             CommandError::new(error_codes::VALIDATION_ERROR, "Input validation failed")
                 .with_details(details)
-                .with_suggestion(parts.join(". ")),
+                .with_suggestion(parts.join(". "))
+                .with_recovery(recovery),
         ))
+    }
+
+    /// Structured recovery for a schema input `VALIDATION_ERROR` (`spec/recovery.md`).
+    fn validation_recovery(
+        errors: &[Value],
+        missing: &[String],
+        unexpected: &[String],
+    ) -> crate::errors::Recovery {
+        if !unexpected.is_empty()
+            || errors
+                .iter()
+                .any(|err| err.get("code").and_then(Value::as_str) == Some("unrecognized_keys"))
+        {
+            return crate::errors::Recovery::external();
+        }
+        let mut seen = HashSet::new();
+        let mut needs = Vec::new();
+        let mut add = |raw: &str| {
+            if raw.is_empty() || raw == "(root)" {
+                return;
+            }
+            let cut = raw
+                .find('.')
+                .into_iter()
+                .chain(raw.find('['))
+                .min()
+                .unwrap_or(raw.len());
+            let segment = &raw[..cut];
+            if !segment.is_empty() && seen.insert(segment.to_owned()) {
+                needs.push(segment.to_owned());
+            }
+        };
+        for field in missing {
+            add(field);
+        }
+        for err in errors {
+            if let Some(path) = err.get("path").and_then(Value::as_str) {
+                add(path);
+            }
+        }
+        if needs.is_empty() {
+            crate::errors::Recovery::external()
+        } else {
+            crate::errors::Recovery::fix_input(None, Some(needs))
+                .expect("distinct non-empty needs are valid")
+        }
     }
 
     /// Root-level validation that consumes `input` without cloning on the happy path and captures

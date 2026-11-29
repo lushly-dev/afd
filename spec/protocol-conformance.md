@@ -33,10 +33,10 @@ Every AFD server is dual-era: one stdio connection or one `/mcp` endpoint serves
 
 | Backend | Transport | `--suite protocol` (`legacy` / `modern`) | `--suite todo` (`legacy` / `modern`) | In `conformance.yml` |
 | --- | --- | --- | --- | --- |
-| TypeScript (`@lushly-dev/afd-server`, SDK v2) | stdio (+ HTTP SSE stream check in `verify-artifacts.mjs`) | 25/25 / 24/24 | 50/50 / 50/50 | `legacy` and `modern` |
-| Python (`afd`, `mcp` 2.x) | stdio | 25/25 / 24/24 | 50/50 / 50/50 | `legacy` and `modern` |
-| Rust (`afd` `server` feature, `rmcp`) | stdio | 25/25 / 24/24 | 50/50 / 50/50 | `legacy` and `modern` |
-| C++ (`afd::mcp_stdio`) | stdio | 25/25 / 24/24 | 50/50 / 50/50 | `legacy` and `modern` |
+| TypeScript (`@lushly-dev/afd-server`, SDK v2) | stdio (+ HTTP SSE stream check in `verify-artifacts.mjs`) | 26/26 / 25/25 | 50/50 / 50/50 | `legacy` and `modern` |
+| Python (`afd`, `mcp` 2.x) | stdio | 26/26 / 25/25 | 50/50 / 50/50 | `legacy` and `modern` |
+| Rust (`afd` `server` feature, `rmcp`) | stdio | 26/26 / 25/25 | 50/50 / 50/50 | `legacy` and `modern` |
+| C++ (`afd::mcp_stdio`) | stdio | 26/26 / 25/25 | 50/50 / 50/50 | `legacy` and `modern` |
 
 Run locally, for example:
 
@@ -56,7 +56,7 @@ Each criterion names the tests that exercise it over a real transport. "Runner" 
 | Legacy `initialize` clients served on the same endpoint or connection | Yes (`mcp-modern.test.ts` v2 client 2025 mode over HTTP and stdio; runner `legacy`) | Yes (`tests/test_mcp_protocol_live.py` SSE and Streamable HTTP; runner `legacy`) | Yes (`server_http.rs` `legacy_clients_initialize_on_the_same_endpoint`; runner `legacy`) | Yes (`mcp_stdio_test.cpp`; runner `legacy`) |
 | Unsupported version → `-32022` with `data.supported`; missing `clientCapabilities` → `-32602` | Yes (`mcp-modern.test.ts`) | Yes (SDK behaviour, `mcp` 2.x) | Yes (SDK behaviour, `rmcp`; `server_http.rs`) | Yes (`mcp_stdio_test.cpp`) |
 | Header/body mismatch or missing `Mcp-Name` → 400, `-32020` | Yes (`mcp-modern.test.ts`) | Yes (SDK behaviour) | Yes (`server_http.rs`; todo backend tests) | N/A (stdio has no headers) |
-| `GET` on the endpoint → 405 | Yes (`mcp-modern.test.ts`) | Partial: not asserted (the SDK's 2025 stateless lane opens an SSE stream) | Yes (todo backend `get_on_the_endpoint_is_405`) | N/A |
+| `GET` on the endpoint → 405 | Yes (`mcp-modern.test.ts`) | Yes: `streamable_http_app` rejects `GET` with HTTP 405 (`Allow: POST`) | Yes (todo backend `get_on_the_endpoint_is_405`) | N/A |
 | Host and Origin validation before the SDK | Yes (`mcp-modern.test.ts`) | Yes (SDK `transport_security` default) | Yes (`server_http.rs` `enforce_origin_validation`; todo backend guard tests) | N/A |
 | Only MCP-exposed commands listed; unknown and private tools → `COMMAND_NOT_FOUND` tool result | Yes (`mcp-modern.test.ts`, `mcp-modern-client.test.ts`; runner) | Yes (`test_mcp_modern_live.py`, `test_mcp_protocol_live.py`; runner) | Yes (`server_http.rs`; todo backend; runner) | Yes (`mcp_stdio_test.cpp`; runner) |
 | Contexts are request input on the modern era (`_meta["dev.afd/context"]`), never stored | Yes (`mcp-modern.test.ts`) | Yes (`test_mcp_modern_live.py`) | Yes (`packages/rust/tests/server_contexts.rs`) | Yes (`packages/cpp/tests/mcp_stdio_test.cpp`: `StdioServerOptions::contexts`) |

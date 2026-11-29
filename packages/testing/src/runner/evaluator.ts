@@ -302,8 +302,32 @@ function evaluateMatcherAssertions(
 		results.push(evaluateAssertion(path, actual, matcher.length, 'length'));
 	}
 
+	if (matcher.minLength !== undefined) {
+		results.push(evaluateAssertion(path, actual, matcher.minLength, 'minLength'));
+	}
+
+	if (matcher.maxLength !== undefined) {
+		results.push(evaluateAssertion(path, actual, matcher.maxLength, 'maxLength'));
+	}
+
 	if (matcher.includes !== undefined) {
 		results.push(evaluateAssertion(path, actual, matcher.includes, 'includes'));
+	}
+
+	if ('containsMatch' in matcher && matcher.containsMatch !== undefined) {
+		results.push(evaluateAssertion(path, actual, matcher.containsMatch, 'containsMatch'));
+	}
+
+	if (matcher.containsAll !== undefined) {
+		results.push(evaluateAssertion(path, actual, matcher.containsAll, 'containsAll'));
+	}
+
+	if ('notContainsMatch' in matcher && matcher.notContainsMatch !== undefined) {
+		results.push(evaluateAssertion(path, actual, matcher.notContainsMatch, 'notContainsMatch'));
+	}
+
+	if ('every' in matcher && matcher.every !== undefined) {
+		results.push(evaluateAssertion(path, actual, matcher.every, 'every'));
 	}
 
 	if (matcher.gte !== undefined) {
@@ -332,10 +356,59 @@ type MatcherType =
 	| 'exists'
 	| 'notExists'
 	| 'length'
+	| 'minLength'
+	| 'maxLength'
 	| 'includes'
+	| 'containsMatch'
+	| 'containsAll'
+	| 'notContainsMatch'
+	| 'every'
 	| 'gte'
 	| 'lte'
 	| 'between';
+
+/** Whether `actual` satisfies a nested sub-expectation (partial object, matcher, array, or literal). */
+function matchesExpectation(actual: unknown, expected: unknown): boolean {
+	return evaluateValue('item', actual, expected).every((r) => r.passed);
+}
+
+/**
+ * Maximum bipartite matching: returns true iff every pattern in `patterns` can be assigned to a
+ * distinct matching element in `items`.
+ */
+function hasDistinctAssignment(items: unknown[], patterns: unknown[]): boolean {
+	if (patterns.length === 0) return true;
+	if (patterns.length > items.length) return false;
+	const adj: number[][] = patterns.map((pattern) => {
+		const edges: number[] = [];
+		for (let j = 0; j < items.length; j++) {
+			if (matchesExpectation(items[j], pattern)) {
+				edges.push(j);
+			}
+		}
+		return edges;
+	});
+	// itemMatch[j] = pattern index currently assigned to actual item j, or -1.
+	const itemMatch = new Array<number>(items.length).fill(-1);
+	const augment = (patternIdx: number, visited: boolean[]): boolean => {
+		for (const itemIdx of adj[patternIdx] ?? []) {
+			if (visited[itemIdx]) continue;
+			visited[itemIdx] = true;
+			const prev = itemMatch[itemIdx] ?? -1;
+			if (prev === -1 || augment(prev, visited)) {
+				itemMatch[itemIdx] = patternIdx;
+				return true;
+			}
+		}
+		return false;
+	};
+	for (let p = 0; p < patterns.length; p++) {
+		if (!augment(p, new Array<boolean>(items.length).fill(false))) {
+			return false;
+		}
+	}
+	return true;
+}
 
 /**
  * Evaluate a single assertion.
@@ -393,11 +466,20 @@ function runMatcher(actual: unknown, expected: unknown, matcher: MatcherType): b
 				: actual !== null && actual !== undefined;
 
 		case 'length':
-			if (Array.isArray(actual)) {
-				return actual.length === expected;
+			if (Array.isArray(actual) || typeof actual === 'string') {
+				return valueLength(actual) === expected;
 			}
-			if (typeof actual === 'string') {
-				return actual.length === expected;
+			return false;
+
+		case 'minLength':
+			if ((Array.isArray(actual) || typeof actual === 'string') && typeof expected === 'number') {
+				return valueLength(actual) >= expected;
+			}
+			return false;
+
+		case 'maxLength':
+			if ((Array.isArray(actual) || typeof actual === 'string') && typeof expected === 'number') {
+				return valueLength(actual) <= expected;
 			}
 			return false;
 
@@ -406,6 +488,20 @@ function runMatcher(actual: unknown, expected: unknown, matcher: MatcherType): b
 				return actual.some((item) => deepEqual(item, expected));
 			}
 			return false;
+
+		case 'containsMatch':
+			return Array.isArray(actual) && actual.some((item) => matchesExpectation(item, expected));
+
+		case 'containsAll':
+			return (
+				Array.isArray(actual) && Array.isArray(expected) && hasDistinctAssignment(actual, expected)
+			);
+
+		case 'notContainsMatch':
+			return Array.isArray(actual) && !actual.some((item) => matchesExpectation(item, expected));
+
+		case 'every':
+			return Array.isArray(actual) && actual.every((item) => matchesExpectation(item, expected));
 
 		case 'gte':
 			return typeof actual === 'number' && typeof expected === 'number' && actual >= expected;
@@ -451,9 +547,21 @@ function describeAssertion(
 		case 'notExists':
 			return `${status} ${path} ${expected ? 'does not exist' : 'exists'} (got ${actualStr})`;
 		case 'length':
-			return `${status} ${path}.length equals ${expected} (got ${Array.isArray(actual) ? actual.length : typeof actual})`;
+			return `${status} ${path}.length equals ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
+		case 'minLength':
+			return `${status} ${path}.length >= ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
+		case 'maxLength':
+			return `${status} ${path}.length <= ${expected} (got ${Array.isArray(actual) || typeof actual === 'string' ? valueLength(actual) : typeof actual})`;
 		case 'includes':
 			return `${status} ${path} includes ${expectedStr} (got ${actualStr})`;
+		case 'containsMatch':
+			return `${status} ${path} contains an element matching ${expectedStr} (got ${actualStr})`;
+		case 'containsAll':
+			return `${status} ${path} contains distinct elements matching ${expectedStr} (got ${actualStr})`;
+		case 'notContainsMatch':
+			return `${status} ${path} contains no element matching ${expectedStr} (got ${actualStr})`;
+		case 'every':
+			return `${status} every element of ${path} matches ${expectedStr} (got ${actualStr})`;
 		case 'gte':
 			return `${status} ${path} >= ${expected} (got ${actualStr})`;
 		case 'lte':
@@ -472,7 +580,15 @@ function describeAssertion(
 // ============================================================================
 
 /**
- * Get a value at a dot-notation path.
+ * Count array items or Unicode scalar values (code points) in a string,
+ * matching Python's `len()` (`spec/scenarios.md`).
+ */
+function valueLength(value: string | unknown[]): number {
+	return typeof value === 'string' ? [...value].length : value.length;
+}
+
+/**
+ * Get a value at a dot-notation path (supporting both `items[0].name` and `items.0.name`).
  */
 function getValueAtPath(obj: unknown, path: string): unknown {
 	if (obj === null || obj === undefined) {
@@ -483,13 +599,27 @@ function getValueAtPath(obj: unknown, path: string): unknown {
 	let current: unknown = obj;
 
 	for (const part of parts) {
-		if (current === null || current === undefined) {
+		if (current === null || current === undefined || typeof current !== 'object') {
 			return undefined;
 		}
-		if (typeof current !== 'object') {
-			return undefined;
+		const bracketMatch = /^([^[\]]*)\[(\d+)\]$/.exec(part);
+		if (bracketMatch) {
+			const [, prop, idxStr] = bracketMatch;
+			if (prop) {
+				current = (current as Record<string, unknown>)[prop];
+				if (current === null || current === undefined || typeof current !== 'object') {
+					return undefined;
+				}
+			}
+			if (!Array.isArray(current)) {
+				return undefined;
+			}
+			current = current[Number(idxStr)];
+		} else if (Array.isArray(current) && /^\d+$/.test(part)) {
+			current = current[Number(part)];
+		} else {
+			current = (current as Record<string, unknown>)[part];
 		}
-		current = (current as Record<string, unknown>)[part];
 	}
 
 	return current;

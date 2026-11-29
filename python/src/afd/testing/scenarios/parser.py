@@ -13,12 +13,14 @@ from typing import Any, Literal
 
 import yaml
 
+from afd.core.actor import ACTOR_KINDS, Actor, is_actor_kind
 from afd.testing.scenarios.types import (
     Expectation,
     FixtureConfig,
     FollowExpectation,
     Scenario,
     Step,
+    StepScope,
     Verification,
     find_expectation_problems,
     matcher_problem,
@@ -52,6 +54,9 @@ ParseResult = ParseSuccess | ParseError
 
 _FOLLOW_KEYS = ("input", "expect", "retry")
 """The keys a step's ``follow`` object may hold."""
+
+_ACTOR_KEYS = ("kind", "id", "label", "onBehalfOf")
+"""The keys a step's ``actor`` object may hold."""
 
 
 def _validate_scenario_yaml(raw: Any, file_path: str) -> ParseResult:
@@ -213,6 +218,16 @@ def _parse_steps(raw: list[Any], file_path: str) -> list[Step] | ParseError:
                 path=file_path,
             )
 
+        # actor (optional): shorthand ActorKind string or { kind, id?, label?, onBehalfOf? }
+        actor = _parse_step_actor(item["actor"], step_num, file_path) if "actor" in item else None
+        if isinstance(actor, ParseError):
+            return actor
+
+        # scope (optional): non-empty string or plain JSON object
+        scope = _parse_step_scope(item["scope"], step_num, file_path) if "scope" in item else None
+        if isinstance(scope, ParseError):
+            return scope
+
         steps.append(
             Step(
                 command=command,
@@ -221,10 +236,80 @@ def _parse_steps(raw: list[Any], file_path: str) -> list[Step] | ParseError:
                 description=description,
                 continue_on_failure=continue_on_failure,
                 follow=follow,
+                actor=actor,
+                scope=scope,
             )
         )
 
     return steps
+
+
+def _parse_step_actor(raw: Any, step_num: int, file_path: str) -> Actor | ParseError:
+    """Parse a step's ``actor``: shorthand ``ActorKind`` string or actor object."""
+    allowed_kinds = ", ".join(f"'{k}'" for k in ACTOR_KINDS)
+    if isinstance(raw, str):
+        if not is_actor_kind(raw):
+            return ParseError(
+                success=False,
+                error=f"Step {step_num} 'actor' must be a valid ActorKind ({allowed_kinds}) "
+                "or an actor object",
+                path=file_path,
+            )
+        return Actor(kind=raw)  # type: ignore[arg-type]
+    if not isinstance(raw, dict):
+        return ParseError(
+            success=False,
+            error=f"Step {step_num} 'actor' must be an ActorKind string or an actor object",
+            path=file_path,
+        )
+    unknown = [key for key in raw if key not in _ACTOR_KEYS]
+    if unknown:
+        listed = ", ".join(f"'{key}'" for key in unknown)
+        return ParseError(
+            success=False,
+            error=f"Unknown {'field' if len(unknown) == 1 else 'fields'} {listed} in step "
+            f"{step_num} 'actor' (allowed: {', '.join(_ACTOR_KEYS)})",
+            path=file_path,
+        )
+    kind = raw.get("kind")
+    if not is_actor_kind(kind):
+        return ParseError(
+            success=False,
+            error=f"Step {step_num} 'actor.kind' must be one of {allowed_kinds}",
+            path=file_path,
+        )
+    for field_name in ("id", "label", "onBehalfOf"):
+        if field_name in raw and not isinstance(raw[field_name], str):
+            return ParseError(
+                success=False,
+                error=f"Step {step_num} 'actor.{field_name}' must be a string",
+                path=file_path,
+            )
+    return Actor(
+        kind=kind,  # type: ignore[arg-type]
+        id=raw.get("id"),
+        label=raw.get("label"),
+        on_behalf_of=raw.get("onBehalfOf"),
+    )
+
+
+def _parse_step_scope(raw: Any, step_num: int, file_path: str) -> StepScope | ParseError:
+    """Parse a step's ``scope``: non-empty string or plain JSON object."""
+    if isinstance(raw, str):
+        if not raw.strip():
+            return ParseError(
+                success=False,
+                error=f"Step {step_num} 'scope' must be a non-empty string or an object",
+                path=file_path,
+            )
+        return raw
+    if isinstance(raw, dict):
+        return raw
+    return ParseError(
+        success=False,
+        error=f"Step {step_num} 'scope' must be a non-empty string or an object",
+        path=file_path,
+    )
 
 
 def _parse_follow(raw: Any, step_num: int, file_path: str) -> FollowExpectation | ParseError | None:

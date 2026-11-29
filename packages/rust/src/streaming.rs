@@ -597,7 +597,8 @@ where
             "Stream ended without completion or error signal",
         )
         .with_suggestion("This may indicate a connection issue. Try again.")
-        .with_retryable(true),
+        .with_retryable(true)
+        .with_recovery(crate::errors::Recovery::external()),
         chunks_seen,
         true,
     );

@@ -1,6 +1,7 @@
 #include "afd/actor.hpp"
 #include "afd/approval.hpp"
 #include "afd/batch.hpp"
+#include "afd/contract.hpp"
 #include "afd/errors.hpp"
 #include "afd/mcp.hpp"
 #include "afd/mcp_stdio.hpp"
@@ -488,11 +489,35 @@ struct StdioServer::State {
         return names;
     }
 
+    [[nodiscard]] Json server_contract() const {
+        std::map<std::string, std::string, std::less<>> active;
+        auto add = [&](std::string_view id) {
+            if (const auto ver = supported_profile_version(id)) {
+                active.insert_or_assign(std::string(id), std::string(*ver));
+            }
+        };
+        add("app-calls");
+        add("output-budgets");
+        add("streaming");
+        if (registry.has_approval_middleware()) {
+            add("approvals");
+        }
+        if (registry.has_idempotency()) {
+            add("idempotency");
+        }
+        if (resource_service.has_resources() || resource_service.has_skills()) {
+            add("resources-and-skills");
+        }
+        return build_server_contract(active);
+    }
+
     [[nodiscard]] Json discover_result() const {
         return {{"resultType", "complete"},
                 {"supportedVersions", Json::array({std::string(modern_version)})},
                 {"capabilities", server_capabilities()},
-                {"_meta", {{std::string(server_info_key), server_info()}}},
+                {"_meta",
+                 {{std::string(server_info_key), server_info()},
+                  {std::string(contract_meta_key), server_contract()}}},
                 {"instructions", options.instructions.value_or(default_instructions())},
                 {"ttlMs", ttl_ms()},
                 {"cacheScope", "public"}};
@@ -515,7 +540,8 @@ struct StdioServer::State {
         legacy_capabilities = object_member(params, "capabilities");
         return {{"protocolVersion", version},
                 {"capabilities", server_capabilities()},
-                {"serverInfo", server_info()}};
+                {"serverInfo", server_info()},
+                {"_meta", {{std::string(contract_meta_key), server_contract()}}}};
     }
 
     /// Whether `command` is available in `active` (every command is with none active).

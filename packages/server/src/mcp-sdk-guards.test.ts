@@ -46,6 +46,7 @@ import {
 	refuseApprovalKeyBeforeParsing,
 	replayed,
 	serveModernStdio,
+	wrapServerContract,
 	wrapServerDiscover,
 } from './mcp-modern.js';
 import { defineCommand } from './schema.js';
@@ -448,6 +449,82 @@ describe('MCP SDK Server._ondiscover guard (#1744)', () => {
 		expect(() => wrapServerDiscover({} as unknown as Server, [])).toThrow(
 			/Server\._ondiscover is missing/
 		);
+	});
+
+	it('Server exposes _oninitialize() and wrapServerContract preserves _meta["dev.afd/contract"] in both eras (#1927)', async () => {
+		const rawServer = new Server(
+			{ name: 'init-guard', version: '0.0.1' },
+			{ capabilities: { tools: {} } }
+		) as unknown as { _oninitialize?: unknown };
+		expect(
+			typeof rawServer._oninitialize,
+			'@modelcontextprotocol/server Server._oninitialize is missing or renamed; contract advertisement in mcp-modern.ts depends on wrapping it (#1927)'
+		).toBe('function');
+
+		expect(() =>
+			wrapServerContract({} as unknown as Server, { version: '1.0-rc', profiles: {} })
+		).toThrow(/Server\._ondiscover is missing/);
+		expect(() =>
+			wrapServerContract({ _ondiscover: () => ({}) } as unknown as Server, {
+				version: '1.0-rc',
+				profiles: {},
+			})
+		).toThrow(/Server\._oninitialize is missing/);
+
+		const handler = createMcpHandler({
+			name: 'contract-guard',
+			version: '0.0.1',
+			commands: [
+				defineCommand({
+					name: 'echo-noop',
+					description: 'No-op',
+					expose: { mcp: true },
+					input: z.object({}),
+					handler: async () => success({}),
+				}),
+			],
+			host: '127.0.0.1',
+			toolStrategy: 'individual',
+		});
+		const httpServer = createServer(handler);
+		await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+		cleanups.push(async () => {
+			handler.dispose();
+			httpServer.closeAllConnections();
+			await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+		});
+
+		const url = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/mcp`;
+		const legacyRes = await fetch(url, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Accept: 'application/json, text/event-stream',
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'initialize',
+				params: {
+					protocolVersion: '2025-11-25',
+					capabilities: {},
+					clientInfo: { name: 'guard-legacy', version: '0' },
+				},
+			}),
+		});
+		expect(legacyRes.status).toBe(200);
+		const text = await legacyRes.text();
+		const dataLine = /^data: (.*)$/m.exec(text)?.[1];
+		const legacyBody = JSON.parse(dataLine ?? text) as {
+			result?: { _meta?: Record<string, unknown> };
+		};
+		expect(
+			legacyBody.result?._meta?.['dev.afd/contract'],
+			'2025 initialize did not preserve _meta["dev.afd/contract"]; rev2025Codec or Server._oninitialize may have changed (#1927)'
+		).toMatchObject({
+			version: expect.any(String),
+			profiles: expect.objectContaining({ http: { version: '1.0' } }),
+		});
 	});
 });
 

@@ -932,7 +932,8 @@ PipelineResult execute_pipeline(const Json& raw_request, const CommandExecutor& 
         return create_error(
             error_codes::PIPELINE_TIMEOUT, timeout_message,
             {.suggestion = "Increase timeoutMs or reduce the number of pipeline steps",
-             .retryable = true});
+             .retryable = true,
+             .recovery = Recovery{.kind = RecoveryKind::external}});
     };
     const auto skip_rest = [&](std::vector<StepResult>& steps, std::size_t from,
                                const std::optional<CommandError>& error) {

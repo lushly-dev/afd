@@ -286,6 +286,7 @@ fn field_failure(field: &ContextField, message: String, errors: Vec<Value>) -> B
                 "Send '{}' in _meta[\"{}\"] as its schema describes (server/discover lists it under _meta[\"{AFD_CONTEXT_FIELDS_META_KEY}\"]){ending}",
                 field.name, field.meta
             ))
+            .with_recovery(crate::errors::Recovery::external())
             .with_details(details),
     )
 }

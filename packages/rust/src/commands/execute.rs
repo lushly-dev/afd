@@ -630,6 +630,7 @@ impl CommandRegistry {
             )
             .with_suggestion("Increase timeout or reduce the number of batch commands")
             .with_retryable(true)
+            .with_recovery(crate::errors::Recovery::external())
         };
         let stop_on_error = options.stops_on_error();
         let max_failures = options.max_failures;
@@ -807,6 +808,7 @@ fn command_timeout_error(name: &str, timeout_ms: u64) -> CommandError {
         "Retry with a larger timeout. The command was signalled to abort but may have completed, so check its effect before retrying a mutation.",
     )
     .with_retryable(true)
+    .with_recovery(crate::errors::Recovery::external())
     .with_details(details)
 }
 

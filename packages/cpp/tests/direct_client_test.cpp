@@ -110,7 +110,7 @@ TEST_CASE("a call that finishes past its timeout returns TIMEOUT") {
     CHECK(late == afd::Json::parse(R"({"success":false,"error":{"code":"TIMEOUT",
         "message":"Command 'todo-slow' timed out after 100ms",
         "suggestion":"Retry with a larger timeout. The command was signalled to abort but may have completed, so check its effect before retrying a mutation.",
-        "retryable":true,"details":{"command":"todo-slow","timeoutMs":100}}})"));
+        "retryable":true,"recovery":{"kind":"external"},"details":{"command":"todo-slow","timeoutMs":100}}})"));
     // The handler saw the deadline on its cancellation token.
     REQUIRE(fixture.seen.back().cancellation.deadline_ms().has_value());
     CHECK(*fixture.seen.back().cancellation.deadline_ms() == doctest::Approx(100.0));

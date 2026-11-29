@@ -649,6 +649,7 @@ async fn after_routing_a_missing_scope_is_insufficient_scope() {
             "message": "The access token lacks a scope this call needs",
             "suggestion": format!("Obtain a token for {RESOURCE} that also grants todo:write, then retry."),
             "retryable": false,
+            "recovery": { "kind": "external" },
             "details": { "scopes": ["todo:write"] },
         })
     );
@@ -873,4 +874,32 @@ async fn a_resolver_decides_visibility() {
     assert_eq!(error["code"], "COMMAND_NOT_FOUND", "{}", hidden.text);
     assert_eq!(error["message"], "Command 'todo-create' not found");
     assert_eq!(fixture.runs(), 0);
+}
+
+#[tokio::test]
+async fn contract_advertises_authorization_on_http_only() {
+    let fixture = fixture();
+    let token = token_with_scope(Some("todo:read"));
+
+    // On HTTP, an auth-configured server advertises both `authorization` and `http`.
+    let http_server = fixture.server(ToolStrategy::Individual, required(authorization()));
+    let http_answer = send(
+        &http_server,
+        post("server/discover", json!({}), Some(&token)),
+    )
+    .await;
+    assert_eq!(http_answer.status, 200, "{}", http_answer.text);
+    let http_profiles = &http_answer.body["result"]["_meta"]["dev.afd/contract"]["profiles"];
+    assert_eq!(http_profiles["authorization"], json!({ "version": "1.0" }));
+    assert_eq!(http_profiles["http"], json!({ "version": "1.0" }));
+
+    // On stdio (trusted transport), the same auth-configured server omits both `authorization` and `http`.
+    let stdio_server = fixture
+        .server(ToolStrategy::Individual, required(authorization()))
+        .with_trusted_transport();
+    let mut client = Stdio::connect(stdio_server).await;
+    let stdio_resp = client.request("server/discover", json!({})).await;
+    let stdio_profiles = &stdio_resp["result"]["_meta"]["dev.afd/contract"]["profiles"];
+    assert!(stdio_profiles.get("authorization").is_none());
+    assert!(stdio_profiles.get("http").is_none());
 }

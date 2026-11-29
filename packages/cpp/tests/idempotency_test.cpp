@@ -218,7 +218,8 @@ TEST_CASE("DirectClient's TIMEOUT carries the retry recovery only where the step
     for (const auto& other : {call("order-place", std::nullopt), call("order-note", "k2")}) {
         REQUIRE(other.error);
         CHECK(other.error->code == afd::error_codes::TIMEOUT);
-        CHECK_FALSE(other.error->recovery);
+        REQUIRE(other.error->recovery);
+        CHECK(other.error->recovery->kind == afd::RecoveryKind::external);
     }
     // The repeat through the client is answered from the store.
     effect.outlive_ms = 0;
@@ -268,7 +269,7 @@ TEST_CASE("the stdio server's TIMEOUT carries the retry recovery where the step 
     CHECK(keyed["error"]["recovery"] == Json{{"kind", "retry"}});
     const Json unkeyed = modern_call(**server, "order-place", Json::object());
     CHECK(unkeyed["error"]["code"] == "TIMEOUT");
-    CHECK_FALSE(unkeyed["error"].contains("recovery"));
+    CHECK(unkeyed["error"]["recovery"] == Json{{"kind", "external"}});
     effect.outlive_ms = 0;
     const Json repeat = modern_call(**server, "order-place", Json::object(), {{key_meta, "k1"}});
     CHECK(repeat["metadata"]["idempotentReplay"] == true);

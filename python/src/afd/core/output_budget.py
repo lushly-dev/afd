@@ -223,6 +223,8 @@ def current_output_budget_ask() -> Any:
 
 def ask_validation_failure() -> CommandResult[Any]:
     """The ``VALIDATION_ERROR`` result for an invalid output budget ask (B2)."""
+    from afd.core.errors import Recovery
+
     return error(
         ErrorCodes.VALIDATION_ERROR,
         "The output budget ask is not valid",
@@ -231,6 +233,7 @@ def ask_validation_failure() -> CommandResult[Any]:
             '{ "maxBytes": <positive integer> }, or leave it out'
         ),
         retryable=False,
+        recovery=Recovery(kind="external"),
         details={
             "field": "outputBudget",
             "meta": AFD_OUTPUT_BUDGET_META_KEY,
@@ -291,11 +294,14 @@ def over_budget_error(limit: int, actual: int, max_bytes: int) -> CommandError:
             "Narrow the request (fewer results, a smaller window or a filter); "
             f"{max_bytes} bytes is this command's largest output budget."
         )
+    from afd.core.errors import Recovery
+
     return CommandError(
         code=ErrorCodes.OUTPUT_BUDGET_EXCEEDED,
         message=f"The result is {actual} bytes, over this call's output budget of {limit} bytes",
         suggestion=suggestion,
         retryable=False,
+        recovery=Recovery(kind="external"),
         details={
             "limitBytes": limit,
             "actualBytes": actual,

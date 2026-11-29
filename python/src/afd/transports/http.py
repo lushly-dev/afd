@@ -88,4 +88,5 @@ class HttpTransport(_HttpBasedTransport):
         if self._client:
             await self._client.aclose()
             self._client = None
+        self._handshake_meta = None
         self._state = TransportState.DISCONNECTED

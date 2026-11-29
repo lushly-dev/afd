@@ -10,6 +10,7 @@
 #include "afd/command.hpp"
 #include "afd/context_fields.hpp"
 #include "afd/contexts.hpp"
+#include "afd/contract.hpp"
 #include "afd/direct_client.hpp"
 #include "afd/errors.hpp"
 #include "afd/execution.hpp"

@@ -62,6 +62,7 @@ add_library(
     src/command.cpp
     src/context_fields.cpp
     src/contexts.cpp
+    src/contract.cpp
     src/detail/json_io.cpp
     src/direct_client.cpp
     src/dispatch_id.cpp

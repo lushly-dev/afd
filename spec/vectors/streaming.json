@@ -1,0 +1,257 @@
+{
+	"description": "Specification-authored vectors for the streaming profile (spec/streaming.md, S1 to S4): executor chunk sequences, deadlines, cancellation, consumeStream and collectStreamData. Loaded by TypeScript, Python, Rust and C++.",
+	"executor": [
+		{
+			"id": "array-success",
+			"description": "Array result emits one data chunk per item with monotonic index and isLast on the final item, then complete",
+			"behavior": { "kind": "success", "data": ["alpha", "beta", "gamma"] },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{ "type": "data", "data": "alpha", "index": 0, "isLast": false },
+					{ "type": "data", "data": "beta", "index": 1, "isLast": false },
+					{ "type": "data", "data": "gamma", "index": 2, "isLast": true },
+					{ "type": "complete", "totalChunks": 3 }
+				]
+			}
+		},
+		{
+			"id": "empty-array-success",
+			"description": "Empty array emits zero data chunks and a single complete chunk with totalChunks 0",
+			"behavior": { "kind": "success", "data": [] },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [{ "type": "complete", "totalChunks": 0 }]
+			}
+		},
+		{
+			"id": "scalar-object-success",
+			"description": "Non-array data emits one data chunk with index 0 and isLast true, then complete with totalChunks 1",
+			"behavior": { "kind": "success", "data": { "id": "doc-1", "ok": true } },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{ "type": "data", "data": { "id": "doc-1", "ok": true }, "index": 0, "isLast": true },
+					{ "type": "complete", "totalChunks": 1 }
+				]
+			}
+		},
+		{
+			"id": "null-data-success",
+			"description": "Success with null/absent data emits one data chunk with data null, then complete with totalChunks 1",
+			"behavior": { "kind": "success", "data": null },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{ "type": "data", "data": null, "index": 0, "isLast": true },
+					{ "type": "complete", "totalChunks": 1 }
+				]
+			}
+		},
+		{
+			"id": "failure-retryable",
+			"description": "Failed CommandResult with retryable=true emits one recoverable error chunk",
+			"behavior": {
+				"kind": "failure",
+				"error": {
+					"code": "SERVICE_UNAVAILABLE",
+					"message": "Downstream busy",
+					"suggestion": "Retry shortly",
+					"retryable": true
+				}
+			},
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{
+						"type": "error",
+						"errorCode": "SERVICE_UNAVAILABLE",
+						"chunksBeforeError": 0,
+						"recoverable": true
+					}
+				]
+			}
+		},
+		{
+			"id": "failure-non-retryable",
+			"description": "Failed CommandResult with retryable=false emits one non-recoverable error chunk",
+			"behavior": {
+				"kind": "failure",
+				"error": {
+					"code": "NOT_FOUND",
+					"message": "Missing item",
+					"suggestion": "List items first",
+					"retryable": false
+				}
+			},
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{
+						"type": "error",
+						"errorCode": "NOT_FOUND",
+						"chunksBeforeError": 0,
+						"recoverable": false
+					}
+				]
+			}
+		},
+		{
+			"id": "failure-without-error-object",
+			"description": "Failed CommandResult without error object emits COMMAND_FAILED with recoverable=false",
+			"behavior": { "kind": "failure-no-error" },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{
+						"type": "error",
+						"errorCode": "COMMAND_FAILED",
+						"chunksBeforeError": 0,
+						"recoverable": false
+					}
+				]
+			}
+		},
+		{
+			"id": "pre-cancelled-before-start",
+			"description": "Pre-cancelled signal emits STREAM_ABORTED without invoking the command",
+			"preCancelled": true,
+			"behavior": { "kind": "success", "data": ["never"] },
+			"expect": {
+				"commandCalled": false,
+				"chunks": [
+					{
+						"type": "error",
+						"errorCode": "STREAM_ABORTED",
+						"retryable": true,
+						"recovery": null,
+						"chunksBeforeError": 0,
+						"recoverable": true,
+						"hasResumeFrom": false
+					}
+				]
+			}
+		},
+		{
+			"id": "cancelled-during-execution",
+			"description": "Signal cancelled while the command runs emits STREAM_ABORTED with chunksBeforeError 0 and no resumeFrom",
+			"cancelDuringExecution": true,
+			"behavior": { "kind": "success", "data": ["a", "b"] },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{
+						"type": "error",
+						"errorCode": "STREAM_ABORTED",
+						"retryable": true,
+						"recovery": null,
+						"chunksBeforeError": 0,
+						"recoverable": true,
+						"hasResumeFrom": false
+					}
+				]
+			}
+		},
+		{
+			"id": "stream-timeout-during-execution",
+			"description": "Stream deadline expiring while the command runs emits STREAM_TIMEOUT with external recovery",
+			"timeoutMs": 20,
+			"delayMs": 120,
+			"behavior": { "kind": "success", "data": ["late"] },
+			"expect": {
+				"commandCalled": true,
+				"chunks": [
+					{
+						"type": "error",
+						"errorCode": "STREAM_TIMEOUT",
+						"retryable": true,
+						"recovery": { "kind": "external" },
+						"chunksBeforeError": 0,
+						"recoverable": true,
+						"hasResumeFrom": false
+					}
+				]
+			}
+		}
+	],
+	"consumer": [
+		{
+			"id": "consume-complete-stream",
+			"description": "consumeStream returns the CompleteChunk and collectStreamData returns all data items in order",
+			"chunks": [
+				{ "type": "progress", "progress": 0.5, "message": "Halfway" },
+				{ "type": "data", "data": "one", "index": 0, "isLast": false },
+				{ "type": "data", "data": "two", "index": 1, "isLast": true },
+				{ "type": "complete", "totalChunks": 2, "totalDurationMs": 10 }
+			],
+			"expectConsume": {
+				"type": "complete",
+				"totalChunks": 2,
+				"dataCount": 2,
+				"progressCount": 1
+			},
+			"expectCollect": ["one", "two"]
+		},
+		{
+			"id": "consume-error-stream",
+			"description": "consumeStream returns the ErrorChunk",
+			"chunks": [
+				{ "type": "data", "data": "one", "index": 0, "isLast": false },
+				{
+					"type": "error",
+					"error": {
+						"code": "RATE_LIMITED",
+						"message": "Slow down",
+						"suggestion": "Wait and retry",
+						"retryable": true
+					},
+					"chunksBeforeError": 1,
+					"recoverable": true
+				}
+			],
+			"expectConsume": {
+				"type": "error",
+				"errorCode": "RATE_LIMITED",
+				"chunksBeforeError": 1,
+				"recoverable": true,
+				"dataCount": 1,
+				"progressCount": 0
+			}
+		},
+		{
+			"id": "consume-empty-stream",
+			"description": "consumeStream turns an empty stream into STREAM_ENDED_UNEXPECTEDLY with chunksBeforeError 0 and external recovery",
+			"chunks": [],
+			"expectConsume": {
+				"type": "error",
+				"errorCode": "STREAM_ENDED_UNEXPECTEDLY",
+				"retryable": true,
+				"recovery": { "kind": "external" },
+				"chunksBeforeError": 0,
+				"recoverable": true,
+				"dataCount": 0,
+				"progressCount": 0
+			},
+			"expectCollect": []
+		},
+		{
+			"id": "consume-unterminated-after-data",
+			"description": "consumeStream turns an unterminated stream after 2 data chunks into STREAM_ENDED_UNEXPECTEDLY with chunksBeforeError 2",
+			"chunks": [
+				{ "type": "data", "data": "a", "index": 0, "isLast": false },
+				{ "type": "data", "data": "b", "index": 1, "isLast": false }
+			],
+			"expectConsume": {
+				"type": "error",
+				"errorCode": "STREAM_ENDED_UNEXPECTEDLY",
+				"retryable": true,
+				"recovery": { "kind": "external" },
+				"chunksBeforeError": 2,
+				"recoverable": true,
+				"dataCount": 2,
+				"progressCount": 0
+			},
+			"expectCollect": ["a", "b"]
+		}
+	]
+}

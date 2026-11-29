@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -153,6 +154,10 @@ class ServerConfig:
     idempotency: IdempotencyOptions | None = None
     """The engine's idempotency step (``spec/idempotency.md``, S1 to S13): answers a repeat of a
     call to an ``idempotency="keyed"`` command that carries the same key from its store."""
+    on_command: Callable[[str, Any, Any], Any] | None = None
+    """Observer called after the middleware chain returns a result (``spec/dispatch.md``)."""
+    on_error: Callable[[Exception], Any] | None = None
+    """Observer called when middleware, a handler, a schema callback or ``on_command`` raises."""
 
 
 def default_instructions(

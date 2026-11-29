@@ -71,6 +71,7 @@ async def test_validation_vector(case, test):
     expected = test["error"]
     assert actual["code"] == expected["code"]
     assert actual["message"] == expected["message"]
+    assert actual.get("recovery") == expected.get("recovery")
     assert _issues(actual["details"]) == _issues(expected["details"])
     for issue in actual["details"]["errors"]:
         assert issue["code"] in AFD_VALIDATION_ISSUE_CODES

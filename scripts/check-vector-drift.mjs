@@ -48,6 +48,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 		generator: 'generate-batch-controls.mjs',
 		needs: ['packages/core/dist/index.js'],
 	},
+	'contract-advertisement.json': { kind: 'authored' },
 	'dispatch.json': { kind: 'authored' },
 	'error-codes.json': { kind: 'authored' },
 	'execution-controls.json': { kind: 'authored' },
@@ -76,6 +77,7 @@ export const VECTOR_MANIFEST = Object.freeze({
 		needs: ['packages/core/dist/pipeline-variables.js'],
 	},
 	'recovery.json': { kind: 'authored' },
+	'streaming.json': { kind: 'authored' },
 	'tool-strategies.json': { kind: 'authored' },
 	'validation.json': {
 		kind: 'reference-generated',

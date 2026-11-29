@@ -189,6 +189,20 @@ pipeline.
 | `IDEMPOTENCY_IN_PROGRESS` | Every case: an earlier call with the key and input is still running | `{ "kind": "retry", "afterMs": 1000 }` |
 | `OUTCOME_UNKNOWN` | From the idempotency step: an earlier call with the key started and nobody can say whether it was applied, so the caller checks the effect | `{ "kind": "external" }` |
 | `TIMEOUT` | The engine's deadline, on a call the idempotency step acted on: a repeat with the same key is answered from the store (R3) | `{ "kind": "retry" }` |
+| `TIMEOUT` | MCP Task `maxRunMs` when `stage === "not-started"`: nothing ran (`retryable: true`) | `{ "kind": "retry" }` |
+| `TIMEOUT` | Unkeyed command deadline, `DirectClient` deadline, or started MCP Task `maxRunMs`: the command may have run or requires a larger timeout / narrower request | `{ "kind": "external" }` |
+| `BATCH_TIMEOUT`, `PIPELINE_TIMEOUT` | Batch or pipeline deadline: earlier items/steps may have mutated state, or the caller must raise timeout / reduce size | `{ "kind": "external" }` |
+| `STREAM_TIMEOUT`, `STREAM_ERROR`, `STREAM_ENDED_UNEXPECTEDLY` | Stream deadline, execution error, or unexpected EOF: the command may have already run or requires checking connection / timeout | `{ "kind": "external" }` |
+| `COMMAND_CANCELLED`, `STREAM_ABORTED`, `COMMAND_FAILED` | Caller cancellation/abort or stream fallback without an error object | none |
+| `INVALID_BATCH_REQUEST` | Malformed batch envelope or batch size/parallelism ceiling exceeded: the caller reshapes or splits the batch request | none |
+| `VALIDATION_ERROR` | Schema input validation failure with no `unexpectedFields` (or `unrecognized_keys`) and at least one top-level field from `missingFields` and `errors` (first path segment before `.` or `[`, skipping `(root)`, deduplicated in first-seen order) | `{ "kind": "fix-input", "needs": [...] }` |
+| `VALIDATION_ERROR` | Schema input validation failure with non-empty `unexpectedFields` / `unrecognized_keys`, or root-only error with no top-level field | `{ "kind": "external" }` |
+| `VALIDATION_ERROR` | `_meta`-carried validation failures (declared context fields, invalid `dev.afd/outputBudget` ask, invalid `dev.afd/idempotencyKey`, `_meta`/`meta` disagreement) or `dev.afd/approval` in tool arguments | `{ "kind": "external" }` |
+| `VALIDATION_ERROR` | Every other engine `VALIDATION_ERROR` (throwing schema callback, non-canonical input, meta-tool argument errors, pipeline depth/fan-out, stream timeout option) and the `validationError()` helper | none |
+| `OUTPUT_BUDGET_EXCEEDED` | Over-budget read result (below or at `maxBytes`): raising the budget is in `_meta`, and narrowing input is command-specific | `{ "kind": "external" }` |
+| `INSUFFICIENT_SCOPE` | Post-routing or execute-time M6 scope refusal: the caller obtains a token with the missing scopes | `{ "kind": "external" }` |
+| `UNAUTHORIZED` | MCP Tasks unidentified callers, Idempotency S3 unidentified callers, or M1 fail-closed unauthenticated call: operator setup or obtaining a verified token outside the command surface | `{ "kind": "external" }` |
+| `TASK_TOKEN_EXPIRED` | Every stage and mutation flag: the caller obtains a new access token (and checks effects on a started mutation) | `{ "kind": "external" }` |
 
 Each `retry` row's error is already `retryable: true`, and each `stop` row's is not, as the kinds
 require. Engines fix any suggestion that names a command the caller cannot call (rule 2) in the

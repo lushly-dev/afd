@@ -13,6 +13,7 @@
 
 #include "detail/approval_admission.hpp"
 #include "detail/approval_relay.hpp"
+#include "detail/approval_tag.hpp"
 #include "detail/approver_call.hpp"
 #include "detail/canonical_json.hpp"
 #include "detail/direct_approval.hpp"
@@ -1010,9 +1011,11 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
     options.secrets.clear();
     state->options = std::move(options);
 
-    return CommandMiddleware([state](std::string_view name, const Json& input,
-                                     CommandContext& context,
-                                     const Next& outer_next) -> CommandResult {
+    const detail::ApprovalMiddlewareTag approval_tag{};
+    return CommandMiddleware([state, approval_tag](std::string_view name, const Json& input,
+                                                   CommandContext& context,
+                                                   const Next& outer_next) -> CommandResult {
+        (void)approval_tag;
         // A refusal stands only for the pass that made it: a retry that reaches this step again
         // is decided afresh (approval_admission.hpp, `hook_refusal`).
         detail::clear_hook_refusal(context);

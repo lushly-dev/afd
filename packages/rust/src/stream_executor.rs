@@ -123,7 +123,8 @@ fn timeout_chunk(timeout_ms: u64, emitted: usize, phase: Phase) -> ErrorChunk {
         format!("Stream timed out after {timeout_ms}ms"),
     )
     .with_suggestion("Increase the stream timeout, or request less data, and retry")
-    .with_retryable(true);
+    .with_retryable(true)
+    .with_recovery(crate::errors::Recovery::external());
     resumable(create_error_chunk(error, emitted, true), phase, emitted)
 }
 

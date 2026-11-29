@@ -199,11 +199,15 @@ class ValidationException(Exception):  # noqa: N818 — matches TypeScript API n
 
     def to_command_error(self) -> CommandError:
         """Convert to a CommandError for use in failure responses."""
+        from afd.core.schema_validation import validation_recovery
+
+        error_dicts = [_error_to_dict(e) for e in self.errors]
         return CommandError(
             code=self.code,
             message="Input validation failed",
             suggestion=str(self),
-            details={"errors": [_error_to_dict(e) for e in self.errors]},
+            recovery=validation_recovery(errors=error_dicts),
+            details={"errors": error_dicts},
         )
 
 
@@ -642,11 +646,18 @@ def _input_validation_failure(
             details["totalErrors"] = total_errors
         schema_info["truncated"] = True
         schema_info["limit"] = details["limit"]
+    from afd.core.schema_validation import validation_recovery
+
     return failure(
         CommandError(
             code="VALIDATION_ERROR",
             message="Input validation failed",
             suggestion=format_enhanced_validation_error(errors, schema_info),
+            recovery=validation_recovery(
+                errors=details["errors"],
+                missing_fields=details.get("missingFields"),
+                unexpected_fields=details.get("unexpectedFields"),
+            ),
             details=details,
         )
     )

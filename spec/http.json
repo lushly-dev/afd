@@ -1,0 +1,383 @@
+{
+	"description": "Specification-authored vectors for the http profile (spec/http.md, H1 to H6): modern-era headers, GET 405, Host/Origin validation, request body cap, and server instances validation. Loaded by TypeScript, Python and Rust (C++ has no HTTP server).",
+	"headers": [
+		{
+			"id": "discover-no-mcp-name",
+			"description": "server/discover names no target and succeeds without Mcp-Name",
+			"headers": {
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "server/discover"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 1,
+				"method": "server/discover",
+				"params": {
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"status": 200,
+				"hasResult": true
+			}
+		},
+		{
+			"id": "tools-list-no-mcp-name",
+			"description": "tools/list names no target and succeeds without Mcp-Name",
+			"headers": {
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "tools/list"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 2,
+				"method": "tools/list",
+				"params": {
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"status": 200,
+				"hasResult": true
+			}
+		},
+		{
+			"id": "tools-call-matching-headers",
+			"description": "tools/call with matching Mcp-Method and Mcp-Name succeeds",
+			"headers": {
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "tools/call",
+				"Mcp-Name": "item-echo"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 3,
+				"method": "tools/call",
+				"params": {
+					"name": "item-echo",
+					"arguments": { "text": "hello" },
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"status": 200,
+				"hasResult": true
+			}
+		},
+		{
+			"id": "tools-call-missing-mcp-name",
+			"description": "tools/call without Mcp-Name fails with HTTP 400 and JSON-RPC -32020",
+			"headers": {
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "tools/call"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 4,
+				"method": "tools/call",
+				"params": {
+					"name": "item-echo",
+					"arguments": { "text": "hello" },
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"status": 400,
+				"jsonRpcErrorCode": -32020
+			}
+		},
+		{
+			"id": "tools-call-mismatched-mcp-name",
+			"description": "tools/call whose Mcp-Name disagrees with params.name fails with HTTP 400 and JSON-RPC -32020",
+			"headers": {
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "tools/call",
+				"Mcp-Name": "other-tool"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 5,
+				"method": "tools/call",
+				"params": {
+					"name": "item-echo",
+					"arguments": { "text": "hello" },
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"status": 400,
+				"jsonRpcErrorCode": -32020
+			}
+		},
+		{
+			"id": "tools-call-mismatched-mcp-method",
+			"description": "Mcp-Method disagreeing with the JSON-RPC body method fails with HTTP 400 and JSON-RPC -32020",
+			"headers": {
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "tools/list"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 6,
+				"method": "server/discover",
+				"params": {
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"status": 400,
+				"jsonRpcErrorCode": -32020
+			}
+		},
+		{
+			"id": "unsupported-protocol-version",
+			"description": "Unsupported modern protocol version fails with JSON-RPC -32022",
+			"headers": {
+				"MCP-Protocol-Version": "2099-01-01",
+				"Mcp-Method": "server/discover"
+			},
+			"body": {
+				"jsonrpc": "2.0",
+				"id": 7,
+				"method": "server/discover",
+				"params": {
+					"_meta": {
+						"io.modelcontextprotocol/protocolVersion": "2099-01-01",
+						"io.modelcontextprotocol/clientCapabilities": {}
+					}
+				}
+			},
+			"expect": {
+				"statusIn": [400],
+				"jsonRpcErrorCode": -32022
+			}
+		}
+	],
+	"methods": [
+		{
+			"id": "get-on-mcp-405",
+			"description": "GET on the Streamable HTTP endpoint is answered with HTTP 405",
+			"method": "GET",
+			"headers": {
+				"Accept": "text/event-stream"
+			},
+			"expect": {
+				"status": 405
+			}
+		}
+	],
+	"security": [
+		{
+			"id": "loopback-no-origin-allowed",
+			"description": "Non-browser request with loopback Host and no Origin succeeds",
+			"allowedOrigins": ["https://app.example.com"],
+			"headers": {},
+			"expect": {
+				"statusIn": [200]
+			}
+		},
+		{
+			"id": "allowed-origin-accepted",
+			"description": "Request whose Origin matches allowedOrigins succeeds",
+			"allowedOrigins": ["https://app.example.com"],
+			"headers": {
+				"Origin": "https://app.example.com"
+			},
+			"expect": {
+				"statusIn": [200]
+			}
+		},
+		{
+			"id": "foreign-origin-rejected",
+			"description": "Request with a foreign Origin is refused with HTTP 403",
+			"allowedOrigins": ["https://app.example.com"],
+			"headers": {
+				"Origin": "https://evil.example.net"
+			},
+			"expect": {
+				"statusIn": [403]
+			}
+		},
+		{
+			"id": "disallowed-host-rejected",
+			"description": "Request with a non-loopback Host header is refused with HTTP 403 or 421",
+			"allowedOrigins": [],
+			"headers": {
+				"Host": "evil.example.net"
+			},
+			"expect": {
+				"statusIn": [403, 421]
+			}
+		}
+	],
+	"bodyCap": {
+		"maxBodyBytes": 512,
+		"cases": [
+			{
+				"id": "within-cap",
+				"description": "Request body below maxBodyBytes succeeds",
+				"textLength": 32,
+				"expect": {
+					"status": 200
+				}
+			},
+			{
+				"id": "exceeds-cap",
+				"description": "Request body larger than maxBodyBytes is rejected with HTTP 413",
+				"textLength": 1024,
+				"expect": {
+					"status": 413
+				}
+			}
+		]
+	},
+	"instances": [
+		{
+			"id": "multiple-no-stateful-features-ok",
+			"description": "instances='multiple' with neither confirmations nor approval middleware is accepted",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "off",
+				"approval": null
+			},
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "multiple-confirmations-without-key-rejected",
+			"description": "instances='multiple' with confirmations='enforce' and no confirmationKey is rejected",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "enforce",
+				"confirmationKeyBytes": null,
+				"approval": null
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "multiple-confirmations-with-32b-key-ok",
+			"description": "instances='multiple' with confirmations='enforce' and a 32-byte confirmationKey is accepted",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "enforce",
+				"confirmationKeyBytes": 32,
+				"approval": null
+			},
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "single-short-confirmation-key-rejected",
+			"description": "confirmationKey shorter than 32 bytes is rejected even when instances='single'",
+			"config": {
+				"instances": "single",
+				"confirmations": "enforce",
+				"confirmationKeyBytes": 16,
+				"approval": null
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "multiple-single-use-approval-without-nonce-store-rejected",
+			"description": "instances='multiple' with single-use approval middleware and no shared nonceStore is rejected",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "off",
+				"approval": {
+					"replay": "single-use",
+					"hasNonceStore": false,
+					"relay": "off"
+				}
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "multiple-single-use-approval-with-nonce-store-ok",
+			"description": "instances='multiple' with single-use approval middleware and a shared nonceStore is accepted",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "off",
+				"approval": {
+					"replay": "single-use",
+					"hasNonceStore": true,
+					"relay": "off"
+				}
+			},
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "multiple-within-ttl-approval-without-nonce-store-ok",
+			"description": "instances='multiple' with replay='within-ttl' approval middleware needs no nonceStore",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "off",
+				"approval": {
+					"replay": "within-ttl",
+					"hasNonceStore": false,
+					"relay": "off"
+				}
+			},
+			"expect": {
+				"accepted": true
+			}
+		},
+		{
+			"id": "multiple-elicitation-relay-without-confirmation-key-rejected",
+			"description": "instances='multiple' with approval relay='mcp-elicitation' and no confirmationKey is rejected",
+			"config": {
+				"instances": "multiple",
+				"confirmations": "off",
+				"confirmationKeyBytes": null,
+				"approval": {
+					"replay": "within-ttl",
+					"hasNonceStore": false,
+					"relay": "mcp-elicitation"
+				}
+			},
+			"expect": {
+				"accepted": false
+			}
+		},
+		{
+			"id": "single-confirmations-without-key-ok",
+			"description": "instances='single' allows confirmations without confirmationKey and silences the warning",
+			"config": {
+				"instances": "single",
+				"confirmations": "enforce",
+				"confirmationKeyBytes": null,
+				"approval": null
+			},
+			"expect": {
+				"accepted": true
+			}
+		}
+	]
+}

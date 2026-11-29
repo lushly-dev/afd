@@ -606,9 +606,15 @@ class _CommandRegistryImpl:
         clock: Clock | None = None,
         random: RandomSource | None = None,
         idempotency: Any = None,
+        on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
+        on_error: Callable[[Exception], Any] | None = None,
     ) -> None:
         if call_grant is not None and not callable(call_grant):
             raise TypeError("call_grant must be callable")
+        if on_command is not None and not callable(on_command):
+            raise TypeError("on_command must be callable")
+        if on_error is not None and not callable(on_error):
+            raise TypeError("on_error must be callable")
         self._idempotency = _checked_step(idempotency)
         self._commands: dict[str, CommandDefinition] = {}
         self._dev_mode = dev_mode
@@ -621,6 +627,8 @@ class _CommandRegistryImpl:
         )
         self._middleware: list[CommandMiddleware] = list(middleware or [])
         self._context_defaults = ContextDefaults(clock=clock, random=random)
+        self._on_command = on_command
+        self._on_error = on_error
 
     def register(self, command: CommandDefinition) -> None:
         if command.name in self._commands:
@@ -695,6 +703,8 @@ class _CommandRegistryImpl:
             suggest_tools=False,
             stamp_metadata=False,
             idempotency=self._idempotency,
+            on_command=self._on_command,
+            on_error=self._on_error,
         )
 
     async def execute(
@@ -758,6 +768,8 @@ def create_command_registry(
     clock: Clock | None = None,
     random: RandomSource | None = None,
     idempotency: Any = None,
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> CommandRegistry:
     """Create a new command registry.
 
@@ -800,6 +812,8 @@ def create_command_registry(
         clock=opts.clock if clock is None else clock,
         random=opts.random if random is None else random,
         idempotency=opts.idempotency if idempotency is None else idempotency,
+        on_command=opts.on_command if on_command is None else on_command,
+        on_error=opts.on_error if on_error is None else on_error,
     )
 
 

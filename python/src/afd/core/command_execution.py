@@ -98,6 +98,10 @@ class CommandRegistryOptions:
     random: RandomSource | None = None
     idempotency: Any = None
     """The idempotency step (``afd.server.create_idempotency_step``), or ``None``."""
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None
+    """Observer called after the middleware chain returns a result (``spec/dispatch.md``)."""
+    on_error: Callable[[Exception], Any] | None = None
+    """Observer called when middleware, a handler, a schema callback or ``on_command`` raises."""
 
 
 def resolve_batch_limit(value: int | None, fallback: int, name: str) -> int:
@@ -452,11 +456,14 @@ async def execute_batch(
     next_index = 0
     stopped = False
     timed_out = False
+    from afd.core.errors import Recovery
+
     timeout_error = CommandError(
         code="BATCH_TIMEOUT",
         message=f"Batch timeout exceeded ({batch_opts.timeout}ms)",
         suggestion="Increase timeout or reduce the number of commands",
         retryable=True,
+        recovery=Recovery(kind="external"),
     )
     cancelled_error = CommandError(
         code="COMMAND_CANCELLED",
@@ -610,12 +617,15 @@ def _timeout_chunk(
     *,
     resume_from: int | None = None,
 ) -> ErrorChunk:
+    from afd.core.errors import Recovery
+
     return create_error_chunk(
         CommandError(
             code="STREAM_TIMEOUT",
             message=f"Stream timed out after {timeout_ms}ms",
             suggestion="Increase the stream timeout, or request less data, and retry",
             retryable=True,
+            recovery=Recovery(kind="external"),
         ),
         chunks_emitted,
         recoverable=True,
@@ -756,12 +766,15 @@ async def execute_stream(
             logger.error(
                 "Stream command '%s' raised an unhandled exception", command_name, exc_info=exc
             )
+            from afd.core.errors import Recovery
+
             yield create_error_chunk(
                 CommandError(
                     code="STREAM_ERROR",
                     message=str(exc) if exec_opts.dev_mode else "Stream execution failed",
                     suggestion="Retry the stream; contact support if this persists",
                     retryable=True,
+                    recovery=Recovery(kind="external"),
                 ),
                 0,
                 recoverable=True,

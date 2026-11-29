@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from afd.core.contract import ServerContract, parse_server_contract
 from afd.transports.base import (
     HttpStatusError,
     JsonRpcError,
@@ -55,6 +56,12 @@ class _HttpBasedTransport:
         self._request_counter = itertools.count(1)
         self._server_info: dict[str, Any] | None = None
         self._capabilities: dict[str, Any] | None = None
+        self._handshake_meta: dict[str, Any] | None = None
+
+    @property
+    def server_contract(self) -> ServerContract | None:
+        """The AFD contract advertised by the server in ``_meta["dev.afd/contract"]`` (#1927)."""
+        return parse_server_contract(self._handshake_meta)
 
     @property
     def state(self) -> TransportState:
@@ -176,6 +183,8 @@ class _HttpBasedTransport:
             )
         self._server_info = result.get("serverInfo")
         self._capabilities = result.get("capabilities")
+        meta = result.get("_meta")
+        self._handshake_meta = dict(meta) if isinstance(meta, dict) else None
         return result
 
     async def call_tool(

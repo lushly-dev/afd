@@ -16,7 +16,13 @@ const MATCHER_KEYS: ReadonlySet<string> = new Set([
 	'exists',
 	'notExists',
 	'length',
+	'minLength',
+	'maxLength',
 	'includes',
+	'containsMatch',
+	'containsAll',
+	'notContainsMatch',
+	'every',
 	'gte',
 	'lte',
 	'between',
@@ -126,9 +132,13 @@ function matcherValueProblem(
 		case 'notExists':
 			return typeof value === 'boolean' ? undefined : 'expects true or false';
 		case 'length':
+		case 'minLength':
+		case 'maxLength':
 			return Number.isInteger(value) && (value as number) >= 0
 				? undefined
 				: 'expects a non-negative integer';
+		case 'containsAll':
+			return Array.isArray(value) ? undefined : 'expects an array of expectations';
 		case 'gte':
 		case 'lte':
 			return isFiniteNumber(value) ? undefined : 'expects a number';
@@ -181,6 +191,21 @@ function collectValueProblems(
 			const problem = matcherValueProblem(matcherKey, matcherValue, allowStepReferences);
 			if (problem) {
 				problems.push(`Invalid assertion at ${path}: '${matcherKey}' ${problem}`);
+			} else if (
+				matcherKey === 'containsMatch' ||
+				matcherKey === 'notContainsMatch' ||
+				matcherKey === 'every'
+			) {
+				collectValueProblems(matcherValue, `${path}.${matcherKey}`, problems, allowStepReferences);
+			} else if (matcherKey === 'containsAll' && Array.isArray(matcherValue)) {
+				matcherValue.forEach((item, index) => {
+					collectValueProblems(
+						item,
+						`${path}.containsAll[${index}]`,
+						problems,
+						allowStepReferences
+					);
+				});
 			}
 		}
 	} else if (Array.isArray(value)) {

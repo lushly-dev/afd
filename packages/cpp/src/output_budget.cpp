@@ -32,6 +32,7 @@ CommandResult ask_failure() {
                      {.suggestion = "Send _meta[\"" + std::string(output_budget_meta_key) +
                                     "\"] = { \"maxBytes\": <positive integer> }, or leave it out",
                       .retryable = false,
+                      .recovery = Recovery{.kind = RecoveryKind::external},
                       .details = Json{{"field", "outputBudget"},
                                       {"meta", std::string(output_budget_meta_key)}}}));
 }
@@ -54,6 +55,7 @@ CommandError over_budget_error(std::uint64_t limit, std::uint64_t actual, std::u
             std::to_string(limit) + " bytes",
         {.suggestion = std::move(suggestion),
          .retryable = false,
+         .recovery = Recovery{.kind = RecoveryKind::external},
          .details = Json{{"limitBytes", limit}, {"actualBytes", actual}, {"maxBytes", max_bytes}}});
 }
 

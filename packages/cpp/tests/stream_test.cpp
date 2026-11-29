@@ -101,7 +101,7 @@ TEST_CASE("passing the deadline during execution gives STREAM_TIMEOUT, over the 
     CHECK(afd::Json(chunks[0]) ==
           afd::Json::parse(R"({"type":"error","error":{"code":"STREAM_TIMEOUT",
         "message":"Stream timed out after 10ms","suggestion":"Increase the stream timeout, or request less data, and retry",
-        "retryable":true},"chunksBeforeError":0,"recoverable":true})"));
+        "retryable":true,"recovery":{"kind":"external"}},"chunksBeforeError":0,"recoverable":true})"));
 }
 
 TEST_CASE("consume_stream dispatches chunks and returns the final one") {

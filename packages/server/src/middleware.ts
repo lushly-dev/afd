@@ -16,6 +16,7 @@ import { createTelemetryEvent, failure, isActorKind, systemClock } from '@lushly
 import { inheritEngineNext, liveRepeatDeclaration } from './approval-admission.js';
 import { carryApprovalProcessState } from './approval-process-state.js';
 import { carryAuthMiddlewareMark } from './auth-middleware-check.js';
+import { carryJournalMiddlewareMark } from './journal.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // AUTO TRACE ID MIDDLEWARE
@@ -816,5 +817,6 @@ export function composeMiddleware(...middlewares: CommandMiddleware[]): CommandM
 	// `auth` check an afd-auth middleware without `isVerifiedCredentials`.
 	carryApprovalProcessState(composed, middlewares);
 	carryAuthMiddlewareMark(composed, middlewares);
+	carryJournalMiddlewareMark(composed, middlewares);
 	return composed;
 }

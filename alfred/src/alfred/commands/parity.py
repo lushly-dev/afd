@@ -92,6 +92,22 @@ def _dedupe(entries: list[ExportEntry]) -> list[ExportEntry]:
 # the `afd` namespace in its name and would otherwise not match `CONTRACT_VERSION`.
 _CONTRACT_VERSION_NAMES = {"AFD_CONTRACT_VERSION", "CONTRACT_VERSION", "contract_version"}
 
+# Contract advertisement constants (#1927): TypeScript names the key with the `AFD_` prefix
+# (`AFD_CONTRACT_META_KEY`) and each language names its own supported-profiles table after
+# itself (`TS_SUPPORTED_PROFILES`, `PYTHON_SUPPORTED_PROFILES`, `RUST_SUPPORTED_PROFILES`,
+# `cpp_supported_profiles`). Every language's shared `contract-advertisement.json` vector suite
+# checks their exact values against `spec/registry.json` and `spec/capabilities/<lang>.json`.
+_CONTRACT_ADVERTISEMENT_CONSTANTS = {
+    "AFD_CONTRACT_META_KEY",
+    "CONTRACT_META_KEY",
+    "contract_meta_key",
+    "TS_SUPPORTED_PROFILES",
+    "PYTHON_SUPPORTED_PROFILES",
+    "RUST_SUPPORTED_PROFILES",
+    "CPP_SUPPORTED_PROFILES",
+    "cpp_supported_profiles",
+}
+
 # Names to exclude from parity checks (language-specific internals)
 _SKIP_NAMES = {
     "__version__",
@@ -100,6 +116,7 @@ _SKIP_NAMES = {
     "is_native",
     "is_wasm",
     *_CONTRACT_VERSION_NAMES,
+    *_CONTRACT_ADVERTISEMENT_CONSTANTS,
 }
 
 # Normalized TypeScript names that are platform/connector APIs or language-specific internals.

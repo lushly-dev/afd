@@ -119,6 +119,7 @@ mod tests {
         reset_instances_warning_for_tests();
 
         let state = ApprovalProcessState {
+            installed: true,
             relay: false,
             per_process_nonces: true,
             per_process_relay_nonces: true,
@@ -155,6 +156,7 @@ mod tests {
     #[test]
     fn human_relay_within_ttl_warning_mentions_relay_decisions() {
         let state = ApprovalProcessState {
+            installed: true,
             relay: false,
             per_process_nonces: false,
             per_process_relay_nonces: true,

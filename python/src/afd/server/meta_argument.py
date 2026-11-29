@@ -103,6 +103,8 @@ def lift_meta_argument(
             continue
         other = sent.get(key)
         if other is not None and not _same_json(other, value):
+            from afd.core.errors import Recovery
+
             return LiftedMetaArgument(
                 rest,
                 meta,
@@ -112,6 +114,7 @@ def lift_meta_argument(
                     suggestion=(
                         f"Send {key} in _meta or in the meta argument, or the same value in both"
                     ),
+                    recovery=Recovery(kind="external"),
                     details={"meta": key},
                 ),
             )

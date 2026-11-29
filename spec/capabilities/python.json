@@ -107,13 +107,16 @@
 			]
 		},
 		"single.dispatch-order": {
-			"status": "partial",
-			"note": "matches through the stamp; no `onCommand` hook",
+			"status": "yes",
 			"views": {
 				"dispatch-suite": "`python/tests/test_dispatch_vectors.py`",
-				"dispatch-gaps": "`hooks` (`onCommand`/`onError`, [#2788](https://github.com/lushly-dev/afd/issues/2788))"
+				"dispatch-gaps": "None"
 			},
-			"evidence": ["python/src/afd/server/factory.py", "python/tests/test_dispatch_vectors.py"]
+			"evidence": [
+				"python/src/afd/core/single_executor.py",
+				"python/src/afd/server/factory.py",
+				"python/tests/test_dispatch_vectors.py"
+			]
 		},
 		"single.did-you-mean": {
 			"status": "yes",
@@ -153,10 +156,14 @@
 			"evidence": ["python/src/afd/server/factory.py", "python/tests/test_dispatch_vectors.py"]
 		},
 		"single.observer-hooks": {
-			"status": "no",
-			"note": "([#2788](https://github.com/lushly-dev/afd/issues/2788))",
-			"issue": "#2788",
-			"evidence": ["python/tests/test_dispatch_vectors.py"]
+			"status": "yes",
+			"note": "`on_command` and `on_error` on `create_command_registry`, `SimpleRegistry` and `create_server`",
+			"evidence": [
+				"python/src/afd/core/single_executor.py",
+				"python/src/afd/core/commands.py",
+				"python/src/afd/server/factory.py",
+				"python/tests/test_dispatch_vectors.py"
+			]
 		},
 		"single.exception-redaction": {
 			"status": "yes",
@@ -732,6 +739,15 @@
 			"note": ", opt-in (`bootstrap=True`, #542)",
 			"evidence": ["python/tests/test_bootstrap.py"]
 		},
+		"mcp.contract-advertisement": {
+			"status": "yes",
+			"note": "`server/discover` and `initialize` advertise `_meta[\"dev.afd/contract\"]` with sorted active profile versions; checked against `spec/vectors/contract-advertisement.json`",
+			"evidence": [
+				"python/src/afd/core/contract.py",
+				"python/src/afd/server/factory.py",
+				"python/tests/test_contract_advertisement_vectors.py"
+			]
+		},
 		"mcp.context-tools": {
 			"status": "yes",
 			"note": "backed by trusted transport sessions, with a deliberate local/default scope",
@@ -761,9 +777,9 @@
 			"evidence": ["python/tests/test_mcp_modern_live.py"]
 		},
 		"pc.get-405": {
-			"status": "partial",
-			"note": "not asserted (the SDK's 2025 stateless lane opens an SSE stream)",
-			"evidence": ["python/tests/test_mcp_modern_live.py"]
+			"status": "yes",
+			"note": "`streamable_http_app` rejects `GET` with HTTP 405 (`Allow: POST`)",
+			"evidence": ["python/src/afd/server/factory.py", "python/tests/test_http_vectors.py"]
 		},
 		"pc.d4-hiding": {
 			"status": "yes",
@@ -794,6 +810,15 @@
 			"status": "partial",
 			"note": "`StreamableHttpTransport` (`mcp.Client`, `protocol_mode`) by default; reconnect refreshes discovery without replaying calls; `stream` needs a server with `/stream` (#548). Deprecated `http` sends no session ID (see Intended differences)",
 			"evidence": ["python/src/afd/client.py", "python/src/afd/client_stream.py"]
+		},
+		"tooling.client-contract": {
+			"status": "yes",
+			"note": "`McpClient.server_contract` returns a frozen `ServerContract` dataclass or `None`",
+			"evidence": [
+				"python/src/afd/client.py",
+				"python/src/afd/transports/streamable_http.py",
+				"python/tests/test_contract_advertisement_vectors.py"
+			]
 		},
 		"tooling.browser-transport": {
 			"status": "na",

@@ -35,6 +35,7 @@ import {
 	type EnhancedValidationResult,
 	formatEnhancedValidationError,
 	validateInputEnhanced,
+	validationRecovery,
 } from './validation.js';
 
 /** The `inputRequests` key of the URL-mode elicitation a {@link HumanRelay} prompt becomes. */
@@ -722,6 +723,11 @@ export function createHumanRelayGate(options: HumanRelayGateOptions): HumanRelay
 							missingFields: validation.missingFields,
 							truncated: validation.truncated,
 							limit: validation.limit,
+						}),
+						recovery: validationRecovery({
+							errors: validation.errors,
+							missingFields: validation.missingFields,
+							unexpectedFields: validation.unexpectedFields,
 						}),
 						details: {
 							errors: validation.errors,

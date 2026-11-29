@@ -11,6 +11,7 @@ import copy
 import json
 import math
 import re
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any
 
@@ -512,6 +513,49 @@ def schema_error_details(
     return details
 
 
+def _top_level_field(path: str) -> str | None:
+    if not path or path == "(root)":
+        return None
+    cut = len(path)
+    dot = path.find(".")
+    if 0 <= dot < cut:
+        cut = dot
+    bracket = path.find("[")
+    if 0 <= bracket < cut:
+        cut = bracket
+    segment = path[:cut]
+    return segment or None
+
+
+def validation_recovery(
+    *,
+    errors: Sequence[Mapping[str, Any]] | None = None,
+    missing_fields: Sequence[str] | None = None,
+    unexpected_fields: Sequence[str] | None = None,
+) -> Any:
+    """Structured recovery for a schema input ``VALIDATION_ERROR`` (``spec/recovery.md``)."""
+    from afd.core.errors import Recovery
+
+    if unexpected_fields or any(item.get("code") == "unrecognized_keys" for item in (errors or ())):
+        return Recovery(kind="external")
+    seen: set[str] = set()
+    needs: list[str] = []
+
+    def _add(raw: Any) -> None:
+        if not isinstance(raw, str):
+            return
+        field = _top_level_field(raw)
+        if field and field not in seen:
+            seen.add(field)
+            needs.append(field)
+
+    for missing in missing_fields or ():
+        _add(missing)
+    for item in errors or ():
+        _add(item.get("path"))
+    return Recovery(kind="fix-input", needs=needs) if needs else Recovery(kind="external")
+
+
 def schema_validation_failure(
     exc: SchemaValidationError,
     *,
@@ -543,6 +587,11 @@ def schema_validation_failure(
             code="VALIDATION_ERROR",
             message="Input validation failed",
             suggestion=". ".join(parts),
+            recovery=validation_recovery(
+                errors=errors,
+                missing_fields=details.get("missingFields"),
+                unexpected_fields=details.get("unexpectedFields"),
+            ),
             details=details,
         )
     )

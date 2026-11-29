@@ -273,6 +273,7 @@ def unidentified_callers_error() -> CommandError:
             "every caller (IdempotencyOptions.callers_identified_by_hook)."
         ),
         retryable=False,
+        recovery=Recovery(kind="external"),
     )
 
 

@@ -348,10 +348,13 @@ class ScopeView:
 
     def insufficient_scope(self, missing: Sequence[str]) -> CommandError:
         """The ``INSUFFICIENT_SCOPE`` failure naming ``missing``."""
+        from afd.core.errors import Recovery
+
         return CommandError(
             code=ErrorCodes.INSUFFICIENT_SCOPE,
             message="The access token lacks a scope this call needs",
             suggestion=self._resource.forbidden_body(missing)["suggestion"],
+            recovery=Recovery(kind="external"),
             details={"scopes": list(missing)},
             retryable=False,
         )

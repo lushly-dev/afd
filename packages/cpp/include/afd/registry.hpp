@@ -154,6 +154,13 @@ public:
     /// Installs or replaces the host grant check for app-to-app calls (`Interface::apps`).
     void set_call_grant(CallGrant grant);
 
+    /// Whether an AFD approval middleware is installed on this registry (directly or composed).
+    [[nodiscard]] bool has_approval_middleware() const;
+
+    /// Whether an idempotency step is configured on this registry
+    /// (`CommandRegistryOptions::idempotency`).
+    [[nodiscard]] bool has_idempotency() const noexcept;
+
     [[nodiscard]] std::shared_ptr<const RegisteredCommand> get(std::string_view name) const;
     [[nodiscard]] bool has(std::string_view name) const;
     /// All commands, in registration order.
@@ -257,6 +264,7 @@ private:
     mutable std::shared_mutex mutex_;
     std::map<std::string, std::shared_ptr<const RegisteredCommand>, std::less<>> commands_;
     std::vector<std::shared_ptr<const RegisteredCommand>> order_;
+    bool has_approval_middleware_ = false;
 };
 
 } // namespace afd

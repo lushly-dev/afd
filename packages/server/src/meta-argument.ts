@@ -110,6 +110,7 @@ export function liftMetaArgument(
 					code: 'VALIDATION_ERROR',
 					message: `_meta["${key}"] and the meta argument of ${toolName} disagree`,
 					suggestion: `Send ${key} in _meta or in the meta argument, or the same value in both`,
+					recovery: { kind: 'external' },
 					details: { meta: key },
 				},
 			};

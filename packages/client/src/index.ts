@@ -25,6 +25,8 @@ export type {
 	McpTool,
 	McpToolCallParams,
 	McpToolCallResult,
+	ServerContract,
+	ServerContractProfile,
 } from '@lushly-dev/afd-core';
 export {
 	createClient,

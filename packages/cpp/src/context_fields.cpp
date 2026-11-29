@@ -117,6 +117,7 @@ CommandResult context_field_failure(const ContextField& field, std::string messa
                      {.suggestion = "Send '" + field.name + "' in _meta[\"" + field.meta +
                                     "\"] as its schema describes" +
                                     (field.required ? "; it is required" : ", or leave it out"),
+                      .recovery = Recovery{.kind = RecoveryKind::external},
                       .details = std::move(details)}));
 }
 

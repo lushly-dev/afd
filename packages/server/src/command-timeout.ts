@@ -75,7 +75,7 @@ async function withCommandTimeout(
 							? 'Repeat the call with the same idempotency key and input: this server answers it from the first call, so the change is not applied twice.'
 							: 'Retry with a larger timeout. The command was signalled to abort but may have completed, so check its effect before retrying a mutation.',
 						retryable: true,
-						...(keyed && { recovery: { kind: 'retry' as const } }),
+						recovery: keyed ? { kind: 'retry' } : { kind: 'external' },
 						details: { command: name, timeoutMs: effectiveTimeout },
 					})
 				);

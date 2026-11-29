@@ -93,7 +93,7 @@ from afd.core.schema_validation import (
     check_schema,
     resolve_max_validation_issues,
 )
-from afd.core.single_executor import CommandExecutionConfig, execute_command
+from afd.core.single_executor import CommandExecutionConfig, execute_command, report_error_sync
 from afd.core.streaming import StreamChunk, StreamOptions
 from afd.server import approver as _approver
 from afd.server import idempotency_lane as lane
@@ -174,6 +174,14 @@ from afd.server.decorators import (
 )
 from afd.server.elicitation import MAX_IN_BAND_ROUNDS, ElicitationRound
 from afd.server.first_class import check_first_class_tools, normalize_first_class_tools
+from afd.server.handshake import (
+    ToolList as _ToolList,
+)
+from afd.server.handshake import (
+    attach_handshake_meta,
+    build_instance_contract,
+    wrap_streamable_http_route,
+)
 from afd.server.human_relay import (
     HumanRelay,
     HumanRelayChannel,
@@ -181,7 +189,11 @@ from afd.server.human_relay import (
     bind_human_relay_channel,
     bind_relay_wire,
 )
-from afd.server.instance_state import ServerInstances, check_instance_state, warn_instances_once
+from afd.server.instance_state import (
+    ServerInstances,
+    check_instance_state,
+    warn_instances_once,
+)
 from afd.server.lazy_tools import command_not_found
 from afd.server.meta_argument import lift_meta_argument, meta_argument_keys
 from afd.server.middleware import CommandMiddleware
@@ -219,7 +231,7 @@ from afd.server.session_context import (
     UnknownContextError,
     is_modern_protocol,
 )
-from afd.server.skills import SKILLS_EXTENSION_ID, SkillCatalog
+from afd.server.skills import SkillCatalog
 from afd.server.tasks import (
     TASKS_EXTENSION_ID,
     TaskOptions,
@@ -296,30 +308,6 @@ def _copy_json(value: Any) -> Any:
     return value
 
 
-class _ToolList:
-    """One cached ``tools/list`` answer: its definitions and, once asked for, the SDK's models.
-
-    Shared between requests and never handed out: ``get_tool_definitions`` returns a copy, and
-    the SDK only serializes the models.
-    """
-
-    __slots__ = ("definitions", "group_by", "_sdk_tools")
-
-    def __init__(self, definitions: list[dict[str, Any]], group_by: Any) -> None:
-        self.definitions = definitions
-        # The key holds group_by by id; holding the object here keeps that id from being
-        # reused by another function while this list is cached.
-        self.group_by = group_by
-        self._sdk_tools: list[Any] | None = None
-
-    def sdk_tools(self) -> list[Any]:
-        if self._sdk_tools is None:
-            from mcp.types import Tool as MCPTool
-
-            self._sdk_tools = [MCPTool(**definition) for definition in self.definitions]
-        return list(self._sdk_tools)
-
-
 class MCPServer:
     """AFD MCP server for exposing commands and built-in tools."""
 
@@ -341,6 +329,10 @@ class MCPServer:
             raise TypeError("approver must be callable")
         if config.call_grant is not None and not callable(config.call_grant):
             raise TypeError("call_grant must be callable")
+        if config.on_command is not None and not callable(config.on_command):
+            raise TypeError("on_command must be callable")
+        if config.on_error is not None and not callable(config.on_error):
+            raise TypeError("on_error must be callable")
         if config.human_relay is not None:
             if not callable(getattr(config.human_relay, "begin", None)) or not callable(
                 getattr(config.human_relay, "resume", None)
@@ -561,11 +553,14 @@ class MCPServer:
             if self._auth_layer is not None
             else "Obtain a valid access token and retry."
         )
+        from afd.core.errors import Recovery
+
         return CommandError(
             code=ErrorCodes.UNAUTHORIZED,
             message="This server requires a verified access token",
             suggestion=suggestion,
             retryable=False,
+            recovery=Recovery(kind="external"),
         )
 
     def _unauthorized_rpc_error(self) -> Exception:
@@ -1092,6 +1087,7 @@ class MCPServer:
             )
         except Exception as exc:
             logger.error("Input validation for '%s' raised", command.name, exc_info=exc)
+            report_error_sync(self.config.on_error, exc)
             return (
                 False,
                 error(
@@ -1142,7 +1138,11 @@ class MCPServer:
                     setattr(context, JOURNALED_CONTEXT_FIELDS, journaled)
             return None
         return apply_context_fields(
-            self.config.context_fields, context, command.name, dev_mode=self.config.dev_mode
+            self.config.context_fields,
+            context,
+            command.name,
+            dev_mode=self.config.dev_mode,
+            on_error=self.config.on_error,
         )
 
     def _is_hidden_for_execution(
@@ -1302,6 +1302,8 @@ class MCPServer:
             invoke_handler=self._invoke_handler_for_execution,
             after_execute=self._refresh_dynamic_tools,
             idempotency=self._idempotency,
+            on_command=self.config.on_command,
+            on_error=self.config.on_error,
         )
         result = await execute_command(
             name,
@@ -1421,6 +1423,10 @@ class MCPServer:
 
         lowlevel.get_capabilities = fixed
         lowlevel._afd_fixed_tools_list = True
+
+    def _server_contract(self, request_context: Any) -> dict[str, Any]:
+        """Compute ``_meta["dev.afd/contract"]`` for ``request_context`` (#1927)."""
+        return build_instance_contract(self, request_context)
 
     def _advertise_context_fields(self) -> None:
         """List the declared context fields in ``server/discover`` (``spec/context-fields.md``).
@@ -1911,22 +1917,7 @@ class MCPServer:
             token = _CURRENT_REQUEST.set(ctx)
             try:
                 result = await call_next(ctx)
-                # S1: declare `io.modelcontextprotocol/skills` in `initialize` capabilities on
-                # the 2025 era too (the SDK's 2025-11-25 wire sieve strips `extensions` inside
-                # `_inner`, before returning to middleware).
-                if (
-                    getattr(ctx, "method", None) == "initialize"
-                    and server._resource_service is not None
-                    and server._resource_service.has_skills
-                    and isinstance(result, Mapping)
-                    and isinstance(result.get("capabilities"), Mapping)
-                ):
-                    caps = dict(result["capabilities"])
-                    exts = dict(caps.get("extensions") or {})
-                    exts[SKILLS_EXTENSION_ID] = server._resource_service.skills_extension_settings()
-                    caps["extensions"] = exts
-                    return {**result, "capabilities": caps}
-                return result
+                return attach_handshake_meta(server, ctx, result)
             finally:
                 _CURRENT_REQUEST.reset(token)
 
@@ -1956,6 +1947,12 @@ class MCPServer:
             def streamable_http_app(self, **options: Any) -> Any:
                 warn_instances_once(server._instances_http_warning)
                 app = super().streamable_http_app(**options)
+                session_mgr = getattr(self._lowlevel_server, "_session_manager", None)
+                app = wrap_streamable_http_route(
+                    app,
+                    streamable_http_path=options.get("streamable_http_path", "/mcp"),
+                    security_settings=getattr(session_mgr, "security_settings", None),
+                )
                 if server._auth_layer is not None:
                     return server._auth_layer.wrap_asgi_app(
                         app,
@@ -2287,6 +2284,8 @@ def create_server(
     skills: SkillCatalog | None = None,
     call_grant: CallGrant | None = None,
     idempotency: lane.IdempotencyOptions | None = None,
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> MCPServer:
     """Create a new AFD MCP server.
 
@@ -2453,5 +2452,7 @@ def create_server(
         skills=skills,
         call_grant=call_grant,
         idempotency=idempotency,
+        on_command=on_command,
+        on_error=on_error,
     )
     return MCPServer(config)

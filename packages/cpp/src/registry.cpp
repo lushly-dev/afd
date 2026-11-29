@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "detail/approval_admission.hpp"
+#include "detail/approval_tag.hpp"
 #include "detail/caller_allow.hpp"
 #include "detail/context_fields.hpp"
 #include "detail/dispatch_id.hpp"
@@ -200,6 +201,12 @@ CommandRegistry::CommandRegistry(CommandRegistryOptions options) : options_(std:
     } else {
         options_error_ = fields.error();
     }
+    for (const auto& mw : options_.middleware) {
+        if (detail::is_approval_middleware(mw)) {
+            has_approval_middleware_ = true;
+            break;
+        }
+    }
 }
 
 Expected<std::shared_ptr<CommandRegistry>> CommandRegistry::create(CommandRegistryOptions options) {
@@ -335,7 +342,11 @@ std::optional<std::string> CommandRegistry::register_command(CommandDefinition c
 }
 
 void CommandRegistry::use(CommandMiddleware middleware) {
+    const bool is_approval = detail::is_approval_middleware(middleware);
     const std::unique_lock lock(mutex_);
+    if (is_approval) {
+        has_approval_middleware_ = true;
+    }
     options_.middleware.push_back(std::move(middleware));
 }
 
@@ -345,6 +356,15 @@ void CommandRegistry::set_call_grant(CallGrant grant) {
         const std::unique_lock lock(mutex_);
         previous = std::exchange(options_.call_grant, std::move(grant));
     }
+}
+
+bool CommandRegistry::has_approval_middleware() const {
+    const std::shared_lock lock(mutex_);
+    return has_approval_middleware_;
+}
+
+bool CommandRegistry::has_idempotency() const noexcept {
+    return options_.idempotency.has_value();
 }
 
 std::shared_ptr<const RegisteredCommand> CommandRegistry::get(std::string_view name) const {

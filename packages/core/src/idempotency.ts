@@ -56,6 +56,7 @@ export function invalidIdempotencyKeyError(): CommandError {
 		message: 'The idempotency key is not valid',
 		suggestion: `Send _meta["${AFD_IDEMPOTENCY_KEY_META_KEY}"] as a string of 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ -, or leave it out`,
 		retryable: false,
+		recovery: { kind: 'external' },
 		details: { field: 'idempotencyKey', meta: AFD_IDEMPOTENCY_KEY_META_KEY },
 	};
 }

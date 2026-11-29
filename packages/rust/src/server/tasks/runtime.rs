@@ -293,6 +293,7 @@ pub(crate) fn unidentified_callers(command: &str) -> CommandError {
         "Nothing ran. The server's operator must configure authorization, or declare that the server's context hook identifies every caller; calling again will not help until then.",
     )
     .with_retryable(false)
+    .with_recovery(crate::errors::Recovery::external())
 }
 
 /// Remove the Tasks extension from `capabilities`.
@@ -855,9 +856,15 @@ fn run_timeout(stage: Stage, mutation: bool) -> CommandError {
             "The command may have made part of its change before it stopped: check its effect, then start it again if it is still needed.",
         ),
     };
+    let recovery = if stage == Stage::NotStarted {
+        crate::errors::Recovery::retry(None).expect("a retry without a delay is valid")
+    } else {
+        crate::errors::Recovery::external()
+    };
     CommandError::new(error_codes::TIMEOUT, message)
         .with_suggestion(suggestion)
         .with_retryable(stage == Stage::NotStarted || !mutation)
+        .with_recovery(recovery)
 }
 
 /// `TASK_TOKEN_EXPIRED` (`spec/error-codes.md`). Retryable as it is unless the command is a
@@ -888,6 +895,7 @@ fn token_expired(stage: Stage, mutation: bool) -> CommandError {
     CommandError::new(error_codes::TASK_TOKEN_EXPIRED, message)
         .with_suggestion(suggestion)
         .with_retryable(stage == Stage::NotStarted || !mutation)
+        .with_recovery(crate::errors::Recovery::external())
 }
 
 /// The change that completes a task with `result`, as an inline call would return it: a result

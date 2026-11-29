@@ -287,6 +287,83 @@ strategy, and a call through a meta-tool exactly as under the lazy strategy.
 - **`afd-discover` and `afd-detail`** do not change: whether a command is first-class is a property
   of the list, which the agent already has.
 
+## Contract advertisement
+
+Every AFD MCP server advertises the contract version and active profiles it implements in the MCP
+handshake result under `_meta["dev.afd/contract"]`, so a client can discover what the server
+promises before calling a tool:
+
+```json
+{
+  "_meta": {
+    "dev.afd/contract": {
+      "version": "1.0-rc",
+      "profiles": {
+        "app-calls": { "version": "1.0" },
+        "output-budgets": { "version": "1.0" },
+        "streaming": { "version": "1.0" }
+      }
+    }
+  }
+}
+```
+
+### Placement
+
+| MCP era | Method / Result | Placement |
+| --- | --- | --- |
+| 2026-07-28 (stateless) | `server/discover` | `result._meta["dev.afd/contract"]`, alongside `dev.afd/contextFields` |
+| 2025 (`initialize` handshake) | `InitializeResult` | `result._meta["dev.afd/contract"]` |
+
+Legacy HTTP fallbacks (such as TypeScript's `2024-11-05` `/message` endpoint) MUST include the
+same `_meta["dev.afd/contract"]` member on `InitializeResult`.
+
+### Shape and ordering
+
+- **`version`** MUST be the non-empty core contract version string equal to `spec/VERSION` and to
+  `afd-help`'s `contractVersion`.
+- **`profiles`** MUST be a JSON object mapping each advertised profile `id` from
+  [`spec/registry.json`](./registry.json) to `{ "version": "<profile version>" }`. When no profile
+  is active on the server, `profiles` MUST be `{}`.
+- **Key order**: servers MUST emit the keys of `profiles` in ascending Unicode code-point order so
+  that `server/discover` and `initialize` answers are byte-stable across languages and restarts.
+
+### Advertisement rules
+
+1. **Always emitted.** Every AFD server MUST include `_meta["dev.afd/contract"]` on both
+   `server/discover` and `InitializeResult`. A missing key means the server is not AFD or predates
+   contract advertisement; clients fall back to `afd-help`.
+2. **Full implementation and opt-in.** A server MUST advertise a profile `P` if and only if both
+   hold:
+   - The language implements `P` in full (every non-`na` capability listed under `P` in
+     [`spec/registry.json`](./registry.json) is `yes` in that language's capability manifest). A
+     partially implemented profile MUST NOT be advertised.
+   - This server instance has `P` enabled:
+
+| Profile | Advertised when |
+| --- | --- |
+| `authorization` | A bearer token verifier is configured |
+| `tasks` | The server serves the MCP Tasks extension |
+| `resources-and-skills` | A resource provider or skill catalog is configured |
+| `contexts` | Contexts are configured |
+| `journal` | A journal middleware or recorder is configured |
+| `idempotency` | An idempotency step is installed |
+| `approvals` | An approval step is installed |
+| `confirmations` | `confirmPrompt` is enforced on this surface |
+| `http` | This exchange is served over Streamable HTTP |
+| `plugin-manifest` | The host loads plugins through AFD |
+| `output-budgets`, `streaming`, `app-calls` | Always, when the language implements the profile in full |
+
+3. **Forward compatibility.** Clients MUST ignore unrecognized fields and MUST keep unrecognized
+   profile IDs without failing. A plain MCP client that ignores `_meta` MUST continue to complete
+   `tools/list` and `tools/call` normally.
+4. **Lenient parsing.** A client MUST treat a malformed whole advertisement as absent (`undefined`
+   or `None`), never as an error. A whole advertisement is malformed when `_meta["dev.afd/contract"]`
+   is not a plain JSON object, `version` is missing or not a non-empty string, or `profiles` is
+   missing or not a plain JSON object. A single malformed entry inside `profiles` (not a plain JSON
+   object, or missing or non-empty-string `version`) MUST be dropped while keeping every valid
+   entry.
+
 ## Conformance
 
 [`vectors/tool-strategies.json`](./vectors/tool-strategies.json) pins the hybrid strategy. It was

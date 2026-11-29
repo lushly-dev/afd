@@ -1834,7 +1834,7 @@
 				}
 			},
 			{
-				"description": "a keyed call without a key carries no recovery",
+				"description": "a keyed call without a key carries external recovery",
 				"rule": "R3",
 				"command": {
 					"mutation": true,
@@ -1844,11 +1844,13 @@
 				"expect": {
 					"code": "TIMEOUT",
 					"retryable": true,
-					"recovery": null
+					"recovery": {
+						"kind": "external"
+					}
 				}
 			},
 			{
-				"description": "a key on an undeclared mutation carries no recovery",
+				"description": "a key on an undeclared mutation carries external recovery",
 				"rule": "R3",
 				"command": {
 					"mutation": true
@@ -1857,11 +1859,13 @@
 				"expect": {
 					"code": "TIMEOUT",
 					"retryable": true,
-					"recovery": null
+					"recovery": {
+						"kind": "external"
+					}
 				}
 			},
 			{
-				"description": "without the step, a keyed call that carried a key carries no recovery",
+				"description": "without the step, a keyed call that carried a key carries external recovery",
 				"rule": "R3",
 				"command": {
 					"mutation": true,
@@ -1872,7 +1876,9 @@
 				"expect": {
 					"code": "TIMEOUT",
 					"retryable": true,
-					"recovery": null
+					"recovery": {
+						"kind": "external"
+					}
 				}
 			}
 		]

@@ -25,6 +25,7 @@ export function directTimeoutFailure(name: string, timeoutMs: number): CommandRe
 		suggestion:
 			'Retry with a larger timeout. The command was signalled to abort but may have completed, so check its effect before retrying a mutation.',
 		retryable: true,
+		recovery: { kind: 'external' },
 		details: { command: name, timeoutMs },
 	});
 }

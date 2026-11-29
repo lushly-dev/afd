@@ -15,6 +15,7 @@ import {
 } from '@lushly-dev/afd-core';
 import { validateOutputBudget } from '@lushly-dev/afd-core/commands';
 import { callNotGranted } from '@lushly-dev/afd-core/internal/app-calls';
+import { approvalProcessState } from './approval-process-state.js';
 import { upFrontApproval } from './approval-relay.js';
 import { assertAuthMiddlewareRecognisesTokens } from './auth-middleware-check.js';
 import { createContextCommands, getBootstrapCommands } from './bootstrap/registry.js';
@@ -37,6 +38,7 @@ import { createHumanRelayGate } from './human-relay.js';
 import { createIdempotencyStep } from './idempotency-step.js';
 import { InMemoryIdempotencyStore } from './idempotency-store.js';
 import { checkInstanceState, warnInstancesOnce } from './instance-state.js';
+import { isJournalMiddleware } from './journal.js';
 import {
 	checkAuthOptions,
 	createAuthLayer,
@@ -52,6 +54,7 @@ import {
 	type ModernMcpDeps,
 	resolveToolsListTtlMs,
 	serveModernStdio,
+	serverContractFor,
 } from './mcp-modern.js';
 import { assertToolMeta } from './meta-keys.js';
 import {
@@ -458,6 +461,10 @@ function createServerCore(options: McpHandlerOptions) {
 		resourcesTtlMs,
 		tasks: taskRuntime,
 		authConfigured: Boolean(options.auth),
+		hasApprovals: middleware.some((mw) => approvalProcessState(mw) !== undefined),
+		hasConfirmations: confirmations.mode !== 'off' || Boolean(options.humanRelay),
+		hasIdempotency: idempotency !== undefined,
+		hasJournal: middleware.some((mw) => isJournalMiddleware(mw)),
 		devMode,
 		onError,
 	};
@@ -567,6 +574,7 @@ function createHttpRuntime(core: ServerCore, options: McpHandlerOptions) {
 		modern,
 		auth,
 		tasks: core.taskRuntime,
+		contract: serverContractFor(core.modernDeps, true),
 		maxBatchSize,
 		maxBatchParallelism,
 	});
