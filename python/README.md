@@ -668,6 +668,10 @@ On a server configured with MCP bearer-token `auth`, pass `is_verified_credentia
 ## CLI
 
 ```bash
+afd auth login https://example.com/mcp  # OAuth 2.1 PKCE (S256) login (CIMD or --client-id)
+afd auth status                         # Show stored OAuth sessions (never prints raw tokens)
+afd auth refresh https://example.com/mcp
+afd auth logout https://example.com/mcp
 afd connect http://localhost:3100/mcp   # MCP Streamable HTTP (/sse and /message URLs use the deprecated transports)
 afd tools
 afd call todo-create '{"title": "Hello"}'
@@ -675,6 +679,8 @@ afd call todo-create 'title="Buy milk" priority=2' -H "Authorization: Bearer $TO
 afd batch '[{"command": "todo-create", "input": {"title": "One"}}, {"command": "todo-list"}]'
 afd stream export-run '{"format": "csv"}'
 ```
+
+`afd auth` implements the MCP OAuth 2.1 CLI client (`spec/authorization.md`, M9): RFC 9728 protected-resource and RFC 8414 / OIDC Discovery authorization-server metadata discovery, Client ID Metadata Document (CIMD) and pre-registered clients (`--client-id`, `--client-secret-file` / `AFD_OAUTH_CLIENT_SECRET` with explicit `--issuer` / `AFD_OAUTH_ISSUER` binding), authorization code flow with PKCE (`S256`) and loopback `127.0.0.1` callback, and owner-only token storage in `~/.afd/tokens.json` (separate from `state.json`) with automatic expiry refresh and URL/header redaction. Streamable HTTP commands (`connect`, `tools`, `call`, `batch`, `validate`, `shell`) attach stored OAuth bearer tokens automatically (explicit `-H "Authorization: ..."` / `AFD_HEADERS` always takes precedence; derived routes such as `afd stream` and legacy `sse`/`http` refuse automatic attachment).
 
 `afd batch` sends one `afd-batch` call (a JSON array or a `.json` file; `-s` stops on the
 first error, `-t` sets the batch deadline in milliseconds, `-p` the parallelism) and exits 2 when

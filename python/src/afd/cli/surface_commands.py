@@ -162,14 +162,20 @@ async def collect_surface_commands(
 
     try:
         discovered = await _discover_commands(transport)
-    except Exception as exc:  # noqa: BLE001 - any failure falls back to the listing
+    except Exception as exc:  # noqa: BLE001 - non-auth failures fall back to the listing
+        from afd.cli.credentials import redact_urls_in_text
+        from afd.transports.base import HttpStatusError
+
+        if isinstance(exc, HttpStatusError) and exc.status in (401, 403):
+            raise
+        safe_exc = redact_urls_in_text(str(exc))
         if lazy:
             return commands, [
-                f"Could not list commands with afd-discover ({exc}); no commands were validated."
+                f"Could not list commands with afd-discover ({safe_exc}); no commands were validated."
             ]
         names = ", ".join(sorted(opaque))
         return commands, [
-            f"Could not list the commands of grouped tools {names} with afd-discover ({exc}); "
+            f"Could not list the commands of grouped tools {names} with afd-discover ({safe_exc}); "
             "they were validated as tools."
         ]
 
@@ -241,3 +247,72 @@ async def _discover_commands(transport: Transport) -> list[dict[str, Any]]:
                 }
             )
     return commands
+
+
+async def load_surface_commands(
+    transport: Transport,
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Load the commands to validate, configured contexts, and warnings.
+
+    Uses the bootstrap tools (afd-help, afd-schema) when they are listed, else the
+    tool listing (grouped tools expanded, lazy servers enumerated with
+    afd-discover). AFD's built-in tools are skipped either way.
+    """
+    tools = await transport.list_tools()
+    tool_names = {tool.name for tool in tools}
+    configured_contexts: list[str] = []
+
+    if "afd-context-list" in tool_names:
+        try:
+            context_result = await transport.call_tool("afd-context-list", {})
+            context_payload = (
+                context_result.get("data", context_result)
+                if isinstance(context_result, dict)
+                else {}
+            )
+            configured_contexts = [
+                item["name"]
+                for item in context_payload.get("contexts", [])
+                if isinstance(item, dict) and "name" in item
+            ]
+        except Exception as exc:
+            from afd.transports.base import HttpStatusError
+
+            if isinstance(exc, HttpStatusError) and exc.status in (401, 403):
+                raise
+            configured_contexts = []
+
+    if "afd-help" in tool_names and "afd-schema" in tool_names:
+        help_result = await transport.call_tool("afd-help", {"format": "full"})
+        schema_result = await transport.call_tool("afd-schema", {"format": "json"})
+        help_payload = help_result.get("data", help_result) if isinstance(help_result, dict) else {}
+        schema_payload = (
+            schema_result.get("data", schema_result) if isinstance(schema_result, dict) else {}
+        )
+        schema_map = {
+            item["name"]: item
+            for item in schema_payload.get("schemas", [])
+            if isinstance(item, dict) and "name" in item
+        }
+        commands: list[dict[str, Any]] = []
+        for item in help_payload.get("commands", []):
+            if not isinstance(item, dict) or is_afd_builtin_name(str(item.get("name", ""))):
+                continue
+            schema = schema_map.get(item["name"], {})
+            commands.append(
+                {
+                    "name": item["name"],
+                    "description": item.get("description", ""),
+                    "category": item.get("category"),
+                    "jsonSchema": schema.get("input_schema") or schema.get("inputSchema"),
+                    "outputJsonSchema": (schema.get("output_schema") or schema.get("outputSchema")),
+                    "requires": item.get("requires"),
+                    "contexts": item.get("contexts"),
+                    "mutation": item.get("mutation"),
+                    "idempotency": item.get("idempotency"),
+                }
+            )
+        return commands, configured_contexts, []
+
+    commands, warnings = await collect_surface_commands(transport, tools)
+    return commands, configured_contexts, warnings

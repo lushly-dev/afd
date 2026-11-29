@@ -76,7 +76,12 @@ async def check_skill_catalog(
         params: dict[str, Any] = {} if cursor is None else {"cursor": cursor}
         try:
             listed = await send_request("skills/list", params)
-        except Exception as exc:  # noqa: BLE001 - report any read failure as a warning
+        except Exception as exc:  # noqa: BLE001 - report non-auth read failure as a warning
+            from afd.cli.credentials import redact_urls_in_text
+            from afd.transports.base import HttpStatusError
+
+            if isinstance(exc, HttpStatusError) and exc.status in (401, 403):
+                raise
             if page == 0 and getattr(exc, "code", None) == METHOD_NOT_FOUND:
                 return SkillCatalogCheck(
                     warning=(
@@ -86,7 +91,9 @@ async def check_skill_catalog(
                     )
                 )
             return SkillCatalogCheck(
-                warning=f"Could not read the skill catalog (skills/list): {exc}"
+                warning=(
+                    f"Could not read the skill catalog (skills/list): {redact_urls_in_text(str(exc))}"
+                )
             )
 
         raw_skills = listed.get("skills") if isinstance(listed, Mapping) else None

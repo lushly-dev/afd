@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from afd.transports.base import ToolInfo, TransportError, _TaskSeed
+from afd.transports.base import HttpStatusError, ToolInfo, TransportError, _TaskSeed
 from afd.transports.sse import SseTransport, _EndOfStreamSignal
 
 ProtocolMode = Literal["auto", "legacy", "modern"]
@@ -139,6 +139,7 @@ class StreamableHttpTransport(SseTransport):
         mode: ProtocolMode = "auto",
         on_elicitation: ElicitationHandler | None = None,
         tasks: bool = False,
+        allow_redirects: bool = True,
         on_close: Callable[[], None] | None = None,
         on_error: Callable[[Exception], None] | None = None,
     ) -> None:
@@ -158,8 +159,20 @@ class StreamableHttpTransport(SseTransport):
         self._mode = mode
         self._on_elicitation = on_elicitation
         self._tasks = bool(tasks)
+        self._allow_redirects = bool(allow_redirects)
         self._protocol_version: str | None = None
         self._session_id: str | None = None
+        self._http_auth_seq: int = 0
+        self._post_http_auth_seq: int = 0
+        self._tools_call_ok_seq: int = 0
+        self._last_http_auth_error: HttpStatusError | None = None
+        self._last_post_http_auth_error: HttpStatusError | None = None
+        self._last_post_http_auth_method: str | None = None
+        self._last_redirect_error: TransportError | None = None
+
+    def set_allow_redirects(self, allow: bool) -> None:
+        """Enable or refuse HTTP 3xx redirects before the MCP SDK follows or logs them."""
+        self._allow_redirects = bool(allow)
 
     @property
     def protocol_version(self) -> str | None:
@@ -171,6 +184,124 @@ class StreamableHttpTransport(SseTransport):
         """The ``Mcp-Session-Id`` the server gave a 2025 connection; ``None`` on
         MCP 2026-07-28, which has no sessions. ``McpClient.stream`` sends it."""
         return self._session_id
+
+    def _clear_http_error(self) -> None:
+        self._last_http_auth_error = None
+        self._last_post_http_auth_error = None
+        self._last_post_http_auth_method = None
+        self._last_redirect_error = None
+
+    @staticmethod
+    def _request_rpc_method(response: Any) -> str | None:
+        import json as _json
+
+        req = getattr(response, "request", None)
+        content = getattr(req, "content", None)
+        if not isinstance(content, (bytes, bytearray)) or not content:
+            return None
+        try:
+            body = _json.loads(content)
+        except Exception:
+            return None
+        method = body.get("method") if isinstance(body, dict) else None
+        return method if isinstance(method, str) and method else None
+
+    def _consume_redirect_error(self) -> TransportError | None:
+        err = self._last_redirect_error
+        self._last_redirect_error = None
+        return err
+
+    def _unwrap_session_error(self, exc: Exception) -> TransportError:
+        redirect_error = self._consume_redirect_error()
+        if redirect_error is not None:
+            return redirect_error
+        direct = self._http_auth_error_from_exc(exc)
+        if direct is not None:
+            return direct
+        return super()._unwrap_session_error(exc)
+
+    def _record_http_auth_error(self, response: Any) -> None:
+        status = int(response.status_code)
+        www_auth = response.headers.get("www-authenticate")
+        label = "Unauthorized" if status == 401 else "Forbidden"
+        err = HttpStatusError(status, f"HTTP {status}: {label}", www_authenticate=www_auth)
+        self._http_auth_seq += 1
+        self._last_http_auth_error = err
+        req = getattr(response, "request", None)
+        method = str(getattr(req, "method", "") or "").upper()
+        if method == "POST":
+            self._post_http_auth_seq += 1
+            self._last_post_http_auth_error = err
+            self._last_post_http_auth_method = self._request_rpc_method(response)
+
+    def _http_auth_error_from_exc(self, exc: BaseException) -> HttpStatusError | None:
+        """Extract an HTTP 401/403 directly tied to an ``httpx2.HTTPStatusError`` in ``exc``."""
+        seen: set[int] = set()
+        stack: list[BaseException] = [exc]
+        while stack:
+            cur = stack.pop()
+            if id(cur) in seen:
+                continue
+            seen.add(id(cur))
+            if isinstance(cur, HttpStatusError) and cur.status in (401, 403):
+                return cur
+            response = getattr(cur, "response", None)
+            status = getattr(response, "status_code", None)
+            if isinstance(status, int) and not isinstance(status, bool) and status in (401, 403):
+                headers = getattr(response, "headers", None)
+                www_auth = headers.get("www-authenticate") if headers is not None else None
+                label = "Unauthorized" if status == 401 else "Forbidden"
+                return HttpStatusError(status, f"HTTP {status}: {label}", www_authenticate=www_auth)
+            if isinstance(cur, BaseExceptionGroup):
+                stack.extend(cur.exceptions)
+            for nxt in (getattr(cur, "cause", None), cur.__cause__, cur.__context__):
+                if isinstance(nxt, BaseException):
+                    stack.append(nxt)
+        return None
+
+    def _http_auth_error(
+        self,
+        exc: BaseException | None = None,
+        *,
+        since_seq: int | None = None,
+        post_only: bool = False,
+        expected_rpc_method: str | None = None,
+        tools_call_ok_before: int | None = None,
+    ) -> HttpStatusError | None:
+        # Never attribute a post-call validation (e.g. `tools/list`) HTTP 401/403 to `tools/call`
+        # once `tools/call` already received a non-401/403 HTTP response from the server.
+        if (
+            expected_rpc_method == "tools/call"
+            and tools_call_ok_before is not None
+            and self._tools_call_ok_seq > tools_call_ok_before
+        ):
+            return None
+        if exc is not None:
+            direct = self._http_auth_error_from_exc(exc)
+            if direct is not None:
+                return direct
+        if post_only:
+            if since_seq is not None and self._post_http_auth_seq <= since_seq:
+                return None
+            if (
+                expected_rpc_method is not None
+                and self._last_post_http_auth_method is not None
+                and self._last_post_http_auth_method != expected_rpc_method
+            ):
+                return None
+            err = self._last_post_http_auth_error
+            if err is None:
+                return None
+            self._last_post_http_auth_error = None
+            self._last_post_http_auth_method = None
+            return err
+        if since_seq is not None and self._http_auth_seq <= since_seq:
+            return None
+        err = self._last_http_auth_error
+        if err is None:
+            return None
+        self._last_http_auth_error = None
+        return err
 
     async def _open_session(self, stack: AsyncExitStack, stop: asyncio.Event) -> Any:
         try:
@@ -186,11 +317,47 @@ class StreamableHttpTransport(SseTransport):
         url, headers, timeout = self._url, self._headers, self._timeout
 
         self._session_id = None
+        self._clear_http_error()
+        open_seq = self._http_auth_seq
 
         async def note_session(response: Any) -> None:
+            if not self._allow_redirects and 300 <= response.status_code < 400:
+                from urllib.parse import urljoin
+
+                from afd.cli.credentials import redact_url
+
+                base_req_url = str(getattr(response.request, "url", url))
+                req_url = redact_url(base_req_url)
+                location = response.headers.get("location")
+                loc_text = ""
+                if location:
+                    try:
+                        resolved_loc = urljoin(base_req_url, location)
+                    except ValueError:
+                        resolved_loc = ""
+                    if resolved_loc.lower().startswith(("http://", "https://")):
+                        loc_text = f" to {redact_url(resolved_loc)}"
+                err = TransportError(
+                    f"Refused HTTP {response.status_code} redirect from {req_url}{loc_text}: "
+                    "OAuth-authenticated Streamable HTTP requests must target the exact resource URL."
+                )
+                self._last_redirect_error = err
+                raise err
             session_id = response.headers.get("mcp-session-id")
             if session_id:
                 self._session_id = session_id
+            if response.status_code in (401, 403):
+                self._record_http_auth_error(response)
+            else:
+                req = getattr(response, "request", None)
+                if str(getattr(req, "method", "") or "").upper() == "POST":
+                    self._last_post_http_auth_error = None
+                    self._last_post_http_auth_method = None
+                    if (
+                        200 <= response.status_code < 300
+                        and self._request_rpc_method(response) == "tools/call"
+                    ):
+                        self._tools_call_ok_seq += 1
 
         @asynccontextmanager
         async def streams() -> AsyncIterator[Any]:
@@ -217,16 +384,129 @@ class StreamableHttpTransport(SseTransport):
             ),
             extensions=extensions,
         )
-        await stack.enter_async_context(client)
+        try:
+            await stack.enter_async_context(client)
+        except Exception as exc:
+            if self._last_redirect_error is not None:
+                raise self._last_redirect_error from exc
+            auth_error = self._http_auth_error(exc, since_seq=open_seq)
+            if auth_error is not None:
+                raise auth_error from exc
+            raise
         self._protocol_version = client.protocol_version
         if self._mode == "modern" and client.protocol_version != MODERN_PROTOCOL_VERSION:
-            from afd.transports.base import TransportError
-
             raise TransportError(
                 f"The server does not offer MCP {MODERN_PROTOCOL_VERSION} "
                 f"(negotiated {client.protocol_version}); use protocol_mode 'auto'"
             )
         return client, client.server_info, client.server_capabilities
+
+    def _raise_operation_error(
+        self,
+        exc: Exception,
+        session: Any,
+        *,
+        since_seq: int | None = None,
+        post_only: bool = True,
+    ) -> None:
+        """Surface HTTP 401/403 transport responses as :class:`HttpStatusError`."""
+        from afd.transports.base import ToolExecutionError
+
+        if isinstance(exc, ToolExecutionError):
+            raise exc
+        redirect_error = self._consume_redirect_error()
+        if redirect_error is not None:
+            raise redirect_error from exc
+        if since_seq is not None:
+            auth_error = self._http_auth_error(exc, since_seq=since_seq, post_only=post_only)
+        else:
+            auth_error = self._http_auth_error_from_exc(exc)
+        if auth_error is not None:
+            raise auth_error from exc
+        super()._raise_operation_error(exc, session)
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> Any:
+        from afd.transports.base import ToolExecutionError
+
+        before_seq = self._post_http_auth_seq
+        before_call_ok_seq = self._tools_call_ok_seq
+        try:
+            return await super().call_tool(name, arguments, timeout=timeout, meta=meta)
+        except ToolExecutionError:
+            raise
+        except Exception as exc:
+            redirect_error = self._consume_redirect_error()
+            if redirect_error is not None:
+                raise redirect_error from exc
+            if self._tools_call_ok_seq > before_call_ok_seq:
+                # The tools/call POST already succeeded; do not turn a follow-up tools/list
+                # validation 401 into a retryable HttpStatusError that would replay the write.
+                if (
+                    self._http_auth_error_from_exc(exc) is not None
+                    or self._post_http_auth_seq > before_seq
+                ):
+                    self._last_post_http_auth_error = None
+                    self._last_post_http_auth_method = None
+                    post_call_err = TransportError(
+                        "Post-call schema validation failed after the server already accepted "
+                        f"'{name}'; refusing to treat it as a retryable 401."
+                    )
+                    post_call_err.__context__ = None
+                    raise post_call_err from None
+                raise
+            auth_error = self._http_auth_error(
+                exc,
+                since_seq=before_seq,
+                post_only=True,
+                expected_rpc_method="tools/call",
+                tools_call_ok_before=before_call_ok_seq,
+            )
+            if auth_error is not None:
+                raise auth_error from exc
+            raise
+
+    async def list_tools(self) -> list[ToolInfo]:
+        before_seq = self._post_http_auth_seq
+        try:
+            return await super().list_tools()
+        except Exception as exc:
+            redirect_error = self._consume_redirect_error()
+            if redirect_error is not None:
+                raise redirect_error from exc
+            auth_error = self._http_auth_error(
+                exc, since_seq=before_seq, post_only=True, expected_rpc_method="tools/list"
+            )
+            if auth_error is not None:
+                raise auth_error from exc
+            raise
+
+    async def send_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        before_seq = self._post_http_auth_seq
+        try:
+            return await super().send_request(method, params, timeout=timeout)
+        except Exception as exc:
+            redirect_error = self._consume_redirect_error()
+            if redirect_error is not None:
+                raise redirect_error from exc
+            auth_error = self._http_auth_error(
+                exc, since_seq=before_seq, post_only=True, expected_rpc_method=method
+            )
+            if auth_error is not None:
+                raise auth_error from exc
+            raise
 
     async def _bounded(self, operation: Any, *, timeout: float | None = None) -> Any:
         """:meth:`SseTransport._bounded`, except that time a person spends answering
@@ -299,6 +579,8 @@ class StreamableHttpTransport(SseTransport):
         timeout: float | None = None,
         meta: dict[str, Any] | None = None,
     ) -> Any:
+        before_seq = self._post_http_auth_seq
+        before_call_ok_seq = self._tools_call_ok_seq
         effective_timeout = self._timeout if timeout is None else timeout
         if self._on_elicitation is not None:
             slot = _CapturedTaskSlot()
@@ -307,6 +589,17 @@ class StreamableHttpTransport(SseTransport):
                 payload = await super()._call_tool_payload(
                     session, name, arguments, timeout=effective_timeout, meta=meta
                 )
+            except Exception as exc:
+                auth_error = self._http_auth_error(
+                    exc,
+                    since_seq=before_seq,
+                    post_only=True,
+                    expected_rpc_method="tools/call",
+                    tools_call_ok_before=before_call_ok_seq,
+                )
+                if auth_error is not None:
+                    raise auth_error from exc
+                raise
             finally:
                 _CAPTURED_TASK.reset(token)
             if slot.payload is not None and self._tasks:
@@ -339,6 +632,15 @@ class StreamableHttpTransport(SseTransport):
                 mismatch.code != HEADER_MISMATCH
                 or session.protocol_version not in MODERN_PROTOCOL_VERSIONS
             ):
+                auth_error = self._http_auth_error(
+                    mismatch,
+                    since_seq=before_seq,
+                    post_only=True,
+                    expected_rpc_method="tools/call",
+                    tools_call_ok_before=before_call_ok_seq,
+                )
+                if auth_error is not None:
+                    raise auth_error from mismatch
                 raise
             try:
                 with anyio.fail_after(effective_timeout):
@@ -347,6 +649,17 @@ class StreamableHttpTransport(SseTransport):
                 raise mismatch from relist_error
             _notify_tool_relisted(name, refreshed)
             result = await send()
+        except Exception as exc:
+            auth_error = self._http_auth_error(
+                exc,
+                since_seq=before_seq,
+                post_only=True,
+                expected_rpc_method="tools/call",
+                tools_call_ok_before=before_call_ok_seq,
+            )
+            if auth_error is not None:
+                raise auth_error from exc
+            raise
         if isinstance(result, InputRequiredResult):
             asked = result.model_dump(by_alias=True, mode="json", exclude_none=True)
             return input_required_result(asked.get("inputRequests"))
@@ -379,6 +692,7 @@ class StreamableHttpTransport(SseTransport):
         session = self._session
         effective_timeout = self._timeout if timeout is None else timeout
         task_id_params, get_task_request, _, detailed_task_result = _client_task_models()
+        before_seq = self._post_http_auth_seq
         try:
             result = await self._bounded(
                 session.session.send_request(
@@ -395,7 +709,7 @@ class StreamableHttpTransport(SseTransport):
                 raise TimeoutError(
                     str(exc) or f"tasks/get timed out after {effective_timeout}s"
                 ) from exc
-            self._raise_operation_error(exc, session)
+            self._raise_operation_error(exc, session, since_seq=before_seq)
             raise  # unreachable
 
     async def cancel_task(self, task_id: str, *, timeout: float | None = None) -> None:
@@ -407,6 +721,7 @@ class StreamableHttpTransport(SseTransport):
         from mcp_types import EmptyResult
 
         task_id_params, _, cancel_task_request, _ = _client_task_models()
+        before_seq = self._post_http_auth_seq
         try:
             await self._bounded(
                 session.session.send_request(
@@ -421,7 +736,7 @@ class StreamableHttpTransport(SseTransport):
                 raise TimeoutError(
                     str(exc) or f"tasks/cancel timed out after {effective_timeout}s"
                 ) from exc
-            self._raise_operation_error(exc, session)
+            self._raise_operation_error(exc, session, since_seq=before_seq)
 
 
 def _is_task_request_timeout(exc: Exception) -> bool:

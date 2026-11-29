@@ -181,7 +181,7 @@ class SseTransport(_HttpBasedTransport):
                 ready.set_result(None)
                 await stop.wait()
         except Exception as exc:
-            error = exc if isinstance(exc, TransportError) else TransportError(str(exc), cause=exc)
+            error = self._unwrap_session_error(exc)
             if self._ready is ready:
                 self._state = TransportState.ERROR
                 if not self._closing:
@@ -199,6 +199,10 @@ class SseTransport(_HttpBasedTransport):
                     self._state = TransportState.DISCONNECTED
                 if connected and not self._closing:
                     self._report_close()
+
+    def _unwrap_session_error(self, exc: Exception) -> TransportError:
+        """Convert an owner-task session exception into a :class:`TransportError`."""
+        return exc if isinstance(exc, TransportError) else TransportError(str(exc), cause=exc)
 
     async def _open_session(self, stack: AsyncExitStack, stop: asyncio.Event) -> Any:
         """Open and initialize the SDK session inside ``stack``.

@@ -132,7 +132,9 @@ class _HttpBasedTransport:
 
         if not response.is_success:
             raise HttpStatusError(
-                response.status_code, f"HTTP {response.status_code}: {response.text}"
+                response.status_code,
+                f"HTTP {response.status_code}: {response.text}",
+                www_authenticate=response.headers.get("www-authenticate"),
             )
         if json_exc is not None:
             raise TransportError(

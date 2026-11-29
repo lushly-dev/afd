@@ -23,7 +23,7 @@ Example:
     >>> assert vr.valid
 """
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 # Adapters
 from afd.testing.adapters import (
@@ -80,8 +80,6 @@ if TYPE_CHECKING:
     from afd.testing.fixtures import (
         mock_server as mock_server,
     )
-
-
 from afd.testing.helpers import (
     CommandTestResult,
     create_failure_command,
@@ -150,17 +148,6 @@ from afd.testing.validators import (
     validate_error,
     validate_result,
 )
-
-_FIXTURE_EXPORTS = frozenset({"command_context", "isolated_registry", "mock_server"})
-
-
-def __getattr__(name: str) -> Any:
-    if name in _FIXTURE_EXPORTS:
-        from afd.testing import fixtures
-
-        return getattr(fixtures, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 __all__ = [
     # Assertions
@@ -259,3 +246,14 @@ __all__ = [
     "McpTestingServer",
     "create_mcp_testing_server",
 ]
+
+_FIXTURE_EXPORTS = frozenset({"command_context", "isolated_registry", "mock_server"})
+
+
+def __getattr__(name: str) -> object:
+    """Lazy-load pytest fixtures so ``afd[cli]`` can import surface validators without pytest."""
+    if name in _FIXTURE_EXPORTS:
+        from afd.testing import fixtures
+
+        return getattr(fixtures, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
