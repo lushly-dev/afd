@@ -288,6 +288,7 @@ impl Fx {
     /// Put `docs` into `space`'s document store and index them, applied at the store's head, then
     /// reopen the host.
     pub fn index(&mut self, space: &str, docs: Vec<(DocumentWrite, Vec<IndexChunk>)>) {
+        let _blocking = umbel_store::blocking::enter();
         {
             let dir = self.space_dir(space);
             let store = SqliteStore::open(&dir, space, StoreOptions::default()).unwrap();
@@ -305,6 +306,7 @@ impl Fx {
 
     /// Put `docs` into the document store only, so the index is behind, then reopen.
     pub fn put_only(&mut self, space: &str, docs: Vec<DocumentWrite>) {
+        let _blocking = umbel_store::blocking::enter();
         {
             let store =
                 SqliteStore::open(&self.space_dir(space), space, StoreOptions::default()).unwrap();
@@ -316,6 +318,7 @@ impl Fx {
     }
 
     fn memory_store(&self, space: &str) -> SqliteMemoryStore {
+        let _blocking = umbel_store::blocking::enter();
         SqliteMemoryStore::open(&self.space_dir(space), space, StoreOptions::default())
             .unwrap()
             .with_machine_backup_exclusion(false)
@@ -324,6 +327,7 @@ impl Fx {
     /// Write `entries` to `space`'s memory store at `at`, one batch each (a batch has one owner
     /// and one authority), in order, then reopen.
     pub fn remember_at(&mut self, space: &str, at: i64, entries: Vec<MemoryWrite>) {
+        let _blocking = umbel_store::blocking::enter();
         let store = self.memory_store(space);
         for entry in entries {
             store.write(samples::memory_batch(at, vec![entry])).unwrap();
@@ -338,6 +342,7 @@ impl Fx {
 
     /// A person confirming their own record `id`, an hour after [`AT`] less a minute.
     pub fn confirm(&mut self, space: &str, id: &str, subject: &str, text: &str, by: &str) {
+        let _blocking = umbel_store::blocking::enter();
         let reader = ReaderFilter::tokens(["space".to_owned(), format!("principal:{by}")]).unwrap();
         let hash = memory_content_hash(subject, text);
         self.memory_store(space)

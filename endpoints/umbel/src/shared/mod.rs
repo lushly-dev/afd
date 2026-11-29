@@ -14,6 +14,9 @@
 pub(crate) mod limits;
 pub(crate) mod nonces;
 pub(crate) mod person;
+#[cfg(feature = "store-embedded")]
+mod person_embedded;
+#[cfg(not(feature = "store-embedded"))]
 mod person_migration;
 pub(crate) mod read_limit;
 pub(crate) mod tasks;
@@ -48,6 +51,29 @@ pub(crate) enum SharedError {
         /// What failed, for the log.
         message: String,
     },
+}
+
+/// Map an [`umbel_store::state::StateError`] from a backend state store into [`SharedError`].
+#[cfg(feature = "store-embedded")]
+pub(crate) fn from_state_error(
+    default_store: &'static str,
+    error: umbel_store::state::StateError,
+) -> SharedError {
+    use umbel_store::state::StateError;
+    match error {
+        StateError::Timeout { store } => SharedError::Timeout { store },
+        StateError::Unavailable { store, message, .. }
+        | StateError::Corrupt { store, message }
+        | StateError::Failed { store, message } => SharedError::Failed { store, message },
+        StateError::Invalid(message) | StateError::Conflict(message) => SharedError::Failed {
+            store: default_store,
+            message,
+        },
+        other => SharedError::Failed {
+            store: default_store,
+            message: other.to_string(),
+        },
+    }
 }
 
 /// `<label>:` and the lowercase hex HMAC-SHA256 under `key` of `parts`, each prefixed by its
@@ -103,6 +129,7 @@ pub(crate) fn ensure_private_file(path: &Path) -> Result<(), WorkspaceError> {
 /// `<file>.v<from>.<n>.pre-migration`, mode 0600, written whole. The snapshot is `VACUUM INTO` on
 /// a read-only connection of its own. Call it while the migrating connection holds the write
 /// lock and has written nothing. When it fails the caller must not migrate.
+#[cfg(not(feature = "store-embedded"))]
 pub(crate) fn copy_before_migration(path: &Path, from: i64) -> rusqlite::Result<()> {
     let refused = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
     let from = u32::try_from(from).map_err(|_| {

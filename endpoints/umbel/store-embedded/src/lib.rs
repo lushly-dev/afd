@@ -6,6 +6,9 @@
 //! `index/v2/` with LZ4 and English stems; the readable graph's petgraph form is cached per
 //! process. Memory (phase 3) is [`SqliteMemoryStore`], its own database beside the store's.
 
+mod admin;
+mod archive;
+mod backend;
 mod connection;
 mod documents;
 mod error;
@@ -16,14 +19,18 @@ mod lane;
 mod limit;
 mod memory;
 mod migration_copy;
+mod move_state;
 mod readable_graph;
 mod schema;
 mod sql;
+pub mod state;
 
 use std::path::{Path, PathBuf};
 
 use umbel_store::StoreError;
 
+pub use admin::EmbeddedSpaceAdmin;
+pub use backend::{EmbeddedBackend, EmbeddedSpace};
 pub use connection::StoreOptions;
 pub use index::{INDEX_SCHEMA_DIR, IndexCheck, IndexInfo, TantivyIndex};
 pub use inspect::StoreCounts;
@@ -140,15 +147,23 @@ impl SqliteStore {
         options: StoreOptions,
         limit: Option<ConnectionLimit>,
     ) -> Result<Self, StoreError> {
+        umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
+        move_state::check_not_retired_dir(space_dir)?;
         let dir = space_dir.join(STORE_DIR);
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError::Io(format!("{}: {e}", dir.display())))?;
-        let pool = connection::Pool::open(dir.join(DATABASE_FILE), space, options, limit)?;
+        let pool = connection::Pool::open(
+            space_dir.to_path_buf(),
+            dir.join(DATABASE_FILE),
+            space,
+            options,
+            limit,
+        )?;
         Ok(Self {
             space: space.to_owned(),
             pool,
@@ -194,6 +209,20 @@ impl SqliteStore {
     #[must_use]
     pub fn space(&self) -> &str {
         &self.space
+    }
+
+    /// The space state directory (`state/spaces/<space>`).
+    #[must_use]
+    pub fn space_dir(&self) -> &Path {
+        self.pool.space_dir()
+    }
+
+    /// The stable opaque instance identifier persisted in `meta.store_id`.
+    ///
+    /// # Errors
+    /// `Retired`, `Busy`, `Corrupt`, or `Io`.
+    pub fn store_id(&self) -> Result<String, StoreError> {
+        self.pool.with(|conn| move_state::ensure_store_id(conn))
     }
 
     /// The database file.

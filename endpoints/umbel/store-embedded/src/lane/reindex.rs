@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde_json::Value as Json;
 use umbel_store::lane::{MAX_MATCH_TEXTS, RecordDecl, ReindexReport, extract};
 use umbel_store::{
@@ -196,8 +196,7 @@ impl SqliteStore {
     fn begin_rebuild(&self, ns: &str, decl: &RecordDecl) -> Result<i64, StoreError> {
         let hash = decl.hash();
         let stored = canonical_json(&decl.to_json());
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let generation: i64 = tx.query_row(
                 "INSERT INTO record_kinds (ns, kind, decl_hash, decl, stale, generation) VALUES (?1, ?2, ?3, ?4, 1, 1)
                  ON CONFLICT (ns, kind) DO UPDATE SET stale = 1, generation = generation + 1
@@ -257,8 +256,7 @@ impl SqliteStore {
     ) -> Result<Chunk, StoreError> {
         let kind = decl.kind.as_str();
         let chunk = self.lane_limits().reindex_chunk.max(1);
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let current: Option<i64> = tx
                 .query_row(
                     "SELECT generation FROM record_kinds WHERE ns = ?1 AND kind = ?2",
@@ -376,8 +374,7 @@ impl SqliteStore {
     ) -> Result<bool, StoreError> {
         let hash = decl.hash();
         let stored = canonical_json(&decl.to_json());
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             let cleared = tx.execute(
                 "UPDATE record_kinds SET decl_hash = ?3, decl = ?4, stale = 0
                  WHERE ns = ?1 AND kind = ?2 AND generation = ?5",
@@ -421,8 +418,7 @@ impl SqliteStore {
             return Ok((0, 0, false));
         }
         let Some(pointer) = decl.match_pointer() else {
-            return self.pool().with(|conn| {
-                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            return self.pool().write_tx(|tx| {
                 if let Some(gen_id) = expected_generation {
                     let current: Option<i64> = tx
                         .query_row(
@@ -455,8 +451,7 @@ impl SqliteStore {
             Superseded,
             Active(i64, u64),
         }
-        let (gen_id, vectors_removed) = match self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (gen_id, vectors_removed) = match self.pool().write_tx(|tx| {
             let gen_id = match expected_generation {
                 Some(gen_id) => {
                     let current: Option<i64> = tx
@@ -611,8 +606,7 @@ impl SqliteStore {
                 if ready.is_empty() {
                     continue;
                 }
-                let Some(written) = self.pool().with(|conn| {
-                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let Some(written) = self.pool().write_tx(|tx| {
                     let current: Option<i64> = tx
                         .query_row(
                             "SELECT generation FROM record_kinds WHERE ns = ?1 AND kind = ?2",

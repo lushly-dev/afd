@@ -550,7 +550,7 @@ impl Projector {
         let this = Arc::clone(self);
         let space_for_task = space.clone();
         let projected =
-            tokio::task::spawn_blocking(move || this.catch_up_space(&space_for_task)).await;
+            crate::store::store_blocking(move || this.catch_up_space(&space_for_task)).await;
         match projected {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {

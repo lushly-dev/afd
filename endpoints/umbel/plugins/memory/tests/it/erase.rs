@@ -125,7 +125,14 @@ async fn reads(host: &umbel::Host, reader: &str) -> Value {
 }
 
 /// The memory store of `alpha`, opened as the operator would, for its keys and targets.
+/// How many records `erase_targets` selects for the owners, read under the blocking guard.
+fn target_count(fx: &Hosted) -> usize {
+    let _blocking = umbel_store::blocking::enter();
+    store(fx).erase_targets(&owners(), None).unwrap().len()
+}
+
 fn store(fx: &Hosted) -> SqliteMemoryStore {
+    let _blocking = umbel_store::blocking::enter();
     SqliteMemoryStore::open(
         &fx.dir().join("state/spaces/alpha"),
         "alpha",
@@ -195,9 +202,8 @@ async fn one_eraser_erases_blind_after_a_dry_run_and_nothing_remains() {
         assert_eq!(shown["error"]["code"], "MEMORY_NOT_FOUND", "{shown}");
     }
     // The keys are gone and no file holds the text.
-    let memory = store(&fx);
-    assert!(memory.erase_targets(&owners(), None).unwrap().is_empty());
-    let keys = memory.key_status().unwrap();
+    assert_eq!(target_count(&fx), 0);
+    let keys = umbel_store::blocking::in_blocking(|| store(&fx).key_status()).unwrap();
     assert_eq!(keys.unsettled, 0, "{keys:?}");
     assert!(keys.destroyed >= 3, "{keys:?}");
     for (path, bytes) in every_file(fx.dir()) {
@@ -266,7 +272,7 @@ async fn two_erasers_erase_only_together_and_the_same_person_never_twice() {
     assert_eq!(first["data"]["status"], "awaiting-second-eraser");
     let request = first["data"]["request"].as_str().unwrap().to_owned();
     assert!(first["data"]["expiresAt"].is_string());
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 3);
+    assert_eq!(target_count(&fx), 3);
     for id in &ids {
         let shown = library(
             &fx.host,
@@ -310,12 +316,7 @@ async fn two_erasers_erase_only_together_and_the_same_person_never_twice() {
     assert_eq!(second["success"], true, "{second}");
     assert_eq!(second["data"]["erased"], 3);
     assert_eq!(second["data"]["erasers"], 2);
-    assert!(
-        store(&fx)
-            .erase_targets(&owners(), None)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(target_count(&fx) == 0);
     // The notice and the journal name both.
     let notice = hosted_kit::events(fx.dir(), "alpha")
         .into_iter()
@@ -397,7 +398,7 @@ async fn records_changed_before_the_run_void_the_request() {
         .await;
     assert!(!asks(&voided), "{voided}");
     assert_eq!(code(&voided), "MEMORY_ERASE_REQUEST_EXPIRED", "{voided}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 4);
+    assert_eq!(target_count(&fx), 4);
 }
 
 #[tokio::test]
@@ -451,7 +452,7 @@ async fn an_erase_needs_the_erasers_own_dry_run() {
         .call("ada", "ada-laptop", "memory-erase", erase(&plan), json!({}))
         .await;
     assert_eq!(code(&again), "MEMORY_ERASE_PLAN_STALE", "{again}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 3);
+    assert_eq!(target_count(&fx), 3);
 }
 
 #[tokio::test]
@@ -524,7 +525,7 @@ async fn a_first_eraser_removed_from_erasers_leaves_a_request_no_one_approves() 
         .await;
     assert!(!asks(&answer), "{answer}");
     assert_eq!(code(&answer), "MEMORY_ERASE_REQUEST_EXPIRED", "{answer}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 3);
+    assert_eq!(target_count(&fx), 3);
 }
 
 #[tokio::test]
@@ -547,7 +548,7 @@ async fn the_window_passing_voids_the_request() {
         .await;
     assert!(!asks(&expired), "{expired}");
     assert_eq!(code(&expired), "MEMORY_ERASE_REQUEST_EXPIRED", "{expired}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 3);
+    assert_eq!(target_count(&fx), 3);
 }
 
 #[tokio::test]
@@ -579,7 +580,7 @@ async fn a_request_expiring_between_the_decision_and_the_run_erases_nothing() {
         )
         .await;
     assert_eq!(code(&run), "MEMORY_ERASE_REQUEST_EXPIRED", "{run}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 3);
+    assert_eq!(target_count(&fx), 3);
 }
 
 #[tokio::test]
@@ -622,7 +623,7 @@ async fn a_plan_gone_stale_between_the_decision_and_the_run_erases_nothing() {
         )
         .await;
     assert_eq!(code(&run), "MEMORY_ERASE_PLAN_STALE", "{run}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 4);
+    assert_eq!(target_count(&fx), 4);
 }
 
 #[tokio::test]
@@ -745,7 +746,7 @@ async fn the_library_and_a_terminal_never_erase() {
     );
     let marked = hosted_kit::run(&fx.host, marked, "memory-erase", dry_run()).await;
     assert_eq!(marked["error"]["code"], "CONFIRMATION_REQUIRED", "{marked}");
-    assert_eq!(store(&fx).erase_targets(&owners(), None).unwrap().len(), 3);
+    assert_eq!(target_count(&fx), 3);
 }
 
 #[tokio::test]

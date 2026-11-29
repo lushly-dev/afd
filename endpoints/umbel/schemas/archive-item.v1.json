@@ -2,13 +2,23 @@
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
 	"$id": "https://afd.dev/umbel/schemas/archive-item.v1.json",
 	"title": "Umbel space archive item, version 1",
-	"description": "One line of a space archive's JSON Lines files (D143, the phase 6 specification section 2.2), told apart by kind: document (documents.jsonl, plaintext), record (records.jsonl, plaintext), change (changes.jsonl, in revision order), graph (graph.jsonl), memory (memory.jsonl, sealed fields as stored), memory-key (memory-keys.jsonl, where a record's key is, never the key) and memory-change (memory-changes.jsonl). Phase 6 step 1 adds the shape; nothing writes it yet.",
+	"description": "One line of a space archive's JSON Lines files (D143, the phase 6 specification section 2.2), told apart by kind: document (documents.jsonl, plaintext), record (records.jsonl, plaintext), change (changes.jsonl, in revision order), graph (graph.jsonl), memory (memory.jsonl, sealed fields as stored), memory-key (memory-keys.jsonl, where a record's key is, never the key) memory-change (memory-changes.jsonl), and memory-erasure and memory-receipt (memory.jsonl: a capture key prefix a forget erased, and a memory write's idempotency receipt). Phase 6 step 1 adds the shape; nothing writes it yet.",
 	"type": "object",
 	"additionalProperties": false,
 	"required": ["kind"],
 	"properties": {
 		"kind": {
-			"enum": ["document", "record", "change", "graph", "memory", "memory-key", "memory-change"]
+			"enum": [
+				"document",
+				"record",
+				"change",
+				"graph",
+				"memory",
+				"memory-key",
+				"memory-change",
+				"memory-erasure",
+				"memory-receipt"
+			]
 		},
 		"id": true,
 		"rev": true,
@@ -34,7 +44,16 @@
 		"aad": true,
 		"captureErased": true,
 		"key": true,
-		"recordVersion": true
+		"recordVersion": true,
+		"standing": true,
+		"owner": true,
+		"agent": true,
+		"own": true,
+		"held": true,
+		"keyPrefix": true,
+		"erasedAt": true,
+		"authority": true,
+		"receipt": true
 	},
 	"oneOf": [
 		{
@@ -107,6 +126,15 @@
 							"type-defaulted"
 						]
 					}
+				},
+				"own": {
+					"description": "The person's mark that they own the document's content, if any: docHash, speaker, rev, by, at, assurance and traceId.",
+					"type": "object"
+				},
+				"held": {
+					"description": "The content hash the host held to the document's file on disk, if any.",
+					"type": "string",
+					"pattern": "^sha256:[0-9a-f]{64}$"
 				}
 			}
 		},
@@ -138,10 +166,14 @@
 					"minimum": 1
 				},
 				"body": {
-					"type": "object"
+					"description": "The record's body as stored: any JSON value its write accepted."
 				},
 				"envelope": {
 					"description": "The provenance envelope as stored, of any version the host reads.",
+					"type": "object"
+				},
+				"standing": {
+					"description": "Optional record lane standing metadata (declaration, evidence, and decisions).",
 					"type": "object"
 				}
 			}
@@ -178,6 +210,17 @@
 					"description": "UTC, to the millisecond.",
 					"type": "string",
 					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				"access": {
+					"description": "The access set the target held when the change was recorded.",
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"description": "space, group:<id> or principal:<kind>:<id>.",
+						"type": "string",
+						"pattern": "^(space|group:[a-z][a-z0-9-]{0,62}|principal:(human|agent|service|script):[^\\u0000-\\u001f\\u007f-\\u009f]{1,128})$"
+					}
 				}
 			}
 		},
@@ -338,6 +381,95 @@
 					"description": "UTC, to the millisecond.",
 					"type": "string",
 					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				"access": {
+					"description": "The access set the memory record held when the change was recorded.",
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"description": "space, group:<id> or principal:<kind>:<id>.",
+						"type": "string",
+						"pattern": "^(space|group:[a-z][a-z0-9-]{0,62}|principal:(human|agent|service|script):[^\\u0000-\\u001f\\u007f-\\u009f]{1,128})$"
+					}
+				},
+				"owner": {
+					"description": "Owner charged for quota accounting.",
+					"type": "string",
+					"minLength": 1
+				},
+				"agent": {
+					"description": "Optional agent principal charged for quota accounting.",
+					"type": "string",
+					"minLength": 1
+				},
+				"bytes": {
+					"description": "Bytes charged by this change for quota accounting.",
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		},
+		{
+			"description": "A capture key prefix a forget erased for its owner, so a restored store refuses to capture it again.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "owner", "keyPrefix", "erasedAt", "traceId"],
+			"properties": {
+				"kind": {
+					"const": "memory-erasure"
+				},
+				"owner": {
+					"type": "string",
+					"minLength": 1
+				},
+				"keyPrefix": {
+					"type": "string",
+					"minLength": 1
+				},
+				"erasedAt": {
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				"traceId": {
+					"type": ["string", "null"]
+				}
+			}
+		},
+		{
+			"description": "One memory write's idempotency receipt, as stored, so a retried write after a restore answers as before.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "owner", "authority", "key", "rev", "at", "receipt"],
+			"properties": {
+				"kind": {
+					"const": "memory-receipt"
+				},
+				"owner": {
+					"type": "string",
+					"minLength": 1
+				},
+				"authority": {
+					"type": "string",
+					"minLength": 1
+				},
+				"key": {
+					"type": "string",
+					"minLength": 1
+				},
+				"rev": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"at": {
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				"receipt": {
+					"description": "The receipt as stored: JSON text.",
+					"type": "string"
 				}
 			}
 		}

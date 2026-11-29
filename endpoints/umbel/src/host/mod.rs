@@ -660,7 +660,7 @@ impl HostBuilder {
             Err(error) => tracing::warn!("{error}"),
             Ok(()) => {}
         }
-        erasure.drain(None, None); // What a crash or a failed sweep left (phase 5 section 8.5).
+        let _ = crate::store::run_off_runtime(|| erasure.drain(None, None)); // A crash's leftovers (8.5).
 
         Ok(Host {
             journal_health: journal.as_ref().map(|journal| journal.health()),

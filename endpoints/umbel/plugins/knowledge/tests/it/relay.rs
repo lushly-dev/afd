@@ -890,21 +890,23 @@ async fn a_version_2_proposal_is_decided_only_at_a_terminal() {
     envelope.content_hash = Some(
         umbel_store::ContentHash::of(umbel_store::canonical_json(&body).as_bytes()).to_string(),
     );
-    umbel_store_embedded::SqliteStore::open(
-        &r.dir().join("state/spaces/alpha"),
-        "alpha",
-        umbel_store_embedded::StoreOptions::default(),
-    )
-    .unwrap()
-    .put_record(
-        "knowledge",
-        "proposal",
-        &id,
-        body.clone(),
-        envelope,
-        umbel_store::Expect::Absent,
-    )
-    .unwrap();
+    umbel_store::blocking::in_blocking(|| {
+        umbel_store_embedded::SqliteStore::open(
+            &r.dir().join("state/spaces/alpha"),
+            "alpha",
+            umbel_store_embedded::StoreOptions::default(),
+        )
+        .unwrap()
+        .put_record(
+            "knowledge",
+            "proposal",
+            &id,
+            body.clone(),
+            envelope,
+            umbel_store::Expect::Absent,
+        )
+        .unwrap()
+    });
     let answer = r
         .call(
             "ada",
@@ -937,21 +939,23 @@ async fn a_version_2_proposal_is_decided_only_at_a_terminal() {
     envelope.content_hash = Some(
         umbel_store::ContentHash::of(umbel_store::canonical_json(&stray).as_bytes()).to_string(),
     );
-    umbel_store_embedded::SqliteStore::open(
-        &r.dir().join("state/spaces/alpha"),
-        "alpha",
-        umbel_store_embedded::StoreOptions::default(),
-    )
-    .unwrap()
-    .put_record(
-        "knowledge",
-        "proposal",
-        odd,
-        stray,
-        envelope,
-        umbel_store::Expect::Absent,
-    )
-    .unwrap();
+    umbel_store::blocking::in_blocking(|| {
+        umbel_store_embedded::SqliteStore::open(
+            &r.dir().join("state/spaces/alpha"),
+            "alpha",
+            umbel_store_embedded::StoreOptions::default(),
+        )
+        .unwrap()
+        .put_record(
+            "knowledge",
+            "proposal",
+            odd,
+            stray,
+            envelope,
+            umbel_store::Expect::Absent,
+        )
+        .unwrap()
+    });
     let (_host, _served, client) = r.second().await;
     let answer = relay_kit::call(
         &client,

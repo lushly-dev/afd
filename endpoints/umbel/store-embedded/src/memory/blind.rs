@@ -150,6 +150,8 @@ impl SqliteMemoryStore {
         req: Erase,
         on_plan_commit: impl FnOnce(),
     ) -> Result<EraseOutcome, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
         self.roll_forward()?;
@@ -234,6 +236,8 @@ impl SqliteMemoryStore {
         req: EraseRequest,
         now: Millis,
     ) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         req.check()?;
         self.pool.read(|_| Ok(()))?;
         self.pool.write(|conn| {
@@ -265,8 +269,34 @@ impl SqliteMemoryStore {
         id: &str,
         now: Millis,
     ) -> Result<Option<EraseRequest>, StoreError> {
+        umbel_store::blocking::check()?;
+        let frozen = crate::move_state::is_frozen_dir(self.pool.space_dir())?;
         if !is_erase_request_id(id) {
             return Ok(None);
+        }
+        if frozen {
+            return self.pool.read(|conn| {
+                if !has_requests(conn)? {
+                    return Ok(None);
+                }
+                Ok(conn
+                    .query_row(
+                        "SELECT id, target, plan, first, at, expires_at FROM erase_requests
+                         WHERE id = ?1 AND expires_at > ?2",
+                        params![id, now],
+                        |r| {
+                            Ok(EraseRequest {
+                                id: r.get(0)?,
+                                target: r.get(1)?,
+                                plan: r.get(2)?,
+                                first: r.get(3)?,
+                                at: r.get(4)?,
+                                expires_at: r.get(5)?,
+                            })
+                        },
+                    )
+                    .optional()?)
+            });
         }
         self.pool.read(|_| Ok(()))?;
         self.pool.write(|conn| {
@@ -297,6 +327,8 @@ impl SqliteMemoryStore {
     }
 
     pub(super) fn do_erase_request_void(&self, id: &str) -> Result<bool, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         if !is_erase_request_id(id) {
             return Ok(false);
         }
@@ -313,6 +345,8 @@ impl SqliteMemoryStore {
     }
 
     pub(super) fn do_erase_dry_run_record(&self, run: EraseDryRun) -> Result<(), StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_writable_dir(self.pool.space_dir())?;
         run.check()?;
         self.pool.read(|_| Ok(()))?;
         self.pool.write(|conn| {
@@ -337,6 +371,22 @@ impl SqliteMemoryStore {
         now: Millis,
         take: bool,
     ) -> Result<bool, StoreError> {
+        umbel_store::blocking::check()?;
+        if take {
+            crate::move_state::check_writable_dir(self.pool.space_dir())?;
+        } else if crate::move_state::is_frozen_dir(self.pool.space_dir())? {
+            return self.pool.read(|conn| {
+                if !has_dry_runs(conn)? {
+                    return Ok(false);
+                }
+                Ok(conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM erase_dry_runs \
+                     WHERE eraser = ?1 AND target = ?2 AND plan = ?3 AND expires_at > ?4)",
+                    params![eraser, target, plan, now],
+                    |r| r.get(0),
+                )?)
+            });
+        }
         self.pool.read(|_| Ok(()))?;
         self.pool.write(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

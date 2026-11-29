@@ -987,14 +987,14 @@ impl SegmentedJournal {
         }
     }
 
-    /// Async wrapper around [`Self::append_blocking`] running on `spawn_blocking`.
+    /// Async wrapper around [`Self::append_blocking`] running on `store_blocking`.
     pub(crate) async fn append_with_marker(
         self: &Arc<Self>,
         record: JournalRecord,
         pending_space: Option<SpaceId>,
     ) -> Result<JournalEntry, String> {
         let this = Arc::clone(self);
-        tokio::task::spawn_blocking(move || this.append_blocking(record, pending_space))
+        crate::store::store_blocking(move || this.append_blocking(record, pending_space))
             .await
             .map_err(|error| format!("The journal append did not finish: {error}"))?
     }

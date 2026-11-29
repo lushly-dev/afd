@@ -23,26 +23,36 @@
 //! `details.store`) or `INTERNAL_ERROR` (retryable) rather than as a spent value
 //! ([`spend_failures`]).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(feature = "store-embedded"))]
+use std::path::PathBuf;
+#[cfg(not(feature = "store-embedded"))]
 use std::sync::Mutex;
+#[cfg(not(feature = "store-embedded"))]
 use std::time::Duration;
 
+#[cfg(not(feature = "store-embedded"))]
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 
 use super::SharedError;
+#[cfg(not(feature = "store-embedded"))]
 use crate::workspace::WorkspaceError;
 
 /// The store's name in errors and logs (`details.store`).
 const STORE: &str = "nonces";
 /// The schema version this host writes (`PRAGMA user_version`).
+#[cfg(not(feature = "store-embedded"))]
 const SCHEMA_VERSION: i64 = 1;
 /// The most expired rows one write purges.
+#[cfg_attr(feature = "store-embedded", allow(dead_code))]
 const PURGE_BATCH: i64 = 64;
 /// The longest a spent key is kept: 31 days. AFD's approval tokens and relay decisions live at
 /// most 24 hours; a longer expiry asked for is cut to this, so no caller can grow the store
 /// without bound.
+#[cfg_attr(feature = "store-embedded", allow(dead_code))]
 pub(crate) const MAX_KEEP_MS: i64 = 31 * 24 * 3_600_000;
 /// The longest key: a nonce or an id, never content.
+#[cfg_attr(feature = "store-embedded", allow(dead_code))]
 pub(crate) const MAX_KEY_BYTES: usize = 512;
 
 /// The shared nonce store (section 10.2). A networked backend for several machines implements
@@ -59,18 +69,47 @@ pub(crate) trait NonceStore: Send + Sync {
 }
 
 /// The SQLite nonce store: `state/shared/nonces.sqlite3`, opened on first use.
+#[cfg(feature = "store-embedded")]
+#[derive(Debug)]
+pub(crate) struct SqliteNonces {
+    inner: umbel_store_embedded::state::SqliteNonces,
+}
+
+#[cfg(feature = "store-embedded")]
+impl SqliteNonces {
+    /// The store at `path`, waiting up to `lock_timeout_ms` for another process's write. Nothing
+    /// is opened until the first spend.
+    pub(crate) fn new(path: &Path, lock_timeout_ms: u64) -> Self {
+        Self {
+            inner: umbel_store_embedded::state::SqliteNonces::new(path, lock_timeout_ms),
+        }
+    }
+}
+
+#[cfg(feature = "store-embedded")]
+impl NonceStore for SqliteNonces {
+    fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> Result<bool, SharedError> {
+        umbel_store::state::NonceStore::consume(&self.inner, key, expires_ms, now_ms)
+            .map_err(|error| super::from_state_error(STORE, error))
+    }
+}
+
+/// The SQLite nonce store: `state/shared/nonces.sqlite3`, opened on first use.
+#[cfg(not(feature = "store-embedded"))]
 pub(crate) struct SqliteNonces {
     path: PathBuf,
     lock_timeout_ms: u64,
     connection: Mutex<Option<Connection>>,
 }
 
+#[cfg(not(feature = "store-embedded"))]
 impl std::fmt::Debug for SqliteNonces {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqliteNonces").finish_non_exhaustive()
     }
 }
 
+#[cfg(not(feature = "store-embedded"))]
 fn shared_error(error: &rusqlite::Error) -> SharedError {
     match error.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
@@ -83,6 +122,7 @@ fn shared_error(error: &rusqlite::Error) -> SharedError {
     }
 }
 
+#[cfg(not(feature = "store-embedded"))]
 fn failed(error: &dyn std::fmt::Display) -> SharedError {
     SharedError::Failed {
         store: STORE,
@@ -90,6 +130,7 @@ fn failed(error: &dyn std::fmt::Display) -> SharedError {
     }
 }
 
+#[cfg(not(feature = "store-embedded"))]
 impl SqliteNonces {
     /// The store at `path`, waiting up to `lock_timeout_ms` for another process's write. Nothing
     /// is opened until the first spend.
@@ -179,6 +220,7 @@ impl SqliteNonces {
     }
 }
 
+#[cfg(not(feature = "store-embedded"))]
 impl NonceStore for SqliteNonces {
     fn consume(&self, key: &str, expires_ms: i64, now_ms: i64) -> Result<bool, SharedError> {
         if key.is_empty() || key.len() > MAX_KEY_BYTES {
@@ -285,7 +327,7 @@ impl afd::ApprovalNonceStore for SharedApprovalNonces {
         let store = std::sync::Arc::clone(&self.store);
         let key = format!("afd:{nonce}");
         let spent =
-            tokio::task::spawn_blocking(move || store.consume(&key, expires_at, now_ms())).await;
+            crate::store::store_blocking(move || store.consume(&key, expires_at, now_ms())).await;
         let failure = match spent {
             Ok(Ok(spent)) => return spent,
             Ok(Err(error)) => {
@@ -316,6 +358,7 @@ impl afd::ApprovalNonceStore for SharedApprovalNonces {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use rusqlite::Connection;
     use std::sync::{Arc, Barrier};
 
     fn store(dir: &Path) -> SqliteNonces {
@@ -347,14 +390,13 @@ mod tests {
         let nonces = store(dir.path());
         assert!(nonces.consume("past", -5, 100).unwrap());
         assert!(nonces.consume("far", i64::MAX, 100).unwrap());
-        let connection = nonces.connection.lock().unwrap();
+        let connection =
+            rusqlite::Connection::open(dir.path().join("shared").join("nonces.sqlite3")).unwrap();
         let expiry = |key: &str| -> i64 {
             connection
-                .as_ref()
-                .unwrap()
                 .query_row(
                     "SELECT expires_ms FROM spent WHERE key = ?1",
-                    params![key],
+                    rusqlite::params![key],
                     |row| row.get(0),
                 )
                 .unwrap()
@@ -394,14 +436,11 @@ mod tests {
             nonces.consume(&format!("k{n}"), 10, 0).unwrap();
         }
         nonces.consume("late", 10_000, 1_000).unwrap();
-        let rows: i64 = nonces
-            .connection
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM spent", [], |row| row.get(0))
-            .unwrap();
+        let rows: i64 =
+            rusqlite::Connection::open(dir.path().join("shared").join("nonces.sqlite3"))
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM spent", [], |row| row.get(0))
+                .unwrap();
         assert_eq!(rows, 101 - PURGE_BATCH);
         #[cfg(unix)]
         {

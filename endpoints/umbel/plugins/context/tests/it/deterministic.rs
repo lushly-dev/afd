@@ -124,6 +124,7 @@ async fn state_is_not_in_the_digest() {
     let mut b = workspace(&[0, 1, 2, 3, 4, 5, 6, 7], &[0, 1, 2, 3, 4, 5]);
     // A document written and deleted again moves the index's applied revision and nothing else.
     {
+        let _blocking = umbel_store::blocking::enter();
         let dir = b.space_dir("main");
         let store = SqliteStore::open(&dir, "main", StoreOptions::default()).unwrap();
         let index = TantivyIndex::open(&dir, "main", StoreOptions::default()).unwrap();

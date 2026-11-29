@@ -26,6 +26,8 @@ mod standing;
 mod status;
 mod write;
 
+pub(crate) use write::import_lane_row;
+
 #[cfg(feature = "testkit")]
 pub use matching::MatchTimings;
 #[cfg(feature = "testkit")]

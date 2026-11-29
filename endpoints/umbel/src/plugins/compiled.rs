@@ -384,7 +384,7 @@ impl<P: umbel_sdk::Plugin> CommandHandler for SdkHandler<P> {
         let turn = super::compiled_gate::current_turn();
         let signal = context.cancellation().cloned();
         let instance = self.services.instance().to_owned();
-        let joined = tokio::task::spawn_blocking(move || {
+        let joined = crate::store::store_blocking(move || {
             let _turn = turn;
             let mut cx = Cx::new(call, services);
             let outcome = plugin.handle(&name, input, &mut cx);

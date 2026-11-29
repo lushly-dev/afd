@@ -508,13 +508,14 @@ async fn no_earlier_body_hash_of_a_redacted_draft_remains() {
     let target = format!("knowledge/proposal/{id}");
     let hashes: Vec<Option<String>> = {
         use umbel_store::{DocumentStore, ReaderFilter};
-        records::store(&fx, "main")
-            .changes(0, 1000, &ReaderFilter::derivation(), None)
-            .unwrap()
-            .into_iter()
-            .filter(|change| change.target == target)
-            .map(|change| change.content_hash)
-            .collect()
+        umbel_store::blocking::in_blocking(|| {
+            records::store(&fx, "main").changes(0, 1000, &ReaderFilter::derivation(), None)
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|change| change.target == target)
+        .map(|change| change.content_hash)
+        .collect()
     };
     assert_eq!(
         hashes,

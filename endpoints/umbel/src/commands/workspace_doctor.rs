@@ -147,7 +147,7 @@ impl CommandHandler for Handler {
                 person_mcp: self.loaded.get().map(|loaded| person_mcp(loaded)),
             };
             #[cfg_attr(not(feature = "store-embedded"), allow(unused_mut))]
-            let mut report = tokio::task::spawn_blocking(move || {
+            let mut report = crate::store::store_blocking(move || {
                 doctor::inspect_with(
                     Ok(Located {
                         root: workspace.root().to_path_buf(),
@@ -166,7 +166,7 @@ impl CommandHandler for Handler {
                 let meaning = Arc::clone(&self.meaning);
                 let now = context.clock().now();
                 let loaded = self.loaded.get().cloned();
-                let found = tokio::task::spawn_blocking(move || {
+                let found = crate::store::store_blocking(move || {
                     let mut found: Vec<Check> =
                         super::store_doctor_checks(&workspace, &stores).into();
                     found.extend(super::store_memory_checks(&workspace, &stores, now));

@@ -30,11 +30,13 @@ pub const SOURCE_ID: &str = "mem-3f9a1c0d7b2e4a6f8c1d5e90";
 pub const RUN: &str = "5e1f0a2b3c4d5e6f708192a3b4c5d6e7";
 
 pub fn store(fx: &Fx, space: &str) -> SqliteStore {
+    let _blocking = umbel_store::blocking::enter();
     SqliteStore::open(&fx.state_dir(space), space, StoreOptions::default()).unwrap()
 }
 
 /// The stored record of proposal `id` in `main`, read without a filter.
 pub fn read(fx: &Fx, id: &str) -> Record {
+    let _blocking = umbel_store::blocking::enter();
     store(fx, "main")
         .get_record(NS, KIND, id, &ReaderFilter::derivation())
         .unwrap()
@@ -44,6 +46,7 @@ pub fn read(fx: &Fx, id: &str) -> Record {
 /// Store `body` as the knowledge instance's proposal record in `main`, with the envelope its
 /// `provenance` describes (the plugin's own shape: the record hash as `contentHash`).
 pub fn seed(fx: &Fx, body: &Value) -> Record {
+    let _blocking = umbel_store::blocking::enter();
     let mut envelope = Envelope::from_value(body["provenance"].clone()).unwrap();
     envelope.content_hash = Some(ContentHash::of(canonical_json(body).as_bytes()).to_string());
     let store = store(fx, "main");
@@ -60,6 +63,7 @@ pub fn seed(fx: &Fx, body: &Value) -> Record {
 /// Replace the stored proposal record `body["id"]` in `main` with `body`, as a library embedder
 /// can (D14), compare-and-set against the stored version.
 pub fn overwrite(fx: &Fx, body: &Value) -> Record {
+    let _blocking = umbel_store::blocking::enter();
     let id = body["id"].as_str().unwrap();
     let current = read(fx, id);
     let mut envelope = current.envelope.clone();

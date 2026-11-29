@@ -121,10 +121,24 @@ impl CommandHandler for Handler {
                     "the local person page is served only in auth.mode = \"none\"",
                 ));
             };
-            let server = match crate::surfaces::http::local_person_server(&self.workspace, service)
+            let workspace = Arc::clone(&self.workspace);
+            let service_for_server = Arc::clone(service);
+            let server = match crate::store::store_blocking(move || {
+                crate::surfaces::http::local_person_server(&workspace, &service_for_server)
+            })
+            .await
             {
-                Ok(server) => server,
-                Err(error) => return afd::failure(error.to_command_error()),
+                Ok(Ok(server)) => server,
+                Ok(Err(error)) => return afd::failure(error.to_command_error()),
+                Err(_) => {
+                    return afd::failure(
+                        afd::CommandError::new(
+                            "INTERNAL_ERROR",
+                            "failed to start the local person page server",
+                        )
+                        .with_suggestion("Retry the command."),
+                    );
+                }
             };
             let bind = config.person.local.bind;
             let listener = match tokio::net::TcpListener::bind(bind).await {

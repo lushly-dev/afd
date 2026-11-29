@@ -257,6 +257,68 @@ impl RecordDecl {
         })
     }
 
+    /// Read [`RecordDecl::to_json`]'s form back, as a store keeps it and an archive carries it,
+    /// and check it ([`RecordDecl::check`]).
+    ///
+    /// # Errors
+    /// [`StoreError::Invalid`] when a member is missing or of the wrong type, the match pointer
+    /// is not among the text pointers, or the declaration breaks a rule of section 2.
+    pub fn from_json(value: &Value) -> Result<Self> {
+        fn pointers(value: &Value, member: &str) -> Result<Vec<Pointer>> {
+            value
+                .get(member)
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    StoreError::invalid(format!("a declaration's `{member}` must be an array"))
+                })?
+                .iter()
+                .map(|item| {
+                    item.as_str().map_or_else(
+                        || {
+                            Err(StoreError::invalid(format!(
+                                "a declaration's `{member}` holds only pointers"
+                            )))
+                        },
+                        Pointer::parse,
+                    )
+                })
+                .collect()
+        }
+        let kind = value
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or_else(|| StoreError::invalid("a declaration's `kind` must be a string"))?;
+        let standing = value
+            .get("standing")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| StoreError::invalid("a declaration's `standing` must be a boolean"))?;
+        let text = pointers(value, "text")?;
+        let keys = pointers(value, "keys")?;
+        let matched = match value.get("match") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(pointer)) => {
+                let pointer = Pointer::parse(pointer)?;
+                Some(text.iter().position(|p| *p == pointer).ok_or_else(|| {
+                    StoreError::invalid("a declaration's `match` must be one of its text pointers")
+                })?)
+            }
+            Some(_) => {
+                return Err(StoreError::invalid(
+                    "a declaration's `match` must be a pointer or null",
+                ));
+            }
+        };
+        let decl = Self {
+            kind: kind.to_owned(),
+            standing,
+            text,
+            keys,
+            matched,
+        };
+        decl.check()?;
+        Ok(decl)
+    }
+
     /// `sha256:` of the canonical JSON of [`RecordDecl::to_json`]: what a store keeps to tell a
     /// changed declaration.
     #[must_use]
@@ -1090,6 +1152,24 @@ mod tests {
         assert_eq!(pointer("/text/b").get(&body), None);
         assert_eq!(pointer("/list/b").get(&body), None);
         assert_eq!(pointer("/a").get(&json!("not an object")), None);
+    }
+
+    #[test]
+    fn a_declaration_reads_back_from_its_json() {
+        let decl = decl();
+        let back = RecordDecl::from_json(&decl.to_json()).unwrap();
+        assert_eq!(back, decl);
+        assert_eq!(back.hash(), decl.hash());
+        let mut no_match = decl.to_json();
+        no_match["match"] = Value::Null;
+        assert_eq!(RecordDecl::from_json(&no_match).unwrap().matched, None);
+        let mut stray = decl.to_json();
+        stray["match"] = json!("/bed");
+        assert!(RecordDecl::from_json(&stray).is_err());
+        let mut bad_kind = decl.to_json();
+        bad_kind["kind"] = json!("Note");
+        assert!(RecordDecl::from_json(&bad_kind).is_err());
+        assert!(RecordDecl::from_json(&json!({ "kind": "note" })).is_err());
     }
 
     #[test]

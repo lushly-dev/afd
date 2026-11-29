@@ -184,6 +184,7 @@ fn journaled(deployment: &Deployment) -> Vec<Value> {
 
 /// How many run records the curator keeps in `alpha` (as `exit_curator.rs` counts them).
 fn runs(deployment: &Deployment) -> usize {
+    let _blocking = umbel_store::blocking::enter();
     let store = SqliteStore::open(
         &deployment.path("state/spaces/alpha"),
         "alpha",

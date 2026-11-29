@@ -369,16 +369,19 @@ fn the_run_holds_no_decision_and_no_write_to_memory_or_knowledge() {
 #[tokio::test]
 async fn a_run_writes_no_memory() {
     let fx = settled();
-    let store = umbel_store_embedded::SqliteMemoryStore::open(
-        &fx.space_dir("main"),
-        "main",
-        umbel_store_embedded::StoreOptions::default(),
-    )
+    let store = umbel_store::blocking::in_blocking(|| {
+        umbel_store_embedded::SqliteMemoryStore::open(
+            &fx.space_dir("main"),
+            "main",
+            umbel_store_embedded::StoreOptions::default(),
+        )
+    })
     .unwrap();
     let reader = umbel_store::ReaderFilter::tokens(["space"]).unwrap();
-    let before = store.changes(0, 1000, &reader, None).unwrap();
+    let changes = || umbel_store::blocking::in_blocking(|| store.changes(0, 1000, &reader, None));
+    let before = changes().unwrap();
     let report = fx.report().await;
     assert_eq!(report["counts"]["drafted"], 1, "{report}");
-    let after = store.changes(0, 1000, &reader, None).unwrap();
+    let after = changes().unwrap();
     assert_eq!(before, after, "the memory store took no change");
 }

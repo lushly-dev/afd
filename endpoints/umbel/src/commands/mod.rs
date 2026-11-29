@@ -176,7 +176,7 @@ pub(crate) fn consumer_property() -> Value {
 pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, afd::CommandError> + Send + 'static,
 ) -> Result<T, afd::CommandError> {
-    tokio::task::spawn_blocking(work)
+    crate::store::store_blocking(work)
         .await
         .unwrap_or_else(|error| {
             Err(afd::CommandError::new(

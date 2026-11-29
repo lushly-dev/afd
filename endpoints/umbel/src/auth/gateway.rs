@@ -748,7 +748,7 @@ impl GatewayVerifier {
         let expires_ms = until_s.saturating_mul(1000);
         let now_ms = self.clock.now();
         let store = Arc::clone(&self.nonces);
-        let spent = tokio::task::spawn_blocking(move || store.consume(&key, expires_ms, now_ms))
+        let spent = crate::store::store_blocking(move || store.consume(&key, expires_ms, now_ms))
             .await
             .map_err(|error| {
                 Refusal::Shared(SharedError::Failed {

@@ -45,6 +45,7 @@ fn read(fx: &Fx, n: u64) -> Vec<MemoryRecord> {
 
 /// Every stored proposal record's body in `main`.
 fn stored(fx: &Fx) -> Vec<Value> {
+    let _blocking = umbel_store::blocking::enter();
     use umbel_store::{DocumentStore, ReaderFilter};
     records::store(fx, "main")
         .list_records(

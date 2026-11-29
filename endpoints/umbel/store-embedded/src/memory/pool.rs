@@ -3,8 +3,8 @@
 //! and a small pool of connections (phase 3 sections 5.3 and 5.4). A read never creates a file.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -23,6 +23,7 @@ const MAX_IDLE: usize = 8;
 
 /// The connections of one `memory.sqlite3`, and its key file.
 pub(crate) struct MemoryPool {
+    space_dir: PathBuf,
     path: PathBuf,
     space: String,
     timeout: Duration,
@@ -30,7 +31,7 @@ pub(crate) struct MemoryPool {
     /// The open's checks are done: provisioned, the version served, the index present.
     opened: AtomicBool,
     /// The store id, read at the open.
-    store_id: OnceLock<String>,
+    store_id: Mutex<Option<String>>,
     keys: KeyFile,
     /// `store.exclude_memory_from_machine_backup`.
     exclude: bool,
@@ -42,19 +43,34 @@ pub(crate) struct MemoryPool {
 
 impl MemoryPool {
     /// A pool for the database at `path`, serving `space`. Touches no file.
-    pub(crate) fn new(path: PathBuf, space: &str, timeout: Duration) -> Self {
+    pub(crate) fn new(space_dir: PathBuf, path: PathBuf, space: &str, timeout: Duration) -> Self {
         let keys = path.with_file_name(keys::KEYS_FILE);
         Self {
+            space_dir,
             path,
             space: space.to_owned(),
             timeout,
             idle: Mutex::new(Vec::new()),
             opened: AtomicBool::new(false),
-            store_id: OnceLock::new(),
+            store_id: Mutex::new(None),
             keys: KeyFile::new(keys, timeout),
             exclude: true,
             marked: AtomicBool::new(false),
             limit: None,
+        }
+    }
+
+    pub(crate) fn space_dir(&self) -> &Path {
+        &self.space_dir
+    }
+
+    pub(crate) fn reset_cached(&self) {
+        self.opened.store(false, Ordering::Release);
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.clear();
+        }
+        if let Ok(mut sid) = self.store_id.lock() {
+            *sid = None;
         }
     }
 
@@ -86,22 +102,34 @@ impl MemoryPool {
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(&self.space_dir)?;
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
         let conn = self.existing()?;
-        self.run(conn, work)
+        self.run(conn, |conn| {
+            crate::move_state::check_not_retired(conn, &self.space_dir)?;
+            work(conn)
+        })
     }
 
     /// Provision the database and its key file if they are not yet, then run `work` on a
-    /// connection to it.
+    /// connection to it. Holds the space's shared move lock across provisioning, key writes, and
+    /// SQLite transactions so a concurrent `freeze()` or `retire()` cannot interleave.
     pub(crate) fn write<T>(
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, StoreError> {
+        umbel_store::blocking::check()?;
+        let _move_lock = crate::move_state::lock_space_shared(&self.space_dir, self.timeout)?;
+        crate::move_state::check_writable_space(&self.space_dir)?;
         let _turn = crate::limit::enter(self.limit.as_ref(), self.timeout)?;
         self.provision()?;
         let conn = self.existing()?;
         self.mark_once();
-        self.run(conn, work)
+        self.run(conn, |conn| {
+            crate::move_state::check_writable(conn, &self.space_dir)?;
+            work(conn)
+        })
     }
 
     /// Run `work` on a connection to the key file of this store.
@@ -112,8 +140,13 @@ impl MemoryPool {
         &self,
         work: impl FnOnce(&mut Connection) -> Result<T, Fail>,
     ) -> Result<T, Fail> {
-        let store_id = self.store_id.get().ok_or(StoreError::NotProvisioned)?;
-        self.keys.with(store_id, work)
+        let store_id = self
+            .store_id
+            .lock()
+            .ok()
+            .and_then(|sid| sid.clone())
+            .ok_or(StoreError::NotProvisioned)?;
+        self.keys.with(&store_id, work)
     }
 
     fn run<T>(
@@ -169,7 +202,9 @@ impl MemoryPool {
     /// restored copy's index rebuilt.
     fn open_checks(&self, conn: &mut Connection) -> Result<(), StoreError> {
         let store_id = check_provisioned(conn, &self.space).map_err(StoreError::from)?;
-        let _ = self.store_id.set(store_id);
+        if let Ok(mut guard) = self.store_id.lock() {
+            *guard = Some(store_id);
+        }
         self.rebuild_if_restored(conn)?;
         self.opened.store(true, Ordering::Release);
         Ok(())

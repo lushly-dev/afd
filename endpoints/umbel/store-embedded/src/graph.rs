@@ -1,7 +1,7 @@
 //! `GraphStore` over SQLite: contributions per origin document, readable through that
 //! document's access set.
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params, params_from_iter};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 use umbel_store::{
     Direction, Edge, EdgeKey, GraphBatch, GraphStore, MAX_NODE_LOOKUP, Node, ReaderFilter, Rev,
     StoreError, Subgraph,
@@ -59,8 +59,7 @@ impl GraphStore for SqliteStore {
     fn apply(&self, batch: GraphBatch, applied: Rev) -> Result<(), StoreError> {
         batch.check()?;
         to_i64(applied)?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             check_applied(&tx, applied)?;
             for (doc, contribution) in &batch.entries {
                 if contribution.is_some() {
@@ -100,8 +99,7 @@ impl GraphStore for SqliteStore {
 
     fn clear(&self, applied: Rev) -> Result<(), StoreError> {
         to_i64(applied)?;
-        self.pool().with(|conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.pool().write_tx(|tx| {
             check_applied(&tx, applied)?;
             tx.execute("DELETE FROM nodes", [])?;
             tx.execute("DELETE FROM edges", [])?;
@@ -166,6 +164,8 @@ impl GraphStore for SqliteStore {
     }
 
     fn nodes(&self, ids: &[String], reader: &ReaderFilter) -> Result<Vec<Node>, StoreError> {
+        umbel_store::blocking::check()?;
+        crate::move_state::check_not_retired_dir(self.pool().space_dir())?;
         if ids.len() > MAX_NODE_LOOKUP {
             return Err(StoreError::invalid(format!(
                 "nodes takes at most {MAX_NODE_LOOKUP} ids"

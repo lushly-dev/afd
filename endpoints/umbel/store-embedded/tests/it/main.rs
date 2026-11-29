@@ -9,6 +9,8 @@ fn writer_child() {
     support::writer_child();
 }
 
+mod admin_archive;
+mod admin_review;
 mod conformance;
 mod connection_limit;
 mod index;
@@ -35,3 +37,4 @@ mod query_syntax;
 mod readable_graph;
 mod secure_delete;
 mod sqlite;
+mod state_stores;

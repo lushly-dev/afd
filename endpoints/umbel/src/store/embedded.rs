@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex};
 
 use umbel_store::StoreError;
 use umbel_store_embedded::{
-    ConnectionLimit, SqliteMemoryStore, SqliteStore, StoreOptions, TantivyIndex,
+    ConnectionLimit, EmbeddedBackend, EmbeddedSpaceAdmin, SqliteMemoryStore, StoreOptions,
 };
 
 use super::SpaceStores;
 use crate::workspace::{SpaceId, Workspace};
 
-/// The stores of every space of a workspace, opened on first use.
+/// The stores of every space of a workspace, opened on first use through [`EmbeddedBackend`].
 pub(crate) struct Stores {
     workspace: Arc<Workspace>,
+    backend: EmbeddedBackend,
     opened: Mutex<BTreeMap<String, Arc<SpaceStores>>>,
     memories: Mutex<BTreeMap<String, Arc<SqliteMemoryStore>>>,
     /// `store.max_connections` (D204): the cap every SQLite store of this host shares.
@@ -22,11 +23,21 @@ pub(crate) struct Stores {
 
 impl Stores {
     pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
+        let connections = workspace.connection_limit().clone();
+        let options = StoreOptions {
+            lock_timeout_ms: workspace.config().store.lock_timeout_ms,
+        };
+        let backend = EmbeddedBackend::new(workspace.layout().space_states_dir(), options)
+            .with_connection_limit(connections.clone())
+            .with_machine_backup_exclusion(
+                workspace.config().store.exclude_memory_from_machine_backup,
+            );
         Self {
-            connections: workspace.connection_limit().clone(),
             workspace,
+            backend,
             opened: Mutex::new(BTreeMap::new()),
             memories: Mutex::new(BTreeMap::new()),
+            connections,
         }
     }
 
@@ -62,6 +73,7 @@ impl Stores {
             return Ok(Arc::clone(memory));
         }
         let dir = self.workspace.layout().space_state_dir(&id);
+        self.backend.ensure_space_not_retired(space)?;
         let memory = Arc::new(
             SqliteMemoryStore::open(&dir, space, self.options())?
                 .with_machine_backup_exclusion(
@@ -79,7 +91,7 @@ impl Stores {
     /// The stores of `space`, opened now when this process has not used them yet.
     ///
     /// # Errors
-    /// The backend's: `Busy`, `VersionUnsupported`, `Corrupt` or `Io`.
+    /// The backend's: `Busy`, `Retired`, `VersionUnsupported`, `Corrupt` or `Io`.
     pub(crate) fn space(&self, space: &str) -> Result<Arc<SpaceStores>, StoreError> {
         let id = self.checked(space)?;
         let mut opened = self
@@ -89,23 +101,38 @@ impl Stores {
         if let Some(stores) = opened.get(space) {
             return Ok(Arc::clone(stores));
         }
-        let dir = self.workspace.layout().space_state_dir(&id);
-        let options = self.options();
-        let sqlite = Arc::new(SqliteStore::open_with_limit(
-            &dir,
-            space,
-            options,
-            self.connections.clone(),
-        )?);
-        let tantivy = Arc::new(TantivyIndex::open(&dir, space, options)?);
-        let memory = self.memory(space)?;
+        let embedded = self.backend.open_space_concrete(space)?;
+        // Share the cached `SqliteMemoryStore` if `memory(space)` already opened one lazily.
+        let (sqlite_memory, admin): (Arc<SqliteMemoryStore>, Arc<dyn umbel_store::StoreAdmin>) = {
+            let mut memories = self
+                .memories
+                .lock()
+                .map_err(|_| StoreError::Io("the memory store table is poisoned".into()))?;
+            if let Some(existing) = memories.get(space) {
+                let dir = self.workspace.layout().space_state_dir(&id);
+                let admin = Arc::new(EmbeddedSpaceAdmin::new(
+                    dir,
+                    space.to_owned(),
+                    self.options(),
+                    Arc::clone(&embedded.sqlite),
+                    Arc::clone(&embedded.tantivy),
+                    Arc::clone(existing),
+                ));
+                (Arc::clone(existing), admin)
+            } else {
+                memories.insert(space.to_owned(), Arc::clone(&embedded.sqlite_memory));
+                (embedded.sqlite_memory, embedded.admin)
+            }
+        };
         let stores = Arc::new(SpaceStores {
-            documents: sqlite.clone(),
-            graph: sqlite.clone(),
-            index: tantivy.clone(),
-            sqlite,
-            tantivy,
-            sqlite_memory: memory,
+            documents: embedded.handle.documents,
+            graph: embedded.handle.graph,
+            index: embedded.handle.index,
+            memory: sqlite_memory.clone(),
+            admin,
+            sqlite: embedded.sqlite,
+            tantivy: embedded.tantivy,
+            sqlite_memory,
         });
         opened.insert(space.to_owned(), Arc::clone(&stores));
         Ok(stores)

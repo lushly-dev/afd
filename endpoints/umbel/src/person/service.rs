@@ -213,7 +213,7 @@ pub(crate) struct PersonService {
     registry: Arc<CommandRegistry>,
     pub(crate) store: Arc<dyn PersonStore>,
     nonces: Arc<dyn NonceStore>,
-    limits: Mutex<Option<Arc<dyn LimitStore>>>,
+    limits: Arc<Mutex<Option<Arc<dyn LimitStore>>>>,
     providers: BTreeMap<String, Arc<Provider>>,
     commands: BTreeMap<String, PersonCommand>,
     mcp: HashSet<String>,
@@ -412,7 +412,7 @@ impl PersonService {
                 &layout.nonces_store(),
                 config.store.lock_timeout_ms,
             )),
-            limits: Mutex::new(None),
+            limits: Arc::new(Mutex::new(None)),
             providers,
             commands,
             mcp,
@@ -490,15 +490,18 @@ impl PersonService {
         &self.page_url
     }
 
-    fn limits(&self) -> Result<Arc<dyn LimitStore>, CommandError> {
-        let mut held = self.limits.lock().unwrap_or_else(PoisonError::into_inner);
+    fn limits_in(
+        workspace: &Workspace,
+        slot: &Mutex<Option<Arc<dyn LimitStore>>>,
+    ) -> Result<Arc<dyn LimitStore>, CommandError> {
+        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(limits) = held.as_ref() {
             return Ok(Arc::clone(limits));
         }
-        let config = self.workspace.config();
+        let config = workspace.config();
         let opened: Arc<dyn LimitStore> = Arc::new(
             crate::shared::limits::SqliteLimits::open(
-                &self.workspace.layout().limits_store(),
+                &workspace.layout().limits_store(),
                 config.store.lock_timeout_ms,
             )
             .map_err(|_| crate::shared::read_limit::store_failed())?,
@@ -631,14 +634,17 @@ impl PersonService {
                 .map_err(|_| crate::shared::read_limit::store_failed())?,
             &[&principal],
         );
-        let limits = self.limits()?;
+        let workspace = Arc::clone(&self.workspace);
+        let limits_slot = Arc::clone(&self.limits);
         let limit = config.limits.person_pages_per_hour;
-        let admitted = tokio::task::spawn_blocking(move || {
-            limits.hit(&key, limit, PAGE_WINDOW_MS, crate::shared::nonces::now_ms())
+        let admitted = crate::store::store_blocking(move || {
+            let limits = Self::limits_in(&workspace, &limits_slot)?;
+            limits
+                .hit(&key, limit, PAGE_WINDOW_MS, crate::shared::nonces::now_ms())
+                .map_err(|error| store_failure(&error))
         })
         .await
-        .map_err(|_| crate::shared::read_limit::store_failed())?
-        .map_err(|error| store_failure(&error))?;
+        .map_err(|_| crate::shared::read_limit::store_failed())??;
         if let Admission::Refused { retry_after_ms } = admitted {
             let mut details = std::collections::HashMap::new();
             details.insert("retryAfterMs".to_owned(), json!(retry_after_ms));
@@ -677,7 +683,7 @@ impl PersonService {
         };
         let store = Arc::clone(&self.store);
         let created = new.clone();
-        tokio::task::spawn_blocking(move || store.create(&created, now))
+        crate::store::store_blocking(move || store.create(&created, now))
             .await
             .map_err(|_| crate::shared::read_limit::store_failed())?
             .map_err(|error| store_failure(&error))?;
@@ -796,7 +802,7 @@ impl PersonService {
     pub(crate) async fn decision(&self, id: &str) -> Result<Option<Decision>, SharedError> {
         let store = Arc::clone(&self.store);
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || store.decision(&id))
+        crate::store::store_blocking(move || store.decision(&id))
             .await
             .unwrap_or_else(|_| {
                 Err(SharedError::Failed {
@@ -813,7 +819,7 @@ impl PersonService {
 
     async fn consume(&self, key: String) -> Result<bool, SharedError> {
         let nonces = Arc::clone(&self.nonces);
-        tokio::task::spawn_blocking(move || {
+        crate::store::store_blocking(move || {
             let now = crate::shared::nonces::now_ms();
             nonces.consume(&key, now.saturating_add(SPENT_KEEP_MS), now)
         })
@@ -1052,7 +1058,7 @@ impl PersonService {
     ) -> Result<Vec<Decision>, CommandError> {
         let store = Arc::clone(&self.store);
         let (command, digest) = (command.to_owned(), digest.to_owned());
-        tokio::task::spawn_blocking(move || store.for_call(&command, &digest))
+        crate::store::store_blocking(move || store.for_call(&command, &digest))
             .await
             .map_err(|_| crate::shared::read_limit::store_failed())?
             .map_err(|error| store_failure(&error))

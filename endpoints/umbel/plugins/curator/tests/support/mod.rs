@@ -261,6 +261,7 @@ impl Fx {
     }
 
     fn memory_store(&self, space: &str) -> SqliteMemoryStore {
+        let _blocking = umbel_store::blocking::enter();
         SqliteMemoryStore::open(&self.space_dir(space), space, StoreOptions::default())
             .unwrap()
             .with_machine_backup_exclusion(false)
@@ -268,6 +269,7 @@ impl Fx {
 
     /// Write `entries` to `main`'s memory store at `at`, one batch each, then reopen.
     pub fn remember_at(&mut self, at: i64, entries: Vec<MemoryWrite>) {
+        let _blocking = umbel_store::blocking::enter();
         let store = self.memory_store("main");
         for entry in entries {
             store.write(samples::memory_batch(at, vec![entry])).unwrap();
@@ -290,6 +292,7 @@ impl Fx {
 
     /// Record `id` as the store holds it now, flagged and expired included.
     pub fn record(&self, id: &str) -> MemoryRecord {
+        let _blocking = umbel_store::blocking::enter();
         let flags = ReadFlags {
             include_flagged: true,
             include_expired: true,
@@ -303,6 +306,7 @@ impl Fx {
 
     /// Invalidate `id` as its owner at `at`.
     pub fn invalidate(&mut self, id: &str, owner: &str, at: i64) {
+        let _blocking = umbel_store::blocking::enter();
         self.memory_store("main")
             .invalidate(
                 Invalidate {
@@ -323,6 +327,7 @@ impl Fx {
 
     /// Confirm `id` as its owner at `at`, which writes a new version.
     pub fn confirm(&mut self, id: &str, owner: &str, at: i64) {
+        let _blocking = umbel_store::blocking::enter();
         let hash = self.record(id).content_hash.as_str().to_owned();
         self.memory_store("main")
             .confirm(
@@ -343,6 +348,7 @@ impl Fx {
 
     /// Forget `id` as its owner.
     pub fn forget(&mut self, id: &str, owner: &str) {
+        let _blocking = umbel_store::blocking::enter();
         self.memory_store("main")
             .forget(Forget {
                 owner: owner.to_owned(),
@@ -357,6 +363,7 @@ impl Fx {
 
     /// Put a document `id` into `main`'s document store, readable by the space, then reopen.
     pub fn document(&mut self, id: &str) {
+        let _blocking = umbel_store::blocking::enter();
         {
             let store = SqliteStore::open(&self.space_dir("main"), "main", StoreOptions::default())
                 .unwrap();
@@ -370,6 +377,7 @@ impl Fx {
 
     /// A raw record of the curator's namespace in `main`, as the store holds it.
     pub fn curator_record(&self, kind: &str, id: &str) -> Option<umbel_store::Record> {
+        let _blocking = umbel_store::blocking::enter();
         let store =
             SqliteStore::open(&self.space_dir("main"), "main", StoreOptions::default()).unwrap();
         store.get_record("curator", kind, id, &everyone()).unwrap()
@@ -378,6 +386,7 @@ impl Fx {
     /// Put a curator record straight into its namespace, as a run of step 5 or a library embedder
     /// (D14) writes one, then reopen.
     pub fn put_curator_record(&mut self, kind: &str, id: &str, body: Value, access: &[&str]) {
+        let _blocking = umbel_store::blocking::enter();
         {
             let store = SqliteStore::open(&self.space_dir("main"), "main", StoreOptions::default())
                 .unwrap();
@@ -571,11 +580,13 @@ impl Fx {
     }
 
     fn document_store(&self) -> SqliteStore {
+        let _blocking = umbel_store::blocking::enter();
         SqliteStore::open(&self.space_dir("main"), "main", StoreOptions::default()).unwrap()
     }
 
     /// Every proposal stub the stand-in knowledge plugin holds in `main`, by id.
     pub fn stubs(&self) -> Vec<Value> {
+        let _blocking = umbel_store::blocking::enter();
         let store = self.document_store();
         let mut out = Vec::new();
         let mut after: Option<String> = None;
@@ -645,6 +656,7 @@ impl Fx {
 
     /// Every curator record of `kind` in `main`.
     pub fn curator_records(&self, kind: &str) -> Vec<umbel_store::Record> {
+        let _blocking = umbel_store::blocking::enter();
         let store = self.document_store();
         store
             .list_records("curator", kind, None, 500, &everyone())
@@ -660,6 +672,7 @@ impl Fx {
         body: &str,
         edit: impl FnOnce(&mut umbel_store::DocumentWrite),
     ) {
+        let _blocking = umbel_store::blocking::enter();
         {
             let store = self.document_store();
             let mut write = samples::document(id, &["space"], body, "seed");
@@ -674,6 +687,7 @@ impl Fx {
     /// The raw bytes of every file of `main`'s document store (the database, its write-ahead log
     /// and shared memory), as lossy text.
     pub fn store_bytes(&self) -> String {
+        let _blocking = umbel_store::blocking::enter();
         let mut text = String::new();
         let dir = self
             .document_store()
@@ -696,6 +710,7 @@ impl Fx {
 /// Put a curator record of `main` straight into the store under `dir`, with no host: what another
 /// process (a second run) or a library embedder (D14) writes.
 pub fn put_record_at(dir: &Path, kind: &str, id: &str, body: Value) {
+    let _blocking = umbel_store::blocking::enter();
     let store = SqliteStore::open(
         &dir.join("state/spaces/main"),
         "main",

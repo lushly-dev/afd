@@ -36,7 +36,8 @@ pub mod conformance;
 pub use access::{AccessSet, MAX_READER_TOKENS, ReaderFilter, validate_token};
 pub use admin::{
     CheckFinding, CheckReport, CheckSeverity, FreezeMark, IndexShow, KeyAdmin, KeyEpochStatus,
-    MemoryShow, RetiredMark, RotateStepResult, SpaceCounts, SpaceShow, SpaceSnapshot, StoreAdmin,
+    MemoryChangeTrace, MemoryShow, RetiredMark, RotateStepResult, SpaceCounts, SpaceShow,
+    SpaceSnapshot, StoreAdmin,
 };
 pub use archive::{
     ARCHIVE_VERSION, ArchiveFileEntry, ArchiveHeads, ArchiveItem, ArchiveManifest,

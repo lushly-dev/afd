@@ -156,6 +156,12 @@ pub enum ArchiveItem {
         sensitivity: String,
         /// Sorted flags.
         flags: Vec<String>,
+        /// The person's mark that they own the document's content (`doc_own`), if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<Value>,
+        /// The content hash the host held to the document's file on disk (`doc_held`), if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<String>,
     },
     /// A plugin record (`records.jsonl`, plaintext).
     #[serde(rename_all = "camelCase")]
@@ -172,6 +178,11 @@ pub enum ArchiveItem {
         body: Value,
         /// Provenance envelope as stored.
         envelope: Value,
+        /// The record lane's own state, when the record has a lane row: its declaration, first
+        /// revision and time, scan flags, affirmation, evidence, vectors and decisions. Terms,
+        /// keys and quota charges are derived again from the declaration and the body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standing: Option<Value>,
     },
     /// One change log entry (`changes.jsonl`, in revision order).
     #[serde(rename_all = "camelCase")]
@@ -190,6 +201,9 @@ pub enum ArchiveItem {
         trace_id: Option<String>,
         /// UTC timestamp to the millisecond.
         at: String,
+        /// Access tokens the target held when this change was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access: Option<Vec<String>>,
     },
     /// One origin document's graph contribution (`graph.jsonl`).
     #[serde(rename_all = "camelCase")]
@@ -244,6 +258,49 @@ pub enum ArchiveItem {
         trace_id: Option<String>,
         /// UTC timestamp to the millisecond.
         at: String,
+        /// Access tokens the memory record held when this change was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        access: Option<Vec<String>>,
+        /// Owner charged for quota accounting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<String>,
+        /// Optional agent principal charged for quota accounting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        /// Bytes charged by this change for quota accounting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+    },
+    /// A capture key prefix a forget erased for its owner (`memory.jsonl`), so a restored store
+    /// refuses to capture it again as the source does.
+    #[serde(rename_all = "camelCase")]
+    MemoryErasure {
+        /// The owner the prefix was erased for.
+        owner: String,
+        /// The erased capture key prefix.
+        key_prefix: String,
+        /// UTC timestamp to the millisecond.
+        erased_at: String,
+        /// The erasing call's trace id.
+        #[serde(deserialize_with = "validate::deserialize_required_nullable")]
+        trace_id: Option<String>,
+    },
+    /// One memory write's idempotency receipt (`memory.jsonl`), so a retried write after a
+    /// restore answers what it answered before.
+    #[serde(rename_all = "camelCase")]
+    MemoryReceipt {
+        /// The writing owner.
+        owner: String,
+        /// The write's authority.
+        authority: String,
+        /// The idempotency key.
+        key: String,
+        /// The memory revision the write took.
+        rev: Rev,
+        /// UTC timestamp to the millisecond.
+        at: String,
+        /// The receipt as stored, JSON text.
+        receipt: String,
     },
 }
 
@@ -256,7 +313,9 @@ impl ArchiveItem {
             Self::Record { .. } => "records.jsonl",
             Self::Change { .. } => "changes.jsonl",
             Self::Graph { .. } => "graph.jsonl",
-            Self::Memory { .. } => "memory.jsonl",
+            Self::Memory { .. } | Self::MemoryErasure { .. } | Self::MemoryReceipt { .. } => {
+                "memory.jsonl"
+            }
             Self::MemoryKey { .. } => "memory-keys.jsonl",
             Self::MemoryChange { .. } => "memory-changes.jsonl",
         }
@@ -266,7 +325,8 @@ impl ArchiveItem {
     ///
     /// Order: documents by `id`, records by `(ns, record_kind, id)`, changes by `rev`,
     /// graph by `origin`, memory by `(id, version)`, memory keys by `id`, memory changes by `rev`,
-    /// every string compared by UTF-8 bytes.
+    /// capture erasures by `(owner, key_prefix)`, receipts by `(owner, authority, key)`, every
+    /// string compared by UTF-8 bytes.
     #[must_use]
     pub fn sort_key(&self) -> (u8, String, String, String, u64) {
         match self {
@@ -290,6 +350,15 @@ impl ArchiveItem {
             Self::MemoryChange { rev, .. } => {
                 (6, String::new(), String::new(), String::new(), *rev)
             }
+            Self::MemoryErasure {
+                owner, key_prefix, ..
+            } => (7, owner.clone(), key_prefix.clone(), String::new(), 0),
+            Self::MemoryReceipt {
+                owner,
+                authority,
+                key,
+                ..
+            } => (8, owner.clone(), authority.clone(), key.clone(), 0),
         }
     }
 
@@ -502,6 +571,8 @@ mod tests {
                 access: vec!["space".into()],
                 sensitivity: "internal".into(),
                 flags: vec![],
+                own: None,
+                held: None,
             },
             ArchiveItem::Record {
                 ns: "p1".into(),
@@ -510,6 +581,7 @@ mod tests {
                 rev: 2,
                 body: json!({"ok": true}),
                 envelope: json!({"version": 3}),
+                standing: None,
             },
             ArchiveItem::Change {
                 rev: 1,
@@ -518,6 +590,7 @@ mod tests {
                 content_hash: Some(ContentHash::of(b"hi").as_str().into()),
                 trace_id: None,
                 at: "2026-11-29T12:00:00.000Z".into(),
+                access: Some(vec!["space".into()]),
             },
             ArchiveItem::Graph {
                 origin: "notes/a.md".into(),
@@ -546,6 +619,10 @@ mod tests {
                 record_version: 1,
                 trace_id: None,
                 at: "2026-11-29T12:00:00.000Z".into(),
+                access: Some(vec!["space".into()]),
+                owner: Some("human:ada".into()),
+                agent: None,
+                bytes: Some(12),
             },
         ];
         let kinds: Vec<&str> = items
@@ -585,6 +662,8 @@ mod tests {
             access: vec!["space".into()],
             sensitivity: "internal".into(),
             flags: vec![],
+            own: None,
+            held: None,
         };
         let mem1 = ArchiveItem::Memory {
             id: "mem-000000000000000000000001".into(),

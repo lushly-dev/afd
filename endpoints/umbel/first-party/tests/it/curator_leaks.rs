@@ -121,6 +121,7 @@ fn fact(n: u64, space: &str, owner: &str, access: &[&str], text: &str) -> Vec<Me
 }
 
 fn memory(dir: &std::path::Path, space: &str) -> SqliteMemoryStore {
+    let _blocking = umbel_store::blocking::enter();
     SqliteMemoryStore::open(
         &dir.join(format!("state/spaces/{space}")),
         space,
@@ -131,6 +132,7 @@ fn memory(dir: &std::path::Path, space: &str) -> SqliteMemoryStore {
 }
 
 fn documents(dir: &std::path::Path, space: &str) -> SqliteStore {
+    let _blocking = umbel_store::blocking::enter();
     SqliteStore::open(
         &dir.join(format!("state/spaces/{space}")),
         space,

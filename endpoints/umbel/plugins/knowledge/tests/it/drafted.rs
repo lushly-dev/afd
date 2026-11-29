@@ -37,6 +37,7 @@ async fn hash_of(fx: &Fx, doc: &str) -> String {
 
 /// Every stored proposal record's body in `main`.
 fn stored(fx: &Fx) -> Vec<Value> {
+    let _blocking = umbel_store::blocking::enter();
     use umbel_store::{DocumentStore, ReaderFilter};
     records::store(fx, "main")
         .list_records(
@@ -655,10 +656,11 @@ async fn a_drafted_document_is_agent_inferred_and_its_runner_is_not_its_author()
     assert_eq!(body["decision"]["channel"], "terminal");
     assert_eq!(body["decision"]["principal"], "human:local");
     use umbel_store::{DocumentStore, ReaderFilter};
-    let document = records::store(&fx, "main")
-        .get_document("handbook/runbook", &ReaderFilter::derivation())
-        .unwrap()
-        .unwrap();
+    let document = umbel_store::blocking::in_blocking(|| {
+        records::store(&fx, "main").get_document("handbook/runbook", &ReaderFilter::derivation())
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(
         serde_json::to_value(document.write.envelope.origin).unwrap(),
         "agent-inferred"
