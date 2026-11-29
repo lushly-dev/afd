@@ -42,6 +42,39 @@ The proposal lists six under "For the owner to decide". Each has its own line he
 
 ## Findings
 
+### 2026-11-29: what the gates missed while phase 2 was built
+
+- Two changes that each passed every gate broke the proof together, and no pull request's or
+  merge group's checks turned red.
+  #3252 handed Botcore's failing-test reader a log file in the system's temporary folder, and
+  #3235 then confined the reader's `--file` to the call's target. From then on every real `prove`
+  whose check failed, which is every proof worth recording, stopped with "the failing-test reader
+  gave no answer" and recorded nothing (#3260). `ci.yml`'s TypeScript job had no `uv`, so the
+  tests that call Botcore were skipped there and not failed. A session's local `pnpm verify` on a
+  machine with `uv` found it. #3263 gives the reader the log on standard input, installs `uv` in
+  `ci.yml` and sets `AFD_REQUIRE_TOOLS=1`, under which a missing `uv` or `cargo` fails those tests;
+  the release workflow still skips them, since adding a tool there would put another action in jobs
+  that can mint the npm token.
+- The first review of #3263 (GPT-6.2 Astra high) found that on Node 22, the oldest in the daily
+  matrix, a failing proof read as `passed-without-the-change`. It was one of three causes of the
+  daily run's Node 22 failure that day (run 46283871560), beside tests in `packages/testing` and
+  `defect-sweep.test.mjs`. The proof's test step now forces the spec reporter, and its tests pass
+  on Node 22 and 26.
+- Specimen's `pack-generated` tests timed out at 30 seconds under machine load (#3208, at load
+  averages of about 60 and about 216) and failed the pre-push run of branches that do not touch
+  Specimen. With timeouts elsewhere under the same load (35 to 228) and then #3260, they held
+  back #3270 and #3269. #3257 makes the verdict test reuse the generator's answer (6 to 14
+  seconds down to about 0.1) and gives the tests that may generate the corpus 180 seconds, three
+  times the slowest run measured, with the measurements beside it.
+- Every phase 2 pull request's independent review found defects that its author's tests had
+  passed, and on #3211 the two providers' findings did not overlap at all. #3333 is the first
+  pull request whose findings' proofs came out `failed-as-expected`, two of its fixes' tests on
+  the trees its reviewers read; the findings' proofs before it had all been `could-not-replay`.
+- What these show for later phases: a test that skips where a tool is missing reads as passing
+  (phase 3's labels need a `skipped` that is not a pass); two changes can each be proven and
+  still conflict, which only a run on their merged tree sees; and a check that fails under load
+  costs other sessions' time, which a check's row should show beside its catches.
+
 ### 2026-11-25: multi-unit area counting and records-vs-source on 17 to 23 Nov (#2551)
 
 - With records excluded from unit attribution and `last_edit`, and each commit counted in every
