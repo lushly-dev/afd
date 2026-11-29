@@ -101,13 +101,62 @@ describe('PNG frames', () => {
 			expect(decodePng(png(2, 2, 0, rows, filter)).data, `filter ${filter}`).toEqual(expected);
 	});
 
+	it('undoes each row filter with several bytes a pixel, wrapping at 256 (#1069)', () => {
+		// Filter by hand with the encoder's own formulas, so the decoder is checked against them.
+		const filtered = (rows: number[][], filter: number, bpp: number) =>
+			rows.map((row, y) =>
+				row.map((value, x) => {
+					const left = x >= bpp ? (row[x - bpp] as number) : 0;
+					const up = y > 0 ? ((rows[y - 1] as number[])[x] as number) : 0;
+					const corner = y > 0 && x >= bpp ? ((rows[y - 1] as number[])[x - bpp] as number) : 0;
+					const estimate = left + up - corner;
+					const [a, b, c] = [estimate - left, estimate - up, estimate - corner].map(Math.abs);
+					const paeth =
+						(a as number) <= (b as number) && (a as number) <= (c as number)
+							? left
+							: (b as number) <= (c as number)
+								? up
+								: corner;
+					const predicted = [0, left, up, (left + up) >> 1, paeth][filter] as number;
+					return (value - predicted + 256) & 0xff;
+				})
+			);
+		const bytes = (count: number, seed: number) =>
+			Array.from({ length: count }, (_, index) => (index * 97 + seed * 31 + 200) & 0xff);
+		for (const [type, bpp] of [
+			[0, 1],
+			[2, 3],
+			[4, 2],
+			[6, 4],
+		] as const) {
+			const rows = [bytes(3 * bpp, 1), bytes(3 * bpp, 2), bytes(3 * bpp, 3)];
+			const expected = decodePng(png(3, 3, type, rows)).data;
+			for (const filter of [1, 2, 3, 4])
+				expect(
+					decodePng(png(3, 3, type, filtered(rows, filter, bpp), filter)).data,
+					`type ${type}, filter ${filter}`
+				).toEqual(expected);
+		}
+		// Paeth picks the corner when left and above sit either side of it: 10 and 200 about 100.
+		const corner = [
+			[100, 200],
+			[10, 57],
+		];
+		expect(decodePng(png(2, 2, 0, filtered(corner, 4, 1), 4)).data).toEqual(
+			decodePng(png(2, 2, 0, corner)).data
+		);
+		expect(filtered(corner, 4, 1)[1]?.[1]).toBe((57 - 100 + 256) & 0xff);
+	});
+
 	it('refuses what it cannot read', () => {
 		expect(() => decodePng(new Uint8Array([1, 2, 3]))).toThrow('Not a PNG');
 		const sixteen = png(1, 1, 0, [[0, 0]]);
 		sixteen[24] = 16;
 		expect(() => decodePng(sixteen)).toThrow('bit depth 16');
 		expect(() => decodePng(png(1, 1, 0, [[1]], 7))).toThrow('unknown filter');
+		expect(() => decodePng(png(2, 2, 6, [[1, 2, 3, 4, 5, 6, 7, 8]]))).toThrow('truncated');
 		expect(() => decodePng(png(1, 1, 3, [[4]], 0, [['PLTE', [0, 0, 0]]]))).toThrow('palette');
+		expect(() => decodePng(png(1, 1, 3, [[0]]))).toThrow('palette');
 	});
 
 	it('counts the share of pixels that differ, and a different size as all of them', () => {

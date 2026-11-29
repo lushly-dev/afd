@@ -52,48 +52,75 @@ export function decodePng(bytes: Uint8Array): Pixels {
 	const raw = inflateSync(Buffer.concat(compressed));
 	if (raw.length < (stride + 1) * height) throw new Error('PNG image data is truncated');
 	const rows = new Uint8Array(stride * height);
+	// A themes run decodes two full-page frames a case on the bench's one thread, so these loops
+	// allocate nothing per byte or pixel (#1069).
 	for (let y = 0; y < height; y++) {
 		const filter = raw[y * (stride + 1)];
 		const source = y * (stride + 1) + 1;
 		const target = y * stride;
-		for (let x = 0; x < stride; x++) {
-			const left = x >= channels ? (rows[target + x - channels] as number) : 0;
-			const up = y > 0 ? (rows[target - stride + x] as number) : 0;
-			const corner = y > 0 && x >= channels ? (rows[target - stride + x - channels] as number) : 0;
-			const value = raw[source + x] as number;
-			let predicted = 0;
-			if (filter === 1) predicted = left;
-			else if (filter === 2) predicted = up;
-			else if (filter === 3) predicted = (left + up) >> 1;
-			else if (filter === 4) {
+		const above = target - stride;
+		if (filter === 0) rows.set(raw.subarray(source, source + stride), target);
+		else if (filter === 1)
+			for (let x = 0; x < stride; x++)
+				rows[target + x] =
+					((raw[source + x] as number) +
+						(x >= channels ? (rows[target + x - channels] as number) : 0)) &
+					0xff;
+		else if (filter === 2)
+			for (let x = 0; x < stride; x++)
+				rows[target + x] =
+					((raw[source + x] as number) + (y > 0 ? (rows[above + x] as number) : 0)) & 0xff;
+		else if (filter === 3)
+			for (let x = 0; x < stride; x++) {
+				const left = x >= channels ? (rows[target + x - channels] as number) : 0;
+				const up = y > 0 ? (rows[above + x] as number) : 0;
+				rows[target + x] = ((raw[source + x] as number) + ((left + up) >> 1)) & 0xff;
+			}
+		else if (filter === 4)
+			for (let x = 0; x < stride; x++) {
+				const left = x >= channels ? (rows[target + x - channels] as number) : 0;
+				const up = y > 0 ? (rows[above + x] as number) : 0;
+				const corner = y > 0 && x >= channels ? (rows[above + x - channels] as number) : 0;
 				const estimate = left + up - corner;
-				const [a, b, c] = [
-					Math.abs(estimate - left),
-					Math.abs(estimate - up),
-					Math.abs(estimate - corner),
-				];
-				predicted = a <= b && a <= c ? left : b <= c ? up : corner;
-			} else if (filter !== 0) throw new Error(`PNG row ${y} has unknown filter ${filter}`);
-			rows[target + x] = (value + predicted) & 0xff;
-		}
+				const a = Math.abs(estimate - left);
+				const b = Math.abs(estimate - up);
+				const c = Math.abs(estimate - corner);
+				const predicted = a <= b && a <= c ? left : b <= c ? up : corner;
+				rows[target + x] = ((raw[source + x] as number) + predicted) & 0xff;
+			}
+		else throw new Error(`PNG row ${y} has unknown filter ${filter}`);
 	}
-	const data = new Uint8Array(width * height * 4);
-	for (let pixel = 0; pixel < width * height; pixel++) {
-		const at = pixel * channels;
-		const out = pixel * 4;
-		const first = rows[at] as number;
-		if (type === 0 || type === 4) {
-			data.set([first, first, first, type === 4 ? (rows[at + 1] as number) : 255], out);
-		} else if (type === 3) {
-			if (!palette || first * 3 + 2 >= palette.length)
-				throw new Error('PNG palette index out of range');
-			data.set(palette.subarray(first * 3, first * 3 + 3), out);
-			data[out + 3] = transparency?.[first] ?? 255;
-		} else {
-			data.set(rows.subarray(at, at + 3), out);
-			data[out + 3] = type === 6 ? (rows[at + 3] as number) : 255;
+	if (type === 6) return { width, height, data: rows };
+	const pixels = width * height;
+	const data = new Uint8Array(pixels * 4);
+	if (type === 3) {
+		if (!palette) throw new Error('PNG palette index out of range');
+		for (let pixel = 0; pixel < pixels; pixel++) {
+			const index = rows[pixel] as number;
+			if (index * 3 + 2 >= palette.length) throw new Error('PNG palette index out of range');
+			const out = pixel * 4;
+			data[out] = palette[index * 3] as number;
+			data[out + 1] = palette[index * 3 + 1] as number;
+			data[out + 2] = palette[index * 3 + 2] as number;
+			data[out + 3] = transparency?.[index] ?? 255;
 		}
-	}
+	} else
+		for (let pixel = 0; pixel < pixels; pixel++) {
+			const at = pixel * channels;
+			const out = pixel * 4;
+			if (type === 2) {
+				data[out] = rows[at] as number;
+				data[out + 1] = rows[at + 1] as number;
+				data[out + 2] = rows[at + 2] as number;
+				data[out + 3] = 255;
+			} else {
+				const grey = rows[at] as number;
+				data[out] = grey;
+				data[out + 1] = grey;
+				data[out + 2] = grey;
+				data[out + 3] = type === 4 ? (rows[at + 1] as number) : 255;
+			}
+		}
 	return { width, height, data };
 }
 
