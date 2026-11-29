@@ -6,9 +6,33 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { ProjectV1, WorkspaceAppV1 } from './scope/records.js';
+import type { AutonomyRowV1 } from './settings/autonomy-rules.js';
+import type { StoredSettingV1 } from './settings/setting-rules.js';
+import type { SettingRowV1 } from './settings/types.js';
 
-/** Run on the hosted server from a browser, in a hosted provider deployment (6.1). */
+/** Prefix and id patterns for server-owned confirmations (`sntf_`) vs browser-local notices (`ntf_`) (phase 5, 10.1). */
+export const SERVER_NOTIFICATION_PREFIX = 'sntf_';
+export const SERVER_NOTIFICATION_ID = /^sntf_[a-z0-9]{16}$/;
+export const ANY_NOTIFICATION_ID = /^s?ntf_[a-z0-9]{16}$/;
+
+/** The eleven phase 6 step 5 / #2781 writes routed unconditionally before step 16 (phase 5, 10.1.7). */
+export const ROUTED_WRITES_V1: readonly string[] = Object.freeze([
+	'project-create',
+	'project-update',
+	'project-archive',
+	'project-restore',
+	'workspace-app-set',
+	'agent-member-add',
+	'agent-member-update',
+	'agent-member-remove',
+	'agent-member-confirm',
+	'agent-member-decline',
+	'agent-member-withdraw',
+]);
+
+/** Run on the hosted server from a browser, in a hosted provider deployment (phase 6, 6.1; phase 5, 10.1). */
 export const SERVER_COMMANDS = Object.freeze([
 	'project-create',
 	'project-update',
@@ -22,14 +46,72 @@ export const SERVER_COMMANDS = Object.freeze([
 	'agent-member-decline',
 	'agent-member-withdraw',
 	'trust-record-snapshot',
+	'trust-record-migrate',
+	'autonomy-set',
+	'experiment-enable',
+	'experiment-disable',
+	'setting-set',
+	'setting-reset',
+	'notification-act',
+	'notification-read',
+	'notification-archive',
 ] as const);
 
 export type ServerCommandV1 = (typeof SERVER_COMMANDS)[number];
 
-/** The routed writes: every server command but the snapshot, which only the transport and the copy's refresh read. */
+/** The routed writes: every server command but the two transport-only commands (`snapshot` and `migrate`). */
 export const ROUTED_WRITES: readonly string[] = Object.freeze(
-	SERVER_COMMANDS.filter((name) => name !== 'trust-record-snapshot')
+	SERVER_COMMANDS.filter(
+		(name) => name !== 'trust-record-snapshot' && name !== 'trust-record-migrate'
+	)
 );
+
+const ALWAYS_ROUTED: ReadonlySet<string> = new Set([
+	...ROUTED_WRITES_V1,
+	'autonomy-set',
+	'experiment-enable',
+	'experiment-disable',
+]);
+
+/**
+ * Whether a browser call to `command` with `input` routes to the hosted server in a hosted `provider` deployment
+ * (phase 5 specification, 10.1.1). Transport-only commands (`trust-record-snapshot`, `trust-record-migrate`) return
+ * false here; see {@link isServerCommandCall} for what `/loam/kernel/call` admits.
+ */
+export function isServerRoutedCall(command: string, input?: unknown): boolean {
+	if (ALWAYS_ROUTED.has(command)) return true;
+	if (command === 'setting-set' || command === 'setting-reset') {
+		const level =
+			typeof input === 'object' && input !== null
+				? (input as { level?: unknown }).level
+				: undefined;
+		return level === 'workspace' || level === 'project';
+	}
+	if (
+		command === 'notification-act' ||
+		command === 'notification-read' ||
+		command === 'notification-archive'
+	) {
+		const id =
+			typeof input === 'object' && input !== null
+				? (input as { notification?: unknown }).notification
+				: undefined;
+		return typeof id === 'string' && SERVER_NOTIFICATION_ID.test(id);
+	}
+	return false;
+}
+
+/**
+ * Whether `/loam/kernel/call` serves `(command, input)` (phase 5 specification, 10.1.1): the two transport-only commands
+ * plus every routed write whose input matches the routing rule. Any other pair is refused `404 SERVER_COMMAND_NOT_SERVED`.
+ */
+export function isServerCommandCall(command: string, input?: unknown): boolean {
+	return (
+		command === 'trust-record-snapshot' ||
+		command === 'trust-record-migrate' ||
+		isServerRoutedCall(command, input)
+	);
+}
 
 /** One agent member as `agent-member-list` answers it, filtered for the caller (phase 3 specification, 8.2). */
 export interface TrustRecordAgentV1 {
@@ -40,7 +122,14 @@ export interface TrustRecordAgentV1 {
 	[field: string]: unknown;
 }
 
-/** What `trust-record-snapshot` answers (6.1): what the session's person sees of the server's trust records. */
+/** One row of the `experiment-enablement` table for a workspace (phase 4, 5.2; phase 5, 10.1.2). */
+export interface WorkspaceExperimentRecordV1 {
+	id: string;
+	workspace: string;
+	[field: string]: unknown;
+}
+
+/** What `trust-record-snapshot` answers (6.1, 10.1.2): what the session's person sees of the server's trust records. */
 export interface TrustRecordSnapshotV1 {
 	/** SHA-256 of this snapshot's canonical JSON, without this field: a digest of what this person sees, never a global counter. */
 	generation: string;
@@ -49,17 +138,44 @@ export interface TrustRecordSnapshotV1 {
 	workspaceApps: WorkspaceAppV1[];
 	/** Filtered for the caller, as phase 3's 8.2; installed and connected. */
 	agents: TrustRecordAgentV1[];
+	/** Workspace- and enterable-project-level rows of `setting` for this workspace (phase 5, 10.1.2). */
+	settings?: SettingRowV1[];
+	/** Workspace-level `experiment-enablement` rows (enablements, removals, declared) for this workspace. */
+	workspaceExperiments?: WorkspaceExperimentRecordV1[];
+	/** Logical `AutonomyRowV1` rows for this workspace (workspace rows and enterable project rows). */
+	autonomy?: AutonomyRowV1[];
+	/** The caller's own `loam.autonomy.cap` entry, or null when unset. */
+	personCap?: StoredSettingV1 | null;
+	/** The caller's own `<workspace>/loam.experiments` entries, excluding browser-local `'~told'`. */
+	personExperiments?: Record<string, StoredSettingV1>;
+	/** The caller's own `sntf_*` confirmation rows for enterable scopes, stripped of `KERNEL_ONLY_FIELDS`. */
+	confirmations?: NotificationV1[];
+}
+
+/** What `trust-record-migrate` accepts (phase 5, 10.1.3): browser-local cap and experiment entries to copy once. */
+export interface TrustRecordMigrateInputV1 {
+	cap?: StoredSettingV1;
+	experiments?: Record<string, StoredSettingV1>;
+}
+
+/** What `trust-record-migrate` answers (phase 5, 10.1.3). */
+export interface TrustRecordMigrateResultV1 {
+	migratedCap: boolean;
+	migratedExperiments: string[];
+	skippedExperiments: string[];
 }
 
 /** Why the copy is settled (6.3). */
 export type TrustRecordSettleReasonV1 = 'boot' | 'call' | 'refresh' | 'session';
 
-/** `trust-record-settle`'s input (6.3): journaled as data, so a replay re-runs it. */
+/** `trust-record-settle`'s input (6.3, 10.1.3): journaled as data, so a replay re-runs it. */
 export interface TrustRecordSettleInputV1 {
 	reason: TrustRecordSettleReasonV1;
 	snapshot: TrustRecordSnapshotV1;
 	/** A snapshot refused for its size, by its size: `snapshot` is then empty, so the journal keeps the entry whole. */
 	oversized?: number;
+	/** Person whose one-time browser-local migration completed; written as `loam.trust-records-migrated~<person>` atomically. */
+	migratedPerson?: string;
 }
 
 /** The largest snapshot the copy takes, as JSON (6.3): a larger one is `TRUST_RECORDS_TOO_LARGE`. */

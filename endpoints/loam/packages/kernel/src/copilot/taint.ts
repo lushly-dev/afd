@@ -396,7 +396,11 @@ export function createTaint(deps: TaintDeps): Taint {
 			taken.set(key, labels);
 			if (taken.size > 256) taken.delete(taken.keys().next().value as string);
 			// A run a person confirmed: its outcome keeps the labels it ran with, nested calls included (5.1, 6.2).
-			if (call.confirmation?.startsWith('ntf_') && result.success !== undefined) {
+			if (
+				call.confirmation !== undefined &&
+				(call.confirmation.startsWith('ntf_') || call.confirmation.startsWith('sntf_')) &&
+				result.success !== undefined
+			) {
 				const person = deps.personOf(context);
 				if (person !== undefined) {
 					const row: OutcomeLabelsV1 = {

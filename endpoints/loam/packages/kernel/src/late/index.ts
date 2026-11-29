@@ -44,7 +44,6 @@ import { createOverlayCommands, openerOf, ownerTitle } from '../overlays/command
 import { AGENT_PUSH_RATE, APP_PUSH_RATE, createPushRate } from '../overlays/push-rate.js';
 import { createPaletteIndex } from '../palette-index.js';
 import { type AccessActorV1, decideAccess, personKey, personOf } from '../scope/access.js';
-import { MCP_CONTEXT_FIELDS } from '../scope/field.js';
 import { archivedRefusal, canOpen, setMain, writeThrough } from '../scope/main-state.js';
 import { type LateScope, sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
@@ -106,6 +105,7 @@ import {
 } from './copilot-wiring.js';
 import { createJournalWrappers, type JournalWrappers } from './journal-wrappers.js';
 import { createLocalWorkspaceCommands } from './local-workspace-commands.js';
+import { buildMcpOptions } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
@@ -173,11 +173,13 @@ export type LateCommandDeps = ShellCommandDeps &
 		paletteCommands?(): Array<{ name: string; inputSchema?: unknown }>;
 		/** The kernel's `execute`, past the queue: a top-level call journaled as its own (phase 4's 7.1, 7.2). */
 		runNow?(
-			iface: 'palette' | 'agent' | 'apps',
+			iface: 'palette' | 'agent' | 'apps' | 'mcp',
 			name: string,
 			input: unknown,
 			fields: Record<string | symbol, unknown>
 		): Promise<CommandResult>;
+		/** Server-only hook for confirmed MCP runs (`notification-act` on `sntf_*`, phase 5, 10.1.5). */
+		runConfirmed?: import('../kernel.js').RunConfirmedHook;
 		/**
 		 * Whether the kernel is disposed, perhaps before the late load installed its hook: what it makes after stops at
 		 * once (step 7's fifth round, 1).
@@ -203,33 +205,8 @@ export type LateCommandDeps = ShellCommandDeps &
 
 export { PERSON_SESSION };
 
-/**
- * A page's own state, which a server's kernel would hold as one record set for every principal (9.5; step 7's
- * re-check): the layout, the appearance, the palette, the view-state records, the overlays and the status and
- * selection values. Not served over MCP by a principal-gated kernel, so no principal reads or builds on another's.
- */
-const PAGE_STATE_COMMANDS =
-	/^(layout-|appearance-|palette-|view-state-|overlay-|modal-|toast-|popover-|dialog-|prompt-|status-item-|app-selection-)/;
-
-/** The shell's inbox commands (phase 4 specification, 10.2), none served over MCP (its section 13). */
-const SHELL_NOTIFICATION_COMMANDS: ReadonlySet<string> = new Set(
-	SHELL_COMMAND_NAMES.filter((name) => name.startsWith('notification-'))
-);
-
 /** The signed-out commands as a set, the palette's filter on a signed-out `provider` page (2.1). */
 const SIGNED_OUT_SET: ReadonlySet<string> = new Set(SIGNED_OUT_COMMANDS);
-
-/** The overlays no MCP caller opens (phase 4 specification, 6.1): only a person, an app or the agent interface does. */
-const MCP_UNSERVED_OVERLAYS: ReadonlySet<string> = new Set([
-	'toast-show',
-	'popover-open',
-	'dialog-open',
-	'modal-open',
-	'prompt-open',
-	// Nor does an MCP caller close or list one (the review's R2): its `none` path has no overlay of its own.
-	'overlay-dismiss',
-	'overlay-list',
-]);
 
 /** JSON with object keys sorted at every level, as AFD's journal digests it: a turn's call's `inputDigest` (phase 5's 3.4). */
 const canonical = canonicalJson;
@@ -509,8 +486,8 @@ export async function createLateParts(
 	const lateScope = createLateScope({
 		...deps,
 		recorded: PROVIDER_COMMANDS,
-		recordedCall: (name, input) =>
-			agentMembers.recordedCall(name, input) || trust?.recorded(name) === true,
+		recordedCall: (name, input, context) =>
+			agentMembers.recordedCall(name, input) || trust?.recorded(name, input, context) === true,
 		session: () => sessions,
 		prepare: preparedUnlessRouted(() => trust, agentMembers.prepare),
 		documents,
@@ -615,11 +592,17 @@ export async function createLateParts(
 			'static')
 		: undefined;
 	/**
-	 * Section 13's hosted `provider` deployment, which refuses shared writes. Fails closed: a `provider` deployment whose
-	 * host is not known yet, or never will be, counts as hosted, since a provider is served by the hosted server (phase
-	 * 6's `DEPLOYMENT_DESKTOP_PROVIDER` and `DEPLOYMENT_PROVIDER_NEEDS_HOST`; the review's B2).
+	 * Section 13's hosted `provider` deployment refusal: true only in a browser without step 16's server routing
+	 * (P4-E17 tests without `serverCall`, or replay of pre-step-16 hosted journals). False on the server itself
+	 * (`deps.gated`) and in a live hosted browser with `serverCall` (phase 5, 10.1).
 	 */
-	const hosted = () => provider && (hostKind === undefined || hostKind === 'hosted');
+	const recordId = (person: string | undefined) =>
+		provider ? `loam.settings~${person ?? 'signed-out'}` : 'loam.settings';
+	const hosted = () =>
+		!deps.gated &&
+		provider &&
+		(hostKind === undefined || hostKind === 'hosted') &&
+		trust?.servesPhase4() !== true;
 	settings = createSettings({
 		store: deps.store,
 		scope: deps.scope,
@@ -628,7 +611,7 @@ export async function createLateParts(
 		provider,
 		person: shellPerson,
 		// `personalRecordId`'s shape in `provider` mode, held equal to it by a unit; `local` keeps one record (3.6).
-		recordId: (person) => (provider ? `loam.settings~${person ?? 'signed-out'}` : 'loam.settings'),
+		recordId,
 		hosted,
 		replaying: () => deps.internals?.replaying === true,
 		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
@@ -737,9 +720,9 @@ export async function createLateParts(
 		},
 		kit: { ...DOCUMENT_KIT, personKey },
 	});
-	/** The autonomy rows the apps no longer back, or back again, flagged by boot's journaled settle; never in a replay. */
+	/** The autonomy rows the apps no longer back, or back again, flagged by boot's journaled settle; never in a replay or hosted browser copy. */
 	const settleAutonomy = async (): Promise<void> => {
-		if (deps.internals?.replaying === true) return;
+		if (deps.internals?.replaying === true || trust?.servesPhase4() === true) return;
 		const changed = await autonomy.orphanChanges();
 		if (changed.orphaned.length > 0 || changed.restored.length > 0)
 			await deps.runBoot('autonomy-settle', changed);
@@ -751,14 +734,35 @@ export async function createLateParts(
 		applied: () => applied,
 		settingTarget: (target, context) => (settings as Settings).target(target, context),
 	});
-	/** The signed-in person's name, never an email; null for none, and the chrome says "for you" (6.6). */
-	const personLabel = (): string | null => {
+	/** The signed-in person's name, never an email; null for none, and the chrome says "for you" (6.6, 10.1.4). */
+	const personLabel = (context?: CommandContext): string | null => {
+		if (deps.gated) {
+			const actor = context?.actor as { kind?: unknown; label?: unknown } | undefined;
+			if (actor?.kind !== 'human') return null;
+			return typeof actor.label === 'string' &&
+				actor.label.trim() !== '' &&
+				!actor.label.includes('@')
+				? actor.label.trim()
+				: null;
+		}
 		const session = deps.auth.getSession();
 		if (!sessionActor(deps.auth, deps.clock) || session.status !== 'authenticated') return null;
 		const name = (session.user as { name?: unknown }).name;
 		return typeof name === 'string' && name.trim() !== '' && !name.includes('@')
 			? name.trim()
 			: null;
+	};
+	/** Path opener for overlays, inbox and confirmations; on a hosted server, MCP agents get isolated `mcp:<person>:<agentId>` buckets (10.1.5). */
+	const callOpener = (context: CommandContext) => {
+		if (deps.gated && context.interface === 'mcp' && context.actor?.kind === 'agent') {
+			const person = context.actor.onBehalfOf ?? 'local';
+			return {
+				kind: 'agent' as const,
+				owner: { kind: 'agent' as const, id: `agent:${context.actor.id}` },
+				bucket: `mcp:${person}:${context.actor.id}`,
+			};
+		}
+		return openerOf(context, isHumanGesture);
 	};
 	// The push rate (phase 4 specification, 6.1, 10.2): the agents' toasts and every source's notices, one object.
 	const pushRate = createPushRate();
@@ -808,7 +812,7 @@ export async function createLateParts(
 		provider,
 		allows: (actor, scope) => deps.scope.allows(actor, scope),
 		sourceOf(context) {
-			const opener = openerOf(context, isHumanGesture);
+			const opener = callOpener(context);
 			if (opener.kind === 'app')
 				return { kind: 'app', instance: opener.owner.id, bucket: `app:${opener.owner.id}` };
 			if (opener.kind === 'agent')
@@ -845,7 +849,7 @@ export async function createLateParts(
 		},
 		kit: { ...DOCUMENT_KIT, archivedRefusal, personKey },
 		answer: (row, answer, context) => confirmations.answer(row, answer, context),
-		bucketOf: (context) => bucketOf(openerOf(context, isHumanGesture)),
+		bucketOf: (context) => bucketOf(callOpener(context)),
 		...(deps.recordOrder ? { recordOrder: deps.recordOrder } : {}),
 	});
 	/** Whether an app is active, or owns the active tab (6.1). */
@@ -863,7 +867,11 @@ export async function createLateParts(
 			workspace: () => deps.scope.workspace.id,
 			provider,
 			overlays: deps.overlays,
-			openerOf: (context) => openerOf(context, isHumanGesture),
+			openerOf: callOpener,
+			idPrefix: deps.gated ? 'sntf' : 'ntf',
+			gated: deps.gated === true,
+			isMutation: deps.isMutation,
+			...(deps.runConfirmed ? { runConfirmed: deps.runConfirmed } : {}),
 			isActive: appActive,
 			askedFor: (command) => confirmPromptOf(command) ?? released.askedFor(command),
 			previewFor: released.previewFor,
@@ -925,7 +933,9 @@ export async function createLateParts(
 			chainOf: documentChainOf,
 			// The settled person, and only while the adapter reports the same one: a sign-in the shell is still settling (its
 			// membership read in flight) is no one's yet, so a confirmed run fails closed (step 6's sixth round, B1).
-			personNow: () => {
+			// On a principal-gated server, reads `context.actor` (its freshly minted principal, phase 5, 10.1.5).
+			personNow: (context) => {
+				if (deps.gated) return personKey(context?.actor as AccessActorV1);
 				const settled = shellPerson() ?? (provider ? undefined : 'local');
 				const adapter =
 					personKey(sessionActor(deps.auth, deps.clock)) ?? (provider ? undefined : 'local');
@@ -977,6 +987,9 @@ export async function createLateParts(
 	const settleExperiments = (postRefresh = false): Promise<void> => {
 		const run = settlingExperiments.then(async () => {
 			if (deps.internals?.replaying === true || !experiments || deps.disposed?.()) return;
+			// On a hosted browser, the server owns `experiment-enablement` and person experiments; never drop or
+			// rewrite them locally (phase 5, 10.1.3).
+			if (trust?.servesPhase4() === true && !postRefresh) return;
 			const changed = await experiments.settleChanges(
 				postRefresh ? { postRefresh: true } : undefined
 			);
@@ -1099,7 +1112,26 @@ export async function createLateParts(
 		notifications.toastShow(byName.get('toast-show') as ZodCommandDefinition)
 	);
 	appearance = byName.get('appearance-set');
-	const own = { agentMembers, shellPerson, lateScope, sha256, identityCommands, sessions };
+	const own = {
+		agentMembers,
+		shellPerson,
+		lateScope,
+		sha256,
+		identityCommands,
+		sessions,
+		settings: settings as Settings,
+		experiments: experiments as Experiments,
+		recordId,
+		personKey,
+		onConfirmationSettled: (
+			state: 'confirmed' | 'declined' | 'withdrawn' | 'expired',
+			row: import('@lushly-dev/loam-sdk').NotificationV1
+		) => {
+			if (row.kind === 'confirmation' && row.confirmation) {
+				return copilot.observe(state, row as unknown as Parameters<typeof copilot.observe>[1]);
+			}
+		},
+	};
 	trust = await wireTrustRecords(byName, deps, own);
 	// 8.1's precedence for kernel keybindings and overrides (8.3).
 	deps.keybindings?.setResolver(KEYBINDING_RESOLVER, {
@@ -1282,71 +1314,14 @@ export async function createLateParts(
 			}
 			return named;
 		},
-		mcpOptions: ({ commands, middleware }, listeners) => ({
-			// A server holds no active scope or person's session (3.3): the commands that move them are not served, nor the
-			// human commands only a person runs (3.4: "not served over MCP means left out of `mcpOptions().commands`").
-			commands: commands.filter(
-				(command) =>
-					!INTERNAL_COMMANDS.includes(command.name) &&
-					!PERSON_SESSION.includes(command.name) &&
-					!(deps.gated && PAGE_STATE_COMMANDS.test(command.name)) &&
-					!HUMAN_COMMANDS.includes(command.name) &&
-					!OWNER_COMMANDS.includes(command.name) &&
-					// The copilot's and agent packs' commands are not served on the hosted MCP surface (9.6).
-					command.category !== 'copilot' &&
-					command.category !== 'pack' &&
-					// Phase 4 serves none of its commands over MCP (its section 13, Q5).
-					command.category !== 'setting' &&
-					// The shell's inbox by name (the reviews' item 9): an app's own command of that category stays served.
-					!SHELL_NOTIFICATION_COMMANDS.has(command.name) &&
-					!command.name.startsWith('confirmation-') &&
-					!MCP_UNSERVED_OVERLAYS.has(command.name)
+		mcpOptions: (current, listeners) =>
+			buildMcpOptions(
+				deps,
+				current,
+				listeners,
+				{ human: HUMAN_COMMANDS, owner: OWNER_COMMANDS },
+				reportLate
 			),
-			// The server's chain alone (9.5): the page-event middleware reads the adapter's session, which a server's kernel
-			// holds none of.
-			middleware: deps.gated
-				? [...middleware]
-				: [
-						async (command, _input, context, next) => {
-							const trace = context.traceId as string;
-							// Before and after: a call that takes the page's actor out of a scope is heard too.
-							const before = deps.scope.allows(
-								sessionActor(deps.auth, deps.clock),
-								(context as { scope?: ScopeV1 }).scope ?? { workspace: deps.scope.workspace.id }
-							);
-							deps.scope.seen.set(trace, {});
-							const result = await next();
-							const seen = deps.scope.seen.get(trace);
-							deps.scope.seen.delete(trace);
-							// Only of a scope the page's actor may enter: of any other, the page has nothing to render.
-							if (
-								result.success &&
-								deps.isMutation(command) &&
-								(before ||
-									!seen?.scope ||
-									deps.scope.allows(sessionActor(deps.auth, deps.clock), seen.scope))
-							) {
-								const event = {
-									command,
-									interface: 'agent',
-									success: true,
-									mutation: true,
-									...seen,
-								} as const;
-								for (const listener of [...listeners]) {
-									try {
-										listener(event);
-									} catch (cause) {
-										reportLate(cause);
-									}
-								}
-							}
-							return result;
-						},
-						...middleware,
-					],
-			contextFields: MCP_CONTEXT_FIELDS,
-		}),
 		hidden: (apps) => new Set(apps.filter((app) => !app.available).map((app) => app.instance)),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
@@ -1388,16 +1363,20 @@ export async function createLateParts(
 				reportLate(cause);
 			}
 			// Autonomy rows no longer backed (or backed again): journaled only when changed (4.2).
+			// On a hosted browser, the server owns `autonomy` and settles it on `loam.sqlite` (phase 5, 10.1.2).
 			try {
-				const changed = replaying ? undefined : await autonomy.orphanChanges();
+				const changed =
+					replaying || trust?.servesPhase4() ? undefined : await autonomy.orphanChanges();
 				if (changed && (changed.orphaned.length > 0 || changed.restored.length > 0))
 					await run('autonomy-settle', changed);
 			} catch (cause) {
 				reportLate(cause);
 			}
 			// Removed/changed experiments settled before any enable can run (5.1, I6).
+			// On a hosted browser, skip before `trust.begin()` so pre-existing browser-local entries are migrated first (10.1.3).
 			try {
-				const changed = replaying ? undefined : await experiments?.settleChanges();
+				const changed =
+					replaying || trust?.servesPhase4() ? undefined : await experiments?.settleChanges();
 				if (changed) await run('experiment-settle', changed);
 			} catch (cause) {
 				reportLate(cause);
@@ -1407,9 +1386,10 @@ export async function createLateParts(
 				gatesPerson = shellPerson();
 				await experiments?.refresh();
 				await declare();
-				const held = replaying
-					? undefined
-					: await experiments?.settleChanges({ postRefresh: true });
+				const held =
+					replaying || trust?.servesPhase4()
+						? undefined
+						: await experiments?.settleChanges({ postRefresh: true });
 				if (held) await run('experiment-settle', held);
 			} catch (cause) {
 				reportLate(cause);

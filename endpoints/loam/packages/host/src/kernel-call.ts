@@ -15,11 +15,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import { membershipOf, type ServerKernel } from '@lushly-dev/loam-identity';
-import { SERVER_COMMANDS } from '@lushly-dev/loam-kernel';
+import { isServerCommandCall, SERVER_NOTIFICATION_ID } from '@lushly-dev/loam-kernel';
 import { INERT_POLICY } from './headers.js';
 import type { HostProvider } from './provider.js';
-
-const SERVED: ReadonlySet<string> = new Set(SERVER_COMMANDS);
 
 /** The person the shell made the call as (6.2, step 5's trust review): compared with the session's, never trusted alone. */
 export const PERSON_HEADER = 'loam-person';
@@ -187,8 +185,8 @@ export function createKernelCall(options: KernelCallOptions) {
 				'SESSION_CHANGED',
 				'The person signed in changed before this call ran'
 			);
-		// 4. The command and the workspace.
-		if (!SERVED.has(request.command))
+		// 4. The command (and input routing rule, phase 5 10.1.1) and the workspace.
+		if (!isServerCommandCall(request.command, request.input))
 			return refuse(outgoing, 404, 'SERVER_COMMAND_NOT_SERVED', 'This command is not served here');
 		if (request.scope.workspace !== workspace)
 			return refuse(
@@ -250,17 +248,70 @@ function withoutSeq(result: CommandResult): CommandResult {
 const SETTLE_MAX = 1000;
 
 /**
- * The provider's removal hook on the server kernel (phase 3's A4 and A8): the installed agent members the removed person
- * sponsors, not suspended yet, suspended by one `agent-member-settle` with `PROVIDER_HOOK_FIELDS`, journaled as the
- * removing person when known. None to suspend: nothing is run.
+ * The provider's removal hook on the server kernel (phase 3's A4 and A8, phase 5 10.1.8):
+ * 1. Retires every pending `sntf_*` confirmation belonging to the removed member so it can never be confirmed if they
+ *    later rejoin before expiry.
+ * 2. Suspends the installed agent members the removed person sponsors via `agent-member-settle` with
+ *    `PROVIDER_HOOK_FIELDS`, journaled as the removing person when known.
  */
 export function createRemovalHook(
 	kernel: ServerKernel,
 	store: {
 		list<T>(table: string): Promise<{ data: T[] }>;
+		batch(
+			operations: Array<{ method: 'DELETE' | 'PUT'; path: string; body?: unknown }>
+		): Promise<{ summary: { failed: number } }>;
 	}
 ) {
 	return async (event: { userId: string; removedBy?: string }): Promise<void> => {
+		const notifications = (
+			await store.list<{
+				id: string;
+				person?: string;
+				kind?: string;
+				confirmation?: { state?: string; answeredAt?: number; [key: string]: unknown };
+				claim?: string;
+				[key: string]: unknown;
+			}>('notification')
+		).data;
+		const now = Date.now();
+		const retireOps: Array<{ method: 'DELETE' | 'PUT'; path: string; body?: unknown }> = [];
+		for (const row of notifications) {
+			if (
+				typeof row.id === 'string' &&
+				SERVER_NOTIFICATION_ID.test(row.id) &&
+				row.person === event.userId &&
+				row.kind === 'confirmation' &&
+				row.confirmation?.state === 'pending'
+			) {
+				const { claim: _drop, ...rest } = row;
+				const at = `/notification/${encodeURIComponent(row.id)}`;
+				retireOps.push(
+					{ method: 'DELETE', path: at },
+					{
+						method: 'PUT',
+						path: at,
+						body: {
+							...rest,
+							confirmation: {
+								...row.confirmation,
+								state: 'declined',
+								answeredAt: now,
+							},
+						},
+					}
+				);
+			}
+		}
+		if (retireOps.length > 0) {
+			const { summary } = await store.batch(retireOps);
+			if (summary.failed > 0) {
+				throw new Error(
+					`Could not retire pending confirmations for removed member '${event.userId}'`
+				);
+			}
+		}
+
 		const rows = (
 			await store.list<{ id: string; sponsor: string; status: string; kind?: string }>(
 				'agent-member'

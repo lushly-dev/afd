@@ -1031,4 +1031,63 @@ describe("P6-E5: the re-check's fixes on the route", () => {
 			'SERVER_UNAVAILABLE',
 		]);
 	});
+
+	it('Phase 5 step 16 (P5-C3): honors tighter live messageBytes from loam.limits and never raises above limits.request_body_bytes', async () => {
+		let liveMessageBytes = 256;
+		const bounded = createRelay({
+			origin: ORIGIN,
+			workspace: WORKSPACE,
+			limits: { ...SERVER_LIMITS_V1, request_body_bytes: 512 },
+			messageBytes: () => liveMessageBytes,
+			instances: [
+				{
+					entry: entry(),
+					url: fixtureUrl,
+					bearer: BEARER,
+					manifest: async () => ({ plugin: { id: 'notes', kind: 'mounted' } }) as never,
+				},
+			],
+			async session(incoming) {
+				const person = incoming.headers['x-test-person'];
+				return typeof person === 'string' ? { person } : { refused: 'UNAUTHORIZED' };
+			},
+			membership: async (person) => ({
+				mode: 'provider',
+				members: people.has(person)
+					? new Map([[person, people.get(person) as 'member']])
+					: new Map(),
+				digest: 'd',
+			}),
+			workspaceApp: async (instance) =>
+				instance === 'work'
+					? ({ id: 'work', listed: 'g1', overrides: {} } as WorkspaceAppV1)
+					: null,
+			projects: async () => [ATLAS, VAULT],
+			journal: async (record) => journal.push(record),
+			fetch: recordingFetch as typeof fetch,
+			scheduleDiscovery: false,
+		});
+		const prev = relay;
+		relay = bounded;
+		try {
+			await relay.catalogs.rediscover('work');
+			// 300 bytes > liveMessageBytes (256) < request_body_bytes (512) -> 413 REQUEST_TOO_LARGE!
+			const tightened = await send(call('notes-get', { text: 'a'.repeat(300) }));
+			expect(tightened.status).toBe(413);
+			expect(refusalOf(tightened).code).toBe('REQUEST_TOO_LARGE');
+
+			// Raising liveMessageBytes above request_body_bytes (512) NEVER raises the hard ceiling!
+			liveMessageBytes = 4096;
+			const ceiling = await send(call('notes-get', { text: 'a'.repeat(600) }));
+			expect(ceiling.status).toBe(413);
+			expect(refusalOf(ceiling).code).toBe('REQUEST_TOO_LARGE');
+
+			// Under both bounds (e.g. 120 bytes) succeeds!
+			const ok = await send(call('notes-get', { text: 'ok' }));
+			expect(ok.status).toBe(200);
+		} finally {
+			await bounded.close();
+			relay = prev;
+		}
+	});
 });

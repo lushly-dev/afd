@@ -12,6 +12,8 @@ export interface AppliedProjection {
 	apps: readonly object[];
 	/** A version 4 projection's host (phase 6 specification, 3.3). */
 	host?: { kind: 'static' | 'hosted' | 'desktop' };
+	/** Hosted routing rules version recorded for replay parity (phase 5 specification, 10.1.7). */
+	hostedRoutingVersion?: number;
 }
 
 /**
@@ -38,6 +40,9 @@ export async function applyDeployment(
 		}),
 		// The kind alone, journaled with the entries, so a replay reads it from this entry (phase 6's 3.3, A5).
 		...(projection.host ? { host: { kind: projection.host.kind } } : {}),
+		...(projection.hostedRoutingVersion !== undefined
+			? { hostedRoutingVersion: projection.hostedRoutingVersion }
+			: {}),
 	});
 	return result.success;
 }

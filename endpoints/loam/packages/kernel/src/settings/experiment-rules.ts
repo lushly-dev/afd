@@ -56,7 +56,9 @@ export interface ExperimentStateV1 {
 export const UNKNOWN_STATE: Readonly<ExperimentStateV1> = Object.freeze({ on: false, by: 'stage' });
 
 /** `^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]{0,39}$`: an experiment's full id, as a gate and every command name it. */
-export const EXPERIMENT_ID = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]{0,39}$/;
+import { EXPERIMENT_ID } from '../scope/phase4-records.js';
+
+export { EXPERIMENT_ID };
 
 /** The stages anyone but an author in `local` sees (5.1): `hidden` is listed to nobody, `removed` is gone. */
 export const LISTED_STAGES: readonly ExperimentStageV1[] = Object.freeze(['visible', 'graduated']);

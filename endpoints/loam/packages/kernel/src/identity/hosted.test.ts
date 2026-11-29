@@ -394,6 +394,7 @@ describe('P6-E4: the browser routes the trust-record commands and keeps a copy (
 		// Each with an input that validates. Phase 3's own gate refuses the owner's and person's commands first
 		// (`workspace-app-set`, `agent-member-*`); A6 is what refuses the four `project-*` writes, by its own message.
 		const agent = 'agt_aaaaaaaaaaaaaaaaaaaa';
+		const serverNotice = 'sntf_aaaaaaaaaaaaaaaa';
 		const inputs: Record<string, unknown> = {
 			'project-create': { name: 'Fox' },
 			'project-update': { project: 'atlas', name: 'Atlas 2' },
@@ -406,6 +407,19 @@ describe('P6-E4: the browser routes the trust-record commands and keeps a copy (
 			'agent-member-decline': { agent },
 			'agent-member-withdraw': { agent },
 			'agent-member-remove': { agent },
+			'autonomy-set': { level: 'person', cap: 'ask' },
+			'experiment-enable': { experiment: 'hello.beta', audience: 'person' },
+			'experiment-disable': { experiment: 'hello.beta', audience: 'person' },
+			'setting-set': {
+				section: 'loam.limits',
+				key: 'inputBytes',
+				value: 1024,
+				level: 'workspace',
+			},
+			'setting-reset': { section: 'loam.limits', key: 'inputBytes', level: 'workspace' },
+			'notification-act': { notification: serverNotice, answer: 'confirm' },
+			'notification-read': { notification: serverNotice },
+			'notification-archive': { notification: serverNotice },
 		};
 		expect(Object.keys(inputs).sort()).toEqual([...ROUTED_WRITES].sort());
 		for (const command of ROUTED_WRITES) {
@@ -687,7 +701,14 @@ describe("step 5's trust review: the copy across a change of person, the journal
 
 describe('the copy writes the tables the kernel reads', () => {
 	it('names the project and workspace-app tables as the records module does', () => {
-		expect(COPY_TABLES).toEqual({ project: PROJECT_TABLE, workspaceApp: WORKSPACE_APP_TABLE });
+		expect(COPY_TABLES).toEqual({
+			project: PROJECT_TABLE,
+			workspaceApp: WORKSPACE_APP_TABLE,
+			setting: 'setting',
+			experiment: 'experiment-enablement',
+			autonomy: 'autonomy',
+			notification: 'notification',
+		});
 	});
 });
 
@@ -725,13 +746,15 @@ interface CommandRun {
  */
 async function runServerCommands(
 	kernel: Awaited<ReturnType<typeof hostedKernel>>,
-	mode: 'provider' | 'local'
+	mode: 'provider' | 'local',
+	hostedNoTransport = false
 ): Promise<CommandRun[]> {
 	const { parts, journal, auth, settled } = kernel;
 	const runs: CommandRun[] = [];
 	const ids: Record<string, string> = {};
 	const sponsor = mode === 'provider' ? BEA : OLU;
 	const pendingOutcome = mode === 'provider' ? 'ok' : 'AGENT_MEMBER_NOT_PENDING';
+	const autonomyOutcome = hostedNoTransport ? 'SHARED_RECORD_UNAVAILABLE' : 'ok';
 	const steps: Array<[string, () => unknown, string, string?]> = [
 		['project-create', () => ({ name: 'Delta' }), 'ok'],
 		['project-update', () => ({ project: 'delta', name: 'Delta 2' }), 'ok'],
@@ -746,8 +769,42 @@ async function runServerCommands(
 		['agent-member-confirm', () => ({ agent: ids.yes }), pendingOutcome],
 		['agent-member-decline', () => ({ agent: ids.no }), pendingOutcome],
 		['trust-record-snapshot', () => ({}), 'COMMAND_NOT_FOUND'],
-		// #2781's, after the pinned runs, so theirs keep their bytes: the sponsor withdraws the one she confirmed.
+		// #2781's and phase 5 step 16's, after the pinned runs, so theirs keep their bytes.
 		['agent-member-withdraw', () => ({ agent: ids.yes }), 'ok'],
+		['trust-record-migrate', () => ({}), 'COMMAND_NOT_FOUND'],
+		[
+			'experiment-enable',
+			() => ({ experiment: 'unknown.exp', audience: 'person' }),
+			'EXPERIMENT_NOT_FOUND',
+		],
+		[
+			'experiment-disable',
+			() => ({ experiment: 'unknown.exp', audience: 'person' }),
+			'EXPERIMENT_NOT_FOUND',
+		],
+		[
+			'setting-set',
+			() => ({ section: 'loam.appearance', key: 'theme', value: 'dark', level: 'person' }),
+			'ok',
+		],
+		['setting-reset', () => ({ section: 'loam.appearance', key: 'theme', level: 'person' }), 'ok'],
+		[
+			'notification-act',
+			() => ({ notification: 'ntf_0000000000000001' }),
+			'NOTIFICATION_NOT_FOUND',
+		],
+		[
+			'notification-read',
+			() => ({ notification: 'ntf_0000000000000001' }),
+			'NOTIFICATION_NOT_FOUND',
+		],
+		[
+			'notification-archive',
+			() => ({ notification: 'ntf_0000000000000001' }),
+			'NOTIFICATION_NOT_FOUND',
+		],
+		// Last so its P4-E17 refusal (`SHARED_RECORD_UNAVAILABLE`) on hosted-without-transport never shifts clock ticks of earlier commands.
+		['autonomy-set', () => ({ level: 'person', cap: 'ask' }), autonomyOutcome],
 	];
 	expect([...new Set(steps.map(([name]) => name))].sort()).toEqual([...SERVER_COMMANDS].sort());
 	for (const [name, input, expected, keep] of steps) {
@@ -763,9 +820,11 @@ async function runServerCommands(
 		const outcome = result.success ? 'ok' : String(result.error?.code);
 		expect(outcome, `${name}: ${JSON.stringify(result.error)}`).toBe(expected);
 		if (keep && result.success) ids[keep] = (result.data as { id: string }).id;
-		// Every write is journaled, refused or not; the snapshot is the server's, so the browser has none to journal.
+		// Every write is journaled, refused or not; transport-only commands are the server's, so the browser has none to journal.
 		const own = slice.filter((entry) => entry.command === name);
-		expect(own.length, name).toBe(name === 'trust-record-snapshot' ? 0 : 1);
+		expect(own.length, name).toBe(
+			name === 'trust-record-snapshot' || name === 'trust-record-migrate' ? 0 : 1
+		);
 		runs.push({
 			name,
 			outcome,
@@ -785,7 +844,18 @@ async function runServerCommands(
  * Commands added since (`agent-member-withdraw`, #2781) run after them, so the pinned runs keep their bytes; theirs are
  * held equal across the eight deployments here, and to the kernel without the port by the test after this one.
  */
-const SINCE_PINNED = ['agent-member-withdraw'];
+const SINCE_PINNED = [
+	'agent-member-withdraw',
+	'trust-record-migrate',
+	'experiment-enable',
+	'experiment-disable',
+	'setting-set',
+	'setting-reset',
+	'notification-act',
+	'notification-read',
+	'notification-archive',
+	'autonomy-set',
+];
 const PINNED = JSON.parse(
 	readFileSync(new URL('../../test/fixtures/hosted-phase3-pinned.json', import.meta.url), 'utf8')
 ) as { provenance: { commit: string }; local: CommandRun[]; provider: CommandRun[] };
@@ -797,8 +867,8 @@ describe('P6-E3: in every other deployment kind and mode, each server command ru
 	it('P6-E3: matches the pre-routing kernel’s pinned results and journal bytes, in all eight other deployments', async () => {
 		expect(PINNED.provenance.commit).toBe('7aacc4987');
 		const cases: Array<[string, IdentityV1, unknown, boolean]> = [
-			['hosted provider, no transport', PROVIDER, HOSTED(), false],
 			['static provider', PROVIDER, v4('static'), true],
+			['hosted provider, no transport', PROVIDER, HOSTED(), false],
 			['version 3 provider', PROVIDER, { ...scopedDeployment(), deployment_version: 3 }, true],
 			// Refused by the reader (DEPLOYMENT_DESKTOP_PROVIDER); the kernel given one still routes nothing.
 			['desktop provider', PROVIDER, v4('desktop'), true],
@@ -820,7 +890,11 @@ describe('P6-E3: in every other deployment kind and mode, each server command ru
 				withBea: true,
 			});
 			await kernel.settled();
-			const runs = await runServerCommands(kernel, mode);
+			const hostedNoTransport =
+				mode === 'provider' &&
+				!port &&
+				(deployment as { host?: { kind?: unknown } } | undefined)?.host?.kind === 'hosted';
+			const runs = await runServerCommands(kernel, mode, hostedNoTransport);
 			const pinned = PINNED[mode];
 			expect(
 				runs.map((run) => run.name),
@@ -830,12 +904,19 @@ describe('P6-E3: in every other deployment kind and mode, each server command ru
 				expect(run.result, `${label}: ${run.name}'s result`).toBe(pinned[at]?.result);
 				expect(run.journal, `${label}: ${run.name}'s journal`).toBe(pinned[at]?.journal);
 			}
+			// Hosted-without-transport refuses `autonomy-set` (`SHARED_RECORD_UNAVAILABLE`, P4-E17); all other
+			// `SINCE_PINNED` commands (including `agent-member-withdraw`) must match identically.
 			const since = runs.slice(pinned.length);
-			firstSince[mode] ??= since;
+			if (!hostedNoTransport) {
+				firstSince[mode] ??= since;
+			}
 			const first = firstSince[mode];
-			for (const [at, run] of since.entries()) {
-				expect(run.result, `${label}: ${run.name}'s result`).toBe(first[at]?.result);
-				expect(run.journal, `${label}: ${run.name}'s journal`).toBe(first[at]?.journal);
+			if (first) {
+				for (const [at, run] of since.entries()) {
+					if (hostedNoTransport && run.name === 'autonomy-set') continue;
+					expect(run.result, `${label}: ${run.name}'s result`).toBe(first[at]?.result);
+					expect(run.journal, `${label}: ${run.name}'s journal`).toBe(first[at]?.journal);
+				}
 			}
 			expect(server.calls, label).toEqual([]);
 		}
@@ -892,6 +973,7 @@ describe('P6-E3: in a hosted provider deployment, every routed write is the serv
 		// Boot's settle wrote the copy (and its holder record in `settings`); nothing after it may.
 		expect(stored.filter((table) => COPY.includes(table)).length).toBeGreaterThan(0);
 		const agent = 'agt_aaaaaaaaaaaaaaaaaaaa';
+		const serverNotice = 'sntf_aaaaaaaaaaaaaaaa';
 		const writes: Array<[string, unknown]> = [
 			['project-create', { name: 'Delta' }],
 			['project-update', { project: 'atlas', name: 'Atlas 2' }],
@@ -904,9 +986,22 @@ describe('P6-E3: in a hosted provider deployment, every routed write is the serv
 			['agent-member-decline', { agent }],
 			['agent-member-withdraw', { agent }],
 			['agent-member-remove', { agent }],
+			['autonomy-set', { level: 'person', cap: 'ask' }],
+			['experiment-enable', { experiment: 'hello.beta', audience: 'person' }],
+			['experiment-disable', { experiment: 'hello.beta', audience: 'person' }],
+			[
+				'setting-set',
+				{ section: 'loam.limits', key: 'inputBytes', value: 1024, level: 'workspace' },
+			],
+			['setting-reset', { section: 'loam.limits', key: 'inputBytes', level: 'workspace' }],
+			['notification-act', { notification: serverNotice, answer: 'confirm' }],
+			['notification-read', { notification: serverNotice }],
+			['notification-archive', { notification: serverNotice }],
 		];
 		expect(writes.map(([name]) => name).sort()).toEqual(
-			SERVER_COMMANDS.filter((name) => name !== 'trust-record-snapshot').sort()
+			SERVER_COMMANDS.filter(
+				(name) => name !== 'trust-record-snapshot' && name !== 'trust-record-migrate'
+			).sort()
 		);
 		// Each answered with the copy's own generation, so no settle follows and the store shows what the calls wrote.
 		const boot = server.calls.length;

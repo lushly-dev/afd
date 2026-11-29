@@ -84,7 +84,9 @@ export type {
 };
 
 /** The workspace store's table of shared values (3.4): one row per section and level. */
-export const SETTING_TABLE = 'setting';
+import { SETTING_TABLE } from '../scope/phase4-records.js';
+
+export { SETTING_TABLE };
 
 /** The view-state store's backing table, where the person's record is (3.4). */
 const SETTINGS = 'settings';
@@ -116,6 +118,18 @@ export const SETTING_OUTPUT_BUDGETS: Readonly<
 
 /** The UTF-8 bytes of a value's JSON, as an output budget counts them. */
 const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** Per-store serialization queue so multiple kernels sharing a store never interleave read-modify-write on `loam.settings`. */
+const storeQueues = new WeakMap<object, Promise<unknown>>();
+
+interface WebLocksLike {
+	request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+}
+
+function webLocks(): WebLocksLike | undefined {
+	const nav = (globalThis as { navigator?: { locks?: WebLocksLike } }).navigator;
+	return nav && typeof nav.locks?.request === 'function' ? nav.locks : undefined;
+}
 
 const LEVELS = ['person', 'workspace', 'project'] as const;
 
@@ -253,14 +267,22 @@ export function createSettings(deps: SettingsDeps): Settings {
 		});
 
 	/**
-	 * One write at a time (the second review's B): a write's `expected` check, its size check and its store write span
-	 * awaits, so two overlapping calls would both pass the check. Each `setting-*` write, and appearance's, runs after the
-	 * one before it has ended, reading the current row.
+	 * One write at a time (the second review's B, phase 5 10.1.2): a write's `expected` check, its size check and its
+	 * store write span awaits, so two overlapping calls — including across browser tabs sharing IndexedDB or two kernels
+	 * sharing a store — would both pass the check. Uses Web Locks when available and chains per-store in-process.
 	 */
-	let writing: Promise<unknown> = Promise.resolve();
+	const lockName = `loam-settings:${scope.workspace.id}`;
 	const serial = <T>(work: () => Promise<T>): Promise<T> => {
-		const run = writing.then(work, work);
-		writing = run.catch(() => undefined);
+		const prev = storeQueues.get(store) ?? Promise.resolve();
+		const run = prev.then(() => {
+			// Skip cross-tab Web Locks during deterministic replay so replay never blocks on or pays IPC for live tabs.
+			const locks = deps.replaying() ? undefined : webLocks();
+			return locks ? locks.request(lockName, work) : work();
+		});
+		storeQueues.set(
+			store,
+			run.catch(() => undefined)
+		);
 		return run;
 	};
 
@@ -1364,6 +1386,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 		},
 		// `readRecord` keeps only the entries `storedOf` reads, so each is a whole stored value.
 		ownSection: async (person, section) => (await readRecord(deps.recordId(person)))[section] ?? {},
+		serialize: serial,
 		async ownValue(section, key, context) {
 			return storedOf((await readRecord(deps.recordId(personKeyOf(context))))[section]?.[key]);
 		},

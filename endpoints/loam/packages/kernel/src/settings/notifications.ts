@@ -27,6 +27,8 @@ import type { PushRate } from '../overlays/push-rate.js';
 import type { OverlayStore } from '../overlays/store.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+/** The workspace store's table of notices (10.1), one row per notice, listed by `person`. */
+import { NOTIFICATION_TABLE } from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
 import {
 	KERNEL_ONLY_FIELDS,
@@ -37,8 +39,7 @@ import {
 } from './confirmations.js';
 import type { NotificationPrefsV1, SettingsKit } from './settings.js';
 
-/** The workspace store's table of notices (10.1), one row per notice, listed by `person`. */
-export const NOTIFICATION_TABLE = 'notification';
+export { NOTIFICATION_TABLE };
 
 /**
  * Notices kept per person (10.1): unread ones are never dropped, so a push past this many unread notices from apps and
@@ -61,8 +62,9 @@ export const NOTIFICATION_ACTION_INPUT_BYTES = 2_048;
 export const NOTIFICATION_ANCHOR_BYTES = 1_024;
 export const NOTIFICATION_ROUTE_MAX = 1_024;
 
-const ID = /^ntf_[a-z0-9]{16}$/;
-const CURSOR = /^(\d{1,16})\.(ntf_[a-z0-9]{16})$/;
+const ID = /^s?ntf_[a-z0-9]{16}$/;
+const SERVER_ID = /^sntf_[a-z0-9]{16}$/;
+const CURSOR = /^(\d{1,16})\.(s?ntf_[a-z0-9]{16})$/;
 const TONES = ['info', 'success', 'warning', 'danger'] as const;
 
 /**
@@ -829,8 +831,10 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 							'Pass { all: true }, or name one notice with { notification }'
 						);
 					}
+					// Server-owned `sntf_*` confirmations are excluded from browser-local `{ all: true }` bulk marking (phase 5, 10.1.1).
 					chosen = rows.filter(
 						(row) =>
+							!SERVER_ID.test(row.id) &&
 							(input.source === undefined || row.source === input.source) &&
 							(human || !pendingConfirmation(row, kit.callNow(context)))
 					);

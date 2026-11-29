@@ -114,9 +114,15 @@ describe('the server kernel serves the trust records (phase 6, 6.1)', () => {
 		}
 		expect(Object.keys(of(owner)).sort()).toEqual([
 			'agents',
+			'autonomy',
+			'confirmations',
 			'generation',
+			'personCap',
+			'personExperiments',
 			'projects',
+			'settings',
 			'workspaceApps',
+			'workspaceExperiments',
 		]);
 	});
 

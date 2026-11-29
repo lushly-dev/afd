@@ -48,7 +48,7 @@ import type { HostProvider } from './provider.js';
 import { createRelay, type Relay, type RelayInstance } from './relay/route.js';
 import { serveSite } from './site.js';
 
-/** Served over MCP by the hosted server (7); in `@lushly-dev/loam-host`, never in a browser's graph. */
+/** Served over MCP by the hosted server (phase 6 section 7, widened by phase 5 step 16, 10.1.5); never in a browser's graph. */
 export const HOSTED_MCP_COMMANDS = Object.freeze([
 	'shell-info-get',
 	'workspace-get',
@@ -66,6 +66,14 @@ export const HOSTED_MCP_COMMANDS = Object.freeze([
 	'member-list',
 	'agent-member-list',
 	'agent-member-get',
+	'setting-schema-get',
+	'setting-list',
+	'setting-get',
+	'autonomy-get',
+	'autonomy-list',
+	'experiment-list',
+	'confirmation-get',
+	'confirmation-withdraw',
 ] as const);
 
 export type HostedMcpCommand = (typeof HOSTED_MCP_COMMANDS)[number];
@@ -437,6 +445,7 @@ export async function openHostedMcp(options: {
 			projection: options.projection,
 			mounts: options.mounts,
 			limits: options.limits,
+			messageBytes: () => held.parts.limits.values().messageBytes,
 			provider,
 			store,
 			journal,
@@ -521,6 +530,7 @@ function openRelay(options: {
 	projection: ProjectionV4 | ProjectionV5;
 	mounts: readonly MountAccess[];
 	limits: ServerLimitsV1;
+	messageBytes?: () => number;
 	provider: HostProvider;
 	store: SqliteAdapter;
 	journal: FileJournalSink;
@@ -551,6 +561,7 @@ function openRelay(options: {
 		origin: options.origin,
 		workspace,
 		limits: options.limits,
+		...(options.messageBytes ? { messageBytes: options.messageBytes } : {}),
 		instances,
 		async session(incoming) {
 			const read = await sessionOf(provider, incoming);

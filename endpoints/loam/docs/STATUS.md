@@ -253,7 +253,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - C0, milestone C's amendment (section 10 steps 16 and 17, T33 to T38, P5-C1 to P5-C6, P6-X1, D176 to D178): approved 2026-11-27 in [#2851](https://github.com/lushly-dev/afd/pull/2851).
 
-  - 16, shell commands over MCP: not started.
+  - 16, shell commands over MCP (section 10.1, T33, T34, T38, P5-C1 to P5-C3, D98): merged in [#3372](https://github.com/lushly-dev/afd/pull/3372) ([its record](phases/5-copilot/spec.md#step-16--shell-commands-over-mcp-2026-11-29)).
 
   - 17, the copilot as a `HostModule`: not started.
 

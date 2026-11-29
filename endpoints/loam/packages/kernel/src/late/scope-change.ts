@@ -72,11 +72,11 @@ export interface LateScopeDeps {
 	 */
 	recorded?: readonly string[];
 	/**
-	 * A call recorded by what it names, not by its command alone (3.4): `agent-member-remove` of a connected agent, one
-	 * the kernel's own `agent-member` table does not hold, writes the provider's table, so a replay answers it from its
-	 * entry. Decided on the kernel's table, never the entry.
+	 * A call recorded by what it names, not by its command alone (3.4, phase 5 10.1.7): `agent-member-remove` of a
+	 * connected agent or input-dependent hosted writes/copilot calls. Decided on the kernel's table and call context,
+	 * never the entry.
 	 */
-	recordedCall?(name: string, input: unknown): boolean;
+	recordedCall?(name: string, input: unknown, context?: CommandContext): boolean;
 	/** The kernel's clock, which a session's expiry is read on (phase 3 specification, 4.4). */
 	clock?: { now(): number } | undefined;
 	/** The symbol the server kernel marks its own calls under, which line 0 lets through (9.5). */
@@ -324,14 +324,15 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			// which line 1 would refuse after it.
 			const session = deps.session?.();
 			const waits =
-				session?.rereadsBefore(name) &&
+				session?.rereadsBefore(name, input) &&
 				((call.scope as ScopeV1 | undefined)?.workspace ?? scope.workspace.id) ===
 					scope.workspace.id;
 			const refused =
-				session?.refuse(call, name) ?? (waits ? undefined : lineZero(scope, call, name, deps.own));
+				session?.refuse(call, name, input) ??
+				(waits ? undefined : lineZero(scope, call, name, deps.own));
 			if (refused) return refused;
-			// The kernel's own mark, journaled with the entry: a replay answers it from the record (3.4).
-			if (deps.recorded?.includes(name) || deps.recordedCall?.(name, input))
+			// The kernel's own mark, journaled with the entry: a replay answers it from the record (3.4, 10.1.7).
+			if (deps.recorded?.includes(name) || deps.recordedCall?.(name, input, call))
 				(call as CommandContext & KernelFieldContext).replay = 'recorded';
 			// A person's or an agent's calls, and a replay's: a server's call has no active scope to move. A
 			// change of person by `session-settle` moves it there.
@@ -359,7 +360,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 				(call as Record<symbol, unknown>)[RECORDED_ANSWER] === undefined &&
 				(name === 'app-instance-refresh' ||
 					deps.recorded?.includes(name) ||
-					deps.recordedCall?.(name, input) ||
+					deps.recordedCall?.(name, input, call) ||
 					deps.apps().owners.get(name)?.recorded)
 			) {
 				return kernelFailure(
@@ -386,7 +387,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 				// call, and so does a change of person while it read or since the call was stamped (B2, B3, I1).
 				const refused =
 					(await session.reread(name, input)) ??
-					session.refuse(call, name) ??
+					session.refuse(call, name, input) ??
 					lineZero(scope, call, name, deps.own);
 				if (refused) return refused;
 			}

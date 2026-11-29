@@ -12,9 +12,12 @@ import type { KernelLimits } from '../limits.js';
 import type { createPaletteIndex, SettingRows } from '../palette-index.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+import type { PersonSettingsV1, SettingRowV1, StoredSettingV1 } from '../scope/phase4-records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import type { ShellState } from '../shell-state.js';
-import type { KnownSectionV1, StoredSettingV1 } from './setting-rules.js';
+import type { KnownSectionV1 } from './setting-rules.js';
+
+export type { PersonSettingsV1, SettingRowV1 };
 
 /** Resolved workspace `copilot.turn.*` limits (phase 5 spec 4.4 / 9.5). */
 export interface CopilotTurnLimitsSettingV1 {
@@ -26,25 +29,6 @@ export interface CopilotTurnLimitsSettingV1 {
 	units: number;
 	delegations: number;
 }
-
-/**
- * A shared row of the `setting` table (3.4): `<workspace>/<section>/workspace` or `<workspace>/<section>/project/<project
- * id>`, keyed by workspace since phase 4's step 10 (R1, #1614), so two workspaces in one browser's store never share a
- * row; one keyed without its workspace is never read, and never written over.
- */
-export interface SettingRowV1 {
-	id: string;
-	workspace: string;
-	section: string;
-	level: 'workspace' | 'project';
-	project?: string;
-	values: Record<string, StoredSettingV1>;
-	updatedAt: number;
-	updatedBy: string;
-}
-
-/** The person's record (3.4): `{ [section]: { [key]: { value, updatedAt, updatedBy } } }`. */
-export type PersonSettingsV1 = Record<string, Record<string, StoredSettingV1>>;
 
 /** What this chunk reads of first paint's modules, given by `late/` (13). */
 export interface SettingsKit
@@ -157,6 +141,8 @@ export interface Settings {
 	): Promise<StoredSettingV1 | undefined>;
 	/** One section's entries of `person`'s record, read from the store (the experiments' enablements, 5.2). */
 	ownSection(person: string | undefined, section: string): Promise<Record<string, StoredSettingV1>>;
+	/** Serialize a `loam.settings` read-modify-write against concurrent `setting-*` / `appearance-set` writes (phase 5, 10.1). */
+	serialize<T>(work: () => Promise<T>): Promise<T>;
 }
 
 /** The person's `loam.notifications` (3.7), as the inbox reads it. */

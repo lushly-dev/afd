@@ -14,6 +14,8 @@ import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+/** The workspace store's table of autonomy rows (4.1). */
+import { AUTONOMY_SECTION, AUTONOMY_TABLE, CAP_KEY } from '../scope/phase4-records.js';
 import type { ProjectV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import {
@@ -39,12 +41,7 @@ import {
 	sharedRecordUnavailable,
 } from './setting-rules.js';
 
-/** The workspace store's table of autonomy rows (4.1). */
-export const AUTONOMY_TABLE = 'autonomy';
-
-/** The section the cap is kept in, in the person's `loam.settings` (4.1), and its key. */
-export const AUTONOMY_SECTION = 'loam.autonomy';
-export const CAP_KEY = 'cap';
+export { AUTONOMY_SECTION, AUTONOMY_TABLE, CAP_KEY };
 
 /** Most commands one bulk `autonomy-get` reads (4.4). */
 export const AUTONOMY_BULK_MAX = 50;

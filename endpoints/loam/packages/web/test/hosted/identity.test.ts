@@ -561,8 +561,22 @@ describe('P3-H5: the server enforces the trust records', () => {
 		expect(session.body.result?.success, JSON.stringify(session.body.result?.error)).toBe(true);
 		const agent = await mcpClient(host, await tokenFor('olu@acme.example'));
 		try {
-			const created = await agent.call('project-create', { name: 'Ledger', slug: 'ledger' });
-			expect(created.success, JSON.stringify(created.error)).toBe(true);
+			const asked = await agent.call('project-create', { name: 'Ledger', slug: 'ledger' });
+			expect(asked.error?.code, JSON.stringify(asked.error)).toBe('CONFIRMATION_PENDING');
+			const notification = (asked.error?.details as { notification?: string } | undefined)
+				?.notification;
+			expect(notification).toMatch(/^sntf_[a-z0-9]{16}$/);
+			const oluCookie = await cookieOf(host, olu);
+			const confirmed = await transportCall(host, oluCookie, ids.olu, 'notification-act', {
+				notification,
+				answer: 'confirm',
+			});
+			expect(confirmed.body.result?.success, JSON.stringify(confirmed.body.result?.error)).toBe(
+				true
+			);
+			expect((confirmed.body.result?.data as { state?: string } | undefined)?.state).toBe(
+				'confirmed'
+			);
 		} finally {
 			await agent.transport.disconnect();
 		}

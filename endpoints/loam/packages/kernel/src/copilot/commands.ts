@@ -266,6 +266,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	const enforcement = createEnforcement({
 		store,
 		workspace: deps.workspace,
+		...(deps.gated ? { gated: true } : {}),
 		health,
 		resolve: (name, context) => deps.resolve?.(name, context) ?? Promise.resolve(undefined),
 		isMutation: deps.isMutation,
@@ -1439,7 +1440,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			}
 			const asked = row.confirmation.asked;
 			// Approval health counts an agent's confirmations alone, by the day it was raised (6.3).
-			if (asked !== undefined) {
+			if (asked !== undefined && event !== 'expired') {
 				await health.bump(
 					enforcement.keyOf(
 						row.person,

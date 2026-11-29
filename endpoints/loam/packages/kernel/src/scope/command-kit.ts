@@ -19,6 +19,7 @@ import type {
 	nullable,
 	number,
 	optional,
+	record,
 	strictObject,
 	string,
 	union,
@@ -63,6 +64,7 @@ export interface DocumentKit {
 		nullable: typeof nullable;
 		number: typeof number;
 		optional: typeof optional;
+		record: typeof record;
 		strictObject: typeof strictObject;
 		string: typeof string;
 		union: typeof union;

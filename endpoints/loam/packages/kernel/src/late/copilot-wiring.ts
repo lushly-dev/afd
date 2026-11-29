@@ -41,7 +41,7 @@ import type { LateCommandDeps } from './index.js';
 
 /** The inbox's table (phase 4's 10.1), where a confirmation is a row. */
 const TABLE = 'notification';
-const ID = /^ntf_[a-z0-9]{16}$/;
+const ID = /^s?ntf_[a-z0-9]{16}$/;
 
 type Row = NotificationV1 & { kind: 'confirmation'; confirmation: ConfirmationRecordV1 };
 
@@ -722,6 +722,7 @@ export function copilotPartsOf(
 		resolveProject: (ref) => deps.scope.project(ref)?.id,
 		isProjectActive: (id) => deps.scope.projects.get(id)?.status === 'active',
 		provider: deps.identity?.mode === 'provider',
+		gated: deps.gated === true,
 		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
 		agentMemberOf: (id) => deps.scope.agents?.get(id),
 		ownerOf: (name) => {

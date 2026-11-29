@@ -1,30 +1,38 @@
 /**
- * @fileoverview The kernel's `late-hosted` chunk (phase 6 specification, 6.1, 6.3 and 6.4; D103; step 5): in a hosted
- * `provider` deployment the browser runs the trust-record commands on the hosted server and keeps a copy of what the
- * server's records show its person. Loaded in stage B only when the host gives `serverCall`, or when a replay's journal
- * says its deployment was hosted (A5), so a `local` shell and a static `provider` shell never request it (P6-E9).
+ * @fileoverview The kernel's `late-hosted` chunk (phase 6 specification, 6.1, 6.3 and 6.4; D103; step 5; phase 5
+ * specification, 10.1): in a hosted `provider` deployment the browser runs server-authoritative trust-record commands
+ * on the hosted server and keeps a scoped copy of what the server's records show its person. Loaded in stage B only
+ * when the host gives `serverCall`, or when a replay's journal says its deployment was hosted (A5), so a `local` shell
+ * and a static `provider` shell never request it (P6-E9).
  *
- * - **Routing (6.1).** Each routed write keeps its definition, so line 0, the auth gate and the scope middleware run as in
- *   phase 3; only its handler is replaced, by a call to `serverCall`, whose `CommandResult` it returns unchanged. Nothing
- *   it does writes the browser's store, on any path.
- * - **The agent interface (A6).** An agent's routed write is `HUMAN_REQUIRED` before any request; its reads are the
- *   copy's. An agent changes these records over MCP, as its own connected agent.
- * - **The copy (6.3).** `trust-record-settle` replaces the `project` and `workspace-app` tables with the snapshot's rows,
- *   and the `agent-member` table with its installed rows alone; connected agents are held in memory. It grants nothing:
- *   every write is the server's.
- * - **Replay (6.4, A5).** The routed writes are recorded, so a replay answers each from its entry and never reaches a
- *   server; `trust-record-settle` re-runs from its journaled input.
+ * - **Routing (6.1, 10.1.1).** Each routed write keeps its definition, so line 0, the auth gate and the scope
+ *   middleware run as in phase 3; only its handler is replaced, checking `isRoutedNow(command, input)` so input-dependent
+ *   commands (`setting-set`/`setting-reset` at `workspace`/`project`, `notification-*` on `sntf_*`) route to `serverCall`
+ *   while browser-local inputs run locally.
+ * - **The agent interface (A6).** An agent's routed write (including nested agent actors on `palette`) is `HUMAN_REQUIRED`
+ *   before any request; its reads are the copy's. An agent changes these records over MCP, as its own connected agent.
+ * - **The copy (6.3, 10.1.2).** `trust-record-settle` atomically replaces workspace-scoped tables (`project`,
+ *   `workspace-app`, `agent-member`, `setting`, `experiment-enablement`, `autonomy`), merges `personCap` and
+ *   `personExperiments` into `loam.settings~<person>` preserving all browser-local sections and `'~told'`, replaces only
+ *   `sntf_*` rows in `notification` preserving `ntf_*`, and optionally records the one-time migration marker.
+ * - **Replay (6.4, A5, 10.1.7).** Routing-version gating preserves pre-step-16 hosted journal replay (version 1 routes
+ *   only `ROUTED_WRITES_V1`; version 2 routes all step-16 rules).
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { DataAdapter } from '@lushly-dev/local-db';
+import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
+import type { BatchOperation, DataAdapter } from '@lushly-dev/local-db';
 import type { RecordCache } from '../scope/cache.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+import type { PersonSettingsV1, StoredSettingV1 } from '../scope/phase4-records.js';
 import type { ProjectV1, ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
 import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
 import {
+	isServerRoutedCall,
 	ROUTED_WRITES,
+	ROUTED_WRITES_V1,
+	SERVER_NOTIFICATION_ID,
 	type ServerCallAnswerV1,
 	type ServerCallV1,
 	TRUST_RECORDS_MAX_BYTES,
@@ -61,50 +69,104 @@ export interface HostedDeps {
 	strip?: ((message: string | null) => void) | undefined;
 	/** `loam.limits.journalEntryBytes`: a settle the journal could not keep whole is refused, so a replay never stops at it. */
 	journalBytes?: (() => number) | undefined;
-	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z'>;
+	/** Serialize `loam.settings~<person>` read-modify-writes against `settings`'s own write lock (phase 5, 10.1.2). */
+	serializeSettings?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
+	/** Called after a step 16 settle updated settings/experiments so limits and experiment gates reload (10.1.2). */
+	onSettled?: (() => Promise<void>) | undefined;
+	/** Called when a settled `sntf_*` confirmation transitioned from `pending` to a terminal state (10.1.2). */
+	onConfirmationSettled?:
+		| ((
+				state: 'confirmed' | 'declined' | 'withdrawn' | 'expired',
+				row: NotificationV1
+		  ) => void | Promise<void>)
+		| undefined;
+	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z' | 'callNow'>;
 }
 
 export interface HostedParts {
 	/** `trust-record-settle`, boot-only: run by this chunk, or re-run by a replay from its entry. */
 	settle: ZodCommandDefinition;
-	/** A routed write's definition, its handler the server's; any other command as it is. */
+	/** A routed write's definition, its handler the server's when `isRoutedNow(name, input)` holds; any other as it is. */
 	route(command: ZodCommandDefinition): ZodCommandDefinition;
-	/** Whether a replay answers `name` from its entry (A5): every routed write. */
-	recorded(name: string): boolean;
-	/** Whether `name`'s browser-side preparation is skipped: the server decides it, so nothing here reads or writes. */
-	routed(name: string): boolean;
+	/** Whether a replay answers `(name, input, context)` from its entry (A5, 10.1.7). */
+	recorded(name: string, input?: unknown, context?: CommandContext): boolean;
+	/** Whether `(name, input)` skips browser-side preparation: the server decides it, so nothing here reads or writes. */
+	routed(name: string, input?: unknown): boolean;
+	/** Whether this hosted kernel currently routes step 16's phase 4 trust records (live, or replay version >= 2). */
+	servesPhase4(): boolean;
 	/** A6: an agent's routed write, refused `HUMAN_REQUIRED` before line 0, any gate or any request; else undefined. */
-	agentRefusal(call: CommandContext, name: string): CommandResult<never> | undefined;
+	agentRefusal(
+		call: CommandContext,
+		name: string,
+		input?: unknown
+	): CommandResult<never> | undefined;
 	/** After every call, once its entry is journaled: a change of person settles the copy for the next one (6.3). */
 	after(name: string): void;
 	/** Stage B's first copy, after phase 3's first `session-settle` and before any queued call (6.3). */
 	begin(): Promise<void>;
 	/** Connected agents, held in memory for display: phase 3 keeps them in the provider's database (its 9.2). */
 	connected(): readonly TrustRecordAgentV1[];
-	/** In a replay, `workspace-deployment-apply`'s own: whether the period it begins was hosted (A5). */
+	/** In a replay, `workspace-deployment-apply`'s own: whether the period it begins was hosted and its routing version (A5, 10.1.7). */
 	applied(input: unknown): void;
 	stop(): void;
 }
 
-const routedSet: ReadonlySet<string> = new Set(ROUTED_WRITES);
+const routedAllSet: ReadonlySet<string> = new Set(ROUTED_WRITES);
+const routedV1Set: ReadonlySet<string> = new Set(ROUTED_WRITES_V1);
 
 /**
- * `PROJECT_TABLE` and `WORKSPACE_APP_TABLE`, held equal to them by a unit: imported as values, the bundler would part
- * first paint's records module into a chunk of its own for this one (phase 3 specification, 13).
+ * Table names kept as string constants here (never imported as values from first-paint or `late-settings`), so the
+ * bundler never splits those modules into shared chunks for `late-hosted` (phase 3 specification, 13).
  */
-export const COPY_TABLES = Object.freeze({ project: 'project', workspaceApp: 'workspace-app' });
+export const COPY_TABLES = Object.freeze({
+	project: 'project',
+	workspaceApp: 'workspace-app',
+	setting: 'setting',
+	experiment: 'experiment-enablement',
+	autonomy: 'autonomy',
+	notification: 'notification',
+});
 
 /** Whose copy the store holds and of which generation, in the `settings` table, written in the settle's own batch. */
 export const COPY_HOLDER = Object.freeze({ table: 'settings', id: 'loam.trust-records' });
 
+/** Prefix of the per-person one-time migration marker in the `settings` table (phase 5, 10.1.3). */
+export const MIGRATION_MARKER_PREFIX = 'loam.trust-records-migrated~';
+
+const AUTONOMY_SECTION = 'loam.autonomy';
+const CAP_KEY = 'cap';
+const EXPERIMENTS_SECTION = 'loam.experiments';
+const TOLD_KEY = '~told';
+const EXPERIMENT_ID = /^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]{0,39}$/;
+const AUTONOMY_MODES: ReadonlySet<string> = new Set(['suggest', 'ask', 'act']);
+
 /** The journal's own margin over an entry's input (its context, result and digests), kept under its bound. */
 const ENTRY_MARGIN_BYTES = 64 * 1024;
 
+/** Empty snapshot clearing all server-authoritative workspace tables (signed-out or person switch). */
 const EMPTY: TrustRecordSnapshotV1 = Object.freeze({
 	generation: '',
 	projects: [],
 	workspaceApps: [],
 	agents: [],
+	settings: [],
+	workspaceExperiments: [],
+	autonomy: [],
+	personCap: null,
+	personExperiments: {},
+	confirmations: [],
+}) as TrustRecordSnapshotV1;
+
+/** Empty snapshot clearing workspace tables without touching `loam.settings~<person>` (used when migration failed). */
+const EMPTY_PRESERVING_PERSON: TrustRecordSnapshotV1 = Object.freeze({
+	generation: '',
+	projects: [],
+	workspaceApps: [],
+	agents: [],
+	settings: [],
+	workspaceExperiments: [],
+	autonomy: [],
+	confirmations: [],
 }) as TrustRecordSnapshotV1;
 
 /** The UTF-8 bytes of `value` as JSON, or none for a value with no JSON form. */
@@ -123,9 +185,31 @@ const row = (value: unknown): value is { id: string } =>
 	typeof (value as { id?: unknown }).id === 'string' &&
 	(value as { id: string }).id !== '';
 
+function storedOf(entry: unknown): StoredSettingV1 | undefined {
+	if (typeof entry !== 'object' || entry === null || !('value' in entry)) return undefined;
+	const { value, updatedAt, updatedBy } = entry as Record<string, unknown>;
+	return typeof updatedAt === 'number' && typeof updatedBy === 'string'
+		? { value, updatedAt, updatedBy }
+		: undefined;
+}
+
+const isStep16Snapshot = (snapshot: TrustRecordSnapshotV1): boolean =>
+	snapshot.settings !== undefined ||
+	snapshot.workspaceExperiments !== undefined ||
+	snapshot.autonomy !== undefined ||
+	snapshot.personCap !== undefined ||
+	snapshot.personExperiments !== undefined ||
+	snapshot.confirmations !== undefined;
+
 export function createHostedParts(deps: HostedDeps): HostedParts {
 	const { kit } = deps;
 	const z = kit.z;
+	const workspace = deps.scope.workspace.id;
+	const workspacePrefix = `${workspace}/`;
+	const expSlot = `${workspace}/${EXPERIMENTS_SECTION}`;
+	const settingsRecordId = (person: string) => `loam.settings~${person}`;
+	const migrationMarkerId = (person: string) => `${MIGRATION_MARKER_PREFIX}${person}`;
+
 	/** The generation the copy was last settled to; undefined before one this page knows of. */
 	let generation: string | undefined;
 	/**
@@ -143,35 +227,212 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	let sessionQueued = false;
 	/** In a replay, whether the period the journal is in was hosted, from its last apply (A5); live, always. */
 	let replayHosted = false;
+	/**
+	 * In a replay, the routing version active for the current hosted period (10.1.7): version 1 routes only
+	 * `ROUTED_WRITES_V1` (pre-step-16 journals); version 2 routes all step 16 input-aware rules.
+	 */
+	let replayRoutingVersion = 1;
 	const active = () => !deps.replaying() || replayHosted;
+	const servesPhase4 = () => active() && (!deps.replaying() || replayRoutingVersion >= 2);
+	const isRoutedNow = (command: string, input?: unknown): boolean => {
+		if (!active()) return false;
+		if (deps.replaying() && replayRoutingVersion < 2) return routedV1Set.has(command);
+		return isServerRoutedCall(command, input);
+	};
 	/** The largest snapshot the copy takes: 2 MiB, or less, so the journal keeps the settle's input whole (6.3, 6.4). */
 	const maxBytes = () =>
 		Math.min(TRUST_RECORDS_MAX_BYTES, (deps.journalBytes?.() ?? Infinity) - ENTRY_MARGIN_BYTES);
 
+	const runSerialized = <T>(work: () => Promise<T>): Promise<T> =>
+		deps.serializeSettings ? deps.serializeSettings(work) : work();
+
 	/**
-	 * The three tables replaced with the snapshot's rows, and the holder record, in one atomic batch: a row the snapshot does
-	 * not hold is gone, and a failure leaves the store as it was (6.3).
+	 * Atomically settle all trust-record tables, the scoped phase 4 copy, the person's merged `loam.settings` cap and
+	 * experiments (preserving browser-local sections and `'~told'`), the `sntf_*` slice of `notification` (preserving
+	 * `ntf_*`), the optional one-time migration marker, and the holder record in one `store.batch` (6.3, 10.1.2, 10.1.3).
 	 */
-	async function replace(
-		tables: ReadonlyArray<[string, readonly { id: string }[]]>,
-		holder: { id: string; person: string | null; generation: string }
-	): Promise<void> {
-		const operations = [];
-		for (const [table, rows] of tables) {
+	async function applySettleBatch(
+		snapshot: TrustRecordSnapshotV1,
+		person: string | null,
+		migratedPerson: string | undefined,
+		now: number
+	): Promise<{ prevPending: Map<string, NotificationV1> }> {
+		const prevPending = new Map<string, NotificationV1>();
+		const path = (table: string, id: string) => `/${table}/${encodeURIComponent(id)}`;
+		const operations: BatchOperation[] = [];
+
+		// 1. Original three workspace tables (replaced whole, matching phase 6 step 5).
+		const installed = snapshot.agents.filter((agent) => agent.kind === 'installed');
+		const fullTables: ReadonlyArray<[string, readonly { id: string }[]]> = [
+			[COPY_TABLES.project, snapshot.projects],
+			[COPY_TABLES.workspaceApp, snapshot.workspaceApps],
+			[AGENT_MEMBER_TABLE, installed],
+		];
+		for (const [table, rows] of fullTables) {
 			const held = (await deps.store.list<{ id: string }>(table)).data;
-			const path = (id: string) => `/${table}/${encodeURIComponent(id)}`;
 			operations.push(
-				...held.map((each) => ({ method: 'DELETE' as const, path: path(each.id) })),
-				...rows.map((each) => ({ method: 'PUT' as const, path: path(each.id), body: each }))
+				...held.map((each) => ({ method: 'DELETE' as const, path: path(table, each.id) })),
+				...rows.map((each) => ({ method: 'PUT' as const, path: path(table, each.id), body: each }))
 			);
 		}
-		const at = `/${COPY_HOLDER.table}/${encodeURIComponent(COPY_HOLDER.id)}`;
+
+		// 2. Scoped `setting` table: replace ONLY rows of this workspace.
+		if (snapshot.settings !== undefined) {
+			const held = (await deps.store.list<{ id: string; workspace?: string }>(COPY_TABLES.setting))
+				.data;
+			for (const each of held) {
+				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
+					operations.push({ method: 'DELETE', path: path(COPY_TABLES.setting, each.id) });
+			}
+			for (const each of snapshot.settings) {
+				operations.push({ method: 'PUT', path: path(COPY_TABLES.setting, each.id), body: each });
+			}
+		}
+
+		// 3. Scoped `experiment-enablement` table: replace ONLY rows of this workspace.
+		if (snapshot.workspaceExperiments !== undefined) {
+			const held = (
+				await deps.store.list<{ id: string; workspace?: string }>(COPY_TABLES.experiment)
+			).data;
+			for (const each of held) {
+				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
+					operations.push({ method: 'DELETE', path: path(COPY_TABLES.experiment, each.id) });
+			}
+			for (const each of snapshot.workspaceExperiments) {
+				operations.push({
+					method: 'PUT',
+					path: path(COPY_TABLES.experiment, each.id),
+					body: each,
+				});
+			}
+		}
+
+		// 4. Scoped `autonomy` table: replace ONLY rows of this workspace, storing PhysicalRow form.
+		if (snapshot.autonomy !== undefined) {
+			const held = (await deps.store.list<{ id: string; workspace?: string }>(COPY_TABLES.autonomy))
+				.data;
+			for (const each of held) {
+				if (each.workspace === workspace || each.id.startsWith(workspacePrefix))
+					operations.push({ method: 'DELETE', path: path(COPY_TABLES.autonomy, each.id) });
+			}
+			for (const each of snapshot.autonomy) {
+				const physicalId = `${workspacePrefix}${each.id}`;
+				operations.push({
+					method: 'PUT',
+					path: path(COPY_TABLES.autonomy, physicalId),
+					body: { ...each, id: physicalId, rowId: each.id, workspace },
+				});
+			}
+		}
+
+		// 5. Scoped `notification` table: replace ONLY `sntf_*` rows of this workspace, preserving all `ntf_*` rows.
+		if (snapshot.confirmations !== undefined) {
+			const held = (await deps.store.list<NotificationV1>(COPY_TABLES.notification)).data;
+			for (const each of held) {
+				if (
+					(each.workspace === workspace || each.workspace === undefined) &&
+					SERVER_NOTIFICATION_ID.test(each.id)
+				) {
+					if (each.kind === 'confirmation' && each.confirmation?.state === 'pending')
+						prevPending.set(each.id, each);
+					operations.push({ method: 'DELETE', path: path(COPY_TABLES.notification, each.id) });
+				}
+			}
+			for (const each of snapshot.confirmations) {
+				operations.push({
+					method: 'PUT',
+					path: path(COPY_TABLES.notification, each.id),
+					body: each,
+				});
+			}
+		}
+
+		// 6. Merge `personCap` and `personExperiments` into `loam.settings~<person>`, preserving all other sections and `~told`.
+		if (
+			person !== null &&
+			(snapshot.personCap !== undefined || snapshot.personExperiments !== undefined)
+		) {
+			const recordId = settingsRecordId(person);
+			const existing = await deps.store.get<{ value?: unknown }>(COPY_HOLDER.table, recordId);
+			const nextRecord: PersonSettingsV1 = {};
+			if (
+				existing &&
+				typeof existing.value === 'object' &&
+				existing.value !== null &&
+				!Array.isArray(existing.value)
+			) {
+				for (const [section, keys] of Object.entries(existing.value)) {
+					if (typeof keys !== 'object' || keys === null) continue;
+					nextRecord[section] = structuredClone(keys as Record<string, StoredSettingV1>);
+				}
+			}
+			if (snapshot.personCap !== undefined) {
+				const autonomySection = { ...(nextRecord[AUTONOMY_SECTION] ?? {}) };
+				if (snapshot.personCap === null) delete autonomySection[CAP_KEY];
+				else autonomySection[CAP_KEY] = structuredClone(snapshot.personCap);
+				if (Object.keys(autonomySection).length === 0) delete nextRecord[AUTONOMY_SECTION];
+				else nextRecord[AUTONOMY_SECTION] = autonomySection;
+			}
+			if (snapshot.personExperiments !== undefined) {
+				const heldTold = nextRecord[expSlot]?.[TOLD_KEY];
+				const mergedSlot: Record<string, StoredSettingV1> = {};
+				for (const [key, entry] of Object.entries(snapshot.personExperiments)) {
+					if (key === TOLD_KEY) continue;
+					const stored = storedOf(entry);
+					if (stored) mergedSlot[key] = structuredClone(stored);
+				}
+				if (heldTold !== undefined) mergedSlot[TOLD_KEY] = structuredClone(heldTold);
+				if (Object.keys(mergedSlot).length === 0) delete nextRecord[expSlot];
+				else nextRecord[expSlot] = mergedSlot;
+			}
+			const at = path(COPY_HOLDER.table, recordId);
+			operations.push(
+				{ method: 'DELETE', path: at },
+				{
+					method: 'PUT',
+					path: at,
+					body: {
+						id: recordId,
+						category: 'settings',
+						value: nextRecord,
+						updatedAt: new Date(now).toISOString(),
+					},
+				}
+			);
+		}
+
+		// 7. One-time migration marker (atomically committed with the post-migration snapshot).
+		if (migratedPerson !== undefined) {
+			const markerAt = path(COPY_HOLDER.table, migrationMarkerId(migratedPerson));
+			operations.push(
+				{ method: 'DELETE', path: markerAt },
+				{
+					method: 'PUT',
+					path: markerAt,
+					body: {
+						id: migrationMarkerId(migratedPerson),
+						category: 'settings',
+						value: { migratedAt: now, workspace },
+						updatedAt: new Date(now).toISOString(),
+					},
+				}
+			);
+		}
+
+		// 8. Holder record.
+		const holderAt = path(COPY_HOLDER.table, COPY_HOLDER.id);
 		operations.push(
-			{ method: 'DELETE' as const, path: at },
-			{ method: 'PUT' as const, path: at, body: holder }
+			{ method: 'DELETE', path: holderAt },
+			{
+				method: 'PUT',
+				path: holderAt,
+				body: { id: COPY_HOLDER.id, person, generation: snapshot.generation },
+			}
 		);
+
 		const { summary } = await deps.store.batch(operations);
 		if (summary.failed > 0) throw new Error('The store could not replace the copy');
+		return { prevPending };
 	}
 
 	const settleInput = z.strictObject({
@@ -181,10 +442,17 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			projects: z.array(z.unknown()),
 			workspaceApps: z.array(z.unknown()),
 			agents: z.array(z.unknown()),
+			settings: z.optional(z.array(z.unknown())),
+			workspaceExperiments: z.optional(z.array(z.unknown())),
+			autonomy: z.optional(z.array(z.unknown())),
+			personCap: z.optional(z.nullable(z.unknown())),
+			personExperiments: z.optional(z.record(z.string(), z.unknown())),
+			confirmations: z.optional(z.array(z.unknown())),
 		}),
 		// A snapshot refused for its size is journaled by its size alone, never itself: the journal keeps the entry whole,
 		// so a replay never stops at it (step 5's re-check).
 		oversized: z.optional(z.int().check(z.minimum(0))),
+		migratedPerson: z.optional(z.string().check(z.minLength(1), z.maxLength(256))),
 	});
 	const settle = kit.define<typeof settleInput, { generation: string; projects: number }>({
 		name: 'trust-record-settle',
@@ -199,6 +467,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			properties: {
 				reason: { type: 'string', enum: ['boot', 'call', 'refresh', 'session'] },
 				oversized: { type: 'integer', minimum: 0 },
+				migratedPerson: { type: 'string', minLength: 1, maxLength: 256 },
 				snapshot: {
 					type: 'object',
 					properties: {
@@ -206,6 +475,12 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 						projects: { type: 'array' },
 						workspaceApps: { type: 'array' },
 						agents: { type: 'array' },
+						settings: { type: 'array' },
+						workspaceExperiments: { type: 'array' },
+						autonomy: { type: 'array' },
+						personCap: {},
+						personExperiments: { type: 'object' },
+						confirmations: { type: 'array' },
 					},
 					required: ['generation', 'projects', 'workspaceApps', 'agents'],
 					additionalProperties: false,
@@ -213,7 +488,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			},
 			required: ['reason', 'snapshot'],
 			additionalProperties: false,
-		},
+		} as unknown as JsonSchema,
 		async handler(input, context) {
 			const snapshot = input.snapshot as unknown as TrustRecordSnapshotV1;
 			if (input.oversized !== undefined || jsonBytes(snapshot) > maxBytes()) {
@@ -226,7 +501,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 					'Archive projects you no longer use; the limit is 2 MiB'
 				);
 			}
-			const rows = [snapshot.projects, snapshot.workspaceApps, snapshot.agents];
+			const rows: Array<readonly unknown[]> = [
+				snapshot.projects,
+				snapshot.workspaceApps,
+				snapshot.agents,
+				...(snapshot.settings !== undefined ? [snapshot.settings] : []),
+				...(snapshot.workspaceExperiments !== undefined ? [snapshot.workspaceExperiments] : []),
+				...(snapshot.autonomy !== undefined ? [snapshot.autonomy] : []),
+				...(snapshot.confirmations !== undefined ? [snapshot.confirmations] : []),
+			];
 			if (!rows.every((each) => each.every(row))) {
 				return kit.kernelFailure(
 					'REQUEST_INVALID',
@@ -234,15 +517,23 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 					'Reload the shell; the hosted server answered a snapshot it should not have'
 				);
 			}
-			const installed = snapshot.agents.filter((agent) => agent.kind === 'installed');
+			if (
+				snapshot.confirmations !== undefined &&
+				snapshot.confirmations.some((each) => !SERVER_NOTIFICATION_ID.test(each.id))
+			) {
+				return kit.kernelFailure(
+					'REQUEST_INVALID',
+					'The snapshot holds a confirmation without an sntf_ id, so this copy was left as it was',
+					'Reload the shell; the hosted server answered a snapshot it should not have'
+				);
+			}
+			if (deps.replaying() && isStep16Snapshot(snapshot)) {
+				replayRoutingVersion = Math.max(replayRoutingVersion, 2);
+			}
 			const person = deps.person() ?? null;
-			await replace(
-				[
-					[COPY_TABLES.project, snapshot.projects],
-					[COPY_TABLES.workspaceApp, snapshot.workspaceApps],
-					[AGENT_MEMBER_TABLE, installed],
-				],
-				{ id: COPY_HOLDER.id, person, generation: snapshot.generation }
+			const now = kit.callNow(context);
+			const { prevPending } = await runSerialized(() =>
+				applySettleBatch(snapshot, person, input.migratedPerson, now)
 			);
 			deps.strip?.(null);
 			await Promise.all([
@@ -253,9 +544,30 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			connected = snapshot.agents.filter((agent) => agent.kind === 'connected');
 			generation = snapshot.generation;
 			heldFor = person;
+			if (
+				snapshot.settings !== undefined ||
+				snapshot.workspaceExperiments !== undefined ||
+				snapshot.personExperiments !== undefined
+			) {
+				await deps.onSettled?.();
+			}
+			if (snapshot.confirmations !== undefined && deps.onConfirmationSettled) {
+				for (const nextRow of snapshot.confirmations) {
+					if (!prevPending.has(nextRow.id)) continue;
+					const state = nextRow.confirmation?.state;
+					if (
+						state === 'confirmed' ||
+						state === 'declined' ||
+						state === 'withdrawn' ||
+						state === 'expired'
+					) {
+						await deps.onConfirmationSettled(state, nextRow);
+					}
+				}
+			}
 			// A project the person may no longer see leaves the copy, and the active scope leaves it (6.3).
-			const active = deps.scope.active();
-			if (active.project !== undefined && !deps.scope.projects.get(active.project))
+			const activeScope = deps.scope.active();
+			if (activeScope.project !== undefined && !deps.scope.projects.get(activeScope.project))
 				deps.leave(context);
 			return kit.success({
 				generation: snapshot.generation,
@@ -274,13 +586,145 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			answer = await deps.serverCall({
 				command: 'trust-record-snapshot',
 				input: {},
-				scope: { workspace: deps.scope.workspace.id },
+				scope: { workspace },
 				...(person !== undefined ? { person } : {}),
 			});
 		} catch {
 			return undefined;
 		}
 		return answer.result.success ? (answer.result.data as TrustRecordSnapshotV1) : undefined;
+	}
+
+	const MIGRATE_BATCH_MAX = 200;
+
+	/**
+	 * One-time browser-local migration of `loam.autonomy.cap` and `<workspace>/loam.experiments` (10.1.3).
+	 * Returns `'done'` (already migrated), `'migrated'` (mark atomically on settle), `'failed'` (leave marker unset
+	 * and preserve browser-local cap/experiments), or `'aborted'` (stopped or person changed mid-flight).
+	 */
+	async function migrateLocalFor(
+		person: string
+	): Promise<'done' | 'migrated' | 'failed' | 'aborted'> {
+		if (!deps.serverCall) return 'done';
+		let marker: unknown;
+		let held: { value?: unknown } | null;
+		try {
+			marker = await deps.store.get(COPY_HOLDER.table, migrationMarkerId(person));
+			if (marker !== null) return 'done';
+			held = await deps.store.get<{ value?: unknown }>(COPY_HOLDER.table, settingsRecordId(person));
+		} catch {
+			return 'failed';
+		}
+		if (
+			held !== null &&
+			(typeof held.value !== 'object' || held.value === null || Array.isArray(held.value))
+		) {
+			return 'failed';
+		}
+		const record = held !== null ? (held.value as Record<string, Record<string, unknown>>) : {};
+
+		let cap: StoredSettingV1 | undefined;
+		const autonomySec = record[AUTONOMY_SECTION];
+		if (autonomySec !== undefined) {
+			if (typeof autonomySec !== 'object' || autonomySec === null || Array.isArray(autonomySec)) {
+				return 'failed';
+			}
+			if (Object.hasOwn(autonomySec, CAP_KEY)) {
+				const rawCap = storedOf(autonomySec[CAP_KEY]);
+				if (
+					!rawCap ||
+					typeof rawCap.value !== 'string' ||
+					!AUTONOMY_MODES.has(rawCap.value) ||
+					!Number.isFinite(rawCap.updatedAt) ||
+					rawCap.updatedAt < 0 ||
+					rawCap.updatedBy.length === 0
+				) {
+					return 'failed';
+				}
+				cap = rawCap;
+			}
+		}
+
+		const experiments: Array<[string, StoredSettingV1]> = [];
+		const localSlot = record[expSlot];
+		if (localSlot !== undefined) {
+			if (typeof localSlot !== 'object' || localSlot === null || Array.isArray(localSlot)) {
+				return 'failed';
+			}
+			for (const key of Object.keys(localSlot).sort()) {
+				if (key === TOLD_KEY) continue;
+				if (!EXPERIMENT_ID.test(key)) return 'failed';
+				const stored = storedOf(localSlot[key]);
+				const val = stored?.value as
+					| { on?: unknown; digest?: unknown; told?: unknown; at?: unknown }
+					| undefined;
+				if (
+					!stored ||
+					!Number.isFinite(stored.updatedAt) ||
+					stored.updatedAt < 0 ||
+					stored.updatedBy.length === 0 ||
+					typeof val !== 'object' ||
+					val === null ||
+					Array.isArray(val) ||
+					typeof val.on !== 'boolean' ||
+					typeof val.digest !== 'string' ||
+					val.digest.length === 0 ||
+					(val.told !== undefined && (typeof val.told !== 'string' || val.told.length === 0)) ||
+					(val.at !== undefined &&
+						(typeof val.at !== 'number' || !Number.isFinite(val.at) || val.at < 0))
+				) {
+					return 'failed';
+				}
+				experiments.push([
+					key,
+					{
+						value: {
+							on: val.on,
+							digest: val.digest,
+							...(typeof val.told === 'string' ? { told: val.told } : {}),
+							...(typeof val.at === 'number' ? { at: val.at } : {}),
+						},
+						updatedAt: stored.updatedAt,
+						updatedBy: stored.updatedBy,
+					},
+				]);
+			}
+		}
+
+		if (cap === undefined && experiments.length === 0) {
+			return stopped || person !== deps.person() ? 'aborted' : 'migrated';
+		}
+
+		// Chunk large experiment sets into bounded idempotent batches (`INSERT IF ABSENT`).
+		const chunks: Array<Array<[string, StoredSettingV1]>> = [];
+		if (experiments.length === 0) {
+			chunks.push([]);
+		} else {
+			for (let offset = 0; offset < experiments.length; offset += MIGRATE_BATCH_MAX) {
+				chunks.push(experiments.slice(offset, offset + MIGRATE_BATCH_MAX));
+			}
+		}
+
+		for (let i = 0; i < chunks.length; i += 1) {
+			const chunk = chunks[i] ?? [];
+			const input: Record<string, unknown> = {};
+			if (i === 0 && cap !== undefined) input.cap = cap;
+			if (chunk.length > 0) input.experiments = Object.fromEntries(chunk);
+			let answer: ServerCallAnswerV1;
+			try {
+				answer = await deps.serverCall({
+					command: 'trust-record-migrate',
+					input,
+					scope: { workspace },
+					person,
+				});
+			} catch {
+				return 'failed';
+			}
+			if (stopped || person !== deps.person()) return 'aborted';
+			if (!answer.result.success) return 'failed';
+		}
+		return 'migrated';
 	}
 
 	/** Whose copy the store holds, from its holder record, once per page. */
@@ -295,12 +739,28 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		}
 	}
 
-	/** Settle the copy for `reason` (6.3): fetched, and settled when it differs, or always at boot or a change of person. */
+	/** Settle the copy for `reason` (6.3, 10.1.3): migrate once, fetch snapshot, settle atomically. */
 	async function refresh(reason: TrustRecordSettleReasonV1): Promise<void> {
 		if (stopped || deps.replaying()) return;
 		await readHolder();
 		const person = deps.person();
 		const another = heldFor !== (person ?? null);
+
+		let migratedPerson: string | undefined;
+		if (person !== undefined) {
+			const migrated = await migrateLocalFor(person);
+			if (migrated === 'aborted' || stopped || person !== deps.person()) return;
+			if (migrated === 'failed') {
+				// Preserve unmigrated browser-local cap/experiments and leave marker unset so the next refresh retries.
+				// If another person's workspace copy was held, clear only workspace tables (never touching this person's settings).
+				if (another) {
+					await deps.runBoot('trust-record-settle', { reason, snapshot: EMPTY_PRESERVING_PERSON });
+				}
+				return;
+			}
+			if (migrated === 'migrated') migratedPerson = person;
+		}
+
 		// Signed out, nobody's copy is shown: the next person's settle replaces it.
 		let snapshot = person === undefined ? EMPTY : await snapshotNow();
 		if (stopped || person !== deps.person()) return;
@@ -309,13 +769,32 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		const bytes = snapshot ? jsonBytes(snapshot) : 0;
 		if (snapshot && bytes > maxBytes()) {
 			// Refused, journaled by its size: the copy stays for its own person, and for another it is settled empty below.
-			await deps.runBoot('trust-record-settle', { reason, snapshot: EMPTY, oversized: bytes });
+			await deps.runBoot('trust-record-settle', {
+				reason,
+				snapshot: EMPTY_PRESERVING_PERSON,
+				oversized: bytes,
+			});
 			snapshot = undefined;
 		}
-		if (another && !snapshot) snapshot = EMPTY;
-		if (!snapshot) return;
-		if (!another && snapshot.generation === generation && reason !== 'boot') return;
-		const input: TrustRecordSettleInputV1 = { reason, snapshot };
+		if (!snapshot) {
+			// Snapshot failed or oversized: do not mark migration done or overwrite this person's local cap/experiments.
+			if (another) {
+				await deps.runBoot('trust-record-settle', { reason, snapshot: EMPTY_PRESERVING_PERSON });
+			}
+			return;
+		}
+		if (
+			!another &&
+			migratedPerson === undefined &&
+			snapshot.generation === generation &&
+			reason !== 'boot'
+		)
+			return;
+		const input: TrustRecordSettleInputV1 = {
+			reason,
+			snapshot,
+			...(migratedPerson !== undefined ? { migratedPerson } : {}),
+		};
 		await deps.runBoot('trust-record-settle', input);
 	}
 
@@ -341,7 +820,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				);
 				if (command.name === 'agent-member-get') {
 					const id = (input as { agent?: unknown } | undefined)?.agent;
-					const found = rows.find((row) => row.id === id);
+					const found = rows.find((each) => each.id === id);
 					return found
 						? kit.success(found)
 						: kit.kernelFailure(
@@ -352,15 +831,19 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				}
 				const status = (input as { status?: string } | undefined)?.status ?? 'all';
 				return kit.success({
-					agents: status === 'all' ? rows : rows.filter((row) => row.status === status),
+					agents: status === 'all' ? rows : rows.filter((each) => each.status === status),
 				});
 			},
 		} as ZodCommandDefinition;
 	}
 
-	/** A6: the agent interface's routed writes are a person's alone. */
-	const agentRefusal = (call: CommandContext, name: string): CommandResult<never> | undefined =>
-		routedSet.has(name) && active() && (call.interface === 'agent' || call.actor?.kind === 'agent')
+	/** A6: the agent interface's (and any nested agent actor's) routed writes are a person's alone. */
+	const agentRefusal = (
+		call: CommandContext,
+		name: string,
+		input?: unknown
+	): CommandResult<never> | undefined =>
+		isRoutedNow(name, input) && (call.interface === 'agent' || call.actor?.kind === 'agent')
 			? kit.kernelFailure(
 					'HUMAN_REQUIRED',
 					`In a hosted workspace '${name}' is a person's, made in the shell`,
@@ -371,17 +854,20 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	return {
 		settle,
 		agentRefusal,
+		servesPhase4,
 		route(command) {
 			if (command.name === 'agent-member-list' || command.name === 'agent-member-get')
 				return fromCopy(command);
-			if (!routedSet.has(command.name)) return command;
+			if (!routedAllSet.has(command.name)) return command;
 			return {
 				...command,
 				async handler(input: unknown, context: CommandContext): Promise<CommandResult> {
-					// A replay of a period that was not hosted runs the phase 3 handler, as that period did (A5).
-					if (!active()) return command.handler(input, context) as Promise<CommandResult>;
+					// Browser-local inputs (e.g. person-level settings, `ntf_*` notices, `{ all: true }`) and non-hosted
+					// replay periods run the command's own local handler (A5, 10.1.1).
+					if (!isRoutedNow(command.name, input))
+						return command.handler(input, context) as Promise<CommandResult>;
 					// A6 again, at the handler: no path reaches the server for an agent.
-					const refused = agentRefusal(context, command.name);
+					const refused = agentRefusal(context, command.name, input);
 					if (refused) return refused;
 					if (!deps.serverCall) {
 						return kit.kernelFailure(
@@ -391,9 +877,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 							{ retryable: true }
 						);
 					}
-					const scope = (context.scope as ScopeV1 | undefined) ?? {
-						workspace: deps.scope.workspace.id,
-					};
+					const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
 					// The person the shell made the call as: the server refuses it if the session is now another's (6.2).
 					const person = deps.person();
 					const answer = await deps.serverCall({
@@ -409,8 +893,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				},
 			} as ZodCommandDefinition;
 		},
-		recorded: (name) => routedSet.has(name) && active(),
-		routed: (name) => routedSet.has(name) && active(),
+		recorded: (name, input, _context) => isRoutedNow(name, input),
+		routed: (name, input) => isRoutedNow(name, input),
 		after(name) {
 			if (!begun || stopped || deps.replaying() || name === 'trust-record-settle') return;
 			// Any person the copy is not known to be for, after any call: the next call waits for the settle (6.3).
@@ -424,6 +908,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		},
 		applied(input) {
 			replayHosted = (input as { host?: { kind?: unknown } } | undefined)?.host?.kind === 'hosted';
+			const ver = (input as { hostedRoutingVersion?: unknown } | undefined)?.hostedRoutingVersion;
+			replayRoutingVersion = typeof ver === 'number' && Number.isInteger(ver) && ver >= 1 ? ver : 1;
 		},
 		async begin() {
 			if (stopped || deps.replaying()) return;

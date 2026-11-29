@@ -17,6 +17,8 @@ import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { DocumentKit } from '../scope/command-kit.js';
+/** The workspace store's table of the owners' enablements (5.2). */
+import { EXPERIMENT_TABLE, EXPERIMENTS_SECTION } from '../scope/phase4-records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { workspaceNotice, workspaceToken } from './experiment-notices.js';
 import {
@@ -38,11 +40,7 @@ import {
 } from './experiment-rules.js';
 import { isHumanGesture, type StoredSettingV1, sharedRecordUnavailable } from './setting-rules.js';
 
-/** The workspace store's table of the owners' enablements (5.2). */
-export const EXPERIMENT_TABLE = 'experiment-enablement';
-
-/** The shell's section the experiments are listed in, which only `experiment-*` writes (3.7). */
-export const EXPERIMENTS_SECTION = 'loam.experiments';
+export { EXPERIMENT_TABLE, EXPERIMENTS_SECTION };
 
 /** Each command's output budget, in UTF-8 bytes (D115): at most 8 experiments an app, each at most about 600 bytes. */
 export const EXPERIMENT_OUTPUT_BUDGETS: Readonly<
@@ -164,6 +162,8 @@ export interface Experiments {
 	stop(): void;
 	/** Whether an app unload waits on a dirty tab, so each call's end must read the gates again (R14). */
 	waiting(): boolean;
+	/** The current `changes` digest of a declared, non-removed experiment, or undefined (phase 5, 10.1.3). */
+	declaredDigest(fullId: string): Promise<string | undefined>;
 }
 
 /** `experiment-settle`'s input (5.1, 5.2, R14, #2114, #2108). */
@@ -1248,6 +1248,20 @@ export function createExperiments(deps: ExperimentsDeps): Experiments {
 						...(defer.length > 0 ? { defer } : {}),
 					}
 				: undefined;
+		},
+		async declaredDigest(fullId: string): Promise<string | undefined> {
+			for (const app of deps.apps().summaries()) {
+				if (scope.workspaceApps.get(app.instance)?.overrides.enabled === false) continue;
+				const manifest = manifestOf(app.instance);
+				if (!manifest) continue;
+				const plugin = manifest.plugin.id;
+				for (const experiment of (manifest.ui?.experiments ?? []) as ExperimentV1[]) {
+					if (`${plugin}.${experiment.id}` !== fullId) continue;
+					if (!listable(experiment as DeclaredExperimentV1, !deps.provider)) return undefined;
+					return await digestOf(experiment.changes);
+				}
+			}
+			return undefined;
 		},
 	};
 }

@@ -71,6 +71,8 @@ export interface DecisionV1 {
 export interface EnforcementDeps {
 	store: DataAdapter;
 	workspace: string;
+	/** Whether this kernel is a principal-gated hosted server (enforces `interface === 'mcp'`, phase 5, 10.1.5). */
+	gated?: boolean;
 	health: Health;
 	/** 4.2's resolution for this call, in its scope, for its person; undefined for a command it cannot place. */
 	resolve(
@@ -302,13 +304,16 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		// A call nested in a copilot call, or an app's carrying its trace (L2): 5.3's rule alone.
 		if (call.trace !== undefined && (call.parent !== undefined || call.caller !== undefined))
 			return nestedGate(name, input, call, call.trace, next);
-		// The agent interface's own top-level calls: a nested call runs inside the call this let through, and an app's
-		// port is an app's, not an agent's. A hosted server's MCP calls (`interface: 'mcp'`, phase 3's step 7) are not
-		// enforced here until milestone C (10.1, D98): that server keeps no autonomy rows and has no person's inbox.
+		// The agent interface's and hosted MCP's top-level calls (phase 5, 6.1 and 10.1.5): a nested call runs inside
+		// the call this let through, and an app's port is an app's, not an agent's.
 		// The decision is this gate's alone to journal (#1936): never a caller's, nor one an outer call left.
 		delete call.autonomy;
 		delete call.taint;
-		if (call.interface !== 'agent' || call.parent !== undefined || call.caller !== undefined)
+		if (
+			(call.interface !== 'agent' && !(deps.gated && call.interface === 'mcp')) ||
+			call.parent !== undefined ||
+			call.caller !== undefined
+		)
 			return next();
 		// The shell's run of a call a person confirmed: the confirmations' gate checks its id against the act that holds it.
 		if (call.confirmation !== undefined) return next();

@@ -5,22 +5,19 @@
  */
 
 import type { Actor, CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
-import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type {
-	ConfirmationPreviewV1,
-	ConfirmationRecordV1,
-	ConfirmationStateV1,
-	ConfirmationV1,
-	NotificationV1,
-	OverlayRefV1,
-	PromptInputV1,
-} from '@lushly-dev/loam-sdk';
+import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { ConfirmationRecordV1, NotificationV1, OverlayRefV1 } from '@lushly-dev/loam-sdk';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { Opener } from '../overlays/commands.js';
 import type { AccessActorV1 } from '../scope/access.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ContextField } from '../types.js';
+import {
+	createConfirmationReadCommands,
+	createPromptSettleCommand,
+	type SlotRecord,
+} from './confirmation-commands.js';
 import type { ConfirmationDeps, Confirmations } from './confirmation-deps.js';
 import {
 	type ConfirmationAnswerOptionsV1,
@@ -45,7 +42,6 @@ import {
 	markStored,
 	noteBus,
 	outcomeOf,
-	ownedBy,
 	PENDING_LIMIT,
 	PERSON_LIMIT,
 	RAISED,
@@ -55,7 +51,6 @@ import {
 	reshowRows,
 	SLOT_KEPT,
 	type StoredConfirmation,
-	settleInputOf,
 	stateNow,
 	summaryOf,
 	TABLE,
@@ -83,15 +78,6 @@ export {
 	stateNow,
 	summaryOf,
 } from './confirmation-parts.js';
-
-/** A slot confirmation: in this page's memory, answered in the slot, never in the inbox. */
-interface SlotRecord {
-	overlayId: string;
-	key: string;
-	command: string;
-	/** The overlay's answer once closed (kept here until read, never re-read from bounded overlay history). */
-	answer?: { result: string; reason: string; byPerson: boolean };
-}
 
 export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	const { store, kit, overlays } = deps;
@@ -163,7 +149,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		return run;
 	}
 
-	const newId = (context: CommandContext, prefix: 'ntf' | 'cnf'): string => {
+	const SERVER_PRUNE_MS = 24 * 60 * 60 * 1000;
+
+	const newId = (context: CommandContext, prefix: 'ntf' | 'sntf' | 'cnf'): string => {
 		const draw = () => (context.random?.next() ?? Math.random()).toString(36).slice(2);
 		return `${prefix}_${`${draw()}${draw()}0000000000000000`.slice(0, 16)}`;
 	};
@@ -180,7 +168,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			opener,
 			title,
 			scope.project === undefined ? undefined : deps.projectName(scope.project),
-			deps.personLabel(),
+			deps.personLabel(context),
 			deps.appTitle,
 			context.actor
 		);
@@ -305,10 +293,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		caller: string | undefined,
 		scope: ScopeV1,
 		input: unknown,
-		person: string | undefined
+		person: string | undefined,
+		context?: CommandContext
 	): CommandResult | undefined => {
 		// The person signed in now, the one it was asked of (fifth round, 2): a sign-in or sign-out after Confirm runs nothing.
-		if (deps.personNow() !== person) {
+		if (deps.personNow(context) !== person) {
 			return fail(
 				'SESSION_CHANGED',
 				'The person changed before this confirmed call could run, so it did not run',
@@ -435,12 +424,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			const caller = opener.kind === 'app' ? opener.owner.id : undefined;
 			const asker = personOf(call);
 			// Once on the answer, so a refusal says access as the inbox's does, and again once the chain is retaken.
-			const early = stale(call.actor, name, caller, scope, input, asker);
+			const early = stale(call.actor, name, caller, scope, input, asker, call);
 			if (early) return unrun(early);
 			let ran = false;
 			let changed: AskedFor['preview'];
 			const run = async (): Promise<CommandResult> => {
-				const late = stale(call.actor, name, caller, scope, input, asker);
+				const late = stale(call.actor, name, caller, scope, input, asker, call);
 				if (late) return late;
 				ran = true;
 				// A released command runs on its held instance once its preview matches (phase 5's 7.2).
@@ -644,7 +633,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 			if (theirs.length >= PENDING_LIMIT) return limited(theirs, PENDING_LIMIT, 'from one caller');
 			if (living.length >= PERSON_LIMIT) return limited(living, PERSON_LIMIT, 'for one person');
 			const record: StoredConfirmation = {
-				id: newId(call, 'ntf'),
+				id: newId(call, deps.idPrefix ?? 'ntf'),
 				workspace: deps.workspace(),
 				person,
 				source: opener.owner.id,
@@ -672,18 +661,38 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					? { raiserAgent: call.actor.id }
 					: {}),
 				ciface:
-					call.interface === 'agent' ? 'agent' : call.interface === 'apps' ? 'apps' : 'palette',
+					call.interface === 'mcp'
+						? 'mcp'
+						: call.interface === 'agent'
+							? 'agent'
+							: call.interface === 'apps'
+								? 'apps'
+								: 'palette',
 				cbucket: caller,
 			};
+			// On a hosted server, prune settled/expired `sntf_*` rows older than 24h (phase 5, 10.1.5).
+			const expired24h = deps.gated
+				? rows.filter((row) => {
+						if (!row.id.startsWith('sntf_') || stateNow(row.confirmation, now) === 'pending')
+							return false;
+						const endedAt = row.confirmation.answeredAt ?? row.confirmation.expiresAt;
+						return endedAt + SERVER_PRUNE_MS <= now;
+					})
+				: [];
+			const expired24hIds = new Set(expired24h.map((row) => row.id));
 			// Ended ones past their key's life go, oldest first, keeping the newest few (no person's inbox grows forever).
-			const ended = rows
-				.filter(
-					(row) =>
-						stateNow(row.confirmation, now) !== 'pending' &&
-						row.confirmation.expiresAt + DECLINE_WINDOW_MS < now
-				)
-				.sort((a, b) => b.createdAt - a.createdAt)
-				.slice(ENDED_KEPT);
+			const ended = [
+				...expired24h,
+				...rows
+					.filter(
+						(row) =>
+							!expired24hIds.has(row.id) &&
+							stateNow(row.confirmation, now) !== 'pending' &&
+							row.confirmation.expiresAt + DECLINE_WINDOW_MS < now
+					)
+					.sort((a, b) => b.createdAt - a.createdAt)
+					.slice(ENDED_KEPT),
+			];
 			wroteOrder(call);
 			const { summary } = await store.batch([
 				...ended.map((row) => ({
@@ -856,9 +865,10 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		// The same re-checks, together, immediately before the handler, after this run's own awaits (fourth round, 3;
 		// fifth round, 2): the resources (lines 5 and 6) in place, then access, the app, the input and the person.
 		const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
+		const checkActor = deps.gated ? call.actor : row.cactor;
 		const refused =
 			(await deps.chainOf(call)?.check()) ??
-			stale(row.cactor, name, caller, row.scope, input, row.person);
+			stale(checkActor, name, caller, row.scope, input, row.person, call);
 		if (refused) {
 			// Decided by what changed since the act: a replay answers it from its record, running nothing.
 			(call as KernelFieldContext).replay = 'recorded';
@@ -911,7 +921,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		// now, so a press on any surface still showing the old one runs nothing (the trust review's B1).
 		deps.noteInbox(call);
 		const now = kit.callNow(call);
-		const fresh = newId(call, 'ntf');
+		const fresh = newId(call, deps.idPrefix ?? 'ntf');
 		await serial(row.person, async () => {
 			const stored = (await store.get<StoredConfirmation>(TABLE, id)) ?? row;
 			const { withdrawnRow, freshRow } = reshowRows(stored, fresh, released[RESHOW], now);
@@ -937,7 +947,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		// The bus's notes are this gate's alone to write (phase 5's 9.2): never a caller's.
 		delete (call as { bus?: unknown }).bus;
 		let result: CommandResult;
-		if (call.confirmation?.startsWith('ntf_')) {
+		if (call.confirmation !== undefined && ID.test(call.confirmation)) {
 			result = await confirmedRun(
 				name,
 				input,
@@ -973,117 +983,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 
 	// ─── prompt-settle (BOOT_ONLY) ─────────────────────────────────────────────────
 
-	const settleInput = settleInputOf(z);
-	const settle = kit.define<typeof settleInput, { overlay?: OverlayRefV1 }>({
-		name: 'prompt-settle',
-		description:
-			"The shell's own prompts in the slot: close the palette's input prompt, open a confirmation, keep a decline (7.1, 7.2). Boot's alone",
-		category: 'prompt',
-		mutation: true,
-		executionTime: 'instant',
-		input: settleInput,
-		jsonSchema: { type: 'object', additionalProperties: true } as JsonSchema,
-		async handler(input, context) {
-			const { open } = input;
-			// The whole input checked before anything is written (sixth round): a decline and a settle each stand alone.
-			if (
-				(input.decline && (input.settle || input.open || input.close !== undefined)) ||
-				(input.settle && (input.open || input.close !== undefined))
-			) {
-				return fail(
-					'VALIDATION_ERROR',
-					'decline and settle are each a whole prompt-settle of its own',
-					'None: only the kernel settles one'
-				);
-			}
-			if (
-				input.close !== undefined &&
-				overlays.get(input.close) &&
-				overlays.forOf(input.close)?.kind !== 'input'
-			) {
-				return fail(
-					'VALIDATION_ERROR',
-					'close names the palette input prompt a fill answered or replaced',
-					'None: only the kernel closes one'
-				);
-			}
-			if (input.decline) await writeDecline(input.decline as never, context);
-			if (input.settle) {
-				const settled = await settleRow(input.settle, context);
-				if (settled) return settled as CommandResult<never>;
-			}
-			// Checked and reserved in one step, with no await between (blocker 7): the slot is free once the prompt this
-			// replaces closes, or nothing opens.
-			const held = overlays.modalOpen();
-			// The prompt a confirmation replaces must still be open (third round, D): one the person closed meanwhile ends it.
-			if (
-				open &&
-				input.reason === 'replaced' &&
-				input.close !== undefined &&
-				held?.overlayId !== input.close
-			)
-				return overlays.get(input.close) ? slotBusy() : closedPrompt(input.close);
-			if (open && held && held.overlayId !== input.close) {
-				return fail(
-					'OVERLAY_MODAL_BUSY',
-					'A modal or a prompt is already open, so the shell cannot ask to confirm this',
-					'Answer or close it, then call again',
-					{ retryable: true }
-				);
-			}
-			// Boot closes the palette's input prompt alone: a confirmation is answered by the person (fifth round, 4).
-			if (
-				input.close !== undefined &&
-				overlays.get(input.close) &&
-				overlays.forOf(input.close)?.kind !== 'input'
-			) {
-				return fail(
-					'VALIDATION_ERROR',
-					'close names the palette input prompt a fill answered or replaced',
-					'None: only the kernel closes one'
-				);
-			}
-			if (input.close !== undefined && overlays.get(input.close)) {
-				overlays.close(
-					input.close,
-					input.reason === 'replaced' ? 'cancel' : 'confirm',
-					input.reason ?? 'user'
-				);
-			}
-			if (!open) return kit.success({});
-			const prompt: PromptInputV1 = {
-				title: open.header,
-				body: open.prompt,
-				confirmLabel: 'Confirm',
-				cancelLabel: 'Decline',
-				...(open.danger ? { danger: true } : {}),
-			};
-			const overlay = overlays.open({ kind: 'shell', id: 'shell' }, 'prompt', prompt, {
-				for: {
-					command: open.command,
-					...(open.caller !== undefined ? { caller: open.caller } : {}),
-					kind: 'confirmation',
-					...(open.scope !== undefined ? { scope: open.scope } : {}),
-					input: open.input,
-					...(open.preview ? { preview: open.preview as ConfirmationPreviewV1 } : {}),
-				},
-			});
-			const record: SlotRecord = {
-				overlayId: overlay.overlayId,
-				key: open.key,
-				command: open.command,
-			};
-			slots.set(open.id, record);
-			const closing = overlays.whenClosed(overlay.overlayId);
-			void closing?.settled.then(async (closed) => {
-				record.answer = {
-					result: closed.result,
-					reason: closed.reason,
-					byPerson: await closing.byPerson,
-				};
-			});
-			return kit.success({ overlay });
-		},
+	const settle = createPromptSettleCommand(deps, {
+		slots,
+		writeDecline,
+		settleRow,
+		slotBusy,
+		closedPrompt,
+		fail,
 	});
 
 	/**
@@ -1155,112 +1061,15 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 
 	// ─── confirmation-get, confirmation-withdraw ───────────────────────────────────
 
-	const oneInput = z.strictObject({
-		notification: z.string().check(z.minLength(1), z.maxLength(64)),
-	});
-	const oneJson: JsonSchema = {
-		type: 'object',
-		properties: { notification: { type: 'string', minLength: 1, maxLength: 64 } },
-		required: ['notification'],
-		additionalProperties: false,
-	};
-
-	/** The caller's own confirmation (7.2): only the caller that raised it reads or withdraws it, its person's. */
-	async function own(
-		notification: string,
-		context: CommandContext
-	): Promise<StoredConfirmation | CommandResult<never>> {
-		const opener = deps.openerOf(context);
-		const person = personOf(context);
-		// By bucket (R1): the raising app's instance, or any agent of the same person on the agent interface, which share
-		// one, or the copilot for its own.
-		const caller = bucketOf(opener);
-		if (person !== undefined) readOrder(context);
-		const row =
-			person === undefined
-				? undefined
-				: (await rowsOf(person)).find(
-						(each) =>
-							each.id === notification &&
-							// The copilot's own session's alone (phase 5's 6.2): the one ownership rule.
-							ownedBy(each, caller, (context as { trace?: { session?: unknown } }).trace?.session)
-					);
-		if (!row || !deps.allows(context.actor as AccessActorV1, row.scope)) {
-			return fail(
-				'NOTIFICATION_NOT_FOUND',
-				`You raised no confirmation '${notification}'`,
-				'Read only the confirmations this caller raised, by the id CONFIRMATION_PENDING gave'
-			);
-		}
-		return row;
-	}
-
-	const get = kit.define<typeof oneInput, ConfirmationV1>({
-		name: 'confirmation-get',
-		title: 'Read a confirmation',
-		description:
-			'Read the state and outcome of a confirmation this caller raised: pending, confirmed with the result of the call the shell ran, declined, expired or withdrawn',
-		category: 'confirmation',
-		mutation: false,
-		executionTime: 'instant',
-		input: oneInput,
-		jsonSchema: oneJson,
-		async handler(input, context) {
-			const row = await own(input.notification, context);
-			if (!('confirmation' in row)) return row;
-			const record = row.confirmation;
-			const state = stateNow(record, kit.callNow(context));
-			return kit.success({
-				state,
-				...(record.reason !== undefined ? { reason: record.reason } : {}),
-				...(state === 'confirmed' && record.result !== undefined
-					? { result: structuredClone(record.result) as CommandResult }
-					: state === 'expired'
-						? { result: expired(record.command) as CommandResult }
-						: {}),
-				expiresAt: record.expiresAt,
-			});
-		},
-	});
-
-	const withdrawOne = kit.define<typeof oneInput, { state: ConfirmationStateV1; running?: true }>({
-		name: 'confirmation-withdraw',
-		title: 'Withdraw a confirmation',
-		description:
-			'Withdraw a confirmation this caller raised that still waits for the person; it never holds the next call back',
-		category: 'confirmation',
-		mutation: true,
-		executionTime: 'instant',
-		input: oneInput,
-		jsonSchema: oneJson,
-		async handler(input, context) {
-			const row = await own(input.notification, context);
-			if (!('confirmation' in row)) return row;
-			const person = row.person;
-			deps.noteInbox(context);
-			return serial(person, async () => {
-				const stored = (await rowsOf(person)).find((each) => each.id === row.id) ?? row;
-				const state = stateNow(stored.confirmation, kit.callNow(context));
-				// One that ended, or is running, answers where it stands (improvement 15): nothing changes.
-				if (state !== 'pending' || stored.claim !== undefined) {
-					return kit.success({
-						state,
-						...(stored.claim !== undefined ? { running: true } : {}),
-					});
-				}
-				// Withdrawn before the person acted on it is not news (R3): marked read.
-				await putBack(
-					{
-						...stored,
-						confirmation: { ...stored.confirmation, state: 'withdrawn' },
-						...(stored.readAt === undefined ? { readAt: kit.callNow(context) } : {}),
-					},
-					context
-				);
-				await observed(context, 'withdrawn', stored);
-				return kit.success({ state: 'withdrawn' as const });
-			});
-		},
+	const [get, withdrawOne] = createConfirmationReadCommands(deps, {
+		personOf,
+		rowsOf,
+		readOrder,
+		putBack,
+		serial,
+		observed,
+		expired,
+		fail,
 	});
 
 	// ─── palette-run (7.1), in its own module ──────────────────────────────────────
@@ -1338,9 +1147,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 					return { done: individualRequiredFailure(fail, row.id) };
 				}
 				// The re-check (7.2): the same chain as steps 2 and 3, for the actor that asked, in the confirmation's scope.
+				// On a principal-gated server, `row.cactor` was deserialized from JSON (not in the live `principals` WeakMap),
+				// so live standing + principal access are checked via `deps.runConfirmed` and `confirmedRun` after claim (10.1.5).
 				const caller = row.ciface === 'palette' || row.ciface === 'apps' ? row.source : undefined;
 				if (
-					refusedAccess(row.cactor, row.confirmation.command, caller, row.scope) ||
+					(!deps.gated && refusedAccess(row.cactor, row.confirmation.command, caller, row.scope)) ||
 					(caller !== undefined && deps.inputOver(row.confirmation.input ?? {}))
 				) {
 					await putBack(marked({ state: 'declined', reason: 'access', answeredAt: now }), context);
@@ -1370,20 +1181,103 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				claim: row.claim as string,
 				...(options?.groupConfirm === true ? { groupConfirm: true as const } : {}),
 			});
-			const result = await deps.runNow(
-				row.ciface,
-				row.confirmation.command,
-				row.confirmation.input ?? {},
-				{
-					...(row.cactor !== undefined ? { actor: row.cactor } : {}),
-					...(caller !== undefined ? { caller } : {}),
-					scope: row.scope,
-					confirmation: row.id,
-					origin: context.traceId ?? '',
-					// The copilot's call runs with its trace (phase 5's 6.2), so its nested calls carry it.
-					...(row.confirmation.trace !== undefined ? { trace: row.confirmation.trace } : {}),
+			let result: CommandResult;
+			if (deps.gated && deps.runConfirmed) {
+				const agentId =
+					row.raiserAgent ?? (row.cactor?.kind === 'agent' ? row.cactor.id : undefined);
+				if (agentId === undefined) {
+					approved.delete(row.id);
+					const written = await deps.runBoot('prompt-settle', {
+						settle: {
+							id: row.id,
+							person,
+							command: row.confirmation.command,
+							state: 'declined',
+						},
+					});
+					if (!written.success) return written;
+					return kit.success({ state: 'declined' as const, reason: 'access' as const });
 				}
-			);
+				let dispatched = false;
+				let outcome: Awaited<ReturnType<NonNullable<ConfirmationDeps['runConfirmed']>>>;
+				try {
+					outcome = await deps.runConfirmed(
+						{
+							person,
+							agentId,
+							command: row.confirmation.command,
+							mutation: deps.isMutation?.(row.confirmation.command) === true,
+						},
+						(principal) => {
+							dispatched = true;
+							return deps.runNow(
+								row.ciface,
+								row.confirmation.command,
+								row.confirmation.input ?? {},
+								{
+									actor: principal.actor,
+									...(caller !== undefined ? { caller } : {}),
+									scope: row.scope,
+									confirmation: row.id,
+									origin: context.traceId ?? '',
+									...(row.confirmation.trace !== undefined
+										? { trace: row.confirmation.trace }
+										: {}),
+								}
+							);
+						}
+					);
+				} catch (error) {
+					approved.delete(row.id);
+					if (!dispatched) {
+						// Standing lookup failed before command dispatch: release the matching claim so the person can retry.
+						await serial(person, async () => {
+							const held = await store.get<StoredConfirmation>(TABLE, row.id).catch(() => null);
+							if (held && held.claim === row.claim && held.confirmation.state === 'pending') {
+								const { claim: _drop, ...released } = held;
+								await putBack(released);
+							}
+						}).catch(() => undefined);
+						return fail(
+							'SERVER_UNAVAILABLE',
+							'The sign-in provider did not answer while verifying standing for this confirmation',
+							'Try confirming again once the provider is available',
+							{ retryable: true }
+						);
+					}
+					throw error;
+				}
+				if ('standingFailure' in outcome) {
+					approved.delete(row.id);
+					const written = await deps.runBoot('prompt-settle', {
+						settle: {
+							id: row.id,
+							person,
+							command: row.confirmation.command,
+							state: 'declined',
+							result: outcomeOf(outcome.standingFailure),
+						},
+					});
+					if (!written.success) return written;
+					return outcome.standingFailure;
+				}
+				result = outcome.result;
+			} else {
+				result = await deps.runNow(
+					row.ciface,
+					row.confirmation.command,
+					row.confirmation.input ?? {},
+					{
+						...(row.cactor !== undefined ? { actor: row.cactor } : {}),
+						...(caller !== undefined ? { caller } : {}),
+						scope: row.scope,
+						confirmation: row.id,
+						origin: context.traceId ?? '',
+						// The copilot's call runs with its trace (phase 5's 6.2), so its nested calls carry it.
+						...(row.confirmation.trace !== undefined ? { trace: row.confirmation.trace } : {}),
+					}
+				);
+			}
 			approved.delete(row.id);
 			if (individualRefused.delete(row.id)) return result;
 			// Read on the person's chain: a run the shell recorded is confirmed; one the chain refused first ran nothing.
