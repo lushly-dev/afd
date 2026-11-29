@@ -14,6 +14,74 @@ Read this before the [proposal](disk-hygiene.proposal.md). Active since 2026-11-
 
 ## Findings
 
+### 0.12.0 rollout across all three machines, 2026-11-29 (#2968, #1684)
+
+All GB figures below use botcore's GB (2^30 bytes).
+
+- **Version.** All three machines upgraded from `0.10.0` to `lushly-botcore` `0.12.0` from PyPI
+  (with `afd 0.14.0`, carrying `0.11.0`'s `#2625`/`#2761` kept-checkout reclassification and
+  `#1829`'s `skill-usage-effect`, which unblocks `#2738`). `disk.toml` was unchanged on all three
+  machines; macOS TCC probes passed after upgrade (`ok 92 entries` on the laptop, `ok 33 entries`
+  on the always-on Mac); the Windows machine's Task Scheduler job (`botcore disk hygiene`)
+  remained `Ready` (`LastTaskResult: 0`).
+- **The laptop:**
+  - **2026-11-27 pre-upgrade check:** `disk-report --unclassified` over 80 `afd` worktrees
+    (`0` incomplete, `0` truncated, 8 distinct unclassified paths — no rebuildable caches missing);
+    apply `20261127T210744Z` reclaimed `248.84 GB` on `/Volumes/Dev` and `1.44 GB` on `/` with
+    7 `#2625` fixture partials.
+  - **Live tier-2 removals and `0.12.0` apply:** the 2026-11-28 apply (`20261128T202924Z`, on
+    `0.10.0`) reclaimed `62.34 GB` on `/Volumes/Dev` (`-0.76 GB` on `/`), removed
+    `~/.cache/afd-specimens/t02-20261031/afd-cdfbbfb7` (pinned under `refs/botcore/removed/`),
+    and logged 10 `#2625` fixture partials. After upgrading to `0.12.0`, the tier-2 dry run
+    planned `60.09 GB` (201 strip, 59 aged, 1 cache, 1 remove:
+    `~/github/afd/.claude/worktrees/agent-a7d6ca0ab61226e80`, branch `t3/botcore-llm-policy`,
+    HEAD `769d059b`, merged `#1914`, hand-verified clean with no open files). The forced apply
+    (`20261129T074231Z`) finished with `reclaim_ok: true`, `failures: 0`, reclaimed `54.93 GB`
+    on `/Volumes/Dev` and `0.12 GB` on `/` (201 strip done, 18 aged done, 40 aged skipped, 1
+    cache done, 1 remove done pinned under `refs/botcore/removed/`, and 1 `aged: kept` for
+    `/Volumes/Dev/tmp/pytest-of-<user>`, now a warning instead of a failure), `still_low: []`,
+    `free_after` `/` `137.31 GB` and `/Volumes/Dev` `548.20 GB`, `healthy: true`.
+  - **`0.12.0` `--unclassified` check (52 `afd` worktrees, `complete: true`, 0 incomplete, 0
+    truncated, 10 distinct paths):** surfaced `endpoints/loam/packages/web/build-record/` (7
+    worktrees, added in `#2984`; all 7 hand-verified `ignored=True`, `tracked=0`, not a link, no
+    `.git`, holding only `modules.json`). The other 9 paths are intentionally unnamed or one-off
+    (`.specimen/`, `host-darwin-arm64/bin/`, `.factory/`, `src-tauri/gen/`, `.umbel/`,
+    `packages/rust/Cargo.lock`, `.claude/worktrees/`, `.playwright-mcp/`,
+    `packages/examples/todo/data/todos.db`).
+- **The always-on Mac:**
+  - **Pre-upgrade applies:** `20261128T090046Z` (`0.0 GB` on `/`, `0` failures) and
+    `20261129T131603Z` (`2.28 GB` on `/`, `106.68 GB` on `/Volumes/Dev`, `0` failures).
+  - **`0.12.0` `--unclassified` check (48 `afd` worktrees, `complete: true`, 0 incomplete, 0
+    truncated, 7 distinct paths):** surfaced the same `endpoints/loam/packages/web/build-record/`
+    (8 worktrees); the other 6 paths are intentionally unnamed (`host-darwin-arm64/bin/` 9,
+    `.specimen/` 5, `.umbel/` 4, `src-tauri/gen/` 4, `.factory/` 3,
+    `docs/features/proposed/component-briefs/` 1).
+  - **`0.12.0` dry runs and forced apply:** tier-1 and tier-2 dry runs both planned `210.54 GB`
+    (92 aged, 69 strip, 1 cache, `0` removals, `0` failures). The forced apply (`20261129T181617Z`)
+    finished with `reclaim_ok: true`, `failures: 0`, reclaimed `210.59 GB` on `/Volumes/Dev`
+    (`-0.0 GB` on `/`; 69 strip done, 58 aged done, 33 aged skipped, 1 cache skipped, and 1
+    `aged: kept` for `/Volumes/Dev/cleanup-reports/2026-11-15-<host>`, 9 kept checkouts under
+    `restore-probe`, now a warning instead of a failure), `still_low: []`, `healthy: true`
+    (`disk-status`: `/` `47.39 GB`, `/Volumes/Dev` `663.09 GB`, `skill_usage` and `gate_outcome`
+    `ok: true`).
+- **The Windows machine:**
+  - **Pre-upgrade live tier-2 apply:** `20261128T222228Z` (`failures: 0`, reclaimed `16.87 GB` on
+    `C:\` and `21.33 GB` on `D:\`) removed
+    `%USERPROFILE%\afd\.claude\worktrees\agent-a494c2276920858ce` (branch `lush/mail-f-spec`,
+    HEAD `eac95de39`, merged `#1652`).
+  - **`0.12.0` dry run and forced apply:** tier-2 dry run (`20261129T181154Z`) planned `37.0 GB`
+    (163 strip, 1 cache, `0` removals, `0` failures). The forced apply (`20261129T181538Z`)
+    finished with `reclaim_ok: true`, `failures: 0`, reclaimed `33.56 GB` on `D:\` (`-0.02 GB` on
+    `C:\`; 163 done, 1 skipped, `0` removals, `0` kept), `still_low: []`, `healthy: true`
+    (`disk-status`: `C:\` `2,589.08 GB`, `D:\` `2,677.54 GB`).
+- **New `[disk].regenerable` entries:** named `endpoints/loam/packages/web/build-record` and
+  `endpoints/loam/packages/desktop/dist-notices` in `botcore.toml` (both gitignored and removed by
+  `clean`, introduced in `#2984`). Botcore's `scan_unclassified`, run with this branch's
+  `botcore.toml` on a laptop worktree holding `web/build-record/`, returned no unclassified paths.
+- **Idle worktree warnings:** laptop Lushly 92 (86 T3 Code), always-on Mac afd 25 (21 T3 Code),
+  Windows machine afd 110 (106 T3 Code) and Lushly 43 (43 T3 Code). Lushly `[disk]` adoption stays
+  in [lushly#2697](https://github.com/lushly-dev/lushly/issues/2697).
+
 ### Week of receipts and tier 2 rollout, 2026-11-27 (#1693, #1694, #1902)
 
 All GB figures below use botcore's GB (2^30 bytes); `du` sizes are in MiB.
@@ -394,6 +462,11 @@ All GB figures below use botcore's GB (2^30 bytes); `du` sizes are in MiB.
   Windows machine's list and dry run rechecked 2026-11-26; week of receipts verified and tier 2
   enabled on the laptop, the always-on Mac and the Windows machine on 2026-11-27 (see Findings);
   closed 2026-11-27 and the hand-started cleanup agent retired.
+
+- 0.12.0 rollout across all three machines (#2968): laptop, always-on Mac and Windows machine
+  upgraded to `lushly-botcore` `0.12.0` and verified healthy on 2026-11-29 (see Findings), and
+  Loam's `web/build-record` and `desktop/dist-notices` named in `[disk].regenerable`; merged in
+  #3283.
 
 - A scheduled run that waits for ever (#1902): merged in #1923.
 
