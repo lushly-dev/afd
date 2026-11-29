@@ -4,7 +4,7 @@
  * the same.
  */
 
-import type { QueryParams } from './types.js';
+import type { BatchOperation, QueryParams } from './types.js';
 
 /**
  * Error thrown by adapters. `status` follows HTTP: 400 for an invalid table or record name,
@@ -150,6 +150,31 @@ export function requireId(method: string, id: string | undefined): string {
 		throw new DataAdapterError(400, `${method} needs a /<table>/<id> path`, 'INVALID_PATH');
 	}
 	return id;
+}
+
+/**
+ * Whether a batch operation is a create-only `POST` (see `BatchOperation.createOnly`).
+ * `createOnly: false` is the same as leaving it out; `true` on any other method, or a value that
+ * is not a boolean, is refused with a 400 rather than ignored.
+ */
+export function isCreateOnly(operation: BatchOperation): boolean {
+	if (operation.createOnly === undefined || operation.createOnly === false) return false;
+	if (operation.createOnly !== true || operation.method !== 'POST') {
+		throw new DataAdapterError(
+			400,
+			'createOnly must be a boolean, and only a POST can set it to true',
+			'INVALID_BATCH_OPERATION'
+		);
+	}
+	return true;
+}
+
+/** The error a create-only `POST` fails with when the record already exists. */
+export function recordExists(table: string, id: string): DataAdapterError {
+	return new DataAdapterError(
+		409,
+		`Record ${JSON.stringify(id)} already exists in table ${JSON.stringify(table)}`
+	);
 }
 
 /** The result every operation but the failed one reports when a batch is rolled back. */

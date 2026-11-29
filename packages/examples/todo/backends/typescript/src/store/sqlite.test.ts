@@ -17,6 +17,16 @@ import { SqliteStore } from './sqlite.js';
 let dir: string;
 const open: SqliteStore[] = [];
 
+/** A history entry that touched one todo. */
+function changeOf(todoId: string) {
+	return {
+		at: '2026-01-01T00:00:00.000Z',
+		actor: { kind: 'test' },
+		command: 'todo-create',
+		ids: [todoId],
+	};
+}
+
 function store(): SqliteStore {
 	const created = new SqliteStore(join(dir, 'todos.db'));
 	open.push(created);
@@ -247,6 +257,45 @@ describe('SqliteStore', () => {
 		const result = await mine.clearCompleted();
 		expect(result.clearedIds).toEqual([first.id]);
 		expect(await mine.getDeleted(second.id)).toBeDefined();
+	});
+
+	it('takes the next history number when another process records first (#1317)', async () => {
+		const mine = store();
+		const theirs = store();
+		// Another process records between this store reading the next seq and writing it
+		const realRun = (mine as unknown as { run: (ops: unknown[]) => Promise<string> }).run.bind(
+			mine
+		);
+		let raced = false;
+		(mine as unknown as { run: (ops: unknown[]) => Promise<string> }).run = async (ops) => {
+			if (!raced) {
+				raced = true;
+				await theirs.record(changeOf('theirs'));
+			}
+			return realRun(ops);
+		};
+		const entry = await mine.record(changeOf('mine'));
+		expect(entry.seq).toBe(2);
+		expect((await mine.history()).map((change) => [change.seq, change.ids[0]])).toEqual([
+			[1, 'theirs'],
+			[2, 'mine'],
+		]);
+	});
+
+	it('keeps every history entry when several stores record at once (#1317)', async () => {
+		const writers = [store(), store(), store(), store()];
+		const perWriter = 20;
+		await Promise.all(
+			writers.map(async (writer, w) => {
+				for (let index = 0; index < perWriter; index++) {
+					await writer.record(changeOf(`w${w}-${index}`));
+				}
+			})
+		);
+		const history = (await writers[0]?.history()) ?? [];
+		expect(history).toHaveLength(writers.length * perWriter);
+		expect(history.map((change) => change.seq)).toEqual(history.map((_, index) => index + 1));
+		expect(new Set(history.map((change) => change.ids[0])).size).toBe(history.length);
 	});
 
 	it('seeds a database it creates, and only that one', async () => {

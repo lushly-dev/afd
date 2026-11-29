@@ -107,8 +107,9 @@ in one SQLite database (`data/todos.db`, gitignored) through `@lushly-dev/local-
 between the live and deleted tables all or nothing, and a write to a todo another process removed
 since it was read rolls back and reports the todo missing. Several processes can share the file.
 The history entry for a change is a separate write after it, and its number is read before that
-write, so two processes recording at the same moment can take one number and one entry replaces
-the other ([#1317](https://github.com/lushly-dev/afd/issues/1317)). Filtering, sorting (ties included)
+write; the entry is written create-only, so when another process took that number first the write
+rolls back and the store takes the next one, and no entry replaces another
+([#1317](https://github.com/lushly-dev/afd/issues/1317)). Filtering, sorting (ties included)
 and undo are the in-memory store's rules; the backend's tests run every job against both the
 in-memory and the SQLite store. A path that cannot hold a database fails at startup.
 

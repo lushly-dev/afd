@@ -56,9 +56,9 @@ backends see the same todos, deleted todos and history (`src/todo_backend/store/
   meanwhile reports it missing. Rows keep the order they were written in, so ties in a sort
   come out as in the TypeScript backend, and titles sort as JavaScript's `localeCompare` does
   (`src/todo_backend/collation.py`: base letters, then accents, then case).
-- A history entry is numbered inside its write, so two Python servers never take the same
-  number. The TypeScript store numbers it before its write, so when it records at the same
-  moment as another process, one entry can replace the other
+- A history entry is numbered inside its write, so it never takes a number another process
+  wrote. The TypeScript store numbers it before its write and writes it create-only, retrying
+  with the next number, so no entry replaces another
   ([#1317](https://github.com/lushly-dev/afd/issues/1317)).
 - If SQLite fails mid-write (a full disk, an I/O error), the write is rolled back, the original
   error is reported, and a connection left inside a transaction is closed and reopened on the

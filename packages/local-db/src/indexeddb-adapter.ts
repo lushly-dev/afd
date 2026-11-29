@@ -9,9 +9,11 @@ import {
 	asRow,
 	assertValidName,
 	DataAdapterError,
+	isCreateOnly,
 	parseBatchPath,
 	queryRows,
 	type Row,
+	recordExists,
 	recordId,
 	requireId,
 	rolledBack,
@@ -371,6 +373,7 @@ async function runOperation(
 		}
 		const { table, id } = parseBatchPath(operation.path);
 		assertValidName('table', table);
+		const createOnly = isCreateOnly(operation);
 		switch (operation.method) {
 			case 'GET': {
 				if (id === undefined) {
@@ -387,6 +390,13 @@ async function runOperation(
 			case 'POST': {
 				const record = asRow(operation.body);
 				const row = { ...record, id: recordId(record) };
+				if (createOnly) {
+					const existing = await settle<StoredRecord | undefined>(
+						store.get([table, row.id]),
+						'read a record'
+					);
+					if (existing) throw recordExists(table, row.id);
+				}
 				await put(store, table, row);
 				return { status: 201, data: row };
 			}

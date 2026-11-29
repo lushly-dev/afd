@@ -414,11 +414,10 @@ class SqliteStore:
 
     def record(self, change: dict[str, Any]) -> dict[str, Any]:
         """Add a change, keeping the latest :data:`HISTORY_LIMIT`. The next ``seq`` is read in
-        the same transaction as the write, so two Python writers never take the same one. The
-        TypeScript store reads it before its write
-        (https://github.com/lushly-dev/afd/issues/1317), so when a TypeScript and another writer
-        record at the same moment both can take one ``seq``, and the later entry replaces the
-        earlier one."""
+        the same transaction as the write, so it is never one another process wrote. The
+        TypeScript store reads it before its write and writes the entry create-only, taking the
+        next ``seq`` when another writer took it first
+        (https://github.com/lushly-dev/afd/issues/1317)."""
 
         def work(db: sqlite3.Connection) -> dict[str, Any]:
             latest = db.execute(

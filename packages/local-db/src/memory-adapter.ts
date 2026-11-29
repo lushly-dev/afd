@@ -2,10 +2,12 @@ import {
 	asRow,
 	assertValidName,
 	DataAdapterError,
+	isCreateOnly,
 	jsonCopy,
 	parseBatchPath,
 	queryRows,
 	type Row,
+	recordExists,
 	recordId,
 	requireId,
 	rolledBack,
@@ -144,10 +146,11 @@ export class MemoryAdapter implements DataAdapter {
 		map.set(id, row);
 	}
 
-	private createRow(table: string, data: unknown, undo?: UndoEntry[]): Row {
+	private createRow(table: string, data: unknown, undo?: UndoEntry[], createOnly = false): Row {
 		assertValidName('table', table);
 		const record = asRow(data);
 		const id = recordId(record);
+		if (createOnly && this.readRow(table, id)) throw recordExists(table, id);
 		const row = { ...record, id };
 		this.write(table, id, row, undo);
 		return row;
@@ -186,6 +189,7 @@ export class MemoryAdapter implements DataAdapter {
 				);
 			}
 			const { table, id } = parseBatchPath(operation.path);
+			const createOnly = isCreateOnly(operation);
 			switch (operation.method) {
 				case 'GET': {
 					if (id === undefined) {
@@ -197,7 +201,10 @@ export class MemoryAdapter implements DataAdapter {
 					return row ? { status: 200, data: jsonCopy(row) } : { status: 404, data: null };
 				}
 				case 'POST':
-					return { status: 201, data: jsonCopy(this.createRow(table, operation.body, undo)) };
+					return {
+						status: 201,
+						data: jsonCopy(this.createRow(table, operation.body, undo, createOnly)),
+					};
 				case 'PUT':
 				case 'PATCH': {
 					const targetId = requireId(operation.method, id);

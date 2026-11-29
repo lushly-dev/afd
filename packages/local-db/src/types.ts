@@ -25,6 +25,13 @@ export interface BatchOperation {
 	method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 	path: string;
 	body?: unknown;
+	/**
+	 * With `POST` only: fail with a 409 (`CONFLICT`), rolling the batch back, when a record with
+	 * the body's ID already exists, instead of replacing it. A writer that takes the next free ID
+	 * can then retry with another when a concurrent writer took the same one. `false` is the same
+	 * as leaving it out; `true` on any other method fails with a 400.
+	 */
+	createOnly?: boolean;
 }
 
 /** Result of a single batch operation. */
@@ -85,8 +92,8 @@ export interface DataAdapter {
 
 	/**
 	 * Execute multiple operations atomically, in order. Paths are `/<table>` or
-	 * `/<table>/<id>` with percent-encoded segments; `PUT` upserts and `PATCH` needs an existing
-	 * record.
+	 * `/<table>/<id>` with percent-encoded segments; `POST` replaces a record with the same ID
+	 * (unless `createOnly` is set), `PUT` upserts and `PATCH` needs an existing record.
 	 *
 	 * If every operation succeeds, all writes are applied. If any fails (status 400 or above,
 	 * except a `GET` of a missing record, which reports 404 with `data: null`), execution stops

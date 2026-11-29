@@ -10,9 +10,11 @@ import {
 	asRow,
 	assertValidName,
 	DataAdapterError,
+	isCreateOnly,
 	parseBatchPath,
 	queryRows,
 	type Row,
+	recordExists,
 	recordId,
 	requireId,
 	rolledBack,
@@ -488,6 +490,7 @@ function runOperation(statements: Statements, operation: BatchOperation): BatchO
 		}
 		const { table, id } = parseBatchPath(operation.path);
 		assertValidName('table', table);
+		const createOnly = isCreateOnly(operation);
 		switch (operation.method) {
 			case 'GET': {
 				if (id === undefined) {
@@ -501,6 +504,7 @@ function runOperation(statements: Statements, operation: BatchOperation): BatchO
 			case 'POST': {
 				const record = asRow(operation.body);
 				const row = { ...record, id: recordId(record) };
+				if (createOnly && readRow(statements, table, row.id)) throw recordExists(table, row.id);
 				writeRow(statements, table, row);
 				return { status: 201, data: row };
 			}

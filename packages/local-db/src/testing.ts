@@ -234,6 +234,43 @@ export function runDataAdapterContract(name: string, create: DataAdapterContract
 			expect((await db.health()).tables).toBe(0);
 		});
 
+		it('fails a create-only POST of an existing record and rolls the batch back', async () => {
+			await db.create('users', { id: 'taken', name: 'first' });
+
+			const result = await db.batch([
+				{ method: 'POST', path: '/users', body: { id: 'u1' }, createOnly: true },
+				{ method: 'POST', path: '/users', body: { id: 'taken', name: 'second' }, createOnly: true },
+			]);
+
+			expect(result.results.map((entry) => entry.status)).toEqual([424, 409]);
+			expect(await db.list('users', { sort: 'id' })).toEqual({
+				data: [{ id: 'taken', name: 'first' }],
+				total: 1,
+			});
+			const created = await db.batch([
+				{ method: 'POST', path: '/users', body: { id: 'u1' }, createOnly: true },
+			]);
+			expect(created.results).toEqual([{ status: 201, data: { id: 'u1' } }]);
+		});
+
+		it('refuses createOnly on a method other than POST', async () => {
+			const result = await db.batch([
+				{ method: 'PUT', path: '/users/u1', body: {}, createOnly: true },
+			]);
+
+			expect(result.results[0]?.status).toBe(400);
+			expect((await db.list('users')).total).toBe(0);
+		});
+
+		it('treats createOnly: false as leaving it out', async () => {
+			const result = await db.batch([
+				{ method: 'POST', path: '/users', body: { id: 'u1' }, createOnly: false },
+				{ method: 'PUT', path: '/users/u2', body: {}, createOnly: false },
+			]);
+
+			expect(result.results.map((entry) => entry.status)).toEqual([201, 200]);
+		});
+
 		it('treats a batch GET of a missing record as a read, not a failure', async () => {
 			const result = await db.batch([
 				{ method: 'GET', path: '/users/nobody' },

@@ -53,7 +53,8 @@ function createRestServer() {
 		method: string,
 		segments: string[],
 		body: unknown,
-		query: URLSearchParams
+		query: URLSearchParams,
+		createOnly = false
 	): Reply {
 		const [name, id, ...extra] = segments;
 		if (!name || id === '' || extra.length > 0) return { status: 400, body: { error: 'bad path' } };
@@ -68,6 +69,7 @@ function createRestServer() {
 			if (method === 'GET') return listRows(name, query);
 			if (method === 'POST') {
 				const key = String(input.id ?? input.name ?? input.key ?? crypto.randomUUID());
+				if (createOnly && rows.has(key)) return { status: 409, body: { error: 'exists' } };
 				return save(key, { ...input, id: key });
 			}
 			return { status: 400, body: { error: `Unknown method: ${method}` } };
@@ -96,7 +98,13 @@ function createRestServer() {
 		const results: Row[] = [];
 		for (const [index, operation] of operations.entries()) {
 			const segments = operation.path.replace(/^\/+/, '').split('/').map(decodeURIComponent);
-			const reply = execute(operation.method, segments, operation.body, new URLSearchParams());
+			const { createOnly } = operation;
+			const reply =
+				createOnly !== undefined &&
+				createOnly !== false &&
+				(createOnly !== true || operation.method !== 'POST')
+					? { status: 400, body: { error: 'createOnly: true needs a POST' } }
+					: execute(operation.method, segments, operation.body, new URLSearchParams(), createOnly);
 			const readMiss = operation.method === 'GET' && reply.status === 404;
 			if (reply.status >= 400 && !readMiss) {
 				store = snapshot;

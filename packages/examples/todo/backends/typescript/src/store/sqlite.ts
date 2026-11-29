@@ -53,8 +53,11 @@ function todoOf(row: Row): Todo {
 	return todo;
 }
 
-/** A batch's outcome: whether it ran, or a guarded row was gone. */
-type Outcome = 'done' | 'missing';
+/** A batch's outcome: whether it ran, a guarded row was gone, or a create-only row was taken. */
+type Outcome = 'done' | 'missing' | 'taken';
+
+/** How many times {@link SqliteStore.record} takes a new `seq` before it gives up. */
+const RECORD_ATTEMPTS = 100;
 
 /** Options for {@link SqliteStore}. */
 export interface SqliteStoreOptions {
@@ -139,7 +142,10 @@ export class SqliteStore {
 		return new TodoStore({ todos: byId(live), deleted: byId(deleted) });
 	}
 
-	/** Run one transaction. A failed guard (`PATCH` of a missing row) reports `missing`. */
+	/**
+	 * Run one transaction. A failed guard (`PATCH` of a missing row) reports `missing`, and a
+	 * create-only `POST` of a row that exists reports `taken`.
+	 */
 	private async run(operations: BatchOperation[]): Promise<Outcome> {
 		if (operations.length === 0) return 'done';
 		const result = await this.db.batch(operations);
@@ -150,6 +156,7 @@ export class SqliteStore {
 		if (failedAt < 0 && result.results.every((entry) => entry.status < 400)) return 'done';
 		const failed = result.results[failedAt];
 		if (failed?.status === 404 && operations[failedAt]?.method === 'PATCH') return 'missing';
+		if (failed?.status === 409 && operations[failedAt]?.createOnly) return 'taken';
 		throw new Error(`SQLite store batch failed (${failed?.status}): ${failed?.error ?? ''}`);
 	}
 
@@ -285,27 +292,37 @@ export class SqliteStore {
 	}
 
 	/**
-	 * Add a change, keeping the latest {@link HISTORY_LIMIT}. The next `seq` is read from the
-	 * table before the write, outside its transaction, so two processes writing at the same moment
-	 * (two TypeScript servers, or this one and the Python backend) can take the same one; the
-	 * later write then replaces the earlier entry, and that change is missing from the history.
-	 * Known limit: https://github.com/lushly-dev/afd/issues/1317. The Python store reads `seq`
-	 * inside its write, so two Python writers never collide.
+	 * Add a change, keeping the latest {@link HISTORY_LIMIT}. The next `seq` is read before the
+	 * write, outside its transaction, so another process (a TypeScript or Python server) can take
+	 * it first. The entry is written create-only, so the write then fails, rolled back, instead of
+	 * replacing that process's entry, and the store reads the next `seq` and tries again
+	 * (https://github.com/lushly-dev/afd/issues/1317). The Python store reads `seq` inside its
+	 * write transaction, so it never takes one already written.
 	 */
 	async record(change: Omit<ChangeEntry, 'seq'>): Promise<ChangeEntry> {
-		const latest = await this.db.list<ChangeEntry>(CHANGES, {
-			sort: 'seq',
-			order: 'desc',
-			limit: 1,
-		});
-		const seq = (latest.data[0]?.seq ?? 0) + 1;
-		const entry: ChangeEntry = { seq, ...change };
-		const stale = seq - HISTORY_LIMIT;
-		await this.run([
-			{ method: 'POST', path: `/${CHANGES}`, body: { ...entry, id: changeId(seq) } },
-			...(stale > 0 ? [{ method: 'DELETE' as const, path: at(CHANGES, changeId(stale)) }] : []),
-		]);
-		return entry;
+		for (let attempt = 0; attempt < RECORD_ATTEMPTS; attempt++) {
+			const latest = await this.db.list<ChangeEntry>(CHANGES, {
+				sort: 'seq',
+				order: 'desc',
+				limit: 1,
+			});
+			const seq = (latest.data[0]?.seq ?? 0) + 1;
+			const entry: ChangeEntry = { seq, ...change };
+			const stale = seq - HISTORY_LIMIT;
+			const outcome = await this.run([
+				{
+					method: 'POST',
+					path: `/${CHANGES}`,
+					body: { ...entry, id: changeId(seq) },
+					createOnly: true,
+				},
+				...(stale > 0 ? [{ method: 'DELETE' as const, path: at(CHANGES, changeId(stale)) }] : []),
+			]);
+			if (outcome === 'done') return entry;
+		}
+		throw new Error(
+			`SQLite store could not record a change: other writers took the next history number ${RECORD_ATTEMPTS} times in a row`
+		);
 	}
 
 	async history(): Promise<ChangeEntry[]> {
