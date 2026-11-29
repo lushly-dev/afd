@@ -127,6 +127,7 @@ describe("the shell's own sections (3.7)", () => {
 			'loam.limits',
 			'loam.documents',
 			'copilot.turn',
+			'copilot.sessions',
 		]);
 		const listed = await kernel.call<{ values: Array<{ section: string; key: string }> }>(
 			'setting-list',

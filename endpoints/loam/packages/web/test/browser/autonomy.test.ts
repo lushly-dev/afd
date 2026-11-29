@@ -88,6 +88,7 @@ describe('P4-E4: the autonomy section', () => {
 			'Limits',
 			'Documents',
 			'Copilot turns',
+			'Copilot sessions',
 		]);
 		expect(await view.locator('[role="treeitem"][aria-selected="true"]').textContent()).toBe(
 			'Autonomy'

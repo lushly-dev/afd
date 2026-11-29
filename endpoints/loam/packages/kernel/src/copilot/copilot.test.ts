@@ -433,23 +433,22 @@ describe('the copilot commands (3.5)', () => {
 			kernel.call('auth-sign-in', { method: 'credentials', email, password: 'x' });
 		expect((await signIn('bea@example.com')).success).toBe(true);
 		const session = await startSession(kernel);
-		// The turn's record is held mid-write until the person has signed out.
-		const create = MemoryAdapter.prototype.create;
+		// The turn's record (written atomically with its initial run row) is held mid-write until the person has signed out.
+		const batch = MemoryAdapter.prototype.batch;
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
 		});
 		let held = false;
-		const spy = vi.spyOn(MemoryAdapter.prototype, 'create').mockImplementation(async function (
+		const spy = vi.spyOn(MemoryAdapter.prototype, 'batch').mockImplementation(async function (
 			this: MemoryAdapter,
-			table,
-			record
+			ops
 		) {
-			if (table === COPILOT_TURN_TABLE && !held) {
+			if (!held && ops.some((op) => op.path.startsWith(`/${COPILOT_TURN_TABLE}/`))) {
 				held = true;
 				await gate;
 			}
-			return create.call(this, table, record) as never;
+			return batch.call(this, ops) as never;
 		});
 		try {
 			const sending = kernel.call('copilot-message-send', { session, text: 'Hello', wait: false });

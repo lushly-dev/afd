@@ -531,8 +531,20 @@ export interface BusConfirmationV1 {
 	session?: string;
 }
 
-/** The `bus` context field (journaled): what a call raised or answered of the inbox's confirmations. */
+/** A run lifecycle change named in the call's `bus` field (phase 5 specification, 9.8). */
+export interface BusRunNoteV1 {
+	kind: 'run-started' | 'run-updated' | 'run-shared' | 'run-stopped';
+	run: string;
+	person?: string;
+	sponsor?: string;
+	project?: string;
+	scope?: ScopeV1;
+	sharedProjects?: string[];
+}
+
+/** The `bus` context field (journaled): what a call raised or answered of the inbox's confirmations, and run events. */
 export interface BusNotesV1 {
 	raised?: BusConfirmationV1;
 	answered?: BusConfirmationV1[];
+	runs?: BusRunNoteV1[];
 }

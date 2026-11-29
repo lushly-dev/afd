@@ -47,6 +47,9 @@ export interface DirectTurnOps {
 		settled: Promise<CopilotTurnV1>;
 		signal: AbortSignal;
 		agent: CopilotAgentCapabilityV1;
+		register(): void;
+		unregister(): void;
+		isStopped(): boolean;
 		activate(): void;
 		finish(
 			outcome: Partial<CopilotTurnOutcomeV1> & { state: CopilotTurnOutcomeV1['state'] }
@@ -64,6 +67,8 @@ export interface DelegateCommandHost {
 	scopeOf(context: CommandContext): { project?: string };
 	currentLimits(): CopilotTurnLimitsV1;
 	isBusy(sessionId: string): boolean;
+	reserveRunSlot(): Promise<(() => void) | undefined>;
+	activeCapFailure(): CommandResult<never>;
 	fail: (
 		code: Parameters<CopilotDeps['kit']['kernelFailure']>[0],
 		message: string,
@@ -459,6 +464,19 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 			const validatedInput = delegations.validateSpecialistInput(specialist, input.input);
 			if (!validatedInput.ok) return validatedInput.error;
 
+			// Reserve an active run slot atomically BEFORE creating any session or turn when all RUN_CAP slots are active.
+			const releaseSlot = await host.reserveRunSlot();
+			if (!releaseSlot) return host.activeCapFailure();
+			if (session && host.isBusy(session.id)) {
+				releaseSlot();
+				return fail(
+					'COPILOT_TURN_RUNNING',
+					'A turn of this session is still running',
+					'Wait for the running turn to finish or stop it with copilot-turn-stop',
+					true
+				);
+			}
+
 			if (!session) {
 				createSession = true;
 				session = {
@@ -507,6 +525,8 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 					...turn,
 				});
 				live = directOps.startLive(session, turn, host.currentLimits());
+				// Register live handle BEFORE `beginDelegation` publishes `RUN_TABLE` so a racing `run-stop` cancels it cleanly.
+				live.register();
 				begun = await delegations.beginDelegation(
 					live.handle,
 					{
@@ -520,6 +540,8 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 					{
 						context,
 						directTurn: true,
+						slotReserved: true,
+						onSlotCommitted: releaseSlot,
 						onSettled: (record, output) => {
 							finalRecord = record;
 							finalOutput = output;
@@ -530,7 +552,6 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 					if (begun.ok) {
 						await begun.capability.end('stopped', undefined, undefined, '');
 					}
-					live.activate();
 					await live.finish({ state: 'stopped', stoppedBy: 'session-changed' });
 					return fail(
 						'SESSION_CHANGED',
@@ -539,17 +560,37 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 					);
 				}
 				if (!begun.ok) {
-					live.activate();
+					if (begun.stoppedByRunStop && begun.record) {
+						live.unregister();
+						return kit.success({
+							session: session.id,
+							turn: turn.seq,
+							run: begun.record.runId,
+							delegation: structuredClone(begun.record),
+						});
+					}
 					await live.finish({
 						state: 'failed',
 						failure: { code: begun.error.error?.code ?? 'DELEGATION_LIMIT_EXCEEDED' },
 					});
 					return begun.error;
 				}
+				if (live.isStopped()) {
+					live.unregister();
+					return kit.success({
+						session: session.id,
+						turn: turn.seq,
+						run: begun.record.runId,
+						delegation: {
+							...structuredClone(begun.record),
+							state: 'stopped',
+							stopReason: 'user-stopped',
+						},
+					});
+				}
 				live.activate();
 			} catch (error) {
 				if (live) {
-					live.activate();
 					await live.finish({
 						state: 'failed',
 						failure: { code: 'COPILOT_RUNTIME_FAILED' },
@@ -557,9 +598,22 @@ export function createDelegateCommand(host: DelegateCommandHost): ZodCommandDefi
 				}
 				throw error;
 			} finally {
+				releaseSlot();
 				directOps.unmarkStarting(session.id);
 			}
 			const runner = deps.options?.runner;
+			if (live.isStopped()) {
+				return kit.success({
+					session: session.id,
+					turn: turn.seq,
+					run: begun.record.runId,
+					delegation: {
+						...structuredClone(begun.record),
+						state: 'stopped',
+						stopReason: 'user-stopped',
+					},
+				});
+			}
 			if (!runner) {
 				await live.finish({ state: 'failed', failure: { code: 'COPILOT_RUNTIME_FAILED' } });
 			} else {

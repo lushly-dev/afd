@@ -81,6 +81,12 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.
 	'pack-list',
 	'pack-get',
+	// Phase 5's step 14 (9.8, D42): read-only run inspection on behalf of the signed-in desktop user.
+	// `loam-inbound` is the desktop local-loopback agent (not a scoped `agt_*` agent member), so it reads
+	// the signed-in person's runs and shared-project runs under `decideAccess`; `run-share` and `run-stop`
+	// stay strictly excluded from `DESKTOP_MCP_COMMANDS` and gated by `HUMAN_COMMANDS` (`HUMAN_REQUIRED`).
+	'run-list',
+	'run-get',
 ] as const);
 
 /**
@@ -165,6 +171,8 @@ function proxy(command: ZodCommandDefinition, source: InboundSourceV1): ZodComma
 		...command,
 		expose: { ...command.expose, mcp: true },
 		handler: async (input: unknown, context: { scope?: ScopeV1 }) => {
+			// Desktop loopback clients run as `loam-inbound` acting `onBehalfOf` the signed-in desktop person
+			// (never a scoped `agt_*` agent member); `HUMAN_COMMANDS` (`run-share`, `run-stop`) stay unreachable.
 			const options: CallOptions = {
 				agent: INBOUND_AGENT,
 				// No scope in `_meta` is the workspace, as on the hosted server, never what the person has open.

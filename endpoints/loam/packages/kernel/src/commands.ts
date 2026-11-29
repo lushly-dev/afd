@@ -38,6 +38,8 @@ export const BOOT_ONLY: readonly string[] = Object.freeze([
 	'agent-member-settle',
 	// The kernel's record of how a copilot turn ended (phase 5 specification, 3.4).
 	'copilot-turn-settle',
+	// The kernel's durable run record lifecycle (phase 5 specification, 9.8).
+	'run-settle',
 	// The autonomy rows a manifest's apply orphaned, flagged (phase 4 specification, 4.2).
 	'autonomy-settle',
 	// The enablements of experiments a manifest's apply removed, deleted, and changed ones told (phase 4's 5.1).

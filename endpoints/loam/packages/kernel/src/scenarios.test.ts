@@ -103,6 +103,8 @@ const RUNS: Readonly<Record<string, string>> = Object.freeze({
 	'specialist-delegation-budget': 'now',
 	// Step 12's (milestone B, P5-B7): deployer-installed agent packs, pack-list/pack-get, candidate connectors & pack specialist delegation.
 	'agent-pack-loads': 'now',
+	// Step 14's (milestone B, P5-B10): durable runs, run-list/run-get/run-share/run-stop.
+	'run-list-share-stop': 'now',
 });
 
 /** Milestone B's bus jobs, 10 to 13 (the specification's 18, P5-B4): each file's run is that row's. */
@@ -193,7 +195,9 @@ for (const [phase, directory, runs, fallback, row] of [
 					? 'P5-A1: '
 					: MILESTONE_B.includes(name)
 						? 'P5-B4: '
-						: '';
+						: name === 'run-list-share-stop'
+							? 'P5-B10: '
+							: '';
 			it(`${rows}passes ${name}`, async () => {
 				const { passed, detail } = await runFile(directory, `${name}.scenario.yaml`, fallback);
 				expect(passed, detail).toBe(true);

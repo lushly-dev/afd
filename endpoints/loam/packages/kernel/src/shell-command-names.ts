@@ -121,6 +121,11 @@ export const SHELL_COMMAND_NAMES = [
 	'copilot-turn-stop',
 	// Phase 5's step 11b (9.5): direct specialist delegation.
 	'copilot-delegate',
+	// Phase 5's step 14 (9.8, D42, D181): durable run records.
+	'run-list',
+	'run-get',
+	'run-share',
+	'run-stop',
 	'copilot-session-list',
 	'copilot-session-get',
 	'copilot-provider-list',

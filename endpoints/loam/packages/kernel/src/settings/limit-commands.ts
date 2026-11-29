@@ -8,6 +8,7 @@
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppsRuntime } from '../apps-runtime.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import type { KernelLimits, LimitKeyV1, LimitValuesV1 } from '../limits.js';
@@ -101,6 +102,7 @@ export type LimitKit = Pick<
 };
 
 export interface LimitDeps {
+	store?: DataAdapter;
 	scope: ScopeRuntime;
 	apps(): AppsRuntime;
 	limits?: KernelLimits;
@@ -130,6 +132,9 @@ export interface LimitCommands {
 }
 
 const INSTANCE = /^[a-z][a-z0-9]{0,31}$/;
+
+/** Maximum durable run records per workspace (`RUN_CAP` in `copilot/runs.ts`, repeated to avoid cross-chunk imports, 9.8). */
+export const RUN_USAGE_LIMIT = 2_000;
 
 /** `limit-usage-get`'s output budget, in UTF-8 bytes (D115): a deployment's instances are few. */
 export const LIMIT_OUTPUT_BUDGET = { defaultBytes: 65_536, maxBytes: 65_536 } as const;
@@ -162,6 +167,7 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 			storeBytes: { used: number; limit: number };
 			refusals: Record<LimitKeyV1, number>;
 		}>;
+		runs: { count: number; limit: number; bytes: number };
 	};
 
 	const usage = kit.define<typeof usageInput, Usage>({
@@ -222,7 +228,19 @@ export function createLimitCommands(deps: LimitDeps): LimitCommands {
 					refusals: deps.limits?.counts(instance, now) ?? countRefusals([]),
 				});
 			}
-			const data: Usage = { instances: rows };
+			const runRows = deps.store
+				? (await deps.store.list<{ scope?: { workspace?: string } }>('run')).data.filter(
+						(row) => row.scope?.workspace === workspace()
+					)
+				: [];
+			const runBytes = runRows.reduce(
+				(sum, row) => sum + new TextEncoder().encode(JSON.stringify(row)).length,
+				0
+			);
+			const data: Usage = {
+				instances: rows,
+				runs: { count: runRows.length, limit: RUN_USAGE_LIMIT, bytes: runBytes },
+			};
 			if (new TextEncoder().encode(JSON.stringify(data)).length > LIMIT_OUTPUT_BUDGET.maxBytes) {
 				return fail(
 					'OUTPUT_BUDGET_EXCEEDED',

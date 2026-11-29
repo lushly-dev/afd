@@ -958,6 +958,15 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 			state.settledChildren.clear();
 			// A continuation counts on from what its turn's composers spent, apart from its own output (3.5, 4.4).
 			state.unitOutput = run.spent?.unitOutput ?? 0;
+			run.onLiveUsage?.(() =>
+				state.run === run
+					? {
+							rounds: state.rounds,
+							usage: { ...state.usage },
+							unitOutput: state.unitOutput,
+						}
+					: { rounds: 0, usage: { inputTokens: 0, outputTokens: 0 }, unitOutput: 0 }
+			);
 			run.signal.addEventListener(
 				'abort',
 				() => {

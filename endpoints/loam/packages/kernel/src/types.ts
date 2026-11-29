@@ -37,6 +37,13 @@ import type {
 	ProjectSummaryV1,
 	ResourceLinkV1,
 	ResourceLinkV2,
+	RunCallSummaryV1,
+	RunKindV1,
+	RunOwnerViewV1,
+	RunStateV1,
+	RunSummaryV1,
+	RunV1,
+	RunViewerViewV1,
 	ScopeV1,
 } from '@lushly-dev/loam-sdk';
 import type { DataAdapter } from '@lushly-dev/local-db';
@@ -64,6 +71,13 @@ export type {
 	ProjectSummaryV1,
 	ResourceLinkV1,
 	ResourceLinkV2,
+	RunCallSummaryV1,
+	RunKindV1,
+	RunOwnerViewV1,
+	RunStateV1,
+	RunSummaryV1,
+	RunV1,
+	RunViewerViewV1,
 	ScopeV1,
 };
 

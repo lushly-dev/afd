@@ -500,9 +500,38 @@ export const COPILOT_TURN_SECTION: SettingSectionV1 = Object.freeze({
 	},
 }) as SettingSectionV1;
 
+/** `copilot.sessions` section id and default retention days (phase 5 specification, 9.8). */
+export const COPILOT_SESSIONS_SECTION_ID = 'copilot.sessions';
+export const COPILOT_SESSIONS_DAYS_DEFAULT = 30;
+
+/**
+ * `copilot.sessions`, a workspace section an owner writes (phase 5 specification, 9.8): how many days
+ * ended copilot sessions and terminal durable runs are retained before pruning.
+ */
+export const COPILOT_SESSIONS_SECTION: SettingSectionV1 = Object.freeze({
+	id: 'sessions',
+	title: 'Copilot sessions',
+	description: 'How long ended copilot sessions and durable run records are kept.',
+	levels: ['workspace'],
+	schema: {
+		type: 'object',
+		properties: {
+			days: {
+				type: 'integer',
+				title: 'Retention window (days)',
+				description: 'From 1 to 3,650.',
+				minimum: 1,
+				maximum: 3_650,
+				default: COPILOT_SESSIONS_DAYS_DEFAULT,
+			},
+		},
+		additionalProperties: false,
+	},
+}) as SettingSectionV1;
+
 /**
  * The shell's sections, in the settings tree's order (3.5): Appearance, the rail beside it, Keybindings, Notifications,
- * Limits, Documents, and Copilot turns. Autonomy is the chrome's own entry (step 8), and Experiments join with step 9.
+ * Limits, Documents, Copilot turns, and Copilot sessions. Autonomy is the chrome's own entry (step 8), and Experiments join with step 9.
  */
 export const SHELL_SECTIONS: readonly KnownSectionV1[] = Object.freeze<KnownSectionV1[]>([
 	{ fullId: 'loam.appearance', section: APPEARANCE_SECTION, owner: 'shell' },
@@ -524,4 +553,5 @@ export const SHELL_SECTIONS: readonly KnownSectionV1[] = Object.freeze<KnownSect
 	{ fullId: 'loam.limits', section: LIMITS_SECTION, owner: 'shell', relate: quarter },
 	{ fullId: 'loam.documents', section: DOCUMENTS_SECTION, owner: 'shell' },
 	{ fullId: COPILOT_TURN_SECTION_ID, section: COPILOT_TURN_SECTION, owner: 'shell' },
+	{ fullId: COPILOT_SESSIONS_SECTION_ID, section: COPILOT_SESSIONS_SECTION, owner: 'shell' },
 ]);

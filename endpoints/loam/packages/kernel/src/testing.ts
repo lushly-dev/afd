@@ -888,7 +888,7 @@ export async function replayKernel(
 							[CALL_MARK]: 'run',
 							...(options.gate === 'principal' ? { [KERNEL_OWN]: 'boot' } : {}),
 						};
-						await parts.registries.boot.execute('copilot-turn-settle', input, settleContext);
+						await parts.registries.boot.execute(entry.command, input, settleContext);
 					}
 					return entry.result;
 				}
@@ -947,6 +947,22 @@ export async function replayKernel(
 					nextRedirect = undefined;
 					if (replayPrincipal) parts.retirePrincipal?.(replayPrincipal);
 					if (restoreSession !== undefined) drive(restoreSession.had);
+				}
+				// Pre-Step-14 `limit-usage-get` journal entries omitted `data.runs` (phase 5 step 14, 9.8).
+				// Strip `runs` during comparison ONLY when the recorded entry lacked `runs`; compare strictly otherwise.
+				if (
+					name === 'limit-usage-get' &&
+					entry?.result.success === true &&
+					result.success === true &&
+					typeof entry.result.data === 'object' &&
+					entry.result.data !== null &&
+					!('runs' in entry.result.data) &&
+					typeof result.data === 'object' &&
+					result.data !== null &&
+					'runs' in result.data
+				) {
+					const { runs: _runs, ...legacyData } = result.data as Record<string, unknown>;
+					result = { ...result, data: legacyData };
 				}
 				if (answer?.answered && entry) {
 					// The handler answered from its record, so its nested calls were never made again: theirs are the record's.

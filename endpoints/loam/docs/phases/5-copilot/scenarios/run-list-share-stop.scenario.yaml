@@ -27,7 +27,7 @@ steps:
       data:
         runs:
           '0':
-            id: { matches: '^run_[0-9a-f]{16}$' }
+            id: "${{ steps[0].data.run }}"
             kind: delegation
             state: done
             specialist: tally/auditor
@@ -38,16 +38,30 @@ steps:
       success: true
       data:
         run:
-          id: { matches: '^run_[0-9a-f]{16}$' }
+          id: "${{ steps[0].data.run }}"
           kind: delegation
           state: done
+          specialist: tally/auditor
+          budget:
+            calls: 3
+            rounds: 2
+          spent:
+            calls: 2
+            rounds: { gte: 1 }
+          calls:
+            '0':
+              command: tally-get
+              outcome: ok
+            '1':
+              command: tally-add
+              outcome: ok
   - description: I share the run into seeded project prj_atlas
     command: run-share
     input: { run: "${{ steps[0].data.run }}", project: prj_atlas }
     expect:
       success: true
       data:
-        run: { matches: '^run_[0-9a-f]{16}$' }
+        run: "${{ steps[0].data.run }}"
         sharedProjects:
           '0': prj_atlas
   - description: Listing runs scoped to project prj_atlas now includes the shared run
@@ -58,7 +72,7 @@ steps:
       data:
         runs:
           '0':
-            id: { matches: '^run_[0-9a-f]{16}$' }
+            id: "${{ steps[0].data.run }}"
   - description: Sharing into a project I cannot enter is refused with PROJECT_NOT_FOUND
     command: run-share
     input: { run: "${{ steps[0].data.run }}", project: nonexistent-project }
@@ -97,7 +111,7 @@ steps:
     expect:
       success: true
       data:
-        run: { matches: '^run_[0-9a-f]{16}$' }
+        run: "${{ steps[7].data.run }}"
         state: stopped
         stopReason: user-stopped
   - description: Stopping a run that is already terminal returns RUN_NOT_ACTIVE
