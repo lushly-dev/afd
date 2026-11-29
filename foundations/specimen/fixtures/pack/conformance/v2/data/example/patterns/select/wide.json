@@ -1,0 +1,17 @@
+{
+	"css": "",
+	"dependencies": [],
+	"fingerprint": "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+	"format": 2,
+	"html": "<example-select label=\"Size\"></example-select>",
+	"keep": [],
+	"name": "wide",
+	"origin": {
+		"id": "example-select--wide"
+	},
+	"pattern": "select",
+	"replacedBy": "compact",
+	"revision": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+	"status": "deprecated",
+	"tokens": []
+}

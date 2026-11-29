@@ -266,8 +266,14 @@ fn write_number(out: &mut String, number: &serde_json::Number) {
     } else if let Some(value) = number.as_u64() {
         let _ = write!(out, "{value}");
     } else if let Some(value) = number.as_f64() {
-        // `as` saturates, and the schema has held the value to the safe integers. `-0` is `0`.
-        let _ = write!(out, "{}", value as i64);
+        if value.fract() == 0.0 {
+            // `as` saturates, and the schema has held the value to the safe integers. `-0` is `0`.
+            let _ = write!(out, "{}", value as i64);
+        } else {
+            // Only a test writes a fraction (a pack that holds one fails its schema first), and
+            // `JSON.stringify` writes one such as `0.5` as Rust does.
+            let _ = write!(out, "{value}");
+        }
     }
 }
 

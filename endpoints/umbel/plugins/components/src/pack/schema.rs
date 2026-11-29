@@ -1,10 +1,12 @@
 //! The record, rules and catalog shapes, and the allowed bases.
 //!
 //! [`Shape`] is a port of the Zod schemas in `foundations/specimen/src/pack-schema.ts`, which decide
-//! each problem's code and pointer. It keeps Zod's two rules that matter for that: length checks
-//! run even after a failure, and a refinement or a pattern does not run after a failure that
-//! aborts (an issue that is not marked to continue). Only a file that holds is read into the
-//! typed shapes below it.
+//! each problem's code and pointer. It keeps Zod's rules that matter for that: length checks run
+//! even after a failure; a refinement or a pattern does not run after a failure that aborts (an
+//! issue that is not marked to continue); and a failed union is its one option whose issues all
+//! continue, or one issue at the union ([`Shape::union`]). Specimen's conformance corpus, generated
+//! from the Zod schemas, holds the port to them (`tests/it/conformance.rs`). Only a file that holds
+//! is read into the typed shapes below it.
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
@@ -98,7 +100,8 @@ impl Shape {
         }
     }
 
-    /// A strict object: its unknown keys are one issue at the object.
+    /// A strict object: its unknown keys are one issue at the object, which, as Zod's
+    /// `unrecognized_keys`, lets later checks go on.
     pub(super) fn object<'v>(
         &mut self,
         at: &str,
@@ -110,9 +113,41 @@ impl Shape {
             return None;
         };
         if map.keys().any(|key| !keys.contains(&key.as_str())) {
-            self.issue(SCHEMA_INVALID, at, true);
+            self.issue(SCHEMA_INVALID, at, false);
         }
         Some(map)
+    }
+
+    /// A map key: one that fails `accepts` is one issue at its entry, which aborts, and its value is
+    /// not checked (Zod's `invalid_key`). Whether it failed.
+    pub(super) fn bad_key(&mut self, at: &str, key: &str, accepts: impl Fn(&str) -> bool) -> bool {
+        let bad = !accepts(key);
+        if bad {
+            self.issue(IDENTIFIER_INVALID, at, true);
+        }
+        bad
+    }
+
+    /// A Zod `union`: each option checks the value into issues of its own. The value holds when
+    /// one option has none. Otherwise, when exactly one option's issues all let checks go on, they
+    /// are the value's (so they point inside it); else the value has one issue at the union, which
+    /// aborts.
+    pub(super) fn union(&mut self, at: &str, options: &[&dyn Fn(&mut Self)]) {
+        let mut open = Vec::new();
+        for option in options {
+            let mut shape = Self::new(self.marker);
+            option(&mut shape);
+            if shape.issues.is_empty() {
+                return;
+            }
+            if !shape.issues.iter().any(|issue| issue.aborts) {
+                open.push(shape.issues);
+            }
+        }
+        match <[Vec<Issue>; 1]>::try_from(open) {
+            Ok([issues]) => self.issues.extend(issues),
+            Err(_) => self.issue(SCHEMA_INVALID, at, true),
+        }
     }
 
     pub(super) fn identifier(&mut self, at: &str, value: Field<'_>, pattern: Pattern) {
@@ -211,14 +246,21 @@ impl Shape {
         mut item: impl FnMut(&mut Self, &str, Field<'v>),
     ) {
         match value {
+            // Zod checks an array's `.max()` before its items, and that issue aborts.
+            Some(Value::Array(items)) if items.len() > max => {
+                self.issue(SCHEMA_INVALID, at, true);
+                return;
+            }
             Some(Value::Array(items)) => {
                 for (index, element) in items.iter().enumerate() {
                     item(self, &child(at, &index.to_string()), Some(element));
                 }
             }
-            _ => self.issue(SCHEMA_INVALID, at, true),
+            _ => {
+                self.issue(SCHEMA_INVALID, at, true);
+                self.max_length(at, value, max);
+            }
         }
-        self.max_length(at, value, max);
         if min > 0 {
             self.min_length(at, value, min);
         }

@@ -285,8 +285,10 @@ impl Pack {
         let prefix = format!("data/{library}/components/");
         let pat_prefix = format!("data/{library}/patterns/");
         let mut catalog = self.json(&catalog_path);
-        catalog["rules"] = json!(digest::file_digest(&self.files[&rules_path]));
-        for entry in catalog["components"].as_array_mut().unwrap() {
+        if let Some(bytes) = self.files.get(&rules_path) {
+            catalog["rules"] = json!(digest::file_digest(bytes));
+        }
+        for entry in catalog["components"].as_array_mut().into_iter().flatten() {
             let file = format!("{prefix}{}.json", entry["tag"].as_str().unwrap());
             if let Some(bytes) = self.files.get(&file) {
                 entry["digest"] = json!(digest::file_digest(bytes));

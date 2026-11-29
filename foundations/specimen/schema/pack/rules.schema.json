@@ -58,14 +58,26 @@
 					},
 					"basis": {
 						"type": "string",
-						"enum": ["verified", "authored"]
+						"enum": [
+							"verified",
+							"authored"
+						]
 					}
 				},
-				"required": ["id", "text", "appliesTo", "basis"],
+				"required": [
+					"id",
+					"text",
+					"appliesTo",
+					"basis"
+				],
 				"additionalProperties": false
 			}
 		}
 	},
-	"required": ["format", "library", "rules"],
+	"required": [
+		"format",
+		"library",
+		"rules"
+	],
 	"additionalProperties": false
 }

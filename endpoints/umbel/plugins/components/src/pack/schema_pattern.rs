@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::patterns;
 use super::problem::{IDENTIFIER_INVALID, SCHEMA_INVALID};
@@ -68,9 +68,13 @@ impl Shape {
             self.issue(SCHEMA_INVALID, at, true);
             return;
         };
-        if !self.is_safe_int(number) {
+        if number.as_f64().is_some_and(|n| n.fract() != 0.0) {
             self.issue(SCHEMA_INVALID, at, true);
             return;
+        }
+        // `.int()` refuses an unsafe integer and lets `.min()` and `.max()` run after it.
+        if !self.is_safe_int(number) {
+            self.issue(SCHEMA_INVALID, at, false);
         }
         let n = number.as_f64().unwrap_or(f64::NAN);
         if n < min as f64 {
@@ -186,12 +190,8 @@ impl Shape {
         let mark = self.mark();
         for (key, vals) in map {
             let key_at = child(at, key);
-            if key.len() > patterns::FACET_KEY.max || !patterns::FACET_KEY.matches(key) {
-                self.identifier(
-                    &key_at,
-                    Some(&Value::String(key.clone())),
-                    patterns::FACET_KEY,
-                );
+            if self.bad_key(&key_at, key, |key| patterns::FACET_KEY.accepts(key)) {
+                continue;
             }
             self.array(&key_at, Some(vals), 1, 16, |shape, item_at, element| {
                 shape.identifier(item_at, element, patterns::FACET_VALUE);
@@ -253,8 +253,8 @@ impl Shape {
         let mark = self.mark();
         for (id, digest) in map {
             let item_at = child(at, id);
-            if id.len() > patterns::ID.max || !patterns::ID.matches(id) {
-                self.identifier(&item_at, Some(&Value::String(id.clone())), patterns::ID);
+            if self.bad_key(&item_at, id, |id| patterns::ID.accepts(id)) {
+                continue;
             }
             self.identifier(&item_at, Some(digest), patterns::DIGEST);
         }
@@ -323,16 +323,17 @@ impl Shape {
         let mark = self.mark();
         for (source, target) in map {
             let item_at = child("/patternBindings", source);
-            if !patterns::accepts_qualified_pattern(source) {
-                self.issue(IDENTIFIER_INVALID, &item_at, false);
+            if self.bad_key(&item_at, source, patterns::accepts_qualified_pattern) {
+                continue;
             }
-            match target {
-                Value::String(text) => {
-                    if !patterns::accepts_qualified_pattern(text) {
-                        self.issue(IDENTIFIER_INVALID, &item_at, false);
-                    }
-                }
-                _ => self.issue(SCHEMA_INVALID, &item_at, true),
+            // Its length and pattern are each a problem; the segment rule runs only when both hold.
+            let before = self.mark();
+            self.identifier(&item_at, Some(target), patterns::QUALIFIED_PATTERN);
+            if self.mark() == before
+                && let Value::String(text) = target
+                && !patterns::accepts_qualified_pattern(text)
+            {
+                self.issue(IDENTIFIER_INVALID, &item_at, false);
             }
         }
         if !self.aborted(mark) && map.len() > 256 {
@@ -340,26 +341,33 @@ impl Shape {
         }
     }
 
+    /// One role or a list of distinct roles: a Zod `union`.
     fn role_set(&mut self, at: &str, value: Field<'_>) {
-        match value {
-            Some(Value::String(_)) => self.identifier(at, value, patterns::ROLE),
-            Some(Value::Array(items)) => {
-                let mark = self.mark();
-                self.array(at, value, 1, 8, |shape, item_at, element| {
-                    shape.identifier(item_at, element, patterns::ROLE);
-                });
-                if !self.aborted(mark) {
-                    let mut seen = HashSet::new();
-                    if items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|role| !seen.insert(role))
-                    {
-                        self.issue(SCHEMA_INVALID, at, false);
-                    }
-                }
+        self.union(
+            at,
+            &[
+                &|shape: &mut Self| shape.identifier(at, value, patterns::ROLE),
+                &|shape: &mut Self| shape.role_list(at, value),
+            ],
+        );
+    }
+
+    fn role_list(&mut self, at: &str, value: Field<'_>) {
+        let mark = self.mark();
+        self.array(at, value, 1, 8, |shape, item_at, element| {
+            shape.identifier(item_at, element, patterns::ROLE);
+        });
+        if !self.aborted(mark)
+            && let Some(Value::Array(items)) = value
+        {
+            let mut seen = HashSet::new();
+            if items
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|role| !seen.insert(role))
+            {
+                self.issue(SCHEMA_INVALID, at, false);
             }
-            _ => self.issue(SCHEMA_INVALID, at, true),
         }
     }
 
@@ -418,12 +426,8 @@ impl Shape {
         let mark = self.mark();
         for (alias, target) in targets {
             let item_at = child(&targets_at, alias);
-            if alias.len() > patterns::ALIAS.max || !patterns::ALIAS.matches(alias) {
-                self.identifier(
-                    &item_at,
-                    Some(&Value::String(alias.clone())),
-                    patterns::ALIAS,
-                );
+            if self.bad_key(&item_at, alias, |alias| patterns::ALIAS.accepts(alias)) {
+                continue;
             }
             self.pattern_target(&item_at, Some(target));
         }
@@ -432,27 +436,19 @@ impl Shape {
         }
     }
 
+    /// A step's action: a Zod `union` of five shapes.
     fn portable_action(&mut self, at: &str, value: Field<'_>) {
-        let Some(Value::Object(map)) = value else {
-            self.issue(SCHEMA_INVALID, at, true);
-            return;
+        let alias = |key: &'static str| {
+            move |shape: &mut Self| {
+                if let Some(m) = shape.object(at, value, &[key]) {
+                    shape.identifier(&child(at, key), m.get(key), patterns::ALIAS);
+                }
+            }
         };
-        if map.contains_key("click") {
-            if let Some(m) = self.object(at, value, &["click"]) {
-                self.identifier(&child(at, "click"), m.get("click"), patterns::ALIAS);
-            }
-        } else if map.contains_key("focus") {
-            if let Some(m) = self.object(at, value, &["focus"]) {
-                self.identifier(&child(at, "focus"), m.get("focus"), patterns::ALIAS);
-            }
-        } else if map.contains_key("hover") {
-            if let Some(m) = self.object(at, value, &["hover"]) {
-                self.identifier(&child(at, "hover"), m.get("hover"), patterns::ALIAS);
-            }
-        } else if map.contains_key("fill") {
-            if let Some(m) = self.object(at, value, &["fill", "value"]) {
-                self.identifier(&child(at, "fill"), m.get("fill"), patterns::ALIAS);
-                self.text(
+        let fill = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["fill", "value"]) {
+                shape.identifier(&child(at, "fill"), m.get("fill"), patterns::ALIAS);
+                shape.text(
                     &child(at, "value"),
                     m.get("value"),
                     text::STATEMENT,
@@ -460,43 +456,51 @@ impl Shape {
                     0,
                 );
             }
-        } else if map.contains_key("press") {
-            if let Some(m) = self.object(at, value, &["press", "target"]) {
-                self.text(&child(at, "press"), m.get("press"), 64, false, 1);
-                self.opt_identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+        };
+        let press = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["press", "target"]) {
+                shape.text(&child(at, "press"), m.get("press"), 64, false, 1);
+                shape.opt_identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
             }
-        } else {
-            self.issue(SCHEMA_INVALID, at, true);
+        };
+        self.union(
+            at,
+            &[
+                &alias("click"),
+                &alias("focus"),
+                &alias("hover"),
+                &fill,
+                &press,
+            ],
+        );
+    }
+
+    fn timeout(&mut self, at: &str, map: &Map<String, Value>) {
+        if map.get("timeoutMs").is_some() {
+            self.int_range(&child(at, "timeoutMs"), map.get("timeoutMs"), 1, 60_000);
         }
     }
 
+    /// A step's expectation: a Zod `union` of six shapes.
     fn portable_expectation(&mut self, at: &str, value: Field<'_>) {
-        let Some(Value::Object(map)) = value else {
-            self.issue(SCHEMA_INVALID, at, true);
-            return;
-        };
-        if map.contains_key("event") {
-            if let Some(m) = self.object(
-                at,
-                value,
-                &["event", "target", "since", "timeoutMs", "absent"],
-            ) {
-                self.one_of(&child(at, "event"), m.get("event"), STANDARD_DOM_EVENTS);
-                self.opt_identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
-                self.identifier(&child(at, "since"), m.get("since"), patterns::STEP_ID);
-                if m.get("timeoutMs").is_some() {
-                    self.int_range(&child(at, "timeoutMs"), m.get("timeoutMs"), 1, 60_000);
-                }
+        let event = |shape: &mut Self| {
+            let keys = ["event", "target", "since", "timeoutMs", "absent"];
+            if let Some(m) = shape.object(at, value, &keys) {
+                shape.one_of(&child(at, "event"), m.get("event"), STANDARD_DOM_EVENTS);
+                shape.opt_identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+                shape.identifier(&child(at, "since"), m.get("since"), patterns::STEP_ID);
+                shape.timeout(at, m);
                 if m.get("absent").is_some() {
-                    self.boolean(&child(at, "absent"), m.get("absent"));
+                    shape.boolean(&child(at, "absent"), m.get("absent"));
                 }
             }
-        } else if map.contains_key("form") {
-            if let Some(m) = self.object(at, value, &["target", "form", "timeoutMs"]) {
-                self.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+        };
+        let form = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["target", "form", "timeoutMs"]) {
+                shape.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
                 let form_at = child(at, "form");
-                if let Some(f) = self.object(&form_at, m.get("form"), &["name", "value"]) {
-                    self.text(
+                if let Some(f) = shape.object(&form_at, m.get("form"), &["name", "value"]) {
+                    shape.text(
                         &child(&form_at, "name"),
                         f.get("name"),
                         text::SUMMARY,
@@ -504,7 +508,7 @@ impl Shape {
                         1,
                     );
                     if !matches!(f.get("value"), Some(Value::Null)) {
-                        self.text(
+                        shape.text(
                             &child(&form_at, "value"),
                             f.get("value"),
                             text::VALUE,
@@ -513,76 +517,62 @@ impl Shape {
                         );
                     }
                 }
-                if m.get("timeoutMs").is_some() {
-                    self.int_range(&child(at, "timeoutMs"), m.get("timeoutMs"), 1, 60_000);
-                }
+                shape.timeout(at, m);
             }
-        } else if map.contains_key("validity") {
-            if let Some(m) = self.object(at, value, &["target", "validity", "timeoutMs"]) {
-                self.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+        };
+        let validity = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["target", "validity", "timeoutMs"]) {
+                shape.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
                 let validity_at = child(at, "validity");
-                if let Some(v) = self.object(&validity_at, m.get("validity"), &["valid"]) {
-                    self.boolean(&child(&validity_at, "valid"), v.get("valid"));
+                if let Some(v) = shape.object(&validity_at, m.get("validity"), &["valid"]) {
+                    shape.boolean(&child(&validity_at, "valid"), v.get("valid"));
                 }
-                if m.get("timeoutMs").is_some() {
-                    self.int_range(&child(at, "timeoutMs"), m.get("timeoutMs"), 1, 60_000);
-                }
+                shape.timeout(at, m);
             }
-        } else if map.contains_key("a11y") {
-            if let Some(m) = self.object(at, value, &["target", "a11y", "timeoutMs"]) {
-                self.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
-                self.a11y_expectation(&child(at, "a11y"), m.get("a11y"));
-                if m.get("timeoutMs").is_some() {
-                    self.int_range(&child(at, "timeoutMs"), m.get("timeoutMs"), 1, 60_000);
-                }
+        };
+        let a11y = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["target", "a11y", "timeoutMs"]) {
+                shape.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+                shape.a11y_expectation(&child(at, "a11y"), m.get("a11y"));
+                shape.timeout(at, m);
             }
-        } else if map.contains_key("focus") {
-            if let Some(m) = self.object(at, value, &["target", "focus", "timeoutMs"]) {
-                self.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
-                self.boolean(&child(at, "focus"), m.get("focus"));
-                if m.get("timeoutMs").is_some() {
-                    self.int_range(&child(at, "timeoutMs"), m.get("timeoutMs"), 1, 60_000);
-                }
+        };
+        let focus = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["target", "focus", "timeoutMs"]) {
+                shape.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+                shape.boolean(&child(at, "focus"), m.get("focus"));
+                shape.timeout(at, m);
             }
-        } else if map.contains_key("layout") {
-            if let Some(m) = self.object(at, value, &["target", "layout", "timeoutMs"]) {
-                self.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
+        };
+        let layout = |shape: &mut Self| {
+            if let Some(m) = shape.object(at, value, &["target", "layout", "timeoutMs"]) {
+                shape.identifier(&child(at, "target"), m.get("target"), patterns::ALIAS);
                 let layout_at = child(at, "layout");
-                let mark = self.mark();
-                let l = self.object(
-                    &layout_at,
-                    m.get("layout"),
-                    &["minHeight", "minWidth", "noOverflow", "noOuterMargin"],
-                );
+                let mark = shape.mark();
+                let keys = ["minHeight", "minWidth", "noOverflow", "noOuterMargin"];
+                let l = shape.object(&layout_at, m.get("layout"), &keys);
                 if let Some(l) = l {
-                    if l.get("minHeight").is_some() {
-                        self.int_range(
-                            &child(&layout_at, "minHeight"),
-                            l.get("minHeight"),
-                            1,
-                            8192,
-                        );
+                    for key in ["minHeight", "minWidth"] {
+                        if l.get(key).is_some() {
+                            shape.int_range(&child(&layout_at, key), l.get(key), 1, 8192);
+                        }
                     }
-                    if l.get("minWidth").is_some() {
-                        self.int_range(&child(&layout_at, "minWidth"), l.get("minWidth"), 1, 8192);
-                    }
-                    if l.get("noOverflow").is_some() {
-                        self.boolean(&child(&layout_at, "noOverflow"), l.get("noOverflow"));
-                    }
-                    if l.get("noOuterMargin").is_some() {
-                        self.boolean(&child(&layout_at, "noOuterMargin"), l.get("noOuterMargin"));
+                    for key in ["noOverflow", "noOuterMargin"] {
+                        if l.get(key).is_some() {
+                            shape.boolean(&child(&layout_at, key), l.get(key));
+                        }
                     }
                 }
-                if !self.aborted(mark) && l.is_some_and(serde_json::Map::is_empty) {
-                    self.issue(SCHEMA_INVALID, &layout_at, false);
+                // Zod refines the parsed value, which holds only the known keys.
+                if !shape.aborted(mark)
+                    && l.is_some_and(|l| !keys.iter().any(|key| l.contains_key(*key)))
+                {
+                    shape.issue(SCHEMA_INVALID, &layout_at, false);
                 }
-                if m.get("timeoutMs").is_some() {
-                    self.int_range(&child(at, "timeoutMs"), m.get("timeoutMs"), 1, 60_000);
-                }
+                shape.timeout(at, m);
             }
-        } else {
-            self.issue(SCHEMA_INVALID, at, true);
-        }
+        };
+        self.union(at, &[&event, &form, &validity, &a11y, &focus, &layout]);
     }
 
     fn a11y_expectation(&mut self, at: &str, value: Field<'_>) {
@@ -644,7 +634,8 @@ impl Shape {
             return;
         }
         if let Some(m) = map {
-            if m.is_empty() {
+            // Zod refines the parsed value, which holds only the known keys.
+            if !keys.iter().any(|key| m.contains_key(*key)) {
                 self.issue(SCHEMA_INVALID, at, false);
             }
             if m.get("name").is_some()
@@ -724,24 +715,21 @@ impl Shape {
             map.get("scenario"),
             1,
             32,
+            // A step is a Zod `union` of an action and an expectation.
             |shape, step_at, step| {
-                let Some(Value::Object(sm)) = step else {
-                    shape.issue(SCHEMA_INVALID, step_at, true);
-                    return;
+                let action = |s: &mut Self| {
+                    if let Some(m) = s.object(step_at, step, &["id", "action"]) {
+                        s.identifier(&child(step_at, "id"), m.get("id"), patterns::STEP_ID);
+                        s.portable_action(&child(step_at, "action"), m.get("action"));
+                    }
                 };
-                if sm.contains_key("action") && !sm.contains_key("expect") {
-                    if let Some(m) = shape.object(step_at, step, &["id", "action"]) {
-                        shape.identifier(&child(step_at, "id"), m.get("id"), patterns::STEP_ID);
-                        shape.portable_action(&child(step_at, "action"), m.get("action"));
+                let expect = |s: &mut Self| {
+                    if let Some(m) = s.object(step_at, step, &["id", "expect"]) {
+                        s.identifier(&child(step_at, "id"), m.get("id"), patterns::STEP_ID);
+                        s.portable_expectation(&child(step_at, "expect"), m.get("expect"));
                     }
-                } else if sm.contains_key("expect") && !sm.contains_key("action") {
-                    if let Some(m) = shape.object(step_at, step, &["id", "expect"]) {
-                        shape.identifier(&child(step_at, "id"), m.get("id"), patterns::STEP_ID);
-                        shape.portable_expectation(&child(step_at, "expect"), m.get("expect"));
-                    }
-                } else {
-                    shape.issue(SCHEMA_INVALID, step_at, true);
-                }
+                };
+                shape.union(step_at, &[&action, &expect]);
             },
         );
     }
@@ -829,8 +817,8 @@ impl Shape {
                 let smark = self.mark();
                 for (name, setup) in setups {
                     let at = child("/setups", name);
-                    if name.len() > patterns::SETUP.max || !patterns::SETUP.matches(name) {
-                        self.identifier(&at, Some(&Value::String(name.clone())), patterns::SETUP);
+                    if self.bad_key(&at, name, |name| patterns::SETUP.accepts(name)) {
+                        continue;
                     }
                     self.pattern_setup(&at, Some(setup));
                 }
@@ -845,8 +833,8 @@ impl Shape {
                 let gmark = self.mark();
                 for (name, gate) in gates {
                     let at = child("/gates", name);
-                    if name.len() > patterns::GATE.max || !patterns::GATE.matches(name) {
-                        self.identifier(&at, Some(&Value::String(name.clone())), patterns::GATE);
+                    if self.bad_key(&at, name, |name| patterns::GATE.accepts(name)) {
+                        continue;
                     }
                     self.pattern_gate(&at, Some(gate));
                 }
@@ -883,7 +871,8 @@ impl Shape {
                             shape.one_of(&child(at, "linkage"), m.get("linkage"), &["copy"]);
                         }
                     }
-                    _ => shape.issue(SCHEMA_INVALID, at, true),
+                    // A discriminated union with no option for the value points at its key.
+                    _ => shape.issue(SCHEMA_INVALID, &child(at, "kind"), true),
                 }
             },
         );

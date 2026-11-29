@@ -213,6 +213,11 @@ const issueCode = (issue: z.core.$ZodIssue): PackProblemCode => {
 		if (marker === TEXT_INVALID) return 'TEXT_INVALID';
 		if (marker === IDENTIFIER_INVALID) return 'IDENTIFIER_INVALID';
 	}
+	// A map key is an identifier too: one that fails its pattern or length is that, not a shape.
+	if (issue.code === 'invalid_key')
+		return issue.issues.some((inner) => issueCode(inner) === 'IDENTIFIER_INVALID')
+			? 'IDENTIFIER_INVALID'
+			: 'SCHEMA_INVALID';
 	if (issue.code === 'invalid_format') return 'IDENTIFIER_INVALID';
 	if (issue.code === 'too_big' && issue.origin === 'string') return 'IDENTIFIER_INVALID';
 	return 'SCHEMA_INVALID';

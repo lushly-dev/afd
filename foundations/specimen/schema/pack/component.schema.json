@@ -20,7 +20,11 @@
 		},
 		"status": {
 			"type": "string",
-			"enum": ["stable", "preview", "deprecated"]
+			"enum": [
+				"stable",
+				"preview",
+				"deprecated"
+			]
 		},
 		"replacedBy": {
 			"type": "string",
@@ -92,10 +96,17 @@
 										},
 										"basis": {
 											"type": "string",
-											"enum": ["verified", "observed", "declared"]
+											"enum": [
+												"verified",
+												"observed",
+												"declared"
+											]
 										}
 									},
-									"required": ["value", "basis"],
+									"required": [
+										"value",
+										"basis"
+									],
 									"additionalProperties": false
 								}
 							},
@@ -131,10 +142,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["verified", "observed", "declared"]
+								"enum": [
+									"verified",
+									"observed",
+									"declared"
+								]
 							}
 						},
-						"required": ["name", "basis"],
+						"required": [
+							"name",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -166,10 +184,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["verified", "observed", "declared"]
+								"enum": [
+									"verified",
+									"observed",
+									"declared"
+								]
 							}
 						},
-						"required": ["name", "basis"],
+						"required": [
+							"name",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -198,10 +223,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["verified", "observed", "declared"]
+								"enum": [
+									"verified",
+									"observed",
+									"declared"
+								]
 							}
 						},
-						"required": ["name", "basis"],
+						"required": [
+							"name",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -224,10 +256,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["verified", "observed", "declared"]
+								"enum": [
+									"verified",
+									"observed",
+									"declared"
+								]
 							}
 						},
-						"required": ["name", "basis"],
+						"required": [
+							"name",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -256,10 +295,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["verified", "observed", "declared"]
+								"enum": [
+									"verified",
+									"observed",
+									"declared"
+								]
 							}
 						},
-						"required": ["name", "basis"],
+						"required": [
+							"name",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -271,14 +317,27 @@
 						},
 						"basis": {
 							"type": "string",
-							"enum": ["verified", "observed", "declared"]
+							"enum": [
+								"verified",
+								"observed",
+								"declared"
+							]
 						}
 					},
-					"required": ["associated", "basis"],
+					"required": [
+						"associated",
+						"basis"
+					],
 					"additionalProperties": false
 				}
 			},
-			"required": ["attributes", "slots", "events", "commands", "cssProperties"],
+			"required": [
+				"attributes",
+				"slots",
+				"events",
+				"commands",
+				"cssProperties"
+			],
 			"additionalProperties": false
 		},
 		"a11y": {
@@ -308,10 +367,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["observed", "authored"]
+								"enum": [
+									"observed",
+									"authored"
+								]
 							}
 						},
-						"required": ["state", "role", "basis"],
+						"required": [
+							"state",
+							"role",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -334,10 +400,17 @@
 							},
 							"basis": {
 								"type": "string",
-								"enum": ["verified", "authored"]
+								"enum": [
+									"verified",
+									"authored"
+								]
 							}
 						},
-						"required": ["id", "text", "basis"],
+						"required": [
+							"id",
+							"text",
+							"basis"
+						],
 						"additionalProperties": false
 					}
 				},
@@ -363,11 +436,18 @@
 							"const": "observed"
 						}
 					},
-					"required": ["violations", "exceptions", "basis"],
+					"required": [
+						"violations",
+						"exceptions",
+						"basis"
+					],
 					"additionalProperties": false
 				}
 			},
-			"required": ["role", "statements"],
+			"required": [
+				"role",
+				"statements"
+			],
 			"additionalProperties": false
 		},
 		"usage": {
@@ -389,10 +469,17 @@
 					},
 					"basis": {
 						"type": "string",
-						"enum": ["verified", "authored"]
+						"enum": [
+							"verified",
+							"authored"
+						]
 					}
 				},
-				"required": ["id", "text", "basis"],
+				"required": [
+					"id",
+					"text",
+					"basis"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -427,7 +514,11 @@
 						"const": "observed"
 					}
 				},
-				"required": ["from", "html", "basis"],
+				"required": [
+					"from",
+					"html",
+					"basis"
+				],
 				"additionalProperties": false
 			}
 		},
@@ -445,11 +536,24 @@
 				"properties": {
 					"kind": {
 						"type": "string",
-						"enum": ["summary", "usage", "a11y-statement", "role", "example", "unobserved"]
+						"enum": [
+							"summary",
+							"usage",
+							"a11y-statement",
+							"role",
+							"example",
+							"unobserved"
+						]
 					},
 					"section": {
 						"type": "string",
-						"enum": ["attributes", "slots", "events", "commands", "cssProperties"]
+						"enum": [
+							"attributes",
+							"slots",
+							"events",
+							"commands",
+							"cssProperties"
+						]
 					},
 					"name": {
 						"type": "string",
@@ -457,7 +561,9 @@
 						"pattern": "^(?:|(?:--)?[A-Za-z][A-Za-z0-9_.:-]*)$"
 					}
 				},
-				"required": ["kind"],
+				"required": [
+					"kind"
+				],
 				"additionalProperties": false,
 				"anyOf": [
 					{
@@ -466,7 +572,10 @@
 								"const": "unobserved"
 							}
 						},
-						"required": ["section", "name"]
+						"required": [
+							"section",
+							"name"
+						]
 					},
 					{
 						"properties": {
@@ -479,10 +588,14 @@
 						"not": {
 							"anyOf": [
 								{
-									"required": ["section"]
+									"required": [
+										"section"
+									]
 								},
 								{
-									"required": ["name"]
+									"required": [
+										"name"
+									]
 								}
 							]
 						}
@@ -499,12 +612,19 @@
 					"type": "array",
 					"items": {
 						"type": "string",
-						"enum": ["dark", "high-contrast", "light"]
+						"enum": [
+							"dark",
+							"high-contrast",
+							"light"
+						]
 					}
 				},
 				"basis": {
 					"type": "string",
-					"enum": ["declared", "observed"]
+					"enum": [
+						"declared",
+						"observed"
+					]
 				},
 				"reason": {
 					"type": "string",
@@ -513,7 +633,10 @@
 					"pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 				}
 			},
-			"required": ["supported", "basis"],
+			"required": [
+				"supported",
+				"basis"
+			],
 			"additionalProperties": false
 		},
 		"patterns": {
@@ -568,7 +691,11 @@
 								"type": "array",
 								"items": {
 									"type": "string",
-									"enum": ["dark", "high-contrast", "light"]
+									"enum": [
+										"dark",
+										"high-contrast",
+										"light"
+									]
 								}
 							},
 							"reason": {
@@ -578,14 +705,20 @@
 								"pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 							}
 						},
-						"required": ["reason"],
+						"required": [
+							"reason"
+						],
 						"additionalProperties": false,
 						"anyOf": [
 							{
-								"required": ["viewport"]
+								"required": [
+									"viewport"
+								]
 							},
 							{
-								"required": ["themes"]
+								"required": [
+									"themes"
+								]
 							}
 						]
 					},
@@ -602,7 +735,11 @@
 								},
 								"basis": {
 									"type": "string",
-									"enum": ["verified", "ungated", "out-of-context"]
+									"enum": [
+										"verified",
+										"ungated",
+										"out-of-context"
+									]
 								},
 								"reason": {
 									"type": "string",
@@ -611,7 +748,10 @@
 									"pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]*$"
 								}
 							},
-							"required": ["id", "basis"],
+							"required": [
+								"id",
+								"basis"
+							],
 							"additionalProperties": false,
 							"anyOf": [
 								{
@@ -620,7 +760,9 @@
 											"const": "out-of-context"
 										}
 									},
-									"required": ["reason"]
+									"required": [
+										"reason"
+									]
 								},
 								{
 									"properties": {
@@ -631,24 +773,42 @@
 										}
 									},
 									"not": {
-										"required": ["reason"]
+										"required": [
+											"reason"
+										]
 									}
 								}
 							]
 						}
 					}
 				},
-				"required": ["library", "pattern", "keep"],
+				"required": [
+					"library",
+					"pattern",
+					"keep"
+				],
 				"additionalProperties": false
 			}
 		}
 	},
-	"required": ["format", "tag", "status", "api", "a11y", "usage", "rules", "examples", "gaps"],
+	"required": [
+		"format",
+		"tag",
+		"status",
+		"api",
+		"a11y",
+		"usage",
+		"rules",
+		"examples",
+		"gaps"
+	],
 	"additionalProperties": false,
 	"anyOf": [
 		{
 			"not": {
-				"required": ["replacedBy"]
+				"required": [
+					"replacedBy"
+				]
 			}
 		},
 		{

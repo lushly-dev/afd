@@ -10,6 +10,7 @@ mod budget;
 mod canonical;
 mod check;
 mod component_manifest;
+mod conformance;
 mod consumers;
 mod content_stays_content;
 mod default_pack;
