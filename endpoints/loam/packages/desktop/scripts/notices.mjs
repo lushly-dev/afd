@@ -16,6 +16,7 @@
  * standard text of each licence its manifest declares; one with no declared licence, or a licence with no standard
  * text here, stops the build, so nothing ships without its notice.
  */
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -296,17 +297,42 @@ export function isFirstPartyLicense(text) {
 
 /**
  * A build's module record as `npmPackages` reads it. Its paths are written relative to the record's own folder
- * (`web/scripts/module-record.mjs`, `copilot/scripts/build-frame.mjs`), so it names no machine's paths; here they
- * are made absolute again, with forward slashes. A virtual module (`\0...`) stays as it is.
+ * (`copilot/scripts/module-record.mjs`, which writes the shell's and the copilot frame's), so it names no machine's
+ * paths; here they are made absolute again, with forward slashes, and `outputs` keyed by those absolute paths. A
+ * virtual module (`\0...`) stays as it is. Pass a record through this, never `JSON.parse` of the file: its relative
+ * paths would resolve against the working directory (#3064).
  */
 export function readModuleRecord(file) {
 	const base = dirname(resolve(file));
 	const absolute = (path) => (path.startsWith('\0') ? path : posix(resolve(base, path)));
 	const record = JSON.parse(readFileSync(file, 'utf8'));
+	const outputs =
+		record.outputs && typeof record.outputs === 'object' && !Array.isArray(record.outputs)
+			? Object.entries(record.outputs).map(([path, digest]) => [absolute(path), String(digest)])
+			: [];
 	return {
 		resolveFrom: absolute(String(record.resolveFrom ?? '.')),
 		modules: Array.isArray(record.modules) ? record.modules.map((id) => absolute(String(id))) : [],
+		outputs: Object.fromEntries(outputs),
 	};
+}
+
+/**
+ * Why a module record, as `readModuleRecord` returns it, does not describe the build beside it (#3064): it names no
+ * built file, or a file it names is gone or no longer has the digest the build recorded (a later build, or a hand
+ * edit, changed the output without rewriting the record). Empty when it matches.
+ */
+export function moduleRecordMismatches(record) {
+	const outputs = Object.entries(record.outputs ?? {});
+	if (outputs.length === 0)
+		return ['it names no built file, so nothing shows it matches the build'];
+	const problems = [];
+	for (const [file, digest] of outputs) {
+		if (!existsSync(file)) problems.push(`${file} is missing`);
+		else if (createHash('sha256').update(readFileSync(file)).digest('hex') !== digest)
+			problems.push(`${file} has changed since the record was written`);
+	}
+	return problems;
 }
 
 /**

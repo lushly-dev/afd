@@ -3,15 +3,17 @@
  * Builds the runtime frame's assets into `dist/frame/` (phase 5 specification, 3.2 and 16): `index.html`, the
  * first-party `bootstrap.js`, and one runtime chunk per provider kind as classic scripts for a `blob:` worker's
  * `importScripts`. The vendor SDKs are aliased to a stub that throws (4.3). `dist/frame/sizes.json` records each
- * chunk's gzip size for `budget`, and `dist/frame/modules.json` every source file the chunks hold, for the desktop's
- * third-party notices (#2808; the record `@lushly-dev/loam-web`'s `scripts/module-record.mjs` writes for the shell).
+ * chunk's gzip size for `budget`, and `dist/frame/modules.json` every source file the chunks hold and a digest of each
+ * file the frame ships, for the desktop's third-party notices (#2808, #3064; `module-record.mjs`, which writes the
+ * shell's record too).
  * A host copies `dist/frame/` but those two to its sandbox origin's `sandbox/copilot/`.
  */
 import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
+import { bundleModules, writeModuleRecord } from './module-record.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = join(root, 'dist/frame');
@@ -39,13 +41,7 @@ async function bundle(entry, name) {
 		},
 	});
 	const outputs = (Array.isArray(result) ? result : [result]).flatMap((item) => item.output);
-	for (const item of outputs) {
-		for (const id of item.type === 'chunk' ? item.moduleIds : (item.originalFileNames ?? [])) {
-			const bare = id.split('?')[0];
-			const path = bare.startsWith('\0') || isAbsolute(bare) ? bare : resolve(root, bare);
-			modules.add(path.replaceAll('\\', '/'));
-		}
-	}
+	for (const id of bundleModules(outputs, root)) modules.add(id);
 	return outputs.find((item) => item.type === 'chunk').code;
 }
 
@@ -66,8 +62,10 @@ for (const [entry, name] of [
 }
 await copyFile(join(root, 'static/index.html'), join(out, 'index.html'));
 await writeFile(join(out, 'sizes.json'), `${JSON.stringify(sizes, null, '\t')}\n`);
-// Relative to the record's folder, as the shell's record is (`web/scripts/module-record.mjs`): no machine's paths.
-const relativeTo = (path) =>
-	path.startsWith('\0') ? path : relative(out, path).split(sep).join('/');
-const record = { resolveFrom: relativeTo(root), modules: [...modules].sort().map(relativeTo) };
-await writeFile(join(out, 'modules.json'), `${JSON.stringify(record, null, '\t')}\n`);
+// Every file the frame ships, written above, so the notices can tell when the record no longer describes them.
+writeModuleRecord(
+	join(out, 'modules.json'),
+	root,
+	[...modules].sort(),
+	[...Object.keys(sizes), 'index.html'].map((name) => join(out, name))
+);

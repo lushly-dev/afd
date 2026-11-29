@@ -4,15 +4,18 @@
  * record names), reproduces what each ships, falls back to the standard text of what it declares, and refuses
  * otherwise. Fixtures here; `test/installers/p6-d5.test.ts` checks each real installer carries the file.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+// Both builds' record writer (#3064), so a change to how it writes shows here, not first at `build:notices`.
+import { writeModuleRecord } from '../../copilot/scripts/module-record.mjs';
 import {
 	dedupePackages,
 	isFirstPartyLicense,
 	LICENSE_TEXTS,
 	licenseIds,
+	moduleRecordMismatches,
 	normalizeText,
 	noticeFilesIn,
 	npmPackages,
@@ -25,7 +28,9 @@ import {
 	SUPPLEMENTS,
 } from '../scripts/notices.mjs';
 
-const root = mkdtempSync(join(tmpdir(), 'loam-notices-'));
+// The real path: macOS's temporary folder is under `/var`, a link to `/private/var`, and `npmPackages` compares a
+// record's paths with the repository's real path.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'loam-notices-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 function write(path: string, text: string): string {
@@ -81,9 +86,55 @@ describe('#2808: third-party notices', () => {
 		expect(readModuleRecord(file)).toEqual({
 			resolveFrom: at('record/web'),
 			modules: [at('record/web/node_modules/zod/index.js'), '\0vite/preload-helper.js'],
+			outputs: {},
 		});
 		// A record with no modules reads as empty, which `build:notices` then refuses.
 		expect(readModuleRecord(write('record/empty.json', '{}')).modules).toEqual([]);
+	});
+
+	it("#3064: reads back what the shared writer wrote, as the copilot frame's build writes it", () => {
+		// The frame's layout: the record inside `dist/frame/`, beside the files it describes.
+		const copilot = join(root, 'roundtrip/copilot');
+		const out = join(copilot, 'dist/frame');
+		const chunk = write('roundtrip/copilot/dist/frame/bootstrap.js', 'void 0;');
+		const html = write('roundtrip/copilot/dist/frame/index.html', '<!doctype html>');
+		const source = join(copilot, 'src/frame/bootstrap.ts').split('\\').join('/');
+		const tanstack = join(root, 'roundtrip/node_modules/@tanstack/ai/dist/index.js')
+			.split('\\')
+			.join('/');
+		const file = join(out, 'modules.json');
+		writeModuleRecord(file, copilot, [source, tanstack, '\0rolldown/runtime.js'], [chunk, html]);
+		const at = (path: string) => join(root, path).split('\\').join('/');
+		const record = readModuleRecord(file);
+		expect(record).toEqual({
+			resolveFrom: at('roundtrip/copilot'),
+			modules: [source, tanstack, '\0rolldown/runtime.js'],
+			outputs: {
+				[at('roundtrip/copilot/dist/frame/bootstrap.js')]: expect.stringMatching(/^[0-9a-f]{64}$/),
+				[at('roundtrip/copilot/dist/frame/index.html')]: expect.stringMatching(/^[0-9a-f]{64}$/),
+			},
+		});
+		expect(moduleRecordMismatches(record)).toEqual([]);
+		// The file itself names no machine's paths, only paths relative to its folder.
+		expect(readFileSync(file, 'utf8')).not.toContain(root.split('\\').join('/'));
+	});
+
+	it('#3064: refuses a record that no longer describes the built files beside it', () => {
+		const dir = join(root, 'stale/dist');
+		const chunk = write('stale/dist/main.js', 'one');
+		const gone = write('stale/dist/gone.js', 'two');
+		const file = join(dir, 'modules.json');
+		writeModuleRecord(file, join(root, 'stale'), [], [chunk, gone]);
+		writeFileSync(chunk, 'rebuilt');
+		rmSync(gone);
+		const problems = moduleRecordMismatches(readModuleRecord(file));
+		expect(problems).toHaveLength(2);
+		expect(problems.find((line) => line.includes('main.js'))).toMatch(/has changed since/);
+		expect(problems.find((line) => line.includes('gone.js'))).toMatch(/is missing/);
+		// A record from before #3064, with no outputs, cannot show it matches anything.
+		expect(
+			moduleRecordMismatches(readModuleRecord(write('stale/old.json', '{"modules":[]}')))
+		).toEqual([expect.stringMatching(/names no built file/)]);
 	});
 
 	it('#2808: takes the crates compiled in, over normal dependencies, without build, dev or proc-macro ones', () => {
