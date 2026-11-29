@@ -16,11 +16,18 @@
 //! block, so no run holds the async runtime; the thread hands each `run-settle` to the loop,
 //! which holds the host.
 //!
+//! The loop also tends what a run's thread could not finish (M1 step 7): when the host starts
+//! over records an earlier host left with something in flight, and whenever a run's end was seen
+//! only while the runtime could not be reached, it calls `host-recover` as the same `service`
+//! actor until the runtime answers, so the records are rebuilt from the runtime
+//! ([`crate::recover`]); and a `run-settle` that did not take is called again on each beat, so an
+//! end or a stop whose record could not be written is written once the disk takes it.
+//!
 //! [The host]: ../../docs/features/active/loam-os/loam-os.proposal.md#the-host
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -33,6 +40,10 @@ use crate::runtime::{
     CHECKOUT_LABEL, Copied, DiskUsage, MachineDisk, Memory, Runtime, RuntimeError, StepSpec,
 };
 use crate::source::{Source, checkout_commands};
+
+mod rebuild;
+
+use rebuild::retryable;
 
 /// The supervisor's actor id, as the journal and the event log name it.
 pub const SUPERVISOR: &str = "supervisor";
@@ -64,6 +75,10 @@ const NAMED_UNREACHABLE: usize = 3;
 /// How often a `run-settle` that failed is tried again, and how long apart.
 const SETTLE_TRIES: u32 = 5;
 const SETTLE_BACKOFF: Duration = Duration::from_secs(2);
+
+/// How often the supervisor's loop tends what is left to do by default: a rebuild that waits for
+/// the runtime to answer, and a `run-settle` that did not take.
+pub const DEFAULT_RECOVER_EVERY: Duration = Duration::from_secs(5);
 
 #[cfg(test)]
 thread_local! {
@@ -148,7 +163,38 @@ struct Shared {
     logs: BTreeMap<String, BTreeMap<String, (u64, Option<u64>)>>,
     /// The runs whose `run-settle` did not take, oldest first, whose places in `logs` are kept
     /// for `run-log` until [`UNSETTLED_KEPT`] newer ones push them out.
-    unsettled: std::collections::VecDeque<String>,
+    unsettled: VecDeque<String>,
+    /// The runs this host's supervisor holds: handed over by `run-start` and not yet settled. A
+    /// rebuild leaves them alone; any other run its records say is running, nothing here works.
+    in_flight: BTreeSet<String>,
+    /// The `run-settle`s that did not take, by run, oldest first, called again on each beat until
+    /// they do. Each is a run this supervisor still holds, so there are at most as many as runs in
+    /// flight, one a machine.
+    retries: VecDeque<(String, Value)>,
+    /// Why each run this supervisor let go of unsettled was let go, for the rebuild's `reason`.
+    deferred: BTreeMap<String, &'static str>,
+    /// Whether a rebuild from the records and the runtime is due.
+    pending: bool,
+    /// How many times one was asked for, so a rebuild clears only the requests it answered.
+    requests: u64,
+    /// Whether the supervisor has looked, at its start, for a rebuild to do.
+    begun: bool,
+    /// Whether the rebuild at the host's start is done, or had nothing to do.
+    started: bool,
+    /// How many rebuilds have been tried, whatever they answered.
+    attempts: u64,
+    /// The wait after the last refused rebuild, and when the next may be tried.
+    rebuild_wait: Option<Duration>,
+    rebuild_after: Option<Instant>,
+    /// What the last rebuild was refused for, so a line is printed only when it changes.
+    rebuild_error: Option<String>,
+    /// When this host started over records an earlier host left with something in flight.
+    restarted_at: Option<String>,
+    /// The runs a `run-stop` stopped from outside without the runtime's confirmation: their
+    /// settles say so (`unstopped`), so their machines are held for the rebuild's stop.
+    unconfirmed: BTreeSet<String>,
+    /// How many settles runs have handed to the loop.
+    settles_begun: u64,
 }
 
 /// How many runs that could not be settled keep their steps' places in the log, so a host whose
@@ -169,6 +215,12 @@ pub struct Supervision {
     pub(crate) after_step_log: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The host's network proxy, through which each step gets its network.
     proxy: Arc<Proxy>,
+    /// How often the loop tends what is left to do.
+    recover_every: Mutex<Duration>,
+    /// The host's records and the journal's health, which the plugin hands over when the host is
+    /// built ([`crate::install`]): what says, when the host starts, whether a rebuild is due.
+    records: OnceLock<Arc<dyn Records>>,
+    journal: OnceLock<umbel::JournalHealth>,
 }
 
 impl std::fmt::Debug for Supervision {
@@ -213,6 +265,9 @@ pub fn supervision_with(every: Duration, proxy: Arc<Proxy>) -> (Arc<Supervision>
         #[cfg(test)]
         after_step_log: Mutex::new(None),
         proxy,
+        recover_every: Mutex::new(DEFAULT_RECOVER_EVERY),
+        records: OnceLock::new(),
+        journal: OnceLock::new(),
     });
     (
         Arc::clone(&supervision),
@@ -232,7 +287,13 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Supervision {
     /// Hand `job` to the supervisor. `false` when no supervisor takes runs any more.
     pub(crate) fn submit(&self, job: Job) -> bool {
-        self.jobs.send(job).is_ok()
+        let id = job.run.id.clone();
+        locked(&self.shared).in_flight.insert(id.clone());
+        let sent = self.jobs.send(job).is_ok();
+        if !sent {
+            locked(&self.shared).in_flight.remove(&id);
+        }
+        sent
     }
 
     /// Whether a supervisor still takes runs.
@@ -361,8 +422,14 @@ impl Supervisor {
     /// server beside it: the binary's `main` ends both together.
     pub async fn run(mut self, host: &umbel::Host) {
         let (settles, mut settling) = mpsc::unbounded_channel::<Settle>();
+        // The rebuild at the host's start comes first, before any run is taken.
+        self.start(host).await;
+        let every = *locked(&self.supervision.recover_every);
+        let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = beat.tick() => self.tend(host).await,
                 job = self.jobs.recv() => {
                     let Some(job) = job else { break };
                     let supervision = Arc::clone(&self.supervision);
@@ -379,7 +446,17 @@ impl Supervisor {
                             "fault": "host",
                             "reason": format!("the host could not start the run's supervisor thread: {error}"),
                         });
-                        let _ = crate::call_as_service(host, SUPERVISOR, "run-settle", input).await;
+                        let result =
+                            crate::call_as_service(host, SUPERVISOR, "run-settle", input.clone())
+                                .await;
+                        if result.success {
+                            self.supervision.finish(&id);
+                        } else if retryable(&result) {
+                            self.supervision.retry_later(&id, input);
+                        } else {
+                            self.supervision
+                                .defer(&id, crate::recover::LOST_TO_SETTLE);
+                        }
                     }
                 }
                 settle = settling.recv() => {
@@ -442,12 +519,60 @@ impl Observed {
             input["usage"] = json!(usage);
         }
         if let Some(reason) = self.reason {
-            input["reason"] = json!(reason);
+            // Within `run-settle`'s bound, whatever an error said: a refusal for its length would
+            // lose what the supervisor saw.
+            input["reason"] = json!(bounded(&reason, REASON_MAX));
         }
         if let Some(tree) = self.tree {
             input["tree"] = json!(tree);
         }
         input
+    }
+}
+
+/// The longest `reason` `run-settle` takes (`schemas/run-settle.input.json`).
+const REASON_MAX: usize = 2_000;
+
+/// `text`, cut to at most `max` characters with an ellipsis when it was longer.
+fn bounded(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    kept.push('…');
+    kept
+}
+
+/// Why a run that did not pass was not seen to end, if it was not: the runtime does not answer,
+/// or the machine's container is no longer running (its engine restarted under the step, which
+/// ended the step's `exec` whatever the step did). Read before the supervisor's own stop, which
+/// starts the container again.
+fn unseen(
+    job: &Job,
+    supervision: &Supervision,
+    container: &str,
+    observed: &Observed,
+) -> Option<&'static str> {
+    // A run over a limit was ended by the host itself, on what it measured: that end was seen.
+    // A step the host timed out at its own deadline ended by the host's word too: that verdict
+    // stands (no automatic run again on a timeout, the owner's decision), and what it left
+    // running, if the stop was not confirmed, is the rebuild's to stop.
+    if observed.state == RunState::Passed
+        || observed.state == RunState::TimedOut
+        || observed.limit.is_some()
+        || stopped(job, supervision)
+    {
+        return None;
+    }
+    if job.runtime.version().is_err() {
+        return Some(crate::recover::LOST_TO_RUNTIME);
+    }
+    match job.runtime.running(container) {
+        Ok(false) => Some(crate::recover::LOST_TO_MACHINE),
+        Ok(true) => None,
+        // Removed while the runtime answers: the machine, not the runtime, went away.
+        Err(error) if error.is_missing() => Some(crate::recover::LOST_TO_MACHINE),
+        Err(_) => Some(crate::recover::LOST_TO_RUNTIME),
     }
 }
 
@@ -499,7 +624,7 @@ struct Meter {
     oom_kills: Option<u64>,
 }
 
-fn bytes_of(gb: f64) -> u64 {
+pub(crate) fn bytes_of(gb: f64) -> u64 {
     // The configuration bounds sizes far below u64's range, and a negative one is refused there.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let bytes = (gb * 1e9).round().max(0.0) as u64;
@@ -724,7 +849,7 @@ fn replace_work(job: &Job, container: &str) -> Result<(), String> {
         .remove_volume(work)
         .map_err(|error| format!("its work volume was not removed: {error}"))?;
     runtime
-        .create_volume(work, &job.machine.id)
+        .create_volume(work, &job.machine.id, job.machine.dispatch_id.as_deref())
         .map_err(|error| format!("its work volume was not made again: {error}"))?;
     runtime
         .create_container(&job.spec)
@@ -867,7 +992,13 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             outputs: job.run.outputs.clone(),
             log: job.dirs.log(&job.run.id),
         };
-        settle(&job.run.id, observed, settles);
+        let input = observed.into_input(&job.run.id);
+        supervision.note_settle();
+        match settle(&job.run.id, &input, settles) {
+            Settled::Took => supervision.finish(&job.run.id),
+            Settled::Refused => supervision.defer(&job.run.id, crate::recover::LOST_TO_SETTLE),
+            Settled::Failed => supervision.retry_later(&job.run.id, input),
+        }
         return;
     }
     let container = job
@@ -888,6 +1019,8 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         outputs: job.run.outputs.clone(),
         log: log.clone(),
     };
+    // Whether the stop of what the steps left running was not confirmed.
+    let mut unstopped = false;
     let opened = log
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -907,10 +1040,15 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         observed.host_fault(reason);
     } else {
         run_steps(&job, supervision, &container, &mut observed);
+        if let Some(reason) = unseen(&job, supervision, &container, &observed) {
+            let_go(&job, supervision, reason);
+            return;
+        }
         if !stopped(&job, supervision) {
             // Whatever the steps left running is stopped before the run ends, so nothing of the
             // branch runs on in a machine that says it is ready.
             let quiet = job.runtime.stop_steps(&container);
+            unstopped = quiet.is_err();
             if let Err(error) = &quiet
                 && observed.reason.is_none()
             {
@@ -923,6 +1061,14 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             }
         }
     }
+    // An end seen only while the runtime could not be reached is not the run's: a step's `exec`
+    // ends when its engine goes away, whatever the step did. The run stays running in its record
+    // until the runtime answers again, and the rebuild then settles it from what the runtime
+    // kept, or as lost.
+    if let Some(reason) = unseen(&job, supervision, &container, &observed) {
+        let_go(&job, supervision, reason);
+        return;
+    }
     if stopped(&job, supervision) {
         observed.state = RunState::Cancelled;
         observed.failed = None;
@@ -934,12 +1080,34 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
         }
     }
     // Once settled, the record holds each step's place in the log; a run that could not be
-    // settled keeps the supervisor's, so `run-log` still reads its steps.
-    if settle(&job.run.id, observed, settles) {
-        supervision.forget_logs(&job.run.id);
-    } else {
-        supervision.keep_unsettled(&job.run.id);
+    // settled keeps the supervisor's, so `run-log` still reads its steps, and its settle is
+    // called again on each of the loop's beats until it takes.
+    let mut input = observed.into_input(&job.run.id);
+    if unstopped {
+        input["unstopped"] = json!(true);
     }
+    supervision.note_settle();
+    match settle(&job.run.id, &input, settles) {
+        Settled::Took => {
+            supervision.forget_logs(&job.run.id);
+            supervision.finish(&job.run.id);
+        }
+        Settled::Refused => {
+            supervision.keep_unsettled(&job.run.id);
+            supervision.defer(&job.run.id, crate::recover::LOST_TO_SETTLE);
+        }
+        Settled::Failed => {
+            supervision.keep_unsettled(&job.run.id);
+            supervision.retry_later(&job.run.id, input);
+        }
+    }
+}
+
+/// Leave the run to the rebuild, unsettled and still running in its record, for `reason`.
+fn let_go(job: &Job, supervision: &Supervision, reason: &'static str) {
+    supervision.set_step(&job.run.id, None);
+    supervision.keep_unsettled(&job.run.id);
+    supervision.defer(&job.run.id, reason);
 }
 
 fn run_steps(job: &Job, supervision: &Supervision, container: &str, observed: &mut Observed) {
@@ -1206,10 +1374,20 @@ fn network_fault(observed: &mut Observed, label: &str, connections: &Connections
     ));
 }
 
-/// Hand the run's end to the loop's `run-settle`, trying again when it does not take. Whether
-/// it took, so the record holds what the supervisor saw.
-fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>) -> bool {
-    let input = observed.into_input(id);
+/// How a run's `run-settle` came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// It took: the record holds what the supervisor saw.
+    Took,
+    /// It was refused for a reason a repeat does not change.
+    Refused,
+    /// It did not take for a reason a repeat may change (a record that could not be written), or
+    /// the loop did not answer: the loop calls it again later.
+    Failed,
+}
+
+/// Hand the run's end to the loop's `run-settle`, trying again when it does not take.
+fn settle(id: &str, input: &Value, settles: &mpsc::UnboundedSender<Settle>) -> Settled {
     for attempt in 0..SETTLE_TRIES {
         let (reply, answer) = std::sync::mpsc::channel();
         if settles
@@ -1219,109 +1397,30 @@ fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>)
             })
             .is_err()
         {
-            return false;
+            return Settled::Failed;
         }
         match answer.recv() {
-            Ok(result) if result.success => return true,
+            Ok(result) if result.success => return Settled::Took,
             Ok(result) => {
-                let retry = result.error.as_ref().and_then(|error| error.retryable) == Some(true);
-                if !retry {
+                if !retryable(&result) {
                     eprintln!(
                         "loam-os: run-settle for `{id}` was refused: {:?}",
                         result.error.map(|error| error.message)
                     );
-                    return false;
+                    return Settled::Refused;
                 }
             }
-            Err(_) => return false,
+            Err(_) => return Settled::Failed,
         }
         if attempt + 1 < SETTLE_TRIES {
             std::thread::sleep(SETTLE_BACKOFF);
         }
     }
-    eprintln!("loam-os: run-settle for `{id}` did not take after {SETTLE_TRIES} tries");
-    false
+    eprintln!(
+        "loam-os: run-settle for `{id}` did not take after {SETTLE_TRIES} tries; the supervisor calls it again on each beat"
+    );
+    Settled::Failed
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_places_of_runs_that_could_not_be_settled_are_kept_for_the_newest_few() {
-        let (supervision, _supervisor) = supervision(Arc::default());
-        for n in 0..=UNSETTLED_KEPT {
-            let id = format!("r-{n}");
-            supervision.set_step_log(&id, "validate", 0, Some(1));
-            supervision.keep_unsettled(&id);
-        }
-        // The oldest is forgotten; the newest are kept.
-        assert_eq!(supervision.step_log("r-0", "validate"), None);
-        let newest = format!("r-{UNSETTLED_KEPT}");
-        assert_eq!(
-            supervision.step_log(&newest, "validate"),
-            Some((0, Some(1)))
-        );
-        assert_eq!(locked(&supervision.shared).logs.len(), UNSETTLED_KEPT);
-    }
-
-    #[test]
-    fn the_machines_own_quota_comes_first_whichever_measure_found_it() {
-        let disk = Some(Breach::Disk(21));
-        let host = Some(Breach::HostDisk);
-        // A full disk while it ran, then past its quota at its end: the branch's.
-        assert_eq!(judge(host, disk, false), disk);
-        assert_eq!(judge(disk, host, true), disk);
-        assert_eq!(judge(host, None, false), host);
-        // A full disk found only at its end counts for a step that failed.
-        assert_eq!(judge(None, host, true), host);
-        assert_eq!(judge(None, host, false), None);
-        assert_eq!(judge(None, None, true), None);
-    }
-
-    #[test]
-    fn a_network_faults_reason_names_a_few_hosts_and_stays_short() {
-        let unreachable = (0..20)
-            .map(|index| crate::network::Reach {
-                host: format!("{}{index}.example", "h".repeat(240)),
-                port: 443,
-                count: 1,
-            })
-            .collect();
-        let connections = Connections {
-            unreachable,
-            ..Connections::default()
-        };
-        let mut observed = Observed {
-            state: RunState::Failed,
-            fault: None,
-            failed: None,
-            limit: None,
-            usage: None,
-            reason: None,
-            tree: None,
-            steps: Vec::new(),
-            outputs: Vec::new(),
-            log: PathBuf::new(),
-        };
-        network_fault(&mut observed, "install", &connections);
-        let reason = observed.reason.unwrap();
-        assert_eq!(observed.fault, Some("network"));
-        assert!(reason.len() < 1_000, "{} characters", reason.len());
-        assert!(reason.contains("17 more"), "{reason}");
-    }
-
-    #[test]
-    fn a_kill_is_claimed_only_against_a_count_known_before_the_step() {
-        let after = Memory {
-            oom_kills: 1,
-            peak_bytes: None,
-        };
-        assert!(killed_at_limit(Some(0), Some(&after)));
-        // An earlier step's kill, which that step survived.
-        assert!(!killed_at_limit(Some(1), Some(&after)));
-        // No count before the step, and none after: nothing is claimed.
-        assert!(!killed_at_limit(None, Some(&after)));
-        assert!(!killed_at_limit(Some(0), None));
-    }
-}
+mod tests;

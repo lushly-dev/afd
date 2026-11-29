@@ -202,6 +202,67 @@ pub struct MachineRecord {
     /// ([`SHARED_MOUNT`](crate::runtime::SHARED_MOUNT)).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub volumes: BTreeMap<String, String>,
+    /// The dispatch id of the `machine-create` call that made it (Umbel D221, D229): the key of
+    /// that call's journal intent, which keeps no name or id, so after a crash the intent finds
+    /// its machine by this ([`machine_of_dispatch`]). The host's draw, never a caller's text.
+    /// Absent on a record written before M1 step 7, which reads as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
+    /// Whether a stop from outside the runtime did not confirm is still to be carried out (M1
+    /// step 7): what a run left running may still run, so the machine stays `busy` until a
+    /// rebuild delivers the stop. Absent when none is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_pending: bool,
+    /// The last run that took the machine (M1 step 7): a late settle of an earlier run, whose
+    /// container that run's start replaced, holds nothing of it. Absent before its first run, and
+    /// on a record written before step 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<String>,
+    /// How the host saw its run end, kept with a stop still to be carried out ([`Self::stop_pending`])
+    /// in the same write, before the run's own record says so (M1 step 7): a host that restarts
+    /// between the two writes settles the run by it, never as lost. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling: Option<SettlingRecord>,
+}
+
+/// How the host saw a run end, kept on its machine's record until the run's own record holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettlingRecord {
+    /// The run.
+    pub run: String,
+    /// Its final state.
+    pub state: RunState,
+    /// Where the fault lay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    /// The step that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// The limit it went over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    /// Why it ended so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+}
+
+impl SettlingRecord {
+    /// How `run`, as it is about to be written, ended.
+    pub fn of(run: &RunRecord) -> Self {
+        Self {
+            run: run.id.clone(),
+            state: run.state,
+            fault: run.fault.clone(),
+            failed: run.failed.clone(),
+            limit: run.limit.clone(),
+            reason: run.reason.clone(),
+            ended_at: run.ended_at.clone(),
+        }
+    }
 }
 
 impl MachineRecord {
@@ -359,6 +420,21 @@ pub fn run_of_dispatch(
         .runs()?
         .into_iter()
         .find(|run| run.dispatch_id.as_deref() == Some(dispatch)))
+}
+
+/// The machine that the call with dispatch id `dispatch` made, if any: how an unsettled
+/// `machine-create` intent, which keeps no name or id, is tied to its machine (M1 step 7).
+///
+/// # Errors
+/// A [`RecordsError`] when the machines' records cannot be read.
+pub fn machine_of_dispatch(
+    records: &dyn Records,
+    dispatch: &str,
+) -> Result<Option<MachineRecord>, RecordsError> {
+    Ok(records
+        .machines()?
+        .into_iter()
+        .find(|machine| machine.dispatch_id.as_deref() == Some(dispatch)))
 }
 
 /// Where the host keeps its records.
@@ -673,6 +749,10 @@ mod tests {
             reason: None,
             container: Some(crate::runtime::container_name(id)),
             volumes: crate::runtime::machine_volumes(id, "example-repo"),
+            dispatch_id: None,
+            stop_pending: false,
+            last_run: None,
+            settling: None,
         }
     }
 

@@ -10,6 +10,7 @@ mod limits;
 mod machines;
 mod network;
 mod real_runtime;
+mod recover;
 mod runs;
 mod scenarios;
 mod support;

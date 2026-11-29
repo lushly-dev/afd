@@ -77,10 +77,10 @@ fn podman_keeps_a_volume_that_exists_as_docker_does() {
         Duration::from_millis(5000),
     );
     podman
-        .create_volume("loam-os-cache-afd", CACHE_LABEL)
+        .create_volume("loam-os-cache-afd", CACHE_LABEL, None)
         .unwrap();
     runtime(&script, 5000)
-        .create_volume("loam-os-cache-afd", CACHE_LABEL)
+        .create_volume("loam-os-cache-afd", CACHE_LABEL, None)
         .unwrap();
     assert_eq!(
         script.calls(),
@@ -198,7 +198,9 @@ fn a_machine_is_made_labelled_idle_with_no_network_and_no_core_files() {
     let _spawning = spawning();
     let script = script("exit 0", "exit /b 0");
     let runtime = runtime(&script, 5000);
-    runtime.create_volume("loam-os-m-1-work", "m-1").unwrap();
+    runtime
+        .create_volume("loam-os-m-1-work", "m-1", Some("d-1"))
+        .unwrap();
     runtime
         .create_container(&ContainerSpec {
             name: container_name("m-1"),
@@ -211,20 +213,26 @@ fn a_machine_is_made_labelled_idle_with_no_network_and_no_core_files() {
                 target: "/work".to_owned(),
             }],
             user: Some("1000:1000".to_owned()),
+            made_by: Some("d-1".to_owned()),
         })
         .unwrap();
+    runtime.made_by("d-1").unwrap();
     assert_eq!(
         script.calls(),
         vec![
-            format!("volume create --label {LABEL}=m-1 loam-os-m-1-work"),
+            format!(
+                "volume create --label {LABEL}=m-1 --label {MADE_BY_LABEL}=d-1 loam-os-m-1-work"
+            ),
             format!(
                 "run --detach --name loam-os-m-1 --label {LABEL}=m-1 --network none --cpus 6 \
                  --memory 16384m --memory-swap 16384m --ulimit core=0 --cap-drop ALL \
                  --security-opt no-new-privileges --init --shm-size 2g --pull never \
-                 --user 1000:1000 \
+                 --label {MADE_BY_LABEL}=d-1 --user 1000:1000 \
                  --mount type=volume,source=loam-os-m-1-work,target=/work \
                  --entrypoint /usr/bin/sleep session@sha256:abc infinity"
             ),
+            format!("ps --all --filter label={MADE_BY_LABEL}=d-1 --format {{{{.Names}}}}"),
+            format!("volume ls --filter label={MADE_BY_LABEL}=d-1 --format {{{{.Name}}}}"),
         ]
     );
 }
@@ -549,4 +557,28 @@ fn an_output_is_judged_by_the_images_own_stat_and_never_copied_through_a_link() 
         }
     );
     assert_eq!(large.calls().len(), 1);
+}
+
+#[test]
+fn a_docker_or_podman_runtime_keeps_no_steps_code_and_says_when_its_container_is_gone() {
+    let _spawning = spawning();
+    let script = script(
+        r#"case "$1 $2" in
+  "container inspect") case "$5" in gone) echo 'Error: No such object: gone' >&2; exit 1 ;; esac ;;
+esac"#,
+        "echo %*| findstr /r /c:\"inspect.*gone\" >nul\nif not errorlevel 1 (echo Error: No such object: gone 1>&2& exit /b 1)",
+    );
+    let runtime = runtime(&script, 5000);
+    // Nothing of a step's end outlives the host's process on them: a run in flight is lost.
+    assert!(runtime.kept_exits("here", "r-1").unwrap().is_empty());
+    let error = runtime.kept_exits("gone", "r-1").unwrap_err();
+    assert!(error.is_missing(), "{error}");
+    // Only the container is asked about; nothing runs in it.
+    assert_eq!(
+        script.calls(),
+        vec![
+            "container inspect --format {{.Id}} here",
+            "container inspect --format {{.Id}} gone",
+        ]
+    );
 }

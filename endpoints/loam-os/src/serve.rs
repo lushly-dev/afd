@@ -224,6 +224,10 @@ pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Wri
             "Run loam-os workspace-doctor to see what is wrong with the workspace.",
         );
     }
+    // The rebuild at the start comes before the first call (M1 step 7), so no caller reads a run
+    // the restart left `running` that the rebuild would settle.
+    let mut supervisor = supervisor;
+    supervisor.start(&host).await;
     let supervising = supervisor.run(&host);
     match args.transport {
         Transport::Stdio => {

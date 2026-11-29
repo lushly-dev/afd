@@ -180,3 +180,14 @@ category = "run"
 version = "1.0.0"
 expose = { mcp = false, agent = false, cli = false, palette = false }
 journal = { mode = "digest", keep = ["id"] }
+
+[[commands]]
+name = "host-recover"
+description = "Rebuild the host's records from what the runtime has, after the host restarted or the runtime answered again: runs in flight settled from the exit codes the runtime kept, or lost; machines whose container is gone marked broken. Only the supervisor calls it."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/host-recover.input.json"
+category = "host"
+version = "1.0.0"
+expose = { mcp = false, agent = false, cli = false, palette = false }
+# A word of the host's own, never a caller's: start or runtime.
+journal = { mode = "digest", keep = ["after"] }

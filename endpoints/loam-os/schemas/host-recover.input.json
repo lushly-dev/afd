@@ -1,0 +1,13 @@
+{
+	"type": "object",
+	"description": "When the host rebuilds its records from the runtime. Only the supervisor calls it",
+	"properties": {
+		"after": {
+			"type": "string",
+			"enum": ["start", "runtime"],
+			"description": "start: the host has started; runtime: the runtime answers again"
+		}
+	},
+	"required": ["after"],
+	"additionalProperties": false
+}

@@ -60,14 +60,17 @@ pub(crate) fn host(
 }
 
 /// Run `supervisor` beside `host`, as the binary's `main` runs it beside the server, when a
-/// test runs on an async runtime.
+/// test runs on an async runtime. Whether it runs.
 pub(crate) fn supervise(
     host: &std::sync::Arc<umbel::Host>,
     supervisor: loam_os_host::supervisor::Supervisor,
-) {
+) -> bool {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         let host = std::sync::Arc::clone(host);
         runtime.spawn(async move { supervisor.run(&host).await });
+        true
+    } else {
+        false
     }
 }
 

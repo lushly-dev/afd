@@ -22,8 +22,9 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   when the measure has not answered within its wait.
 - The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), the
   limits the supervisor enforces (M1 step 5), each step's network through the host's proxy
-  (M1 step 6), and what a caller can see of a machine and of the host's record (M1 step 9,
-  [Seeing](#seeing)), below.
+  (M1 step 6), what a caller can see of a machine and of the host's record (M1 step 9,
+  [Seeing](#seeing)), and the rebuild after a restart (M1 step 7,
+  [Restart and a journal that is down](#restart-and-a-journal-that-is-down)), below.
 - Configuration checks in `workspace-doctor` (`plugins.config_checks`). These catch an image not
   pinned by digest, a repository naming an image or size that does not exist, disk too small for
   the most machines of the largest size, a default time to live over its maximum, a mount path
@@ -31,7 +32,7 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   pattern that is not a regular expression, and a runtime that does not answer (a warning).
 - Each command's journal policy (`JOURNAL_POLICIES` in `src/lib.rs`): what starts something is
   `required` (`machine-create`, `run-start`), what stops something `buffered` (`machine-destroy`,
-  `run-stop`, `run-settle`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
+  `run-stop`, `run-settle`, and the supervisor's rebuild, `host-recover`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
   `machine-inspect`, `run-get`, `run-wait`, `run-log`); a test fails when a command in the
   manifest has none. Every command is journaled in digest mode, keeping only the input keys
   `DIGEST_KEEP` lists ([Seeing](#seeing)). A
@@ -131,9 +132,9 @@ privilege) is a `VALIDATION_ERROR`, and every refusal carries a suggestion.
   is `NOT_FOUND`. A make or a destroy holds the plugin's lock, so two calls never take one seat
   or make two machines for one branch.
 - A host that stops between making a machine on the runtime and writing its record leaves a
-  labelled container and volumes no record names. `host-status` counts them as unlisted;
-  reconciling them with the journal's unsettled `machine-create` intent is step 7's, and removing
-  them `host-prune`'s (step 8).
+  labelled container and volumes no record names. `host-status` counts them as unlisted, and the
+  next start's rebuild ties them to the journal's unsettled `machine-create` intent and removes
+  them ([Restart](#restart-and-a-journal-that-is-down)); `host-prune` (step 8) removes any other.
 - A repository's shared cache is made again by every create and kept when it exists: Docker's
   `volume create` does that, and Podman's is given `--ignore` (untried on a Podman host).
 
@@ -173,7 +174,7 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   only `head` and `base`, so a refused `run-start` writes its steps nowhere (a test reads the
   journal and the write-ahead file for them), and the run's record names its machine. The record
   also keeps the call's dispatch id (Umbel D229), the key of its intent, so after a crash an
-  unsettled intent finds its run (`records::run_of_dispatch`; step 7 reconciles with it), even
+  unsettled intent finds its run (`records::run_of_dispatch`; the rebuild after a restart reconciles with it), even
   when two machines ran the same commits.
 - The supervisor works each run on a thread of its own, one run at a time in a machine; a run
   stopped, or whose machine was destroyed, while it waited for the one before it runs nothing.
@@ -196,8 +197,10 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   `failed` and `fault: branch`, unless after a non-zero exit the machine cannot be reached, which
   is `fault: host`; trouble of the host's (the mirror, the copy, the checkout, a step
   the runtime could not run) is `failed` with `fault: host` and a `reason`. `over-limit` is step
-  5's and `lost` step 7's. A record that kept no fault reads as the proposal's rule says: the
-  host's for a lost run and the branch's otherwise.
+  5's, and `lost` step 7's ([Restart](#restart-and-a-journal-that-is-down)). A record that kept
+  no fault reads as the proposal's rule says: the host's for a lost run and the branch's
+  otherwise. A run that did not pass while the runtime does not answer is not settled: it waits
+  for the runtime and the rebuild.
 - Whatever the steps left running is stopped before every run ends, outputs or not, so nothing
   of a branch runs on in a machine that says it is ready. Outputs are copied after that, so
   nothing changes a path between the check and the copy: `/usr/bin/stat` (by its path, since the
@@ -241,7 +244,8 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
   `SERVICE_UNAVAILABLE`. The binary's
   `serve` does not take Umbel's `--metrics-bind` or `--person-bind`, refuses `--print-token` in a
   hosted mode, gives requests in flight Umbel's 10 s grace after a stop (the supervisor stops at
-  the signal, so a run then in flight is left `running` for step 7's recovery), and does not
+  the signal, so a run then in flight is left `running` until the next start's rebuild,
+  [Restart](#restart-and-a-journal-that-is-down)), and does not
   install Umbel's log output.
 - `tests/it/real_runtime.rs` runs a machine and three runs against a real runtime, ignored by
   default: `LOAM_OS_TRIAL_IMAGE=<name>@sha256:<hex> cargo test --test it real_runtime --
@@ -534,11 +538,141 @@ serving process, so a second process that opened them would make a second host.
   reach it: its one caller is the process at the other end of its pipes. A call then, or while a
   host is still starting, is `SERVICE_UNAVAILABLE` saying so (retryable).
 
+## Restart and a journal that is down
+
+What the host does when it, the computer it runs on or its runtime restarts, and when its journal
+cannot be written (M1 step 7, `src/recover.rs`; the proposal's
+[The record](../../docs/features/active/loam-os/loam-os.proposal.md#the-record)).
+
+- **The rebuild.** `host-recover` rebuilds the records from what the runtime has. It is on no
+  surface (`expose` all false) and refuses any actor but the supervisor (`FORBIDDEN`), which calls
+  it as its `service` actor, so it is in the journal (buffered, keeping only `after`, `start` or
+  `runtime`) and the event log. When the supervisor starts, it calls it before it takes any run if
+  the records hold something no supervisor of this host works: a run `running`, a machine `busy`
+  with no run running, or a `machine-create` intent with no outcome in the journal's report whose
+  machine has no record (`recover::due`). A host whose records hold none of these rebuilds nothing,
+  so one that starts with its journal down holds no entry for a rebuild. The binary's `serve`
+  awaits that first rebuild (or its refusal for want of the runtime) before it takes a call, so
+  no caller reads a run the restart left `running` that the rebuild would settle. A rebuild clears
+  only the requests made before it began: a run let go while it ran asks for another.
+- **What it settles.** Once the runtime answers, each run in flight that no supervisor of this
+  host holds is settled. From the exit codes the runtime kept of every step its record names, it
+  is marked `recovered: true`: `failed` at the first step that exited non-zero (the branch's
+  fault), or `passed`, but only with evidence the host would have passed it, measured then: the
+  machine within its size's disk (the writable layer and its own volumes, as the supervisor
+  measures them) and no process killed at its memory limit since its container started. A last
+  step can exit 0 after it wrote past the quota, which the supervisor finds at the step's end and
+  no kept code shows, so a machine over its disk is `over-limit` (`limit: "disk"`, the branch's),
+  and one that saw a kill, that cannot be measured, or whose quota is unknown (a record that kept
+  no limits, of a size since removed), is `lost`. A record that names no step is
+  never settled from kept codes. Otherwise the run is `lost`, `fault: "host"`, its `reason` saying
+  why its end was not seen: `host-restarted` after a start, `runtime-unreachable` when the runtime
+  did not answer as it ended, `machine-stopped` when its container was found stopped after a step
+  failed (the engine restarted under it, though it answered again at once, or the container was
+  removed), or `settle-refused` when the host's own record of its end was refused for good. A run
+  the host itself ended over a limit, or timed out at its own deadline, is never one of these: it
+  saw that end, and a timeout stays `timed-out` (the owner's decision: no automatic run again).
+  Never `passed` on what was not seen, and `run-wait` on it is woken as each run is written and
+  returns at once. What the run left running is stopped from outside, which also starts a
+  container the computer's restart left stopped; a stop the engine refuses leaves the machine
+  `broken`, written before the run's end, so no later rebuild finds it busy with nothing running
+  and frees it. A stop is refused only when a second try fails too while the runtime answers: one
+  that fails because the runtime went away leaves the run `running` and the rebuild due, to be
+  tried again, and one dropped connection is no refusal. A machine whose container the runtime no longer has is
+  `broken`, its reason saying to destroy it; one left `busy` with no run running has whatever is
+  left in it stopped and is `ready` again. A `ready` machine whose container is gone with nothing
+  in flight needs no rebuild: `run-start` asks the runtime after that one container, records the
+  machine `broken` when the runtime answers it is gone (so `machine-get` says so and the branch's
+  next `machine-create` replaces it) and refuses with `MACHINE_NOT_READY` (`details.container:
+  "missing"`, a suggestion that names `machine-destroy`) before anything runs, as
+  `machine-inspect` does; one an engine's restart left stopped (every container, after a restart
+  of the runtime's own computer) is started again from outside, as a stop does, and the run goes
+  on, unless it is gone by then, which is the same as gone.
+- **What a runtime keeps.** Docker and Podman keep no exit code of an `exec` once the host's
+  process that waited for it is gone, so on them `kept_exits` is always empty and every run in
+  flight at a restart is lost; only the fake runtime keeps codes, which the harness's scenario 10
+  uses. Keeping them in the machine is [#3262](https://github.com/lushly-dev/afd/issues/3262). A
+  step still running at a restart is not taken up again, as the proposal's The record asked:
+  neither engine lets a new process wait for an `exec` another started.
+- **The journal's intents with no outcome** (Umbel D224), after a start: each `machine-create`
+  and `run-start` intent is tied to what it made by its call's dispatch id, which a machine's
+  record now keeps as a run's does (`records::machine_of_dispatch`, `records::run_of_dispatch`).
+  A `machine-create` whose machine has no record stopped between the runtime and the record, so
+  what carries its dispatch id as `dev.lushly.loam-os.made-by`, which `machine-create` puts on the
+  container and the machine's own volumes (`runtime::MADE_BY_LABEL`), is removed, unless a record
+  names it; never the shared cache, which carries none, and never another workspace's machines on
+  the same runtime, made by calls of their own host's. `machine-create` itself draws another id when
+  the runtime already has an object of a drawn id's names, mounts as the machine's own only the
+  volumes its own call made (a host that made one of those names since the draw looked does not
+  lend it), and a create that fails part way
+  removes only what carries its own call's dispatch id, so neither a name collision nor its
+  rollback can take or remove another workspace's machine. A removal the runtime refuses leaves the
+  rebuild due, to be tried again. One whose machine is recorded had finished. A `run-start` with no
+  run started nothing, and the machine it had marked busy is freed as above; one that changed
+  nothing needs no rebuild. The rebuild's result lists each intent, what it made and what was
+  removed for it. Umbel reports the same intents at every start and never compacts its
+  write-ahead file, so a create whose machine has no record asks for a rebuild at each later start
+  too: that one finds nothing of it left, changes nothing and projects no event, and its buffered
+  entry is the only trace.
+- **While the runtime cannot be reached**, `machine-create`, `run-start` and `machine-inspect` are
+  `RUNTIME_UNAVAILABLE` (retryable), and a run in flight stays `running`: a step's `exec` ends when
+  its engine goes away, so a run that did not pass while `version` does not answer, or whose
+  container is stopped (read before the supervisor's own stop, which would start it again), is
+  not taken as ended. The supervisor leaves it to the rebuild and calls `host-recover` again,
+  which is refused with `RUNTIME_UNAVAILABLE` until the runtime answers, then settles it as above:
+  a beat (5 s) after the first refusal, the wait doubling after each to at most a minute, so an
+  hour without the runtime is a few dozen refusals in the journal; it prints a line when the
+  refusal begins or changes and when the rebuild runs, not on every try.
+- **`host-status`** has `host.restartedAt` when this host started over records an earlier host
+  left with something in flight (a run `running`, a machine `busy`), said at the start's rebuild
+  even while the runtime does not answer, or when that rebuild removed what a crashed create left.
+  A host that started with nothing to account for has none, and neither does one whose only
+  reason to rebuild was an old intent that left nothing.
+- **When the journal cannot be written** (Umbel's required mode, built in steps 1, 3 and 4):
+  `machine-create` and `run-start` are refused with `JOURNAL_UNAVAILABLE` (retryable) before their
+  handler runs; `run-stop`, `machine-destroy`, `run-settle` and `host-recover` are carried out and
+  their entries held, and written in order before the next entry once the journal takes writes;
+  entries for reads and refusals are dropped and counted. A test stops a run and destroys a
+  machine with the journal down and finds both entries written, in order, after it returns.
+  `journal.writable` is the last write-ahead write's, so it says `true` again once a start's
+  intent has been written.
+- **A stop or an end whose record cannot be written** (the records share the state directory's
+  disk with the journal). `machine-destroy` removes the runtime's objects before it writes the
+  record and answers `RECORDS_UNWRITABLE` (retryable), and a repeat finishes it; `run-stop` stops
+  the steps from outside before it writes, the same way. A stop the runtime does not confirm
+  (`STOP_UNCONFIRMED`), or one whose machine's record cannot be read (`RECORDS_UNREADABLE`, the
+  stop not tried and the run's supervisor not told of it, so a repeat carries it out), is kept on the machine's record (`stopPending`),
+  which stays `busy`, and a
+  rebuild is asked for: once the runtime answers, it stops what is left and frees the machine, so
+  a run the supervisor had let go of, with no supervisor to stop it again, never leaves processes
+  in a machine said to be `ready`. The supervisor's own stop at a run's end that the runtime does
+  not confirm is the same (`run-settle`'s `unstopped`): the stop is on the machine's record before
+  the run reads as ended, so no stop of the ended run can free the machine first, and with the stop
+  goes how the host saw the run end (`settling`: its state, fault, failed step, limit and reason),
+  in the same write: a host that restarts between that write and the run's own settles the run by
+  it, never as `lost`, so a timeout the host saw stays `timed-out`. A `run-stop` whose stop the
+  runtime did not confirm remembers so before it writes anything, until the hold is on the
+  machine's record, and `run-settle`, under the lock the two share, holds the machine for any
+  settle of that run, even one its supervisor built while the stop was still open: so even when
+  the machine's record cannot be written then, no settle frees it before the rebuild's stop. A rebuild stops each container once, and a container it has
+  stopped for a run is not stopped again as a busy machine's. A machine's
+  record names the run that last took it (`lastRun`), so a settle that comes after the machine has
+  taken a later run, whose start replaced its container, holds nothing, however close the two
+  starts were.
+  The supervisor tries a run's `run-settle`
+  five times, 2 s apart, then holds it and calls it again on each beat until the record takes it
+  (one a run in flight, so at most one a machine); a rebuild of the same host never takes a run it
+  holds as lost. If the host restarts first, the start's rebuild finds the run in flight and
+  settles it as above. A `reason` is cut to the 2,000 characters `run-settle` takes, so no error's
+  length can have the supervisor's record refused; one refused for another reason that a repeat
+  does not change is left to the rebuild, as `settle-refused`.
+
 ## Records
 
 The host keeps a record of every machine and run it made, in the workspace's state and apart from
 the journal: `state/loamos/records/machines/<id>.json` and `state/loamos/records/runs/<id>.json`.
-They outlive the process, so a restart rebuilds from them and the runtime (step 7). Each record is
+They outlive the process, so a restart rebuilds from them and the runtime
+([Restart](#restart-and-a-journal-that-is-down)). Each record is
 one JSON object with `v: 1`, in the camelCase the commands return, and an unknown field or another
 version is an error that names the file.
 
@@ -566,9 +700,9 @@ excludes reads.
 
 They share the state directory's disk with the journal. The proposal asks for space reserved apart
 from the journal's ([The record](../../docs/features/active/loam-os/loam-os.proposal.md#the-record)),
-and a separate directory does not reserve it: a full disk fails both. Stopping must still work
-then, so step 7, which builds the journal-down path, decides how `machine-destroy` and the
-supervisor carry out a stop whose record cannot be written.
+and a separate directory does not reserve it: a full disk fails both. Stopping still works then:
+step 7 carries out a stop before its record and writes the record when the disk takes it
+([Restart](#restart-and-a-journal-that-is-down)).
 
 ## The scenario harness
 

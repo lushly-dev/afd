@@ -22,6 +22,10 @@
 		"reason": { "type": "string", "maxLength": 2000 },
 		"tree": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
 		"log": { "type": "string", "maxLength": 4096 },
+		"unstopped": {
+			"type": "boolean",
+			"description": "Whether the supervisor's stop of what the steps left running was not confirmed"
+		},
 		"steps": {
 			"type": "array",
 			"maxItems": 32,

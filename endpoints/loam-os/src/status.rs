@@ -85,6 +85,7 @@ pub(crate) fn host_status(
     records: Option<&dyn Records>,
     health: Option<&JournalHealth>,
     disk: (&DiskGauge, Duration),
+    restarted_at: Option<String>,
 ) -> Outcome {
     let version = runtime.version();
     let reachable = version.is_ok();
@@ -165,8 +166,14 @@ pub(crate) fn host_status(
         .iter()
         .map(|(name, policy)| json!({ "name": name, "hosts": policy.hosts }))
         .collect();
+    let mut host = json!({ "name": HOST_NAME, "version": HOST_VERSION });
+    // When this host started over records an earlier host left with something in flight
+    // (M1 step 7): the time of the rebuild at its start.
+    if let Some(at) = restarted_at {
+        host["restartedAt"] = json!(at);
+    }
     let outcome = success(json!({
-        "host": { "name": HOST_NAME, "version": HOST_VERSION },
+        "host": host,
         "runtime": {
             "kind": runtime.kind(),
             "version": version.as_ref().ok(),

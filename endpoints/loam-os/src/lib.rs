@@ -5,7 +5,9 @@
 //! commands (`machine-create`, `machine-get`, `machine-list`, `machine-inspect`,
 //! `machine-destroy`) and the run
 //! commands (`run-start`, `run-get`, `run-wait`, `run-stop`, `run-log`, and the supervisor's own
-//! `run-settle`, on no surface), and keeps the host's records of machines and runs ([`records`]).
+//! `run-settle`, on no surface), and keeps the host's records of machines and runs ([`records`]),
+//! which `host-recover`, the supervisor's own and on no surface too, rebuilds from the runtime
+//! after a restart ([`recover`]).
 //! The runs themselves are worked by the [`supervisor`], which the binary's `main` runs beside
 //! the server. The plugin owns the `host`, `machine`, `run` and `checkpoint` domains; their other
 //! commands arrive in the later steps of M1 and in M2.
@@ -22,6 +24,7 @@ mod machines;
 pub mod network;
 mod outputs;
 pub mod records;
+pub mod recover;
 mod runs;
 pub mod runtime;
 pub mod serve;
@@ -68,7 +71,7 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// the handler has judged them (D224), so it keeps only values of a fixed shape no caller can
 /// write words into ([`REQUIRED_KEEP_ALLOWED`]): `machine-create` its time to live, and
 /// `run-start` its commits (`head`, `base`), so a refused `run-start` writes its steps nowhere.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 12] = [
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 13] = [
     ("host-status", JournalPolicy::Droppable),
     ("machine-create", JournalPolicy::Required),
     ("machine-get", JournalPolicy::Droppable),
@@ -81,6 +84,7 @@ pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 12] = [
     ("run-stop", JournalPolicy::Buffered),
     ("run-log", JournalPolicy::Droppable),
     ("run-settle", JournalPolicy::Buffered),
+    ("host-recover", JournalPolicy::Buffered),
 ];
 
 /// The input keys a `required` command's intent may keep. The intent is written before the
@@ -97,7 +101,7 @@ pub const REQUIRED_KEEP_ALLOWED: [&str; 3] = ["ttlMinutes", "head", "base"];
 /// command's are [`REQUIRED_KEEP_ALLOWED`]'s; the others' entries are written after the handler,
 /// and keep no input when it refused, so theirs are a record id, a state or a number the call was
 /// answered for. A test holds the manifest to this list, command by command.
-pub const DIGEST_KEEP: [(&str, &[&str]); 12] = [
+pub const DIGEST_KEEP: [(&str, &[&str]); 13] = [
     ("host-status", &[]),
     ("machine-create", &["ttlMinutes"]),
     ("machine-get", &["id"]),
@@ -110,6 +114,7 @@ pub const DIGEST_KEEP: [(&str, &[&str]); 12] = [
     ("run-stop", &["id"]),
     ("run-log", &["id"]),
     ("run-settle", &["id"]),
+    ("host-recover", &["after"]),
 ];
 
 /// What a `JOURNAL_UNAVAILABLE` refusal tells the caller to do.
@@ -138,6 +143,8 @@ pub struct LoamOs {
     state: Option<PathBuf>,
     /// Held while a repository's mirror fetches.
     mirrors: Arc<Mutex<()>>,
+    /// Machine ids to draw before any random one, for a test that needs a known id.
+    drawn: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 impl std::fmt::Debug for LoamOs {
@@ -206,6 +213,18 @@ impl LoamOs {
     #[must_use]
     pub fn without_supervision(mut self) -> Self {
         self.supervision = None;
+        self
+    }
+
+    /// The plugin, drawing `ids` (in order) as its next machine ids before any random one: for a
+    /// test that needs an id it knows, such as one another workspace's host already used.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_drawn_ids(self, ids: impl IntoIterator<Item = String>) -> Self {
+        self.drawn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(ids);
         self
     }
 
@@ -309,6 +328,10 @@ pub fn install(builder: HostBuilder, plugin: LoamOs, policies: JournalPolicies) 
     } else {
         builder
     };
+    // What says, when the supervisor starts, whether the records hold something to rebuild.
+    if let (Some(supervision), Some(records)) = (&plugin.supervision, &plugin.records) {
+        supervision.attach(Arc::clone(records), plugin.journal.clone());
+    }
     builder
         .with_compiled(umbel::plugins::sdk(plugin))
         .with_server_identity(HOST_NAME, HOST_VERSION)
@@ -370,6 +393,9 @@ impl Plugin for LoamOs {
                 self.records.as_deref(),
                 self.journal.as_ref(),
                 (&self.disk, disk_wait),
+                self.supervision
+                    .as_ref()
+                    .and_then(|supervision| supervision.restarted_at()),
             );
         }
         let Some(records_arc) = self.records.clone() else {
@@ -380,6 +406,18 @@ impl Plugin for LoamOs {
             );
         };
         let records = records_arc.as_ref();
+        if name == "host-recover" {
+            return recover::Recover {
+                config: &config,
+                runtime: &runtime,
+                records,
+                journal: self.journal.as_ref(),
+                supervision: self.supervision.as_ref(),
+                lock: &self.machines,
+                disk: &self.disk,
+            }
+            .recover(input, cx);
+        }
         if name.starts_with("run-") {
             let Some(source) = self.source(&config) else {
                 return failure(
@@ -420,6 +458,7 @@ impl Plugin for LoamOs {
             trimmer: &self.trimmer,
             lock: &self.machines,
             supervision: self.supervision.as_ref(),
+            drawn: &self.drawn,
         };
         match name {
             // Each takes the lock itself, after anything slow (src/machines.rs).
