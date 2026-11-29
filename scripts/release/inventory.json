@@ -1673,6 +1673,28 @@
 					"private": true
 				}
 			]
+		},
+		{
+			"id": "umbel-testkit-pg",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "9363074eacced0951ea4bc3d8701b1b04395ae40",
+			"authority": "none: new test-only crate (throwaway local PostgreSQL clusters and SoftHSM PKCS#11 tokens for Umbel's phase 6 backend tests, used from dev-dependencies only) authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-testkit-pg",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/testkit-pg/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
 		}
 	],
 	"map": {

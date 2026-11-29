@@ -414,9 +414,9 @@ const SUITE_CONFIG = [
 	},
 	{
 		workflow: 'umbel.yml',
-		tools: ['cargo'],
+		tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
 		remote:
-			'Linux, the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily MSRV 1.97 and Windows store and clippy checks',
+			'Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks',
 		extract(wf) {
 			requireGate(wf, 'host');
 			requireGate(wf, 'loamos');
@@ -427,7 +427,7 @@ const SUITE_CONFIG = [
 				findStep(wf, 'loam-os', (s) => s.run === 'cargo fmt --all --check'),
 				findStep(wf, 'loam-os', (s) => s.run.startsWith('cargo clippy --locked')),
 				findStep(wf, 'loam-os', (s) => s.run.startsWith('cargo test --no-fail-fast')),
-			].map((step) => local(step, { gate: 'loamos', cwd: loamOsCwd }));
+			].map((step) => local(step, { gate: 'loamos', tools: ['cargo'], cwd: loamOsCwd }));
 			const fmt = findStep(wf, 'check', (s) => s.run === 'cargo fmt --all --check');
 			const clippy = findStep(wf, 'check', (s) =>
 				s.run.startsWith('cargo clippy --locked --workspace')
@@ -442,6 +442,12 @@ const SUITE_CONFIG = [
 			// The `hosted` job (phase 5's exit) runs `umbel-first-party`'s `exit_hosted` and
 			// `hosted_` tests, which the workspace test step below runs locally too.
 			requireStepRun(wf, 'hosted', 'exit_hosted');
+			const backendsClippy = findStep(wf, 'backends', (s) =>
+				s.run.startsWith('cargo clippy --locked -p umbel-testkit-pg')
+			);
+			const backendsTest = findStep(wf, 'backends', (s) =>
+				s.run.startsWith('cargo test --locked --no-fail-fast -p umbel-testkit-pg')
+			);
 			const confSteps = wf.jobs.conformance.steps
 				.filter(
 					(s) =>
@@ -455,42 +461,60 @@ const SUITE_CONFIG = [
 					if (s.run.includes('afd-cli'))
 						return local(step, {
 							gate: 'conformance',
+							tools: [],
 							run: 'pnpm -F "@lushly-dev/afd-cli..." build',
 						});
 					if (s.run.includes('external-clients.sh'))
 						return local(step, {
 							gate: 'conformance',
+							tools: ['cargo'],
 							run: 'bash endpoints/umbel/tests/scripts/external-clients.sh',
 						});
-					return local(step, { gate: 'conformance' });
+					return local(step, { gate: 'conformance', tools: ['cargo'] });
 				});
 			return [
-				local(fmt, { gate: 'host', cwd }),
-				local(clippy, { gate: 'host', cwd }),
+				local(fmt, { gate: 'host', tools: ['cargo'], cwd }),
+				local(clippy, { gate: 'host', tools: ['cargo'], cwd }),
 				// The rest but the two builds run what several jobs split between them, so they are
 				// checks of their own
 				{
 					gate: 'host',
+					tools: ['cargo'],
 					cwd,
 					run: 'cargo clippy --locked --target wasm32-wasip2 -p umbel-plugin-components --features component -- -D warnings',
 				},
-				local(buildComp, { gate: 'host', cwd }),
-				local(buildHello, { gate: 'host', cwd }),
+				local(buildComp, { gate: 'host', tools: ['cargo'], cwd }),
+				local(buildHello, { gate: 'host', tools: ['cargo'], cwd }),
 				{
 					gate: 'host',
+					tools: ['cargo'],
 					cwd,
-					run: 'cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded',
+					run: 'cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg',
 				},
 				{
 					gate: 'host',
+					tools: ['cargo'],
 					cwd,
 					run: 'cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings',
 				},
 				{
 					gate: 'host',
+					tools: ['cargo'],
 					cwd,
 					run: 'cargo test --no-fail-fast --locked -p umbel-store -p umbel-store-embedded',
 				},
+				local(backendsClippy, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo'],
+					cwd,
+				}),
+				local(backendsTest, {
+					gate: 'host',
+					platform: ['linux', 'darwin'],
+					tools: ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util'],
+					cwd,
+				}),
 				...loamOsSteps,
 				...confSteps,
 			];
@@ -810,7 +834,7 @@ export function renderSuitesModule(suites, check) {
 		'/** @type {{ workflow: string, run: string, origin: Origin }} */',
 		`export const CHECK = ${JSON.stringify(check, null, '\t')};`,
 		'',
-		'/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string, tools?: string[], origin?: Origin }[], remote?: string }[]} */',
+		'/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string | string[], tools?: string[], origin?: Origin }[], remote?: string }[]} */',
 		`export const SUITES = ${JSON.stringify(suites, null, '\t')};`,
 		'',
 	].join('\n');

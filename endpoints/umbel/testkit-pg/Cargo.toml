@@ -1,0 +1,28 @@
+[package]
+name = "umbel-testkit-pg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "MIT"
+description = "Test-only throwaway PostgreSQL clusters (test CA TLS, SCRAM, runtime and admin roles) and SoftHSM PKCS#11 tokens for Umbel's backend tests; never linked into a shipped binary"
+repository = "https://github.com/lushly-dev/afd"
+
+# Test infrastructure (phase 6 specification, sections 1 and 9, step 3, D147). Other crates use it
+# only from `[dev-dependencies]`; the host's `tests/it/no_auth_server.rs` and the repository
+# contract tests fail if it is ever reachable from a shipped crate through a normal or build
+# dependency. It starts throwaway PostgreSQL clusters from the system's `initdb` and `postgres`
+# and initialises throwaway SoftHSM tokens with `softhsm2-util`, never downloading a server, and
+# cleans up its processes and temporary directories on drop.
+#
+# Every dependency is already in `endpoints/umbel/Cargo.lock`: no new third-party dependency is
+# added in step 3.
+
+[dependencies]
+getrandom = ">=0.3, <0.5"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+tempfile = "3"
+time = { version = "0.3", default-features = false }
+
+[lints]
+workspace = true

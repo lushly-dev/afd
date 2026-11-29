@@ -38,6 +38,7 @@ use umbel::HostBuilder;
 use umbel_testkit_idp::TestIdp;
 
 const TESTKIT: &str = "umbel-testkit-idp";
+const TESTKIT_PG: &str = "umbel-testkit-pg";
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
@@ -215,6 +216,53 @@ fn no_workspace_crate_reaches_the_test_kit_through_a_normal_or_build_dependency(
         .filter(|target| target["kind"].as_array().unwrap().contains(&"bin".into()))
         .collect();
     assert!(binaries.is_empty(), "{TESTKIT} has a binary target");
+
+    // Same quarantine for `umbel-testkit-pg` (phase 6 specification, section 1, D147):
+    // publish = false, no binary target, and unreachable from any workspace crate through
+    // normal or build dependencies.
+    let testkit_pg = packages
+        .iter()
+        .find(|package| package["name"] == TESTKIT_PG)
+        .expect("umbel-testkit-pg is a workspace member");
+    assert_eq!(
+        testkit_pg["publish"],
+        serde_json::json!([]),
+        "{TESTKIT_PG} is publish = false"
+    );
+    let pg_binaries: Vec<&Value> = testkit_pg["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|target| target["kind"].as_array().unwrap().contains(&"bin".into()))
+        .collect();
+    assert!(pg_binaries.is_empty(), "{TESTKIT_PG} has a binary target");
+    for package in packages {
+        let start = package["name"].as_str().unwrap();
+        if start == TESTKIT_PG {
+            continue;
+        }
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut stack: Vec<Vec<String>> = vec![vec![start.to_owned()]];
+        while let Some(chain) = stack.pop() {
+            let last = chain.last().unwrap().clone();
+            assert_ne!(
+                last,
+                TESTKIT_PG,
+                "{} links {TESTKIT_PG} through a normal or build dependency",
+                chain.join(" -> ")
+            );
+            if !seen.insert(last.clone()) {
+                continue;
+            }
+            if let Some(dependencies) = edges.get(&last) {
+                for (name, _) in dependencies {
+                    let mut longer = chain.clone();
+                    longer.push(name.clone());
+                    stack.push(longer);
+                }
+            }
+        }
+    }
 }
 
 /// Whether a route path is an OAuth endpoint Umbel must never serve.

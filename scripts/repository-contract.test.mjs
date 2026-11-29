@@ -966,6 +966,39 @@ test("Umbel's test identity provider is a private, route-less, test-only unit", 
 	for (const section of linked) assert.doesNotMatch(section, /testkit-idp/);
 });
 
+test("Umbel's PostgreSQL and SoftHSM test kit is a private, route-less, test-only unit", async () => {
+	const { assertAdmission, discoverDistributions, loadInventory } = await import(
+		'./release/control.mjs'
+	);
+	const inventory = loadInventory(repoRoot);
+	const unit = inventory.units.find((entry) => entry.id === 'umbel-testkit-pg');
+	assert.equal(unit.state, 'quarantined');
+	assert.deepEqual(unit.routes, []);
+	assert.deepEqual(
+		unit.distributions.map((entry) => [entry.name, entry.manifest, entry.format, entry.private]),
+		[['umbel-testkit-pg', 'endpoints/umbel/testkit-pg/Cargo.toml', 'rust', true]]
+	);
+	assert.ok(!discoverDistributions(repoRoot, inventory).some((entry) => entry.unit === unit.id));
+	for (const route of ['crates-tag', 'npm-main'])
+		assert.throws(
+			() => assertAdmission({ root: repoRoot, inventory, unit: unit.id, route }),
+			/not admitted|route/,
+			route
+		);
+	const manifest = read('endpoints/umbel/testkit-pg/Cargo.toml');
+	assert.match(manifest, /^publish = false$/m);
+	assert.doesNotMatch(manifest, /^\[\[bin\]\]/m);
+	// Phase 6 specification, section 1 (D147): never linked into the host or any shipped crate.
+	const sections = read('endpoints/umbel/Cargo.toml').split(/\n(?=\[)/);
+	const linked = sections.filter((section) =>
+		/^\[(dependencies|build-dependencies|target\.[^\]]+\.(dependencies|build-dependencies))(\.[^\]]+)?\]/.test(
+			section
+		)
+	);
+	assert.ok(linked.some((section) => section.startsWith('[dependencies]')));
+	for (const section of linked) assert.doesNotMatch(section, /testkit-pg/);
+});
+
 test('every published package type-checks its tests', () => {
 	const packages = publishedPackageDirectories();
 	assert.ok(packages.includes('packages/core'), 'expected to find the published packages');
