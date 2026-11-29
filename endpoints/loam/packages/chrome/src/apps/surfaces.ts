@@ -233,7 +233,12 @@ export class AppSurfaces implements ShellApps {
 					this.#mountOwners.set(mount, instance);
 					this.#editorMounts.add(mount);
 				}
-				const surface = held.port.surface({ scope, readOnly });
+				// A tab's editor is its person's: in `provider` mode it calls as no one else (phase 3's 4.5; #3157).
+				const surface = held.port.surface({
+					scope,
+					readOnly,
+					...(editor === true && readOnly !== true ? { person: true } : {}),
+				});
 				mount.configure({
 					registry: held.registry as CustomElementRegistry,
 					element,

@@ -44,14 +44,17 @@ export async function documentView(
 	port: AppPort,
 	document: DocumentRefV1,
 	resource: string,
-	options: Pick<ViewFrameOptions, 'hostVersion' | 'theme' | 'onSettled'>
+	options: Pick<ViewFrameOptions, 'hostVersion' | 'theme' | 'onSettled'> & { person?: boolean }
 ): Promise<LoamViewFrame> {
 	await defineViewFrame();
 	const frame = globalThis.document.createElement(viewFrameDefinition.name) as LoamViewFrame;
+	const { person, ...rest } = options;
+	// A tab's editor, never an embed, is bound to its person (#3157).
+	const bound = person === true && document.readOnly !== true ? { person: true } : {};
 	frame.configure({
-		...options,
+		...rest,
 		port,
-		view: port.surface({ scope: document.scope, readOnly: document.readOnly }).view,
+		view: port.surface({ scope: document.scope, readOnly: document.readOnly, ...bound }).view,
 		source: documentViewSource(port, document, resource),
 		heading: document.title,
 		resource,

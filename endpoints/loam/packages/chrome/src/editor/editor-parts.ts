@@ -92,6 +92,11 @@ export interface Life {
 	edits: number;
 	queued?: How;
 	busy?: boolean;
+	/**
+	 * In `provider` mode, the person signed in when it was made, whose draft it is: no save of it runs while another
+	 * person is signed in (phase 3 specification, 4.5; #3157).
+	 */
+	person?: string | null;
 	/** Its leave holds a draft: unsaved as the leave began, and not yet saved, kept or lost. */
 	draft?: boolean;
 	/** Its edits when the person chose Discard in the modal: discarded while no edit has followed. */
@@ -212,6 +217,8 @@ export async function openFrame(
 				await documentView(port, reference, resource, {
 					hostVersion: String(kernel.version),
 					theme,
+					// A tab's editor is its person's: in `provider` mode it calls as no one else (phase 3's 4.5; #3157).
+					person: true,
 				})
 			);
 		} catch (cause) {

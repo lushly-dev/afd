@@ -845,6 +845,8 @@ export async function createKernelParts(
 				runApps: (name, input, callOptions, fields) =>
 					run('apps', name, input, callOptions, fields),
 				clock: () => options.clock?.() ?? Date.now(),
+				// Only in `provider` mode, where each person's records are theirs: a person's editor calls as no one else (#3157).
+				...(provider ? { person } : {}),
 				scope,
 				limits,
 				keysCollide: (a, b) => keybindings.collide(a, b),

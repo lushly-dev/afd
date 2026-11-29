@@ -420,6 +420,11 @@ export interface SurfaceOptions {
 	scope: ScopeV1;
 	/** An embed: every mutation is `EMBED_READ_ONLY`. */
 	readOnly?: boolean;
+	/**
+	 * A tab's editor: in `provider` mode bound to the person signed in when it was made, so any call it makes while
+	 * another person is signed in is `SESSION_CHANGED`; theirs again once they are back (phase 3 specification, 4.5; #3157).
+	 */
+	person?: boolean;
 }
 
 export interface SurfacePort {
