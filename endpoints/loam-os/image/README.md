@@ -53,6 +53,13 @@ volume mounted over one of the image's own paths hides what it holds:
 - `~/.cache/ms-playwright` (the browsers).
 - `/usr/local` (Node and pnpm). pnpm's store, under `~/.local/share/pnpm`, may be a volume.
 
+The host mounts a machine's volumes at `/loam/work`, `/loam/build` and `/loam/downloads` (its
+`machine.mounts` defaults). The image makes those three directories, owned by `agent`: a new
+volume takes the ownership of the directory it is mounted on, so the host's checkout in `work`
+and a step's writes to the other two run as the user. A host whose `machine.mounts` names other
+paths needs an image that makes them the same way. Every run's commits arrive as a bundle in
+`/tmp`, in the container's own layer, and the host checks them out with the image's `git`.
+
 ## How the downloads are checked
 
 The base and uv images are pinned by index digest, and Node and rustup by per-architecture

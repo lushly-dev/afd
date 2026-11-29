@@ -571,6 +571,11 @@ fn run(id: &str, machine: &str, state: RunState, started: &str) -> RunRecord {
         reason: None,
         recovered: None,
         steps: Vec::new(),
+        branch: None,
+        size: None,
+        image: None,
+        outputs: Vec::new(),
+        log: None,
         started_at: Some(started.to_owned()),
         ended_at: None,
     }
@@ -782,7 +787,10 @@ fn each_command_has_its_policy_and_a_required_intent_keeps_no_secret() {
         }
         // What changes something on the runtime says so (D42's `external`), so the doctor and
         // plugin-show list it; a read stays `inspect`.
-        let changes_the_runtime = matches!(name, "machine-create" | "machine-destroy");
+        let changes_the_runtime = matches!(
+            name,
+            "machine-create" | "machine-destroy" | "run-start" | "run-stop"
+        );
         assert_eq!(
             command.effects.contains(&Effect::External),
             changes_the_runtime,
@@ -819,15 +827,19 @@ async fn mcp_lists_the_ordinary_path_and_leaves_the_rest_to_discovery() {
         })
         .collect();
     ours.sort_unstable();
-    // The proposal's eight, as far as they are built: run-start, run-get, run-wait and run-stop
-    // join them in step 4.
+    // The proposal's eight; run-log and machine-list are left to discovery, and run-settle is
+    // on no surface.
     assert_eq!(
         ours,
         [
             "host-status",
             "machine-create",
             "machine-destroy",
-            "machine-get"
+            "machine-get",
+            "run-get",
+            "run-start",
+            "run-stop",
+            "run-wait",
         ]
     );
     let destroy = tools["result"]["tools"]

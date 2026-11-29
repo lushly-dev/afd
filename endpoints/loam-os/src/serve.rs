@@ -1,0 +1,336 @@
+//! The binary's `serve`: the host built here rather than in Umbel's command line, so `main` holds
+//! the sealed host and runs the [supervisor](crate::supervisor) beside its server (the
+//! proposal's [What Umbel and AFD need]: "the binary builds the host itself"). Every other verb
+//! is Umbel's command line as it is.
+//!
+//! It takes `[--workspace <dir>] [--log <filter>] serve (--http [--bind <addr>] [--print-token] |
+//! --stdio)`, the subset of `umbel serve` a Loam OS host uses; anything else is refused with what
+//! it does take. `--log` sets the workspace's log filter as Umbel's does, but Umbel's log output
+//! is installed by its own command line, which this one is not, so the host logs only its own
+//! lines to standard error (`supervisor` refusals, the listening line).
+//!
+//! [What Umbel and AFD need]: ../../docs/features/active/loam-os/loam-os.proposal.md#what-umbel-and-afd-need
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::PathBuf;
+
+use umbel::HostBuilder;
+use umbel::cli::Environment;
+use umbel::workspace::{Overrides, Workspace, discover};
+
+/// How the host serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Transport {
+    /// MCP over HTTP, on the workspace's `http.bind` or `--bind`.
+    Http {
+        /// `--bind`.
+        bind: Option<String>,
+        /// `--print-token`: the loopback token on standard output once listening.
+        print_token: bool,
+    },
+    /// MCP over standard input and output.
+    Stdio,
+}
+
+/// A `serve` command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeArgs {
+    /// `--workspace`.
+    pub workspace: Option<PathBuf>,
+    /// `--log`.
+    pub log: Option<String>,
+    /// The transport.
+    pub transport: Transport,
+}
+
+/// How long requests in flight get after a stop, as Umbel's own `serve` gives them.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+const USAGE: &str = "loam-os [--workspace <dir>] [--log <filter>] serve (--http [--bind <addr>] [--print-token] | --stdio)";
+
+/// Read `args` (the program's name first) as a `serve` command line.
+///
+/// # Errors
+/// What is wrong with it, with the usage.
+pub fn parse(args: &[OsString]) -> Result<ServeArgs, String> {
+    let mut words = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let mut workspace = None;
+    let mut log = None;
+    let mut serving = false;
+    let mut http = false;
+    let mut stdio = false;
+    let mut bind = None;
+    let mut print_token = false;
+    while let Some(word) = words.next() {
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => {
+                (flag.to_owned(), Some(value.to_owned()))
+            }
+            _ => (word.clone(), None),
+        };
+        let mut value = |name: &str| {
+            inline
+                .clone()
+                .or_else(|| words.next())
+                .ok_or_else(|| format!("{name} needs a value; usage: {USAGE}"))
+        };
+        match (serving, flag.as_str()) {
+            (false, "--workspace" | "-w") => workspace = Some(PathBuf::from(value("--workspace")?)),
+            (false, "--log") => log = Some(value("--log")?),
+            (false, "serve") => serving = true,
+            (true, "--http") => http = true,
+            (true, "--stdio") => stdio = true,
+            (true, "--bind") => bind = Some(value("--bind")?),
+            (true, "--print-token") => print_token = true,
+            (_, other) => {
+                return Err(format!("`{other}` is not taken here; usage: {USAGE}"));
+            }
+        }
+    }
+    let transport = match (serving, http, stdio) {
+        (true, true, false) => Transport::Http { bind, print_token },
+        (true, false, true) if bind.is_none() && !print_token => Transport::Stdio,
+        _ => return Err(format!("choose exactly one transport; usage: {USAGE}")),
+    };
+    Ok(ServeArgs {
+        workspace,
+        log,
+        transport,
+    })
+}
+
+fn failed(code: &str, message: &str, suggestion: &str) -> i32 {
+    let result =
+        afd::failure::<()>(afd::CommandError::new(code, message).with_suggestion(suggestion));
+    let line = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
+    let _ = writeln!(std::io::stderr(), "{line}");
+    1
+}
+
+/// Until the process is told to stop: Ctrl-C, or `SIGTERM` on Unix (systemd and launchd stop a
+/// service with it).
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Build the host as [`crate::install`] does, with a supervisor, and serve it until stopped:
+/// the exit code, 0 after a clean stop.
+pub async fn serve(args: ServeArgs, environment: &Environment, out: &mut dyn Write) -> i32 {
+    let located = match discover(
+        args.workspace.as_deref(),
+        environment.workspace.as_ref(),
+        &environment.cwd,
+    ) {
+        Ok(located) => located,
+        Err(error) => {
+            let error = umbel::HostError::from(error);
+            return failed(
+                error.code(),
+                error.message(),
+                "Pass --workspace <dir> naming a directory that holds umbel.toml.",
+            );
+        }
+    };
+    let bind = match &args.transport {
+        Transport::Http { bind, .. } => bind.clone(),
+        Transport::Stdio => None,
+    };
+    let overrides = Overrides {
+        http_bind: bind,
+        log_filter: args.log.clone(),
+        http_person_bind: None,
+    }
+    .or(environment.overrides.clone());
+    let workspace = match Workspace::open_located(&located, &overrides) {
+        Ok(workspace) => workspace,
+        Err(error) => {
+            let error = umbel::HostError::from(error);
+            return failed(
+                error.code(),
+                error.message(),
+                "Run loam-os workspace-doctor to see what is wrong with the workspace.",
+            );
+        }
+    };
+    let (supervision, supervisor) = crate::supervisor::supervision();
+    let builder = crate::install(
+        HostBuilder::from_workspace(workspace),
+        crate::plugin().with_supervision(supervision),
+        crate::journal_policies(),
+    );
+    let host = match builder.seal() {
+        Ok(host) => host,
+        Err(error) => {
+            return failed(
+                error.code(),
+                error.message(),
+                "Run loam-os workspace-doctor to see what is wrong with the workspace.",
+            );
+        }
+    };
+    if let Err(error) = host.repair_events() {
+        return failed(
+            error.code(),
+            error.message(),
+            "Run loam-os workspace-doctor to see what is wrong with the workspace.",
+        );
+    }
+    let supervising = supervisor.run(&host);
+    match args.transport {
+        Transport::Stdio => {
+            tokio::select! {
+                result = host.mcp_server().serve_stdio() => match result {
+                    Ok(()) => 0,
+                    Err(message) => failed("SERVER_START_FAILED", &format!("the MCP stdio server failed: {message}"), "Run loam-os serve --http instead, or check standard input and output."),
+                },
+                () = supervising => 0,
+                () = stop_signal() => 0,
+            }
+        }
+        Transport::Http { print_token, .. } => {
+            if print_token && host.workspace().config().auth.mode.is_hosted() {
+                return failed(
+                    "SERVER_START_FAILED",
+                    "--print-token prints the loopback token of auth.mode = \"none\", which grants nothing in a hosted mode",
+                    "Leave out --print-token: a hosted mode's callers get access tokens from its authorization server.",
+                );
+            }
+            let server = match host.http_server() {
+                Ok(server) => server,
+                Err(error) => {
+                    return failed(
+                        error.code(),
+                        error.message(),
+                        "Run loam-os workspace-doctor to see what is wrong with the workspace.",
+                    );
+                }
+            };
+            let address = host.workspace().config().http.bind;
+            let listener = match tokio::net::TcpListener::bind(address).await {
+                Ok(listener) => listener,
+                Err(error) => {
+                    return failed(
+                        "SERVER_START_FAILED",
+                        &format!("binding {address} failed: {error}"),
+                        "Choose another address with --bind (port 0 picks a free one), or stop the process using this one.",
+                    );
+                }
+            };
+            let bound = listener
+                .local_addr()
+                .map_or_else(|_| address.to_string(), |a| a.to_string());
+            eprintln!(
+                "loam-os listening on http://{bound}{} (token in {}), with its supervisor",
+                host.workspace().config().http.path,
+                host.workspace().layout().http_token().display()
+            );
+            if print_token {
+                match host.workspace().http_token() {
+                    Ok(token) => {
+                        let _ = writeln!(out, "{token}");
+                        let _ = out.flush();
+                    }
+                    Err(error) => {
+                        let error = umbel::HostError::from(error);
+                        return failed(
+                            error.code(),
+                            error.message(),
+                            "Check the workspace's state directory is writable.",
+                        );
+                    }
+                }
+            }
+            let (stop, stopped) = tokio::sync::watch::channel(false);
+            let until = async move {
+                let mut stopped = stopped;
+                let _ = stopped.wait_for(|stop| *stop).await;
+            };
+            let mut serving = Box::pin(server.serve(listener, until));
+            tokio::select! {
+                result = &mut serving => match result {
+                    Ok(()) => 0,
+                    Err(error) => failed("SERVER_START_FAILED", &format!("the HTTP server failed: {error}"), "Check the address and the workspace, then serve again."),
+                },
+                () = supervising => 0,
+                () = stop_signal() => {
+                    // As Umbel's own `serve`: requests in flight get a grace to finish.
+                    let _ = stop.send(true);
+                    let _ = tokio::time::timeout(GRACE, &mut serving).await;
+                    0
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<OsString> {
+        std::iter::once("loam-os")
+            .chain(words.iter().copied())
+            .map(OsString::from)
+            .collect()
+    }
+
+    #[test]
+    fn serve_takes_the_flags_a_host_uses_and_refuses_the_rest() {
+        assert_eq!(
+            parse(&args(&[
+                "--workspace",
+                "/w",
+                "serve",
+                "--http",
+                "--bind",
+                "127.0.0.1:7420"
+            ])),
+            Ok(ServeArgs {
+                workspace: Some(PathBuf::from("/w")),
+                log: None,
+                transport: Transport::Http {
+                    bind: Some("127.0.0.1:7420".to_owned()),
+                    print_token: false
+                },
+            })
+        );
+        assert_eq!(
+            parse(&args(&["serve", "--stdio"])).map(|args| args.transport),
+            Ok(Transport::Stdio)
+        );
+        assert_eq!(
+            parse(&args(&[
+                "--workspace=/w",
+                "serve",
+                "--http",
+                "--print-token"
+            ]))
+            .map(|args| args.workspace),
+            Ok(Some(PathBuf::from("/w")))
+        );
+        for bad in [
+            &["serve"][..],
+            &["serve", "--http", "--stdio"],
+            &["serve", "--stdio", "--bind", "x"],
+            &["serve", "--http", "--metrics-bind", "x"],
+            &["--format", "text", "serve", "--http"],
+        ] {
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+}

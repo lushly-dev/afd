@@ -1,9 +1,28 @@
 //! Where a repository's commits come from: its configured source, which the host fetches into a
-//! bare mirror of its own before a run (the proposal's [A run]). The mirror is M1 step 4's; this
-//! is the seam it fills, and the one the scenario harness fakes from a fixture's `branches` and
-//! `heads`.
+//! bare mirror of its own before a run (the proposal's [A run]). [`GitMirror`] is the real one;
+//! the scenario harness fakes this seam from a fixture's `branches` and `heads`.
+//!
+//! The mirror is never mounted in a machine. A run gets a bundle the mirror writes, holding only
+//! what the run's `head` and `base` reach, and the host checks it out inside the machine before
+//! its first step ([`checkout_commands`]), so a run cannot read another branch's commits.
+//!
+//! Every value reaches `git` as an argument of its own, never through a shell, and a commit is
+//! always a full hexadecimal id, so no caller's value can be read as an option.
 //!
 //! [A run]: ../../docs/features/active/loam-os/loam-os.proposal.md#a-run
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long a `git` call made while a caller waits (`run-start`'s checks) may take: well inside a
+/// compiled call's 25 s deadline.
+const ADMIT: Duration = Duration::from_secs(10);
+
+/// How long the supervisor's fetch and bundle may each take.
+const FETCH: Duration = Duration::from_secs(30 * 60);
 
 /// Why the source did not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +48,13 @@ impl std::fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
+/// What the mirror holds for a run once it has fetched it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    /// The tree of `head`.
+    pub tree: String,
+}
+
 /// A repository's commits, as its configured source holds them.
 pub trait Source: Send + Sync {
     /// The commit `branch` points at in `repository`'s source, or `None` when it has no such
@@ -43,4 +69,375 @@ pub trait Source: Send + Sync {
     /// # Errors
     /// A [`SourceError`] when the source cannot be read.
     fn contains(&self, repository: &str, commit: &str) -> Result<bool, SourceError>;
+
+    /// Fetch `head` and `base` (full ids) and the base branch `branch` from `repository`'s
+    /// source into the host's mirror, and write to `bundle` a bundle holding only what `head`
+    /// and `base` reach, under the refs [`commit_ref`] names.
+    ///
+    /// # Errors
+    /// A [`SourceError`] when the source or the mirror cannot be read or written.
+    fn prepare(
+        &self,
+        repository: &str,
+        head: &str,
+        base: &str,
+        branch: &str,
+        bundle: &Path,
+    ) -> Result<Prepared, SourceError>;
+}
+
+/// The ref the mirror and a run's bundle keep a commit under, so the mirror's own housekeeping
+/// never drops a commit a record names (M1 step 8 prunes those no record names).
+pub fn commit_ref(commit: &str) -> String {
+    format!("refs/loam/commits/{commit}")
+}
+
+/// Whether `commit` is a full commit id: 40 lowercase hex digits. A SHA-256 repository is not
+/// offered: the mirror and the checkout are made in Git's default (SHA-1) object format.
+pub fn is_commit_id(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The commands the host runs in a machine, as its user and before any step, to check out a
+/// run: a fresh repository in `work` (an empty volume), the run's two commits fetched from the
+/// bundle at `bundle`, `head` checked out detached, and the base branch `branch` and its
+/// remote-tracking ref (`origin/<branch>`) set to `base`, as the lane's slot has them. Each is an
+/// argument list. Once the first step has started the host runs no `git` command there.
+///
+/// `GIT_CONFIG_GLOBAL=/dev/null` is set on them by the caller, so nothing an earlier run wrote
+/// under the user's home could reach them even if the container were not new.
+pub fn checkout_commands(
+    work: &str,
+    bundle: &str,
+    head: &str,
+    base: &str,
+    branch: &str,
+) -> Vec<Vec<String>> {
+    let strings = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let local = format!("refs/heads/{branch}");
+    let tracking = format!("refs/remotes/origin/{branch}");
+    let head_ref = commit_ref(head);
+    let base_ref = commit_ref(base);
+    let mut fetch = vec![
+        "git",
+        "-C",
+        work,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        bundle,
+        &head_ref,
+    ];
+    if base != head {
+        fetch.push(&base_ref);
+    }
+    vec![
+        strings(&[
+            "git",
+            "-c",
+            "init.defaultBranch=loam-unborn",
+            "init",
+            "--quiet",
+            work,
+        ]),
+        strings(&fetch),
+        strings(&["git", "-C", work, "checkout", "--quiet", "--detach", head]),
+        strings(&["git", "-C", work, "update-ref", &local, base]),
+        strings(&["git", "-C", work, "update-ref", &tracking, base]),
+    ]
+}
+
+/// The host's own bare mirror of each repository, under `root`, fetched from the repository's
+/// configured source (a directory on this computer in M1, the lane's own repository).
+#[derive(Debug, Clone)]
+pub struct GitMirror {
+    root: PathBuf,
+    sources: BTreeMap<String, String>,
+    /// One fetch into the mirrors at a time, so two runs never race on a mirror's refs.
+    lock: Arc<Mutex<()>>,
+}
+
+impl GitMirror {
+    /// Mirrors under `root` (`<state>/loamos/mirrors`), one per repository of `sources`
+    /// (repository name to its configured source), fetching one at a time under `lock`.
+    pub fn new(
+        root: impl Into<PathBuf>,
+        sources: BTreeMap<String, String>,
+        lock: Arc<Mutex<()>>,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            sources,
+            lock,
+        }
+    }
+
+    /// Where `repository`'s mirror is.
+    pub fn mirror(&self, repository: &str) -> PathBuf {
+        self.root.join(format!("{repository}.git"))
+    }
+
+    fn source(&self, repository: &str) -> Result<&str, SourceError> {
+        self.sources
+            .get(repository)
+            .map(String::as_str)
+            .ok_or_else(|| SourceError::new(format!("repository `{repository}` has no source")))
+    }
+
+    /// `git` with `args` within [`ADMIT`], its standard output when it exits 0.
+    fn git(args: &[&str]) -> Result<String, SourceError> {
+        Self::git_for(args, ADMIT)
+    }
+
+    /// `git` with `args` within `timeout`, killed past it.
+    fn git_for(args: &[&str], timeout: Duration) -> Result<String, SourceError> {
+        let mut child = Command::new("git")
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| SourceError::new(format!("cannot start git: {error}")))?;
+        let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                if let Some(mut pipe) = pipe {
+                    let _ = pipe.read_to_end(&mut bytes);
+                }
+                bytes
+            })
+        };
+        let out = read(
+            child
+                .stdout
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+        );
+        let err = read(
+            child
+                .stderr
+                .take()
+                .map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>),
+        );
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() >= timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(SourceError::new(format!(
+                        "`git {}` did not finish within {} s",
+                        args.join(" "),
+                        timeout.as_secs()
+                    )));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => {
+                    let _ = child.kill();
+                    return Err(SourceError::new(format!("cannot wait for git: {error}")));
+                }
+            }
+        };
+        let stdout = out.join().unwrap_or_default();
+        let stderr = err.join().unwrap_or_default();
+        if status.success() {
+            Ok(String::from_utf8_lossy(&stdout).into_owned())
+        } else {
+            let stderr = String::from_utf8_lossy(&stderr);
+            let line = stderr
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("");
+            Err(SourceError::new(format!(
+                "`git {}` exited with {}: {line}",
+                args.join(" "),
+                status
+            )))
+        }
+    }
+
+    /// The mirror of `repository`, made bare and empty when it does not exist yet.
+    fn ensure(&self, repository: &str) -> Result<PathBuf, SourceError> {
+        let mirror = self.mirror(repository);
+        if !mirror.join("HEAD").is_file() {
+            std::fs::create_dir_all(&self.root).map_err(|error| {
+                SourceError::new(format!("cannot make {}: {error}", self.root.display()))
+            })?;
+            let path = mirror.to_string_lossy();
+            Self::git(&["init", "--quiet", "--bare", &path])?;
+        }
+        Ok(mirror)
+    }
+}
+
+impl Source for GitMirror {
+    fn branch_head(&self, repository: &str, branch: &str) -> Result<Option<String>, SourceError> {
+        let source = self.source(repository)?;
+        let wanted = format!("refs/heads/{branch}");
+        let out = Self::git(&["ls-remote", "--", source, &wanted])?;
+        Ok(out.lines().find_map(|line| {
+            let (commit, name) = line.split_once('\t')?;
+            (name == wanted && is_commit_id(commit)).then(|| commit.to_owned())
+        }))
+    }
+
+    /// For a source on this computer, whether it holds the commit; for any other, whether a
+    /// fetch of it into the mirror succeeds.
+    fn contains(&self, repository: &str, commit: &str) -> Result<bool, SourceError> {
+        if !is_commit_id(commit) {
+            return Ok(false);
+        }
+        let source = self.source(repository)?;
+        if Path::new(source).is_dir() {
+            let object = format!("{commit}^{{commit}}");
+            return match Self::git(&["-C", source, "cat-file", "-e", &object]) {
+                Ok(_) => Ok(true),
+                Err(error) if error.message.contains("exited with") => {
+                    // `cat-file -e` exits 128 or 1 for a commit it lacks; a source that is not a
+                    // repository says so.
+                    Self::git(&["-C", source, "rev-parse", "--git-dir"])?;
+                    Ok(false)
+                }
+                Err(error) => Err(error),
+            };
+        }
+        // A caller waits for this: a mirror busy with a run's long fetch is the host's trouble,
+        // not an absent commit.
+        let _held = match self.lock.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(SourceError::new(
+                    "the host's mirror is fetching for a run; try again shortly",
+                ));
+            }
+        };
+        let mirror = self.ensure(repository)?;
+        let mirror = mirror.to_string_lossy();
+        let refspec = format!("+{commit}:{}", commit_ref(commit));
+        match Self::git(&[
+            "-C",
+            &mirror,
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            source,
+            &refspec,
+        ]) {
+            Ok(_) => Ok(true),
+            // Git answered and the source does not hold it; a fetch that did not finish is not
+            // an answer.
+            Err(error) if error.message.contains("exited with") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn prepare(
+        &self,
+        repository: &str,
+        head: &str,
+        base: &str,
+        branch: &str,
+        bundle: &Path,
+    ) -> Result<Prepared, SourceError> {
+        if !is_commit_id(head) || !is_commit_id(base) {
+            return Err(SourceError::new("a run's commits are full commit ids"));
+        }
+        let source = self.source(repository)?;
+        let _held = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mirror = self.ensure(repository)?;
+        let mirror = mirror.to_string_lossy().into_owned();
+        // Protocol version 2 lets a fetch ask for a commit no ref advertises, as the lane's
+        // folded `validatedHead` may be.
+        let mut refspecs = vec![format!("+{head}:{}", commit_ref(head))];
+        if base != head {
+            refspecs.push(format!("+{base}:{}", commit_ref(base)));
+        }
+        let branch_spec = format!("+refs/heads/{branch}:refs/heads/{branch}");
+        let mut args: Vec<&str> = vec![
+            "-C",
+            &mirror,
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            source,
+        ];
+        args.extend(refspecs.iter().map(String::as_str));
+        args.push(&branch_spec);
+        if Self::git_for(&args, FETCH).is_err() {
+            // The base branch may be gone from the source; the run's own commits are what count.
+            let without = &args[..args.len() - 1];
+            Self::git_for(without, FETCH)?;
+        }
+        let tree_of = format!("{head}^{{tree}}");
+        let tree = Self::git(&["-C", &mirror, "rev-parse", "--verify", &tree_of])?
+            .trim()
+            .to_owned();
+        let target = bundle.to_string_lossy();
+        let head_ref = commit_ref(head);
+        let base_ref = commit_ref(base);
+        let mut bundling: Vec<&str> = vec![
+            "-C", &mirror, "bundle", "create", "--quiet", &target, &head_ref,
+        ];
+        if base != head {
+            bundling.push(&base_ref);
+        }
+        Self::git_for(&bundling, FETCH)?;
+        Ok(Prepared { tree })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_id_is_full_lowercase_hex() {
+        assert!(is_commit_id(&"a".repeat(40)));
+        assert!(!is_commit_id(&"0".repeat(64)));
+        assert!(!is_commit_id(&"a".repeat(39)));
+        assert!(!is_commit_id(&"A".repeat(40)));
+        assert!(!is_commit_id(&format!("-{}", "a".repeat(39))));
+        assert!(!is_commit_id("main"));
+    }
+
+    #[test]
+    fn the_checkout_sets_the_base_branch_and_its_tracking_ref_to_base() {
+        let head = "a".repeat(40);
+        let base = "b".repeat(40);
+        let commands = checkout_commands("/loam/work", "/tmp/run.bundle", &head, &base, "main");
+        let joined: Vec<String> = commands.iter().map(|args| args.join(" ")).collect();
+        assert_eq!(
+            joined[2],
+            format!("git -C /loam/work checkout --quiet --detach {head}")
+        );
+        assert_eq!(
+            joined[3],
+            format!("git -C /loam/work update-ref refs/heads/main {base}")
+        );
+        assert_eq!(
+            joined[4],
+            format!("git -C /loam/work update-ref refs/remotes/origin/main {base}")
+        );
+        // One commit is fetched once.
+        let same = checkout_commands("/w", "/b", &head, &head, "main");
+        assert_eq!(same[1].iter().filter(|arg| arg.contains(&head)).count(), 1);
+    }
 }

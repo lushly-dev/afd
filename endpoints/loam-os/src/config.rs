@@ -35,6 +35,50 @@ pub struct Config {
     /// What every machine gets that no caller chooses: its user and where its volumes are
     /// mounted.
     pub machine: MachineConfig,
+    /// What every run's steps get.
+    pub steps: StepsConfig,
+    /// The files a run hands back.
+    pub outputs: OutputsConfig,
+    /// Regular expressions for values that look like a credential, which `run-start` refuses.
+    pub secret_patterns: Vec<String>,
+}
+
+/// The longest a step may run, in seconds, when the operator names none: six hours, since a cold
+/// `pnpm verify --all` took up to 12,716 s in M0's measurements on the lane host (the M1 plan's
+/// "What M0 measured that changes the plan").
+pub const DEFAULT_MAX_TIMEOUT_SECONDS: u64 = 6 * 60 * 60;
+
+/// What every run's steps get.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StepsConfig {
+    /// The longest a step may run: `run-start` refuses a `timeoutSeconds` above it, and a step
+    /// that names none gets it.
+    pub max_timeout_seconds: u64,
+}
+
+impl Default for StepsConfig {
+    fn default() -> Self {
+        Self {
+            max_timeout_seconds: DEFAULT_MAX_TIMEOUT_SECONDS,
+        }
+    }
+}
+
+/// The files a run hands back.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputsConfig {
+    /// The largest output the host copies out of a machine.
+    pub max_bytes: u64,
+}
+
+impl Default for OutputsConfig {
+    fn default() -> Self {
+        Self {
+            max_bytes: 100 << 20,
+        }
+    }
 }
 
 /// Which container runtime, and how to reach it.
@@ -302,8 +346,22 @@ impl Config {
         serde_json::from_value(value).map_err(|error| error.to_string())
     }
 
+    /// The operator's secret patterns, compiled.
+    ///
+    /// # Errors
+    /// The first pattern that is not a regular expression, with the reason.
+    pub fn secret_rules(&self) -> Result<Vec<regex::Regex>, (usize, String)> {
+        self.secret_patterns
+            .iter()
+            .enumerate()
+            .map(|(index, pattern)| {
+                regex::Regex::new(pattern).map_err(|error| (index, error.to_string()))
+            })
+            .collect()
+    }
+
     /// Every semantic problem, in a stable order: images, repositories, capacity, time to live,
-    /// then mounts.
+    /// mounts, then secret patterns.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (name, image) in &self.images {
@@ -395,6 +453,15 @@ impl Config {
             }
             seen.push(path);
         }
+        for (index, pattern) in self.secret_patterns.iter().enumerate() {
+            if let Err(error) = regex::Regex::new(pattern) {
+                problems.push(Problem::new(
+                    "SECRET_PATTERN_INVALID",
+                    format!("/secret_patterns/{index}"),
+                    format!("secret_patterns[{index}] is not a regular expression: {error}"),
+                ));
+            }
+        }
         problems
     }
 }
@@ -460,6 +527,13 @@ mod tests {
                 ("MOUNT_PATH_INVALID", "/machine/mounts/downloads".to_owned()),
             ]
         );
+        config = Config::default();
+        config.secret_patterns = vec!["ghp_[A-Za-z0-9]{36}".to_owned(), "(".to_owned()];
+        let problems = config.problems();
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].code, "SECRET_PATTERN_INVALID");
+        assert_eq!(problems[0].at, "/secret_patterns/1");
+        assert_eq!(config.secret_rules().unwrap_err().0, 1);
         for bad in ["/", "/srv/../etc", "/w,readonly", "/w=x"] {
             config = Config::default();
             config.machine.mounts.work = bad.to_owned();

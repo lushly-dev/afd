@@ -1,10 +1,13 @@
 //! The Loam OS host's plugin: the commands that govern machines, compiled into the `loam-os`
 //! binary on Umbel's host library (the [Loam OS proposal](../../docs/features/active/loam-os/loam-os.proposal.md)).
 //!
-//! It ships `host-status`, the configuration checks `workspace-doctor` runs, and the machine
-//! commands (`machine-create`, `machine-get`, `machine-list`, `machine-destroy`), and keeps the
-//! host's records of machines and runs ([`records`]). The plugin owns the `host`, `machine`, `run`
-//! and `checkpoint` domains; their other commands arrive in the later steps of M1 and in M2.
+//! It ships `host-status`, the configuration checks `workspace-doctor` runs, the machine
+//! commands (`machine-create`, `machine-get`, `machine-list`, `machine-destroy`) and the run
+//! commands (`run-start`, `run-get`, `run-wait`, `run-stop`, `run-log`, and the supervisor's own
+//! `run-settle`, on no surface), and keeps the host's records of machines and runs ([`records`]).
+//! The runs themselves are worked by the [`supervisor`], which the binary's `main` runs beside
+//! the server. The plugin owns the `host`, `machine`, `run` and `checkpoint` domains; their other
+//! commands arrive in the later steps of M1 and in M2.
 //!
 //! The plugin drives the container runtime's command line with no `http` grant, and a caller's
 //! values reach it only as arguments of their own (Umbel D226).
@@ -13,11 +16,16 @@
 pub mod config;
 mod disk;
 mod machines;
+mod outputs;
 pub mod records;
+mod runs;
 pub mod runtime;
+pub mod serve;
 pub mod source;
 mod status;
+pub mod supervisor;
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,8 +37,10 @@ use umbel_sdk::{Asset, Cx, Outcome, Plugin, failure, success};
 use config::Config;
 pub use disk::DEFAULT_DISK_WAIT;
 use records::{FileRecords, Records};
+pub use runs::{RUN_WAIT_MAX_MS, TAIL_LINES};
 use runtime::{CliRuntime, Runtime};
-use source::Source;
+use source::{GitMirror, Source};
+use supervisor::{Dirs, Supervision};
 
 /// The manifest of the compiled plugin.
 pub const MANIFEST: &str = include_str!("../manifests/compiled.toml");
@@ -50,18 +60,36 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 ///
 /// A `required` command's intent keeps the input keys its manifest's digest mode keeps before
 /// the handler has judged them (D224), so those keys hold no secret: `machine-create` keeps the
-/// operator's names a caller chose (`repository`, `image`, `size`), a branch name and a time.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 5] = [
+/// operator's names a caller chose (`repository`, `image`, `size`), a branch name and a time, and
+/// `run-start` the machine and the commits (`machine`, `head`, `base`), so a refused `run-start`
+/// writes its steps nowhere.
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 11] = [
     ("host-status", JournalPolicy::Droppable),
     ("machine-create", JournalPolicy::Required),
     ("machine-get", JournalPolicy::Droppable),
     ("machine-list", JournalPolicy::Droppable),
     ("machine-destroy", JournalPolicy::Buffered),
+    ("run-start", JournalPolicy::Required),
+    ("run-get", JournalPolicy::Droppable),
+    ("run-wait", JournalPolicy::Droppable),
+    ("run-stop", JournalPolicy::Buffered),
+    ("run-log", JournalPolicy::Droppable),
+    ("run-settle", JournalPolicy::Buffered),
 ];
 
-/// The input keys a `required` command's intent may keep: none of them can hold a secret. A test
-/// holds the manifest's `journal.keep` of every required command to it.
-pub const REQUIRED_KEEP_ALLOWED: [&str; 5] = ["repository", "for", "image", "size", "ttlMinutes"];
+/// The input keys a `required` command's intent may keep: none of them can hold a secret (a name
+/// the operator offers, a branch, a time, a record id or a commit id). A test holds the manifest's
+/// `journal.keep` of every required command to it, and another pins this list.
+pub const REQUIRED_KEEP_ALLOWED: [&str; 8] = [
+    "repository",
+    "for",
+    "image",
+    "size",
+    "ttlMinutes",
+    "machine",
+    "head",
+    "base",
+];
 
 /// What a `JOURNAL_UNAVAILABLE` refusal tells the caller to do.
 pub const JOURNAL_SUGGESTION: &str = "The host's journal cannot be written, so nothing new is started. Call host-status to see the journal's state, and free its disk or its lock; reads and stops still run.";
@@ -81,6 +109,12 @@ pub struct LoamOs {
     disk: disk::DiskGauge,
     /// How long `machine-create` waits for a disk measure; [`DEFAULT_DISK_WAIT`] when unset.
     disk_wait: Option<Duration>,
+    /// What the run commands share with the supervisor; with none, `run-start` starts nothing.
+    supervision: Option<Arc<Supervision>>,
+    /// The workspace's state directory, where runs keep their logs, outputs and mirrors.
+    state: Option<PathBuf>,
+    /// Held while a repository's mirror fetches.
+    mirrors: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for LoamOs {
@@ -96,7 +130,8 @@ impl std::fmt::Debug for LoamOs {
             .field("source", &self.source.is_some())
             .field("records", &self.records.is_some())
             .field("journal", &self.journal)
-            .finish()
+            .field("supervision", &self.supervision.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -133,6 +168,47 @@ impl LoamOs {
     pub fn with_disk_wait(mut self, wait: Duration) -> Self {
         self.disk_wait = Some(wait);
         self
+    }
+
+    /// The plugin, handing its runs to `supervision`'s supervisor, which the binary's `main`
+    /// runs beside the server ([`supervisor::Supervisor::run`]).
+    #[must_use]
+    pub fn with_supervision(mut self, supervision: Arc<Supervision>) -> Self {
+        self.supervision = Some(supervision);
+        self
+    }
+
+    /// The plugin with no supervision, as a process that runs no supervisor builds it:
+    /// `run-start` there starts nothing.
+    #[must_use]
+    pub fn without_supervision(mut self) -> Self {
+        self.supervision = None;
+        self
+    }
+
+    /// The plugin, keeping its runs' logs, outputs and mirrors under `state` instead of the
+    /// workspace's state directory.
+    #[must_use]
+    pub fn with_state(mut self, state: impl Into<PathBuf>) -> Self {
+        self.state = Some(state.into());
+        self
+    }
+
+    fn source(&self, config: &Config) -> Option<Arc<dyn Source>> {
+        if let Some(source) = &self.source {
+            return Some(Arc::clone(source));
+        }
+        let state = self.state.as_ref()?;
+        let sources = config
+            .repositories
+            .iter()
+            .map(|(name, repository)| (name.clone(), repository.source.clone()))
+            .collect();
+        Some(Arc::new(GitMirror::new(
+            Dirs::in_state(state).mirrors(),
+            sources,
+            Arc::clone(&self.mirrors),
+        )))
     }
 
     /// The plugin, reporting the journal through `health` (Umbel's required mode).
@@ -194,6 +270,9 @@ pub fn install(builder: HostBuilder, plugin: LoamOs, policies: JournalPolicies) 
         plugin.records = Some(Arc::new(FileRecords::in_state(
             &builder.workspace().state_dir(),
         )));
+    }
+    if plugin.state.is_none() {
+        plugin.state = Some(builder.workspace().state_dir());
     }
     let builder = if enabled(&builder) {
         plugin.journal = Some(policies.health());
@@ -262,13 +341,45 @@ impl Plugin for LoamOs {
                 self.journal.as_ref(),
             );
         }
-        let Some(records) = self.records.as_deref() else {
+        let Some(records_arc) = self.records.clone() else {
             return failure(
                 "RECORDS_UNREADABLE",
                 "the host was built with no records",
                 "Build the host with loam_os_host::install, which keeps the records in the workspace's state.",
             );
         };
+        let records = records_arc.as_ref();
+        if name.starts_with("run-") {
+            let Some(source) = self.source(&config) else {
+                return failure(
+                    "HOST_CONFIG_INVALID",
+                    "the host was built with no state directory for its mirrors",
+                    "Build the host with loam_os_host::install, which keeps them in the workspace's state.",
+                );
+            };
+            let runs = runs::Runs {
+                config: &config,
+                runtime: &runtime,
+                records: Arc::clone(&records_arc),
+                source,
+                supervision: self.supervision.as_ref(),
+                dirs: self.state.as_deref().map(Dirs::in_state),
+                lock: &self.machines,
+            };
+            return match name {
+                "run-start" => runs.start(input, cx),
+                "run-get" => runs.get(input),
+                "run-wait" => runs.wait(input),
+                "run-stop" => runs.stop(input, cx),
+                "run-log" => runs.log(input),
+                "run-settle" => runs.settle(input, cx),
+                other => failure(
+                    "COMMAND_NOT_FOUND",
+                    &format!("the Loam OS host has no command `{other}`"),
+                    "Call host-status, or afd-discover for the host's commands.",
+                ),
+            };
+        }
         let machines = machines::Machines {
             config: &config,
             runtime: &runtime,
@@ -276,6 +387,7 @@ impl Plugin for LoamOs {
             disk: &self.disk,
             disk_wait: self.disk_wait.unwrap_or(DEFAULT_DISK_WAIT),
             lock: &self.machines,
+            supervision: self.supervision.as_ref(),
         };
         match name {
             // Each takes the lock itself, after anything slow (src/machines.rs).

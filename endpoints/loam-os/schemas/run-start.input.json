@@ -1,0 +1,85 @@
+{
+	"type": "object",
+	"properties": {
+		"machine": {
+			"type": "string",
+			"pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+			"description": "The machine to run in, by id (machine-create gives it). Kept in the journal's intent, so it is held to an id's shape"
+		},
+		"head": {
+			"type": "string",
+			"pattern": "^[0-9a-f]{40}$",
+			"description": "The commit to check out, a full SHA-1 commit id the repository's configured source holds"
+		},
+		"base": {
+			"type": "string",
+			"pattern": "^[0-9a-f]{40}$",
+			"description": "The commit the base branch (main) and origin/main are set to; the head of the repository's base branch when absent"
+		},
+		"steps": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 32,
+			"description": "The steps, run in order until one fails; each an argument list (never a shell line) under a named network policy",
+			"items": {
+				"type": "object",
+				"properties": {
+					"label": {
+						"type": "string",
+						"pattern": "^[a-z][a-z0-9-]{0,62}$",
+						"description": "The step's name, as results and run-log name it"
+					},
+					"args": {
+						"type": "array",
+						"minItems": 1,
+						"maxItems": 256,
+						"items": { "type": "string", "maxLength": 4096 },
+						"description": "The program and its arguments, each passed as it is"
+					},
+					"network": {
+						"type": "string",
+						"pattern": "^[a-z][a-z0-9-]{0,62}$",
+						"description": "One of the host's network policies by name (host-status lists them); there is no default"
+					},
+					"timeoutSeconds": {
+						"type": "integer",
+						"minimum": 1,
+						"description": "How long the step may run before it is killed; the host's maximum when absent, and at most it"
+					},
+					"env": {
+						"type": "object",
+						"additionalProperties": { "type": "string", "maxLength": 32768 },
+						"description": "Environment added for this step; a value that looks like a credential is refused"
+					}
+				},
+				"required": ["label", "args", "network"],
+				"additionalProperties": false
+			}
+		},
+		"outputs": {
+			"type": "array",
+			"maxItems": 16,
+			"description": "Files to hand back once the steps end, each a path inside the workspace (the checkout)",
+			"items": {
+				"type": "object",
+				"properties": {
+					"name": {
+						"type": "string",
+						"pattern": "^[a-z][a-z0-9-]{0,62}$",
+						"description": "The output's name in the result"
+					},
+					"path": {
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 1024,
+						"description": "Its path relative to the workspace, with no leading / and no .."
+					}
+				},
+				"required": ["name", "path"],
+				"additionalProperties": false
+			}
+		}
+	},
+	"required": ["machine", "head", "steps"],
+	"additionalProperties": false
+}

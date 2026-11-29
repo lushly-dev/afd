@@ -21,43 +21,39 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 3 (#2915), `host-status` and the machine commands are built, and no `run-*`:
+/// As of M1 step 4 (#2916), `host-status`, the machine commands and the run commands are built,
+/// with the supervisor running beside the host as `main` runs it:
 ///
-/// - 01: `host-status` and `machine-create`; then `run-start` (step 4).
-/// - 02: a machine with no credential and its three volumes, and a host path refused as an
-///   unknown input; then `run-start` (step 4).
-/// - 03 to 07, 11, 15: `machine-create`; then `run-start` (step 4). 07's `machine-destroy`
-///   refusal reads the run, so it waits too.
-/// - 08: `machine-create`, then `run-start` (step 4); `machine-list` of the active machines, the
-///   expired machine's record and `host-status` run alone. The destroys read the run's machine.
-/// - 09: `host-status` and every `machine-create` refusal and repeat; then `run-start` (step 4).
-/// - 10: `host-status` does not yet say when the host restarted (step 7), and its machine steps
-///   need the rebuild from records (step 7).
-/// - 14: `host-status` shows the journal down and `machine-create` is refused; then `run-start`
-///   (step 4). The read and the destroy run alone; the last `host-status` counts what they held.
+/// - 01, 02, 05 to 09, 14, 17 and 18 run in full. 14 and 17 complete here, not at step 7: the
+///   journal's refusals and buffered stops were built in steps 1 and 3, the runtime's refusals in
+///   step 3 and here, and a failed run with no recorded fault reads as the branch's, the
+///   proposal's rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
+/// - 03: a machine and a run; the result's per-step connections are the proxy's (step 6).
+/// - 04: a machine and a run; the fake plays a step over its memory as a pass until the host
+///   enforces limits (step 5).
+/// - 10: `host-status` does not yet say when the host restarted (step 7).
+/// - 11: a machine, a run, its end and the event log's entries; the entries' `record` is step
+///   9's.
+/// - 15: a machine and a run; then `machine-inspect` (step 9).
 /// - 16: a host short of disk refuses a machine only once the host measures its whole disk
 ///   (step 5): until then it counts what carries its label, 56 of the fixture's 395 GB.
-/// - 17: `host-status` shows the runtime down and `machine-create` is refused; then `run-start`
-///   (step 4). The read runs alone.
-/// - 18: its first step is `run-get` (step 4); the last, `host-status` with no active machine,
-///   runs alone.
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
-    ("01-validate-a-head-in-a-machine", 2, &[]),
-    ("02-give-a-machine-no-credential", 2, &[]),
-    ("03-reach-only-what-the-step-may", 1, &[]),
-    ("04-stop-a-run-over-its-limits", 1, &[]),
-    ("05-read-a-failure-in-brief", 1, &[]),
-    ("06-push-on-a-machine-validation", 1, &[]),
-    ("07-stop-a-run-now", 1, &[]),
-    ("08-leave-nothing-behind", 1, &[7, 8, 9]),
-    ("09-refuse-what-is-not-offered", 7, &[]),
+    ("01-validate-a-head-in-a-machine", 5, &[]),
+    ("02-give-a-machine-no-credential", 5, &[]),
+    ("03-reach-only-what-the-step-may", 2, &[]),
+    ("04-stop-a-run-over-its-limits", 2, &[]),
+    ("05-read-a-failure-in-brief", 5, &[]),
+    ("06-push-on-a-machine-validation", 5, &[]),
+    ("07-stop-a-run-now", 9, &[]),
+    ("08-leave-nothing-behind", 10, &[]),
+    ("09-refuse-what-is-not-offered", 10, &[]),
     ("10-restart-without-a-false-pass", 0, &[]),
-    ("11-see-what-ran-and-who-asked", 1, &[]),
-    ("14-keep-stopping-when-the-record-is-down", 2, &[3, 4]),
-    ("15-see-inside-without-touching", 1, &[]),
+    ("11-see-what-ran-and-who-asked", 4, &[]),
+    ("14-keep-stopping-when-the-record-is-down", 6, &[]),
+    ("15-see-inside-without-touching", 2, &[]),
     ("16-clear-leftovers-and-old-records", 0, &[]),
-    ("17-tell-host-trouble-from-a-branch-failure", 2, &[4]),
-    ("18-reproduce-a-failure-in-a-machine", 0, &[8]),
+    ("17-tell-host-trouble-from-a-branch-failure", 5, &[]),
+    ("18-reproduce-a-failure-in-a-machine", 9, &[]),
 ];
 
 /// The scenarios that are not M1's: the warm starts, M2's.
@@ -354,11 +350,15 @@ fn fixture_of(scenario: &Value) -> Value {
     fixture::load(part["file"].as_str().unwrap(), part["base"].as_str())
 }
 
-/// Call one step as the test actor, after resolving its references.
-async fn call(host: &umbel::Host, step: &Value, outputs: &[Value]) -> Value {
+/// Call one step as the test actor, after resolving its references. The fake clock cannot move
+/// between steps, so a run's steps are held until a step waits for it: `run-wait` lets them run.
+async fn call(seeded: &fixture::Seeded, step: &Value, outputs: &[Value]) -> Value {
     let command = step["command"].as_str().unwrap();
+    if command == "run-wait" {
+        seeded.runtime.release_steps();
+    }
     let input = resolve(step.get("input").unwrap_or(&json!({})), outputs);
-    let result = crate::support::call_as(host, "scenario", command, input).await;
+    let result = crate::support::call_as(&seeded.host, "scenario", command, input).await;
     serde_json::to_value(&result).unwrap()
 }
 
@@ -376,7 +376,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
     let seeded = fixture::seed(&fixture);
     let mut outputs: Vec<Value> = Vec::new();
     for (index, step) in steps.iter().enumerate().take(runs) {
-        let result = call(&seeded.host, step, &outputs).await;
+        let result = call(&seeded, step, &outputs).await;
         let failed = evaluate(&result, &step["expect"]);
         assert!(
             failed.is_empty(),
@@ -386,7 +386,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
         outputs.push(result);
     }
     if let Some(next) = steps.get(runs) {
-        let result = call(&seeded.host, next, &outputs).await;
+        let result = call(&seeded, next, &outputs).await;
         assert!(
             !evaluate(&result, &next["expect"]).is_empty(),
             "{name} step {runs} passes now: move its row in SCENARIOS forward\n{result}"
@@ -400,7 +400,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
             "{name} step {index} reads an earlier step, so it cannot run alone"
         );
         let fresh = fixture::seed(&fixture);
-        let result = call(&fresh.host, step, &[]).await;
+        let result = call(&fresh, step, &[]).await;
         let failed = evaluate(&result, &step["expect"]);
         assert!(
             failed.is_empty(),

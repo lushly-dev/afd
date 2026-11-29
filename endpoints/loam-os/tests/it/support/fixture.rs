@@ -16,7 +16,7 @@ use loam_os_host::records::{
 use loam_os_host::runtime::{CACHE_LABEL, SHARED_MOUNT, container_name, machine_volumes};
 use serde_json::{Map, Value, json};
 
-use super::fakes::{FakeRuntime, FakeSource, FlakyStorage, MemoryRecords};
+use super::fakes::{FakeRuntime, FakeSource, FlakyStorage, MemoryRecords, StepScript};
 
 /// The feature's scenarios folder.
 pub(crate) fn scenarios_dir() -> PathBuf {
@@ -89,7 +89,7 @@ pub(crate) enum Use {
 
 /// Each part of a fixture, as a path of keys (`*` for any key, `[]` for any item of a list),
 /// and what the harness does with it. The longest matching path decides.
-pub(crate) const PARTS: [(&str, Use); 51] = [
+pub(crate) const PARTS: [(&str, Use); 53] = [
     ("/app", Use::Note),
     ("/now", Use::Applied("the host's clock")),
     ("/host/name", Use::Note),
@@ -137,15 +137,27 @@ pub(crate) const PARTS: [(&str, Use); 51] = [
         "/ttlMinutes",
         Use::Applied("the configuration's ttl_minutes"),
     ),
-    ("/outputs", Use::Later("step 4")),
+    ("/outputs", Use::Applied("outputs.max_bytes")),
     ("/checkpoints", Use::Later("M2")),
-    ("/steps/maxTimeoutSeconds", Use::Later("step 4")),
-    ("/secretPatterns", Use::Later("step 4")),
+    (
+        "/steps/maxTimeoutSeconds",
+        Use::Applied("steps.max_timeout_seconds"),
+    ),
+    ("/secretPatterns", Use::Applied("secret_patterns")),
     ("/branches", Use::Applied("the fake source's branches")),
-    // Each head's commit id is a commit the fake source holds; what its steps do is step 4's.
+    // Each head's commit id is a commit the fake source holds, and the fake runtime plays its
+    // steps by label for a run that checks it out.
     ("/heads/*/note", Use::Note),
-    ("/heads/*/steps", Use::Later("step 4")),
-    ("/heads/*/files", Use::Later("step 4")),
+    (
+        "/heads/*/steps",
+        Use::Applied("how the fake runtime plays each step, by label"),
+    ),
+    ("/heads/*/steps/connections", Use::Later("step 6")),
+    ("/heads/*/steps/exceeds", Use::Later("step 5")),
+    (
+        "/heads/*/files",
+        Use::Applied("the files the head's checkout holds, by size"),
+    ),
     ("/machines[]/id", Use::Applied("a machine's record")),
     ("/machines[]/repository", Use::Applied("a machine's record")),
     ("/machines[]/for", Use::Applied("a machine's record")),
@@ -265,7 +277,7 @@ pub(crate) fn config(fixture: &Value) -> Value {
     if let Some(free) = fixture.get("minFreeDiskGb") {
         capacity["min_free_disk_gb"] = free.clone();
     }
-    json!({
+    let mut config = json!({
         "runtime": { "kind": fixture["host"]["runtime"]["kind"].as_str().unwrap_or("docker") },
         "images": named(fixture, "images", |image| json!({
             "reference": format!("{}@{}", image["name"].as_str().unwrap(), image["digest"].as_str().unwrap()),
@@ -292,7 +304,17 @@ pub(crate) fn config(fixture: &Value) -> Value {
             "records_days": fixture["retention"]["recordsDays"],
             "logs_days": fixture["retention"]["logsDays"],
         },
-    })
+    });
+    if let Some(max) = fixture["steps"].get("maxTimeoutSeconds") {
+        config["steps"] = json!({ "max_timeout_seconds": max });
+    }
+    if let Some(max) = fixture["outputs"].get("maxBytes") {
+        config["outputs"] = json!({ "max_bytes": max });
+    }
+    if let Some(patterns) = fixture.get("secretPatterns") {
+        config["secret_patterns"] = patterns.clone();
+    }
+    config
 }
 
 /// The workspace's `umbel.toml` for the fixture: one space and the plugin with its
@@ -332,6 +354,8 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
                 .map(|code| i32::try_from(code).unwrap()),
             timed_out: None,
             duration_ms: None,
+            log_start: None,
+            log_end: None,
         })
         .collect();
     RunRecord {
@@ -348,15 +372,50 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         reason: None,
         recovered: None,
         steps,
+        branch: None,
+        size: None,
+        image: None,
+        outputs: Vec::new(),
+        log: None,
         started_at: None,
         ended_at: None,
     }
 }
 
+/// How the fake runtime plays a fixture head's steps, by label.
+fn head_steps(head: &Value) -> BTreeMap<String, StepScript> {
+    head["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let script = StepScript {
+                code: step["code"]
+                    .as_i64()
+                    .map(|code| i32::try_from(code).unwrap()),
+                duration_ms: step["durationMs"].as_u64().unwrap_or(0),
+                log: step["log"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|line| line.as_str().unwrap().to_owned())
+                    .collect(),
+                hangs: step["hangs"] == json!(true),
+                memory_bytes: None,
+                plants: false,
+            };
+            (text(&step["label"]).unwrap(), script)
+        })
+        .collect()
+}
+
 /// A fresh host seeded from a fixture, with handles on its fakes.
 pub(crate) struct Seeded {
-    /// The host, built as the binary builds it.
-    pub(crate) host: umbel::Host,
+    /// The host, built as the binary builds it, with its supervisor running beside it as
+    /// `main` runs it.
+    pub(crate) host: Arc<umbel::Host>,
+    /// The workspace's root.
+    pub(crate) root: PathBuf,
     /// The fake runtime under it.
     pub(crate) runtime: Arc<FakeRuntime>,
     /// The fake git source.
@@ -397,6 +456,19 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
                 .unwrap_or("the journal cannot be written"),
         ));
     }
+
+    for (head, played) in fixture["heads"].as_object().into_iter().flatten() {
+        let files = played["files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(path, bytes)| (path.clone(), bytes.as_u64().unwrap()))
+            .collect();
+        runtime.head(head, head_steps(played), files);
+    }
+    // The clock cannot move between a scenario's steps, so a run's steps wait until its caller
+    // waits for it (the harness releases them at `run-wait`).
+    runtime.hold_steps();
 
     let source = Arc::new(FakeSource::default());
     for repository in fixture["repositories"].as_array().into_iter().flatten() {
@@ -521,15 +593,19 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         .as_str()
         .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     let (dir, root) = super::workspace(&umbel_toml(fixture));
+    let (supervision, supervisor) = loam_os_host::supervisor::supervision();
     let plugin = adjust(
         LoamOs::default()
             .with_runtime(runtime.clone())
             .with_source(source.clone())
-            .with_records(records.clone()),
+            .with_records(records.clone())
+            .with_supervision(supervision),
     );
-    let host = super::host(&root, plugin, Some(storage.clone()), now);
+    let host = Arc::new(super::host(&root, plugin, Some(storage.clone()), now));
+    super::supervise(&host, supervisor);
     Seeded {
         host,
+        root,
         runtime,
         source,
         records,

@@ -4,5 +4,7 @@
 mod fakes;
 mod host_status;
 mod machines;
+mod real_runtime;
+mod runs;
 mod scenarios;
 mod support;

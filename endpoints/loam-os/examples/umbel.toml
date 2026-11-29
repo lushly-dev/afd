@@ -7,6 +7,21 @@ default_space = "main"
 
 [spaces.main]
 
+# The proposal's eight tools for the ordinary path, which fill MCP's cap of eight first-class
+# tools: without this list Umbel puts workspace-show and event-list first and drops run-wait and
+# run-stop to discovery (Umbel D31, D45).
+[mcp]
+first_class_tools = [
+  "host-status",
+  "machine-create",
+  "machine-get",
+  "machine-destroy",
+  "run-start",
+  "run-get",
+  "run-wait",
+  "run-stop",
+]
+
 [plugins]
 enabled = ["loamos"]
 
@@ -58,3 +73,23 @@ max = 480
 work = "/loam/work"
 build = "/loam/build"
 downloads = "/loam/downloads"
+
+# What every run's steps get: the longest a step may run (six hours; a cold `pnpm verify --all`
+# took up to 12,716 s in M0), which a step's timeoutSeconds may not pass.
+[plugins.loamos.config.steps]
+max_timeout_seconds = 21600
+
+# The largest output a run hands back; a larger one is listed as omitted with its size.
+[plugins.loamos.config.outputs]
+max_bytes = 104857600
+
+# Values run-start refuses with SECRET_IN_INPUT before writing a step anywhere: the shapes of
+# GitHub, npm and AWS credentials and private keys. They detect; they do not guarantee.
+[plugins.loamos.config]
+secret_patterns = [
+  "gh[pousr]_[A-Za-z0-9]{36,}",
+  "github_pat_[A-Za-z0-9_]{22,}",
+  "npm_[A-Za-z0-9]{36}",
+  "AKIA[0-9A-Z]{16}",
+  "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+]

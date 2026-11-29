@@ -19,9 +19,13 @@ path = "src/main.rs"
 
 [dependencies]
 afd = { path = "../../packages/rust", default-features = false }
+# The operator's secret patterns, which run-start refuses a step's values against.
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+# The hash of every output a run hands back.
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # The command line, the embedded stores and the HTTP surface, and no loader (so no wasmtime), as
 # `umbel-first-party` builds it.
 umbel = { path = "../umbel", default-features = false, features = ["auth", "cli", "store-embedded"] }
@@ -31,7 +35,6 @@ umbel-sdk = { path = "../umbel/sdk" }
 umbel-sdk = { path = "../umbel/sdk" }
 
 [dev-dependencies]
-regex = "1"
 tempfile = "3"
 umbel = { path = "../umbel", default-features = false, features = ["cli", "store-embedded", "testkit"] }
 # The scenario harness reads the feature's scenario files as Umbel's ideas plugin reads its own.

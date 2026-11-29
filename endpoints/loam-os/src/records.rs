@@ -212,6 +212,34 @@ pub struct StepRecord {
     /// How long it ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// Where its output starts in the run's log, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_start: Option<u64>,
+    /// Where its output ends in the run's log, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_end: Option<u64>,
+}
+
+/// An output a run was asked for, and what came of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OutputRecord {
+    /// Its name, as the caller gave it.
+    pub name: String,
+    /// Its path inside the workspace, as the caller gave it.
+    pub path: String,
+    /// Its size, when the host saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// Its SHA-256, in lowercase hex, when the host copied it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The file on the host's computer it was copied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Why it was not copied: `missing`, `link`, `not-a-file`, `too-large` or `not-collected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<String>,
 }
 
 /// A run's record.
@@ -252,6 +280,21 @@ pub struct RunRecord {
     /// Its steps.
     #[serde(default)]
     pub steps: Vec<StepRecord>,
+    /// The branch its machine was for, when the run was started.
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Its machine's size, when the run was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// Its machine's image, when the run was started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageRecord>,
+    /// The outputs it was asked for, and what came of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<OutputRecord>,
+    /// Its log file on the host's computer, once a step has written to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
     /// When it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
@@ -598,7 +641,14 @@ mod tests {
                 code: None,
                 timed_out: None,
                 duration_ms: None,
+                log_start: None,
+                log_end: None,
             }],
+            branch: None,
+            size: None,
+            image: None,
+            outputs: Vec::new(),
+            log: None,
             started_at: Some("2030-02-03T10:00:00Z".to_owned()),
             ended_at: None,
         }
