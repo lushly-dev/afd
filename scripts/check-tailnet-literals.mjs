@@ -29,7 +29,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ALLOWED_IPV4 = Object.freeze([
@@ -128,7 +128,10 @@ export function run(argv, { cwd = process.cwd(), error = console.error } = {}) {
 		const buffer = readFileSync(path);
 		if (isBinary(buffer)) continue;
 		for (const hit of findLiterals(buffer.toString('utf8'))) {
-			findings.push(`${relative(root, path)}:${hit.line}:${hit.column}: ${hit.literal}`);
+			// Reported with `/` on every system, as git names tracked files.
+			findings.push(
+				`${relative(root, path).split(sep).join('/')}:${hit.line}:${hit.column}: ${hit.literal}`
+			);
 		}
 	}
 	if (findings.length === 0) return 0;
