@@ -63,6 +63,7 @@ await db.remove('users', 'u1');
 | `@lushly-dev/local-db` | `DataAdapter` and its types, `MemoryAdapter`, `HttpAdapter`, `DataAdapterError` | Node.js and browsers |
 | `@lushly-dev/local-db/indexeddb` | `IndexedDbAdapter`, `createIndexedDbAdapter` | Browsers, workers and webviews (or Node.js with `fake-indexeddb`) |
 | `@lushly-dev/local-db/sqlite` | `SqliteAdapter`, `createSqliteAdapter` | Node.js 22.13 or later (`node:sqlite`) |
+| `@lushly-dev/local-db/support` | The rules the adapters share, for an adapter written elsewhere: `queryRows`, `asRow`, `recordId`, `requireId`, `UPSERT_TABLES`, `parseBatchPath`, `rolledBack`, `assertValidName`, `jsonCopy`, and the `Row` type | Node.js and browsers; loads no adapter |
 | `@lushly-dev/local-db/testing` | `runDataAdapterContract`, the contract suite | Vitest, in Node.js or browser mode |
 
 ### Contract
@@ -215,6 +216,23 @@ db.close(); // close the database; the next call reopens it
   for another connection's write before it rejects with `STORAGE_ERROR`. Without `node:sqlite`,
   calls reject with `STORAGE_UNAVAILABLE` (503). Every other SQLite failure, reads included,
   rejects with `STORAGE_ERROR` (500).
+- **Reading a file another program owns.** `readOnly: true` opens the file with `node:sqlite`'s
+  `readOnly`, for a tool reading a store that a running app writes, such as the Loam desktop's
+  `loam.sqlite`. It creates no database, never changes the main file and changes no
+  setting: a file whose `user_version` is not 1 is refused with `STORAGE_ERROR` (a missing one
+  too), tables beside `records` are ignored, and every write (`create`, `update`, `remove`, a
+  `batch` with any operation but `GET`) rejects with `STORAGE_ERROR`. WAL lets it read while the
+  owner writes, and each read sees the owner's last commit. The main file's bytes are never
+  changed, but SQLite needs `-wal` and `-shm` beside a WAL file to read it, so with the owner
+  closed a read may create them in the same folder (an empty `-wal` and a 32 KiB `-shm`).
+  Never write such a file from outside while its owner runs, since the owner's caches would not
+  see the change.
+
+  ```ts
+  const store = new SqliteAdapter({ path: '/path/to/loam.sqlite', readOnly: true });
+  const { data } = await store.list('documents', { status: 'active' });
+  store.close();
+  ```
 
 ## With AFD commands
 

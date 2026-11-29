@@ -37,6 +37,16 @@ export interface SqliteAdapterOptions {
 	 * fails with `STORAGE_ERROR`. Default: 5000.
 	 */
 	busyTimeoutMs?: number;
+	/**
+	 * Open the file read-only, for a tool reading a database another program owns and may be
+	 * writing (WAL lets it read while that program writes). The adapter then creates no database,
+	 * never changes the main file and changes no setting (SQLite may create `-wal` and `-shm` files
+	 * beside a WAL file it reads, the `-wal` empty): it refuses a file whose `user_version` is not 1 (`STORAGE_ERROR`) instead
+	 * of creating the table, leaves the journal mode and `synchronous` as the owner set them, and
+	 * answers every write (`create`, `update`, `remove`, and a `batch` with any operation but `GET`)
+	 * with `STORAGE_ERROR`. Tables beside `records` are ignored. Default: false.
+	 */
+	readOnly?: boolean;
 }
 
 /** The schema version, kept in `PRAGMA user_version`. */
@@ -87,6 +97,10 @@ function storageError(error: unknown, action: string): DataAdapterError {
  * (503) without `node:sqlite`, and `STORAGE_ERROR` (500) when SQLite fails, for example when another
  * connection holds the write lock past `busyTimeoutMs`.
  *
+ * With `readOnly: true` it reads a file another program owns, such as a running app's store: it
+ * creates no database, never changes the main file or a setting, and answers every write with
+ * `STORAGE_ERROR`.
+ *
  * @example
  * ```ts
  * import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
@@ -99,6 +113,8 @@ function storageError(error: unknown, action: string): DataAdapterError {
 export class SqliteAdapter implements DataAdapter {
 	/** The database file. */
 	readonly path: string;
+	/** Whether the adapter only reads (see {@link SqliteAdapterOptions.readOnly}). */
+	readonly readOnly: boolean;
 	private readonly busyTimeoutMs: number;
 	private database: DatabaseSync | undefined;
 	private statements: Statements | undefined;
@@ -115,7 +131,16 @@ export class SqliteAdapter implements DataAdapter {
 				'INVALID_NAME'
 			);
 		}
+		const readOnly = options.readOnly ?? false;
+		if (typeof readOnly !== 'boolean') {
+			throw new DataAdapterError(
+				400,
+				'SqliteAdapter needs readOnly to be a boolean',
+				'INVALID_NAME'
+			);
+		}
 		this.path = options.path;
+		this.readOnly = readOnly;
 		this.busyTimeoutMs = Math.floor(busyTimeoutMs);
 	}
 
@@ -136,6 +161,7 @@ export class SqliteAdapter implements DataAdapter {
 	}
 
 	async create<T>(table: string, data: Partial<T>): Promise<T> {
+		this.refuseWrite('write a record');
 		assertValidName('table', table);
 		const record = asRow(data);
 		const row = { ...record, id: recordId(record) };
@@ -144,6 +170,7 @@ export class SqliteAdapter implements DataAdapter {
 	}
 
 	async update<T>(table: string, id: string, patch: Partial<T>): Promise<T> {
+		this.refuseWrite('update a record');
 		assertValidName('table', table);
 		assertValidName('record id', id);
 		const upsert = UPSERT_TABLES.has(table);
@@ -153,13 +180,21 @@ export class SqliteAdapter implements DataAdapter {
 	}
 
 	async remove(table: string, id: string): Promise<void> {
+		this.refuseWrite('delete a record');
 		assertValidName('table', table);
 		assertValidName('record id', id);
 		this.transact('delete a record', (statements) => statements.remove.run(table, id));
 	}
 
-	/** Run the operations in order in one transaction, all or nothing (see `DataAdapter.batch()`). */
+	/**
+	 * Run the operations in order in one transaction, all or nothing (see `DataAdapter.batch()`).
+	 * Read-only, a batch of `GET`s alone runs, in one read transaction; any other is refused.
+	 */
 	async batch(operations: BatchOperation[]): Promise<BatchResult> {
+		if (
+			!(Array.isArray(operations) && operations.every((operation) => operation?.method === 'GET'))
+		)
+			this.refuseWrite('run a batch');
 		return this.transact('run a batch', (statements, rollback) => {
 			const results: BatchOperationResult[] = [];
 			for (const [index, operation] of operations.entries()) {
@@ -203,18 +238,26 @@ export class SqliteAdapter implements DataAdapter {
 		const { DatabaseSync } = sqliteModule();
 		let database: DatabaseSync;
 		try {
-			database = new DatabaseSync(this.path, { timeout: this.busyTimeoutMs });
+			database = new DatabaseSync(this.path, {
+				timeout: this.busyTimeoutMs,
+				...(this.readOnly ? { readOnly: true } : {}),
+			});
 		} catch (error) {
 			throw storageError(error, 'open the database');
 		}
 		try {
 			// Set by `PRAGMA` too: the constructor's `timeout` arrived in Node.js 22.16.
 			database.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`);
-			// Decide ownership before WAL: switching a file to WAL is persistent, and a refused file
-			// must be left as it was found.
-			prepareSchema(database, this.path);
-			switchToWal(database, this.busyTimeoutMs);
-			database.exec('PRAGMA synchronous = FULL');
+			if (this.readOnly) {
+				// Another program owns the file: check it, and change nothing.
+				checkSchema(database, this.path);
+			} else {
+				// Decide ownership before WAL: switching a file to WAL is persistent, and a refused
+				// file must be left as it was found.
+				prepareSchema(database, this.path);
+				switchToWal(database, this.busyTimeoutMs);
+				database.exec('PRAGMA synchronous = FULL');
+			}
 			this.statements = prepare(database);
 		} catch (error) {
 			database.close();
@@ -222,6 +265,16 @@ export class SqliteAdapter implements DataAdapter {
 		}
 		this.database = database;
 		return this.statements;
+	}
+
+	/** Refuse a write on a read-only adapter, before it reads its arguments or opens the file. */
+	private refuseWrite(action: string): void {
+		if (!this.readOnly) return;
+		throw new DataAdapterError(
+			500,
+			`SQLite failed to ${action}: SqliteAdapter opened ${JSON.stringify(this.path)} read-only. Write through the program that owns the file, or open it without readOnly when nothing else writes it.`,
+			'STORAGE_ERROR'
+		);
 	}
 
 	/** Run a read outside a transaction, its failures as `STORAGE_ERROR` like every write's. */
@@ -235,7 +288,8 @@ export class SqliteAdapter implements DataAdapter {
 	}
 
 	/**
-	 * Run `work` in one `BEGIN IMMEDIATE … COMMIT` transaction and return its result. When `work`
+	 * Run `work` in one `BEGIN IMMEDIATE … COMMIT` transaction (a deferred `BEGIN` when read-only,
+	 * where only a batch of `GET`s gets here) and return its result. When `work`
 	 * throws, or calls `rollback`, the transaction is rolled back and nothing it wrote is kept.
 	 */
 	private transact<T>(
@@ -245,7 +299,9 @@ export class SqliteAdapter implements DataAdapter {
 		const statements = this.open();
 		const database = this.database as DatabaseSync;
 		try {
-			database.exec('BEGIN IMMEDIATE');
+			// Read-only, only a batch of reads gets here: a deferred transaction asks for no write
+			// lock, so its intent is plain (SQLite would not grant one on a read-only connection anyway).
+			database.exec(this.readOnly ? 'BEGIN' : 'BEGIN IMMEDIATE');
 		} catch (error) {
 			throw storageError(error, action);
 		}
@@ -347,6 +403,23 @@ function prepareSchema(database: DatabaseSync, path: string): void {
 	} catch (error) {
 		rollbackQuietly(database);
 		throw error;
+	}
+}
+
+/**
+ * Read-only: accept only a file whose `user_version` is the schema's, since the adapter may not
+ * create the table. Other tables beside `records` are the owner's and are ignored.
+ */
+function checkSchema(database: DatabaseSync, path: string): void {
+	const { user_version: version } = database.prepare('PRAGMA user_version').get() as {
+		user_version: number;
+	};
+	if (version !== SCHEMA_VERSION) {
+		throw new DataAdapterError(
+			500,
+			`SQLite database ${JSON.stringify(path)} has schema version ${version}, not ${SCHEMA_VERSION}: a read-only SqliteAdapter reads only a file SqliteAdapter's schema made, and creates none.`,
+			'STORAGE_ERROR'
+		);
 	}
 }
 

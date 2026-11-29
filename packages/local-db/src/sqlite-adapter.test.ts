@@ -1,11 +1,14 @@
 /**
  * P6-E7 (Loam phase 6 specification, section 19): `SqliteAdapter` on `node:sqlite` passes the
  * DataAdapter contract, every case; a batch is one transaction; and the database keeps section 4's
- * settings, `synchronous = FULL` in WAL mode. `loam.yml`'s `AFD's host path` step runs this file
+ * settings, `synchronous = FULL` in WAL mode; from step 11c, `readOnly: true` reads a file with the
+ * desktop's extra tables, answers every write `STORAGE_ERROR` and leaves the file's bytes
+ * unchanged. `loam.yml`'s `AFD's host path` step runs this file
  * verbose, so each title is in its log.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -322,5 +325,169 @@ setTimeout(() => { db.exec('COMMIT'); db.close(); }, workerData.holdMs);`;
 		const [left, right] = [open(path), open(path)];
 		await Promise.all([left.create('items', { id: 'a' }), right.create('items', { id: 'b' })]);
 		expect((await left.list('items')).total).toBe(2);
+	});
+});
+
+/** A file as the Loam desktop keeps it (phase 6's 10.5): SqliteAdapter's schema, plus two tables of its own. */
+async function desktopFile(): Promise<string> {
+	const path = databasePath();
+	const owner = open(path);
+	await owner.create('items', { id: 'a', value: 1 });
+	await owner.create('items', { id: 'b', value: 2 });
+	await owner.update('settings', 'theme', { value: 'dark' });
+	owner.close();
+	const extra = new DatabaseSync(path);
+	extra.exec(
+		'CREATE TABLE journal (seq INTEGER PRIMARY KEY, entry TEXT NOT NULL); CREATE TABLE desktop_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID'
+	);
+	extra.prepare('INSERT INTO desktop_meta VALUES (?, ?)').run('store_state', '"ready"');
+	extra.close();
+	return path;
+}
+
+function openReadOnly(path: string): SqliteAdapter {
+	const adapter = new SqliteAdapter({ path, readOnly: true });
+	adapters.push(adapter);
+	return adapter;
+}
+
+const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+describe('P6-E7: SqliteAdapter with readOnly (step 11c)', () => {
+	it("P6-E7: readOnly reads a file with the desktop's extra tables, a batch of GETs included", async () => {
+		const reader = openReadOnly(await desktopFile());
+		expect(reader.readOnly).toBe(true);
+		expect(await reader.get('items', 'a')).toEqual({ id: 'a', value: 1 });
+		expect(await reader.get('items', 'missing')).toBeNull();
+		expect(await reader.list('items', { sort: 'value', order: 'desc' })).toEqual({
+			data: [
+				{ id: 'b', value: 2 },
+				{ id: 'a', value: 1 },
+			],
+			total: 2,
+		});
+		// Only records' tables count; the desktop's own two are ignored.
+		expect(await reader.health()).toMatchObject({ status: 'ok', version: 1, tables: 2 });
+		expect(
+			await reader.batch([
+				{ method: 'GET', path: '/items/a' },
+				{ method: 'GET', path: '/settings' },
+				{ method: 'GET', path: '/items/missing' },
+			])
+		).toEqual({
+			results: [
+				{ status: 200, data: { id: 'a', value: 1 } },
+				{ status: 200, data: { data: [{ id: 'theme', value: 'dark' }], total: 1 } },
+				{ status: 404, data: null },
+			],
+			summary: { total: 3, success: 3, failed: 0 },
+		});
+	});
+
+	it('P6-E7: readOnly answers every write STORAGE_ERROR and leaves the file’s bytes unchanged', async () => {
+		const path = await desktopFile();
+		const before = digest(path);
+		const reader = openReadOnly(path);
+		await reader.list('items');
+		const writes: Array<[string, () => Promise<unknown>]> = [
+			['create', () => reader.create('items', { id: 'c' })],
+			['update', () => reader.update('items', 'a', { value: 9 })],
+			['upsert', () => reader.update('settings', 'font', { value: 'mono' })],
+			['remove', () => reader.remove('items', 'a')],
+			[
+				'batch of writes',
+				() => reader.batch([{ method: 'POST', path: '/items', body: { id: 'c' } }]),
+			],
+			[
+				'batch with one write',
+				() =>
+					reader.batch([
+						{ method: 'GET', path: '/items/a' },
+						{ method: 'DELETE', path: '/items/a' },
+					]),
+			],
+			// Refused before its arguments are read: a write is a write, valid or not.
+			['invalid create', () => reader.create('', { id: 'c' })],
+		];
+		// Refused by the adapter itself, before SQLite is asked: its own message says so.
+		for (const [name, write] of writes) {
+			await expect(write(), name).rejects.toMatchObject({
+				status: 500,
+				code: 'STORAGE_ERROR',
+				message: expect.stringContaining('read-only'),
+			});
+		}
+		expect(await reader.list('items')).toMatchObject({ total: 2 });
+		reader.close();
+		expect(digest(path)).toBe(before);
+		// Nor did it change the file's settings: still WAL, as the owner left it.
+		const probe = new DatabaseSync(path, { readOnly: true });
+		try {
+			expect(probe.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
+		} finally {
+			probe.close();
+		}
+	});
+
+	it('P6-E7: readOnly leaves a file in the rollback journal there, its bytes unchanged', async () => {
+		// The owner never switched this one to WAL: a read-only adapter must not either.
+		const path = databasePath();
+		const owner = new DatabaseSync(path);
+		owner.exec(
+			'CREATE TABLE records (tbl TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (tbl, id)) WITHOUT ROWID; PRAGMA user_version = 1'
+		);
+		owner.prepare('INSERT INTO records VALUES (?, ?, ?)').run('items', 'a', '{"id":"a"}');
+		owner.close();
+		const before = digest(path);
+		const reader = openReadOnly(path);
+		expect(await reader.list('items')).toEqual({ data: [{ id: 'a' }], total: 1 });
+		reader.close();
+		expect(digest(path)).toBe(before);
+		const probe = new DatabaseSync(path, { readOnly: true });
+		try {
+			expect(probe.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'delete' });
+		} finally {
+			probe.close();
+		}
+	});
+
+	it('P6-E7: readOnly reads a live file while its owner writes, and sees each commit', async () => {
+		const path = databasePath();
+		const owner = open(path);
+		await owner.create('items', { id: 'a' });
+		const reader = openReadOnly(path);
+		expect((await reader.list('items')).total).toBe(1);
+		await owner.create('items', { id: 'b' });
+		await owner.batch([{ method: 'POST', path: '/items', body: { id: 'c' } }]);
+		expect((await reader.list('items')).total).toBe(3);
+		await expect(reader.remove('items', 'a')).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+		expect(await owner.get('items', 'a')).toEqual({ id: 'a' });
+	});
+
+	it('P6-E7: readOnly refuses a file whose user_version is not 1, and creates none', async () => {
+		const missing = databasePath();
+		await expect(openReadOnly(missing).get('items', 'a')).rejects.toMatchObject({
+			code: 'STORAGE_ERROR',
+		});
+		expect(existsSync(missing)).toBe(false);
+
+		const empty = databasePath();
+		writeFileSync(empty, '');
+		await expect(openReadOnly(empty).health()).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+		expect(readFileSync(empty).byteLength).toBe(0);
+
+		const versioned = databasePath();
+		const other = new DatabaseSync(versioned);
+		other.exec('CREATE TABLE records (x TEXT); PRAGMA user_version = 7');
+		other.close();
+		const before = digest(versioned);
+		await expect(openReadOnly(versioned).list('records')).rejects.toMatchObject({
+			code: 'STORAGE_ERROR',
+		});
+		expect(digest(versioned)).toBe(before);
+
+		expect(() => new SqliteAdapter({ path: missing, readOnly: 'yes' as never })).toThrow(
+			DataAdapterError
+		);
 	});
 });

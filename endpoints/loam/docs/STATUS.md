@@ -268,7 +268,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 10, M4's documents: not started. Held by D164 until the hosted lane reopens at phase 5's milestone B (D173).
 
-  - 11c, AFD's read-only `SqliteAdapter` ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): not started. 10.5's amendment was approved on 2026-11-28 ([its state](phases/6-hosts/spec.md#status)).
+  - 11c, AFD's read-only `SqliteAdapter` ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): merged in [#3210](https://github.com/lushly-dev/afd/pull/3210), 2026-11-29: `SqliteAdapter`'s `readOnly` and `@lushly-dev/local-db/support` ([its record](phases/6-hosts/spec.md#status)).
 
   - 11d, the desktop's store file (10.5, #1928): not started.
 
