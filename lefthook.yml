@@ -148,6 +148,11 @@ pre-push-checks:
     test-quarantine:
       run: node scripts/check-test-quarantine.mjs
 
+    # The test-effectiveness decision files: each written by scripts/gate-decisions.mjs, none
+    # edited or removed once on main (scripts/policy/gate-decisions/README.md, #3186).
+    gate-decisions:
+      run: node scripts/gate-decisions.mjs check
+
     boundaries:
       run: pnpm check:boundaries
 
@@ -251,6 +256,11 @@ check:
 
     test-quarantine:
       run: node scripts/check-test-quarantine.mjs
+
+    # The test-effectiveness decision files: each written by scripts/gate-decisions.mjs, none
+    # edited or removed once on main (scripts/policy/gate-decisions/README.md, #3186).
+    gate-decisions:
+      run: node scripts/gate-decisions.mjs check
 
     boundaries:
       run: pnpm check:boundaries

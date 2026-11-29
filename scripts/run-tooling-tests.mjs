@@ -82,6 +82,7 @@ export const testFiles = [
 	'scripts/findings.test.mjs',
 	'scripts/findings-lists.test.mjs',
 	'scripts/findings-prove.test.mjs',
+	'scripts/gate-decisions.test.mjs',
 	'scripts/provenance-merge.test.mjs',
 	'scripts/generated-tables-merge.test.mjs',
 	'scripts/base-sync.test.mjs',
