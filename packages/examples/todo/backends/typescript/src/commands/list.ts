@@ -9,6 +9,7 @@ import type { Alternative } from '@lushly-dev/afd-core';
 import { defineCommand, success } from '@lushly-dev/afd-server';
 import { z } from 'zod';
 import { TODO_READ_CONTEXTS } from '../contexts.js';
+import { TODO_RESULT_VIEW_URI } from '../result-view-uri.js';
 import { TodoSchema } from '../schemas.js';
 import { store } from '../store/index.js';
 import type { Todo } from '../types.js';
@@ -42,6 +43,7 @@ export const listTodos = defineCommand<typeof inputSchema, ListResult>({
 	category: 'todo',
 	contexts: TODO_READ_CONTEXTS,
 	expose: { mcp: true },
+	toolMeta: { ui: { resourceUri: TODO_RESULT_VIEW_URI } },
 	tags: ['todo', 'list', 'read'],
 	mutation: false,
 	version: '1.0.0',

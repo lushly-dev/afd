@@ -21,6 +21,7 @@ import { createClearCountsMiddleware, summarizeClear } from './commands/clear.js
 import { allCommands } from './commands/index.js';
 import { TODO_CONTEXTS } from './contexts.js';
 import { createHistoryMiddleware } from './history.js';
+import { createTodoResultViewResource } from './result-view-resource.js';
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -281,6 +282,8 @@ export function createTodoServerOptions(env: Env, deps: TodoServerDeps = {}): Mc
 		confirmations: resolveConfirmations(env),
 		// Registers afd-context-list, -enter and -exit (src/contexts.ts).
 		contexts: TODO_CONTEXTS,
+		// Serves the inlined MCP Apps view for todo-list (ui://todo/result-view).
+		resources: [createTodoResultViewResource()],
 		...(taskOptions ? { taskOptions } : {}),
 		// Answers a repeat of todo-create, todo-toggle and todo-toggle-batch, which declare
 		// idempotency: 'keyed', from an in-memory store (spec/idempotency.md, S1 to S13).
