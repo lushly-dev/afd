@@ -442,7 +442,9 @@ async fn a_forgotten_source_is_redacted_by_the_next_run() {
         .to_owned();
     fx.forget(&samples::memory_id(1), "human:ada");
     let report = fx.run().await;
-    assert_eq!(report["counts"]["withdrawn"], 1, "{report}");
+    // Since phase 5's step 11 the host sweeps the draft (section 8.5) before the run's batch,
+    // which then finds it withdrawn and redacted already.
+    assert_eq!(report["counts"]["withdrawn"], 0, "{report}");
     assert_eq!(report["checkpoint"], "clean");
     let proposal = fx.proposal(&id).await;
     assert_eq!(proposal["state"], "withdrawn");

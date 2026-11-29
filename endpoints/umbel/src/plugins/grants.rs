@@ -228,6 +228,7 @@ impl Services {
             person_gate,
             as_principal: None,
             read_only: false,
+            host_task: None,
             pack_bytes: AtomicU64::new(0),
             pack_copies: Mutex::new(BTreeMap::new()),
             log_bytes: AtomicU64::new(0),
@@ -235,8 +236,30 @@ impl Services {
         }
     }
 
+    /// The services of the host's own task `task` in `space` (phase 5 section 8.5): no caller,
+    /// no command and no surface, under `context`, which carries only the host's trace id and
+    /// clock. Only the erasure sweep builds these.
+    pub(crate) fn host_call(
+        &self,
+        space: &SpaceId,
+        task: umbel_sdk::HostTask,
+        context: &CommandContext,
+    ) -> CallServices {
+        let mut services = self.build(None, &Value::Null, context);
+        services.space = space.clone();
+        services.spaces = vec![space.clone()];
+        services.host_task = Some(task);
+        services
+    }
+
     fn require(&self, grant: &str) -> Result<(), ServiceError> {
         require(&self.shared, grant)
+    }
+
+    /// Release the ledger record of the call `trace`, which no plugin gate takes: the host's own
+    /// sweep (phase 5 section 8.5).
+    pub(crate) fn forget_call(&self, trace: &str) {
+        let _ = self.shared.ledger.take(trace);
     }
 }
 
@@ -349,6 +372,11 @@ pub struct CallServices {
     /// Set by `as_reader`: reads use this principal's filter, and nothing writes.
     pub(super) as_principal: Option<String>,
     pub(super) read_only: bool,
+    /// The host's own task this call is (phase 5 section 8.5): set only by
+    /// [`Services::host_call`], which only the host's erasure sweep calls. Under it the record
+    /// services admit the instance's own `proposal` records whatever their access set, and every
+    /// other service is refused.
+    pub(super) host_task: Option<umbel_sdk::HostTask>,
     pack_bytes: AtomicU64,
     /// Each pack this call has read, as its first read found it: the rest of the call stays on
     /// that copy, the default or the one override directory that was checked (D222). Its files
@@ -378,6 +406,7 @@ impl CallServices {
             person_gate: None,
             as_principal: Some(principal.to_owned()),
             read_only: true,
+            host_task: self.host_task.clone(),
             pack_bytes: AtomicU64::new(0),
             pack_copies: Mutex::new(BTreeMap::new()),
             log_bytes: AtomicU64::new(0),
@@ -550,6 +579,7 @@ impl CallServices {
             person_gate: None,
             as_principal: None,
             read_only: false,
+            host_task: None,
             pack_bytes: AtomicU64::new(0),
             pack_copies: Mutex::new(BTreeMap::new()),
             log_bytes: AtomicU64::new(0),
@@ -580,8 +610,44 @@ impl CallServices {
     /// cannot preempt, stops at its next host call (phase 5 section 12.2, "Cancel is cooperative,
     /// between batches", and `spec/execution-controls.md`).
     pub(super) fn require(&self, grant: &str) -> Result<(), ServiceError> {
-        self.task_guard()?;
+        self.host_bound(Some(grant))?;
+        self.guard()?;
         require(&self.shared, grant)
+    }
+
+    /// The grant `grant` held by the instance, under the host's own task only: the sweep's record
+    /// services, which check the kind themselves (phase 5 section 8.5).
+    pub(super) fn require_for_sweep(&self, grant: &str) -> Result<(), ServiceError> {
+        if self.host_task.is_none() {
+            return Err(ServiceError::NotGranted(
+                "not the host's own task".to_owned(),
+            ));
+        }
+        require(&self.shared, grant)
+    }
+
+    /// The host task's bound (phase 5 section 8.5): under [`Self::host_task`] only `clock`, which
+    /// reads no store, passes here; every other grant and every service that checks none is
+    /// refused. The four record services the sweep uses take their own path
+    /// (`store_services::sweep_stores`), which admits the instance's own `proposal` records alone.
+    fn host_bound(&self, grant: Option<&str>) -> Result<(), ServiceError> {
+        match (&self.host_task, grant) {
+            (None, _) | (Some(_), Some("clock")) => Ok(()),
+            (Some(_), _) => Err(ServiceError::NotGranted(format!(
+                "the erasure sweep of `{}` reaches only its own proposal records",
+                self.shared.instance
+            ))),
+        }
+    }
+
+    /// The call's trace id; empty when it has none.
+    pub(crate) fn trace_id(&self) -> &str {
+        self.context.trace_id.as_deref().unwrap_or_default()
+    }
+
+    /// The host's own task this call is, if any ([`umbel_sdk::CallContext::host_task`]).
+    pub fn host_task(&self) -> Option<umbel_sdk::HostTask> {
+        self.host_task.clone()
     }
 
     /// A call's checks before every host service (phase 5 section 12.2), which every service
@@ -589,6 +655,13 @@ impl CallServices {
     /// of an index writer session. Non-task calls check only `context.is_cancelled()`; space
     /// revocation and `testkit::note_task_service` stay strictly gated on `context.is_task()`.
     pub(super) fn task_guard(&self) -> Result<(), ServiceError> {
+        self.host_bound(None)?;
+        self.guard()
+    }
+
+    /// [`Self::task_guard`] without the host task's bound, for [`Self::require`], which checks
+    /// the bound by grant.
+    fn guard(&self) -> Result<(), ServiceError> {
         let outcome = task_guard(self.shared.workspace.config(), &self.context, &self.spaces);
         if matches!(&outcome, Err(Refusal::Unreadable)) {
             self.revoked.store(true, Ordering::SeqCst);

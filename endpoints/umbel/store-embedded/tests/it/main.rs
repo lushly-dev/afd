@@ -26,6 +26,7 @@ mod memory_erasure_bytes;
 mod memory_keyfile;
 mod memory_machine_backup;
 mod memory_multiprocess;
+mod memory_outbox;
 mod memory_seal;
 mod memory_sqlite;
 mod multiprocess;

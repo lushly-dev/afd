@@ -9,6 +9,12 @@
 //! erasure point a forget does not fail: a failure in steps 3 to 5 answers `wal: Pending`, and the
 //! next writer's roll-forward finishes the rest. A purge is steps 2 to 5 with kind `purge`, no
 //! erased prefix and no tombstone.
+//!
+//! **The erasure log** (phase 5 section 8.5): every transaction that removes rows a forget or an
+//! erase marked (step 3, the roll-forward, the reindex) also appends their ids to
+//! [`super::outbox`] before it commits, and the rebuild of a restored copy appends every
+//! tombstone. A purge appends nothing, and leaves a record a forget already marked to the
+//! roll-forward.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -21,6 +27,7 @@ use umbel_store::{ForgetSelector, MemoryClass, Millis, StoreError};
 
 use super::SqliteMemoryStore;
 use super::keys::{self, KeyEntry, Keys, MarkerKind};
+use super::outbox;
 use super::points;
 use super::rows::{ChangeRow, RecordRow, erase_rows, insert_change, record_row};
 use super::schema::{CREATE_FTS, DERIVED_SCHEMA, FTS_SECURE_DELETE};
@@ -88,7 +95,8 @@ fn erase(
 /// Remove a row whose key entry is a destroyed marker. Kind `forget` writes a tombstone
 /// (`forget-recovered`) and an `Erased` change, and with `prefix` also the row's erased capture
 /// prefix, which a restored copy lost (the rebuild and reindex of section 5.4); kind `purge`
-/// writes a `Purged` change only.
+/// writes a `Purged` change only. Answers whether the row was a forget's (or an erase's), whose id
+/// the caller then appends to the erasure log in the same transaction.
 fn drop_marked(
     tx: &Connection,
     rec: &RecordRow,
@@ -96,7 +104,7 @@ fn drop_marked(
     at: Millis,
     prefix: bool,
     index: bool,
-) -> Result<(), Fail> {
+) -> Result<bool, Fail> {
     match kind {
         MarkerKind::Forget => {
             if prefix {
@@ -118,9 +126,33 @@ fn drop_marked(
                  VALUES (?1, ?2, NULL, 'forget-recovered')",
                 params![rec.id, at],
             )?;
-            erase(tx, rec, MemoryChangeKind::Erased, at, None, index)
+            erase(tx, rec, MemoryChangeKind::Erased, at, None, index)?;
+            Ok(true)
         }
-        MarkerKind::Purge => erase(tx, rec, MemoryChangeKind::Purged, at, None, index),
+        MarkerKind::Purge => {
+            erase(tx, rec, MemoryChangeKind::Purged, at, None, index)?;
+            Ok(false)
+        }
+    }
+}
+
+/// The ids and the latest time of the forgets' rows a transaction removed, for the outbox.
+#[derive(Default)]
+struct Removed {
+    ids: Vec<String>,
+    at: Millis,
+}
+
+impl Removed {
+    fn note(&mut self, forgotten: bool, id: &str, at: Millis) {
+        if forgotten {
+            self.ids.push(id.to_owned());
+            self.at = self.at.max(at);
+        }
+    }
+
+    fn write(&self, tx: &Connection) -> Result<(), Fail> {
+        outbox::write(tx, &self.ids, self.at)
     }
 }
 
@@ -190,7 +222,8 @@ fn index_rows(
 /// and a `Purged` change for a purge, so a forget survives a restore; then `records_fts` (with
 /// `secure-delete` set again) and `record_derived` are created and every remaining row that opens
 /// is indexed. Writes nothing to the key file and removes no orphan key. Another process that
-/// rebuilt first leaves nothing to do.
+/// rebuilt first leaves nothing to do. Every tombstone, the rows it removed included, goes to the
+/// erasure log in the same transaction, since the copy's documents may predate a sweep.
 pub(super) fn rebuild(conn: &mut Connection, space: &str, kc: &mut Connection) -> Result<(), Fail> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if super::pool::has_index(&tx)? {
@@ -198,12 +231,17 @@ pub(super) fn rebuild(conn: &mut Connection, space: &str, kc: &mut Connection) -
     }
     let keys = keys::all(kc)?;
     let mut kept = Vec::new();
+    let mut latest: Millis = 0;
     for rec in all_records(&tx)? {
         match keys.destroyed(&rec.id) {
-            Some((kind, at)) => drop_marked(&tx, &rec, kind, at, true, false)?,
+            Some((kind, at)) => {
+                drop_marked(&tx, &rec, kind, at, true, false)?;
+                latest = latest.max(at);
+            }
             None => kept.push(rec),
         }
     }
+    outbox::write_tombstones(&tx, latest)?;
     tx.execute_batch(DERIVED_SCHEMA)?;
     tx.execute("DELETE FROM record_derived", [])?;
     tx.execute(CREATE_FTS, [])?;
@@ -306,11 +344,14 @@ impl SqliteMemoryStore {
                     return Ok(());
                 }
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let mut removed = Removed::default();
                 for (id, kind, at) in &markers {
                     if let Some(rec) = record_row(&tx, id)? {
-                        drop_marked(&tx, &rec, *kind, *at, false, true)?;
+                        let forgotten = drop_marked(&tx, &rec, *kind, *at, false, true)?;
+                        removed.note(forgotten, id, *at);
                     }
                 }
+                removed.write(&tx)?;
                 tx.commit()?;
                 if settle_wal(conn, false, timeout) {
                     let ids: Vec<&str> = markers.iter().map(|(id, _, _)| id.as_str()).collect();
@@ -343,11 +384,21 @@ impl SqliteMemoryStore {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let mut sql = due(now, retention);
                 sql.push(" ORDER BY r.id LIMIT ").bind(i64::from(limit));
+                // A record a forget already marked, whose removal a crash interrupted, is left to
+                // the roll-forward, which logs it for the erasure sweep (phase 5 section 8.5).
+                let marked: HashSet<String> = keys::unsettled(kc)?
+                    .into_iter()
+                    .map(|(id, _, _)| id)
+                    .collect();
                 let ids: Vec<String> = {
                     let mut stmt = tx.prepare(&sql.text)?;
                     let found =
                         stmt.query_map(params_from_iter(sql.params.iter()), |r| r.get(0))?;
-                    found.collect::<Result<_, _>>()?
+                    found
+                        .collect::<Result<Vec<String>, _>>()?
+                        .into_iter()
+                        .filter(|id| !marked.contains(id))
+                        .collect()
                 };
                 let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
                 if !refs.is_empty() {
@@ -451,12 +502,17 @@ impl SqliteMemoryStore {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let keys = keys::all(kc)?;
                 let mut kept = Vec::new();
+                let mut removed = Removed::default();
                 for rec in all_records(&tx)? {
                     match keys.destroyed(&rec.id) {
-                        Some((kind, at)) => drop_marked(&tx, &rec, kind, at, true, true)?,
+                        Some((kind, at)) => {
+                            let forgotten = drop_marked(&tx, &rec, kind, at, true, true)?;
+                            removed.note(forgotten, &rec.id, at);
+                        }
                         None => kept.push(rec),
                     }
                 }
+                removed.write(&tx)?;
                 tx.execute("DROP TABLE records_fts", [])?;
                 tx.execute(CREATE_FTS, [])?;
                 tx.execute(FTS_SECURE_DELETE, [])?;
@@ -657,13 +713,16 @@ impl Erasure<'_> {
     }
 
     /// Step 3, in step 2's transaction: for each id whose row still exists, remove its rows and
-    /// write a tombstone and an `Erased` change; commit.
+    /// write a tombstone and an `Erased` change, and append the ids removed to the erasure log;
+    /// commit.
     fn remove(&self, tx: rusqlite::Transaction<'_>, targets: &[RecordRow]) -> Result<(), Fail> {
         points::fail("forget-3")?;
+        let mut removed = Vec::new();
         for target in targets {
             let Some(rec) = record_row(&tx, &target.id)? else {
                 continue;
             };
+            removed.push(rec.id.clone());
             tx.execute(
                 "INSERT OR IGNORE INTO tombstones (id, erased_at, trace_id, kind) \
                  VALUES (?1, ?2, ?3, ?4)",
@@ -678,6 +737,7 @@ impl Erasure<'_> {
                 true,
             )?;
         }
+        outbox::write(&tx, &removed, self.at)?;
         tx.commit()?;
         Ok(())
     }

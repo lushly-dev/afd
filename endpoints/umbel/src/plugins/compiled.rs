@@ -56,6 +56,34 @@ pub trait CompiledPlugin: Send + Sync + 'static {
         let _ = services;
         None
     }
+
+    /// Whether the plugin sweeps erasures (phase 5 section 8.5), which the host honours for the
+    /// knowledge plugin alone. See [`umbel_sdk::Plugin::sweeps_erasures`].
+    fn sweeps_erasures(&self) -> bool {
+        false
+    }
+
+    /// Whether the host sweeps before `command`. See [`umbel_sdk::Plugin::sweep_before`].
+    fn sweep_before(&self, command: &str) -> bool {
+        let _ = command;
+        false
+    }
+
+    /// The erasure sweep, called by the host alone with services from
+    /// [`super::Services::host_call`]: an AFD `CommandResult` as JSON, which holds counts only.
+    /// See [`umbel_sdk::Plugin::erasure_sweep`].
+    fn erasure_sweep(&self, services: CallServices) -> Value {
+        let _ = services;
+        serde_json::to_value(afd::failure::<Value>(
+            afd::CommandError::new(
+                "PLUGIN_ERASURE_SWEEP_UNSUPPORTED",
+                "this plugin does not sweep erasures",
+            )
+            .with_suggestion("Only a plugin whose sweeps_erasures answers true is swept.")
+            .with_retryable(false),
+        ))
+        .unwrap_or(Value::Null)
+    }
 }
 
 impl<T: CompiledPlugin + ?Sized> CompiledPlugin for Arc<T> {
@@ -77,6 +105,18 @@ impl<T: CompiledPlugin + ?Sized> CompiledPlugin for Arc<T> {
 
     fn check_config(&self, services: CallServices) -> Option<Value> {
         (**self).check_config(services)
+    }
+
+    fn sweeps_erasures(&self) -> bool {
+        (**self).sweeps_erasures()
+    }
+
+    fn sweep_before(&self, command: &str) -> bool {
+        (**self).sweep_before(command)
+    }
+
+    fn erasure_sweep(&self, services: CallServices) -> Value {
+        (**self).erasure_sweep(services)
     }
 }
 
@@ -228,6 +268,31 @@ impl<P: umbel_sdk::Plugin> CompiledPlugin for SdkPlugin<P> {
             .check_config(&mut cx)
             .map(umbel_sdk::Outcome::into_value)
     }
+
+    fn sweeps_erasures(&self) -> bool {
+        self.plugin.sweeps_erasures()
+    }
+
+    fn sweep_before(&self, command: &str) -> bool {
+        self.plugin.sweep_before(command)
+    }
+
+    fn erasure_sweep(&self, services: CallServices) -> Value {
+        let space = services.space().as_str().to_owned();
+        let command = super::loader::embedded_id(self.plugin.manifest())
+            .map(|id| format!("{id}-erasure-sweep"))
+            .unwrap_or_default();
+        let call = CallContext {
+            command,
+            trace_id: services.trace_id().to_owned(),
+            space: Some(space.clone()),
+            spaces: vec![space],
+            host_task: services.host_task(),
+            ..CallContext::default()
+        };
+        let mut cx = Cx::new(call, services);
+        self.plugin.erasure_sweep(&mut cx).into_value()
+    }
 }
 
 /// Whether an input schema has a `space` property.
@@ -293,6 +358,7 @@ pub(super) fn call_context(
         person_decision: services.person_decision(input),
         person_check: services.person_check(),
         preview_page: services.preview_page(),
+        host_task: services.host_task(),
     }
 }
 

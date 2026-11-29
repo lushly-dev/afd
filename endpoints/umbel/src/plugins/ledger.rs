@@ -44,6 +44,9 @@ pub(crate) struct CallRecord {
     /// `{ erasers, count, request, plan }` of a `memory-erase` the host performed (phase 5
     /// section 8.4): the erased principal's notice.
     pub(crate) erasure: Option<serde_json::Value>,
+    /// Whether the call forgot or erased a memory record: the plugin gate then drains the erasure
+    /// log (phase 5 section 8.5).
+    pub(crate) erased: bool,
 }
 
 /// A range of revisions of one sequence.
@@ -81,6 +84,12 @@ impl Ledger {
         if let Ok(mut calls) = self.calls.lock() {
             change(calls.entry(trace.to_owned()).or_default());
         }
+    }
+
+    /// The call forgot or erased at least one memory record (phase 5 section 8.5).
+    #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
+    pub(crate) fn note_erased(&self, trace: &str) {
+        self.with(trace, |record| record.erased = true);
     }
 
     /// The call used a store, a file or another principal's view.

@@ -58,6 +58,7 @@ pub fn run(plugin: &impl Plugin, name: &str, input: &str, context: types::CallCo
         person_decision: None,
         person_check: None,
         preview_page: None,
+        host_task: None,
     };
     let outcome = match serde_json::from_str::<Value>(input) {
         Ok(input) => {

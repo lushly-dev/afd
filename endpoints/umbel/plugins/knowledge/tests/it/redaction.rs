@@ -490,16 +490,18 @@ async fn no_earlier_body_hash_of_a_redacted_draft_remains() {
         assert!(!files_holding(&fx, hash).is_empty(), "the scan sees {hash}");
     }
 
-    // The source is forgotten; the drafter redacts its draft.
+    // The source is forgotten. Since phase 5's step 11 the host sweeps the draft before the
+    // drafter's batch runs (section 8.5), so the drafter's own redaction finds it done and only
+    // forgets earlier hashes again; either way none is left.
     mem::forget(&fx, &mem::id(1), "human:ada");
     let (result, _) = submit(&fx, json!([]), Some(erase(&id))).await;
     assert_eq!(
-        item(data(&result), "withdrawals", 0)["redacted"],
+        item(data(&result), "withdrawals", 0)["ok"],
         true,
         "{result}"
     );
-    assert_eq!(data(&result)["checkpoint"], "clean");
     let record = records::read(&fx, &id);
+    assert_eq!(record.body["redacted"]["reason"], "source-erased");
     assert_eq!(record.body["state"], "rejected");
     assert_eq!(record.body["decision"]["principal"], "human:bo");
     assert!(record.body["decision"].get("reason").is_none());
@@ -534,6 +536,71 @@ async fn no_earlier_body_hash_of_a_redacted_draft_remains() {
             "{needle} in the events"
         );
     }
+}
+
+#[tokio::test]
+async fn the_host_sweeps_a_draft_whose_source_was_forgotten_before_it_is_read() {
+    // Phase 5 section 8.5: the drafter never runs again, and the forget happened in another
+    // process; the host finds its notice in the outbox before the next proposal read, and redacts
+    // the draft as the drafter's `erased` notice would.
+    use support::memory as mem;
+    let fx = fixture().await;
+    let canary = "antechinuscanary";
+    mem::write(
+        &fx,
+        vec![mem::entry(
+            1,
+            "human:ada",
+            &["space"],
+            &format!("Staging uses {canary}"),
+            &format!("Rollbacks in staging use {canary}."),
+        )],
+    );
+    let source = mem::record(&fx, &mem::id(1));
+    let (created, _) = submit(
+        &fx,
+        json!([mem::drafted(&[source], &mem::Place::default())]),
+        None,
+    )
+    .await;
+    let id = item(data(&created), "results", 0)["proposal"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{created}"))
+        .to_owned();
+    assert_eq!(records::read(&fx, &id).body["state"], "pending");
+
+    mem::forget(&fx, &mem::id(1), "human:ada");
+    let shown = fx
+        .as_actor(
+            member(),
+            "knowledge-proposal-show",
+            json!({ "proposal": id }),
+        )
+        .await;
+    assert_eq!(shown["success"], true, "{shown}");
+    never_mentions(&shown, &[canary]);
+    let record = records::read(&fx, &id).body;
+    assert_eq!(record["state"], "withdrawn", "{record}");
+    assert_eq!(
+        record["withdrawal"],
+        json!({ "by": "drafter", "reason": "source-erased", "at": NOW })
+    );
+    assert_eq!(record["redacted"]["reason"], "source-erased");
+    assert_eq!(record["rationale"], records::REDACTED_RATIONALE);
+    // The host checkpoints after its sweep, as a redacting batch does: nothing of the source is
+    // left in the store's files, the journal or the events.
+    assert_eq!(files_holding(&fx, canary), Vec::<PathBuf>::new());
+    assert!(!records::journal(&fx).contains(canary), "in the journal");
+    assert!(!records::events(&fx).contains(canary), "in the events");
+    // Swept once: a second read finds nothing more to do, and the record is unchanged.
+    let before = records::read(&fx, &id);
+    fx.as_actor(member(), "knowledge-proposal-list", json!({}))
+        .await;
+    let after = records::read(&fx, &id);
+    assert_eq!(
+        (after.rev, after.content_hash),
+        (before.rev, before.content_hash)
+    );
 }
 
 #[tokio::test]

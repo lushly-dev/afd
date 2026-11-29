@@ -22,6 +22,9 @@ use crate::store::{SpaceStores, codes, host_error, records};
 
 type Result<T> = std::result::Result<T, ServiceError>;
 
+/// The one record kind the host's erasure sweep reaches (phase 5 section 8.5).
+const SWEPT_KIND: &str = "proposal";
+
 /// A `NotGranted` whose message names `STORE_WRITE_NOT_ALLOWED`.
 fn write_not_allowed(message: impl std::fmt::Display) -> ServiceError {
     ServiceError::NotGranted(format!("{}: {message}", codes::STORE_WRITE_NOT_ALLOWED))
@@ -478,14 +481,62 @@ impl CallServices {
         Ok(())
     }
 
+    /// The stores under the host's erasure sweep (phase 5 section 8.5): only the `proposal` kind
+    /// of the instance's own namespace (the only one these services reach), in the call's one
+    /// space, with `grant` held and, for a write, allowed there. `None` for any other call.
+    fn sweep_stores(
+        &self,
+        grant: &str,
+        space: &str,
+        kind: &str,
+    ) -> Result<Option<Arc<SpaceStores>>> {
+        if self.host_task.is_none() {
+            return Ok(None);
+        }
+        if kind != SWEPT_KIND {
+            return Err(ServiceError::NotGranted(format!(
+                "the erasure sweep of `{}` reaches only its own `{SWEPT_KIND}` records, not `{kind}`",
+                self.shared.instance
+            )));
+        }
+        self.require_for_sweep(grant)?;
+        if !self
+            .spaces()
+            .iter()
+            .any(|allowed| allowed.as_str() == space)
+        {
+            return Err(ServiceError::NotGranted(format!(
+                "the erasure sweep runs in its own space, not `{space}`"
+            )));
+        }
+        let entries = self.shared.allow.get(grant).map_or(&[][..], Vec::as_slice);
+        if grant.ends_with("_write") && !allows(entries, space, None) {
+            return Err(write_not_allowed(format!(
+                "the instance `{}` may not use `{grant}` on `{space}`",
+                self.shared.instance
+            )));
+        }
+        Ok(Some(self.stores(space)?))
+    }
+
+    /// The reading of `kind` in `space` under `records`: the caller's filter, or under the
+    /// erasure sweep every record of the kind ([`Self::sweep_stores`]).
+    fn reading_records(&self, space: &str, kind: &str) -> Result<(Arc<SpaceStores>, ReaderFilter)> {
+        if let Some(stores) = self.sweep_stores("records", space, kind)? {
+            return Ok((stores, ReaderFilter::derivation()));
+        }
+        let read = self.reading("records", space)?;
+        self.refuse_standing_kind(kind)?;
+        Ok(read)
+    }
+
     pub(super) fn svc_record_get(
         &self,
         space: &str,
         kind: &str,
         id: &str,
     ) -> Result<Option<Record>> {
-        let (stores, filter) = self.reading("records", space)?;
-        self.refuse_standing_kind(kind)?;
+        let (stores, filter) = self.reading_records(space, kind)?;
         stores
             .documents
             .get_record(&self.shared.instance, kind, id, &filter)
@@ -499,8 +550,7 @@ impl CallServices {
         after: Option<&str>,
         limit: u32,
     ) -> Result<Page<Record>> {
-        let (stores, filter) = self.reading("records", space)?;
-        self.refuse_standing_kind(kind)?;
+        let (stores, filter) = self.reading_records(space, kind)?;
         stores
             .documents
             .list_records(&self.shared.instance, kind, after, limit, &filter)
@@ -516,7 +566,10 @@ impl CallServices {
         envelope: Envelope,
         expect: Expect,
     ) -> Result<RecordMeta> {
-        let stores = self.writing("records_write", space, None)?;
+        let stores = match self.sweep_stores("records_write", space, kind)? {
+            Some(stores) => stores,
+            None => self.writing("records_write", space, None)?,
+        };
         // A kind the instance's manifest declares is written with its lane rows (records host
         // specification, section 4.2); an undeclared kind behaves as it always has.
         #[cfg(feature = "store-embedded")]
@@ -540,7 +593,10 @@ impl CallServices {
         kind: &str,
         id: &str,
     ) -> Result<u64> {
-        let stores = self.writing("records_write", space, None)?;
+        let stores = match self.sweep_stores("records_write", space, kind)? {
+            Some(stores) => stores,
+            None => self.writing("records_write", space, None)?,
+        };
         stores
             .documents
             .forget_record_history(&self.shared.instance, kind, id)

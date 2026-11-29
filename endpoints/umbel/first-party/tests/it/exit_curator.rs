@@ -785,7 +785,9 @@ fn forgotten(exit: &mut Exit, report: &mut Map<String, Value>, later: &Later, id
     exit.configure(&local, false);
 
     let (run, stdout) = exit.run();
-    assert_eq!(run["counts"]["withdrawn"], 1, "{run}");
+    // The host swept the draft right after the forget (phase 5 section 8.5, step 11), so the run
+    // finds it withdrawn and redacted already.
+    assert_eq!(run["counts"]["withdrawn"], 0, "{run}");
     assert_eq!(run["checkpoint"], "clean", "{run}");
     let after = exit.proposal(id);
     assert_eq!(after["state"], "withdrawn", "{after}");

@@ -853,11 +853,13 @@ async fn a_source_named_erased_is_redacted_only_once_the_store_no_longer_holds_i
     );
     assert_eq!(records::read(&fx, &id).body["redacted"], Value::Null);
 
+    // Once the store no longer holds it, the draft is redacted: by the host's sweep at the reopen
+    // (phase 5 section 8.5), so the drafter's notice then finds nothing left to do.
     mem::forget(&fx, &mem::id(1), ADA);
     fx.reopen(&config());
-    let later = notice(&fx, json!([mem::id(1)])).await;
-    assert_eq!(data(&later)["erased"]["redacted"], json!([id]), "{later}");
     assert!(records::read(&fx, &id).body["redacted"].is_object());
+    let later = notice(&fx, json!([mem::id(1)])).await;
+    assert_eq!(data(&later)["erased"]["redacted"], json!([]), "{later}");
 }
 
 // ── Approve repeats the checks (8.2) ────────────────────────────────────────────────────────
@@ -910,10 +912,12 @@ async fn approve_refuses_a_draft_whose_source_or_target_changed_since_submission
         code(&approve(&fx, &ids[2]).await),
         "PROPOSAL_ACCESS_WIDENED"
     );
-    for id in &ids[..3] {
+    // Nothing applied: the forgotten source's draft the host swept (phase 5 section 8.5).
+    for (n, id) in ids[..3].iter().enumerate() {
+        let wanted = if n == 1 { "withdrawn" } else { "pending" };
         assert_eq!(
             records::read(&fx, id).body["state"],
-            "pending",
+            wanted,
             "nothing applied"
         );
     }

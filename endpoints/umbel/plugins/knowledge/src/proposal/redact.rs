@@ -33,11 +33,17 @@
 //!
 //! The document store's connections run with `secure_delete`, and the batch checkpoints after a
 //! redaction ([`super::batch`]).
+//!
+//! **The host's sweep** (phase 5 section 8.5, D120; [`host_sweep`]): when a forget or an erase
+//! takes a memory record away, the host itself redacts every draft of this instance that was not
+//! applied and cites it, whoever proposed it and whether or not its drafter runs again, as the
+//! `erased` notice would. Only the host calls it, with `host_task`; the host attests the erasure,
+//! so nothing is checked against the memory store, and it answers counts only.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
-use umbel_sdk::{HostError, Outcome, PipelineAttestation, failure};
+use umbel_sdk::{Cx, HostError, HostTask, Outcome, PipelineAttestation, failure, success};
 use umbel_store::{ContentHash, Expect, Record, canonical_json};
 
 use super::common::{self, Caller};
@@ -271,6 +277,96 @@ pub(crate) fn sweep(
             Some(next) => after = Some(next),
             None => return Ok(swept),
         }
+    }
+}
+
+/// The host's erasure sweep (phase 5 section 8.5): in the call's space, redact every draft of
+/// this instance that was not applied and cites one of the erased ids, withdrawing a pending one
+/// with `source-erased` as its drafter would (only a drafter's proposal cites memory). Idempotent.
+/// Answers counts only: `scanned`, `redacted`, `withdrawn` and `forgotten`. A draft that could not
+/// be saved (a concurrent change) fails the sweep, so the host sweeps the notice again.
+pub(crate) fn host_sweep(cx: &Cx) -> Outcome {
+    let Some(HostTask::Erasure { ids }) = cx.call().host_task.clone() else {
+        return failure(
+            "PROPOSAL_EVIDENCE_INVALID",
+            "the erasure sweep runs only as the host's own task",
+            "Nothing calls it: the host sweeps after a forget or an erase; a drafter redacts its own drafts with the erased notice.",
+        );
+    };
+    let caller = match Caller::new(cx) {
+        Ok(caller) => caller,
+        Err(outcome) => return outcome,
+    };
+    let erased: BTreeSet<String> = ids.into_iter().collect();
+    let (mut scanned, mut redacted, mut withdrawn, mut forgotten, mut refused) =
+        (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+    let mut after: Option<String> = None;
+    loop {
+        let page = match caller
+            .cx
+            .record_list(&caller.space, KIND, after.as_deref(), PAGE)
+        {
+            Ok(page) => page,
+            Err(error) => return fail::host(&error),
+        };
+        for record in &page.items {
+            scanned += 1;
+            let Some(proposal) = Proposal::from_value(&record.body) else {
+                continue;
+            };
+            if proposal.state == State::Applied
+                || !proposal
+                    .memory_sources()
+                    .iter()
+                    .any(|id| erased.contains(id))
+            {
+                continue;
+            }
+            match erase(&caller, proposal, record) {
+                Ok(done) => {
+                    forgotten += done.forgotten;
+                    redacted += u64::from(done.redacted);
+                    withdrawn += u64::from(done.withdrawn);
+                }
+                Err(_) => refused += 1,
+            }
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    if refused > 0 {
+        return failure(
+            "PROPOSAL_CONFLICT",
+            &format!("{refused} draft(s) changed while the erasure sweep redacted them"),
+            "The host sweeps the notice again before the next proposal read.",
+        );
+    }
+    success(json!({
+        "scanned": scanned,
+        "redacted": redacted,
+        "withdrawn": withdrawn,
+        "forgotten": forgotten,
+    }))
+}
+
+/// Whether one of the memory records `named` is gone (or no longer readable) for the caller, read
+/// afresh: none named is none gone.
+pub(crate) fn source_gone(caller: &Caller<'_>, named: &[String]) -> Result<bool, Outcome> {
+    if named.is_empty() {
+        return Ok(false);
+    }
+    erased_one(&Sources::new(caller), named)
+}
+
+/// Redact the draft `id` just stored, whose source was erased before its insert committed
+/// (phase 5 section 8.5): the drafter's own, pending, so it is withdrawn and redacted.
+pub(crate) fn redact_stored(caller: &Caller<'_>, id: &str) -> Result<(), Outcome> {
+    match common::get(caller, id) {
+        Ok(Some((proposal, record))) => erase(caller, proposal, &record).map(|_| ()),
+        Ok(None) => Ok(()),
+        Err(error) => Err(fail::host(&error)),
     }
 }
 

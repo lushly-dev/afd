@@ -22,6 +22,8 @@ mod index;
 pub mod lane;
 pub mod memory;
 pub mod migration_copy;
+/// The erasure log beside the memory store (phase 5 section 8.5).
+pub mod outbox;
 mod traits;
 
 #[cfg(feature = "conformance")]

@@ -125,6 +125,14 @@ impl CallServices {
         self.context.trace_id.clone()
     }
 
+    /// The call forgot or erased memory: the plugin gate drains the erasure log after it
+    /// (phase 5 section 8.5).
+    fn note_erased(&self) {
+        self.shared
+            .ledger
+            .note_erased(self.context.trace_id.as_deref().unwrap_or_default());
+    }
+
     fn note_memory(&self, from: Rev, to: Rev, count: u64) {
         self.shared.ledger.note_memory(
             self.context.trace_id.as_deref().unwrap_or_default(),
@@ -691,6 +699,7 @@ impl CallServices {
             })
             .map_err(host_error)?;
         if receipt.erased > 0 {
+            self.note_erased();
             let after = head_or_zero(store.as_ref())?;
             self.note_memory(before + 1, after.max(before + 1), receipt.erased);
         }
@@ -990,6 +999,7 @@ impl CallServices {
         };
         let erasers: Vec<String> = first.into_iter().chain([principal]).collect();
         if receipt.erased > 0 {
+            self.note_erased();
             let after = head_or_zero(store.as_ref())?;
             self.note_memory(before + 1, after.max(before + 1), receipt.erased);
             // The erased principal's notice (section 8.4): every eraser who acted, the count, the

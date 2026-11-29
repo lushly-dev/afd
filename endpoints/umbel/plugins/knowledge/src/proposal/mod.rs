@@ -46,3 +46,9 @@ pub(crate) fn dispatch(name: &str, input: &Value, cx: &mut Cx) -> Option<Outcome
         _ => return None,
     })
 }
+
+/// `knowledge-erasure-sweep` (phase 5 section 8.5): the host's own task, reached through
+/// [`umbel_sdk::Plugin::erasure_sweep`] and never by name.
+pub(crate) fn erasure_sweep(cx: &Cx) -> Outcome {
+    redact::host_sweep(cx)
+}
