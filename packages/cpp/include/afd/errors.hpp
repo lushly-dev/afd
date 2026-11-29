@@ -136,79 +136,166 @@ struct ErrorOptions {
     std::optional<Json> details;
 };
 
-/// The shared error-code catalog in spec/error-codes.md (TypeScript `ErrorCodes`).
+/// The shared error-code catalog in spec/error-codes.md (TypeScript `ErrorCodes`), written by
+/// scripts/generate-error-codes.mjs from spec/vectors/error-codes.json.
 namespace error_codes {
+// BEGIN error codes generated (constants) by scripts/generate-error-codes.mjs
 // Validation
+/// Input failed schema or semantic validation.
 inline constexpr char VALIDATION_ERROR[] = "VALIDATION_ERROR";
+/// Input value is invalid for the operation.
 inline constexpr char INVALID_INPUT[] = "INVALID_INPUT";
+/// A required input field was omitted.
 inline constexpr char MISSING_REQUIRED_FIELD[] = "MISSING_REQUIRED_FIELD";
+/// An input value does not match its expected format.
 inline constexpr char INVALID_FORMAT[] = "INVALID_FORMAT";
+
 // Resources
+/// The requested resource was not found.
 inline constexpr char NOT_FOUND[] = "NOT_FOUND";
+/// A resource with the same identity already exists.
 inline constexpr char ALREADY_EXISTS[] = "ALREADY_EXISTS";
+/// The operation conflicts with the resource's current state.
 inline constexpr char CONFLICT[] = "CONFLICT";
-// Authorization
+
+// Application auth
+/// The caller is not authenticated.
 inline constexpr char UNAUTHORIZED[] = "UNAUTHORIZED";
+/// The authenticated caller lacks permission for the operation.
 inline constexpr char FORBIDDEN[] = "FORBIDDEN";
+/// The caller's authentication token has expired.
 inline constexpr char TOKEN_EXPIRED[] = "TOKEN_EXPIRED";
+
 // Rate limiting
+/// The caller exceeded the allowed request rate.
 inline constexpr char RATE_LIMITED[] = "RATE_LIMITED";
+/// The caller exceeded an allocated usage quota.
 inline constexpr char QUOTA_EXCEEDED[] = "QUOTA_EXCEEDED";
+
 // Network and service
+/// A downstream dependency or service is unavailable.
 inline constexpr char SERVICE_UNAVAILABLE[] = "SERVICE_UNAVAILABLE";
+/// The operation exceeded its deadline.
 inline constexpr char TIMEOUT[] = "TIMEOUT";
+/// A network connection could not be established or was lost.
 inline constexpr char CONNECTION_ERROR[] = "CONNECTION_ERROR";
+
 // Internal
+/// An unexpected internal failure occurred.
 inline constexpr char INTERNAL_ERROR[] = "INTERNAL_ERROR";
+/// The requested capability is not implemented.
 inline constexpr char NOT_IMPLEMENTED[] = "NOT_IMPLEMENTED";
+/// An unclassified error occurred.
 inline constexpr char UNKNOWN_ERROR[] = "UNKNOWN_ERROR";
+
 // Commands
+/// No registered command matches the requested name.
 inline constexpr char COMMAND_NOT_FOUND[] = "COMMAND_NOT_FOUND";
+/// Command arguments were malformed or incompatible.
 inline constexpr char INVALID_COMMAND_ARGS[] = "INVALID_COMMAND_ARGS";
+/// Command execution was cancelled before completion.
 inline constexpr char COMMAND_CANCELLED[] = "COMMAND_CANCELLED";
+/// A command handler threw or crashed instead of returning a result.
 inline constexpr char COMMAND_EXECUTION_ERROR[] = "COMMAND_EXECUTION_ERROR";
+
 // Routing and access
-inline constexpr char COMMAND_NOT_IN_CONTEXT[] = "COMMAND_NOT_IN_CONTEXT";
+/// The command exists but is not exposed to the calling interface.
 inline constexpr char COMMAND_NOT_EXPOSED[] = "COMMAND_NOT_EXPOSED";
+/// The command exists but is not available in the active context.
+inline constexpr char COMMAND_NOT_IN_CONTEXT[] = "COMMAND_NOT_IN_CONTEXT";
+/// A client's allow-list does not include the command.
 inline constexpr char COMMAND_NOT_ALLOWED[] = "COMMAND_NOT_ALLOWED";
+/// An in-process client was asked for a command it cannot call.
 inline constexpr char UNKNOWN_TOOL[] = "UNKNOWN_TOOL";
+/// A grouped tool's action matches more than one command.
 inline constexpr char AMBIGUOUS_ACTION[] = "AMBIGUOUS_ACTION";
+/// A grouped tool was called without a valid `action`.
 inline constexpr char INVALID_GROUPED_CALL[] = "INVALID_GROUPED_CALL";
-// Contexts
+
+// Contexts (spec/contexts.md)
+/// Entering or exiting a context needs a session.
 inline constexpr char SESSION_REQUIRED[] = "SESSION_REQUIRED";
+/// The requested context is not configured.
 inline constexpr char CONTEXT_NOT_FOUND[] = "CONTEXT_NOT_FOUND";
+/// The context stack is full.
 inline constexpr char CONTEXT_DEPTH_EXCEEDED[] = "CONTEXT_DEPTH_EXCEEDED";
+
 // Batch and pipeline
+/// The batch envelope is malformed or empty.
 inline constexpr char INVALID_BATCH_REQUEST[] = "INVALID_BATCH_REQUEST";
-inline constexpr char INVALID_PIPELINE_REQUEST[] = "INVALID_PIPELINE_REQUEST";
+/// The batch deadline passed before the command finished.
 inline constexpr char BATCH_TIMEOUT[] = "BATCH_TIMEOUT";
+/// A batch stopped after a failure before running the command.
 inline constexpr char COMMAND_SKIPPED[] = "COMMAND_SKIPPED";
+/// The pipeline envelope is malformed.
+inline constexpr char INVALID_PIPELINE_REQUEST[] = "INVALID_PIPELINE_REQUEST";
+/// The pipeline deadline passed.
 inline constexpr char PIPELINE_TIMEOUT[] = "PIPELINE_TIMEOUT";
+/// The request uses an option this build does not support.
 inline constexpr char UNSUPPORTED_OPTION[] = "UNSUPPORTED_OPTION";
-// Streaming
+
+// Streaming (spec/streaming.md)
+/// The caller aborted the stream.
 inline constexpr char STREAM_ABORTED[] = "STREAM_ABORTED";
+/// The stream deadline passed.
 inline constexpr char STREAM_TIMEOUT[] = "STREAM_TIMEOUT";
+/// The stream executor failed outside the command.
 inline constexpr char STREAM_ERROR[] = "STREAM_ERROR";
+/// A stream ended without a complete or error chunk.
 inline constexpr char STREAM_ENDED_UNEXPECTEDLY[] = "STREAM_ENDED_UNEXPECTEDLY";
+/// A streamed command failed without an error of its own.
 inline constexpr char COMMAND_FAILED[] = "COMMAND_FAILED";
-// Confirmations
+
+// Confirmations (spec/confirmations.md)
+/// The command declares a confirmation prompt and the call carried no accepted confirmation.
 inline constexpr char CONFIRMATION_REQUIRED[] = "CONFIRMATION_REQUIRED";
+/// The user declined or cancelled the confirmation.
 inline constexpr char CONFIRMATION_DECLINED[] = "CONFIRMATION_DECLINED";
-// Approvals
+
+// Approvals (spec/approvals.md)
+/// The command's approval policy requires a human's approval and the call carried no valid approval
+/// token.
 inline constexpr char APPROVAL_REQUIRED[] = "APPROVAL_REQUIRED";
+/// The command declares an approval policy other than `not-required` and no approval step admitted
+/// the call, so nothing ran: the registry answers it before the handler, with `details.reason`
+/// `no-approval-step` or `admission-mismatch`.
 inline constexpr char APPROVAL_UNAVAILABLE[] = "APPROVAL_UNAVAILABLE";
-// Output budgets
+
+// Output budgets (spec/output-budgets.md)
+/// A command's successful result was larger than the call's output budget
+/// (`spec/output-budgets.md`, B5): a read fails with it, a mutation keeps its result and carries it
+/// as a warning's code.
 inline constexpr char OUTPUT_BUDGET_EXCEEDED[] = "OUTPUT_BUDGET_EXCEEDED";
-// Authorization
+
+// Authorization scopes (spec/authorization.md)
+/// The caller's token lacks a scope the call needs, found after routing (`spec/authorization.md`,
+/// M6): `details.scopes` lists every missing scope. Over HTTP the same case is usually an HTTP 403
+/// before dispatch instead.
 inline constexpr char INSUFFICIENT_SCOPE[] = "INSUFFICIENT_SCOPE";
-// Tasks
+
+// Tasks (spec/tasks.md)
+/// A task was still working when the token that started it expired, so it was stopped and completes
+/// with this failure (`spec/tasks.md`): start it again with a new token. Retryable unless the
+/// command is a mutation whose handler started, which may have made its change.
 inline constexpr char TASK_TOKEN_EXPIRED[] = "TASK_TOKEN_EXPIRED";
-// App calls (`spec/app-calls.md`)
+
+// App calls (spec/app-calls.md)
+/// An app's call (the `apps` interface) to a command it may not call: the command does not exist,
+/// does not set `expose.apps`, or the registry's call grant does not grant it
+/// (`spec/app-calls.md`). One answer for every case.
 inline constexpr char CALL_NOT_GRANTED[] = "CALL_NOT_GRANTED";
-// Idempotency keys (`spec/idempotency.md`, "Errors"), sent by the registry's idempotency step
+
+// Idempotency keys (spec/idempotency.md)
+/// The idempotency key is already held for a call with another input (`spec/idempotency.md`,
+/// "Errors"), from the registry's idempotency step.
 inline constexpr char IDEMPOTENCY_KEY_REUSED[] = "IDEMPOTENCY_KEY_REUSED";
+/// An earlier call with the same idempotency key and input is still running (`spec/idempotency.md`,
+/// "Errors"), from the registry's idempotency step.
 inline constexpr char IDEMPOTENCY_IN_PROGRESS[] = "IDEMPOTENCY_IN_PROGRESS";
+/// An earlier call may have run and nobody can say whether it was applied: a client's lost answer,
+/// or the idempotency step's never-settled reservation (`spec/idempotency.md`).
 inline constexpr char OUTCOME_UNKNOWN[] = "OUTCOME_UNKNOWN";
+// END error codes generated (constants)
 } // namespace error_codes
 
 /// Reserved prefix for host-defined error codes (`spec/error-codes.md`).
@@ -222,7 +309,9 @@ struct ErrorCodeInfo {
     std::string_view profile;
 };
 
-/// The shared error-code catalog with retryability and contract profile, in catalog order.
+/// The shared error-code catalog with retryability and contract profile, in catalog order, written
+/// by scripts/generate-error-codes.mjs from spec/vectors/error-codes.json.
+// BEGIN error codes generated (catalog) by scripts/generate-error-codes.mjs
 inline constexpr std::array<ErrorCodeInfo, 53> error_code_catalog = {{
     {error_codes::VALIDATION_ERROR, false, "core"},
     {error_codes::INVALID_INPUT, false, "core"},
@@ -278,6 +367,7 @@ inline constexpr std::array<ErrorCodeInfo, 53> error_code_catalog = {{
     {error_codes::IDEMPOTENCY_IN_PROGRESS, true, "idempotency"},
     {error_codes::OUTCOME_UNKNOWN, false, "idempotency"},
 }};
+// END error codes generated (catalog)
 
 /// `{code, message}` plus any of `options`. A `recovery` that fails `Recovery::validate()` is
 /// left off the error rather than carried where every reader would drop it.

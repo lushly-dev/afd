@@ -43,7 +43,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1741](https://github.com/lushly-dev/afd/issues/1741) mcp: read-only hints from Python, Rust and C++, and a typed error in every outputSchema
 
-- [#1742](https://github.com/lushly-dev/afd/issues/1742) docs: a decision record on four hand-written implementations, a shared core or explicit tiers
+- [#1742](https://github.com/lushly-dev/afd/issues/1742) docs: a decision record on four hand-written implementations, a shared core or explicit tiers; merged in #3103, [decided](../implementation-strategy/proposal.md#the-owners-decisions) 2026-11-28 (follow-ups #3132, #3133, #3134)
 
 - [#1925](https://github.com/lushly-dev/afd/issues/1925) spec: the contract as a core and versioned profiles, in one registry; 13 profiles decided 2026-11-27 ([decisions.md](decisions.md), AR4); merged in #2929
 

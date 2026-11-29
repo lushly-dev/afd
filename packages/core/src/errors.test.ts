@@ -310,7 +310,10 @@ describe('ErrorCodes', () => {
 		};
 		expect(Object.keys(ErrorCodes)).toEqual(vector.codes.map((entry) => entry.code));
 		for (const [name, value] of Object.entries(ErrorCodes)) expect(value).toBe(name);
-		expect(ERROR_CODE_CATALOG).toEqual(vector.codes);
+		// The vector also carries each code's group and summary, which become comments.
+		expect(ERROR_CODE_CATALOG).toEqual(
+			vector.codes.map(({ code, retryable, profile }) => ({ code, retryable, profile }))
+		);
 		expect(HOST_ERROR_CODE_PREFIX).toBe(vector.hostPrefix);
 		for (const entry of vector.codes) {
 			expect(entry.code.startsWith(HOST_ERROR_CODE_PREFIX)).toBe(false);

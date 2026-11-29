@@ -22,9 +22,11 @@ export interface ErrorCodeInfo {
 
 /**
  * The shared error-code catalog with retryability and contract profile, in catalog order
- * (`spec/error-codes.md`, `spec/vectors/error-codes.json`).
+ * (`spec/error-codes.md`), written by `scripts/generate-error-codes.mjs` from
+ * `spec/vectors/error-codes.json`.
  */
 export const ERROR_CODE_CATALOG: readonly ErrorCodeInfo[] = [
+	// BEGIN error codes generated (catalog) by scripts/generate-error-codes.mjs
 	{ code: 'VALIDATION_ERROR', retryable: false, profile: 'core' },
 	{ code: 'INVALID_INPUT', retryable: false, profile: 'core' },
 	{ code: 'MISSING_REQUIRED_FIELD', retryable: false, profile: 'core' },
@@ -78,4 +80,5 @@ export const ERROR_CODE_CATALOG: readonly ErrorCodeInfo[] = [
 	{ code: 'IDEMPOTENCY_KEY_REUSED', retryable: false, profile: 'idempotency' },
 	{ code: 'IDEMPOTENCY_IN_PROGRESS', retryable: true, profile: 'idempotency' },
 	{ code: 'OUTCOME_UNKNOWN', retryable: false, profile: 'idempotency' },
+	// END error codes generated (catalog)
 ] as const;

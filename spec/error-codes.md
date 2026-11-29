@@ -15,11 +15,13 @@ The codes fall into four groups:
   `streaming`, `confirmations`, `approvals`, `output-budgets`, `authorization`, `tasks`,
   `app-calls`, `idempotency`). Together with the core catalog, these form the 53-code shared catalog in
   [`vectors/error-codes.json`](./vectors/error-codes.json). Each entry carries
-  `{ "code", "retryable", "profile" }`, where `retryable` is `true`, `false` or `"varies"` and
-  `profile` is `"core"` or one of the profile names above. Every language defines all 53 constants
-  in catalog order (`TypeScript` `ErrorCodes`, `Python` `ErrorCodes`, `Rust` `error_codes`, `C++`
-  `error_codes`) together with their metadata (`ERROR_CODE_CATALOG` / `error_code_catalog`), and
-  each language's test suite checks `code`, `retryable` and `profile` against that file.
+  `{ "code", "retryable", "profile", "group", "summary" }`, where `retryable` is `true`, `false`
+  or `"varies"`, `profile` is `"core"` or one of the profile names above, and `group` and
+  `summary` become the comments in each language. Every language defines all 53 constants in
+  catalog order (`TypeScript` `ErrorCodes`, `Python` `ErrorCodes`, `Rust` `error_codes`, `C++`
+  `error_codes`) together with their metadata (`ERROR_CODE_CATALOG` / `error_code_catalog`).
+  `scripts/generate-error-codes.mjs` writes both from that file, `pnpm check:error-codes` (in
+  `pnpm check` and before every push) fails where they differ, and each language's test suite checks `code`, `retryable` and `profile` against it.
 - **Host-defined codes (`HOST_` prefix).** Codes defined by a host running on top of AFD, using the
   reserved `HOST_` prefix (see [Host-defined error codes](#host-defined-error-codes)).
 - **Transport-specific and package codes.** Codes that belong to one transport (the HTTP layer or
@@ -413,6 +415,10 @@ does not define them.
 A new engine code joins the shared catalog when more than one language emits it, or will once a
 planned surface lands. In the same pull request:
 
-1. Add it to the table above and to `vectors/error-codes.json`.
-2. Add the constant in all four languages. Each suite's catalog test fails until it matches.
-3. Record the change in [`CHANGELOG.md`](./CHANGELOG.md). A new code is a minor contract change.
+1. Add it to the table above and to `vectors/error-codes.json`, with its group and summary, and
+   list it under its owner's `errorCodes` in [`registry.json`](./registry.json)
+   (`pnpm check:spec-registry` fails until it has exactly one owner).
+2. Run `pnpm error-codes:sync` to write the constant and catalog entry in all four languages.
+   Each suite's catalog test, and `pnpm check:error-codes`, fails until they match.
+3. Record the change for [`CHANGELOG.md`](./CHANGELOG.md) in an `afd-spec` fragment in
+   `.changeset/`, which the release writes into it. A new code is a minor contract change.

@@ -41,7 +41,11 @@ def test_error_codes_is_the_shared_catalog():
     assert [
         {"code": info.code, "retryable": info.retryable, "profile": info.profile}
         for info in ERROR_CODE_CATALOG
-    ] == entries
+    ] == [
+        # The vector also carries each code's group and summary, which become comments.
+        {"code": e["code"], "retryable": e["retryable"], "profile": e["profile"]}
+        for e in entries
+    ]
     assert data["hostPrefix"] == HOST_ERROR_CODE_PREFIX
     for entry in entries:
         assert not entry["code"].startswith(HOST_ERROR_CODE_PREFIX)

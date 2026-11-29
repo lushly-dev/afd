@@ -97,6 +97,11 @@ pre-push-checks:
     doc-scenarios:
       run: node scripts/check-doc-scenarios.mjs
 
+    # The error-code constants and catalog in all four languages match spec/vectors/error-codes.json,
+    # which scripts/generate-error-codes.mjs writes them from (#3132).
+    error-codes:
+      run: node scripts/generate-error-codes.mjs --check
+
     # Every relative Markdown link names a file that exists (#1257): moving a feature folder
     # between stages or importing files leaves links pointing nowhere.
     doc-links:
@@ -190,6 +195,11 @@ check:
     # Every tracked *.scenario.yaml under docs/ and endpoints/**/docs/ parses and validates cleanly (#2009).
     doc-scenarios:
       run: node scripts/check-doc-scenarios.mjs
+
+    # The error-code constants and catalog in all four languages match spec/vectors/error-codes.json,
+    # which scripts/generate-error-codes.mjs writes them from (#3132).
+    error-codes:
+      run: node scripts/generate-error-codes.mjs --check
 
     # Every relative Markdown link names a file that exists (#1257): moving a feature folder
     # between stages or importing files leaves links pointing nowhere.

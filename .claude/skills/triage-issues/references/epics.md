@@ -101,3 +101,9 @@ name parity sits under the parity closure epic). Children still open are either
 moved under the epic that now owns them or left unparented, and the archive names
 them, as [the features README](../../../../docs/features/README.md)
 requires.
+
+A cross-language epic, one whose feature is ported to more than one language,
+records what it cost in the pull request that closes it: run
+`node scripts/epic-cost.mjs <pr>...` on its merged pull requests, put the table
+in its `STATUS.md` under `## Cost`, and add the printed row to the
+[epic cost ledger](../../../../docs/operations/epic-costs.md).

@@ -6,7 +6,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed 2026-11-28. A decision record. The decision is the owner's; nothing here is decided and nothing is built |
+| Status | Decided 2026-11-28: the owner accepted S1, S2, S4 and S5 and rejected S3, because C++ users need the new profiles ([the owner's decisions](#the-owners-decisions)). S2 is [#3132](https://github.com/lushly-dev/afd/issues/3132), S4 [#3133](https://github.com/lushly-dev/afd/issues/3133) and S5 [#3134](https://github.com/lushly-dev/afd/issues/3134) |
 | Author | jasfalk (drafted with Claude) |
 | Issue | [#1742](https://github.com/lushly-dev/afd/issues/1742), found by the 2026-11-21 architecture review ([#1732](https://github.com/lushly-dev/afd/issues/1732); [status](../../active/architecture-review/STATUS.md), line 46) |
 | Measured at | `main` at `44c2b141b`; GitHub figures read on 2026-11-28 |
@@ -477,6 +477,23 @@ investigate it and makes no claim that it works.
 If the owner accepts any of these, each becomes its own issue. S3 would be recorded in
 [`spec/registry.md`](../../../../spec/registry.md) and the capability manifests. This record
 changes neither.
+
+## The owner's decisions
+
+Decided 2026-11-28.
+
+| # | Decision | Issue |
+| --- | --- | --- |
+| S1 | Accepted: no shared core | None needed |
+| S2 | Accepted: `scripts/generate-error-codes.mjs` writes the error-code constants and the catalog in all four languages from `spec/vectors/error-codes.json`. No generated types, no TypeSpec | [#3132](https://github.com/lushly-dev/afd/issues/3132) |
+| S3 | Rejected: C++ users need the new profiles, so every new profile is ported to all four languages. No tier rule is recorded | None |
+| S4 | Accepted: `scripts/epic-cost.mjs` measures an epic by this record's method, and the [epic cost ledger](../../../operations/epic-costs.md) holds each closed epic's figures and the gap count | [#3133](https://github.com/lushly-dev/afd/issues/3133) |
+| S5 | Accepted as a time-boxed investigation only | [#3134](https://github.com/lushly-dev/afd/issues/3134) |
+
+With S3 rejected, the 13% saving it offered is not available, and the cost of a port in C++ stays
+what the three features show. The [first item under "What would change the
+recommendation"](#what-would-change-the-recommendation) for the tier rule has happened: a named C++
+consumer needs the profiles.
 
 ## Limits of this record
 

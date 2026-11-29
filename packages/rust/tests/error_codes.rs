@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use afd::{
-    error_codes, not_found_error, rate_limit_error, timeout_error, validation_error,
-    ERROR_CODE_CATALOG, HOST_ERROR_CODE_PREFIX,
+    not_found_error, rate_limit_error, timeout_error, validation_error, ERROR_CODE_CATALOG,
+    HOST_ERROR_CODE_PREFIX,
 };
 
 #[test]
@@ -21,63 +21,10 @@ fn error_codes_match_the_shared_catalog() {
         .iter()
         .map(|entry| entry["code"].as_str().expect("string code"))
         .collect();
-    // Rust has no reflection over a module's constants, so they are listed here; a code missing
-    // from `error_codes` fails to compile, and a wrong value or order fails the comparison.
-    let catalog = [
-        error_codes::VALIDATION_ERROR,
-        error_codes::INVALID_INPUT,
-        error_codes::MISSING_REQUIRED_FIELD,
-        error_codes::INVALID_FORMAT,
-        error_codes::NOT_FOUND,
-        error_codes::ALREADY_EXISTS,
-        error_codes::CONFLICT,
-        error_codes::UNAUTHORIZED,
-        error_codes::FORBIDDEN,
-        error_codes::TOKEN_EXPIRED,
-        error_codes::RATE_LIMITED,
-        error_codes::QUOTA_EXCEEDED,
-        error_codes::SERVICE_UNAVAILABLE,
-        error_codes::TIMEOUT,
-        error_codes::CONNECTION_ERROR,
-        error_codes::INTERNAL_ERROR,
-        error_codes::NOT_IMPLEMENTED,
-        error_codes::UNKNOWN_ERROR,
-        error_codes::COMMAND_NOT_FOUND,
-        error_codes::INVALID_COMMAND_ARGS,
-        error_codes::COMMAND_CANCELLED,
-        error_codes::COMMAND_EXECUTION_ERROR,
-        error_codes::COMMAND_NOT_EXPOSED,
-        error_codes::COMMAND_NOT_IN_CONTEXT,
-        error_codes::COMMAND_NOT_ALLOWED,
-        error_codes::UNKNOWN_TOOL,
-        error_codes::AMBIGUOUS_ACTION,
-        error_codes::INVALID_GROUPED_CALL,
-        error_codes::SESSION_REQUIRED,
-        error_codes::CONTEXT_NOT_FOUND,
-        error_codes::CONTEXT_DEPTH_EXCEEDED,
-        error_codes::INVALID_BATCH_REQUEST,
-        error_codes::BATCH_TIMEOUT,
-        error_codes::COMMAND_SKIPPED,
-        error_codes::INVALID_PIPELINE_REQUEST,
-        error_codes::PIPELINE_TIMEOUT,
-        error_codes::UNSUPPORTED_OPTION,
-        error_codes::STREAM_ABORTED,
-        error_codes::STREAM_TIMEOUT,
-        error_codes::STREAM_ERROR,
-        error_codes::STREAM_ENDED_UNEXPECTEDLY,
-        error_codes::COMMAND_FAILED,
-        error_codes::CONFIRMATION_REQUIRED,
-        error_codes::CONFIRMATION_DECLINED,
-        error_codes::APPROVAL_REQUIRED,
-        error_codes::APPROVAL_UNAVAILABLE,
-        error_codes::OUTPUT_BUDGET_EXCEEDED,
-        error_codes::INSUFFICIENT_SCOPE,
-        error_codes::TASK_TOKEN_EXPIRED,
-        error_codes::CALL_NOT_GRANTED,
-        error_codes::IDEMPOTENCY_KEY_REUSED,
-        error_codes::IDEMPOTENCY_IN_PROGRESS,
-        error_codes::OUTCOME_UNKNOWN,
-    ];
+    // `scripts/generate-error-codes.mjs` writes `error_codes` and `ERROR_CODE_CATALOG` together,
+    // and every catalog entry names its constant (`error_codes::X`), so a constant missing from
+    // `error_codes` fails to compile and a wrong value or order fails this comparison.
+    let catalog: Vec<&str> = ERROR_CODE_CATALOG.iter().map(|info| info.code).collect();
     assert_eq!(catalog.as_slice(), expected_codes.as_slice());
 
     // Check every entry's `{ code, retryable, profile }`.
