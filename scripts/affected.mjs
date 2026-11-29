@@ -38,7 +38,7 @@
  * default: 1 on a loaded machine, where parallel suites time out (#3055).
  */
 import { execFileSync, execSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BASES, gitPath, resolveScope } from './affected/scope.mjs';
@@ -252,6 +252,14 @@ export function workflowTrigger(scope, trigger) {
 	};
 }
 
+/** Whether a step's `platform` restriction (string or list) includes `platform`. */
+function matchesPlatform(step, platform) {
+	if (!step.platform) return true;
+	return Array.isArray(step.platform)
+		? step.platform.includes(platform)
+		: step.platform === platform;
+}
+
 /**
  * The local suite steps a change selects, in order: a suite whose workflow's pull-request path
  * filter matches a changed file, minus the steps whose `Affected units` gate would not pass or
@@ -276,7 +284,7 @@ export function planSuites(
 		const reason = file ? `${file} changed` : scope.reason;
 		const gates = new Map();
 		for (const step of suite.steps) {
-			if (step.platform && step.platform !== platform) continue;
+			if (!matchesPlatform(step, platform)) continue;
 			if (!step.gate) {
 				plan.push({ suite, step, reason });
 				continue;
@@ -295,14 +303,45 @@ export function planSuites(
 /** What a suite leaves to remote CI on `platform`: its `remote` note plus any steps gated to another platform. */
 export function suiteRemoteOnly(suite, platform = process.platform) {
 	const skipped = suite.steps
-		.filter((step) => step.platform && step.platform !== platform)
-		.map((step) => `${step.run} (${step.platform} only)`);
+		.filter((step) => !matchesPlatform(step, platform))
+		.map((step) => {
+			const label = Array.isArray(step.platform) ? step.platform.join(', ') : step.platform;
+			return `${step.run} (${label} only)`;
+		});
 	return [suite.remote, ...skipped].filter(Boolean).join('; ');
 }
 
 // The tools verify checks for before it runs anything. `chromium` is not one: no `which` finds
 // Playwright's browser, so a missing one fails its step.
-const TOOLS = { cargo: 'cargo', cmake: 'cmake', openssl: 'openssl', uv: 'uv' };
+const TOOLS = {
+	cargo: 'cargo',
+	cmake: 'cmake',
+	initdb: 'initdb',
+	openssl: 'openssl',
+	postgres: 'postgres',
+	psql: 'psql',
+	'softhsm2-util': 'softhsm2-util',
+	uv: 'uv',
+};
+
+// Environment overrides accepted by `umbel-testkit-pg` (phase 6 step 3, D147): when set, they
+// replace PATH lookup and fail closed if the named path is not an executable regular file.
+const TOOL_OVERRIDES = {
+	initdb: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'initdb'),
+	postgres: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'postgres'),
+	psql: (env) => env.UMBEL_PG_BIN_DIR && join(env.UMBEL_PG_BIN_DIR, 'psql'),
+	'softhsm2-util': (env) => env.UMBEL_SOFTHSM2_UTIL || undefined,
+};
+
+function isExecutableFile(path, isWindows) {
+	try {
+		if (!statSync(path).isFile()) return false;
+		if (!isWindows) accessSync(path, constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 /** The tools a plan's steps need, each with the workflows that need it: a step's own, or its suite's. */
 export function plannedTools(plan) {
@@ -372,12 +411,29 @@ export function cargoWorkspaceCrates(cwd) {
 	return (metadata.packages ?? []).map((pkg) => pkg.name).sort();
 }
 
-function missingTools(plan) {
+/**
+ * Checks whether every tool a verify plan needs is available before running anything, failing
+ * closed (never skipping) when one is absent.
+ */
+export function missingTools(
+	plan,
+	{
+		env = process.env,
+		isWindows = windows,
+		which = (binary) => execFileSync(isWindows ? 'where' : 'which', [binary], { stdio: 'ignore' }),
+		executableExists = (path) => isExecutableFile(path, isWindows),
+	} = {}
+) {
 	const needed = new Map([...plannedTools(plan)].filter(([tool]) => TOOLS[tool]));
 	const missing = [];
 	for (const [tool, workflows] of needed) {
+		const override = TOOL_OVERRIDES[tool]?.(env);
+		if (override) {
+			if (!executableExists(override)) missing.push(`${tool} (for ${workflows.join(', ')})`);
+			continue;
+		}
 		try {
-			execFileSync(windows ? 'where' : 'which', [TOOLS[tool]], { stdio: 'ignore' });
+			which(TOOLS[tool]);
 		} catch {
 			missing.push(`${tool} (for ${workflows.join(', ')})`);
 		}
@@ -389,8 +445,8 @@ function missingTools(plan) {
 	];
 	if (bashWorkflows.length > 0) {
 		try {
-			if (windows) bashCommand();
-			else execFileSync('which', ['bash'], { stdio: 'ignore' });
+			if (isWindows) bashCommand();
+			else which('bash');
 		} catch {
 			missing.push(`bash (for ${bashWorkflows.join(', ')})`);
 		}

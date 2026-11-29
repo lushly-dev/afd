@@ -20,7 +20,7 @@ export const CHECK = {
 	}
 };
 
-/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string, tools?: string[], origin?: Origin }[], remote?: string }[]} */
+/** @type {{ workflow: string, tools: string[], steps: { run: string, cwd?: string, gate?: string, platform?: string | string[], tools?: string[], origin?: Origin }[], remote?: string }[]} */
 export const SUITES = [
 	{
 		"workflow": "violet.yml",
@@ -1287,12 +1287,19 @@ export const SUITES = [
 	{
 		"workflow": "umbel.yml",
 		"tools": [
-			"cargo"
+			"cargo",
+			"initdb",
+			"postgres",
+			"psql",
+			"softhsm2-util"
 		],
-		"remote": "Linux, the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily MSRV 1.97 and Windows store and clippy checks",
+		"remote": "Linux (including PostgreSQL 16, 18 and 19 backends), the per-feature and wasm32-wasip2 clippy legs, plugin isolation, and daily macOS PostgreSQL 18 + SoftHSM, MSRV 1.97 and Windows store and clippy checks",
 		"steps": [
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo fmt --all --check",
 				"origin": {
@@ -1303,6 +1310,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked --workspace --exclude umbel-store-embedded --all-targets -- -D warnings",
 				"origin": {
@@ -1313,11 +1323,17 @@ export const SUITES = [
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked --target wasm32-wasip2 -p umbel-plugin-components --features component -- -D warnings"
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo build --locked --release --target wasm32-wasip2 -p umbel-fixture-behaviors -p umbel-fixture-imports -p umbel-fixture-sockets -p umbel-fixture-future -p umbel-fixture-budget -p umbel-plugin-hello -p umbel-plugin-components --features umbel-plugin-hello/component,umbel-plugin-components/component,umbel-fixture-budget/component",
 				"origin": {
@@ -1328,6 +1344,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo build --locked -p umbel-plugin-hello --features mounted --bin hello-mcp",
 				"origin": {
@@ -1338,21 +1357,71 @@ export const SUITES = [
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
-				"run": "cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded"
+				"run": "cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg"
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo clippy --locked -p umbel-store -p umbel-store-embedded --all-targets -- -D warnings"
 			},
 			{
 				"gate": "host",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/umbel",
 				"run": "cargo test --no-fail-fast --locked -p umbel-store -p umbel-store-embedded"
 			},
 			{
+				"gate": "host",
+				"platform": [
+					"linux",
+					"darwin"
+				],
+				"tools": [
+					"cargo"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo clippy --locked -p umbel-testkit-pg --all-targets -- -D warnings",
+				"origin": {
+					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"leg": null,
+					"step": "Clippy"
+				}
+			},
+			{
+				"gate": "host",
+				"platform": [
+					"linux",
+					"darwin"
+				],
+				"tools": [
+					"cargo",
+					"initdb",
+					"postgres",
+					"psql",
+					"softhsm2-util"
+				],
+				"cwd": "endpoints/umbel",
+				"run": "cargo test --locked --no-fail-fast -p umbel-testkit-pg",
+				"origin": {
+					"job": "Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})",
+					"leg": null,
+					"step": "Test"
+				}
+			},
+			{
 				"gate": "loamos",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/loam-os",
 				"run": "cargo fmt --all --check",
 				"origin": {
@@ -1363,6 +1432,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "loamos",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/loam-os",
 				"run": "cargo clippy --locked --all-targets -- -D warnings",
 				"origin": {
@@ -1373,6 +1445,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "loamos",
+				"tools": [
+					"cargo"
+				],
 				"cwd": "endpoints/loam-os",
 				"run": "cargo test --no-fail-fast --locked",
 				"origin": {
@@ -1383,6 +1458,7 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [],
 				"run": "pnpm -F \"@lushly-dev/afd-cli...\" build",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1392,6 +1468,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1401,6 +1480,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --mode modern",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1410,6 +1492,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite confirmations --mode modern",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1419,6 +1504,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1428,6 +1516,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel --suite approvals --mode modern",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1437,6 +1528,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1446,6 +1540,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --mode modern",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1455,6 +1552,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite confirmations --mode modern",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1464,6 +1564,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite approvals",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1473,6 +1576,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "pnpm --filter @afd/example-todo test:conformance:umbel-mounted --suite approvals --mode modern",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",
@@ -1482,6 +1588,9 @@ export const SUITES = [
 			},
 			{
 				"gate": "conformance",
+				"tools": [
+					"cargo"
+				],
 				"run": "bash endpoints/umbel/tests/scripts/external-clients.sh",
 				"origin": {
 					"job": "Umbel (todo conformance, mounted run, AFD clients)",

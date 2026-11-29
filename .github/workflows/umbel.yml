@@ -176,7 +176,7 @@ jobs:
       # --no-fail-fast here and in the other test steps: one failing test binary must not hide the
       # results of the binaries after it.
       - name: Test
-        run: cargo test --locked --no-fail-fast --workspace --exclude umbel-store-embedded --exclude umbel-okf --exclude umbel-scan --exclude umbel-plugin-sources-filesystem --exclude umbel-plugin-knowledge --exclude umbel-plugin-memory --exclude umbel-plugin-context --exclude umbel-plugin-components --exclude umbel-plugin-ideas --exclude umbel-plugin-curator --exclude umbel-first-party --exclude umbel-hook
+        run: cargo test --locked --no-fail-fast --workspace --exclude umbel-store-embedded --exclude umbel-okf --exclude umbel-scan --exclude umbel-plugin-sources-filesystem --exclude umbel-plugin-knowledge --exclude umbel-plugin-memory --exclude umbel-plugin-context --exclude umbel-plugin-components --exclude umbel-plugin-ideas --exclude umbel-plugin-curator --exclude umbel-first-party --exclude umbel-hook --exclude umbel-testkit-pg
 
   loam-os:
     name: Loam OS host (fmt, clippy, test)
@@ -444,6 +444,63 @@ jobs:
       - name: Test
         run: |
           cargo test --locked --no-fail-fast -p umbel-first-party --test it -- exit_hosted:: hosted_leaks:: hosted_not_request_path::
+
+  # Phase 6 backends (D147): throwaway local PostgreSQL clusters and SoftHSM tokens, started from
+  # the installed system binaries with no container, external service or credential. Runs against
+  # PostgreSQL 16, 18 and 19 (released 2026-11-19) on Linux for every pull request and merge group,
+  # and adds Homebrew PostgreSQL 18 + SoftHSM on macOS daily and on demand. Step 3 runs only
+  # `umbel-testkit-pg`'s own suite; later phase 6 steps add `umbel-store-postgres` and the exit.
+  backends:
+    name: Umbel backends (${{ matrix.os }}, PostgreSQL ${{ matrix.pg }})
+    needs: scope
+    if: needs.scope.outputs.host == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"},{"os":"macos-latest","pg":"18"}]'
+          || '[{"os":"ubuntu-latest","pg":"16"},{"os":"ubuntu-latest","pg":"18"},{"os":"ubuntu-latest","pg":"19"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: endpoints/umbel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install PostgreSQL ${{ matrix.pg }} and SoftHSM (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg softhsm2
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "postgresql-${{ matrix.pg }}"
+          sudo systemctl stop postgresql || true
+          echo "UMBEL_PG_BIN_DIR=/usr/lib/postgresql/${{ matrix.pg }}/bin" >> "$GITHUB_ENV"
+      - name: Install PostgreSQL ${{ matrix.pg }} and SoftHSM (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 NONINTERACTIVE=1 brew install "postgresql@${{ matrix.pg }}" softhsm
+          PG_PREFIX="$(brew --prefix "postgresql@${{ matrix.pg }}")"
+          echo "UMBEL_PG_BIN_DIR=${PG_PREFIX}/bin" >> "$GITHUB_ENV"
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: endpoints/umbel
+          key: backends
+      - name: Clippy
+        run: cargo clippy --locked -p umbel-testkit-pg --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --no-fail-fast -p umbel-testkit-pg
 
   # The todo example's conformance suite against Umbel, and AFD's own clients (specification
   # section 13, exit runs 3 and 4 and the external client check).

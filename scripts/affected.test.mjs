@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, resolve } from 'node:path';
 import test from 'node:test';
@@ -13,6 +21,7 @@ import {
 	checkEnvironment,
 	gate,
 	laneGate,
+	missingTools,
 	parseArgs,
 	plannedTools,
 	planSuites,
@@ -1857,4 +1866,123 @@ test('runAffectedScript handles empty base-merge, stale-dist buildFirst without 
 		failLogs.join('\n'),
 		/pnpm-lock\.yaml changed in this merge: run pnpm install --frozen-lockfile first/
 	);
+});
+
+test('umbel.yml plans backends tests on linux and darwin and fails closed without PostgreSQL or SoftHSM (#3305)', (t) => {
+	const repoRoot = join(import.meta.dirname, '..');
+	const suite = SUITES.find((entry) => entry.workflow === 'umbel.yml');
+	assert.ok(suite, 'umbel.yml suite exists');
+	const backendsTest = suite.steps.find(
+		(step) => step.run.includes('-p umbel-testkit-pg') && step.run.startsWith('cargo test')
+	);
+	assert.ok(backendsTest, 'umbel.yml has a backends test step for umbel-testkit-pg');
+	assert.deepEqual(backendsTest.platform, ['linux', 'darwin']);
+
+	const hostScope = resolveScope({
+		root: repoRoot,
+		files: ['endpoints/umbel/testkit-pg/src/pg.rs'],
+		git: () => '',
+	});
+	for (const platform of ['linux', 'darwin']) {
+		const plan = planSuites(hostScope, { root: repoRoot, suites: [suite], platform });
+		assert.ok(
+			plan.some(
+				(entry) =>
+					entry.step.run.includes('cargo test') && entry.step.run.includes('-p umbel-testkit-pg')
+			),
+			`${platform} plans umbel-testkit-pg tests`
+		);
+		const tools = [...plannedTools(plan).keys()].sort();
+		assert.deepEqual(tools, ['cargo', 'initdb', 'postgres', 'psql', 'softhsm2-util']);
+
+		// Failing closed when any required backend binary is missing from PATH.
+		const absent = missingTools(plan, {
+			env: {},
+			isWindows: false,
+			which: (bin) => {
+				if (bin === 'cargo' || bin === 'bash') return;
+				throw new Error(`not found: ${bin}`);
+			},
+		});
+		assert.deepEqual(absent, [
+			'initdb (for umbel.yml)',
+			'postgres (for umbel.yml)',
+			'psql (for umbel.yml)',
+			'softhsm2-util (for umbel.yml)',
+		]);
+
+		// Overrides (UMBEL_PG_BIN_DIR / UMBEL_SOFTHSM2_UTIL) require executable regular files and
+		// fail closed on directories, non-executable files (such as SETUP.md) or missing paths.
+		const dir = mkdtempSync(join(tmpdir(), 'afd-pg-tools-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const util = join(dir, 'softhsm2-util');
+		for (const file of [join(dir, 'initdb'), join(dir, 'postgres'), join(dir, 'psql'), util]) {
+			writeFileSync(file, '#!/bin/sh\n');
+			chmodSync(file, 0o755);
+		}
+		assert.deepEqual(
+			missingTools(plan, {
+				env: { UMBEL_PG_BIN_DIR: dir, UMBEL_SOFTHSM2_UTIL: util },
+				isWindows: false,
+				which: (bin) => {
+					if (bin === 'cargo' || bin === 'bash') return;
+					throw new Error(`not on PATH: ${bin}`);
+				},
+			}),
+			[]
+		);
+		assert.deepEqual(
+			missingTools(plan, {
+				env: { UMBEL_PG_BIN_DIR: join(dir, 'nope'), UMBEL_SOFTHSM2_UTIL: join(dir, 'nope-util') },
+				isWindows: false,
+				which: () => {},
+			}),
+			[
+				'initdb (for umbel.yml)',
+				'postgres (for umbel.yml)',
+				'psql (for umbel.yml)',
+				'softhsm2-util (for umbel.yml)',
+			]
+		);
+		if (process.platform !== 'win32') {
+			assert.deepEqual(
+				missingTools(plan, {
+					env: { UMBEL_PG_BIN_DIR: dir, UMBEL_SOFTHSM2_UTIL: repoRoot },
+					isWindows: false,
+					which: () => {},
+				}),
+				['softhsm2-util (for umbel.yml)']
+			);
+			assert.deepEqual(
+				missingTools(plan, {
+					env: { UMBEL_PG_BIN_DIR: dir, UMBEL_SOFTHSM2_UTIL: join(repoRoot, 'SETUP.md') },
+					isWindows: false,
+					which: () => {},
+				}),
+				['softhsm2-util (for umbel.yml)']
+			);
+		}
+	}
+
+	// Windows leaves backends to remote CI until phase 7.
+	const winPlan = planSuites(hostScope, { root: repoRoot, suites: [suite], platform: 'win32' });
+	assert.equal(
+		winPlan.some((entry) => entry.step.run.includes('-p umbel-testkit-pg')),
+		false
+	);
+	assert.deepEqual([...plannedTools(winPlan).keys()], ['cargo']);
+	assert.match(suiteRemoteOnly(suite, 'win32'), /umbel-testkit-pg \(linux, darwin only\)/);
+
+	// A loam-os-only change does not require PostgreSQL or SoftHSM binaries.
+	const loamOsScope = resolveScope({
+		root: repoRoot,
+		files: ['endpoints/loam-os/src/main.rs'],
+		git: () => '',
+	});
+	const loamOsPlan = planSuites(loamOsScope, {
+		root: repoRoot,
+		suites: [suite],
+		platform: 'linux',
+	});
+	assert.deepEqual([...plannedTools(loamOsPlan).keys()], ['cargo']);
 });

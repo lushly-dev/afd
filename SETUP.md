@@ -24,6 +24,8 @@ Add these for the area you touch:
 | CMake and a C++20 compiler | CMake 3.25+; GCC 12+, Clang 16+, Apple Clang 15+ or MSVC 2022 | `packages/cpp/` | `cmake --version` |
 | Chromium | The build Playwright names; install it with `pnpm -F <package> exec playwright install chromium` | The browser suites of Specimen, FAST-AF, Violet, Loam and the Health dashboard | |
 | OpenSSL | Any recent | Loam's hosted suite and `pnpm test:hosted:local` | `openssl version` |
+| PostgreSQL | 16+ (CI tests 16, 18 and 19 on Linux; 18 on macOS) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_PG_BIN_DIR` if `initdb`, `postgres` and `psql` are keg-only / off `PATH` (Linux: `postgresql-16`/`18`/`19` from PGDG apt; macOS: `brew install postgresql@18`) | `postgres --version && initdb --version && psql --version` |
+| SoftHSM 2 | 2.6+ (Ubuntu `softhsm2`, Homebrew `softhsm`) | Umbel's `backends` suite (`endpoints/umbel/testkit-pg/`); set `UMBEL_SOFTHSM2_UTIL` / `UMBEL_SOFTHSM2_MODULE` if off default search paths | `softhsm2-util --version` |
 
 ### Windows
 
@@ -95,7 +97,7 @@ cd alfred && uv run alfred --workspace .. lint
 | Specimen | `foundations/specimen/`, `integrations/specimen-*`, `endpoints/specimen-cli/` | `pnpm test:specimen` (Chromium) |
 | FAST-AF | `foundations/fast-af/` | `pnpm test:fast-af` (Chromium), and `pnpm test:stories` after changing a component or a story (Chromium, Rust) |
 | Violet | `foundations/violet/`, `integrations/violet-afd/`, `endpoints/violet-*` | `pnpm test:violet` (Chromium) |
-| Umbel | `endpoints/umbel/` | `cargo fmt`, `cargo clippy`, the WebAssembly component builds and `cargo test --locked --workspace`; its [README](endpoints/umbel/README.md) has the commands |
+| Umbel | `endpoints/umbel/` | `cargo fmt`, `cargo clippy`, the WebAssembly component builds, `cargo test --locked --workspace` and `cargo test --locked -p umbel-testkit-pg` (PostgreSQL 16+ and SoftHSM 2 on Linux/macOS); its [README](endpoints/umbel/README.md) has the commands |
 | Loam | `endpoints/loam/` | Its browser, walk and hosted suites; the [packages README](endpoints/loam/packages/README.md) has the commands (Chromium, Rust, OpenSSL) |
 | Botcore | `endpoints/botcore/` | Its own [SETUP.md](endpoints/botcore/SETUP.md) |
 | Health | `endpoints/health/`, `endpoints/health-dashboard/` | `cd endpoints/health && uv sync --frozen --extra dev && uv run --frozen pytest -q`; `pnpm -F @lushly-dev/health-dashboard test:browser` (Chromium) |

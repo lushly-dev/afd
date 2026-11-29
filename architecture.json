@@ -451,6 +451,12 @@
 			"family": "umbel",
 			"layer": "endpoint",
 			"publicSurfaces": ["rust-library"]
+		},
+		{
+			"manifest": "endpoints/umbel/testkit-pg/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
 		}
 	],
 	"familyRules": {
@@ -496,6 +502,7 @@
 				{ "match": "umbel-todo", "sublayer": "bundle" },
 				{ "match": "umbel-hook", "sublayer": "adapter" },
 				{ "match": "umbel-testkit-idp", "sublayer": "fixture" },
+				{ "match": "umbel-testkit-pg", "sublayer": "fixture" },
 				{ "prefix": "umbel-fixture-", "sublayer": "fixture" },
 				{ "prefix": "umbel-plugin-", "sublayer": "plugin" },
 				{ "match": "umbel-store", "sublayer": "base" },

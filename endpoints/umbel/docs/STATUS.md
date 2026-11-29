@@ -198,7 +198,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 2, traits version 4 and the embedded backend certified: in progress ([#3284](https://github.com/lushly-dev/afd/issues/3284); PR 1 adds traits v4 and `umbel-store-lexical`; embedded implementation and conformance certification follow in PRs 2 and 3).
 
-  - 3, test clusters: not started.
+  - 3, test clusters: merged 2026-11-29 in [#3344](https://github.com/lushly-dev/afd/pull/3344) ([#3305](https://github.com/lushly-dev/afd/issues/3305)); see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-3).
 
   - 4a, PostgreSQL: connections, roles, migration: not started.
 
