@@ -19,6 +19,25 @@ import type {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
+/**
+ * A PNG of the page. Chromium can refuse one capture under host load with
+ * "Unable to capture screenshot" (#2817); that error alone is retried once after a short pause,
+ * and a second refusal is thrown as before.
+ */
+export async function captureScreenshot(
+	page: Pick<Page, 'screenshot'>,
+	pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+): Promise<Buffer> {
+	try {
+		return await page.screenshot({ type: 'png' });
+	} catch (error) {
+		if (!/Unable to capture screenshot/.test(String((error as Error)?.message ?? error)))
+			throw error;
+		await pause(250);
+		return page.screenshot({ type: 'png' });
+	}
+}
+
 function typedError(
 	code: string,
 	message: string,
@@ -155,7 +174,7 @@ export function createPlaywrightToolExecutor(
 	return async (tool: string, input?: Record<string, unknown>): Promise<unknown> => {
 		switch (tool) {
 			case 'screenshot': {
-				const buf = await page.screenshot({ type: 'png' });
+				const buf = await captureScreenshot(page);
 				const layout = await page.evaluate((): ViewportObservation => {
 					const vw = window.innerWidth;
 					const sw = Math.max(

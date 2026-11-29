@@ -306,3 +306,65 @@ test('missing or renamed fixed group manifests fail closed', () => {
 	assert.equal(result.status, 1);
 	assert.match(result.stderr, /Manifest identity changed/);
 });
+
+const MAJOR = '---\n"@lushly-dev/afd-core": major\n---\n\nBreak.\n';
+const consumer = (range, field = 'dependencies') =>
+	JSON.stringify({ name: 'consumer', private: true, [field]: { '@lushly-dev/afd-core': range } });
+
+test('a pending major fails a range that admits the current major only (#3089)', () => {
+	const result = run(
+		fixture({
+			'.changeset/break.md': MAJOR,
+			'integrations/consumer/package.json': consumer('workspace:^1.5.0 || ^2.0.0'),
+			'endpoints/peer/package.json': consumer('^2.0.0', 'peerDependencies'),
+		})
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(
+		result.stderr,
+		/integrations\/consumer\/package\.json dependencies has @lushly-dev\/afd-core "workspace:\^1\.5\.0 \|\| \^2\.0\.0", which the pending afd-npm major 3\.0\.0 does not satisfy/
+	);
+	assert.match(result.stderr, /Widen it to "workspace:\^1\.5\.0 \|\| \^2\.0\.0 \|\| \^3\.0\.0"/);
+	assert.match(result.stderr, /endpoints\/peer\/package\.json peerDependencies/);
+	assert.match(result.stderr, /2 version problem/);
+});
+
+test('a pending major passes ranges the version step moves or that already admit it', () => {
+	const result = run(
+		fixture({
+			'.changeset/break.md': MAJOR,
+			'integrations/a/package.json': consumer('workspace:*'),
+			'integrations/b/package.json': consumer('workspace:^'),
+			'integrations/c/package.json': consumer('workspace:^2.0.0 || ^3.0.0'),
+		})
+	);
+	assert.equal(result.status, 0, result.stderr);
+});
+
+test('without a pending major, a single-major range passes', () => {
+	const result = run(
+		fixture({
+			'.changeset/fix.md': '---\n"@lushly-dev/afd-core": minor\n---\n\nAdd.\n',
+			'integrations/consumer/package.json': consumer('workspace:^2.0.0'),
+		})
+	);
+	assert.equal(result.status, 0, result.stderr);
+});
+
+test('a pending major checks the root manifest and skips the group manifests', () => {
+	const result = run(
+		fixture({
+			'.changeset/break.md': MAJOR,
+			'package.json': consumer('workspace:^2.0.0', 'devDependencies'),
+			'packages/server/package.json': JSON.stringify({
+				name: '@lushly-dev/afd-server',
+				version: '2.0.0',
+				dependencies: { '@lushly-dev/afd-core': 'workspace:^2.0.0' },
+			}),
+		})
+	);
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(result.stderr, /package\.json devDependencies has @lushly-dev\/afd-core/);
+	assert.doesNotMatch(result.stderr, /packages\/server\/package\.json/);
+	assert.match(result.stderr, /1 version problem/);
+});
