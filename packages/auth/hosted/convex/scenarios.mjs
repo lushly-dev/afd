@@ -10,18 +10,19 @@ const EXPECTED_CAPABILITIES = [
 ];
 
 function credentials(identity) {
-	return { email: identity.email, password: identity.password, name: 'AFD hosted synthetic user' };
+	return { email: identity.email, password: identity.password };
 }
 
-async function register(page, identity, timeout) {
+/** Sign up, then open the sign-up link the backend's stub sender kept for the address. */
+async function register(page, config, identity) {
 	await boundedEvaluate(
 		page,
-		timeout,
+		config.deadlineMs,
 		'register',
 		(value) => window.afdConvex.register(value),
-		credentials(identity)
+		{ runId: config.runId, ...credentials(identity) }
 	);
-	await waitForStatus(page, 'authenticated', timeout);
+	await waitForStatus(page, 'authenticated', config.deadlineMs);
 }
 
 async function verifyPreflight(page, config, expectedPrincipal, expectedEmail) {
@@ -127,7 +128,7 @@ export async function runCredentials(browser, server, config, assertions, cleanu
 	assertions.push({ name: 'fresh-loading-to-unauthenticated', status: 'passed' });
 
 	cleanupState.primaryCreated = true;
-	await register(primary.page, config.primary, config.deadlineMs);
+	await register(primary.page, config, config.primary);
 	await verifyPreflight(primary.page, config, 'password', config.primary.email);
 	assertions.push({ name: 'password-primary-preflight', status: 'passed' });
 	let primarySnapshot = await boundedEvaluate(
@@ -254,7 +255,7 @@ export async function runCredentials(browser, server, config, assertions, cleanu
 	assertions.push({ name: 'reload-and-reconnect-continuity', status: 'passed' });
 
 	cleanupState.secondaryCreated = true;
-	await register(secondary.page, config.secondary, config.deadlineMs);
+	await register(secondary.page, config, config.secondary);
 	await verifyPreflight(secondary.page, config, 'password', config.secondary.email);
 	assertions.push({ name: 'password-secondary-preflight', status: 'passed' });
 	const crossPrincipal = await boundedEvaluate(

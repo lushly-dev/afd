@@ -50,6 +50,9 @@ playwright-report/
 # Environment
 .env
 .env.local
+# Written by `convex dev` in the hosted Convex fixture.
+packages/auth/hosted/convex/convex/_generated/
+packages/auth/hosted/convex/.convex/
 .env.*.local
 
 # Rust

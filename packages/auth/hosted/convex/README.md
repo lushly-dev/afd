@@ -16,13 +16,12 @@ From `packages/auth`, run:
 node hosted/convex/check.mjs
 ```
 
-This uses the installed Convex 1.32.0 and Convex Auth 0.0.96 SDKs to typecheck the deployable
-schema/functions and bundle the real React fixture. It checks backend module paths using the
-pinned CLI's entrypoint filters and the hosted deployment's path-name constraint. It also checks
-configuration failure,
-receipt redaction, cleanup orchestration, deadlines, and fresh unauthenticated browser startup
-with an intentionally unreachable deployment endpoint. It prints `hosted provider NOT RUN`;
-the disconnected startup check is not Convex service evidence.
+This uses the installed Convex 1.51.0 and Convex Auth 2.1.0 SDKs to typecheck the deployable
+schema, components and functions, and bundles the real React fixture. It checks backend module
+paths using the pinned CLI's entrypoint filters and the hosted deployment's path-name constraint.
+It also checks configuration failure, receipt redaction, cleanup orchestration, deadlines, and
+fresh unauthenticated browser startup with an intentionally unreachable deployment endpoint. It
+prints `hosted provider NOT RUN`; the disconnected startup check is not Convex service evidence.
 
 The hosted entrypoint is:
 
@@ -35,12 +34,37 @@ Without `--hosted` or `AFD_AUTH_HOSTED_ADAPTER`, a direct invocation exits succe
 2 and does not emit a green receipt. Setting `AFD_AUTH_HOSTED_ADAPTER=convex` is also an explicit
 request, with the same fail-closed behavior.
 
+## Convex Auth 2.x setup
+
+The backend is built on `@convex-dev/auth` 2.x. `convex/convex.config.ts` mounts the core `auth`
+component with the email (`authEmail`), password (`authPassword`) and GitHub (`authGithub`, under
+`httpPrefix: "/oauth/github"`) components; the email component brings its own rate limiter and
+batch worker. `convex/auth.ts` calls `setupConvexAuth`, `setupEmailPassword` and `setupGithub`,
+and `convex/auth.config.ts` lists `convexAuthProvider()`. Access tokens are signed with the
+deployment's own key, so there is no `JWT_PRIVATE_KEY`, `JWKS` or `SITE_URL` to set and no
+`@convex-dev/auth` CLI step. The repository holds no generated `convex/_generated` code; the
+backend reaches the components through `componentsGeneric()` (`convex/components.ts`).
+
+The app owns only its `users` table. Sessions, password hashes, verified addresses and GitHub
+accounts live in the components. The user callbacks in `convex/users.ts` (`createUser` and
+`onSignIn` for each method) apply the fixture's identity scope on every sign-in.
+
+Email and password sign-up in 2.x sends a link that must be opened before the first sign-in. The
+fixture has no inbox, so `convex/mail.ts` stands in for the Resend component's `sendEmail`: it
+keeps the message only for one of the run's Password addresses and throws for any other address,
+which rolls back the sign-up. The browser harness reads the newest link for its own address
+(`mail:latestLink`) and completes the sign-up with `useCompleteSignUpWithEmailPassword`.
+
+The run ID and suffix are the boundary of this stub inbox: anyone who knows them can read the
+run's links, and can start and finish a sign-up of their own for an unused run address. A link
+does not finish another browser's sign-up, which also takes the secret Convex Auth stored in that
+browser, and reading leaves the messages for cleanup to remove. Keep the run ID to the run, as
+0.0.x's unverified password sign-up already required.
+
 ## Disposable deployment
 
 Use a fresh Cloud development deployment in a dedicated disposable Convex project. The fixture
-pins Convex CLI `1.32.0`; this CLI does not provide the newer `convex deployment create` command.
-Create the disposable project and its development deployment in the Convex Dashboard, then use
-the pinned CLI to link and deploy this fixture. Do not select a production deployment.
+pins Convex CLI `1.51.0`. Do not select a production deployment.
 
 1. In the Convex Dashboard, create a project named for this run under the intended team, then
    create a **Development** deployment in the cloud for that project. Do not reuse a project with
@@ -48,51 +72,64 @@ the pinned CLI to link and deploy this fixture. Do not select a production deplo
 2. Open that deployment's settings and set a short expiration, recommended 24 hours. Record its
    deployment name and the dashboard-provided `.convex.cloud` and `.convex.site` URLs. The two
    URLs must have the same deployment name.
-3. From this fixture directory, configure the pinned CLI for that existing project and deploy
-   the checked-in backend:
+3. From this fixture directory, select that deployment, set the server variables below, then
+   deploy. The backend reads `AFD_AUTH_TEST_RETURN_URL` and the GitHub client variables when it
+   is deployed, so a deploy before they are set fails.
 
 ```sh
-node_modules/.bin/convex dev --once --configure existing --team <team_slug> --project <project_slug> --dev-deployment cloud --typecheck enable
-node_modules/.bin/auth --web-server-url http://127.0.0.1:<fixture-port>
+node_modules/.bin/convex deployment select <team_slug>:<project_slug>:dev
+node_modules/.bin/convex env set AFD_AUTH_TEST_RUN_ID <run id>
+# ...the other variables in the table below...
+node_modules/.bin/convex dev --once --typecheck enable
 ```
 
-The first command selects the project's cloud development deployment, writes ignored
-`.env.local` configuration, typechecks, and deploys this fixture. Confirm the deployment name it
-prints matches the name recorded from the Dashboard before continuing. If it names a different
-deployment, stop and correct the project selection before setting variables or running the
-browser test. The second command configures Convex Auth with the same fixed loopback origin used
-for the OAuth return URL. The private `package.json` in this folder establishes the CLI project
-root. The relative binary paths use this fixture's own `node_modules` (Convex 1.32.0 and Convex Auth
-0.0.96), not the newer versions `packages/auth` installs for its own tests; the local gate
-checks the pinned CLI help and SDK compatibility.
+Confirm the deployment name the CLI prints matches the name recorded from the Dashboard before
+continuing. If it names a different deployment, stop and correct the selection before running the
+browser test. The private `package.json` in this folder establishes the CLI project root. The
+relative binary paths use this fixture's own `node_modules`, and the local gate checks the pinned
+CLI help and SDK compatibility. Secrets go in the deployment's environment (the Dashboard or
+`convex env set`), never in this repository. `convex dev` writes `convex/_generated/` and
+`.env.local` here; git ignores both, and neither is committed.
 
-Use the Convex Dashboard to set secrets and fixture scope variables on this deployment; do not
-put them in this repository. The auth CLI may offer to create starter files, so review its
-proposed changes and retain this fixture's checked-in backend. Deploy the fixture again after
-setting the auth keys and environment variables.
-
-The deployment requires these nonsecret scope controls:
+The deployment requires these server variables:
 
 | Server variable | Purpose |
 | --- | --- |
 | `AFD_AUTH_TEST_RUN_ID` | Exact invocation accepted by protected fixture functions |
 | `AFD_AUTH_TEST_EMAIL_SUFFIX` | Dedicated synthetic-account suffix |
 | `AFD_AUTH_TEST_REVISION` | Revision returned by authenticated capability preflight |
-| `AFD_AUTH_TEST_RETURN_URL` | Exact loopback origin allowed after OAuth |
+| `AFD_AUTH_TEST_RETURN_URL` | Exact loopback origin allowed after OAuth, and the origin of the sign-up link |
+| `AUTH_GITHUB_CLIENT_ID` | GitHub OAuth App client ID, or a placeholder when OAuth is not run |
+| `AUTH_GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret, or a placeholder when OAuth is not run |
 
-Convex Auth also requires its normal `SITE_URL`, `JWT_PRIVATE_KEY`, and `JWKS` configuration. The
-runner never provisions a project or fabricates those values.
+The GitHub component declares its client credentials as required, so they are always set; with
+placeholders, the OAuth case stays unconfigured on the runner. The runner never provisions a
+project or fabricates these values.
 
-Password authentication is always configured. The backend rejects account creation and session
-creation unless the email contains the configured run ID and ends with the configured suffix.
+Password authentication is always configured. The backend refuses to send a sign-up link, and so
+refuses the sign-up, unless the address contains the configured run ID and ends with the
+configured suffix. It refuses a session unless the user's one verified address does too.
 Protected test functions additionally require a real authenticated principal and the exact
-server-configured run ID. The cleanup mutation exists only in this fixture, applies only to the
-current scoped principal, and removes that user's fixture records, refresh tokens, verifiers,
-sessions, verification codes, accounts, and user document in one Convex mutation.
-The same transaction records exact deleted-row counts and verifies the scoped rows are absent. A
-one-use random proof lets the browser read and consume that tombstone after its session is deleted;
-the proof is generated in the browser fixture, is restricted to the server run ID, and is never
-written to the machine receipt.
+server-configured run ID. The cleanup mutation exists only in this fixture and applies only to the
+current scoped principal. In one Convex mutation it removes that user's fixture records, revokes
+its sessions, and deletes its verified addresses, GitHub account, stored sign-up mail and users
+row. The core deletes a revoked session's refresh tokens in a scheduled job just after.
+`@convex-dev/auth` 2.1.0 has no public deletion for three rows, which stay until the deployment
+is deleted: the user's password hash, the core's record that it created the user, and any user an
+abandoned or repeated sign-up created before its address was confirmed. None of them can sign in
+once the verified address is gone. The same transaction records exact deleted-row counts and
+verifies the scoped rows it deleted are absent. A one-use random proof lets the browser read and
+consume that tombstone after its session is deleted; the proof is generated in the browser
+fixture, is restricted to the server run ID, and is never written to the machine receipt.
+
+### Local backend smoke
+
+`CONVEX_AGENT_MODE=anonymous node_modules/.bin/convex dev --once` deploys this backend to a local
+Convex backend without an account. Set the server variables above with `convex env set` first,
+using placeholder GitHub values. It shows the components install and the functions load. The
+runner requires HTTPS deployment URLs, so this is not a substitute for the hosted run, and a local
+backend is not hosted-provider evidence. Remove `.convex/`, `.env.local` and `convex/_generated/`
+afterwards.
 
 ## Runner configuration
 
@@ -124,23 +161,25 @@ This prevents a deployment URL alone from being treated as the intended fixture.
 
 ## Optional GitHub OAuth callback
 
-The checked-in backend includes the installed Auth.js GitHub provider only when both
-`AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET` are configured in the Convex deployment. Register this
+The GitHub component serves its callback under the `httpPrefix` it is mounted at. Register this
 exact provider callback:
 
 ```text
-https://<deployment>.convex.site/api/auth/callback/github
+https://<deployment>.convex.site/oauth/github/callback
 ```
 
 The callback URL is distinct from the final application return URL. The provider requests only
-`read:user user:email`. The fixture reads GitHub's authenticated-user and email-list endpoints and
-accepts exactly one verified primary email from the email-list response. It does not use the
-public profile email or fall back to an unverified address. Choose one of two identity modes:
+`read:user user:email`. Convex Auth reads GitHub's authenticated-user and email-list endpoints and
+reports `emailVerified: true` only for an address from a verified email-list entry, the primary
+one when it is verified, and otherwise another verified entry. The fixture refuses a profile
+without a verified address and never uses the public profile email, but 2.x does not say whether
+the address is the primary one. The 0.0.x fixture accepted only a verified primary address; this
+one accepts any verified address the profile reports. Choose one of two identity modes:
 
-- `run-scoped` (the default) keeps the existing rule that the verified primary email contains the
-  invocation run ID and ends with the configured suffix.
+- `run-scoped` (the default): the verified email contains the invocation run ID and ends with the
+  configured suffix.
 - `verified-github-account` allows an explicitly configured reusable account only when both the
-  stable numeric GitHub account ID and the normalized verified primary email match exactly.
+  stable numeric GitHub account ID and the normalized verified email match exactly.
   Password identities still require the invocation run ID and suffix, and the three addresses must
   remain distinct.
 
@@ -158,10 +197,11 @@ The existing Password scope variables must also be set there:
 Do not put identity values in source, receipts, or issue comments. The backend identifies a
 successful exact match as `github-verified-primary` in authenticated preflight; this reports the
 allowlist class without returning the configured ID or email. The account ID and verified email are
-both checked when the provider profile is created, when an existing account is reused, before a
-session is created, and in the AFD current-user query and protected fixture calls. A stale session
+both checked when the user is created, on every sign-in before the session is minted, and in the
+AFD current-user query and protected fixture calls, which also require the GitHub component to map
+the account back to the same user. A stale session
 whose account no longer matches deployment configuration returns no user profile. Password
-profiles reject extra identity fields and cannot link to the GitHub account by email. The exact
+and GitHub users cannot share an address, so neither can link to the other by email. The exact
 allowlist is a narrow fixture setting; it does not permit production deployments, broader OAuth
 scopes, or other GitHub identities.
 
@@ -193,8 +233,8 @@ production deployment, or broader OAuth scopes. The runner checks these values b
 fixture server, and the backend independently enforces the same identity policy after OAuth.
 
 For the supervised run, create a dedicated OAuth App in GitHub Developer Settings and register
-only the callback URL above. Copy its client ID and secret to the disposable Convex deployment's
-environment settings; do not put them in the runner or repository. Start the runner headfully and
+only the callback URL above. Set its client ID and secret as `AUTH_GITHUB_CLIENT_ID` and
+`AUTH_GITHUB_CLIENT_SECRET` on the disposable Convex deployment; do not put them in the runner or repository. Start the runner headfully and
 complete GitHub sign-in, consent, and any MFA in Chromium. Confirm the browser returns to the fixed
 loopback origin, the email shown in the app is the configured primary email, and authenticated
 preflight reports `principalKind: github-verified-primary` and

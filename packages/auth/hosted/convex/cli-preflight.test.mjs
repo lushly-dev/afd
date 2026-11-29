@@ -15,10 +15,10 @@ test('CLI dependency preflight validates the actual fixture package pin', async 
 test('CLI dependency preflight rejects a missing or altered fixture package pin', () => {
 	assert.throws(
 		() => assertPinnedConvexFixtureDependency({ dependencies: {} }),
-		/Convex fixture package.json must pin convex 1\.32\.0/
+		/Convex fixture package.json must pin convex 1\.51\.0/
 	);
 	assert.throws(
-		() => assertPinnedConvexFixtureDependency({ dependencies: { convex: '1.31.0' } }),
-		/Convex fixture package.json must pin convex 1\.32\.0/
+		() => assertPinnedConvexFixtureDependency({ dependencies: { convex: '1.50.0' } }),
+		/Convex fixture package.json must pin convex 1\.51\.0/
 	);
 });

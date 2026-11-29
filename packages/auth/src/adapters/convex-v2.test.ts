@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import type { useSignInWithEmailPassword } from '@convex-dev/auth-v2/methods/email-password/react';
-import type { useSignInWithGithub } from '@convex-dev/auth-v2/methods/github/react';
-import type { useSignInWithGoogle } from '@convex-dev/auth-v2/methods/google/react';
-import type { ConvexAuthActionsContextType } from '@convex-dev/auth-v2/react';
+import type { useSignInWithEmailPassword } from '@convex-dev/auth/methods/email-password/react';
+import type { useSignInWithGithub } from '@convex-dev/auth/methods/github/react';
+import type { useSignInWithGoogle } from '@convex-dev/auth/methods/google/react';
+import type { ConvexAuthActionsContextType } from '@convex-dev/auth/react';
 import { renderHook } from '@testing-library/react';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { AuthAdapterError } from '../errors.js';

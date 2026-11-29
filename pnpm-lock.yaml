@@ -1857,9 +1857,6 @@ importers:
 
   packages/auth:
     dependencies:
-      '@convex-dev/auth':
-        specifier: '>=0.0.95 <3'
-        version: 0.0.96(@auth/core@0.41.3)(convex@1.51.0(react@19.3.1))(react@19.3.1)
       '@lushly-dev/afd-core':
         specifier: workspace:*
         version: link:../core
@@ -1870,9 +1867,12 @@ importers:
       '@better-auth/passkey':
         specifier: 1.7.26
         version: 1.7.26(@better-auth/core@1.7.26(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.2.14)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.26(@opentelemetry/api@1.10.0)(@vitest/browser-playwright@5.1.1)(@vitest/browser@5.1.1)(@vitest/coverage-v8@5.1.1)(@vitest/ui@5.1.1)(mongodb@7.1.0)(pg@8.23.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.1))(better-call@1.4.6(zod@4.6.7))(nanostores@1.5.5)
-      '@convex-dev/auth-v2':
-        specifier: npm:@convex-dev/auth@2.1.0
-        version: '@convex-dev/auth@2.1.0(@standard-schema/spec@1.1.0)(convex@1.51.0(react@19.3.1))(hono@4.13.17)(prettier@3.10.1)(react@19.3.1)(typescript@7.0.2)(zod@4.6.7)'
+      '@convex-dev/auth':
+        specifier: 2.1.0
+        version: 2.1.0(@standard-schema/spec@1.1.0)(convex@1.51.0(react@19.3.1))(hono@4.13.17)(prettier@3.10.1)(react@19.3.1)(typescript@7.0.2)(zod@4.6.7)
+      '@convex-dev/auth-v0':
+        specifier: npm:@convex-dev/auth@0.0.96
+        version: '@convex-dev/auth@0.0.96(@auth/core@0.41.3)(convex@1.51.0(react@19.3.1))(react@19.3.1)'
       '@lushly-dev/afd-server':
         specifier: workspace:*
         version: link:../server
@@ -1921,15 +1921,12 @@ importers:
 
   packages/auth/hosted/convex:
     dependencies:
-      '@auth/core':
-        specifier: ^0.41.3
-        version: 0.41.3
       '@convex-dev/auth':
-        specifier: 0.0.96
-        version: 0.0.96(@auth/core@0.41.3)(convex@1.32.0(react@19.3.1))(react@19.3.1)
+        specifier: 2.1.0
+        version: 2.1.0(@standard-schema/spec@1.1.0)(convex@1.51.0(react@19.3.1))(hono@4.13.17)(prettier@3.10.1)(react@19.3.1)(typescript@7.0.2)(zod@4.6.7)
       convex:
-        specifier: 1.32.0
-        version: 1.32.0(react@19.3.1)
+        specifier: 1.51.0
+        version: 1.51.0(react@19.3.1)
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -5507,22 +5504,6 @@ packages:
       zod:
         optional: true
 
-  convex@1.32.0:
-    resolution: {integrity: sha512-5FlajdLpW75pdLS+/CgGH5H6yeRuA+ru50AKJEYbJpmyILUS+7fdTvsdTaQ7ZFXMv0gE8mX4S+S3AtJ94k0mfw==}
-    engines: {node: '>=18.0.0', npm: '>=7.0.0'}
-    hasBin: true
-    peerDependencies:
-      '@auth0/auth0-react': ^2.0.1
-      '@clerk/clerk-react': ^4.12.8 || ^5.0.0
-      react: ^18.0.0 || ^19.0.0-0 || ^19.0.0
-    peerDependenciesMeta:
-      '@auth0/auth0-react':
-        optional: true
-      '@clerk/clerk-react':
-        optional: true
-      react:
-        optional: true
-
   convex@1.51.0:
     resolution: {integrity: sha512-Y5gS+JmT2JBq76S3CrQDrdL/Ijs4ZRKsvz3cu5EmHf/QxW18QrHunb5j9WC6lAbWbWc/gvmqpa5lvXzLXFQVJA==}
     engines: {node: '>=22.0.0', npm: '>=7.0.0'}
@@ -8216,23 +8197,6 @@ snapshots:
 
   '@conventional-changelog/template@1.4.1': {}
 
-  '@convex-dev/auth@0.0.96(@auth/core@0.41.3)(convex@1.32.0(react@19.3.1))(react@19.3.1)':
-    dependencies:
-      '@auth/core': 0.41.3
-      '@oslojs/crypto': 1.0.1
-      '@oslojs/encoding': 1.1.0
-      convex: 1.32.0(react@19.3.1)
-      cookie: 1.1.1
-      is-network-error: 1.3.2
-      jose: 5.10.0
-      jwt-decode: 4.0.0
-      lucia: 3.2.2
-      oauth4webapi: 3.8.8
-      path-to-regexp: 6.3.0
-      server-only: 0.0.1
-    optionalDependencies:
-      react: 19.3.1
-
   '@convex-dev/auth@0.0.96(@auth/core@0.41.3)(convex@1.51.0(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@auth/core': 0.41.3
@@ -10473,17 +10437,6 @@ snapshots:
       react: 19.3.1
       typescript: 7.0.2
       zod: 4.6.7
-
-  convex@1.32.0(react@19.3.1):
-    dependencies:
-      esbuild: 0.27.0
-      prettier: 3.9.10
-      ws: 8.23.0
-    optionalDependencies:
-      react: 19.3.1
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
 
   convex@1.51.0(react@19.3.1):
     dependencies:

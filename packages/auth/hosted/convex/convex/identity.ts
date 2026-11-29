@@ -1,5 +1,6 @@
 export type OAuthIdentityMode = 'run-scoped' | 'verified-github-account';
 export type PrincipalKind = 'password' | 'github-run-scoped' | 'github-verified-primary';
+export type SignInMethod = 'emailPassword' | 'github';
 
 export interface AuthIdentityConfig {
 	runId: string;
@@ -11,10 +12,23 @@ export interface AuthIdentityConfig {
 	secondaryEmail?: string;
 }
 
-export interface AccountIdentity {
-	provider: string;
-	providerAccountId: string;
-	emailVerified?: string;
+/**
+ * What the backend knows about a signed-in user. Convex Auth 2.x keeps each
+ * method's identities in that method's component, so the facts come from the
+ * app's users row and from the components:
+ *
+ * - `verifiedEmails`: the addresses the email component holds for the user
+ *   (email and password users only).
+ * - `githubAccountUserId`: the user the GitHub component maps the row's
+ *   `githubAccountId` to (GitHub users only).
+ */
+export interface PrincipalFacts {
+	method: unknown;
+	email: unknown;
+	githubAccountId?: unknown;
+	verifiedEmails: readonly string[];
+	githubAccountUserId?: string | null;
+	userId: string;
 }
 
 export type ExpectedPrincipalIdentity =
@@ -98,68 +112,43 @@ export function loadAuthIdentityConfig(
 	};
 }
 
-export function verifiedPrimaryGitHubEmail(
-	emails: readonly { email: unknown; primary: unknown; verified: unknown }[]
-): string {
-	const candidates = emails.filter((item) => item.primary === true && item.verified === true);
-	if (candidates.length !== 1) {
-		throw new Error('GitHub verified primary email is unavailable');
+/**
+ * Whether an address may hold an email and password account in this run: it
+ * carries the run ID and suffix, and in the verified-account mode it is one of
+ * the two configured Password identities.
+ */
+export function isPasswordIdentityEmail(value: unknown, identity: AuthIdentityConfig): boolean {
+	const email = normalizeEmail(value);
+	if (!email || !isRunScopedEmail(email, identity.runId, identity.emailSuffix)) return false;
+	if (identity.oauthMode === 'verified-github-account') {
+		return email === identity.primaryEmail || email === identity.secondaryEmail;
 	}
-	const primary = candidates.at(0);
-	const email = normalizeEmail(primary?.email);
-	if (!email) throw new Error('GitHub verified primary email is invalid');
+	return true;
+}
+
+/** The email address of an email and password user: exactly one verified address, in scope. */
+export function validatePasswordIdentity(
+	verifiedEmails: readonly string[],
+	identity: AuthIdentityConfig
+): string {
+	const email = verifiedEmails.length === 1 ? normalizeEmail(verifiedEmails.at(0)) : null;
+	if (!email || !isPasswordIdentityEmail(email, identity)) {
+		throw new Error('Password identity is outside the run scope');
+	}
 	return email;
 }
 
-export function trustedGitHubUserInfo(
-	profile: { id: unknown; [key: string]: unknown },
-	emails: readonly { email: unknown; primary: unknown; verified: unknown }[]
-) {
-	const accountId = typeof profile.id === 'number' ? String(profile.id) : '';
-	if (
-		!Number.isSafeInteger(profile.id) ||
-		Number(profile.id) <= 0 ||
-		!GITHUB_ACCOUNT_ID_PATTERN.test(accountId)
-	) {
-		throw new Error('GitHub account identity is invalid');
-	}
-	const email = verifiedPrimaryGitHubEmail(emails);
-	return {
-		...profile,
-		email,
-		__afdGithubAccountId: accountId,
-		__afdVerifiedPrimaryEmail: email,
-	};
-}
-
-export function trustedGitHubAuthProfile(profile: Record<string, unknown>) {
-	const accountId = profile.__afdGithubAccountId;
-	const email = normalizeEmail(profile.__afdVerifiedPrimaryEmail);
-	if (
-		typeof accountId !== 'string' ||
-		!GITHUB_ACCOUNT_ID_PATTERN.test(accountId) ||
-		!email ||
-		normalizeEmail(profile.email) !== email
-	) {
-		throw new Error('GitHub verified primary identity is unavailable');
-	}
-	const name = typeof profile.name === 'string' ? profile.name : profile.login;
-	const image = profile.avatar_url;
-	return {
-		id: accountId,
-		githubAccountId: accountId,
-		email,
-		emailVerified: true,
-		...(typeof name === 'string' ? { name } : {}),
-		...(typeof image === 'string' ? { image } : {}),
-	};
-}
-
+/**
+ * The GitHub profile Convex Auth 2.x hands the user callbacks
+ * (`GithubProfile` from `@convex-dev/auth/methods/github/server`). `emailVerified`
+ * is true only when the address came from a verified `/user/emails` entry,
+ * the primary one when GitHub marks it verified.
+ */
 export function validateGitHubAuthProfile(
 	profile: Record<string, unknown>,
 	identity: AuthIdentityConfig
 ): { accountId: string; email: string } {
-	const accountId = profile.githubAccountId;
+	const accountId = profile.id;
 	const email = normalizeEmail(profile.email);
 	if (
 		typeof accountId !== 'string' ||
@@ -167,7 +156,7 @@ export function validateGitHubAuthProfile(
 		profile.emailVerified !== true ||
 		!email
 	) {
-		throw new Error('GitHub OAuth profile is not a verified primary identity');
+		throw new Error('GitHub OAuth profile is not a verified identity');
 	}
 	if (identity.oauthMode === 'verified-github-account') {
 		if (accountId !== identity.githubAccountId || email !== identity.githubEmail) {
@@ -179,25 +168,40 @@ export function validateGitHubAuthProfile(
 	return { accountId, email };
 }
 
-export function validatePasswordAuthProfile(
-	profile: Record<string, unknown>,
+export function classifyAuthPrincipal(
+	facts: PrincipalFacts,
 	identity: AuthIdentityConfig
-): { email: string; name?: string } {
-	if (Object.keys(profile).some((key) => key !== 'email' && key !== 'name')) {
-		throw new Error('Password profile contains unsupported identity fields');
+): PrincipalKind | null {
+	const email = normalizeEmail(facts.email);
+	if (!email) return null;
+
+	if (facts.method === 'emailPassword') {
+		if (facts.githubAccountId !== undefined || facts.verifiedEmails.length !== 1) return null;
+		if (normalizeEmail(facts.verifiedEmails.at(0)) !== email) return null;
+		return isPasswordIdentityEmail(email, identity) ? 'password' : null;
 	}
-	const email = normalizeEmail(profile.email);
-	if (!email || !isRunScopedEmail(email, identity.runId, identity.emailSuffix)) {
-		throw new Error('Password identity is outside the run scope');
+
+	if (facts.method === 'github') {
+		const accountId = facts.githubAccountId;
+		if (
+			typeof accountId !== 'string' ||
+			!GITHUB_ACCOUNT_ID_PATTERN.test(accountId) ||
+			facts.verifiedEmails.length !== 0 ||
+			facts.githubAccountUserId !== facts.userId
+		) {
+			return null;
+		}
+		if (identity.oauthMode === 'verified-github-account') {
+			return email === identity.githubEmail && accountId === identity.githubAccountId
+				? 'github-verified-primary'
+				: null;
+		}
+		return isRunScopedEmail(email, identity.runId, identity.emailSuffix)
+			? 'github-run-scoped'
+			: null;
 	}
-	if (
-		identity.oauthMode === 'verified-github-account' &&
-		email !== identity.primaryEmail &&
-		email !== identity.secondaryEmail
-	) {
-		throw new Error('Password identity is outside the two configured fixture accounts');
-	}
-	return { email, ...(typeof profile.name === 'string' ? { name: profile.name } : {}) };
+
+	return null;
 }
 
 export function preflightIdentityMatches(
@@ -205,12 +209,12 @@ export function preflightIdentityMatches(
 		expected,
 		actualEmail,
 		actualPrincipalKind,
-		accounts,
+		githubAccountId,
 	}: {
 		expected: ExpectedPrincipalIdentity;
 		actualEmail: unknown;
 		actualPrincipalKind: PrincipalKind;
-		accounts: readonly AccountIdentity[];
+		githubAccountId?: unknown;
 	},
 	identity: AuthIdentityConfig
 ): boolean {
@@ -222,29 +226,19 @@ export function preflightIdentityMatches(
 	) {
 		return false;
 	}
-	if (actualPrincipalKind === 'password') {
-		if (identity.oauthMode === 'verified-github-account') {
-			return email === identity.primaryEmail || email === identity.secondaryEmail;
-		}
-		return isRunScopedEmail(email, identity.runId, identity.emailSuffix);
-	}
-	const account = accounts.at(0);
-	if (!account || accounts.length !== 1 || account.provider !== 'github') return false;
+	if (actualPrincipalKind === 'password') return isPasswordIdentityEmail(email, identity);
 	if (actualPrincipalKind === 'github-run-scoped') {
 		return (
-			expected.principalKind === 'github-run-scoped' &&
 			identity.oauthMode === 'run-scoped' &&
-			isRunScopedEmail(email, identity.runId, identity.emailSuffix) &&
-			normalizeEmail(account.emailVerified) === email
+			isRunScopedEmail(email, identity.runId, identity.emailSuffix)
 		);
 	}
 	return (
 		expected.principalKind === 'github-verified-primary' &&
 		identity.oauthMode === 'verified-github-account' &&
 		expected.githubAccountId === identity.githubAccountId &&
-		email === identity.githubEmail &&
-		account.providerAccountId === identity.githubAccountId &&
-		normalizeEmail(account.emailVerified) === email
+		githubAccountId === identity.githubAccountId &&
+		email === identity.githubEmail
 	);
 }
 
@@ -253,70 +247,4 @@ export function hasForeignRunRecords(
 	runId: string
 ): boolean {
 	return records.some((record) => record.runId !== runId);
-}
-
-export function canReuseExistingAccount(
-	accounts: readonly AccountIdentity[],
-	provider: 'password' | 'github',
-	providerAccountId: string
-): boolean {
-	const account = accounts.at(0);
-	return (
-		accounts.length === 1 &&
-		account !== undefined &&
-		account.provider === provider &&
-		account.providerAccountId === providerAccountId
-	);
-}
-
-export function canCreateOrReuseAccount(
-	existingUserId: string | null,
-	accounts: readonly AccountIdentity[],
-	provider: 'password' | 'github',
-	providerAccountId: string
-): boolean {
-	if (existingUserId === null) return accounts.length === 0;
-	return canReuseExistingAccount(accounts, provider, providerAccountId);
-}
-
-export function classifyAuthPrincipal(
-	value: {
-		email: unknown;
-		accounts: readonly AccountIdentity[];
-	},
-	identity: AuthIdentityConfig
-): PrincipalKind | null {
-	const email = normalizeEmail(value.email);
-	if (!email || value.accounts.length === 0) return null;
-
-	const githubAccounts = value.accounts.filter((account) => account.provider === 'github');
-	if (githubAccounts.length > 0) {
-		const account = githubAccounts.at(0);
-		if (value.accounts.length !== 1 || githubAccounts.length !== 1 || !account) return null;
-		if (normalizeEmail(account.emailVerified) !== email) return null;
-		if (identity.oauthMode === 'verified-github-account') {
-			return email === identity.githubEmail &&
-				account.providerAccountId === identity.githubAccountId
-				? 'github-verified-primary'
-				: null;
-		}
-		return isRunScopedEmail(email, identity.runId, identity.emailSuffix)
-			? 'github-run-scoped'
-			: null;
-	}
-
-	const passwordAccount = value.accounts.at(0);
-	if (
-		value.accounts.length !== 1 ||
-		!passwordAccount ||
-		passwordAccount.provider !== 'password' ||
-		passwordAccount.providerAccountId !== email ||
-		!isRunScopedEmail(email, identity.runId, identity.emailSuffix) ||
-		(identity.oauthMode === 'verified-github-account' &&
-			email !== identity.primaryEmail &&
-			email !== identity.secondaryEmail)
-	) {
-		return null;
-	}
-	return 'password';
 }

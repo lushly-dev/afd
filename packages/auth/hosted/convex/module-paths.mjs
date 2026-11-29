@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { extname, join, relative, resolve, sep } from 'node:path';
 
-// Keep entrypoint discovery aligned with Convex 1.32.0's
+// Keep entrypoint discovery aligned with Convex 1.51.0's
 // packages/auth/hosted/convex/node_modules/convex/src/bundler/index.ts.
 const entryPointExtensions = new Set([
 	'.js',

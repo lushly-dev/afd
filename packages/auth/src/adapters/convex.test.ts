@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { ConvexAuthActionsContext } from '@convex-dev/auth/react';
+import type { ConvexAuthActionsContext } from '@convex-dev/auth-v0/react';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { AuthSessionState, User } from '../types.js';

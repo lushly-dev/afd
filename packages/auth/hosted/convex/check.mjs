@@ -136,18 +136,17 @@ try {
 	await run(process.execPath, [
 		'--experimental-strip-types',
 		'--test',
-		join(fixtureDir, 'convex', 'oauth_user.test.mjs'),
+		join(fixtureDir, 'convex', 'fixture_mail.test.mjs'),
+	]);
+	await run(process.execPath, [
+		'--experimental-strip-types',
+		'--test',
+		join(fixtureDir, 'convex', 'user_callbacks.test.mjs'),
 	]);
 	const cliPreflightDir = join(outputDir, 'convex-cli-preflight');
 	await verifyConvexDependencyPreflight(cliPreflightDir);
 	await run(
 		join(fixtureDir, 'node_modules', '.bin', 'convex'),
-		['--help'],
-		cliPreflightDir,
-		'ignore'
-	);
-	await run(
-		join(fixtureDir, 'node_modules', '.bin', 'auth'),
 		['--help'],
 		cliPreflightDir,
 		'ignore'

@@ -33,12 +33,9 @@ updates:
       - dependency-name: '@types/chai'
         update-types:
           - version-update:semver-major
-      # The hosted Convex fixture pins 0.0.96, and moving it to 2.x is a rebuild on 2.x's
-      # server setup and the Convex component, not a bump (#3006). The adapter's 2.x types
-      # are checked through the `@convex-dev/auth-v2` alias. Lift this with the fixture.
-      - dependency-name: '@convex-dev/auth'
-        update-types:
-          - version-update:semver-major
+      # packages/auth's `@convex-dev/auth-v0` alias holds the 0.0.x line the adapter still
+      # supports until the next AFD major drops it (#3006). `@convex-dev/auth` itself moves.
+      - dependency-name: '@convex-dev/auth-v0'
     groups:
       # fast-element's @playwright/test and every other unit's playwright move in one
       # update, so the lockfile never resolves two playwright copies (#600).

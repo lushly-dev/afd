@@ -90,7 +90,7 @@ test('Convex cloud and site URLs must be canonical origins for the same deployme
 const completeOAuth = {
 	...complete,
 	AFD_AUTH_HOSTED_PROVIDER_ID: 'github',
-	AFD_AUTH_HOSTED_PROVIDER_CALLBACK_URL: 'https://example.convex.site/api/auth/callback/github',
+	AFD_AUTH_HOSTED_PROVIDER_CALLBACK_URL: 'https://example.convex.site/oauth/github/callback',
 	AFD_AUTH_HOSTED_RETURN_URL: 'http://127.0.0.1:4173',
 	AFD_AUTH_HOSTED_OAUTH_EMAIL: 'run-12345678-oauth@example.test',
 	AFD_AUTH_HOSTED_OAUTH_HEADFUL: 'true',

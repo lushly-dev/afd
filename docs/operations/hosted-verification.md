@@ -8,7 +8,9 @@ workspace builds. Recorded package versions are manifest metadata and do not
 prove registry installation. Verify published artifacts in separate fresh consumers.
 
 The next execution is planned in [the hosted verification round](hosted-verification-round.md),
-including proposed services, local preparation, cost controls and closure gates.
+including proposed services, local preparation, cost controls and closure gates. The Convex
+fixture has since moved to `@convex-dev/auth` 2.x, so its callback and setup are in
+[its README](../../packages/auth/hosted/convex/README.md), not the round's table.
 The repeatable package and dependency update process is
 [below](#updating-sdks-and-dependencies); releases follow
 [the release skill](../../.claude/skills/cut-release/SKILL.md).
@@ -74,7 +76,7 @@ readbacks remain required during the hosted round.
 | Fixture | Local evidence | Still requires hosted execution |
 |---|---|---|
 | [Better Auth](../../packages/auth/hosted/better-auth/README.md) | Actual provider, local test OAuth callback, browser cookies and persistent-provider lifecycle | Deployment HTTPS/callback configuration, selected external identity provider, infrastructure restart and external grant/account cleanup |
-| [Convex](../../packages/auth/hosted/convex/README.md) | Installed SDK frontend/backend type checks, browser bundle and runner contract checks | Real deployed functions, authentication hooks/query behavior, credentials/OAuth, continuity and protected-read isolation |
+| [Convex](../../packages/auth/hosted/convex/README.md) | Installed Convex Auth 2.x SDK frontend/backend type checks, browser bundle and runner contract checks; optionally a deploy to an anonymous local backend | Real deployed functions, authentication hooks/query behavior, credentials/OAuth, continuity and protected-read isolation |
 | [Durable REST](../../packages/local-db/hosted/README.md) | Actual HttpAdapter and ViewStateRegistry over SQLite, separate write/read processes and application restart | Hosted routes/storage/authentication, deployment restart and unavailable/recovery receipts |
 
 A local test OAuth provider proves the callback integration, not a selected

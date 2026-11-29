@@ -181,7 +181,7 @@ export function loadConfig(env = process.env, { explicit = false } = {}) {
 			'provider callback URL'
 		);
 		const expectedCallback = parseUrl(
-			`/api/auth/callback/${providerId}`,
+			`/oauth/${providerId}/callback`,
 			'expected provider callback URL',
 			siteUrl
 		);
