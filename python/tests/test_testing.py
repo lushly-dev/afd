@@ -637,3 +637,50 @@ class TestIsolatedRegistryFixture:
         isolated_registry.register(definition)
 
         assert isolated_registry.has("isolated-test")
+
+
+class TestLazyFixtureExports:
+    """Tests for lazy fixture discovery via __dir__ and pytest_plugins (#3177)."""
+
+    def test_dir_lists_lazy_fixtures_without_importing_pytest(self):
+        import subprocess
+        import sys
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.modules['pytest'] = None; import afd.testing; "
+                "names = dir(afd.testing); "
+                "expected = {'command_context', 'isolated_registry', 'mock_server'}; "
+                "assert expected.issubset(names), f'missing: {expected - set(names)}'; "
+                "assert names == sorted(set(names)); "
+                "assert 'afd.testing.fixtures' not in sys.modules",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+    def test_pytest_plugins_discovers_lazy_fixtures(self, tmp_path):
+        import subprocess
+        import sys
+
+        (tmp_path / "conftest.py").write_text(
+            'pytest_plugins = ["afd.testing"]\n', encoding="utf-8"
+        )
+        (tmp_path / "test_plugin_discovery.py").write_text(
+            "def test_all_three(command_context, isolated_registry, mock_server):\n"
+            "    assert command_context is not None\n"
+            "    assert len(isolated_registry.list()) == 0\n"
+            "    assert mock_server.list_commands() == []\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"

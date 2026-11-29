@@ -9,9 +9,11 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "detail/exceptions.hpp"
 #include <doctest.h>
 
 namespace contract_advertisement_test {

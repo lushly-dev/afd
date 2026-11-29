@@ -542,6 +542,222 @@ class HealthFixture(unittest.TestCase):
         self.assertEqual(statuses["sample-project", "lefthook_configured"], "error")
         self.assertTrue(all(report["summary"][status] for status in STATUSES))
 
+    def test_coverage_thresholds_counts_coverage_ratchets_in_monorepo(self):
+        self.write(
+            "packages/alpha/vitest.config.ts",
+            "export default { test: { coverage: { thresholds: { lines: 80 } } } };\n",
+        )
+        self.write("packages/beta/vitest.config.ts", "export default { test: {} };\n")
+        self.write(
+            "scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": "packages/beta",
+                            "groups": [
+                                {"name": "beta", "paths": ["src/**"], "floors": {"lines": 80}}
+                            ],
+                        }
+                    ]
+                }
+            ),
+        )
+        result = self.run_check("coverage_thresholds")
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["evidence"]["metric"], "2/2")
+        self.assertIn("scripts/policy/coverage-ratchets.json", result["evidence"]["paths"])
+        self.assertIn("scripts/policy/coverage-ratchets.json", result["message"])
+        self.assertNotIn("base", result["evidence"])
+
+    def test_coverage_thresholds_matches_single_unit_via_repository_root_ratchets(self):
+        self.write("packages/core/vitest.config.ts", "export default { test: {} };\n")
+        self.write("packages/other/vitest.config.ts", "export default { test: {} };\n")
+        self.write(
+            "scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": "packages/core",
+                            "groups": [
+                                {"name": "core", "paths": ["src/**"], "floors": {"lines": 80}}
+                            ],
+                        }
+                    ]
+                }
+            ),
+        )
+        core_with_root = Target("core", self.repo / "packages/core", "typescript", self.repo)
+        core_no_root = Target("core-plain", self.repo / "packages/core", "typescript")
+        other_with_root = Target("other", self.repo / "packages/other", "typescript", self.repo)
+        report = audit(
+            (core_with_root, core_no_root, other_with_root), Policy(("coverage_thresholds",))
+        )
+        outcomes = {o["target"]: o for o in report["outcomes"]}
+
+        self.assertEqual(outcomes["core"]["status"], "passed")
+        self.assertEqual(outcomes["core"]["evidence"]["base"], "repository_root")
+        self.assertEqual(
+            outcomes["core"]["evidence"]["paths"], ["scripts/policy/coverage-ratchets.json"]
+        )
+        self.assertIn("scripts/policy/coverage-ratchets.json", outcomes["core"]["message"])
+
+        # Without repository_root, Health never reads above the selected target.
+        self.assertEqual(outcomes["core-plain"]["status"], "failed")
+        # An unlisted sibling unit must not pass just because another unit is in ratchets,
+        # and its evidence records the repository-root ratchets config that was inspected.
+        self.assertEqual(outcomes["other"]["status"], "failed")
+        self.assertEqual(outcomes["other"]["evidence"]["base"], "repository_root")
+        self.assertIn(
+            "scripts/policy/coverage-ratchets.json", outcomes["other"]["evidence"]["paths"]
+        )
+
+    def test_coverage_thresholds_nested_monorepo_and_edge_cases(self):
+        # Nested monorepo target whose packages are split between its own and ancestor ratchets.
+        self.write("sub/packages/a/vitest.config.ts", "export default { test: {} };\n")
+        self.write("sub/packages/b/vitest.config.ts", "export default { test: {} };\n")
+        self.write(
+            "sub/scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": "packages/a",
+                            "groups": [{"name": "a", "paths": ["src/**"], "floors": {"lines": 80}}],
+                        }
+                    ]
+                }
+            ),
+        )
+        self.write(
+            "scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": "sub/packages/b",
+                            "groups": [{"name": "b", "paths": ["src/**"], "floors": {"lines": 80}}],
+                        }
+                    ]
+                }
+            ),
+        )
+        nested = Target("sub", self.repo / "sub", "typescript", self.repo)
+        nested_outcome = audit((nested,), Policy(("coverage_thresholds",)))["outcomes"][0]
+        self.assertEqual(nested_outcome["status"], "passed")
+        self.assertEqual(nested_outcome["evidence"]["metric"], "2/2")
+        self.assertEqual(nested_outcome["evidence"]["base"], "repository_root")
+        self.assertEqual(
+            nested_outcome["evidence"]["paths"],
+            [
+                "sub/packages/*/vitest.config.ts",
+                "sub/scripts/policy/coverage-ratchets.json",
+                "scripts/policy/coverage-ratchets.json",
+            ],
+        )
+        self.assertIn("sub/scripts/policy/coverage-ratchets.json", nested_outcome["message"])
+        self.assertIn("scripts/policy/coverage-ratchets.json", nested_outcome["message"])
+
+        # A self-gated vitest.config.ts still passes even if an ancestor ratchets file is broken.
+        self.write(
+            "packages/selfgated/vitest.config.ts",
+            "export default { test: { coverage: { thresholds: { lines: 80 } } } };\n",
+        )
+        self.write("scripts/policy/coverage-ratchets.json", "{broken")
+        self_gated = Target("selfgated", self.repo / "packages/selfgated", "typescript", self.repo)
+        self.assertEqual(
+            audit((self_gated,), Policy(("coverage_thresholds",)))["outcomes"][0]["status"],
+            "passed",
+        )
+
+        # A Python target with repository_root is unaffected by an escaping root ratchets symlink.
+        outside = self.root / "outside-py-ratchets.json"
+        outside.write_text('{"units": []}')
+        (self.repo / "scripts/policy/coverage-ratchets.json").unlink()
+        (self.repo / "scripts/policy/coverage-ratchets.json").symlink_to(outside)
+        self.write("py-unit/botcore.toml", "coverage_threshold = 80\n")
+        py_unit = Target("py-unit", self.repo / "py-unit", "python", self.repo)
+        self.assertEqual(
+            audit((py_unit,), Policy(("coverage_thresholds",)))["outcomes"][0]["status"], "passed"
+        )
+
+    def test_coverage_thresholds_own_ratchets_requires_existing_ts_unit(self):
+        self.write(
+            "scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": "packages/ghost",
+                            "groups": [{"name": "g", "paths": ["src/**"], "floors": {"lines": 80}}],
+                        }
+                    ]
+                }
+            ),
+        )
+        self.assertEqual(self.run_check("coverage_thresholds")["status"], "failed")
+        self.write("packages/ghost/package.json", '{"name": "ghost"}\n')
+        result = self.run_check("coverage_thresholds")
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["evidence"]["metric"], "1")
+
+    def test_coverage_thresholds_ratchets_rejects_zero_floors_bad_json_and_escaping_link(self):
+        self.write("packages/core/vitest.config.ts", "export default { test: {} };\n")
+        self.write(
+            "scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": "packages/core",
+                            "groups": [
+                                {"name": "core", "paths": ["src/**"], "floors": {"lines": 0}}
+                            ],
+                        }
+                    ]
+                }
+            ),
+        )
+        unit = Target("core", self.repo / "packages/core", "typescript", self.repo)
+        self.assertEqual(
+            audit((unit,), Policy(("coverage_thresholds",)))["outcomes"][0]["status"], "failed"
+        )
+
+        self.write("scripts/policy/coverage-ratchets.json", "{broken")
+        errored = audit((unit,), Policy(("coverage_thresholds",)))["outcomes"][0]
+        self.assertEqual(errored["status"], "error")
+        self.assertEqual(errored["evidence"]["error_type"], "JSONDecodeError")
+
+        outside = self.root / "outside-ratchets.json"
+        outside.write_text('{"units": []}')
+        (self.repo / "scripts/policy/coverage-ratchets.json").unlink()
+        (self.repo / "scripts/policy/coverage-ratchets.json").symlink_to(outside)
+        escaped = audit((unit,), Policy(("coverage_thresholds",)))["outcomes"][0]
+        self.assertEqual(escaped["status"], "unavailable")
+
+    def test_coverage_thresholds_accepts_unit_own_ratchets_config(self):
+        self.write("vitest.config.ts", "export default { test: {} };\n")
+        self.write(
+            "scripts/policy/coverage-ratchets.json",
+            json.dumps(
+                {
+                    "units": [
+                        {
+                            "path": ".",
+                            "groups": [
+                                {"name": "root", "paths": ["src/**"], "floors": {"lines": 85}}
+                            ],
+                        }
+                    ]
+                }
+            ),
+        )
+        result = self.run_check("coverage_thresholds")
+        self.assertEqual(result["status"], "passed")
+        self.assertIn("scripts/policy/coverage-ratchets.json", result["evidence"]["paths"])
+        self.assertIn("scripts/policy/coverage-ratchets.json", result["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

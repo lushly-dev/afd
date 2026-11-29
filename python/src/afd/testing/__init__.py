@@ -261,3 +261,8 @@ def __getattr__(name: str) -> object:
 
         return getattr(fixtures, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    """Expose lazy pytest fixtures to ``dir()`` and ``pytest_plugins`` discovery."""
+    return sorted(set(globals()) | _FIXTURE_EXPORTS)

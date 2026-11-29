@@ -117,10 +117,21 @@ describe('the copilot named by the deployment (step 2)', () => {
 			data: { sessions: Array<{ id: string; provider: string }> };
 		};
 		expect(sessions.data.sessions[0]?.provider).toBe('scripted');
-		const got = (await kernelCall(page, 'copilot-session-get', {
-			session: sessions.data.sessions[0]?.id,
-		})) as { data: { turns: Array<{ state: string; reply: string }> } };
-		expect(got.data.turns[0]).toMatchObject({ state: 'done', reply: 'No script' });
+		const sessionId = sessions.data.sessions[0]?.id;
+		let turn: { state: string; reply: string } | undefined;
+		await expect
+			.poll(
+				async () => {
+					const got = (await kernelCall(page, 'copilot-session-get', {
+						session: sessionId,
+					})) as { data: { turns: Array<{ state: string; reply: string }> } };
+					turn = got.data.turns[0];
+					return Boolean(turn && turn.state !== 'running');
+				},
+				{ timeout: 15_000 }
+			)
+			.toBe(true);
+		expect(turn).toMatchObject({ state: 'done', reply: 'No script' });
 		expect(opened.violations).toEqual([]);
 		expect(opened.errors).toEqual([]);
 		await opened.context.close();
