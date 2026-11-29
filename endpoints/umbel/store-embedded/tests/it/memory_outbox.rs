@@ -14,7 +14,7 @@ use std::sync::Arc;
 use support::{child_options, restore_memory};
 use umbel_store::conformance::samples;
 use umbel_store::memory::{DAY_MS, Erase, EraseOutcome, Forget, Retention, Sweep, erase_plan};
-use umbel_store::outbox::{ErasureNotice, ErasureOutbox};
+use umbel_store::outbox::ErasureNotice;
 use umbel_store::{ForgetSelector, MemoryStore};
 use umbel_store_embedded::SqliteMemoryStore;
 

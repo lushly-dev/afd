@@ -2,7 +2,7 @@
 //! of `.managed.json` coordinated across handles and processes (#1463).
 //!
 //! tantivy records each new segment file in `.managed.json` as soon as the file is opened, which
-//! happens while documents are being added, before the commit and outside [`super::MetaGuard`].
+//! happens while documents are being added, before the commit and outside [`super::WindowsMetaLock`].
 //! It replaces the file by renaming a new copy over it, and on Windows that rename fails ("access
 //! denied") while another handle has the file open, as opening the index in another process does.
 //! So a replacement holds a lock on `.umbel-managed.lock` alone and a read shares it. Each hold

@@ -3,6 +3,7 @@
 //! applied revision, and a commit records the revision atomically with the staged changes.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use tantivy::schema::Schema;
 use tantivy::tokenizer::TokenizerManager;
@@ -10,7 +11,7 @@ use tantivy::{Index, IndexWriter, TantivyDocument, Term};
 use umbel_store::{DocId, IndexChunk, IndexWriterSession, Rev, StoreError};
 
 use super::schema::{self, Fields, MAX_CHUNKS_PER_DOCUMENT};
-use super::{MetaGuard, map_tantivy, read_applied};
+use super::{MetaLock, map_tantivy, read_applied};
 
 /// One exclusive writer on the space's index.
 pub(crate) struct Session {
@@ -22,7 +23,7 @@ pub(crate) struct Session {
     /// The revision the index reflects, read under the lock and moved by this session's commit.
     applied: Rev,
     /// Keeps readers of `meta.json` apart from the commit that replaces it.
-    meta: MetaGuard,
+    meta: Arc<dyn MetaLock>,
 }
 
 impl Session {
@@ -31,7 +32,7 @@ impl Session {
         index: &Index,
         writer: IndexWriter<TantivyDocument>,
         fields: Fields,
-        meta: MetaGuard,
+        meta: Arc<dyn MetaLock>,
     ) -> Result<Self, StoreError> {
         let applied = {
             let _meta = meta.reading()?;
@@ -108,7 +109,7 @@ impl IndexWriterSession for Session {
         }
         let payload =
             serde_json::json!({ "applied": applied, "schema": schema::SCHEMA_VERSION }).to_string();
-        let meta = self.meta.clone();
+        let meta = Arc::clone(&self.meta);
         let writer = self.open()?;
         // Preparing flushes the last segment (recorded in `.managed.json` under its own lock, in
         // `directory`), and the commit and the merges waited for below replace `meta.json`.

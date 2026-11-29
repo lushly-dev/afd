@@ -130,6 +130,18 @@ pub mod codes {
     pub const MEMORY_QUERY_TOO_BROAD: &str = "MEMORY_QUERY_TOO_BROAD";
     /// The memory key file is never part of a `store-backup` copy (a warning).
     pub const MEMORY_KEYS_NOT_BACKED_UP: &str = "MEMORY_KEYS_NOT_BACKED_UP";
+    /// A write, forget or erase during a move's freeze (phase 6 section 7.4).
+    pub const SPACE_MOVING: &str = "SPACE_MOVING";
+    /// A retired source space after a move (phase 6 section 7.4).
+    pub const SPACE_MOVED: &str = "SPACE_MOVED";
+    /// The backend's schema is newer than this build serves (phase 6 section 4.10).
+    pub const STORE_SCHEMA_TOO_NEW: &str = "STORE_SCHEMA_TOO_NEW";
+    /// The backend's schema is older than this build requires (phase 6 section 4.10).
+    pub const STORE_SCHEMA_OUTDATED: &str = "STORE_SCHEMA_OUTDATED";
+    /// A row's epoch key is destroyed or absent (phase 6 section 7.4).
+    pub const KEYRING_EPOCH_MISSING: &str = "KEYRING_EPOCH_MISSING";
+    /// An epoch destruction refused because rows still reference it (phase 6 section 7.4).
+    pub const KEYRING_EPOCH_IN_USE: &str = "KEYRING_EPOCH_IN_USE";
 }
 
 /// The record lane's codes and their messages (the records host specification, section 13). No
@@ -232,7 +244,65 @@ pub(crate) fn host_error(error: StoreError) -> umbel_sdk::HostError {
         other @ StoreError::RecordQuotaExceeded { .. } => {
             HostError::Invalid(format!("{}: {other}", records::RECORD_QUOTA_EXCEEDED))
         }
+        StoreError::Frozen => HostError::Busy(format!(
+            "{}: the space is frozen for a move",
+            codes::SPACE_MOVING
+        )),
+        // Section 7.3/7.4: backend names and epochs are operator-only; never leak `to` or `epoch`
+        // to plugins through `HostError`.
+        StoreError::Retired { .. } => HostError::Io(format!(
+            "{}: the space has moved and this store is retired",
+            codes::SPACE_MOVED
+        )),
+        StoreError::Unavailable { retryable: true } => HostError::Busy(format!(
+            "{}: the store backend is unavailable",
+            codes::STORE_UNAVAILABLE
+        )),
+        StoreError::Unavailable { retryable: false } => HostError::Io(format!(
+            "{}: the store backend is unavailable",
+            codes::STORE_UNAVAILABLE
+        )),
+        other @ StoreError::SchemaMismatch { found, supported } => {
+            let code = if found > supported {
+                codes::STORE_SCHEMA_TOO_NEW
+            } else {
+                codes::STORE_SCHEMA_OUTDATED
+            };
+            HostError::Io(format!("{code} ({other})"))
+        }
+        StoreError::EpochMissing { .. } => HostError::Io(format!(
+            "{}: a required epoch key is missing or destroyed",
+            codes::KEYRING_EPOCH_MISSING
+        )),
+        StoreError::EpochInUse { .. } => HostError::Invalid(format!(
+            "{}: the epoch is still in use",
+            codes::KEYRING_EPOCH_IN_USE
+        )),
+        StoreError::Unsupported(_) => {
+            HostError::Invalid("this store backend does not support this operation".to_owned())
+        }
         other => HostError::Io(other.to_string()),
+    }
+}
+
+/// Strip operator-only details (backend instance names, epoch numbers, backend diagnostics) from a
+/// [`StoreError`] that crosses the plugin boundary directly (e.g. an [`umbel_store::IndexWriterSession`]
+/// method after the session has already opened; phase 6 sections 7.3 and 7.4).
+pub(crate) fn sanitize_store_error(error: StoreError) -> StoreError {
+    match error {
+        StoreError::Retired { .. } => StoreError::Retired { to: None },
+        StoreError::EpochMissing { .. } => StoreError::Io(format!(
+            "{}: a required epoch key is missing or destroyed",
+            codes::KEYRING_EPOCH_MISSING
+        )),
+        StoreError::EpochInUse { .. } => StoreError::Invalid(format!(
+            "{}: the epoch is still in use",
+            codes::KEYRING_EPOCH_IN_USE
+        )),
+        StoreError::Unsupported(_) => {
+            StoreError::Unsupported("this store backend does not support this operation".to_owned())
+        }
+        other => other,
     }
 }
 
@@ -282,9 +352,54 @@ pub(crate) fn command_error(error: &StoreError) -> CommandError {
             "Run umbel store records-reindex first.",
             false,
         ),
+        StoreError::Frozen => (
+            codes::SPACE_MOVING,
+            "A move is in progress for this space; retry once it completes or is aborted.",
+            true,
+        ),
+        StoreError::Retired { .. } => (
+            codes::SPACE_MOVED,
+            "This space has moved to another backend; update umbel.toml to point to the target.",
+            false,
+        ),
+        StoreError::Unavailable { retryable } => (
+            codes::STORE_UNAVAILABLE,
+            "Check that the store backend is reachable and retry.",
+            *retryable,
+        ),
+        StoreError::SchemaMismatch { found, supported } => {
+            if found > supported {
+                (
+                    codes::STORE_SCHEMA_TOO_NEW,
+                    "Upgrade umbel to a version that serves this backend schema.",
+                    false,
+                )
+            } else {
+                (
+                    codes::STORE_SCHEMA_OUTDATED,
+                    "Upgrade the backend schema to the version this build requires.",
+                    false,
+                )
+            }
+        }
+        StoreError::EpochMissing { .. } => (
+            codes::KEYRING_EPOCH_MISSING,
+            "The epoch key was destroyed or is absent from the keyring.",
+            false,
+        ),
+        StoreError::EpochInUse { .. } => (
+            codes::KEYRING_EPOCH_IN_USE,
+            "Complete key rotation before destroying this epoch.",
+            false,
+        ),
         StoreError::Invalid(_) | StoreError::TooLarge(_) | StoreError::NotFound => (
             afd::error_codes::VALIDATION_ERROR,
             "Fix the input and try again.",
+            false,
+        ),
+        StoreError::Unsupported(_) => (
+            afd::error_codes::VALIDATION_ERROR,
+            "This operation is not supported by the active store backend.",
             false,
         ),
         _ => (
@@ -362,5 +477,76 @@ mod tests {
                 .as_deref()
                 .is_some_and(|suggestion| suggestion.contains("umbel store records-reindex"))
         );
+    }
+
+    #[cfg(feature = "store-embedded")]
+    #[test]
+    fn phase_6_store_errors_map_to_expected_codes_and_retryability() {
+        let frozen = command_error(&StoreError::Frozen);
+        assert_eq!(frozen.code, codes::SPACE_MOVING);
+        assert_eq!(frozen.retryable, Some(true));
+
+        let retired = command_error(&StoreError::Retired {
+            to: Some("pg-main".into()),
+        });
+        assert_eq!(retired.code, codes::SPACE_MOVED);
+        assert_eq!(retired.retryable, Some(false));
+
+        let too_new = command_error(&StoreError::SchemaMismatch {
+            found: 9,
+            supported: 5,
+        });
+        assert_eq!(too_new.code, codes::STORE_SCHEMA_TOO_NEW);
+
+        let outdated = command_error(&StoreError::SchemaMismatch {
+            found: 4,
+            supported: 5,
+        });
+        assert_eq!(outdated.code, codes::STORE_SCHEMA_OUTDATED);
+
+        let missing = command_error(&StoreError::EpochMissing { epoch: 2 });
+        assert_eq!(missing.code, codes::KEYRING_EPOCH_MISSING);
+
+        let in_use = command_error(&StoreError::EpochInUse { epoch: 2, rows: 14 });
+        assert_eq!(in_use.code, codes::KEYRING_EPOCH_IN_USE);
+
+        let unavail = command_error(&StoreError::Unavailable { retryable: true });
+        assert_eq!(unavail.code, codes::STORE_UNAVAILABLE);
+        assert_eq!(unavail.retryable, Some(true));
+
+        // Plugin-facing `host_error` must not leak operator-only backend names or epoch numbers.
+        match host_error(StoreError::Retired {
+            to: Some("pg-secret-prod".into()),
+        }) {
+            HostError::Io(msg) => {
+                assert!(msg.starts_with(codes::SPACE_MOVED));
+                assert!(!msg.contains("pg-secret-prod"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match host_error(StoreError::EpochMissing { epoch: 42 }) {
+            HostError::Io(msg) => {
+                assert!(msg.starts_with(codes::KEYRING_EPOCH_MISSING));
+                assert!(!msg.contains("42"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match host_error(StoreError::Unsupported(
+            "pg-secret-prod lacks epochs".into(),
+        )) {
+            HostError::Invalid(msg) => {
+                assert!(!msg.contains("pg-secret-prod"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let sanitized = sanitize_store_error(StoreError::Retired {
+            to: Some("pg-secret-prod".into()),
+        });
+        assert!(!sanitized.to_string().contains("pg-secret-prod"));
+        let sanitized_epoch = sanitize_store_error(StoreError::EpochMissing { epoch: 42 });
+        assert!(!sanitized_epoch.to_string().contains("42"));
+        let sanitized_unsupported =
+            sanitize_store_error(StoreError::Unsupported("pg-secret-prod".into()));
+        assert!(!sanitized_unsupported.to_string().contains("pg-secret-prod"));
     }
 }

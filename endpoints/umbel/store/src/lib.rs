@@ -1,17 +1,20 @@
-//! Umbel's store traits, version 3 (phase 2 specification section 3.1, phase 3 section 5.2, the
-//! records host specification section 11).
+//! Umbel's store traits, version 4 (phase 2 section 3.1, phase 3 section 5.2, the records host
+//! specification section 11, phase 6 section 3.1).
 //!
-//! Four synchronous, object-safe traits per space: [`DocumentStore`] (documents, plugin records
-//! and the change log, one revision sequence), [`SearchIndex`] (the lexical lane),
-//! [`GraphStore`] (the structural graph) and, from version 2, [`MemoryStore`] (memory records,
-//! their own revision sequence and lexical lane). Version 3 adds the record lane: the shared
-//! types and pure functions of [`lane`] and the [`Embedder`] trait. Every record carries an
-//! [`AccessSet`]; every read takes a [`ReaderFilter`] and applies it inside its own query. The
-//! crate holds types and traits, and [`migration_copy`], the file handling of the copy every
-//! store takes before a migration; it links no database and builds for `wasm32-wasip2`. The
-//! `conformance` feature adds the suite every backend runs.
+//! Synchronous, object-safe traits per space: [`DocumentStore`] (documents, plugin records,
+//! record lanes and the change log), [`SearchIndex`] (the lexical lane), [`GraphStore`] (the
+//! structural graph), [`MemoryStore`] (memory records, bitemporal history, erase methods and the
+//! erasure outbox), plus [`Backend`], [`StoreAdmin`], [`KeyAdmin`], space archives ([`archive`]),
+//! the blocking-call guard ([`blocking`]) and host-state traits ([`state`]). Every record carries
+//! an [`AccessSet`]; every read takes a [`ReaderFilter`] and applies it inside its own query. The
+//! crate links no database and builds for `wasm32-wasip2`; the `conformance` feature adds the
+//! suite every backend runs.
 
 mod access;
+pub mod admin;
+pub mod archive;
+pub mod backend;
+pub mod blocking;
 mod canonical;
 mod document;
 mod embed;
@@ -22,14 +25,25 @@ mod index;
 pub mod lane;
 pub mod memory;
 pub mod migration_copy;
-/// The erasure log beside the memory store (phase 5 section 8.5).
+/// The erasure log notice shape (phase 5 section 8.5; methods folded into [`MemoryStore`] in v4).
 pub mod outbox;
+pub mod state;
 mod traits;
 
 #[cfg(feature = "conformance")]
 pub mod conformance;
 
 pub use access::{AccessSet, MAX_READER_TOKENS, ReaderFilter, validate_token};
+pub use admin::{
+    CheckFinding, CheckReport, CheckSeverity, FreezeMark, IndexShow, KeyAdmin, KeyEpochStatus,
+    MemoryShow, RetiredMark, RotateStepResult, SpaceCounts, SpaceShow, SpaceSnapshot, StoreAdmin,
+};
+pub use archive::{
+    ARCHIVE_VERSION, ArchiveFileEntry, ArchiveHeads, ArchiveItem, ArchiveManifest,
+    ArchiveMemoryKey, ArchiveMemoryKeys, ArchiveSource, MemoryArchiveState, SpaceDigests,
+    archive_digest, base64url_decode, base64url_encode, content_digest, file_sha256,
+};
+pub use backend::{Backend, BackendDescriptor, BackendKind, ServerInfo, SpaceHandle};
 pub use canonical::{ContentHash, base64_decode, base64_encode, canonical_json};
 pub use document::{
     Change, ChangeKind, DocId, DocMeta, Document, DocumentWrite, Expect, Flag, ListQuery,
@@ -55,11 +69,13 @@ pub use memory::{
     AsOf, ForgetSelector, MemoryBatch, MemoryClass, MemoryFlag, MemoryQuery, MemoryRecord,
     MemoryStore, MemoryWrite, Millis, PushFilter, ReadFlags, ScopeQuery,
 };
+pub use outbox::{ErasureNotice, MAX_NOTICE_IDS};
 pub use traits::{DocumentStore, GraphStore, IndexWriterSession, SearchIndex};
 
 /// The store traits' version (`workspace-show`'s `versions.store`). Owned here from phase 2 step
-/// 2; the host re-exports it. Version 2 is phase 3's (section 2): it adds [`MemoryStore`].
-/// Version 3 is the records host specification's (section 11): it adds [`lane`] and
-/// [`Embedder`], and [`DocumentStore`] gains the lane's methods in that specification's steps B2
-/// to B5.
-pub const STORE_TRAITS_VERSION: u32 = 3;
+/// 2; the host re-exports it. Version 2 is phase 3's (`MemoryStore`). Version 3 is the records
+/// host specification's (`lane`, `Embedder`, eleven `DocumentStore` lane methods; D170). Version
+/// 4 is phase 6 step 2's (D133 amended under D170): [`Backend`], [`StoreAdmin`], [`KeyAdmin`],
+/// [`blocking`], [`archive`], [`state`], `ErasureOutbox` folded into [`MemoryStore`], and the new
+/// [`StoreError`] variants and [`memory::KeyStatus`] epoch form.
+pub const STORE_TRAITS_VERSION: u32 = 4;

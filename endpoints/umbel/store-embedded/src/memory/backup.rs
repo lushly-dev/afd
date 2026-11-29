@@ -98,6 +98,7 @@ impl SqliteMemoryStore {
             destroyed: 0,
             orphans: 0,
             absent: 0,
+            epochs: None,
         };
         let result = self.pool.read(|conn| {
             let keys = match self.pool.keys(|kc| keys::all(kc)) {
@@ -124,6 +125,7 @@ impl SqliteMemoryStore {
                 destroyed,
                 orphans,
                 absent,
+                epochs: None,
             })
         });
         // An open that could not check its key file says so here rather than failing.

@@ -1,0 +1,28 @@
+[package]
+name = "umbel-store-lexical"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "MIT"
+description = "AFD Umbel lexical search index: tantivy schema 2, per-reader BM25 statistics, query builder and writer session generic over Directory"
+repository = "https://github.com/lushly-dev/afd"
+
+[dependencies]
+umbel-store = { path = "../store" }
+# The lexical lane (phase 2 section 1, phase 6 D139): `stemmer` is `en_stem`,
+# `lz4-compression` is the doc store's compressor, `stopwords` is part of the
+# specification's set. Generic over `Directory`, so no `mmap` feature is needed here.
+tantivy = { version = "0.27", default-features = false, features = ["stopwords", "stemmer", "lz4-compression"] }
+# Query syntax: the AST the backend walks to build the query itself (phase 2 section 8.1).
+tantivy-query-grammar = "0.27"
+# RFC 3339 for the date fields: ranges in the query, and the document builder.
+time = { version = "0.3", default-features = false, features = ["std", "parsing"] }
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+umbel-store = { path = "../store", features = ["conformance"] }
+
+[lints]
+workspace = true

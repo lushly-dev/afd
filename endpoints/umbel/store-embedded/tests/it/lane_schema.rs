@@ -237,7 +237,10 @@ fn a_version_1_store_opens_as_the_current_version_with_its_records_intact() {
     let raw = Connection::open(database(dir.path())).expect("a raw connection");
     assert_eq!(user_version(&raw), SCHEMA_VERSION);
     assert_eq!(meta(&raw, "space").as_deref(), Some("main"));
-    assert_eq!(meta(&raw, "store_traits_version").as_deref(), Some("3"));
+    assert_eq!(
+        meta(&raw, "store_traits_version").as_deref(),
+        Some(STORE_TRAITS_VERSION.to_string().as_str())
+    );
     assert_eq!(meta(&raw, "lane_normalisation").as_deref(), Some("1"));
     // Version 1's tables and indexes are as they were, statement for statement, and their rows.
     let after = objects(&raw);
@@ -699,7 +702,10 @@ fn the_migration_sets_the_traits_version_a_store_was_created_under() {
     drop(raw);
     drop(open_with(dir.path(), "main", StoreOptions::default()).expect("migrating"));
     let raw = Connection::open(database(dir.path())).expect("a raw connection");
-    assert_eq!(meta(&raw, "store_traits_version").as_deref(), Some("3"));
+    assert_eq!(
+        meta(&raw, "store_traits_version").as_deref(),
+        Some(STORE_TRAITS_VERSION.to_string().as_str())
+    );
     let rows: i64 = raw
         .query_row(
             "SELECT COUNT(*) FROM meta WHERE key = 'store_traits_version'",
