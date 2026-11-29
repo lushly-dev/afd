@@ -387,7 +387,8 @@ function runCheck(all) {
  * Preflights a verify plan's Cargo-invoking steps: runs `rust-sweep` to reclaim stale target
  * artifacts, then refuses to start if any target or build volume is still below
  * `AFD_VERIFY_MIN_DISK_GB` (#2241). Emits diagnostic lines via `onMessage` before throwing so
- * sweep context is never lost on a disk-floor refusal.
+ * sweep context is never lost on a disk-floor refusal. A `ceiling` (a test's scratch root) stops
+ * the Cargo config walk there, so a `~/.cargo/config.toml` above it is not read (#3000).
  */
 export function preflightRustVerify(
 	plan,
@@ -395,14 +396,21 @@ export function preflightRustVerify(
 		root: dir = root,
 		env = process.env,
 		homeDir,
+		ceiling,
 		statfs,
 		minGb,
 		onMessage = () => {},
 		runSweep = () =>
-			sweep(defaultTargets(dir, env, ...(homeDir !== undefined ? [{ homeDir }] : [])), {
-				days: 3,
-				maxGb: 60,
-			}),
+			sweep(
+				defaultTargets(dir, env, {
+					...(homeDir !== undefined ? { homeDir } : {}),
+					...(ceiling !== undefined ? { ceiling } : {}),
+				}),
+				{
+					days: 3,
+					maxGb: 60,
+				}
+			),
 	} = {}
 ) {
 	const messages = [];
@@ -410,6 +418,7 @@ export function preflightRustVerify(
 		root: dir,
 		env,
 		...(homeDir !== undefined ? { homeDir } : {}),
+		...(ceiling !== undefined ? { ceiling } : {}),
 	});
 	if (outputDirs.length === 0) return messages;
 	const emit = (line) => {
@@ -425,6 +434,7 @@ export function preflightRustVerify(
 		root: dir,
 		env,
 		...(homeDir !== undefined ? { homeDir } : {}),
+		...(ceiling !== undefined ? { ceiling } : {}),
 		...(statfs !== undefined ? { statfs } : {}),
 		...(minGb !== undefined ? { minGb } : {}),
 	});
