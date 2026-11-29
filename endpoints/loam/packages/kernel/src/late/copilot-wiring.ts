@@ -91,7 +91,15 @@ export async function confirmationCardOf(
 		...(record.session !== undefined ? { session: record.session } : {}),
 		...(record.group !== undefined ? { group: record.group } : {}),
 		...(record.trace !== undefined
-			? { raisedBy: { turn: record.trace.turn, call: record.trace.call } }
+			? {
+					raisedBy: {
+						turn: record.trace.turn,
+						call: record.trace.call,
+						...((record.trace as { delegation?: string }).delegation !== undefined
+							? { delegation: (record.trace as { delegation?: string }).delegation }
+							: {}),
+					},
+				}
 			: {}),
 		...(record.asked !== undefined ? { asked: structuredClone(record.asked) } : {}),
 		// A released mounted command's preview, for the person who reads the card (phase 5 specification, 7.2).
@@ -616,8 +624,8 @@ export function copilotPartsOf(
 		mountWordsOf: (name, input, result) => mountWordsIn(deps.apps(), name, input, result),
 		agentCommands: () => deps.agentCommands?.() ?? [],
 		// A kernel always gives it; a test of `late/` alone has no copilot, so its calls fail closed.
-		callAsCopilot: (name, input, trace, scope) =>
-			deps.callAsCopilot?.(name, input, trace, scope) ??
+		callAsCopilot: (name, input, trace, scope, agent) =>
+			deps.callAsCopilot?.(name, input, trace, scope, agent) ??
 			Promise.resolve(
 				DOCUMENT_KIT.kernelFailure(
 					'COPILOT_PORT_REFUSED',
@@ -696,6 +704,11 @@ export function copilotPartsOf(
 					} as CommandContext)
 			),
 		turnLimits: () => refs.settings()?.copilotTurnLimits(),
+		specialists: () => deps.apps().specialists?.() ?? [],
+		canOpenApp: (instance, project) =>
+			canOpen(deps.apps(), deps.scope, instance, project) === undefined,
+		resolveProject: (ref) => deps.scope.project(ref)?.id,
+		agentMemberOf: (id) => deps.scope.agents?.get(id),
 	});
 }
 

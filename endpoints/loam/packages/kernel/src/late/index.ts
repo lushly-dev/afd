@@ -159,7 +159,8 @@ export type LateCommandDeps = ShellCommandDeps &
 			name: string,
 			input: unknown,
 			trace: CopilotTraceV1,
-			scope: ScopeV1 | 'workspace'
+			scope: ScopeV1 | 'workspace',
+			agent?: { id: string; onBehalfOf: string }
 		): Promise<CommandResult>;
 		/** The agent registry's commands, with their input schemas (4.5). */
 		agentCommands?(): Array<{ name: string; description: string; inputSchema?: unknown }>;
@@ -259,7 +260,7 @@ export interface LateParts {
 	 * The copilot's gate, last in the kernel's chain; its context fields, declared on both registries from stage B; and
 	 * its stop of every running turn (phase 5 specification, 3.2, 6.1).
 	 */
-	copilot: Pick<CopilotParts, 'gate' | 'contextFields' | 'stopAll'>;
+	copilot: Pick<CopilotParts, 'gate' | 'contextFields' | 'stopAll' | 'onCommitted'>;
 	/** Phase 4's confirmations (its 7.2): the chain's last gate, after the copilot's, and their context fields. */
 	confirmations: Pick<Confirmations, 'gate' | 'contextFields' | 'recorded'>;
 	bus: Bus;
@@ -1486,13 +1487,12 @@ export async function createLateParts(
 			}
 		},
 		async startInstances() {
+			const instances = deps.apps().mountedInstances();
+			const fields = deps.instanceFields ?? {};
 			await Promise.all(
-				deps
-					.apps()
-					.mountedInstances()
-					.map((instance) =>
-						deps.run('palette', 'app-instance-refresh', { instance }, {}, deps.instanceFields ?? {})
-					)
+				instances.map((instance) =>
+					deps.run('palette', 'app-instance-refresh', { instance }, {}, fields)
+				)
 			);
 		},
 	};

@@ -35,6 +35,7 @@ import {
 	CONFIRMATION_TTL_MS,
 	confirmationHeaderOf,
 	DECLINE_WINDOW_MS,
+	dedupKeyExtra,
 	ENDED_KEPT,
 	ENFORCED,
 	type EnforcedV1,
@@ -191,8 +192,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		command: string,
 		input: unknown,
 		scope: ScopeV1,
-		extra?: string
+		source?: { session?: string; trace?: { session?: string; delegation?: string } }
 	): Promise<string> {
+		const extra = dedupKeyExtra(source);
 		return deps.digest({
 			workspace: deps.workspace(),
 			person,
@@ -735,8 +737,8 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		if (preview && 'success' in preview) return preview;
 		if (preview) asked = { ...asked, preview };
 		const caller = bucketOf(opener) as string;
-		// The copilot's key holds its session (phase 5's 6.2): two sessions never share a confirmation or a window.
-		const key = await keyOf(person, caller, name, input, scopeOf(call), asked.enforced?.session);
+		// The copilot's key holds its session and delegation (6.2, 9.5): parent and child delegations never collide.
+		const key = await keyOf(person, caller, name, input, scopeOf(call), asked.enforced);
 		// A replay follows the route its entry recorded (fourth round, 5); an agent actor never takes the slot (#1656).
 		const slot =
 			call.actor?.kind !== 'agent' &&
@@ -834,7 +836,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		approved.delete(id);
 		const key =
 			row && person !== undefined
-				? await keyOf(person, row.cbucket, name, input, scopeOf(call), row.confirmation.session)
+				? await keyOf(person, row.cbucket, name, input, scopeOf(call), row.confirmation)
 				: undefined;
 		// A replay's run needs a pending row too (fifth round, 3): a declined or withdrawn one never runs.
 		const allowed = deps.replaying()

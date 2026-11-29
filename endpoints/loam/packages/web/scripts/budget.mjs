@@ -38,12 +38,12 @@ export const CEILINGS = Object.freeze({
 	jsGzip: 107_600, // D115: local workspace export and shell key commands (103,742 on 5ade6c0f4); #2846's journal seams, 104,017 to 104,223 (55548acc8); #2675's idempotency keys, 105,362 (7f994c7e4); #2890's per-dispatch journal sources, 106,217 (a6c86277e); #2883, #2727 and #2843, 105,757 beside #2786; #3093's engine off-tape step, 106,876 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 107,125 (ef6d0b0b7).
 	cssMinified: 12_600,
 	fontsBytes: 116_000,
-	kernelMinified: 171_900, // D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 171,071 (ef6d0b0b7); #3140's canonical JSON in the journal's context digest and #3054's whole-millisecond approval times, 171,585 (7f7224619).
+	kernelMinified: 172_200, // D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 171,071 (ef6d0b0b7); #3140's canonical JSON in the journal's context digest and #3054's whole-millisecond approval times, 171,585 (7f7224619); phase 5 step 11b `copilot-delegate` shell command, delegated agent actor & live revocation hook.
 	lateMinified: 176_000, // D115: 150,050 (5ade6c0f4); step 10's 9.1–9.3 & #2719/#2784/#2781 to 173,280; phase 5 step 11a live card heldBy/declares, journal-wrappers group redaction and settle tracking, and cross-tab copilot.turn sync (measured 175,632).
 	lateDocumentsMinified: 13_800,
 	lateEditorMinified: 18_300, // D115: #3087's clear naming its document, held for its person, 18,017.
 	lateIdentityMinified: 70_600, // D115: #2784 (`account-agent-update` and its refusals, against `main` at `2462564f`), 66,707 to 69,168; #2781's `agent-member-withdraw` and its one-at-a-time writes, 70,068 merged with acd726d0c.
-	lateCopilotMinified: 51_000, // D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring
+	lateCopilotMinified: 89_500, // D115 (measured 50,487): phase 5 step 11a `copilot.turn.*` turn limits wiring; phase 5 step 11b specialists runtime, `copilot-delegate`, child ports, host exchange ledger, bidirectional taint, live revocation & adversarial trust hardening (measured 88,535).
 	lateSettingsMinified: 142_200, // D115 (measured 141,720): phase 5 step 11a `copilot.turn` owner section + `confirmation-group-act` with T40/D180 live TOCTOU guard and origin-bound replay
 	lateHostedMinified: 6_200,
 	copilotPanelGzip: 72_800,
@@ -54,7 +54,7 @@ export const CEILINGS = Object.freeze({
 	accountMenuMinified: 6_000,
 	accountMinified: 52_500, // D115: phase 5 step 10's 9.2 (the SDK's events): 40,241 to 40,951; #2784 (the agents tab's access dialog, against `main` at `2462564f`), 40,951 to 44,407; 44,467 with `main` at `f166dd38f` merged; 44,621 with the refused-save focus fix; #2781's Withdraw on the sponsor's row, 45,105 merged with acd726d0c; #2783's personas tab, 48,867 merged with 11ef07b83; #3017's avatar, defaults and emphasis fields, 48,867 to 51,825 against `main` at `9681fcce`.
 	urlMinified: 6_900,
-	appsMinified: 498_000, // D115: phase 5 step 10's 9.1–9.3, #2846 to 481,004; phase 5 step 11a manifest v4 `agents[]` validator, `agentRules`, and `app-get` `specialists` (measured 496,855).
+	appsMinified: 499_500, // D115: phase 5 step 10's 9.1–9.3, #2846 to 481,004; phase 5 step 11a manifest v4 `agents[]` validator, `agentRules`, and `app-get` `specialists` (measured 496,855); phase 5 step 11b pre-compiled specialist `input_schema` validators (measured 498,361).
 	surfacesMinified: 104_500, // #2755 (D174's floor): 103,036 at `7d0135d8`; phase 5 step 10's 9.2 to 103,680, raised; D115: its mounted-ui slot (#2719), 104,121 to 104,299.
 	viewMinified: 30_100,
 	consoleMinified: 91_222,

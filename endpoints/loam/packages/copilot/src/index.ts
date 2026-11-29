@@ -17,16 +17,30 @@ export {
 } from './compose.js';
 export {
 	contentBlock,
+	DELEGATION_INPUT_MAX_BYTES,
+	delegationContentBlock,
 	messagesFor,
+	SPECIALIST_PROMPT,
 	SYSTEM_PROMPT,
 	serverClaimBlock,
 	sessionNonce,
+	specialistMessagesFor,
+	specialistSystemPrompt,
 	toolResultText,
 	UNIT_PROMPT,
+	workspaceGuidanceBlock,
 } from './context.js';
 export { createInProcessLauncher, type InProcessLauncher } from './in-process.js';
 export { AgentPort, ModelPort } from './ports.js';
 export { serveRuntime } from './serve.js';
+export {
+	buildSpecialistNameMap,
+	buildSpecialistSubagents,
+	type PlainSubagentLimitsV1,
+	runSpecialistStream,
+	SPECIALISTS_MAX,
+	specialistToolName,
+} from './subagents.js';
 export { type AdapterFactory, createTanStackRuntime, RUNTIME_LIMITS } from './tanstack.js';
 export {
 	createTestProvider,

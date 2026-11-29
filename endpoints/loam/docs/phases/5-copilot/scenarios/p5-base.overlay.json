@@ -1,7 +1,27 @@
 {
-	"$comment": "Milestone B's overlay on p5-base's apps as read (phase 5 specification, 9.4's second amendment), read by Loam's runner, kernel/scenarios/seeds.ts, which names no app itself; p4-base.seed.json stays as phase 4 wrote it. Per instance: `manifest_version` sets the version, `expose_apps` sets `expose.apps` on those commands, and `grants` and `calls` are appended.",
+	"$comment": "Milestone B's overlay on p5-base's apps as read (phase 5 specification, 9.4's second amendment, 9.5), read by Loam's runner, kernel/scenarios/seeds.ts, which names no app itself; p4-base.seed.json stays as phase 4 wrote it. Per instance: `manifest_version` sets the version, `expose_apps` sets `expose.apps` on those commands, and `grants`, `calls` and `agents` are appended.",
 	"apps": {
-		"tally": { "manifest_version": 3, "expose_apps": ["tally-get"] },
+		"tally": {
+			"manifest_version": 4,
+			"expose_apps": ["tally-get"],
+			"agents": [
+				{
+					"id": "auditor",
+					"title": "Tally Auditor",
+					"description": "Checks and updates the tally count within a bounded budget.",
+					"instructions": "Inspect the tally count and apply only requested updates using tally tools.",
+					"tools": ["tally-get", "tally-add"],
+					"input_schema": {
+						"type": "object",
+						"properties": {
+							"goal": { "type": "string", "minLength": 1, "maxLength": 512 }
+						},
+						"required": ["goal"],
+						"additionalProperties": false
+					}
+				}
+			]
+		},
 		"checklist": {
 			"grants": [{ "name": "calls", "reason": "Reads the tally's count beside a checklist." }],
 			"calls": [{ "app": "tally", "commands": ["tally-get"] }]

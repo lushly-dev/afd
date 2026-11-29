@@ -40,6 +40,72 @@ export interface ToolDescriptorV1 {
 	claim?: { source: string };
 }
 
+/** A specialist eligible to take delegated work in the current scope (9.5). */
+export interface SpecialistDescriptorV1 {
+	/** Qualified specialist id (`<instance>/<id>` or `pack:<packId>/<id>`). */
+	qualifiedId: string;
+	title: string;
+	description: string;
+	inputSchema?: Record<string, unknown>;
+	budget?: {
+		calls?: number;
+		rounds?: number;
+		inputTokens?: number;
+		outputTokens?: number;
+		seconds?: number;
+	};
+}
+
+/** Effective delegation budget returned by the trusted host on `delegate-begin` (9.5). */
+export interface EffectiveDelegationBudgetV1 {
+	calls: number;
+	rounds: number;
+	inputTokens: number;
+	outputTokens: number;
+	seconds: number;
+}
+
+/** Result of opening a child delegation on the parent agent port (9.5). */
+export type DelegationBeginResultV1 =
+	| {
+			ok: true;
+			delegation: string;
+			budget: EffectiveDelegationBudgetV1;
+			tools: ToolDescriptorV1[];
+			instructions: string;
+			guidance?: string;
+			input?: unknown;
+			agentPort: PortLike;
+			modelPort: PortLike;
+	  }
+	| {
+			ok: false;
+			error: { code: string; message?: string; suggestion?: string };
+	  };
+
+/** Result of ending a child delegation on the parent agent port (9.5). */
+export interface DelegationEndResultV1 {
+	ok: boolean;
+	state?: 'done' | 'waiting' | 'limit' | 'stopped' | 'failed';
+	output?: string;
+	tainted?: boolean;
+	error?: { code: string; message?: string; suggestion?: string };
+}
+
+/** Direct specialist delegation payload sent over the panel port for standalone or resumed delegations (9.5). */
+export interface DirectDelegationRunV1 {
+	delegation: string;
+	specialist: string;
+	instructions: string;
+	guidance?: string;
+	input: unknown;
+	budget: EffectiveDelegationBudgetV1;
+	tools: ToolDescriptorV1[];
+	/** Present when continuing a waiting delegation after confirmations settle. */
+	replyBefore?: string;
+	continuationText?: string;
+}
+
 /** A command's result, as the agent port returns it. */
 export interface CommandResultLike {
 	success: boolean;
@@ -48,13 +114,27 @@ export interface CommandResultLike {
 	[key: string]: unknown;
 }
 
-/** The agent port's runtime half (3.2). */
+/** The agent port's runtime half (3.2, 9.5). */
 export interface AgentPortV1 {
 	call(name: string, input: unknown): Promise<CommandResultLike>;
 	listCommands(): Promise<ToolDescriptorV1[]>;
 	confirmation(notification: string): Promise<CommandResultLike>;
 	/** A unit's composed text, for the kernel to send to its submit (7.3); `''` when the composer gave none. */
 	unit(unit: string, text: string): Promise<CommandResultLike>;
+	/** Request host-owned child capability and dedicated child ports for a specialist delegation (9.5). */
+	delegateBegin?(request: {
+		specialist: string;
+		input: unknown;
+		budget?: Partial<EffectiveDelegationBudgetV1>;
+		agentMember?: string;
+	}): Promise<DelegationBeginResultV1>;
+	/** Settle an active child delegation and unpause parent dispatch (9.5). */
+	delegateEnd?(request: {
+		delegation: string;
+		state: 'done' | 'limit' | 'stopped' | 'failed';
+		output?: string;
+		errorCode?: string;
+	}): Promise<DelegationEndResultV1>;
 }
 
 /** The model port's runtime half (4.2): a `fetch` that keeps only the body and sends it to the trusted host. */
@@ -77,8 +157,28 @@ export interface CopilotRuntimeV1 {
 			text: string;
 			attachments?: ReadonlyArray<AttachedContentV1>;
 			tools: ReadonlyArray<ToolDescriptorV1>;
+			/** Eligible specialists available for delegation in this turn's scope (9.5). */
+			specialists?: ReadonlyArray<SpecialistDescriptorV1>;
+			/** Session-scoped 128-bit nonce shared with the trusted host for content framing (5.2, 9.5). */
+			nonce?: string;
 			/** Effective turn loop limits from the kernel's `copilot.turn` settings (4.4, 9.5). */
-			limits?: { iterations?: number; outputTokens?: number };
+			limits?: {
+				iterations?: number;
+				outputTokens?: number;
+				delegations?: number;
+				seconds?: number;
+			};
+		},
+		ports: { agent: AgentPortV1; model: ModelPortV1; signal: AbortSignal }
+	): AsyncIterable<AgUiEventV1>;
+	/** Direct specialist execution over dedicated child ports (for `copilot-delegate` and waiting continuations, 9.5). */
+	delegate?(
+		input: {
+			session: CopilotSessionRefV1;
+			runId: string;
+			provider: CopilotProviderV1;
+			nonce?: string;
+			delegation: DirectDelegationRunV1;
 		},
 		ports: { agent: AgentPortV1; model: ModelPortV1; signal: AbortSignal }
 	): AsyncIterable<AgUiEventV1>;
@@ -86,8 +186,8 @@ export interface CopilotRuntimeV1 {
 
 /** A `MessagePort`, as the DOM, a worker and Node give one. */
 export interface PortLike {
-	postMessage(message: unknown): void;
-	onmessage: ((event: { data: unknown }) => void) | null;
+	postMessage(message: unknown, transfer?: unknown[]): void;
+	onmessage: ((event: { data: unknown; ports?: readonly PortLike[] }) => void) | null;
 	close?(): void;
 }
 

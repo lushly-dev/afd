@@ -28,6 +28,7 @@ export function copilotContextFields(z: DocumentKit['z']): ContextField[] {
 				session: z.string().check(z.minLength(1), z.maxLength(64)),
 				turn: z.int().check(z.minimum(1)),
 				call: z.string().check(z.minLength(1), z.maxLength(64)),
+				delegation: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
 			}),
 			journal: true,
 		},

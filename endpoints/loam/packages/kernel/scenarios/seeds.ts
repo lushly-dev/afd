@@ -52,8 +52,9 @@ import type { CopilotOptionsV1, CopilotProviderV1 } from '../src/copilot/types.j
 import { DOCUMENT_TABLE, documentContentKey } from '../src/documents/document-types.js';
 import { createKernel } from '../src/kernel.js';
 import type { MembershipV1 } from '../src/scope/access.js';
-import type { ProjectV1 } from '../src/scope/records.js';
+import type { AgentMemberV1, ProjectV1 } from '../src/scope/records.js';
 import { scopeKeyOf, storeRecordId } from '../src/scope/store-id.js';
+import { AGENT_MEMBER_TABLE } from '../src/scope/tables.js';
 import { createFixedEnvironment } from '../src/testing.js';
 import type { KernelPorts, LoamKernel } from '../src/types.js';
 import { LOAM, type SeedAppV1, seedApps } from './apps.js';
@@ -112,6 +113,44 @@ const project = (id: string, slug: string, name: string, at: number): ProjectV1 
 export const P4_PROJECTS: readonly ProjectV1[] = Object.freeze([
 	project('prj_atlas', 'atlas', 'Atlas', 1),
 	project('prj_beacon', 'beacon', 'Beacon', 2),
+]);
+
+/** Step 11b's extra restricted project for `p5-base` alone: `P4_PERSON` is not in its members (T41). */
+export const P5_RESTRICTED_PROJECT: ProjectV1 = Object.freeze({
+	...project('prj_restricted', 'restricted', 'Restricted', 3),
+	access: { mode: 'restricted' as const, members: ['mock-user-other@example.com'] },
+});
+
+/** Step 11b's seeded agent members for `p5-base` alone (9.5, Job 14). */
+export const P5_AGENT_MEMBERS: readonly AgentMemberV1[] = Object.freeze([
+	{
+		id: 'agt_helper00000000000001',
+		workspace: 'personal',
+		kind: 'installed',
+		name: 'Helper',
+		sponsor: P4_PERSON,
+		installedBy: P4_PERSON,
+		access: { workspace: true, projects: ['prj_restricted'] },
+		guidance: 'Follow workspace guidelines carefully.',
+		status: 'active',
+		createdAt: 4,
+		updatedAt: 4,
+		updatedBy: P4_PERSON,
+	},
+	{
+		id: 'agt_suspended00000000002',
+		workspace: 'personal',
+		kind: 'installed',
+		name: 'Suspended Helper',
+		sponsor: P4_PERSON,
+		installedBy: P4_PERSON,
+		access: { workspace: true, projects: [] },
+		status: 'suspended',
+		suspended: 'sponsor-withdrew',
+		createdAt: 4,
+		updatedAt: 5,
+		updatedBy: P4_PERSON,
+	},
 ]);
 
 /** What a seed file holds beyond the workspace, the person and the projects (`p4-base.seed.json`). */
@@ -211,6 +250,10 @@ async function p4Base(
 		identity?: { identity: IdentityV1; membership: MembershipV1 };
 		/** `false`: a deployment with no sandbox origin, for a test of what needs one. */
 		sandbox?: false;
+		/** Extra projects written to the store before boot (`p5-base`'s restricted project). */
+		extraProjects?: readonly ProjectV1[];
+		/** Seeded agent members written to the store before boot (`p5-base`'s step 11b fixtures). */
+		agentMembers?: readonly AgentMemberV1[];
 	} = {}
 ): Promise<SeededKernel> {
 	const { mailfix, mailfixb } = extra;
@@ -238,9 +281,14 @@ async function p4Base(
 		: served.ports;
 	const store: DataAdapter = new MemoryAdapter();
 	const { summary } = await store.batch([
-		...P4_PROJECTS.map((record) => ({
+		...[...P4_PROJECTS, ...(extra.extraProjects ?? [])].map((record) => ({
 			method: 'PUT' as const,
 			path: `/project/${record.id}`,
+			body: record,
+		})),
+		...(extra.agentMembers ?? []).map((record) => ({
+			method: 'PUT' as const,
+			path: `/${AGENT_MEMBER_TABLE}/${record.id}`,
 			body: record,
 		})),
 		...P4_SEED.documents.flatMap((document) => documentWrites(document, served.manifests)),
@@ -306,12 +354,13 @@ async function p4Base(
 	};
 }
 
-/** One instance's change in milestone B's overlay file: its version, commands others may call, grants and calls. */
+/** One instance's change in milestone B's overlay file: its version, commands others may call, grants, calls and agents. */
 interface OverlayV1 {
-	manifest_version?: 3;
+	manifest_version?: 3 | 4;
 	expose_apps?: string[];
 	grants?: NonNullable<ManifestV4['grants']>;
 	calls?: NonNullable<ManifestV4['calls']>;
+	agents?: NonNullable<ManifestV4['agents']>;
 }
 
 /** Milestone B's overlay file, beside phase 5's scenarios, which names the apps (9.4's second amendment). */
@@ -332,6 +381,9 @@ const overlaid =
 		),
 		...(change.grants ? { grants: [...(manifest.grants ?? []), ...change.grants] } : {}),
 		...(change.calls ? { calls: [...(manifest.calls ?? []), ...change.calls] } : {}),
+		...(change.agents
+			? { agents: [...(manifest.agents ?? []), ...change.agents] as ManifestV4['agents'] }
+			: {}),
 	});
 
 /**
@@ -402,6 +454,8 @@ export async function p5Base(options: {
 	const extra = options.overlay ?? {};
 	const seeded = await p4Base({
 		...(options.sandbox === false ? { sandbox: false as const } : {}),
+		extraProjects: [P5_RESTRICTED_PROJECT],
+		agentMembers: P5_AGENT_MEMBERS,
 		overlay: Object.fromEntries(
 			[...new Set([...Object.keys(P5_OVERLAY), ...Object.keys(extra)])].map((instance) => [
 				instance,

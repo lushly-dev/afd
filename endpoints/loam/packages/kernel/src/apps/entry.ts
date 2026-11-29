@@ -109,6 +109,50 @@ export function baseRecord(
 				hasInputSchema: agent.input_schema !== undefined,
 			})),
 		},
+		specialistDefs: (manifest?.agents ?? []).map((agent) => {
+			let compiled: ZodType | undefined;
+			if (agent.input_schema !== undefined) {
+				try {
+					compiled = fromJsonSchema(agent.input_schema);
+				} catch {
+					compiled = undefined;
+				}
+			}
+			return {
+				id: agent.id,
+				qualifiedId: `${entry.instance}/${agent.id}`,
+				instance: entry.instance,
+				title: agent.title,
+				description: agent.description,
+				instructions: agent.instructions,
+				tools: [...agent.tools],
+				budget: {
+					...SPECIALIST_BUDGET_DEFAULTS_V1,
+					...(agent.budget ?? {}),
+				},
+				...(agent.input_schema !== undefined
+					? {
+							inputSchema: structuredClone(agent.input_schema) as Record<string, unknown>,
+							validateInput(input: unknown) {
+								if (!compiled) {
+									return { ok: false as const, message: 'Specialist input schema is unusable' };
+								}
+								if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+									return { ok: false as const, message: 'Specialist input must be an object' };
+								}
+								const parsed = compiled.safeParse(stripOwnProto(input));
+								if (!parsed.success) {
+									return {
+										ok: false as const,
+										message: parsed.error.issues[0]?.message ?? 'Specialist input is invalid',
+									};
+								}
+								return { ok: true as const, value: parsed.data as Record<string, unknown> };
+							},
+						}
+					: {}),
+			};
+		}),
 		commands: [],
 		statusItemIds: new Set(manifest?.ui?.surfaces?.status?.items?.map((item) => item.id) ?? []),
 		selections: new Map(),

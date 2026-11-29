@@ -21,6 +21,8 @@ export interface CopilotTraceV1 {
 	session: string;
 	turn: number;
 	call: string;
+	/** Present when the call runs inside a specialist delegation (`dlg_<16 hex>`, 9.5). */
+	delegation?: string;
 }
 
 /** A provider kind (4.1). `test` is the scripted provider, the only kind a static deployment may name. */
@@ -70,6 +72,68 @@ export interface CopilotCallV1 {
 	unit?: { id: string; state: 'composed' | 'failed' };
 }
 
+/** Per-delegation budget ceiling (9.5). */
+export interface DelegationBudgetV1 {
+	calls: number;
+	rounds: number;
+	inputTokens: number;
+	outputTokens: number;
+	seconds: number;
+}
+
+/** One delegation record stored in the `copilot-delegation` table beside `CopilotTurnV1` (9.5). */
+export interface CopilotDelegationV1 {
+	/** `dlg_<16 hex>` */
+	id: string;
+	/** Unified durable run id (`run_<16 hex>`, minted apart from the panel's ephemeral AG-UI `runId`). */
+	runId: string;
+	session: string;
+	/** Parent turn sequence number (matches `CopilotTurnV1.seq`, `CopilotTraceV1.turn`). */
+	turn: number;
+	person: string;
+	/** Qualified specialist id (`<instance>/<id>` or `pack:<packId>/<id>`). */
+	specialist: string;
+	/** Present when delegated to a Phase 3 AgentMemberV1. */
+	agentMember?: string;
+	sponsor?: string;
+	scope: ScopeV1;
+	state: 'running' | 'waiting' | 'done' | 'limit' | 'stopped' | 'failed';
+	budget: DelegationBudgetV1;
+	spent: {
+		calls: number;
+		rounds: number;
+		inputTokens: number;
+		outputTokens: number;
+		seconds: number;
+	};
+	calls: CopilotCallV1[];
+	/** Parent taint snapshot inherited before the specialist's first call. */
+	inheritedTaint: string[];
+	/** Taint sources added during this delegation (merged back into session.taint atomically). */
+	taint: string[];
+	/** True whenever the effective taint set `union(inheritedTaint, taint)` is non-empty. */
+	tainted: boolean;
+	limitReason?: 'DELEGATION_LIMIT_EXCEEDED';
+	stopReason?:
+		| 'user-stopped'
+		| 'session-changed'
+		| 'sponsor-access-lost'
+		| 'agent-suspended'
+		| 'parent-stopped';
+	errorCode?: string;
+	startedAt: number;
+	finishedAt?: number;
+}
+
+/** Compact delegation summary embedded on `CopilotTurnV1.delegations` (9.5). */
+export interface CopilotTurnDelegationSummaryV1 {
+	id: string;
+	runId: string;
+	specialist: string;
+	state: CopilotDelegationV1['state'];
+	tainted: boolean;
+}
+
 /** 3.4's turn record. */
 export interface CopilotTurnV1 {
 	session: string;
@@ -80,11 +144,75 @@ export interface CopilotTurnV1 {
 	attach: ReadonlyArray<ResourceLinkV1>;
 	state: CopilotTurnStateV1;
 	calls: CopilotCallV1[];
+	/** Delegations launched during this turn (9.5). */
+	delegations?: CopilotTurnDelegationSummaryV1[];
 	/** The model's text, at most 65,536 characters. */
 	reply: string;
 	usage: { inputTokens: number; outputTokens: number };
 	stoppedBy?: 'person' | 'limit' | 'session-changed';
 	failure?: { code: string };
+}
+
+/** A specialist eligible to take delegated work in a turn's scope, sent to the runtime worker (9.5). */
+export interface SpecialistDescriptorV1 {
+	qualifiedId: string;
+	title: string;
+	description: string;
+	inputSchema?: Record<string, unknown>;
+	budget?: Partial<DelegationBudgetV1>;
+}
+
+/** Host-owned child capability minted on `delegate-begin` and bound to dedicated child ports (9.5). */
+export interface CopilotDelegationCapabilityV1 {
+	readonly id: string;
+	readonly specialist: string;
+	readonly budget: DelegationBudgetV1;
+	readonly tools: ToolDescriptorV1[];
+	readonly instructions: string;
+	readonly guidance?: string;
+	/** Host-validated specialist input payload (9.5). */
+	readonly input: unknown;
+	readonly signal: AbortSignal;
+	/** Initial spent counts when resuming a waiting delegation. */
+	readonly initialSpent?: {
+		rounds: number;
+		inputTokens: number;
+		outputTokens: number;
+		elapsedMs: number;
+	};
+	/** True once wall-clock elapsed time reached `budget.seconds` (9.5). */
+	isExpired?(): boolean;
+	/** True once the delegation transitioned to `waiting` on a pending confirmation (9.5). */
+	waiting?(): boolean;
+	call(name: string, input: unknown): Promise<CommandResult>;
+	confirmation(notification: string): Promise<CommandResult>;
+	/** Record model rounds/tokens spent on `childModelPort`, enforcing delegation budget. */
+	recordModelSpent(delta: { rounds?: number; inputTokens?: number; outputTokens?: number }): void;
+	/** Force-settle the delegation on budget exhaustion or stop before `delegate-end` arrives. */
+	limitExceeded(parentLimitExceeded?: boolean): Promise<void>;
+	/** Settle the delegation and return bounded output (nonce-framed if tainted). */
+	end(
+		state: 'done' | 'limit' | 'stopped' | 'failed',
+		output: string | undefined,
+		errorCode: string | undefined,
+		nonce: string
+	): Promise<{
+		ok: boolean;
+		state: CopilotDelegationV1['state'];
+		output?: string;
+		tainted: boolean;
+		error?: { code: string; message: string; suggestion?: string };
+	}>;
+	/** Journal a refused message on the child agent port (`COPILOT_PORT_REFUSED`). */
+	refuse(reason: string, keys: readonly string[]): Promise<CommandResult>;
+}
+
+/** Direct specialist delegation payload for standalone `copilot-delegate` or waiting-delegation resume (9.5). */
+export interface DirectDelegationRunV1 {
+	capability: CopilotDelegationCapabilityV1;
+	input: unknown;
+	replyBefore?: string;
+	continuationText?: string;
 }
 
 /** A tool as the copilot's model is given it (4.5). */
@@ -131,6 +259,19 @@ export interface CopilotAgentCapabilityV1 {
 	composing(unit: string): { system: string; message: string } | undefined;
 	/** Journals a refused port message (`COPILOT_PORT_REFUSED`), naming its keys and never its values. */
 	refuse(reason: string, keys: readonly string[]): Promise<CommandResult>;
+	/** Validate and open a host-owned child capability for a specialist delegation (9.5). */
+	delegateBegin?(
+		request: {
+			specialist: string;
+			input: unknown;
+			budget?: Partial<DelegationBudgetV1>;
+			agentMember?: string;
+		},
+		liveSpent: { rounds: number; inputTokens: number; outputTokens: number }
+	): Promise<
+		| { ok: true; child: CopilotDelegationCapabilityV1 }
+		| { ok: false; error: { code: string; message: string; suggestion?: string } }
+	>;
 }
 
 /** Per-turn copilot limits (phase 5 specification, 4.4 and 9.5): defaults match `TURN_LIMITS`, overridable via `copilot.turn`. */
@@ -179,8 +320,8 @@ export interface CopilotConfirmationCardV1 {
 	heldBy?: 'destructive' | 'approval';
 	/** True when `command` declares an explicit `confirm_prompt` (always answered individually, 9.5, T40). */
 	declaredPrompt?: true;
-	/** The copilot call that raised it, by its turn and call id. */
-	raisedBy?: { turn: number; call: string };
+	/** The copilot call that raised it, by its turn, call id, and optional delegation id. */
+	raisedBy?: { turn: number; call: string; delegation?: string };
 }
 
 /** A suggestion as the panel's card draws it: the kernel's record (6.1). */
@@ -206,6 +347,11 @@ export interface CopilotTurnOutcomeV1 {
 	rounds?: number;
 	/** The output tokens its unit composers used, within `usage`, apart from the turn's output limit (7.3, 4.4). */
 	unitOutput?: number;
+	/**
+	 * When `stoppedBy === 'limit'` on a `directDelegation` run, distinguishes parent-turn budget exhaustion
+	 * (`true`) from child-only delegation budget exhaustion (`false`, 9.5).
+	 */
+	parentLimitExceeded?: boolean;
 }
 
 /** One turn for the host to run (3.5, 4.3). */
@@ -235,6 +381,10 @@ export interface CopilotRunV1 {
 	};
 	/** Workspace owner `copilot.turn.*` limits snapshotted when the turn started (4.4 / 9.5). */
 	limits?: CopilotTurnLimitsV1;
+	/** Eligible specialists in this turn's scope, capped at 24 (9.5). */
+	specialists?: ReadonlyArray<SpecialistDescriptorV1>;
+	/** When set, runs a single specialist delegation directly over dedicated child ports (9.5). */
+	directDelegation?: DirectDelegationRunV1;
 }
 
 /** The host that runs turns: the web host's frame, or an in-process runtime in tests. */
@@ -275,6 +425,16 @@ export const AGENT_PORT_KEYS: Readonly<Record<string, readonly string[]>> = Obje
 	confirmation: Object.freeze(['id', 'key', 'notification']),
 	// A unit's composed text (7.3).
 	unit: Object.freeze(['id', 'key', 'unit', 'text']),
+	// Specialist delegation control on the parent agent port (9.5).
+	'delegate-begin': Object.freeze(['id', 'key', 'specialist', 'input', 'budget', 'agentMember']),
+	'delegate-end': Object.freeze(['id', 'key', 'delegation', 'state', 'output', 'errorCode']),
+});
+
+/** Allowed messages on a dedicated child delegation agent port (9.5): `delegate-begin` is refused with `DELEGATION_DEPTH_EXCEEDED`. */
+export const CHILD_AGENT_PORT_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+	call: Object.freeze(['id', 'key', 'name', 'input']),
+	confirmation: Object.freeze(['id', 'key', 'notification']),
+	'delegate-begin': Object.freeze(['id', 'key', 'specialist', 'input', 'budget', 'agentMember']),
 });
 
 export const MODEL_PORT_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({

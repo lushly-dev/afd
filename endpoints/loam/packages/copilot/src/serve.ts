@@ -11,7 +11,10 @@ import type {
 	ContextMessageV1,
 	CopilotProviderV1,
 	CopilotRuntimeV1,
+	DirectDelegationRunV1,
+	PortLike,
 	RuntimePortsV1,
+	SpecialistDescriptorV1,
 } from './types.js';
 
 interface RunMessage {
@@ -22,7 +25,18 @@ interface RunMessage {
 	history: ContextMessageV1[];
 	attachments?: AttachedContentV1[];
 	provider: CopilotProviderV1;
-	limits?: { iterations?: number; outputTokens?: number };
+	specialists?: SpecialistDescriptorV1[];
+	nonce?: string;
+	limits?: { iterations?: number; outputTokens?: number; delegations?: number; seconds?: number };
+}
+
+interface DirectDelegationMessage {
+	key: 'run-delegation';
+	runId: string;
+	threadId: string;
+	provider: CopilotProviderV1;
+	nonce?: string;
+	delegation: DirectDelegationRunV1;
 }
 
 /** Serve one session's ports with `runtime`. Returns a stop, which aborts every run. */
@@ -57,6 +71,10 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 						? { attachments: message.attachments }
 						: {}),
 					tools,
+					...(message.specialists && message.specialists.length > 0
+						? { specialists: message.specialists }
+						: {}),
+					...(message.nonce !== undefined ? { nonce: message.nonce } : {}),
 					...(message.limits ? { limits: message.limits } : {}),
 				},
 				{ agent, model, signal: controller.signal }
@@ -80,7 +98,64 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 			post({ key: 'end', runId: message.runId, state, code: code ?? 'RUN_ERROR' });
 	}
 
-	ports.panel.onmessage = ({ data }) => {
+	async function runDelegation(
+		message: DirectDelegationMessage,
+		transferred: readonly PortLike[] | undefined
+	): Promise<void> {
+		const controller = new AbortController();
+		runs.set(message.runId, controller);
+		let state: 'done' | 'failed' | 'limit' = 'done';
+		let code: string | undefined;
+		const [childAgentPort, childModelPort] = transferred ?? [];
+		let childAgent: AgentPort | undefined;
+		let childModel: ModelPort | undefined;
+		try {
+			if (!runtime.delegate || !childAgentPort || !childModelPort) {
+				state = 'failed';
+				code = 'COPILOT_PORT_REFUSED';
+			} else {
+				childAgent = new AgentPort(childAgentPort, controller.signal);
+				childModel = new ModelPort(childModelPort, controller.signal);
+				const events = runtime.delegate(
+					{
+						session: { id: message.threadId },
+						runId: message.runId,
+						provider: message.provider,
+						...(message.nonce !== undefined ? { nonce: message.nonce } : {}),
+						delegation: message.delegation,
+					},
+					{ agent: childAgent, model: childModel, signal: controller.signal }
+				);
+				for await (const event of events) {
+					if (controller.signal.aborted) break;
+					post({ key: 'event', runId: message.runId, event });
+					if (event.type === 'RUN_ERROR') {
+						const errCode = typeof event.code === 'string' ? event.code : undefined;
+						state = errCode === 'DELEGATION_LIMIT_EXCEEDED' ? 'limit' : 'failed';
+						code = errCode;
+					}
+					if (event.type === 'RUN_FINISHED' && loopStopped(event)) {
+						state = 'limit';
+						code = 'DELEGATION_LIMIT_EXCEEDED';
+					}
+				}
+			}
+		} catch (error) {
+			const errCode = (error as { code?: string })?.code;
+			state = errCode === 'DELEGATION_LIMIT_EXCEEDED' ? 'limit' : 'failed';
+			code = errCode;
+		} finally {
+			runs.delete(message.runId);
+			childAgent?.close();
+			childModel?.close();
+			childAgentPort?.close?.();
+			childModelPort?.close?.();
+		}
+		if (!controller.signal.aborted)
+			post({ key: 'end', runId: message.runId, state, code: code ?? 'RUN_ERROR' });
+	}
+
+	ports.panel.onmessage = ({ data, ports: transferred }) => {
 		const message = (data ?? {}) as Omit<Partial<RunMessage>, 'key'> & {
 			key?: string;
 			runId?: string;
@@ -90,6 +165,9 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 			return;
 		}
 		if (message.key === 'run' && typeof message.runId === 'string') void run(message as RunMessage);
+		if (message.key === 'run-delegation' && typeof message.runId === 'string') {
+			void runDelegation(message as unknown as DirectDelegationMessage, transferred);
+		}
 	};
 
 	return () => {

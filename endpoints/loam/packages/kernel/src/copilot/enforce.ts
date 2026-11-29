@@ -281,7 +281,9 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			ask: true,
 			asked,
 			session: trace.session,
-			group: `${trace.session}/${trace.turn}`,
+			group: trace.delegation
+				? `${trace.session}/${trace.turn}/${trace.delegation}`
+				: `${trace.session}/${trace.turn}`,
 			trace: { ...trace },
 		};
 		const result = await next();
@@ -439,7 +441,13 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 			ask: mode === 'ask',
 			asked,
 			...(trace !== undefined
-				? { session: trace.session, group: `${trace.session}/${trace.turn}`, trace: { ...trace } }
+				? {
+						session: trace.session,
+						group: trace.delegation
+							? `${trace.session}/${trace.turn}/${trace.delegation}`
+							: `${trace.session}/${trace.turn}`,
+						trace: { ...trace },
+					}
 				: {}),
 		};
 		// Run in `act` without asking (6.3), a change: a read in `act` is no decision a person could be asked about, so the

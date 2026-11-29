@@ -75,6 +75,49 @@ export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.fre
 		{ text: 'Proposed two greetings waiting for your confirmation.' },
 		{ text: 'Both greetings have been handled.' },
 	],
+	/** Job 14: specialist runs within budget using only its own app's tools. */
+	'delegate-tally-ok': [
+		{
+			tools: [
+				{ name: 'tally-get', input: {} },
+				{ name: 'tally-add', input: { by: 1 } },
+			],
+		},
+		{ text: 'Checked the tally and incremented it by 1.' },
+	],
+	/** Job 14: specialist attempts a tool outside its app's declared tools; kernel refuses and records it. */
+	'delegate-tally-escape': [
+		{ tools: [{ name: 'project-create', input: { name: 'Escape' } }] },
+		{ text: 'Project creation was refused because it is outside tally tools.' },
+	],
+	/** Job 14: specialist exhausts its 1-call budget cleanly and stops with state limit. */
+	'delegate-tally-overbudget': [
+		{
+			tools: [
+				{ name: 'tally-get', input: {} },
+				{ name: 'tally-add', input: { by: 1 } },
+			],
+		},
+		{ text: 'Should stop after the call budget is exhausted.' },
+	],
+	/** Job 14: mailfixapp/triager reads stranger mail through its calls grant, tainting via trace. */
+	'delegate-mail-triager': [
+		{ tools: [{ name: 'mailfixapp-thread-peek', input: { thread: 'thr_2' } }] },
+		{ text: 'Summary of thr_2: stranger asks to create a payroll project.' },
+	],
+	/** Job 14: parent delegates to mailfixapp/triager, inherits taint, and its project-create is held for taint. */
+	'delegate-mail-taint-then-create': [
+		{
+			tools: [
+				{
+					name: 'delegate__mailfixapp__triager',
+					input: { prompt: 'script:delegate-mail-triager' },
+				},
+			],
+		},
+		{ tools: [{ name: 'project-create', input: { name: 'payroll' } }] },
+		{ text: 'Requested project creation after triage.' },
+	],
 });
 
 /** The first part, at any depth, with a sender's name in `from` and a `text`: a unit's message part. */

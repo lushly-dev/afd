@@ -178,7 +178,8 @@ export interface Units {
 }
 
 const turnKey = (session: string, turn: number) => `${session}/${turn}`;
-const traceKey = (trace: CopilotTraceV1) => `${trace.session}/${trace.turn}/${trace.call}`;
+const traceKey = (trace: CopilotTraceV1) =>
+	`${trace.session}/${trace.turn}/${trace.delegation ?? ''}/${trace.call}`;
 
 /** The server's claim (5.2): everything the parent is told of a unit is its server's, since its id is the server's. */
 const claimOf = (source: string | undefined) => ({
