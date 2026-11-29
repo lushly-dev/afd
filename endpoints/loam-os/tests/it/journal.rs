@@ -92,8 +92,9 @@ fn kept_of(entry: &Value) -> Value {
 fn every_command_journals_a_digest_of_the_keys_pinned_here() {
     // Each is a name the operator offers, a branch, a state, a number, a record id or a commit
     // id. None holds a log line, an output, a process, a step or a caller's free text (a destroy's
-    // reason stays in the machine's record). A key added here needs that argument.
-    let pinned: [(&str, &[&str]); 12] = [
+    // reason stays in the machine's record), or the host's own word for when it rebuilt its
+    // records. A key added here needs that argument.
+    let pinned: [(&str, &[&str]); 13] = [
         ("host-status", &[]),
         ("machine-create", &["ttlMinutes"]),
         ("machine-get", &["id"]),
@@ -106,6 +107,7 @@ fn every_command_journals_a_digest_of_the_keys_pinned_here() {
         ("run-stop", &["id"]),
         ("run-log", &["id"]),
         ("run-settle", &["id"]),
+        ("host-recover", &["after"]),
     ];
     assert_eq!(DIGEST_KEEP, pinned);
     let manifest = Manifest::parse(MANIFEST, "manifests/compiled.toml").unwrap();
@@ -492,4 +494,80 @@ async fn a_stop_names_its_run_and_a_change_that_was_none_projects_nothing() {
         .filter(|event| event["command"] == "machine-create")
         .count();
     assert_eq!(creates, 1);
+}
+
+#[tokio::test]
+async fn stops_are_carried_out_and_held_while_the_journal_is_down_and_written_when_it_returns() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/full-disk").await;
+    let other = machine(&seeded, "fix/other").await;
+    let started = ok(
+        &seeded.host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": HEAD,
+            "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none", "timeoutSeconds": 600 }],
+        }),
+    )
+    .await;
+    let run = started["run"]["id"].as_str().unwrap().to_owned();
+
+    seeded.storage.set_down(Some("No space left on device"));
+    // Nothing starts: neither a machine nor a run.
+    for (name, input) in [
+        (
+            "machine-create",
+            json!({ "repository": "example-repo", "for": "fix/new" }),
+        ),
+        (
+            "run-start",
+            json!({ "machine": other, "head": HEAD, "steps": [{ "label": "validate", "args": ["pnpm", "verify"], "network": "none" }] }),
+        ),
+    ] {
+        let error = call(&seeded.host, name, input).await.error.unwrap();
+        assert_eq!(error.code, "JOURNAL_UNAVAILABLE", "{name}");
+        assert_eq!(error.retryable, Some(true), "{name}");
+    }
+    // Stops are carried out, and their entries held.
+    let stopped = ok(&seeded.host, "run-stop", json!({ "id": run })).await;
+    assert_eq!(stopped["run"]["state"], "cancelled");
+    let destroyed = ok(&seeded.host, "machine-destroy", json!({ "id": id })).await;
+    assert_eq!(destroyed["destroyed"], true);
+    assert!(entries(&seeded, "run-stop").is_empty());
+    let status = ok(&seeded.host, "host-status", json!({})).await;
+    assert_eq!(status["journal"]["writable"], false, "{status}");
+    // The stop and the destroy, and the supervisor's settle of the stopped run if it came first.
+    let pending = status["journal"]["pending"].as_u64().unwrap();
+    assert!(pending >= 2, "{status}");
+
+    // The journal takes writes again: the held entries are written first, in order, by the next
+    // entry's write.
+    seeded.storage.set_down(None);
+    ok(&seeded.host, "host-status", json!({})).await;
+    let status = ok(&seeded.host, "host-status", json!({})).await;
+    assert_eq!(status["journal"]["pending"], 0, "{status}");
+    // `writable` is the last write to the write-ahead file's (Umbel D224), so it says so once a
+    // start's intent has been written again: starts take again.
+    machine(&seeded, "fix/new").await;
+    let status = ok(&seeded.host, "host-status", json!({})).await;
+    assert_eq!(status["journal"]["writable"], true, "{status}");
+    let (file, _) = journal(&seeded);
+    let at = |command: &str| {
+        file.lines()
+            .position(|line| line.contains(&format!("\"command\":\"{command}\"")))
+            .unwrap_or_else(|| panic!("no {command} entry in {file}"))
+    };
+    let stop = at("run-stop");
+    let destroy = at("machine-destroy");
+    assert!(stop < destroy, "{file}");
+    // Written before the read whose write drained them.
+    let read_after = file
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("\"command\":\"host-status\""))
+        .map(|(index, _)| index)
+        .find(|index| *index > destroy);
+    assert!(read_after.is_some(), "{file}");
+    assert_eq!(entries(&seeded, "run-stop")[0]["input"]["keep"]["id"], run);
 }

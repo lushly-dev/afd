@@ -1,0 +1,695 @@
+//! `host-recover` (M1 step 7, #2919): the host's rebuild of its records from what the runtime
+//! has, when it starts over records an earlier host left with something in flight, and whenever a
+//! run's end was not seen and the runtime answers again (the proposal's [The record]).
+//!
+//! The supervisor calls it as its `service` actor (it is on no surface), and the plugin refuses
+//! it with `RUNTIME_UNAVAILABLE` while the runtime does not answer, so a run in flight stays
+//! `running` until then and the supervisor calls again on its next beat. Once the runtime
+//! answers, every run the records say is running and no supervisor of this host holds is
+//! settled: from the exit codes the runtime kept of each of the steps its record names, marked
+//! `recovered`, or else `lost` (the host's fault, never `passed`), so `run-wait` on it returns at
+//! once. A machine whose container the runtime no longer has is `broken`; one left `busy` with no
+//! run running is `ready` again. After a start it also reconciles the journal's report of intents
+//! with no outcome (Umbel D224): a `machine-create` whose machine has no record left a container
+//! and volumes that carry its dispatch id ([`crate::runtime::MADE_BY_LABEL`]), which are removed; a `run-start`
+//! with no run started nothing.
+//!
+//! A step still running when the host restarted is not taken up again: neither Docker nor Podman
+//! keeps a way to wait for an `exec` another process started, so the rebuild stops what the run
+//! left running and the run is lost unless the runtime kept its codes.
+//!
+//! [The record]: ../../docs/features/active/loam-os/loam-os.proposal.md#the-record
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use umbel::{JournalHealth, UnsettledIntent};
+use umbel_sdk::{Cx, Outcome, failure, success};
+
+use crate::config::Config;
+use crate::disk::DiskGauge;
+use crate::machines::{iso, now_ms, parse, records_unreadable, records_unwritable};
+use crate::records::{MachineRecord, MachineState, Records, RunRecord, RunState};
+use crate::runtime::{MachineDisk, Runtime, RuntimeError, SHARED_MOUNT, cache_volume_name};
+use crate::supervisor::{SUPERVISOR, Supervision};
+
+/// A run's `reason` when the host's start found it in flight and the runtime kept no end of it.
+pub const LOST_AT_START: &str = "host-restarted";
+
+/// A run's `reason` when its end was seen only while the runtime could not be reached, and the
+/// runtime, once it answered again, kept no end of it.
+pub const LOST_TO_RUNTIME: &str = "runtime-unreachable";
+
+/// A run's `reason` when its machine's container was found stopped after a step failed (the
+/// runtime's engine restarted under it), and the runtime kept no end of it.
+pub const LOST_TO_MACHINE: &str = "machine-stopped";
+
+/// A run's `reason` when the host's own record of its end was refused for a reason a repeat does
+/// not change, so what the supervisor saw is not kept.
+pub const LOST_TO_SETTLE: &str = "settle-refused";
+
+/// How a run in flight came out, as the rebuild judges it from what the runtime kept and what it
+/// measures of the machine now.
+enum Verdict {
+    /// Settled from the kept codes: the state and the step that failed, if one did.
+    Kept(RunState, Option<String>),
+    /// Every step's code was kept and the machine is over its size's disk: the branch's, as the
+    /// supervisor would have judged it at the last step's end. The bytes it uses.
+    OverDisk(u64),
+    /// Its end cannot be told: lost.
+    Lost,
+    /// The host saw its end and kept it on the machine before it could write the run.
+    Seen,
+}
+
+/// A broken machine's `reason` when its container is gone from the runtime.
+pub(crate) const CONTAINER_GONE: &str = "the runtime no longer has its container; destroy it with machine-destroy and make the branch's machine again";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverInput {
+    /// `start`: the host's start; `runtime`: the runtime answers again.
+    after: String,
+}
+
+/// What `host-recover` needs of the host.
+pub(crate) struct Recover<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) runtime: &'a Arc<dyn Runtime>,
+    pub(crate) records: &'a dyn Records,
+    pub(crate) journal: Option<&'a JournalHealth>,
+    pub(crate) supervision: Option<&'a Arc<Supervision>>,
+    /// The lock `machine-create`, `machine-destroy` and the run commands hold.
+    pub(crate) lock: &'a Mutex<()>,
+    pub(crate) disk: &'a DiskGauge,
+}
+
+/// Whether the records hold something a rebuild must account for, given the runs this host's
+/// supervisor holds (`in_flight`) and the journal's intents with no outcome: a run in flight that
+/// no supervisor holds, a machine left `busy` with no run running, or a `machine-create` intent
+/// whose machine has no record. Records that cannot be read say yes, so the rebuild reports them.
+///
+/// A `run-start` intent with no run is not one: it stopped before it changed anything, or left
+/// its machine `busy`, which is. Nor is a `ready` machine whose container is gone: `run-start` and
+/// `machine-inspect` find that before anything runs in it, so a host with nothing in flight
+/// starts with no rebuild and no journal entry for one.
+///
+/// Umbel reports an intent with no outcome at every start, so a `machine-create` intent whose
+/// machine has no record asks for a rebuild at each start, which finds nothing left once the
+/// first has removed what it made, and changes nothing then (a buffered entry each start, and no
+/// `restartedAt`).
+pub(crate) fn due(
+    records: &dyn Records,
+    unsettled: &[UnsettledIntent],
+    in_flight: &BTreeSet<String>,
+) -> bool {
+    let Ok(machines) = records.machines() else {
+        return true;
+    };
+    let unmade = unsettled.iter().any(|intent| {
+        intent.command == "machine-create"
+            && !machines
+                .iter()
+                .any(|machine| machine.dispatch_id.as_deref() == Some(&intent.dispatch_id))
+    });
+    unmade || left_in_flight(records, in_flight)
+}
+
+/// Whether the records hold a run in flight that no supervisor of this host holds, or a machine
+/// left `busy` with no run running: what a host that stopped during a run leaves, so a start over
+/// it is a restart. Records that cannot be read say yes.
+fn left_in_flight(records: &dyn Records, in_flight: &BTreeSet<String>) -> bool {
+    let (Ok(machines), Ok(runs)) = (records.machines(), records.runs()) else {
+        return true;
+    };
+    let orphan = runs
+        .iter()
+        .any(|run| run.state == RunState::Running && !in_flight.contains(&run.id));
+    let idle_busy = machines.iter().any(|machine| {
+        machine.state == MachineState::Busy
+            && !runs
+                .iter()
+                .any(|run| run.machine == machine.id && run.state == RunState::Running)
+    });
+    orphan || idle_busy
+}
+
+/// How a run in flight is settled from the exit codes the runtime kept of its steps: `None` when
+/// its record names no step (nothing says which steps it had), or the runtime kept no code for one
+/// of them (that step had not ended); otherwise `failed` at the first step that exited non-zero,
+/// in the record's order, or `passed`.
+fn from_kept(run: &RunRecord, kept: &BTreeMap<String, i32>) -> Option<(RunState, Option<String>)> {
+    if run.steps.is_empty() || run.steps.iter().any(|step| !kept.contains_key(&step.label)) {
+        return None;
+    }
+    let failed = run
+        .steps
+        .iter()
+        .find(|step| kept.get(&step.label).is_some_and(|code| *code != 0));
+    Some(match failed {
+        Some(step) => (RunState::Failed, Some(step.label.clone())),
+        None => (RunState::Passed, None),
+    })
+}
+
+fn unavailable(runtime: &dyn Runtime, error: &RuntimeError) -> Outcome {
+    failure(
+        "RUNTIME_UNAVAILABLE",
+        &format!(
+            "the {} runtime does not answer, so the host's records are not rebuilt from it yet: {error}",
+            runtime.kind()
+        ),
+        "The supervisor calls again on its next beat; until the runtime answers, a run in flight stays running. Call host-status to see the runtime.",
+    )
+    .with_retryable(true)
+}
+
+fn unfinished(error: &impl std::fmt::Display) -> Outcome {
+    records_unwritable(
+        error,
+        "the rebuild is not finished; the supervisor calls it again",
+    )
+}
+
+/// Why a stop from outside did not take.
+enum StopFailed {
+    /// The runtime went away: nothing is settled on it, and the rebuild is tried again.
+    Gone(RuntimeError),
+    /// The engine refused it twice while it answered.
+    Refused(RuntimeError),
+}
+
+impl Recover<'_> {
+    /// Stop what is left in `container` from outside. A failure is the engine's refusal only when
+    /// the runtime still answers and a second try fails too: one lost connection, the runtime
+    /// answering again at once, is no refusal.
+    fn stop(&self, container: &str) -> Result<(), StopFailed> {
+        let Err(first) = self.runtime.stop_steps(container) else {
+            return Ok(());
+        };
+        if self.gone() {
+            return Err(StopFailed::Gone(first));
+        }
+        match self.runtime.stop_steps(container) {
+            Ok(()) => Ok(()),
+            Err(error) if self.gone() => Err(StopFailed::Gone(error)),
+            Err(error) => Err(StopFailed::Refused(error)),
+        }
+    }
+
+    /// Whether the runtime has stopped answering: an error from it then is the runtime's going,
+    /// not its answer, and nothing is settled on it.
+    fn gone(&self) -> bool {
+        self.runtime.version().is_err()
+    }
+
+    /// How a run whose steps' codes were all kept (`state`, `failed`) is judged once its machine
+    /// is measured: a pass needs evidence that the host would have passed it, the machine within
+    /// its size's disk and no process killed at its memory limit since its container started
+    /// (`memory`'s count). A breach the supervisor saw at a step's end is never in a kept code, so
+    /// without the measure a run over its limit could read as passed. `Err` when the runtime went
+    /// away meanwhile.
+    fn judged(
+        &self,
+        machine: &MachineRecord,
+        container: &str,
+        kept: (RunState, Option<String>),
+    ) -> Result<Verdict, RuntimeError> {
+        let volumes = machine
+            .volumes
+            .iter()
+            .filter(|(mount, _)| mount.as_str() != SHARED_MOUNT)
+            .map(|(_, volume)| volume.clone())
+            .collect();
+        let disk = MachineDisk {
+            container: container.to_owned(),
+            volumes,
+            probe: self.config.machine.mounts.work.clone(),
+        };
+        let limit = machine
+            .limits
+            .map(|limits| limits.disk_gb)
+            .or_else(|| {
+                machine
+                    .size
+                    .as_ref()
+                    .and_then(|size| self.config.sizes.get(size))
+                    .map(|size| size.disk_gb)
+            })
+            .map(crate::supervisor::bytes_of);
+        let measured = self.runtime.disk_usage(Some(&disk));
+        let memory = self.runtime.memory(container);
+        if (measured.is_err() || memory.is_err()) && self.gone() {
+            return Err(RuntimeError::new(
+                "the runtime went away while the machine was measured",
+            ));
+        }
+        let (Ok(measured), Ok(memory)) = (measured, memory) else {
+            return Ok(Verdict::Lost);
+        };
+        let Some(bytes) = measured
+            .machine_bytes
+            .filter(|_| measured.machine_error.is_none())
+        else {
+            return Ok(Verdict::Lost);
+        };
+        // With no quota known (a record that kept no limits, of a size since removed), nothing
+        // says the host would have passed it.
+        let Some(limit) = limit else {
+            return Ok(Verdict::Lost);
+        };
+        if bytes > limit {
+            return Ok(Verdict::OverDisk(bytes));
+        }
+        if memory.oom_kills > 0 {
+            // A process was killed at the limit; which step's, nothing kept says.
+            return Ok(Verdict::Lost);
+        }
+        Ok(Verdict::Kept(kept.0, kept.1))
+    }
+
+    /// `host-recover`.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn recover(&self, input: Value, cx: &Cx) -> Outcome {
+        let call = cx.call();
+        if call.actor_kind != "service" || call.actor_id.as_deref() != Some(SUPERVISOR) {
+            return failure(
+                "FORBIDDEN",
+                "only the host's supervisor rebuilds the host's records",
+                "The supervisor does this when the host starts and when the runtime answers again; call host-status to see the host.",
+            );
+        }
+        let input: RecoverInput = match parse(input) {
+            Ok(input) => input,
+            Err(refusal) => return refusal,
+        };
+        let Some(supervision) = self.supervision else {
+            return failure(
+                "SERVICE_UNAVAILABLE",
+                "this process has no supervisor, so it has no runs in flight to account for",
+                "The host's running server (loam-os serve --http) rebuilds its records itself.",
+            );
+        };
+        let now = match now_ms(cx) {
+            Ok(now) => now,
+            Err(refusal) => return refusal,
+        };
+        let at_start = input.after == "start";
+        if at_start && left_in_flight(self.records, &supervision.in_flight()) {
+            // Said even while the runtime does not answer: the host restarted during a run.
+            supervision.set_restarted(iso(now));
+        }
+        // Under the lock a make, a destroy and a run's start hold, so what the runtime lists and
+        // what the records say are of one moment: a machine made in between is never taken as
+        // one whose container is gone.
+        let _held = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = self.runtime.version() {
+            return unavailable(self.runtime.as_ref(), &error);
+        }
+        let labelled = match self.runtime.labelled() {
+            Ok(labelled) => labelled,
+            Err(error) => return unavailable(self.runtime.as_ref(), &error),
+        };
+        let (machines, runs) = match (self.records.machines(), self.records.runs()) {
+            (Ok(machines), Ok(runs)) => (machines, runs),
+            (Err(error), _) | (_, Err(error)) => return records_unreadable(&error),
+        };
+        let held = supervision.in_flight();
+        let present: BTreeSet<&str> = labelled.containers.iter().map(String::as_str).collect();
+        let mut machines: BTreeMap<String, MachineRecord> = machines
+            .into_iter()
+            .map(|machine| (machine.id.clone(), machine))
+            .collect();
+        let mut changed_machines: BTreeSet<String> = BTreeSet::new();
+        let mut settled = Vec::new();
+        // The containers this rebuild has stopped already: one stop of each.
+        let mut confirmed: BTreeSet<String> = BTreeSet::new();
+
+        for run in runs.iter().filter(|run| run.state == RunState::Running) {
+            if held.contains(&run.id) {
+                continue;
+            }
+            let container = machines
+                .get(&run.machine)
+                .and_then(|machine| machine.container.clone());
+            let here = container.as_deref().filter(|name| present.contains(name));
+            let kept = match here {
+                Some(name) => match self.runtime.kept_exits(name, &run.id) {
+                    Ok(kept) => kept,
+                    Err(error) if error.is_missing() => BTreeMap::new(),
+                    Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                },
+                None => BTreeMap::new(),
+            };
+            let mut ended = run.clone();
+            // How the host saw it end, kept on its machine in the write before the run's own:
+            // that is its end, whatever the runtime kept.
+            let seen = machines
+                .get(&run.machine)
+                .and_then(|machine| machine.settling.clone())
+                .filter(|settling| settling.run == run.id);
+            let verdict = match (from_kept(run, &kept), here, machines.get(&run.machine)) {
+                _ if seen.is_some() => Verdict::Seen,
+                (Some(codes), Some(name), Some(machine)) => {
+                    match self.judged(machine, name, codes) {
+                        Ok(verdict) => verdict,
+                        Err(error) => return unavailable(self.runtime.as_ref(), &error),
+                    }
+                }
+                _ => Verdict::Lost,
+            };
+            match verdict {
+                Verdict::Seen => {
+                    if let Some(seen) = &seen {
+                        ended.state = seen.state;
+                        ended.fault.clone_from(&seen.fault);
+                        ended.failed.clone_from(&seen.failed);
+                        ended.limit.clone_from(&seen.limit);
+                        ended.reason.clone_from(&seen.reason);
+                    }
+                }
+                Verdict::Kept(state, failed) => {
+                    ended.state = state;
+                    ended.fault = failed.as_ref().map(|_| "branch".to_owned());
+                    ended.failed = failed;
+                    ended.recovered = Some(true);
+                    for step in &mut ended.steps {
+                        step.code = kept.get(&step.label).copied();
+                    }
+                }
+                Verdict::OverDisk(bytes) => {
+                    ended.state = RunState::OverLimit;
+                    ended.limit = Some("disk".to_owned());
+                    ended.fault = Some("branch".to_owned());
+                    ended.failed = run.steps.last().map(|step| step.label.clone());
+                    ended.recovered = Some(true);
+                    ended.reason = Some(format!(
+                        "the machine uses {} GB of disk, more than its size allows; destroy it with machine-destroy to start again from empty volumes",
+                        crate::machines::gb(bytes)
+                    ));
+                    for step in &mut ended.steps {
+                        step.code = kept.get(&step.label).copied();
+                    }
+                }
+                Verdict::Lost => {
+                    ended.state = RunState::Lost;
+                    ended.fault = Some("host".to_owned());
+                    let reason = supervision.deferred_reason(&run.id).unwrap_or(if at_start {
+                        LOST_AT_START
+                    } else {
+                        LOST_TO_RUNTIME
+                    });
+                    ended.reason = Some(reason.to_owned());
+                }
+            }
+            ended.ended_at = seen
+                .as_ref()
+                .and_then(|seen| seen.ended_at.clone())
+                .or_else(|| Some(iso(now)));
+            // Nothing of the run goes on in its machine. A stop from outside also starts a
+            // container that a restart of the runtime's own computer left stopped. A stop that
+            // fails leaves the machine broken, recorded before the run's end, so no later rebuild
+            // can find it busy with nothing running and free it.
+            let stopped = here.map_or(Ok(()), |name| self.stop(name));
+            if stopped.is_ok()
+                && let Some(name) = here
+            {
+                confirmed.insert(name.to_owned());
+            }
+            if let Err(StopFailed::Gone(error)) = &stopped {
+                // A runtime that went away has not refused the stop: try again later, with the
+                // run still running.
+                return unavailable(self.runtime.as_ref(), error);
+            }
+            if let Err(StopFailed::Refused(error)) = stopped
+                && let Some(machine) = machines.get_mut(&run.machine)
+            {
+                machine.state = MachineState::Broken;
+                machine.reason = Some(format!(
+                    "what its run left running could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
+                ));
+                if let Err(error) = self.records.put_machine(machine) {
+                    return unfinished(&error);
+                }
+                changed_machines.insert(machine.id.clone());
+            }
+            if let Err(error) = self.records.put_run(&ended) {
+                return unfinished(&error);
+            }
+            // Its waiters learn of it now, whatever the rest of the rebuild comes to.
+            supervision.ended();
+            supervision.forget_deferred(&run.id);
+            settled.push(ended);
+        }
+
+        let still_running: BTreeSet<&str> = runs
+            .iter()
+            .filter(|run| run.state == RunState::Running && held.contains(&run.id))
+            .map(|run| run.machine.as_str())
+            .collect();
+        for machine in machines.values_mut() {
+            if !machine.state.is_active() || machine.state == MachineState::Broken {
+                continue;
+            }
+            let gone = machine
+                .container
+                .as_deref()
+                .is_none_or(|name| !present.contains(name));
+            let before = machine.clone();
+            if gone {
+                machine.state = MachineState::Broken;
+                machine.reason = Some(CONTAINER_GONE.to_owned());
+                machine.stop_pending = false;
+                machine.settling = None;
+            } else if machine.state == MachineState::Busy
+                && !still_running.contains(machine.id.as_str())
+            {
+                // Busy with nothing running: a stop the runtime did not confirm, or a run that
+                // ended while the host could not write its machine. Whatever is left in it is
+                // stopped before it is ready again.
+                let stopped = machine
+                    .container
+                    .as_deref()
+                    .filter(|name| !confirmed.contains(*name))
+                    .map_or(Ok(()), |name| self.stop(name));
+                if let Err(StopFailed::Gone(error)) = &stopped {
+                    return unavailable(self.runtime.as_ref(), error);
+                }
+                if let Err(StopFailed::Refused(error)) = stopped {
+                    machine.state = MachineState::Broken;
+                    machine.reason = Some(format!(
+                        "what was left running in it could not be stopped when the host rebuilt its records ({error}); destroy it with machine-destroy"
+                    ));
+                } else {
+                    machine.state = MachineState::Ready;
+                }
+                machine.stop_pending = false;
+                machine.settling = None;
+            }
+            if *machine != before {
+                if let Err(error) = self.records.put_machine(machine) {
+                    return unfinished(&error);
+                }
+                changed_machines.insert(machine.id.clone());
+            }
+        }
+
+        let (intents, removed) = if at_start {
+            match self.intents(&machines, &runs) {
+                Ok(found) => found,
+                Err(outcome) => return outcome,
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if !removed.is_empty() {
+            self.disk.invalidate();
+        }
+        let changed = !settled.is_empty() || !changed_machines.is_empty() || !removed.is_empty();
+        if at_start && changed {
+            // What a crashed create left was there to remove: the host did restart over it.
+            supervision.set_restarted(iso(now));
+        }
+        let data = json!({
+            "after": input.after,
+            "restartedAt": supervision.restarted_at(),
+            "runs": settled.iter().map(|run| {
+                let mut value = json!({ "id": run.id, "machine": run.machine, "state": run.state });
+                if run.recovered == Some(true) {
+                    value["recovered"] = json!(true);
+                }
+                if let Some(reason) = &run.reason {
+                    value["reason"] = json!(reason);
+                }
+                value
+            }).collect::<Vec<_>>(),
+            "machines": changed_machines.iter().filter_map(|id| machines.get(id)).map(|machine| json!({
+                "id": machine.id,
+                "state": machine.state,
+            })).collect::<Vec<_>>(),
+            "removed": removed,
+            "intents": intents,
+            "changed": changed,
+        });
+        if changed {
+            success(data)
+        } else {
+            success(data).with_no_change()
+        }
+    }
+
+    /// The journal's intents with no outcome, each tied to what it made by its dispatch id, and
+    /// what was removed for a `machine-create` whose machine has no record: the container and
+    /// volumes that carry that call's dispatch id ([`crate::runtime::MADE_BY_LABEL`]), which only a create that
+    /// stopped between the runtime and the record leaves. Another workspace's host on the same
+    /// runtime drew its own dispatch ids, so nothing of its machines matches; the shared cache
+    /// carries none; and a name a record lists is never removed. A removal that fails is the
+    /// runtime's, and the rebuild is called again.
+    fn intents(
+        &self,
+        machines: &BTreeMap<String, MachineRecord>,
+        runs: &[RunRecord],
+    ) -> Result<(Vec<Value>, Vec<String>), Outcome> {
+        let unsettled = self.journal.map_or(&[][..], JournalHealth::unsettled);
+        let listed: BTreeSet<&str> = machines
+            .values()
+            .flat_map(MachineRecord::runtime_names)
+            .collect();
+        let mut report = Vec::new();
+        let mut removed = Vec::new();
+        for intent in unsettled {
+            // From the snapshot read under the lock, as `records::machine_of_dispatch` and
+            // `records::run_of_dispatch` find them.
+            let dispatch = Some(intent.dispatch_id.as_str());
+            let made = match intent.command.as_str() {
+                "machine-create" => machines
+                    .values()
+                    .find(|machine| machine.dispatch_id.as_deref() == dispatch)
+                    .map(|machine| machine.id.clone()),
+                "run-start" => runs
+                    .iter()
+                    .find(|run| run.dispatch_id.as_deref() == dispatch)
+                    .map(|run| run.id.clone()),
+                _ => continue,
+            };
+            let mut left = Vec::new();
+            if intent.command == "machine-create" && made.is_none() {
+                let found = self
+                    .runtime
+                    .made_by(&intent.dispatch_id)
+                    .map_err(|error| unavailable(self.runtime.as_ref(), &error))?;
+                let ours = |name: &String| {
+                    !listed.contains(name.as_str()) && !name.starts_with(&cache_volume_name(""))
+                };
+                for name in found.containers.iter().filter(|name| ours(name)) {
+                    match self.runtime.remove_container(name) {
+                        Ok(true) => left.push(name.clone()),
+                        Ok(false) => {}
+                        Err(error) => return Err(unavailable(self.runtime.as_ref(), &error)),
+                    }
+                }
+                for name in found.volumes.iter().filter(|name| ours(name)) {
+                    match self.runtime.remove_volume(name) {
+                        Ok(true) => left.push(name.clone()),
+                        Ok(false) => {}
+                        Err(error) => return Err(unavailable(self.runtime.as_ref(), &error)),
+                    }
+                }
+            }
+            report.push(json!({
+                "command": intent.command,
+                "dispatchId": intent.dispatch_id,
+                "at": intent.at,
+                "made": made,
+                "removed": left,
+            }));
+            removed.extend(left);
+        }
+        Ok((report, removed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::{RECORD_VERSION, StepRecord};
+
+    fn run(steps: &[&str]) -> RunRecord {
+        RunRecord {
+            v: RECORD_VERSION,
+            id: "r-1".to_owned(),
+            machine: "m-1".to_owned(),
+            head: "a".repeat(40),
+            base: None,
+            tree: None,
+            state: RunState::Running,
+            fault: None,
+            failed: None,
+            limit: None,
+            usage: None,
+            reason: None,
+            recovered: None,
+            steps: steps
+                .iter()
+                .map(|label| StepRecord {
+                    label: (*label).to_owned(),
+                    args: vec!["true".to_owned()],
+                    env: None,
+                    timeout_seconds: None,
+                    network: "none".to_owned(),
+                    code: None,
+                    timed_out: None,
+                    duration_ms: None,
+                    log_start: None,
+                    log_end: None,
+                    host_env: None,
+                    connections: None,
+                })
+                .collect(),
+            branch: None,
+            size: None,
+            image: None,
+            outputs: Vec::new(),
+            log: None,
+            started_at: None,
+            ended_at: None,
+            dispatch_id: None,
+        }
+    }
+
+    fn kept(pairs: &[(&str, i32)]) -> BTreeMap<String, i32> {
+        pairs
+            .iter()
+            .map(|(label, code)| ((*label).to_owned(), *code))
+            .collect()
+    }
+
+    #[test]
+    fn a_run_is_settled_from_kept_codes_only_when_every_step_it_names_has_one() {
+        let both = run(&["install", "validate"]);
+        assert_eq!(
+            from_kept(&both, &kept(&[("install", 0), ("validate", 0)])),
+            Some((RunState::Passed, None))
+        );
+        // The first step in the record's order that exited non-zero, not the map's.
+        assert_eq!(
+            from_kept(
+                &run(&["validate", "install"]),
+                &kept(&[("install", 2), ("validate", 1)])
+            ),
+            Some((RunState::Failed, Some("validate".to_owned())))
+        );
+        // A step whose end the runtime did not keep had not ended: never a pass.
+        assert_eq!(from_kept(&both, &kept(&[("install", 0)])), None);
+        assert_eq!(from_kept(&both, &kept(&[])), None);
+        // A record that names no step says nothing of which steps there were: what was kept
+        // proves no pass.
+        assert_eq!(from_kept(&run(&[]), &kept(&[])), None);
+        assert_eq!(from_kept(&run(&[]), &kept(&[("install", 0)])), None);
+    }
+}

@@ -21,6 +21,7 @@ fn spec(name: &str, volume: &str) -> ContainerSpec {
             target: "/work".to_owned(),
         }],
         user: None,
+        made_by: None,
     }
 }
 
@@ -47,9 +48,9 @@ fn the_fake_runtime_answers_what_it_is_told() {
 
     // A container needs its volumes; both carry the machine's label.
     assert!(fake.create_container(&spec("c", "v")).is_err());
-    fake.create_volume("v", "m-1").unwrap();
+    fake.create_volume("v", "m-1", None).unwrap();
     // Making it again keeps it, as Docker does.
-    fake.create_volume("v", "m-1").unwrap();
+    fake.create_volume("v", "m-1", None).unwrap();
     fake.create_container(&spec("c", "v")).unwrap();
     assert_eq!(fake.machine_of("c").as_deref(), Some("m-1"));
     assert_eq!(fake.machine_of("v").as_deref(), Some("m-1"));
@@ -112,7 +113,7 @@ fn the_fake_runtime_answers_what_it_is_told() {
         down.version().unwrap_err().message,
         "The container runtime is not running."
     );
-    assert!(down.create_volume("v", "m").is_err());
+    assert!(down.create_volume("v", "m", None).is_err());
     assert!(down.disk().is_err());
 }
 

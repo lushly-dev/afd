@@ -28,7 +28,7 @@ use crate::machines::{
 };
 use crate::records::{
     MachineRecord, MachineState, OutputRecord, RECORD_VERSION, Records, RunRecord, RunState,
-    StepRecord, is_record_id,
+    SettlingRecord, StepRecord, is_record_id,
 };
 use crate::runtime::Runtime;
 use crate::source::{Source, is_commit_id};
@@ -149,6 +149,10 @@ struct SettleInput {
     #[serde(default)]
     outputs: Vec<SettleOutput>,
     log: Option<String>,
+    /// Whether the supervisor's stop of what the steps left running was not confirmed, so the
+    /// machine waits for a rebuild to stop it before it is ready.
+    #[serde(default)]
+    unstopped: bool,
 }
 
 /// What a run command needs of the host.
@@ -470,7 +474,11 @@ impl Runs<'_> {
                         .and_then(|v| v.as_str().map(str::to_owned))
                         .unwrap_or_default()
                 ),
-                "Call machine-create for the branch to get a machine, then run-start in it.",
+                if machine.state == MachineState::Broken {
+                    "Destroy the broken machine with machine-destroy, then call machine-create for the branch and run-start in the new one."
+                } else {
+                    "Call machine-create for the branch to get a machine, then run-start in it."
+                },
             )
             .with_error_details(json!({ "machine": machine.id, "state": machine.state })));
         }
@@ -652,6 +660,44 @@ impl Runs<'_> {
         if !running.is_empty() {
             return Err(run_active(&machine.id, &running));
         }
+        // A machine whose container the runtime no longer has (someone's own removal, or a
+        // runtime that lost it) runs nothing: destroy it and make it again. One its engine's
+        // restart left stopped, as a restart of the runtime's own computer leaves every one, is
+        // started again from outside, as a stop does, with nothing of a run in it.
+        let gone = match machine
+            .container
+            .as_deref()
+            .map(|name| (name, self.runtime.running(name)))
+        {
+            None => true,
+            Some((_, Ok(true))) => false,
+            Some((name, Ok(false))) => match self.runtime.stop_steps(name) {
+                Ok(()) => false,
+                // Gone between the look and the restart: gone all the same.
+                Err(error) if error.is_missing() => true,
+                Err(error) => return Err(runtime_unavailable(self.runtime.as_ref(), &error)),
+            },
+            Some((_, Err(error))) if error.is_missing() => true,
+            Some((_, Err(error))) => {
+                return Err(runtime_unavailable(self.runtime.as_ref(), &error));
+            }
+        };
+        if gone {
+            // The runtime answered that it is gone: the record says so from now on, so
+            // machine-get shows it and machine-create for the branch replaces it.
+            let mut broken = machine.clone();
+            broken.state = MachineState::Broken;
+            broken.reason = Some(crate::recover::CONTAINER_GONE.to_owned());
+            self.records
+                .put_machine(&broken)
+                .map_err(|error| records_unwritable(&error, "no run was started"))?;
+            return Err(failure(
+                "MACHINE_NOT_READY",
+                &format!("machine `{}`'s container is gone from the runtime, so nothing runs in it", machine.id),
+                "Destroy it with machine-destroy, then call machine-create for the branch and run-start in the new one.",
+            )
+            .with_error_details(json!({ "machine": machine.id, "state": broken.state, "container": "missing" })));
+        }
         let replace_work = runs.iter().any(|run| run.machine == machine.id);
         let mut id = draw(cx, "r-")?;
         for _ in 1..4 {
@@ -722,6 +768,7 @@ impl Runs<'_> {
         };
         let mut busy = machine.clone();
         busy.state = MachineState::Busy;
+        busy.last_run = Some(id.clone());
         self.records
             .put_machine(&busy)
             .map_err(|error| records_unwritable(&error, "no run was started"))?;
@@ -848,15 +895,24 @@ impl Runs<'_> {
             return success(json!({ "run": self.view_of(&run), "changed": false }))
                 .with_no_change();
         }
+        // A machine whose record cannot be read is not taken for one with nothing to stop, and
+        // the run's supervisor is told of the stop only once it goes ahead.
+        let machine = match self.records.machine(&run.machine) {
+            Ok(machine) => machine,
+            Err(error) => return records_unreadable(&error),
+        };
         if let Some(supervision) = self.supervision {
             supervision.cancel(&run.id);
         }
-        let machine = self.records.machine(&run.machine).ok().flatten();
         let container = machine
             .as_ref()
             .and_then(|machine| machine.container.clone());
-        // Carried out whether or not the runtime answers: a stop is never refused.
+        // Carried out whether or not the runtime answers: a stop is never refused. One the
+        // runtime does not confirm is kept on the machine's record, which stays busy until a
+        // rebuild stops it (M1 step 7): a run left to the rebuild has no supervisor to stop it
+        // again. A machine with no container has nothing running in it.
         let stopped = container.map(|container| self.runtime.stop_steps(&container));
+        let unconfirmed = matches!(stopped, Some(Err(_)));
         let mut ended = run;
         ended.state = RunState::Cancelled;
         ended.fault = None;
@@ -866,13 +922,33 @@ impl Runs<'_> {
                 .unwrap_or_else(|| "stopped by run-stop".to_owned()),
         );
         ended.ended_at = Some(iso(now));
+        if unconfirmed {
+            // The run's supervisor, told of the stop above, settles it as one whose cleanup is
+            // not confirmed, so its machine is held even if the write below does not take.
+            if let Some(supervision) = self.supervision {
+                supervision.stop_unconfirmed(&ended.id);
+            }
+            if let Err(error) = self.hold_for_stop(&ended.machine, Some(SettlingRecord::of(&ended)))
+            {
+                return records_unwritable(
+                    &error,
+                    "the run's stop was not confirmed and is not recorded yet; call run-stop again",
+                );
+            }
+            if let Some(supervision) = self.supervision {
+                supervision.stop_held(&ended.id);
+            }
+        }
+        if let Some(supervision) = self.supervision {
+            supervision.forget_deferred(&ended.id);
+        }
         if let Err(error) = self.records.put_run(&ended) {
             return records_unwritable(
                 &error,
                 "the run's processes were stopped and its record still says it is running",
             );
         }
-        if let Err(error) = self.free_machine(&ended.machine) {
+        if !unconfirmed && let Err(error) = self.free_machine(&ended.machine) {
             return records_unwritable(
                 &error,
                 "the run is recorded cancelled and its machine still says it is busy; call run-stop again",
@@ -889,7 +965,7 @@ impl Runs<'_> {
         match stopped {
             Some(Err(error)) => outcome.with_warning(
                 "STOP_UNCONFIRMED",
-                &format!("the runtime did not confirm the stop ({error}); the supervisor stops the run's processes again when it can"),
+                &format!("the runtime did not confirm the stop ({error}); the machine stays busy until the host stops what is left in it, once the runtime answers"),
             ),
             _ => outcome,
         }
@@ -988,6 +1064,13 @@ impl Runs<'_> {
             Ok(run) => run,
             Err(refusal) => return refusal,
         };
+        // Read under the lock `run-stop` holds: a stop of this run the runtime did not confirm,
+        // whose hold is not yet on its machine's record, holds the machine whatever the settle
+        // the supervisor built before the stop failed says.
+        let unstopped = input.unstopped
+            || self
+                .supervision
+                .is_some_and(|supervision| supervision.is_unconfirmed(&run.id));
         if !input.state.is_final() {
             return success(json!({ "run": self.view_of(&run), "changed": false }))
                 .with_no_change();
@@ -1011,12 +1094,31 @@ impl Runs<'_> {
                 kept.tree = kept.tree.or_else(|| input.tree.clone());
                 kept.usage = kept.usage.or(input.usage);
             }
+            // A late settle of a run whose machine has taken a later run since (which replaced
+            // its container and `work`) leaves nothing of this run to stop there.
+            // Asked only of a settle that would hold the machine, and of its machine's record
+            // alone, which names the run that last took it.
+            let unstopped = unstopped
+                && match self.records.machine(&kept.machine) {
+                    Ok(Some(machine)) => machine
+                        .last_run
+                        .as_deref()
+                        .is_none_or(|last| last == kept.id),
+                    Ok(None) => false,
+                    Err(error) => return records_unreadable(&error),
+                };
+            if unstopped && let Err(error) = self.hold_for_stop(&kept.machine, None) {
+                return records_unwritable(&error, "the supervisor tries again");
+            }
+            if unstopped && let Some(supervision) = self.supervision {
+                supervision.stop_held(&kept.id);
+            }
             if kept != run
                 && let Err(error) = self.records.put_run(&kept)
             {
                 return records_unwritable(&error, "the supervisor tries again");
             }
-            if let Err(error) = self.free_machine(&kept.machine) {
+            if let Err(error) = self.release(&kept.machine, unstopped) {
                 return records_unwritable(
                     &error,
                     "the run has ended and its machine still says it is busy; the supervisor tries again",
@@ -1057,6 +1159,19 @@ impl Runs<'_> {
             }
         }
         run.ended_at = Some(iso(now));
+        // The stop still to be carried out is on the machine's record before the run reads as
+        // ended, so no stop of the ended run can free the machine first.
+        if unstopped
+            && let Err(error) = self.hold_for_stop(&run.machine, Some(SettlingRecord::of(&run)))
+        {
+            return records_unwritable(
+                &error,
+                "the run's end is not recorded yet; the supervisor tries again",
+            );
+        }
+        if unstopped && let Some(supervision) = self.supervision {
+            supervision.stop_held(&run.id);
+        }
         if let Err(error) = self.records.put_run(&run) {
             return records_unwritable(
                 &error,
@@ -1068,7 +1183,7 @@ impl Runs<'_> {
         }
         // The run's end is recorded; a machine still busy is freed by the supervisor's next try,
         // which finds the run ended and finishes this.
-        if let Err(error) = self.free_machine(&run.machine) {
+        if let Err(error) = self.release(&run.machine, unstopped) {
             return records_unwritable(
                 &error,
                 "the run's end is recorded and its machine still says it is busy; the supervisor tries again",
@@ -1081,13 +1196,50 @@ impl Runs<'_> {
         )
     }
 
+    /// After a run's end: free `machine` (`free_machine`), or, when what the run left running
+    /// may still run (`unstopped`), hold it for the rebuild's stop.
+    fn release(&self, machine: &str, unstopped: bool) -> Result<(), crate::records::RecordsError> {
+        if unstopped {
+            self.hold_for_stop(machine, None)
+        } else {
+            self.free_machine(machine)
+        }
+    }
+
+    /// Keep on `machine`'s record that a stop is still to be carried out, busy, and ask the
+    /// supervisor for the rebuild that carries it out once the runtime answers. With `verdict`,
+    /// how its run ended goes in the same write, before the run's own record: a host that
+    /// restarts between the two settles the run by it ([`crate::recover`]).
+    fn hold_for_stop(
+        &self,
+        machine: &str,
+        verdict: Option<SettlingRecord>,
+    ) -> Result<(), crate::records::RecordsError> {
+        if let Some(mut record) = self.records.machine(machine)?
+            && record.state.is_active()
+            && record.state != MachineState::Broken
+        {
+            record.state = MachineState::Busy;
+            record.stop_pending = true;
+            if verdict.is_some() {
+                record.settling = verdict;
+            }
+            self.records.put_machine(&record)?;
+        }
+        if let Some(supervision) = self.supervision {
+            supervision.request_rebuild();
+        }
+        Ok(())
+    }
+
     /// Mark `machine` ready when it is busy and no run of it is running: what every end of a run
     /// does, and does again on a repeat, so a write that failed once is finished later.
     fn free_machine(&self, machine: &str) -> Result<(), crate::records::RecordsError> {
         let Some(record) = self.records.machine(machine)? else {
             return Ok(());
         };
-        if record.state != MachineState::Busy {
+        // A stop still to be carried out keeps it busy: the rebuild frees it once it has.
+        if record.state != MachineState::Busy || record.stop_pending {
             return Ok(());
         }
         let running = self
@@ -1176,198 +1328,4 @@ pub(crate) fn step_range(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `run-log` with `input` over a host whose supervisor holds the run `r-live` in its first
-    /// step, `a`, with `before_b` written to the log; the stand-in supervisor ends `a` and lets
-    /// step `b` write `then` right after `run-log` has read `a`'s place. The result, and how many
-    /// log paths the call made.
-    fn log_while_a_step_ends(input: Value, before_b: &str, then: &'static str) -> (Value, usize) {
-        use crate::records::{FileRecords, RECORD_VERSION, RunRecord, RunState, StepRecord};
-        let dir = tempfile::tempdir().unwrap();
-        let dirs = Dirs::in_state(dir.path());
-        let log = dirs.log("r-live");
-        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-        std::fs::write(&log, before_b).unwrap();
-        let step = |label: &str| StepRecord {
-            label: label.to_owned(),
-            args: vec!["true".to_owned()],
-            env: None,
-            timeout_seconds: None,
-            network: "none".to_owned(),
-            host_env: None,
-            code: None,
-            timed_out: None,
-            duration_ms: None,
-            log_start: None,
-            log_end: None,
-            connections: None,
-        };
-        let records: Arc<dyn Records> = Arc::new(FileRecords::new(dir.path().join("records")));
-        records
-            .put_run(&RunRecord {
-                v: RECORD_VERSION,
-                id: "r-live".to_owned(),
-                machine: "m-live".to_owned(),
-                head: "0".repeat(40),
-                base: None,
-                tree: None,
-                state: RunState::Running,
-                fault: None,
-                failed: None,
-                limit: None,
-                usage: None,
-                reason: None,
-                recovered: None,
-                steps: vec![step("a"), step("b")],
-                branch: None,
-                size: None,
-                image: None,
-                outputs: Vec::new(),
-                log: Some(log.to_string_lossy().into_owned()),
-                started_at: None,
-                ended_at: None,
-                dispatch_id: None,
-            })
-            .unwrap();
-        let (supervision, _supervisor) = crate::supervisor::supervision(Arc::default());
-        let a_ends = u64::try_from(before_b.len()).unwrap();
-        supervision.set_step_log("r-live", "a", 0, None);
-        let (moved, path) = (Arc::clone(&supervision), log.clone());
-        *supervision.after_step_log.lock().unwrap() = Some(Box::new(move || {
-            moved.set_step_log("r-live", "a", 0, Some(a_ends));
-            moved.set_step_log("r-live", "b", a_ends, None);
-            let mut file = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .unwrap();
-            std::io::Write::write_all(&mut file, then.as_bytes()).unwrap();
-        }));
-        let config = Config::from_value(json!({})).unwrap();
-        let runtime: Arc<dyn Runtime> = Arc::new(crate::runtime::CliRuntime::new(
-            "docker",
-            "docker",
-            std::time::Duration::from_secs(1),
-        ));
-        let source: Arc<dyn Source> = Arc::new(crate::source::GitMirror::new(
-            dir.path().join("mirrors"),
-            std::collections::BTreeMap::new(),
-            Arc::new(Mutex::new(())),
-        ));
-        let lock = Arc::new(Mutex::new(()));
-        let runs = Runs {
-            config: &config,
-            runtime: &runtime,
-            records,
-            source,
-            supervision: Some(&supervision),
-            dirs: Some(dirs),
-            lock: &lock,
-        };
-        let made = crate::supervisor::LOG_PATHS.with(std::cell::Cell::get);
-        let result = runs.log(input).into_value();
-        let made = crate::supervisor::LOG_PATHS.with(std::cell::Cell::get) - made;
-        (result, made)
-    }
-
-    #[test]
-    fn a_steps_page_never_holds_the_next_steps_lines_as_it_ends() {
-        let (result, _) = log_while_a_step_ends(
-            json!({ "id": "r-live", "step": "a" }),
-            "a1\na2\n",
-            "b1\nb2\n",
-        );
-        assert_eq!(result["success"], true, "{result}");
-        assert_eq!(result["data"]["lines"], json!(["a1", "a2"]), "{result}");
-    }
-
-    #[test]
-    fn an_id_no_run_can_have_makes_no_path() {
-        // A run's id makes its log's path.
-        let (result, made) =
-            log_while_a_step_ends(json!({ "id": "r-live", "step": "a" }), "a1\n", "");
-        assert_eq!(result["success"], true, "{result}");
-        assert!(made > 0, "the count sees a path made");
-        for id in [
-            "../../journal",
-            "r-1/../../x",
-            "r-1\\..\\x",
-            "..",
-            "/etc/passwd",
-        ] {
-            let (result, made) =
-                log_while_a_step_ends(json!({ "id": id, "step": "a" }), "a1\n", "");
-            assert_eq!(result["error"]["code"], "NOT_FOUND", "{id}: {result}");
-            assert_eq!(made, 0, "{id}: a path was made");
-        }
-    }
-
-    #[test]
-    fn an_open_steps_range_ends_where_the_log_ended_before_its_place_was_read() {
-        // Step A started at 10 and had written to 40 when its place was read (still open); then A
-        // ended at 40 and step B wrote to 90 before the log's length was read again.
-        let live_a = Some((10, None));
-        assert_eq!(step_range((None, None), live_a, Some(40), 90), (10, 40));
-        // Read after A ended, its place is closed, whatever B has written since.
-        assert_eq!(
-            step_range((None, None), Some((10, Some(40))), Some(90), 120),
-            (10, 40)
-        );
-        // Once settled the record says, and a cut-short log bounds it.
-        assert_eq!(step_range((Some(10), Some(40)), None, None, 30), (10, 30));
-        // With no place and no record, nothing.
-        assert_eq!(step_range((None, None), None, Some(90), 90), (0, 0));
-        // A start past what the log held then is cut to it.
-        assert_eq!(
-            step_range((None, None), Some((50, None)), Some(40), 90),
-            (40, 40)
-        );
-    }
-
-    #[test]
-    fn only_a_relative_path_without_a_climb_is_inside_the_workspace() {
-        for good in [
-            ".git/afd-verify-record.json",
-            "screens.zip",
-            "./out/a.txt",
-            "a//b",
-        ] {
-            assert!(inside_workspace(good), "{good}");
-        }
-        for bad in [
-            "/etc/hostname",
-            "../build/secrets.txt",
-            "a/../../b",
-            "",
-            ".",
-            "\\x",
-            "a\nb",
-        ] {
-            assert!(!inside_workspace(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_log_is_paged_and_tailed_by_byte_position() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("r.log");
-        std::fs::write(&path, "one\ntwo\r\nthree\nfour\nfive").unwrap();
-        let size = std::fs::metadata(&path).unwrap().len();
-        let (lines, next) = page(&path, 0, size, 2);
-        assert_eq!(lines, ["one", "two"]);
-        let (lines, next) = page(&path, next.unwrap(), size, 10);
-        assert_eq!(lines, ["three", "four", "five"]);
-        assert_eq!(next, None);
-        assert_eq!(tail(&path, 4, 15), ["two", "three"]);
-        // A log with no newline is read a bounded piece at a time, and the cursor moves on.
-        std::fs::write(&path, "y".repeat(40_000)).unwrap();
-        let (lines, next) = page(&path, 0, 40_000, 1);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(next, Some(LINE_BYTES));
-        let long = "x".repeat(LINE_MAX + 5);
-        std::fs::write(&path, format!("{long}\n")).unwrap();
-        let (lines, _) = page(&path, 0, std::fs::metadata(&path).unwrap().len(), 1);
-        assert_eq!(lines[0].chars().count(), LINE_MAX + 1);
-    }
-}
+mod tests;

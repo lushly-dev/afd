@@ -794,7 +794,7 @@ fn each_command_has_its_policy_and_a_required_intent_keeps_no_secret() {
         // plugin-show list it; a read stays `inspect`.
         let changes_the_runtime = matches!(
             name,
-            "machine-create" | "machine-destroy" | "run-start" | "run-stop"
+            "machine-create" | "machine-destroy" | "run-start" | "run-stop" | "host-recover"
         );
         assert_eq!(
             command.effects.contains(&Effect::External),

@@ -24,7 +24,7 @@ use crate::records::{
 };
 use crate::runtime::{
     CACHE_LABEL, ContainerSpec, Disk, Mount, Runtime, RuntimeError, SHARED_MOUNT, container_name,
-    machine_volumes,
+    machine_volumes, volume_name,
 };
 
 /// What every refusal that points at the operator's offer tells the caller.
@@ -102,6 +102,8 @@ pub(crate) struct Machines<'a> {
     /// What the run commands share with the supervisor: a destroy that cuts runs short stops
     /// their supervisor and wakes their waiters.
     pub(crate) supervision: Option<&'a std::sync::Arc<crate::supervisor::Supervision>>,
+    /// Ids a test gives the host to draw first, in order ([`crate::LoamOs::with_drawn_ids`]).
+    pub(crate) drawn: &'a Mutex<std::collections::VecDeque<String>>,
 }
 
 /// What the records hold for a branch that asks for a machine.
@@ -502,17 +504,31 @@ impl Machines<'_> {
             )?;
         }
 
-        let mut id = draw_id(cx)?;
+        // An id is taken when this workspace's records hold it, or the runtime already has an
+        // object of its names: another workspace's host on the same runtime draws its own, and
+        // `volume create` would quietly hand this machine that host's volume.
+        let on_runtime = self
+            .runtime
+            .labelled()
+            .map_err(|error| runtime_unavailable(self.runtime.as_ref(), &error))?;
+        let taken = |id: &str| {
+            machines.iter().any(|machine| machine.id == id)
+                || on_runtime.containers.contains(&container_name(id))
+                || ["work", "build"]
+                    .iter()
+                    .any(|mount| on_runtime.volumes.contains(&volume_name(id, mount)))
+        };
+        let mut id = self.draw_id(cx)?;
         for _ in 1..ID_DRAWS {
-            if !machines.iter().any(|machine| machine.id == id) {
+            if !taken(&id) {
                 break;
             }
-            id = draw_id(cx)?;
+            id = self.draw_id(cx)?;
         }
-        if machines.iter().any(|machine| machine.id == id) {
+        if taken(&id) {
             return Err(failure(
                 "INTERNAL_ERROR",
-                "the host drew only ids its records already hold",
+                "the host drew only ids its records or its runtime already hold",
                 "Call machine-create again; a new draw is almost certain to differ.",
             )
             .with_retryable(true));
@@ -520,10 +536,17 @@ impl Machines<'_> {
 
         let volumes = machine_volumes(&id, &input.repository);
         let container = container_name(&id);
-        let made = self.make(&id, &volumes, &container, &wanted, size);
+        let made = self.make(
+            &id,
+            &volumes,
+            &container,
+            (&wanted, size),
+            cx.call().dispatch_id.as_deref(),
+        );
         self.disk.invalidate();
+        let made_by = cx.call().dispatch_id.clone();
         if let Err(error) = made {
-            let left = self.unmake(&volumes, &container);
+            let left = self.unmake(&volumes, &container, made_by.as_deref());
             let mut refusal = runtime_unavailable(self.runtime.as_ref(), &error);
             if !left.is_empty() {
                 refusal = refusal.with_warning(
@@ -553,9 +576,13 @@ impl Machines<'_> {
             reason: None,
             container: Some(container.clone()),
             volumes: volumes.clone(),
+            dispatch_id: cx.call().dispatch_id.clone(),
+            stop_pending: false,
+            last_run: None,
+            settling: None,
         };
         if let Err(error) = self.records.put_machine(&record) {
-            let left = self.unmake(&volumes, &container);
+            let left = self.unmake(&volumes, &container, made_by.as_deref());
             let what = if left.is_empty() {
                 "the machine's container and volumes were removed again".to_owned()
             } else {
@@ -587,8 +614,8 @@ impl Machines<'_> {
         id: &str,
         volumes: &BTreeMap<String, String>,
         container: &str,
-        image: &ImageRecord,
-        size: &Size,
+        (image, size): (&ImageRecord, &Size),
+        made_by: Option<&str>,
     ) -> Result<(), RuntimeError> {
         let mut mounts = Vec::new();
         for mount in crate::runtime::MOUNTS {
@@ -600,7 +627,9 @@ impl Machines<'_> {
             } else {
                 id
             };
-            self.runtime.create_volume(volume, label)?;
+            // The shared cache is no one call's, so it carries no `made-by`.
+            let made_by = (mount != SHARED_MOUNT).then_some(made_by).flatten();
+            self.runtime.create_volume(volume, label, made_by)?;
             mounts.push(Mount {
                 volume: volume.clone(),
                 target: self
@@ -612,6 +641,22 @@ impl Machines<'_> {
                     .to_owned(),
             });
         }
+        // `volume create` keeps a volume that exists, whoever made it: another workspace's host
+        // can have made one of these names since the draw looked. Only volumes this call made are
+        // mounted as the machine's own.
+        if let Some(dispatch) = made_by {
+            let made = self.runtime.made_by(dispatch)?;
+            if let Some(foreign) = volumes
+                .iter()
+                .filter(|(mount, _)| mount.as_str() != SHARED_MOUNT)
+                .map(|(_, volume)| volume)
+                .find(|volume| !made.volumes.contains(*volume))
+            {
+                return Err(RuntimeError::new(format!(
+                    "volume `{foreign}` was already on the runtime, made by another call, so it is not this machine's"
+                )));
+            }
+        }
         self.runtime.create_container(&ContainerSpec {
             name: container.to_owned(),
             machine: id.to_owned(),
@@ -620,22 +665,61 @@ impl Machines<'_> {
             memory_gb: size.memory_gb,
             mounts,
             user: self.config.machine.user.clone(),
+            made_by: made_by.map(str::to_owned),
         })
     }
 
     /// Remove what a create made before it failed, best effort: the shared cache stays. The
     /// names it could not remove.
-    fn unmake(&self, volumes: &BTreeMap<String, String>, container: &str) -> Vec<String> {
+    ///
+    /// Only what carries this call's dispatch id (`made_by`, [`crate::runtime::MADE_BY_LABEL`]) is
+    /// removed: a name is not enough, since an object of that name may be another workspace's
+    /// host's. When the runtime cannot say what this call made, nothing is removed and every
+    /// name is listed as left.
+    fn unmake(
+        &self,
+        volumes: &BTreeMap<String, String>,
+        container: &str,
+        made_by: Option<&str>,
+    ) -> Vec<String> {
+        let own: Vec<&String> = volumes
+            .iter()
+            .filter(|(mount, _)| mount.as_str() != SHARED_MOUNT)
+            .map(|(_, volume)| volume)
+            .collect();
+        let everything = || {
+            std::iter::once(container.to_owned())
+                .chain(own.iter().map(|volume| (*volume).clone()))
+                .collect()
+        };
+        let Some(made) = made_by.and_then(|dispatch| self.runtime.made_by(dispatch).ok()) else {
+            return everything();
+        };
         let mut left = Vec::new();
-        if self.runtime.remove_container(container).is_err() {
+        if made.containers.iter().any(|name| name == container)
+            && self.runtime.remove_container(container).is_err()
+        {
             left.push(container.to_owned());
         }
-        for (mount, volume) in volumes {
-            if mount != SHARED_MOUNT && self.runtime.remove_volume(volume).is_err() {
+        for volume in own {
+            if made.volumes.contains(volume) && self.runtime.remove_volume(volume).is_err() {
                 left.push(volume.clone());
             }
         }
         left
+    }
+
+    /// The next id a test gave the host ([`crate::LoamOs::with_drawn_ids`]), else a fresh draw.
+    fn draw_id(&self, cx: &Cx) -> Result<String, Outcome> {
+        if let Some(id) = self
+            .drawn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop_front()
+        {
+            return Ok(id);
+        }
+        draw_id(cx)
     }
 
     /// `machine-get`.
@@ -1011,6 +1095,7 @@ pub(crate) fn container_spec(config: &Config, record: &MachineRecord) -> Option<
         memory_gb: limits.memory_gb,
         mounts,
         user: config.machine.user.clone(),
+        made_by: record.dispatch_id.clone(),
     })
 }
 

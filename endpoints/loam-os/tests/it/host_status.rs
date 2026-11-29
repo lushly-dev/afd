@@ -73,6 +73,10 @@ fn machine(id: &str, state: MachineState) -> MachineRecord {
         } else {
             Default::default()
         },
+        dispatch_id: None,
+        stop_pending: false,
+        last_run: None,
+        settling: None,
     }
 }
 

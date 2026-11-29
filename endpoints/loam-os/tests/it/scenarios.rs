@@ -21,17 +21,21 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 /// A file, how many of its steps run in order, and the steps that run alone (see the module).
 ///
-/// As of M1 step 9 (#2921), `host-status`, the machine commands with `machine-inspect` and the
+/// As of M1 step 7 (#2919), `host-status`, the machine commands with `machine-inspect` and the
 /// run commands are built, with the supervisor running beside the host as `main` runs it,
 /// measuring each running step's machine and stopping it at its limits, each step's connections
 /// going through the host's own proxy, which the fake runtime's relay reaches with what the
-/// fixture says a step tried, and every change naming its record for the event log:
+/// fixture says a step tried, every change naming its record for the event log, and the
+/// supervisor's rebuild from the records and the runtime at the host's start, which each file
+/// waits for before its first step, as a host's first callers after a restart would:
 ///
-/// - 01 to 09, 11, 14, 15, 17 and 18 run in full. 14 and 17 complete at step 4, not at step 7:
-///   the journal's refusals and buffered stops were built in steps 1 and 3, the runtime's
-///   refusals in steps 3 and 4, and a failed run with no recorded fault reads as the branch's, the
-///   proposal's rule. Step 7 adds what their fixtures do not show: a restart's rebuild.
-/// - 10: `host-status` does not yet say when the host restarted (step 7).
+/// - 01 to 11, 14, 15, 17 and 18 run in full. 10 at step 7: the host starts over the fixture's
+///   records with two runs in flight, says when it restarted, settles the one whose exit codes the
+///   fake runtime kept as `recovered`, and the one whose machine is gone as `lost`, with that
+///   machine `broken`. 14 and 17 complete at step 4, not at step 7: the journal's refusals and
+///   buffered stops were built in steps 1 and 3, the runtime's refusals in steps 3 and 4, and a
+///   failed run with no recorded fault reads as the branch's, the proposal's rule. Their fixtures
+///   hold nothing in flight, so no rebuild runs there (`tests/it/recover.rs` tests it).
 /// - 16: a host short of disk, measured whole, refuses a machine and says how full it is; then
 ///   `host-prune` (step 8).
 const SCENARIOS: [(&str, usize, &[usize]); 16] = [
@@ -44,7 +48,7 @@ const SCENARIOS: [(&str, usize, &[usize]); 16] = [
     ("07-stop-a-run-now", 9, &[]),
     ("08-leave-nothing-behind", 10, &[]),
     ("09-refuse-what-is-not-offered", 10, &[]),
-    ("10-restart-without-a-false-pass", 0, &[]),
+    ("10-restart-without-a-false-pass", 8, &[]),
     ("11-see-what-ran-and-who-asked", 6, &[]),
     ("14-keep-stopping-when-the-record-is-down", 6, &[]),
     ("15-see-inside-without-touching", 6, &[]),
@@ -391,6 +395,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
     );
     let fixture = fixture_of(&scenario);
     let seeded = seed(&fixture);
+    seeded.started().await;
     let mut outputs: Vec<Value> = Vec::new();
     for (index, step) in steps.iter().enumerate().take(runs) {
         let result = call(&seeded, step, &outputs).await;
@@ -417,6 +422,7 @@ async fn play(name: &str, runs: usize, alone: &[usize]) {
             "{name} step {index} reads an earlier step, so it cannot run alone"
         );
         let fresh = seed(&fixture);
+        fresh.started().await;
         let result = call(&fresh, step, &[]).await;
         let failed = evaluate(&result, &step["expect"]);
         assert!(

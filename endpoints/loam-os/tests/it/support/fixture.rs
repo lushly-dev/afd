@@ -94,7 +94,12 @@ pub(crate) const PARTS: [(&str, Use); 53] = [
     ("/app", Use::Note),
     ("/now", Use::Applied("the host's clock")),
     ("/host/name", Use::Note),
-    ("/host/restartedAt", Use::Later("step 7")),
+    (
+        "/host/restartedAt",
+        Use::Applied(
+            "the harness starts the host over the fixture's records, so it says when it restarted",
+        ),
+    ),
     (
         "/host/runtime/kind",
         Use::Applied("the fake runtime's kind"),
@@ -183,7 +188,10 @@ pub(crate) const PARTS: [(&str, Use); 53] = [
         "/machines[]/runtime/present",
         Use::Applied("whether the fake runtime holds its container and volumes"),
     ),
-    ("/machines[]/runtime/exits", Use::Later("step 7")),
+    (
+        "/machines[]/runtime/exits",
+        Use::Applied("the exit codes the fake runtime kept of the machine's run in flight"),
+    ),
     ("/machines[]/runs[]/id", Use::Applied("a run's record")),
     ("/machines[]/runs[]/head", Use::Applied("a run's record")),
     ("/machines[]/runs[]/base", Use::Applied("a run's record")),
@@ -392,7 +400,8 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         log: None,
         started_at: None,
         ended_at: None,
-        dispatch_id: None,
+        // A test's own fixture may name the call that made it; the scenarios' do not.
+        dispatch_id: text(&run["dispatchId"]),
     }
 }
 
@@ -469,11 +478,31 @@ pub(crate) struct Seeded {
     pub(crate) storage: FlakyStorage,
     /// What the host's proxy reaches an allowed host through.
     pub(crate) dialer: Arc<FakeDialer>,
+    /// What the plugin shares with the supervisor.
+    pub(crate) supervision: Arc<loam_os_host::supervisor::Supervision>,
     _dir: tempfile::TempDir,
+}
+
+impl Seeded {
+    /// Once the supervisor has looked, at its start, for a rebuild from the fixture's records and
+    /// the runtime, and tried it once when one was due: a host's first calls after a restart.
+    pub(crate) async fn started(&self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.supervision.start_tried() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the supervisor did not look for a rebuild at its start"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
 }
 
 /// How often the supervisor measures a running step's machine in a seeded host.
 pub(crate) const MEASURE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How often the supervisor of a seeded host tends a rebuild that waits for the runtime.
+pub(crate) const RECOVER_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The version the fake runtime answers with.
 pub(crate) const RUNTIME_VERSION: &str = "29.9.3";
@@ -485,6 +514,43 @@ pub(crate) fn seed(fixture: &Value) -> Seeded {
 
 /// [`seed`], with the plugin changed by `adjust` before the host is built.
 pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) -> Seeded {
+    seed_over(fixture, FlakyStorage::default(), adjust)
+}
+
+/// [`seed_with`], over the journal's storage `storage`: what an earlier host left in its
+/// write-ahead file, for a host that starts over it.
+pub(crate) fn seed_over(
+    fixture: &Value,
+    storage: FlakyStorage,
+    adjust: impl FnOnce(LoamOs) -> LoamOs,
+) -> Seeded {
+    seed_from(fixture, storage, adjust, MemoryRecords::default(), |_| {})
+}
+
+/// A new host over what an earlier one left: its `records` (a copy, so the earlier host's
+/// supervisor writes nothing into them), and a runtime that `prepare` gives what it still holds,
+/// all before the new host's supervisor starts. What a restart of the host's process is.
+pub(crate) fn seed_restarted(
+    fixture: &Value,
+    records: MemoryRecords,
+    prepare: impl FnOnce(&FakeRuntime),
+) -> Seeded {
+    seed_from(
+        fixture,
+        FlakyStorage::default(),
+        |plugin| plugin,
+        records,
+        prepare,
+    )
+}
+
+fn seed_from(
+    fixture: &Value,
+    storage: FlakyStorage,
+    adjust: impl FnOnce(LoamOs) -> LoamOs,
+    records: MemoryRecords,
+    prepare: impl FnOnce(&FakeRuntime),
+) -> Seeded {
     let runtime_part = &fixture["host"]["runtime"];
     let kind = runtime_part["kind"].as_str().unwrap_or("docker");
     let runtime = Arc::new(if runtime_part["reachable"] == json!(false) {
@@ -495,8 +561,17 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
     } else {
         FakeRuntime::reachable(kind, RUNTIME_VERSION)
     });
+    // A test's own fixture may have the runtime fail every stop from outside; the scenarios' do
+    // not.
+    runtime.fail_stops(runtime_part["stopError"].as_str());
+    runtime.fail_removals(runtime_part["removalError"].as_str());
+    if runtime_part["awayAtTheNextStop"] == json!(true) {
+        runtime.go_away_at_the_next_stop();
+    }
+    if let Some(count) = runtime_part["droppedStops"].as_u64() {
+        runtime.drop_the_next_stops(usize::try_from(count).unwrap());
+    }
 
-    let storage = FlakyStorage::default();
     if fixture["journal"]["writable"] == json!(false) {
         storage.set_down(Some(
             fixture["journal"]["reason"]
@@ -557,7 +632,7 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         .map(|repository| (repository["name"].as_str().unwrap(), repository))
         .collect();
 
-    let records = Arc::new(MemoryRecords::default());
+    let records = Arc::new(records);
     for machine in fixture["machines"].as_array().into_iter().flatten() {
         let id = text(&machine["id"]).unwrap();
         let runs: Vec<RunRecord> = machine["runs"]
@@ -591,7 +666,31 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         };
         if active && present {
             if let Some(name) = &container {
-                runtime.hold_container(name, &id, 0);
+                // A test's own fixture may say what the machine's container holds on disk and
+                // how many of its processes were killed at its memory limit; the scenarios' do not.
+                runtime.hold_container(
+                    name,
+                    &id,
+                    machine["runtime"]["diskBytes"].as_u64().unwrap_or(0),
+                );
+                if let Some(kills) = machine["runtime"]["oomKills"].as_u64() {
+                    runtime.set_oom_kills(name, kills);
+                }
+                // What the runtime kept of its run in flight across the restart.
+                if let Some(exits) = machine["runtime"]["exits"].as_object() {
+                    let exits: BTreeMap<String, i32> = exits
+                        .iter()
+                        .map(|(label, code)| {
+                            (
+                                label.clone(),
+                                i32::try_from(code.as_i64().unwrap()).unwrap(),
+                            )
+                        })
+                        .collect();
+                    for run in runs.iter().filter(|run| run.state == RunState::Running) {
+                        runtime.keep_exits(name, &run.id, exits.clone());
+                    }
+                }
             }
             for (mount, name) in &volumes {
                 let label = if mount == SHARED_MOUNT {
@@ -619,6 +718,11 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
                 reason: text(&machine["reason"]),
                 container,
                 volumes,
+                // A test's own fixture may name the call that made it; the scenarios' do not.
+                dispatch_id: text(&machine["dispatchId"]),
+                stop_pending: false,
+                last_run: None,
+                settling: None,
             })
             .unwrap();
         for run in runs {
@@ -640,6 +744,10 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
             "volume" => runtime.hold_volume(name, "unknown", bytes),
             other => panic!("an unlisted object of kind {other}"),
         }
+        // A test's own fixture may say which `machine-create` call made it; the scenarios' do not.
+        if let Some(dispatch) = object["madeBy"].as_str() {
+            runtime.label_made_by(name, dispatch);
+        }
     }
 
     // The data disk is the operator's figure, and holds what the fixture says it does.
@@ -655,20 +763,24 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
     let now = fixture["now"]
         .as_str()
         .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
+    prepare(&runtime);
     let (dir, root) = super::workspace(&umbel_toml(fixture));
     // The host's own proxy, which reaches only the test's listener.
     let dialer = FakeDialer::new();
     let proxy = Arc::new(loam_os_host::network::Proxy::new(dialer.clone()));
     let (supervision, supervisor) =
         loam_os_host::supervisor::supervision_with(MEASURE_EVERY, proxy);
+    supervision.set_recover_every(RECOVER_EVERY);
     let plugin = adjust(
         LoamOs::default()
             .with_runtime(runtime.clone())
             .with_source(source.clone())
             .with_records(records.clone())
-            .with_supervision(supervision),
+            .with_supervision(Arc::clone(&supervision)),
     );
     let host = Arc::new(super::host(&root, plugin, Some(storage.clone()), now));
+    // The host starts over the fixture's records, as a host that restarted does; the harness
+    // waits for its rebuild ([`Seeded::started`]).
     super::supervise(&host, supervisor);
     Seeded {
         host,
@@ -678,6 +790,7 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         records,
         storage,
         dialer,
+        supervision,
         _dir: dir,
     }
 }

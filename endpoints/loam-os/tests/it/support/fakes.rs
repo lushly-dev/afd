@@ -74,6 +74,8 @@ struct FakeContainer {
     running: u64,
     /// The command lines of the caller's steps running in it now, as its process listing shows.
     commands: Vec<String>,
+    /// Whether it is stopped: its engine restarted and did not start it again.
+    down: bool,
 }
 
 impl FakeContainer {
@@ -90,6 +92,7 @@ impl FakeContainer {
             peak_bytes: 0,
             running: 0,
             commands: Vec::new(),
+            down: false,
         }
     }
 }
@@ -109,6 +112,20 @@ struct RuntimeState {
     disk_delay: Option<Duration>,
     disk_calls: usize,
     removal_error: Option<String>,
+    stop_error: Option<String>,
+    /// Whether the next stop from outside finds the runtime gone: it stops answering then.
+    away_on_stop: bool,
+    /// Whether the next stop from outside is held until a test lets it go, and whether one is
+    /// held now.
+    hold_next_stop: bool,
+    next_stop_held: bool,
+    /// How many of the next stops from outside lose their connection while the runtime answers.
+    stops_to_drop: usize,
+    /// Whether the next stop from outside finds its container gone (removed since it was seen).
+    vanish_on_stop: bool,
+    /// An object, and the call it is made by, that another host makes just before this host's
+    /// first volume create: a name taken between a draw's look and its make.
+    planted_volume: Option<(String, String)>,
     /// How each head's steps play, by label, and the files its checkout holds, by path.
     heads: BTreeMap<String, BTreeMap<String, StepScript>>,
     files: BTreeMap<String, BTreeMap<String, u64>>,
@@ -160,6 +177,10 @@ struct RuntimeState {
     /// Every caller's step's environment, as `(container, label, env)`, and every request a
     /// step made with the proxy's status, as `(label, request, status)`.
     envs: Vec<(String, String, BTreeMap<String, String>)>,
+    /// The exit codes the runtime kept of a run's steps, by container and run, then label.
+    kept: BTreeMap<(String, String), BTreeMap<String, i32>>,
+    /// The `machine-create` dispatch id each object carries as its `made-by` label.
+    made_by: BTreeMap<String, String>,
     answers: Vec<(String, String, Option<u16>)>,
 }
 
@@ -373,7 +394,8 @@ impl FakeRuntime {
         locked(&self.state).made.get(name).copied().unwrap_or(0)
     }
 
-    /// Make it reachable with `version`, or unreachable with `None`.
+    /// Make it reachable with `version`, or unreachable with `None`: a step running then ends as
+    /// the runtime's own command does when its engine goes away, with a code that is not 0.
     pub(crate) fn set_version(&self, version: Option<&str>) {
         let mut state = locked(&self.state);
         state.version = version.map(str::to_owned);
@@ -382,6 +404,27 @@ impl FakeRuntime {
         } else if state.unreachable.is_none() {
             state.unreachable = Some("the fake runtime is unreachable".to_owned());
         }
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Restart the engine at once, as a daemon restart with no live restore does: every container
+    /// stops, and every step running in one ends, while the runtime answers throughout.
+    pub(crate) fn restart_engine(&self) {
+        let mut state = locked(&self.state);
+        for container in state.containers.values_mut() {
+            container.down = true;
+        }
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Keep `exits` (label and code) as the exit codes of the run `run`'s steps in `container`,
+    /// as a runtime that recorded them would across the host's restart.
+    pub(crate) fn keep_exits(&self, container: &str, run: &str, exits: BTreeMap<String, i32>) {
+        locked(&self.state)
+            .kept
+            .insert((container.to_owned(), run.to_owned()), exits);
     }
 
     /// Make the label queries fail with `message` while the version still answers, or answer
@@ -401,6 +444,13 @@ impl FakeRuntime {
     }
 
     /// Hold a labelled volume for `machine`, using `bytes` of disk.
+    /// Label the object `name` as made by the `machine-create` call `dispatch`.
+    pub(crate) fn label_made_by(&self, name: &str, dispatch: &str) {
+        locked(&self.state)
+            .made_by
+            .insert(name.to_owned(), dispatch.to_owned());
+    }
+
     pub(crate) fn hold_volume(&self, name: &str, machine: &str, bytes: u64) {
         let mut state = locked(&self.state);
         state.volumes.insert(name.to_owned(), machine.to_owned());
@@ -438,6 +488,64 @@ impl FakeRuntime {
     }
 
     /// Make every removal fail with `message`, or succeed again with `None`.
+    /// Make every stop from outside fail with `message`, or work again with `None`.
+    /// Make the runtime stop answering at the next stop from outside, which then fails as a
+    /// lost connection does: what a runtime that goes away during a rebuild does.
+    pub(crate) fn go_away_at_the_next_stop(&self) {
+        locked(&self.state).away_on_stop = true;
+    }
+
+    /// Hold the next stop from outside, alone, until [`Self::let_the_held_stop_go`]: other stops
+    /// meanwhile go on as usual.
+    pub(crate) fn hold_the_next_stop(&self) {
+        locked(&self.state).hold_next_stop = true;
+    }
+
+    /// Wait until the stop [`Self::hold_the_next_stop`] holds has come, or `within` passes.
+    pub(crate) fn wait_for_the_held_stop(&self, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| !state.next_stop_held)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.next_stop_held
+    }
+
+    /// Let the held stop go on.
+    pub(crate) fn let_the_held_stop_go(&self) {
+        locked(&self.state).next_stop_held = false;
+        self.wake.notify_all();
+    }
+
+    /// Lose the connection on the next `count` stops from outside, the runtime answering
+    /// throughout: what one dropped connection does.
+    pub(crate) fn drop_the_next_stops(&self, count: usize) {
+        locked(&self.state).stops_to_drop = count;
+    }
+
+    /// Remove the container at the next stop from outside, as if another removed it since it was
+    /// seen: that stop finds no such container.
+    pub(crate) fn vanish_at_the_next_stop(&self) {
+        locked(&self.state).vanish_on_stop = true;
+    }
+
+    /// Have another host make the volume `name`, by its call `dispatch`, just before this host's
+    /// next volume create.
+    pub(crate) fn plant_a_volume_before_the_next_create(&self, name: &str, dispatch: &str) {
+        locked(&self.state).planted_volume = Some((name.to_owned(), dispatch.to_owned()));
+    }
+
+    /// Set what the container `name`'s memory control group reports of kills at its limit.
+    pub(crate) fn set_oom_kills(&self, name: &str, kills: u64) {
+        if let Some(found) = locked(&self.state).containers.get_mut(name) {
+            found.oom_kills = kills;
+        }
+    }
+
+    pub(crate) fn fail_stops(&self, message: Option<&str>) {
+        locked(&self.state).stop_error = message.map(str::to_owned);
+    }
+
     pub(crate) fn fail_removals(&self, message: Option<&str>) {
         locked(&self.state).removal_error = message.map(str::to_owned);
     }
@@ -516,12 +624,37 @@ impl Runtime for FakeRuntime {
         })
     }
 
-    fn create_volume(&self, name: &str, machine: &str) -> Result<(), RuntimeError> {
+    fn made_by(&self, dispatch: &str) -> Result<Labelled, RuntimeError> {
+        let state = self.reach()?;
+        let carries =
+            |name: &&String| state.made_by.get(*name).map(String::as_str) == Some(dispatch);
+        Ok(Labelled {
+            containers: state.containers.keys().filter(carries).cloned().collect(),
+            volumes: state.volumes.keys().filter(carries).cloned().collect(),
+        })
+    }
+
+    fn create_volume(
+        &self,
+        name: &str,
+        machine: &str,
+        made_by: Option<&str>,
+    ) -> Result<(), RuntimeError> {
         // As Docker's `volume create`: a local volume that exists already is kept, and the call
         // succeeds.
         let mut state = self.reach()?;
+        if let Some((planted, dispatch)) = state.planted_volume.take() {
+            state
+                .volumes
+                .insert(planted.clone(), "another-host".to_owned());
+            state.made_by.insert(planted.clone(), dispatch);
+            state.sizes.insert(planted, 0);
+        }
         if !state.volumes.contains_key(name) {
             state.volumes.insert(name.to_owned(), machine.to_owned());
+            if let Some(dispatch) = made_by {
+                state.made_by.insert(name.to_owned(), dispatch.to_owned());
+            }
             state.sizes.insert(name.to_owned(), 0);
             *state.made.entry(name.to_owned()).or_default() += 1;
         }
@@ -561,6 +694,9 @@ impl Runtime for FakeRuntime {
             .find(|mount| mount.volume.ends_with("-work"))
             .map(|mount| mount.volume.clone());
         state.containers.insert(spec.name.clone(), container);
+        if let Some(dispatch) = &spec.made_by {
+            state.made_by.insert(spec.name.clone(), dispatch.clone());
+        }
         state.sizes.insert(spec.name.clone(), 0);
         Ok(())
     }
@@ -674,6 +810,7 @@ impl Runtime for FakeRuntime {
         let mut killed = false;
         let mut wrote = false;
         let waits = script.hangs || script.until_stopped;
+        let mut gone = false;
         loop {
             let now_stops = state
                 .containers
@@ -681,6 +818,17 @@ impl Runtime for FakeRuntime {
                 .map_or(u64::MAX, |found| found.stops);
             if now_stops != stops {
                 killed = true;
+                break;
+            }
+            // The engine went away under the step, or stopped its container: its `exec` ends,
+            // and the host does not see the step's own end.
+            if state.version.is_none()
+                || state
+                    .containers
+                    .get(container)
+                    .is_some_and(|found| found.down)
+            {
+                gone = true;
                 break;
             }
             let held = state.hold && !state.released;
@@ -758,6 +906,14 @@ impl Runtime for FakeRuntime {
                 drop(locked(relay).take());
             }
         }
+        if gone {
+            return Ok(StepExit {
+                code: Some(1),
+                timed_out: false,
+                duration: started.elapsed(),
+                stop_error: None,
+            });
+        }
         if killed {
             return Ok(StepExit {
                 code: None,
@@ -795,6 +951,33 @@ impl Runtime for FakeRuntime {
         })
     }
 
+    fn running(&self, container: &str) -> Result<bool, RuntimeError> {
+        let state = self.reach()?;
+        state
+            .containers
+            .get(container)
+            .map(|found| !found.down)
+            .ok_or_else(|| RuntimeError::missing(format!("no such container: {container}")))
+    }
+
+    fn kept_exits(
+        &self,
+        container: &str,
+        run: &str,
+    ) -> Result<BTreeMap<String, i32>, RuntimeError> {
+        let state = self.reach()?;
+        if !state.containers.contains_key(container) {
+            return Err(RuntimeError::missing(format!(
+                "no such container: {container}"
+            )));
+        }
+        Ok(state
+            .kept
+            .get(&(container.to_owned(), run.to_owned()))
+            .cloned()
+            .unwrap_or_default())
+    }
+
     fn stop_steps(&self, container: &str) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
         if state.hold_stops {
@@ -808,10 +991,42 @@ impl Runtime for FakeRuntime {
             }
             state.held_stops -= 1;
         }
+        if state.hold_next_stop {
+            state.hold_next_stop = false;
+            state.next_stop_held = true;
+            self.wake.notify_all();
+            while state.next_stop_held {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+        if state.away_on_stop {
+            state.away_on_stop = false;
+            state.version = None;
+            state.unreachable = Some("the connection to the runtime was lost".to_owned());
+            return Err(RuntimeError::new("the connection to the runtime was lost"));
+        }
+        if state.stops_to_drop > 0 {
+            state.stops_to_drop -= 1;
+            return Err(RuntimeError::new("the connection to the runtime was reset"));
+        }
+        if let Some(message) = &state.stop_error {
+            return Err(RuntimeError::new(message.clone()));
+        }
+        if state.vanish_on_stop {
+            state.vanish_on_stop = false;
+            state.containers.remove(container);
+        }
         let Some(found) = state.containers.get_mut(container) else {
-            return Err(RuntimeError::new(format!("no such container: {container}")));
+            return Err(RuntimeError::missing(format!(
+                "no such container: {container}"
+            )));
         };
         found.stops += 1;
+        // A restart from outside starts a stopped container again.
+        found.down = false;
         state.stopped.push(container.to_owned());
         drop(state);
         self.wake.notify_all();
@@ -1126,6 +1341,8 @@ struct RecordsState {
     unreadable: Option<String>,
     unwritable: Option<String>,
     runs_unwritable: Option<String>,
+    machines_unreadable: Option<String>,
+    machines_unwritable: Option<String>,
 }
 
 /// The host's records in memory, seeded by a test and made unreadable on demand.
@@ -1146,10 +1363,35 @@ impl MemoryRecords {
         locked(&self.state).unwritable = message.map(str::to_owned);
     }
 
+    /// Make every read of one machine's record fail with `message` while the rest answer, or
+    /// answer again with `None`.
+    pub(crate) fn set_machines_unreadable(&self, message: Option<&str>) {
+        locked(&self.state).machines_unreadable = message.map(str::to_owned);
+    }
+
+    /// Make every machine write fail with `message` while run writes still succeed, or take them
+    /// again with `None`.
+    pub(crate) fn set_machines_unwritable(&self, message: Option<&str>) {
+        locked(&self.state).machines_unwritable = message.map(str::to_owned);
+    }
+
     /// Make every run write fail with `message` while machine writes still succeed, or take them
     /// again with `None`.
     pub(crate) fn set_runs_unwritable(&self, message: Option<&str>) {
         locked(&self.state).runs_unwritable = message.map(str::to_owned);
+    }
+
+    /// A copy of what the records hold, with none of their failures: what a new host process
+    /// reads from the same disk.
+    pub(crate) fn snapshot(&self) -> Self {
+        let state = locked(&self.state);
+        Self {
+            state: Mutex::new(RecordsState {
+                machines: state.machines.clone(),
+                runs: state.runs.clone(),
+                ..RecordsState::default()
+            }),
+        }
     }
 
     fn write(&self) -> Result<std::sync::MutexGuard<'_, RecordsState>, RecordsError> {
@@ -1175,13 +1417,19 @@ impl Records for MemoryRecords {
     }
 
     fn machine(&self, id: &str) -> Result<Option<MachineRecord>, RecordsError> {
-        Ok(self.open()?.machines.get(id).cloned())
+        let state = self.open()?;
+        if let Some(message) = &state.machines_unreadable {
+            return Err(RecordsError::new(message.clone()));
+        }
+        Ok(state.machines.get(id).cloned())
     }
 
     fn put_machine(&self, record: &MachineRecord) -> Result<(), RecordsError> {
-        self.write()?
-            .machines
-            .insert(record.id.clone(), record.clone());
+        let mut state = self.write()?;
+        if let Some(message) = &state.machines_unwritable {
+            return Err(RecordsError::new(message.clone()));
+        }
+        state.machines.insert(record.id.clone(), record.clone());
         Ok(())
     }
 
@@ -1221,6 +1469,15 @@ impl FlakyStorage {
     /// Fail every write with `reason`, or take writes again with `None`.
     pub(crate) fn set_down(&self, reason: Option<&str>) {
         locked(&self.state).down = reason.map(str::to_owned);
+    }
+
+    /// Put `records` in the write-ahead file, one line each: what an earlier host left there.
+    pub(crate) fn hold_ahead(&self, records: &[serde_json::Value]) {
+        let mut state = locked(&self.state);
+        for record in records {
+            state.ahead.extend_from_slice(record.to_string().as_bytes());
+            state.ahead.push(b'\n');
+        }
     }
 
     /// The write-ahead file's records, one JSON value per line.

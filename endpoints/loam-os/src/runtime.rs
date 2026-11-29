@@ -47,6 +47,13 @@ pub const LABEL: &str = "dev.lushly.loam-os";
 /// The value of [`LABEL`] on a repository's shared `downloads` volume, which no one machine owns.
 pub const CACHE_LABEL: &str = "cache";
 
+/// The label `machine-create` puts on a machine's container and its own volumes, whose value is
+/// the call's dispatch id (the host's draw, never a caller's text): after a crash between the
+/// runtime and the record, the rebuild finds exactly what that call made, and nothing of another
+/// workspace's host on the same runtime ([`Runtime::made_by`], M1 step 7). Never on the shared
+/// cache, which no one call owns.
+pub const MADE_BY_LABEL: &str = "dev.lushly.loam-os.made-by";
+
 /// A machine's mounts, in the order the host makes them: the checkout, build output kept while
 /// the machine lives, and package caches (the proposal's [A machine]).
 ///
@@ -170,6 +177,8 @@ pub struct ContainerSpec {
     pub mounts: Vec<Mount>,
     /// The user steps run as, when not the image's own.
     pub user: Option<String>,
+    /// The dispatch id of the `machine-create` that makes it, as its [`MADE_BY_LABEL`].
+    pub made_by: Option<String>,
 }
 
 /// One step to run in a machine: an argument list, never a shell line.
@@ -352,11 +361,24 @@ pub trait Runtime: Send + Sync {
     /// A [`RuntimeError`] when it does not answer.
     fn labelled(&self) -> Result<Labelled, RuntimeError>;
 
-    /// Make the volume `name`, labelled for `machine`.
+    /// What `machine-create`'s call with dispatch id `dispatch` made: what carries that value of
+    /// [`MADE_BY_LABEL`].
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when it does not answer.
+    fn made_by(&self, dispatch: &str) -> Result<Labelled, RuntimeError>;
+
+    /// Make the volume `name`, labelled for `machine`, and with [`MADE_BY_LABEL`] when `made_by`
+    /// names the `machine-create` call that makes it.
     ///
     /// # Errors
     /// A [`RuntimeError`] when it was not made.
-    fn create_volume(&self, name: &str, machine: &str) -> Result<(), RuntimeError>;
+    fn create_volume(
+        &self,
+        name: &str,
+        machine: &str,
+        made_by: Option<&str>,
+    ) -> Result<(), RuntimeError>;
 
     /// Make the container `spec` names, labelled for its machine, and start it idle: it runs
     /// nothing until a step is run in it.
@@ -390,6 +412,25 @@ pub trait Runtime: Send + Sync {
         step: &StepSpec,
         log: &Path,
     ) -> Result<StepExit, RuntimeError>;
+
+    /// The exit code of each step of the run `run` that the runtime kept in the container
+    /// `container`, by the step's label, for a host that restarted while the run was in flight
+    /// and did not see its steps end (M1 step 7, the proposal's [The record]). Only a step whose
+    /// end the runtime itself recorded is listed; empty when it kept none.
+    ///
+    /// [The record]: ../../docs/features/active/loam-os/loam-os.proposal.md#the-record
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime does not answer.
+    fn kept_exits(&self, container: &str, run: &str)
+    -> Result<BTreeMap<String, i32>, RuntimeError>;
+
+    /// Whether the container `container` is running: `false` when it is there and stopped (its
+    /// engine restarted, or the runtime's own computer did).
+    ///
+    /// # Errors
+    /// A [`RuntimeError`] when the runtime does not answer, or has no such container.
+    fn running(&self, container: &str) -> Result<bool, RuntimeError>;
 
     /// Kill every process a step started in the container, from outside: the code is not asked
     /// to stop. The container and its volumes stay.
@@ -693,18 +734,47 @@ impl Runtime for CliRuntime {
     /// A volume that exists already is kept and the call succeeds, as a repository's shared
     /// cache needs on its second machine: Docker's `volume create` does that by itself, and
     /// Podman's needs `--ignore`.
-    fn create_volume(&self, name: &str, machine: &str) -> Result<(), RuntimeError> {
+    fn made_by(&self, dispatch: &str) -> Result<Labelled, RuntimeError> {
+        let filter = format!("label={MADE_BY_LABEL}={dispatch}");
+        Ok(Labelled {
+            containers: self.names(&[
+                "ps",
+                "--all",
+                "--filter",
+                &filter,
+                "--format",
+                "{{.Names}}",
+            ])?,
+            volumes: self.names(&["volume", "ls", "--filter", &filter, "--format", "{{.Name}}"])?,
+        })
+    }
+
+    fn create_volume(
+        &self,
+        name: &str,
+        machine: &str,
+        made_by: Option<&str>,
+    ) -> Result<(), RuntimeError> {
         let label = format!("{LABEL}={machine}");
+        let made = made_by.map(|dispatch| format!("{MADE_BY_LABEL}={dispatch}"));
         let mut args = vec!["volume", "create"];
         if self.kind == "podman" {
             args.push("--ignore");
         }
-        args.extend(["--label", &label, name]);
+        args.extend(["--label", &label]);
+        if let Some(made) = &made {
+            args.extend(["--label", made]);
+        }
+        args.push(name);
         self.run(&args).map(drop)
     }
 
     fn create_container(&self, spec: &ContainerSpec) -> Result<(), RuntimeError> {
         let label = format!("{LABEL}={}", spec.machine);
+        let made = spec
+            .made_by
+            .as_ref()
+            .map(|dispatch| format!("{MADE_BY_LABEL}={dispatch}"));
         let cpus = format!("{}", spec.cpus);
         // In whole mebibytes, so a fractional size is honoured and the runtime parses it.
         let memory = format!("{}m", mebibytes(spec.memory_gb));
@@ -752,6 +822,9 @@ impl Runtime for CliRuntime {
             "--pull",
             "never",
         ];
+        if let Some(made) = &made {
+            args.extend(["--label", made]);
+        }
         if let Some(user) = &spec.user {
             args.extend(["--user", user]);
         }
@@ -850,6 +923,41 @@ impl Runtime for CliRuntime {
             }
             Err(error) => Err(RuntimeError::new(format!(
                 "cannot wait for `{}`: {error}",
+                self.program
+            ))),
+        }
+    }
+
+    /// Docker and Podman keep no exit code of an `exec` once the host's process that waited for
+    /// it is gone, and a restart of the container (every stop from outside) forgets its `exec`s,
+    /// so a step whose end the host did not see has none: every run in flight when the host
+    /// restarted is lost on them. Keeping each step's code in the machine, so a run can be settled
+    /// from it, needs a wrapper in the session image ([#3262](https://github.com/lushly-dev/afd/issues/3262)).
+    fn kept_exits(
+        &self,
+        container: &str,
+        _run: &str,
+    ) -> Result<BTreeMap<String, i32>, RuntimeError> {
+        // The container must still be there to say so; nothing is read from it.
+        self.run(&["container", "inspect", "--format", "{{.Id}}", container])?;
+        Ok(BTreeMap::new())
+    }
+
+    /// An object the engine does not have is [`RuntimeError::is_missing`], as `container inspect`
+    /// answers it.
+    fn running(&self, container: &str) -> Result<bool, RuntimeError> {
+        let out = self.run(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            container,
+        ])?;
+        match out.trim() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(RuntimeError::new(format!(
+                "`{} container inspect` said the container's state is `{other}`",
                 self.program
             ))),
         }

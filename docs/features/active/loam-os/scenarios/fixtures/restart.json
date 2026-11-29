@@ -25,7 +25,15 @@
 				{
 					"id": "r-21",
 					"head": "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3",
-					"stateBeforeRestart": "running"
+					"stateBeforeRestart": "running",
+					"steps": [
+						{
+							"label": "install",
+							"args": ["pnpm", "install", "--frozen-lockfile"],
+							"network": "registries"
+						},
+						{ "label": "validate", "args": ["pnpm", "verify", "--keep-going"], "network": "none" }
+					]
 				}
 			]
 		},
@@ -42,7 +50,15 @@
 				{
 					"id": "r-22",
 					"head": "7c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d",
-					"stateBeforeRestart": "running"
+					"stateBeforeRestart": "running",
+					"steps": [
+						{
+							"label": "install",
+							"args": ["pnpm", "install", "--frozen-lockfile"],
+							"network": "registries"
+						},
+						{ "label": "validate", "args": ["pnpm", "verify", "--keep-going"], "network": "none" }
+					]
 				}
 			]
 		}
