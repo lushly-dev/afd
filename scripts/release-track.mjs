@@ -20,7 +20,7 @@
  * and every pull request inserts at the section's one line (#2666).
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
@@ -77,6 +77,56 @@ export function unreleasedLine(changelog) {
 
 // ─── Check ───────────────────────────────────────────────────────────────────
 
+/**
+ * Changesets fragments that the release cannot select whole. It joins every unit a fragment names
+ * into one group and refuses the group unless each unit is admitted and pending on the route, so
+ * a fragment that names a held package (its unit not admitted, or the package in the ignore list)
+ * beside an admitted one, or admitted units on different routes or npm tags, holds them all, and nothing says
+ * why until a version PR's intent shrinks (#3019). It reads each fragment's own header, so an
+ * ignored package the inventory does not know is named here as well as refused as unknown below.
+ */
+function tiedFragments(root, inventory, ignored, problem) {
+	const dir = join(root, '.changeset');
+	if (!existsSync(dir)) return;
+	for (const file of readdirSync(dir).sort()) {
+		if (!file.endsWith('.md') || file === 'README.md') continue;
+		const path = `.changeset/${file}`;
+		const header = read(root, path).match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/);
+		const names = (header?.[1] ?? '')
+			.split(/\r?\n/)
+			.map((line) => line.match(/^["']?([^"':\s]+)["']?:/)?.[1])
+			.filter(Boolean);
+		const held = [],
+			admitted = [];
+		for (const name of names) {
+			const unit = inventory.units.find(
+				(entry) =>
+					entry.protocol === 'npm-changesets' &&
+					entry.distributions.some((distribution) => distribution.name === name)
+			);
+			if (ignored.some((pattern) => ignores(pattern, name)))
+				held.push(`${name} (${unit ? unit.id : 'ignored'})`);
+			else if (!unit)
+				continue; // an unknown owner, which parseFragments refuses
+			else if (unit.state !== 'admitted') held.push(`${name} (${unit.id})`);
+			else admitted.push({ name, unit });
+		}
+		const label = ({ name, unit }) => `${name} (${unit.id})`;
+		if (held.length && admitted.length)
+			problem(
+				`${path} names the held ${held.join(', ')} beside the admitted ${admitted.map(label).join(', ')}, so the release holds them all`,
+				'Split it: one fragment for the held packages and one for the admitted ones'
+			);
+		// A release takes units of one route and one npm tag (planRelease in scripts/release/control.mjs).
+		const channel = ({ unit }) => `${unit.routes[0]} ${unit.distTag ?? 'latest'}`;
+		if (new Set(admitted.map(channel)).size > 1)
+			problem(
+				`${path} names ${admitted.map((entry) => `${label(entry)} on ${channel(entry)}`).join(', ')}, which release on different routes or npm tags, so no release takes them`,
+				'Split it: one fragment per route and npm tag'
+			);
+	}
+}
+
 /** Every way the tracks can be wrong, as `{ message, suggestion }`. */
 export function checkTracks({ root, tracks = TRACKS, pendingUnreleased = PENDING_UNRELEASED }) {
 	const problems = [];
@@ -94,6 +144,12 @@ export function checkTracks({ root, tracks = TRACKS, pendingUnreleased = PENDING
 			);
 		const stubVersion = (stub) =>
 			existsSync(join(root, stub)) ? JSON.parse(read(root, stub)).version : null;
+		tiedFragments(
+			root,
+			inventory,
+			json(join(root, '.changeset/config.json')).ignore ?? [],
+			problem
+		);
 		for (const fragment of parseFragments(root, inventory)) {
 			try {
 				assertTrackEntry(fragment.file, fragment.packages, read(root, fragment.file), {
