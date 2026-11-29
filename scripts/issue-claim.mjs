@@ -6,7 +6,7 @@
  *
  * Usage:
  *   node scripts/issue-claim.mjs check <n>... [--json]
- *   node scripts/issue-claim.mjs claim <n>... [--hours 24] [--branch <name>] [--machine <name>]
+ *   node scripts/issue-claim.mjs claim <n>... [--hours 24] [--branch <name>] [--machine <alias>]
  *   node scripts/issue-claim.mjs release <n>... [--reason <text>] [--force] [--closed-only]
  *   node scripts/issue-claim.mjs stale [--json]
  *
@@ -17,6 +17,14 @@
  * status the claim replaced). A session's claim and a factory cell's are therefore one lock:
  * `cell-register` refuses an issue a session holds, and this script reports one a cell holds.
  * Change the format in both places.
+ *
+ * The repository is public, so a claim names neither the machine nor the session outright. The
+ * machine goes by `--machine` or `FACTORY_MACHINE_ALIAS` when the operator set one (published as
+ * given), else by the random alias kept in `~/.config/factory/machine-alias`, written by the
+ * first claim on the machine; botcore_factory/claims.py's `machine_alias` shares the file, so a
+ * cell names the machine alike. The session goes by `s-` and 12 hex digits of the SHA-256 of its
+ * id, which the same session derives again to know its own claim.
+ * Claims written before that carry the raw values and still read as their session's.
  *
  * An issue is held while it carries the label and its claim's lease has not run out, or the
  * claim's branch has an open PR. When several branches hold live claims, the earliest standing
@@ -45,8 +53,10 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { hostname } from 'node:os';
-import { resolve } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const IN_PROGRESS = 'status:in-progress';
@@ -146,7 +156,9 @@ export function standingClaims(comments) {
 
 const mineOf = (claim, me) =>
 	Boolean(me) &&
-	(claim.branch === me.branch || (claim.session !== undefined && claim.session === me.session));
+	(claim.branch === me.branch ||
+		(claim.session !== undefined &&
+			(claim.session === me.session || claim.session === me.legacySession)));
 const describe = (c) =>
 	`${c.session ? `session ${c.session}, ` : ''}branch ${c.branch} on ${c.machine}, lease until ${c.leaseUntil}`;
 
@@ -246,8 +258,69 @@ const clean = (v) =>
 		.replace(/[^\w.:@/+-]/g, '-')
 		.slice(0, 128) || 'unknown';
 
-/** The caller: branch from git, machine from the host name, session from the harness. */
-export function identity(flags, { env, git, host }) {
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const ALIAS = /^[\w.:@/+-]{1,64}$/;
+
+/** Where this user's machine alias is kept (botcore_factory/claims.py's `alias_file`). */
+export const aliasFile = () => join(homedir(), '.config', 'factory', 'machine-alias');
+
+function readAlias(path) {
+	try {
+		return readFileSync(path, 'utf8');
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The name a claim gives this machine, never derived from its host name: the operator's alias
+ * when it is a plain ASCII name, else the one kept in `path`, else a new random one written
+ * there first (botcore_factory/claims.py's `machine_alias`, which shares the file).
+ */
+export function machineAlias(chosen, path) {
+	for (const value of [chosen, readAlias(path)]) {
+		const alias = value?.trim();
+		if (alias && ALIAS.test(alias)) return alias;
+	}
+	try {
+		return storeAlias(path, `host-${randomBytes(4).toString('hex')}`);
+	} catch (cause) {
+		throw new Error(
+			`Could not keep this machine's claim alias in ${path} (${cause.message}). Set ` +
+				'FACTORY_MACHINE_ALIAS to the name its claim comments should use.'
+		);
+	}
+}
+
+/**
+ * Publish `alias` as the file whole, so no reader sees it half-written, and return what the
+ * file holds after: a writer that got there first keeps its alias.
+ */
+function storeAlias(path, alias) {
+	mkdirSync(dirname(path), { recursive: true });
+	const draft = join(dirname(path), `.${basename(path)}.${randomBytes(4).toString('hex')}`);
+	writeFileSync(draft, `${alias}\n`);
+	try {
+		try {
+			linkSync(draft, path);
+		} catch (cause) {
+			if (cause.code !== 'EEXIST') throw cause;
+			const existing = readAlias(path)?.trim();
+			if (existing && ALIAS.test(existing)) return existing;
+			renameSync(draft, path); // Not a plain name: replaced whole.
+		}
+	} finally {
+		rmSync(draft, { force: true });
+	}
+	const held = readAlias(path)?.trim();
+	return held && ALIAS.test(held) ? held : alias;
+}
+
+/** The session's id as a claim publishes it. */
+export const sessionTag = (id) => `s-${sha256(String(id)).slice(0, 12)}`;
+
+/** The caller: branch from git, machine alias from the host, session from the harness. */
+export function identity(flags, { env, git, aliasPath }) {
 	let branch = flags.branch;
 	if (!branch) {
 		try {
@@ -256,14 +329,24 @@ export function identity(flags, { env, git, host }) {
 			branch = 'unknown';
 		}
 	}
-	const machine = flags.machine ?? host;
 	const session =
 		flags.session ??
 		env.T3CODE_THREAD_ID ??
 		env.CLAUDE_CODE_SESSION_ID ??
 		env.CODEX_THREAD_ID ??
-		`${machine}:${branch}`;
-	return { branch: clean(branch), machine: clean(machine), session: clean(session) };
+		`local:${branch}`;
+	let machine;
+	// legacySession: a claim written before sessions were hashed carries the raw id. The machine
+	// is read only when a claim is written, so `check` and `release` leave no alias file.
+	return {
+		branch: clean(branch),
+		get machine() {
+			machine ??= clean(flags.machine ?? machineAlias(env.FACTORY_MACHINE_ALIAS, aliasPath));
+			return machine;
+		},
+		session: sessionTag(session),
+		legacySession: clean(session),
+	};
 }
 
 function makeContext(deps, flags) {
@@ -279,7 +362,7 @@ function makeContext(deps, flags) {
 		me: identity(flags, {
 			env: deps.env ?? process.env,
 			git: deps.git ?? defaultGit,
-			host: deps.host ?? hostname(),
+			aliasPath: deps.aliasFile ?? aliasFile(),
 		}),
 		issue: (n) =>
 			JSON.parse(

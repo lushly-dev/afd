@@ -161,7 +161,10 @@ async def test_registering_claims_the_issue_and_assigns_the_roomiest_plan(make_r
     assert cell["leaseUntil"] == "2030-01-04T00:00:00Z" and cell["machine"] == "workstation"
     issue = next(i for i in run.world_data()["issues"] if i["number"] == 206)
     assert "status:in-progress" in issue["labels"] and "status:planned" not in issue["labels"]
-    assert "botcore-factory:claim" in issue["comments"][-1]["body"]
+    body = issue["comments"][-1]["body"]
+    assert "botcore-factory:claim" in body
+    # The public comment names the machine by its alias; the cell's own record keeps its name.
+    assert '"machine": "host-fixture"' in body and "workstation" not in body
     assert [c["branch"] for c in run.state()["cells"]] == [
         "fix/client-timeout",
         "fix/server-timeout",
@@ -175,6 +178,14 @@ async def test_registering_claims_the_issue_and_assigns_the_roomiest_plan(make_r
     # The claimed issue leaves the dispatch list and holds no stale claim.
     data = (await run.call("issue_check")).data
     assert data["dispatchable"] == [201] and [s["number"] for s in data["staleClaims"]] == [208]
+
+
+async def test_the_operator_s_alias_names_the_machine_in_the_claim(make_run):
+    run = make_run("backlog", machineAlias="always-on")
+    result = await run.call("cell_register", branch="fix/alias", issues=[206], route="r")
+    assert result.success, result.error
+    issue = next(i for i in run.world_data()["issues"] if i["number"] == 206)
+    assert '"machine": "always-on"' in issue["comments"][-1]["body"]
 
 
 async def test_a_package_the_foreman_names_shares_one_cell(make_run):

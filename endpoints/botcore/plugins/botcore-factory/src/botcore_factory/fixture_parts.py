@@ -575,6 +575,9 @@ class FixtureMachine:
     def id(self) -> str:
         return self.store.data.get("thisMachine") or "workstation"
 
+    def alias(self) -> str:
+        return str(self.store.data.get("machineAlias") or "host-fixture")
+
     def cores(self) -> int:
         return int(self.store.this_machine().get("cores", 1))
 

@@ -40,10 +40,14 @@ through the gateway shows at once, and one made elsewhere shows within that time
 ## Claims
 
 issue-claim takes numbers[] and a holder {branch, machine}: all are claimed or none
-(ALREADY_CLAIMED names the holder and its lease). Claiming again as the same holder renews;
-a lapsed claim is taken over and previousHolder says whose it was. issue-release by the
-holder; a retry succeeds with changed: false. pr-open and pr-merge refuse CLAIM_LOST when an
-issue in closes[] is held by another branch: stop, and let the foreman lane-drop the branch.
+(ALREADY_CLAIMED names the holder and its lease). The comment is public: machine is an
+alias, never a host name (FACTORY_MACHINE_ALIAS, else what ~/.config/factory/machine-alias
+holds). A claim made under the host name renews and releases only under that name until its
+lease runs out.
+Claiming again as the same holder renews; a lapsed claim is taken over and previousHolder
+says whose it was. issue-release by the holder; a retry succeeds with changed: false.
+pr-open and pr-merge refuse CLAIM_LOST when an issue in closes[] is held by another branch:
+stop, and let the foreman lane-drop the branch.
 
 ## Issue types and parents
 

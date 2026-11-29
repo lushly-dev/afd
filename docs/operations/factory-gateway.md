@@ -98,6 +98,14 @@ way: Lushly's merge lane, for example, reads its `gateway.url` dial
 address, App ID and installation ID are also recorded in the owner's private operations
 repository.
 
+A claim comment is public too, so it names a machine by an alias, never its host name. Each
+writer (`scripts/issue-claim.mjs`, `cell-register`) uses `FACTORY_MACHINE_ALIAS` when it is set
+the same way as the URL, else the random alias in `~/.config/factory/machine-alias`, which the
+first claim on the machine writes. `cat` that file on a machine to tell which one holds a
+lease. A caller of the gateway's `issue-claim` passes the same value as `holder.machine`; a
+gateway claim made under a host name renews and releases only under that name until its lease
+runs out.
+
 ## Callers and tokens
 
 A caller needs the URL, its route and a token for that route. The routes are `cell`,

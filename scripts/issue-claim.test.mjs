@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
-import { claimBody, EXIT_HELD, IN_PROGRESS, run, standingClaims } from './issue-claim.mjs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import {
+	claimBody,
+	EXIT_HELD,
+	IN_PROGRESS,
+	machineAlias,
+	run,
+	sessionTag,
+	standingClaims,
+} from './issue-claim.mjs';
 
 const NOW = Date.parse('2026-11-19T12:00:00Z');
 const HOUR = 3_600_000;
 const iso = (ms) => new Date(ms).toISOString();
+
+// Never the user's own ~/.config/factory/machine-alias: every world reads this one.
+const SCRATCH = mkdtempSync(join(tmpdir(), 'issue-claim-'));
+after(() => rmSync(SCRATCH, { recursive: true, force: true }));
+const ALIAS_FILE = join(SCRATCH, 'machine-alias');
+writeFileSync(ALIAS_FILE, 'host-0a1b2c3d\n');
 
 // A comment exactly as botcore_factory/claims.py writes it (copied from a live issue).
 const factoryClaim = (branch, leaseUntil) =>
@@ -57,7 +73,7 @@ function world({ issues = {}, prs = [], onComment, failOn } = {}) {
 	const deps = {
 		gh,
 		now: () => NOW,
-		host: 'hero',
+		aliasFile: ALIAS_FILE,
 		env: { T3CODE_THREAD_ID: 'thread-a' },
 		git: () => 't3/a',
 		log: (s) => lines.push(s),
@@ -165,7 +181,8 @@ test('claim reads back liveness as check does: a claim held open by its branch P
 });
 
 test('claim reads back the caller as holding when any of the holding branch claims is its own', () => {
-	// The same session claimed fix/x, another session renewed it; the first session now works on
+	// The same session claimed fix/x (before sessions were hashed, so its raw id), another session
+	// renewed it; the first session now works on
 	// another branch. check calls the issue its own, so claim renews rather than backing off.
 	const mine = claimBody(
 		{ branch: 'fix/x', machine: 'hero', session: 'thread-a' },
@@ -266,10 +283,72 @@ test('claim writes the factory format, then the label', () => {
 	assert.deepEqual(w.writes[0], { n: 7, add: IN_PROGRESS, remove: ['status:planned'] });
 	assert.match(
 		w.writes[1].comment,
-		/^<!-- botcore-factory:claim \{"branch": "t3\/a", "leaseUntil": "2026-11-20T12:00:00Z", "machine": "hero", "session": "thread-a", "status": "status:planned"\} -->/
+		/^<!-- botcore-factory:claim \{"branch": "t3\/a", "leaseUntil": "2026-11-20T12:00:00Z", "machine": "host-0a1b2c3d", "session": "s-8b983fb92d2e", "status": "status:planned"\} -->/
 	);
+	// The repository is public: the session id is published only as its hash.
+	assert.doesNotMatch(w.writes[1].comment, /thread-a/);
 	assert.equal(run(['check', '7'], w.deps), 0);
 	assert.match(w.lines.at(-1), /#7: yours/);
+});
+
+test("a machine goes by the operator's alias, else a random one kept in its file", () => {
+	const path = join(SCRATCH, 'fresh', 'machine-alias');
+	assert.equal(machineAlias(' always-on ', path), 'always-on');
+	const made = machineAlias(undefined, path);
+	assert.match(made, /^host-[0-9a-f]{8}$/);
+	assert.equal(readFileSync(path, 'utf8'), `${made}\n`);
+	// Kept: the next writer, this script or botcore_factory/claims.py, reads the same one.
+	assert.equal(machineAlias(undefined, path), made);
+	writeFileSync(path, 'chosen-by-hand\n');
+	// A value that is not a plain ASCII name never reaches a comment.
+	for (const bad of ['', '  ', 'has space', 'a'.repeat(65), '<!--', 'café', '\uff11'])
+		assert.equal(machineAlias(bad, path), 'chosen-by-hand', bad);
+	writeFileSync(path, 'not plain!\n');
+	const replaced = machineAlias(undefined, path);
+	assert.match(replaced, /^host-[0-9a-f]{8}$/);
+	assert.equal(readFileSync(path, 'utf8'), `${replaced}\n`);
+	writeFileSync(path, Buffer.from([0xff, 0xfe, 0x0a])); // Not UTF-8: replaced.
+	assert.match(machineAlias(undefined, path), /^host-[0-9a-f]{8}$/);
+	assert.deepEqual(readdirSync(dirname(path)), ['machine-alias']); // no drafts left
+	const blocker = join(SCRATCH, 'blocker');
+	writeFileSync(blocker, '');
+	assert.throws(
+		() => machineAlias(undefined, join(blocker, 'factory', 'machine-alias')),
+		/FACTORY_MACHINE_ALIAS/
+	);
+	assert.match(sessionTag('thread-a'), /^s-[0-9a-f]{12}$/);
+	assert.notEqual(sessionTag('thread-a'), sessionTag('thread-b'));
+
+	const w = world({ issues: { 8: {} } });
+	const env = { T3CODE_THREAD_ID: 'thread-a', FACTORY_MACHINE_ALIAS: 'always-on' };
+	assert.equal(run(['claim', '8'], { ...w.deps, env }), 0);
+	assert.match(w.writes[1].comment, /"machine": "always-on"/);
+	assert.match(w.writes[1].comment, /on `always-on`/);
+	assert.equal(run(['claim', '8', '--machine', 'spare'], { ...w.deps, env }), 0);
+	assert.match(w.writes.at(-1).comment, /"machine": "spare"/);
+});
+
+test('check and release read no machine, so they leave no alias file', () => {
+	const aliasFile = join(SCRATCH, 'unread', 'machine-alias');
+	const w = world({ issues: { 9: {} } });
+	assert.equal(run(['check', '9'], { ...w.deps, aliasFile }), 0);
+	assert.equal(run(['release', '9', '--closed-only'], { ...w.deps, aliasFile }), 0);
+	assert.equal(existsSync(aliasFile), false);
+	assert.equal(run(['claim', '9'], { ...w.deps, aliasFile }), 0);
+	assert.match(readFileSync(aliasFile, 'utf8'), /^host-[0-9a-f]{8}\n$/);
+});
+
+test("a session's hashed claim on another branch is still its own", () => {
+	const mine = claimBody(
+		{ branch: 'fix/x', machine: 'host-1', session: sessionTag('thread-a') },
+		iso(NOW + HOUR)
+	);
+	const w = world({ issues: { 42: { labels: [IN_PROGRESS], comments: [mine] } } });
+	assert.equal(run(['check', '42'], w.deps), 0);
+	assert.match(w.lines.at(-1), /#42: yours/);
+	const other = world({ issues: { 43: { labels: [IN_PROGRESS], comments: [mine] } } });
+	const env = { T3CODE_THREAD_ID: 'thread-b' };
+	assert.equal(run(['check', '43'], { ...other.deps, env }), EXIT_HELD);
 });
 
 test("a factory cell's live claim holds the issue, and claim writes nothing", () => {
