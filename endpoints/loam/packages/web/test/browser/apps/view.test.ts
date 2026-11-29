@@ -1317,11 +1317,12 @@ const AROUND_THE_FRAME = ['page-has-heading-one'];
 
 /**
  * What axe finds around the frame under forced colors: nothing, but in Firefox, where the title bar's pressed sidebar
- * toggle fails color-contrast (#2255). It is Playwright's stand-in palette: under `forcedColors` Firefox gives
- * `SelectedItemText` #ffffff on `SelectedItem` #3399ff, 2.94:1. Each Windows 11 contrast theme's own pair, emulated
- * through Firefox's `ui.*` colour prefs, measured 7.0:1 to 8.0:1 (Aquatic, Desert, Dusk, Night sky; 2026-11-28); a run
- * under a real contrast theme is still to do, so the owner's decision of 2026-11-26 keeps this pin and the toggle's
- * styles. Pinned exactly, so a change of either shows. Linux WebKit's same finding is #2254's.
+ * toggle fails color-contrast (#2255). It is Playwright's stand-in palette, not the toggle: under `forcedColors`
+ * Firefox gives `SelectedItemText` #ffffff on `SelectedItem` #3399ff, 2.94:1. Under each real Windows 11 contrast theme
+ * (Aquatic, Desert, Dusk, Night sky; 2026-11-29), Firefox on its system colours turned forced colours on by itself and
+ * axe found nothing around the frame, the toggle at 7.0:1 to 8.0:1; the stand-ins failed the same way under each. So
+ * the toggle's styles stay, and this pin records the stand-ins. Pinned exactly, so a change of either shows. Linux
+ * WebKit's same finding is #2254's.
  */
 const FORCED_COLORS_AROUND_THE_FRAME =
 	ENGINE === 'firefox'

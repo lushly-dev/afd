@@ -2330,6 +2330,8 @@ E1, E2 and phase 4's I8 chord now run in Firefox 157.0 and WebKit 27.2 as well a
 - **One finding outside the view.** Under forced colors in Firefox, the title bar's sidebar toggle fails axe's
   `color-contrast` ([#2255](https://github.com/lushly-dev/afd/issues/2255)); E2's check around the frame pins that one
   violation in Firefox, so its fix fails the test until the pin goes, and the view's own document passes in all three.
+  It is Playwright's stand-in palette (`SelectedItemText` #ffffff on `SelectedItem` #3399ff, 2.94:1): under each real
+  Windows 11 contrast theme, Firefox on its system colours passes axe there, the toggle at 7.0:1 to 8.0:1 (2026-11-29).
 
 ### 9.8 Decided by step 6
 
