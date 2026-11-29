@@ -35,18 +35,20 @@ share of the total.
 | Epic | Pull requests | Last merge | Spec and vectors | TypeScript | Rust | Python | C++ | Docs and other | Total | Tests | Harnesses | Elapsed | Gaps after |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Apps exposure](../features/active/apps-exposure/STATUS.md) | #1591, #2348 | 2026-11-23 | 1,138 | 608 | 329 | 995 | 817 | 311 | 4,198 | 65% | 1,646 (39%) | 4 days 18 hours 46 minutes | 54 |
-| Journal seams ([#2677](https://github.com/lushly-dev/afd/issues/2677)) | #2796, #2846, #2865, #2937, #2989 | 2026-11-28 | 950 | 1,327 | 1,762 | 1,822 | 1,852 | 85 | 7,798 | 72% | 4,262 (55%) | 1 day 3 hours 55 minutes | 46 |
+| [Journal seams](../features/complete/journal-seams/STATUS.md) ([#2677](https://github.com/lushly-dev/afd/issues/2677)) | #2796, #2846, #2865, #2937, #2989, #3012 | 2026-11-28 | 950 | 1,327 | 1,954 | 1,822 | 1,852 | 85 | 7,990 | 73% | 4,411 (55%) | 1 day 5 hours 47 minutes | 46 |
 | [Idempotency keys](../features/complete/idempotency-keys/STATUS.md) ([#2672](https://github.com/lushly-dev/afd/issues/2672)) | #2803, #2864, #3051, #3058, #3060, #3101, #3274 | 2026-11-29 | 2,846 | 4,060 | 3,767 | 4,516 | 3,321 | 290 | 18,800 | 51% | 4,858 (26%) | 2 days 13 hours 27 minutes | 30 |
 
 Notes:
 
-- The Apps exposure and Journal seams rows are the record's measurements, rerun with the script.
-  The Idempotency keys row was remeasured when its epic closed on 2026-11-29, adding #3101 and
-  #3274. Apps exposure's elapsed time here starts when #1591 opened. The record starts it at that
-  branch's first commit, which makes it 5 days 14 hours.
+- The Apps exposure row is the record's measurement, rerun with the script. The Journal seams and
+  Idempotency keys rows were remeasured when their epics closed on 2026-11-29, adding #3012 to
+  Journal seams and #3101 and #3274 to Idempotency keys. Apps exposure's elapsed time here starts
+  when #1591 opened. The record starts it at that branch's first commit, which makes it 5 days 14
+  hours.
 - Idempotency keys leaves out step 1 (#2794), whose pull request also carried two unrelated fixes,
   and #3106, which carried its C++ actor-scope fix (#3091) with unrelated secret-calls work.
-  Journal seams leaves out step 0 (#3040), which only pinned existing behavior.
+  Journal seams leaves out step 0 (#3040), which only pinned existing behavior, and #3205, which
+  fixed the fractional approval TTL (#3054) alongside #3140's UTF-16 digest-sort fix.
 
 ## Gap count over time
 

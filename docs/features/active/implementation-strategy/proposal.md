@@ -226,9 +226,10 @@ WebAssembly, Python a native extension (PyO3), and C++ a C ABI.
 What it buys:
 
 - One copy of each rule, so the copies cannot drift. Drift in pure code is real. The approval
-  summary's times differ by language for a fractional TTL: TypeScript keeps the fraction, Python and
-  Rust truncate it, and C++ rounds ([journal seams status](../../active/journal-seams/STATUS.md),
-  line 73; open as [#3054](https://github.com/lushly-dev/afd/issues/3054)). Earlier fixes of the
+  summary's times differed by language for a fractional TTL: TypeScript kept the fraction, Python
+  and Rust truncated it, and C++ rounded ([journal seams status](../../complete/journal-seams/STATUS.md),
+  under "What future sessions must know"; filed as [#3054](https://github.com/lushly-dev/afd/issues/3054),
+  later fixed in #3205). Earlier fixes of the
   same kind are `d4883809f` (#2305, pipeline key whitespace) and `400ed6a66` (#2227, null step data
   and boolean schemas).
 
