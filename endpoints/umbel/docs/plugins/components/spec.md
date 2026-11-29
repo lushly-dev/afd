@@ -30,7 +30,9 @@
   `components-pattern-open`, patterns and saved copies in `components-brief`, and outdated-copy warnings in
   `components-check`. Amended by [A32](#amendment-a32-the-conformance-corpus-1788)
   ([#1788](https://github.com/lushly-dev/afd/issues/1788)): Specimen's conformance corpus, generated from the Zod
-  schemas, holds this reader to `checkPack`, and the reader follows Zod's unions.
+  schemas, holds this reader to `checkPack`, and the reader follows Zod's unions. Amended by
+  [A33](#amendment-a33-an-override-the-host-refuses-3191) ([#3191](https://github.com/lushly-dev/afd/issues/3191)):
+  an override the host refuses on a call is `PACK_INVALID`, not the retryable `PACK_UNREADABLE`.
   - It decides [D150 to D156](../../decisions.md). The owner answered section [13](#13-for-the-owner)'s question the
     same day: refuse the call, and make the refusal graceful (section [9.1](#91-a-graceful-refusal)).
 - **Last verified:** 2026-11-17 for amendment A28, on `0f625e26`: `cargo test --locked -p umbel-plugin-components`
@@ -800,6 +802,23 @@ states the rules:
 - **Test writing.** The tests' canonical writer, the reader's `canonical_json`, wrote a fraction as an integer, so a
   test meant to write `0.5` wrote `0`. It writes a fraction as `JSON.stringify` does; the reader never calls it on
   one, since a pack holding a fraction fails its schema first.
+
+### Amendment A33: an override the host refuses (#3191)
+
+Since Umbel's D222 the host finds and checks a space's override on each call's first read of the pack, and an
+override that breaks its rules for a pack (a `pack.toml` that does not parse or names another pack, a file outside
+`data`, `reference` and `rules`, a pack past the limits), or whose directory or `pack.toml` the host cannot read,
+refuses that call: the read returns `Invalid`, carrying the host's `PACK_INVALID` message. This plugin answered every read failure it did not know as `PACK_UNREADABLE`,
+"a file the pack listed could not be read", retryable, which fits a copy swapped mid-call, not an override that
+stays broken until a deployer fixes it. A read the host refuses as `Invalid` is now `PACK_INVALID`, not
+retryable, with `details` `{"source": "host"}` and a fixed message and suggestion: correct or remove what the
+host's log names in the override at `spaces/<space>/packs/components/library/`, or remove the override to serve the
+plugin's default. Re-exporting is not suggested: `pack-export` refuses a target holding a stray file and keeps the
+existing `pack.toml`. The host's message is not
+carried: it can quote the override's own names, such as a stray file's or a key's (D153), and the host's log
+already names the rule. The doctor's `plugins.pack_checks` (A23) reads through the same path, so it reports such
+an override with this code too. `tests/it/refusal.rs` breaks an override after start, checks the answer on
+`components-list` and `components-brief`, and repairs it.
 
 ## What this plugin serves
 
@@ -1581,7 +1600,7 @@ Every failure has a suggestion, as AFD requires. `details` hold identifiers, cod
 | `CONSUMER_NOT_FOUND` | The requested consumer, or with none the deployment's `default_consumer`, is absent from the deployment map | No | none | Configure it in the space's consumers pack; or omit consumer, which gives general guidance with no `default_consumer` and the default's profile with one (A28); for a default the map lacks, add it to the pack or change `default_consumer` in `[plugins.components.config]` |
 | `CONSUMERS_INVALID` | The deployment map cannot be read or fails 6.7, a statement's limits included (A28) | No | none | Repair data/consumers.json in the space's consumers pack |
 | `PACK_EMPTY` | The pack holds no library | No | none | Export a library into the space's pack with `specimen pack-export`, or list what the pack holds with `umbel plugin-show components` |
-| `PACK_INVALID` | A touched library, or the pack itself (3.1), has a problem other than `DIGEST_MISMATCH` and `CATALOG_MISMATCH` (3.3) | No | `library`, `problems` (at most 32), `count`, `refused`, `servable` (9.1) | Re-export the library with `specimen pack-export`; a pack written by hand can be checked with Specimen's `checkPack`. When `details.servable` is present, pass one of those as `library` to keep working |
+| `PACK_INVALID` | A touched library, or the pack itself (3.1), has a problem other than `DIGEST_MISMATCH` and `CATALOG_MISMATCH` (3.3); or the host refused the space's override for breaking its rules for a pack (A33) | No | `library`, `problems` (at most 32), `count`, `refused`, `servable` (9.1); `source: "host"` alone for the host's refusal | Re-export the library with `specimen pack-export`; a pack written by hand can be checked with Specimen's `checkPack`. When `details.servable` is present, pass one of those as `library` to keep working. For the host's refusal, fix the override or remove it (A33) |
 | `PACK_INCONSISTENT` | Every refused library's only problems are `DIGEST_MISMATCH` or `CATALOG_MISMATCH` (3.3) | Yes | As `PACK_INVALID` | Retry: an export may be replacing the pack. If it persists, re-export it; a hand edit or a partial copy leaves it like this. When `details.servable` is present, pass one of those as `library` to keep working |
 | `PACK_TOO_LARGE` | The touched libraries' files pass the host's 16 MiB a call (3.1) | No | `libraries`, the ones touched | Pass `library` to brief from one library; a single library this large has to be split |
 | `PACK_UNREADABLE` | A listed file was gone when read, as when an export swaps the directory | Yes | `library` when known | Retry; if it persists, re-export the pack |

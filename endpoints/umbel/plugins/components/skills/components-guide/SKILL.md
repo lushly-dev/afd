@@ -54,6 +54,6 @@ reason `detail` says where they are), and sheds more to fit the budget — examp
 ## Refusals
 
 A refusal holds no partial answer. `PACK_INVALID` and `PACK_INCONSISTENT` (retry it) mean a library
-in the pack has a problem; `details.servable` names the libraries that can still be served, so pass
-one as `library`. On `OUTPUT_BUDGET_EXCEEDED`, brief `details.fits` tags at a time (at 0 with
-`details.guidance`, fewer cannot help), or ask for a larger budget with `_meta["dev.afd/outputBudget"]`.
+has a problem: pass one of `details.servable` as `library`. With `details.source` `host`, the override
+is broken: do not retry, tell its deployer. On `OUTPUT_BUDGET_EXCEEDED`, brief `details.fits` tags at
+a time, or ask for more with `_meta["dev.afd/outputBudget"]` (at 0 with `details.guidance`, only that).
