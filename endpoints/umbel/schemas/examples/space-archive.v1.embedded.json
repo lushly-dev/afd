@@ -1,0 +1,32 @@
+{
+	"version": 1,
+	"space": "main",
+	"createdAt": "2026-11-09T10:00:00.000Z",
+	"source": {
+		"kind": "embedded",
+		"storeTraits": 3,
+		"storeId": "emb-2c91"
+	},
+	"heads": {
+		"documents": 12,
+		"memory": 0
+	},
+	"files": [
+		{
+			"name": "documents.jsonl",
+			"items": 3,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "changes.jsonl",
+			"items": 12,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		}
+	],
+	"memoryKeys": {
+		"kind": "keyfile",
+		"storeId": "emb-2c91"
+	},
+	"digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	"keys": "excluded"
+}

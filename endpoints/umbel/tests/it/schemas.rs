@@ -5,13 +5,16 @@
 //! schemas are held to the host in `manifest_v6.rs` and `config_v6.rs`; phase 1 section 8.7,
 //! whose manifest version 7 schema is held to the host in `manifest_v7.rs`; the Ideas host-review
 //! specification sections 3 and 6.4, in `schemas/review.rs`, whose configuration version 7 is
-//! held to the host in `config_v7.rs`) and the WIT world.
+//! held to the host in `config_v7.rs`; phase 6 section 2, in `schemas/phase6.rs`, whose
+//! configuration version 9 is held to the host in `config_v9.rs`) and the WIT world.
 #[path = "../schemas/phase4.rs"]
 mod phase4;
 #[path = "../schemas/phase5.rs"]
 mod phase5;
 #[path = "../schemas/phase5_records.rs"]
 mod phase5_records;
+#[path = "../schemas/phase6.rs"]
+mod phase6;
 #[path = "../schemas/review.rs"]
 mod review;
 
@@ -26,7 +29,7 @@ use umbel::plugins::{Manifest, PackManifest};
 use umbel::provenance::Envelope;
 use umbel::workspace::ConfigFile;
 
-const STEMS: [&str; 54] = [
+const STEMS: [&str; 59] = [
     "workspace-config.v1",
     "workspace-config.v2",
     "workspace-config.v3",
@@ -81,6 +84,11 @@ const STEMS: [&str; 54] = [
     "plugin-manifest.v7",
     "store-backup.v1",
     "workspace-backup.v1",
+    "workspace-config.v9",
+    "space-archive.v1",
+    "archive-item.v1",
+    "store-move.v1",
+    "certification.v1",
 ];
 
 fn schemas_dir() -> PathBuf {
@@ -1593,7 +1601,7 @@ fn the_version_4_config_schema_refuses_what_the_host_refuses() {
     }
     let bad = [
         json!({ "config_version": 3, "principal": { "agent_env": ["MY_AGENT"] } }),
-        json!({ "config_version": 9 }),
+        json!({ "config_version": 10 }),
         json!({ "config_version": 4, "principal": { "agent_env": ["not a name"] } }),
         json!({ "config_version": 4, "principal": { "agent_env": "MY_AGENT" } }),
         json!({ "config_version": 4, "store": { "exclude_memory_from_machine_backup": "yes" } }),

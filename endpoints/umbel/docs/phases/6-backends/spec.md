@@ -254,6 +254,12 @@ No record, envelope, event, cursor or locator shape changes: a moved space answe
 
 ### 2.1 Workspace configuration, version 6 (D142)
 
+> **Amended 2026-11-29 (step 1, [#3197](https://github.com/lushly-dev/afd/issues/3197)).** Under D170 this
+> version is **9**: versions 6, 7 and 8 went first to D170's records, D180's `[person]` and D212's quota.
+> The file is `workspace-config.v9.json`, the key is `config_version = 9`, and "versions 1 to 5 read as 6"
+> below is versions 1 to 8 read as 9. The text below is kept as approved; the
+> [amendments from step 1](#amendments-from-step-1) say what step 1 settled.
+
 ```toml
 version = 6
 
@@ -1510,3 +1516,21 @@ question 2.
 | 2026-11-09 | Phase 5's prefix-timing follow-up (4.8): measure how a prefix's expansion time grows with hidden terms on the exit's corpus and the eval's, and add per-filter term lists if it is measurable | Step 4d |
 | 2026-11-09 | The proposal names a git-backed knowledge store as the second backend; the architecture says only "a second backend". Amend the proposal's sentence once question 1 is answered, whichever the answer | Owner, with question 1 |
 | 2026-11-09 | `scripts/affected/suites.mjs` needs PostgreSQL and SoftHSM binaries for the `backends` entry; `SETUP.md` lists the tooling each suite needs | Step 3 |
+
+## Amendments from step 1
+
+Step 1 ([#3197](https://github.com/lushly-dev/afd/issues/3197), 2026-11-29) adds the shapes and the configuration's
+parsing and rules. Nothing acts on the new keys: every space is still served from the embedded store.
+
+| Section | Was | Now | Why |
+| --- | --- | --- | --- |
+| 2, 2.1 | Workspace configuration version 6, `workspace-config.v6.json`, `version = 6`; `workspace-show`'s `config: [1, …, 6]` | Version **9**, `workspace-config.v9.json`, `config_version = 9`; `umbel init` writes 9 and `workspace-show` reports `config: [1, …, 9]` | D170: the branch that lands a number second takes the next; versions 6 to 8 landed first (D170, D180, D212). The key has always been `config_version` |
+| 2.1 | Versions 1 to 5 read as 6 | Versions 1 to 8 read as 9 with the defaults 2.1 lists. Before 9 the new keys are refused (`needs config_version = 9`); `spaces.<id>.backend` stays reserved there, read and flagged by the doctor's `config.keys`, as it was | An older version reads exactly as before |
+| 2.1 | Rules refused with `CONFIG_INVALID` | `WORKSPACE_CONFIG_INVALID`, naming the key, from `umbel.toml`'s reading and from the doctor's `config.parse` | The code every other configuration rule uses |
+| 2.1 | `port`, `database`, `user` and the two roles' secrets not ruled on | `port` defaults to 5432 and goes only with `host`; `socket` is an absolute directory; `database`, `user` and `admin_user` are 1 to 63 visible ASCII characters, the first two required; over TCP the runtime role needs a password and `admin_user` needs its own; on a socket neither does (peer authentication, 4.2); an admin password needs `admin_user`; `*_file` and `*_env` of one secret are never both set; `host` holds no `/` | SCRAM needs a secret over TCP (4.2); PostgreSQL's identifier limit |
+| 2.1 | `[keyring.key_service]` of kind `pkcs11` | Needs `module`, `token_label` (1 to 32 visible ASCII, PKCS#11's label) and `pin_file` or `pin_env`; kind `test` (only with `testkit`) needs none of them. A `files` keyring holds no key but `kind` | A `pkcs11` service cannot open without them |
+| 2.1 | `deployment.state` "a postgres instance" | Names a declared `[backends.<id>]` in either mode; `shared` refuses the default space `main` that a file without `[spaces]` gets (`spaces.main.backend`) | Every space, the implicit one too, is on a postgres instance under `shared` |
+| 2.1 | Defaults | `pool_size` 16, `statement_timeout_ms` 15 000, `rotate_hours` 24, `recovery_days` 30, `max_freeze_minutes` 60, as constants in `src/workspace/backends.rs` | The values 2.1's example prints |
+| 2.2 | The item lines' fields named in a table | `archive-item.v1.json`: one closed shape per `kind` (`document`, `record`, `change`, `graph`, `memory`, `memory-key`, `memory-change`); field names follow `umbel-store`'s `Record` and `Change`: a namespace is `ns`, a version `rev`, a hash `contentHash`, a change's kind `change` (`put`, `delete`, `record`, `standing`), and a record's own kind `recordKind`; a memory line's `state` is `live`, `tombstone` or `destroyed`; a memory change is `{ rev, change, id, recordVersion, traceId, at }` with `MemoryChangeKind`'s six kinds; a document's `access` and `flags` are `document.v1.json`'s; bytes, sealed fields and wrapped keys are base64url. The manifest's `files` names each of the seven files at most once, and `memoryKeys` is `{ kind: "epochs", epochs }` for a PostgreSQL source or `{ kind: "keyfile", storeId }` for an embedded one | `kind` is the discriminator; step 6, which writes them, may amend a field before anything is written |
+| 2.3, 2.4 | Times as `"…"`; `outcome` and `server` not ruled on | Times are UTC to the millisecond; a move id is `mv-` and 1 to 64 of `[A-Za-z0-9_-]`; `outcome` is `passed` or `failed`, and `failed` needs a failure or a skip; `server` is null for a backend with none (embedded); a failure or skip is `{ group, case, message }`; a move's `copiedAt`, `switchedAt` and `retiredAt` are set exactly from the state that passes them (an abort comes before the switch, so an aborted move has no `switchedAt` or `retiredAt` and keeps its `copiedAt` if it was verified first), and its `digest` is 6.1's content digest; a `postgres` report names its server | The schema can then hold 2.4's rule |
+| 2 | Constants | `ARCHIVE_VERSION`, `MOVE_VERSION` and `CERTIFICATION_VERSION` (each 1) in `src/versions.rs`, in `SCHEMA_SURFACES` and `architecture.json` (`space-archive-1`, `archive-item-1`, `store-move-1`, `certification-1`, `workspace-config-9`), and in `workspace-show`'s `versions` as `archive`, `move` and `certification` | D213's one index of shapes |

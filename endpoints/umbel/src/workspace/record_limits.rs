@@ -15,9 +15,6 @@ use umbel_store::lane::{MATCH_POSTINGS, RecordQuota};
 
 use super::config::{ConfigFile, KeyScan, Reader};
 use super::error::WorkspaceError;
-use super::hosted::is_v5_key;
-use super::person::is_v7_key;
-use super::records::is_v6_key;
 
 /// The default `limits.kind_records` in a hosted mode: memory's default `stored_records` (D74),
 /// and half the 100 000 records past which the doctor's `records.size` warns.
@@ -88,23 +85,4 @@ pub(super) fn known(table: &toml::Table, version: u32, mut scan: KeyScan) -> Key
 pub(super) fn is_v8_key(key: &str) -> bool {
     key.strip_prefix("limits.")
         .is_some_and(|name| KEYS.contains(&name))
-}
-
-/// Why `key`, which the scan of a file of configuration version `version` found unknown, is
-/// refused: the version that adds it, or that it is not a known key. Here because the reasons
-/// end with version 8's.
-pub(super) fn unknown_key(version: u32, key: &str) -> &'static str {
-    if version >= 3 && key.ends_with(".content_roots") {
-        "was replaced by collections in configuration version 3; declare [spaces.<id>.collections.<cid>] with a root"
-    } else if version < 5 && is_v5_key(key) {
-        "needs config_version = 5"
-    } else if version < 6 && is_v6_key(key) {
-        "needs config_version = 6"
-    } else if version < 7 && is_v7_key(key) {
-        "needs config_version = 7"
-    } else if version < 8 && is_v8_key(key) {
-        "needs config_version = 8"
-    } else {
-        "is not a known key"
-    }
 }

@@ -342,7 +342,7 @@ fn the_doctor_reads_version_7_and_names_an_unknown_key() {
         keys.suggestion
             .as_deref()
             .unwrap()
-            .contains("versions 1 to 8")
+            .contains("versions 1 to 9")
     );
 }
 

@@ -1,7 +1,8 @@
 //! `umbel.toml`, configuration version 8 (D212): `limits.kind_records` and
 //! `limits.kind_postings`, the records write quota, each with its default and its refusals;
-//! versions 1 to 7 refusing the keys and reading as version 8 with the default quota; `umbel
-//! init` writing version 8; and the schema file accepting and refusing the same files.
+//! versions 1 to 7 refusing the keys and reading as version 8 with the default quota; and the
+//! schema file accepting and refusing the same files. `umbel init` writes version 9
+//! (`config_v9.rs`).
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -175,23 +176,6 @@ fn versions_1_to_7_refuse_the_keys_and_read_with_the_default_quota() {
         open("config_version = 7\n").unwrap().record_quota(),
         RecordQuota::unlimited(),
         "mode none"
-    );
-}
-
-#[test]
-fn umbel_init_writes_version_8() {
-    assert_eq!(umbel::CONFIG_VERSION, 8);
-    assert_eq!(umbel::CONFIG_VERSIONS, [1, 2, 3, 4, 5, 6, 7, 8]);
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("fresh");
-    Workspace::init(&target, None).unwrap();
-    let written: toml::Table = fs::read_to_string(target.join("umbel.toml"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(written).unwrap(),
-        example("workspace-config.v8.json")
     );
 }
 

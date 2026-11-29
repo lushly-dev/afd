@@ -1,0 +1,28 @@
+{
+	"version": 1,
+	"backend": {
+		"kind": "embedded",
+		"crate": "umbel-store-embedded",
+		"crateVersion": "0.1.0",
+		"schema": 5
+	},
+	"server": null,
+	"role": "runtime",
+	"suite": {
+		"storeTraits": 3,
+		"suiteVersion": 3,
+		"groups": 34,
+		"cases": 448
+	},
+	"outcome": "failed",
+	"failures": [],
+	"skipped": [
+		{
+			"group": "rotation",
+			"case": "rotate_during_search",
+			"message": "the backend has no epochs"
+		}
+	],
+	"at": "2026-11-09T10:00:00.000Z",
+	"mac": "hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+}

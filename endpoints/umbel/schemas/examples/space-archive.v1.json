@@ -1,0 +1,57 @@
+{
+	"version": 1,
+	"space": "alpha",
+	"createdAt": "2026-11-09T10:00:00.000Z",
+	"source": {
+		"kind": "postgres",
+		"storeTraits": 3,
+		"storeId": "pg-7f3a"
+	},
+	"heads": {
+		"documents": 4120,
+		"memory": 812
+	},
+	"files": [
+		{
+			"name": "documents.jsonl",
+			"items": 1180,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "records.jsonl",
+			"items": 40,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "changes.jsonl",
+			"items": 4120,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "graph.jsonl",
+			"items": 1180,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "memory.jsonl",
+			"items": 2030,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "memory-keys.jsonl",
+			"items": 812,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		},
+		{
+			"name": "memory-changes.jsonl",
+			"items": 2400,
+			"sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		}
+	],
+	"memoryKeys": {
+		"kind": "epochs",
+		"epochs": [41, 42]
+	},
+	"digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	"keys": "excluded"
+}

@@ -194,7 +194,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 - **State:** specification approved 2026-11-09; its row in the [Phases](#phases) table and the
   [specification](phases/6-backends/spec.md) carry the rest.
 - **Steps** ([plan](phases/6-backends/spec.md#11-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
-  - 1, shapes: not started.
+  - 1, shapes: merged 2026-11-29 in [#3219](https://github.com/lushly-dev/afd/pull/3219) ([#3197](https://github.com/lushly-dev/afd/issues/3197)).
 
   - 2, traits version 3 and the embedded backend certified: not started.
 

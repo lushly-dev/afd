@@ -1,0 +1,9 @@
+{
+	"kind": "memory-key",
+	"id": "mem-01",
+	"key": {
+		"kind": "wrapped",
+		"epoch": 42,
+		"wrapped": "q83vEjRWeJA"
+	}
+}
