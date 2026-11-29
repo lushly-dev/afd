@@ -195,6 +195,22 @@ pub(crate) fn note_call(parts: Option<&axum::http::request::Parts>, context: &mu
     context.extra.insert(USAGE_KEY.to_owned(), id);
 }
 
+/// For the task store: note in the request's slot that `command` became a task in `space`, the
+/// space the store admitted it in, so the creation is metered there (section 12.1). Nothing for a
+/// call with no slot.
+pub(crate) fn note_task_space(context: &CommandContext, command: &str, space: &str) {
+    if let Some(slot) = context
+        .extra
+        .get(USAGE_KEY)
+        .and_then(Value::as_str)
+        .and_then(UsageSlot::find)
+    {
+        slot.ran()
+            .commands
+            .push((command.to_owned(), Some(space.to_owned())));
+    }
+}
+
 /// The space a result says its command ran in (`dev.umbel/space`), unless it refused the space.
 fn ran_in(result: &CommandResult<Value>) -> Option<String> {
     let refused = result.error.as_ref().is_some_and(|error| {

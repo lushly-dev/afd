@@ -323,6 +323,16 @@ impl ScopePolicy {
         .to_scope_string(&self.prefix)
     }
 
+    /// Whether `command` takes the space it runs in from its input's `space` (5.4's placement):
+    /// a task of it records that space. Any other command runs in the default space, whatever
+    /// its input carries, so its task records the default (#3011).
+    #[cfg(feature = "auth")]
+    pub(crate) fn takes_space(&self, command: &str) -> bool {
+        self.needs
+            .get(command)
+            .is_some_and(|needs| matches!(needs.placement, Placement::Input { space: true, .. }))
+    }
+
     fn needs_of(&self, command: &str, mcp_only: bool) -> Option<&Needs> {
         self.needs
             .get(command)

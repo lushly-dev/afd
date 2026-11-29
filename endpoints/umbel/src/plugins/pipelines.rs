@@ -358,6 +358,25 @@ fn check_task_and_person(
             ),
         );
     }
+    // A task records one space and its readers are checked against that one (#3011), so a task
+    // pipeline runs every step in its own: each step's input passes `space` on as
+    // `"$input.space"`, and none names `spaces`.
+    if pipeline.task != TaskMode::Never
+        && let Some(step) = pipeline.steps.iter().find(|step| {
+            let input = step.input.as_ref().and_then(Value::as_object);
+            input.and_then(|input| input.get("space")) != Some(&Value::from("$input.space"))
+                || input.is_some_and(|input| input.contains_key("spaces"))
+        })
+    {
+        return refuse(
+            "task",
+            format!(
+                "is \"{}\", but its step `{}` does not run in the pipeline's space: a task pipeline's every step passes `space = \"$input.space\"` and names no `spaces`, since a task records one space",
+                pipeline.task.as_str(),
+                step.command
+            ),
+        );
+    }
     if let Some(person) = &pipeline.person
         && let Some((name, _, _)) = steps
             .iter()
@@ -381,6 +400,11 @@ pub(crate) struct Owner {
     /// The instance whose pipeline it is.
     pub instance: String,
     pub attestations: Arc<PipelineAttestations>,
+    /// The workspace's default space: a task pipeline's space when its input names none.
+    pub default_space: String,
+    /// Whether the pipeline's own schema declares `space` (its placement, 5.4): when not, it
+    /// runs in the default space, whatever its input carries, as its task records it.
+    pub takes_space: bool,
 }
 
 /// The command definition of a registered pipeline. The registry is held weakly: it holds this
@@ -494,6 +518,19 @@ impl CommandHandler for PipelineHandler {
                 .unwrap_or_else(crate::host::new_trace_id),
         };
         let attestations = Arc::clone(&self.owner.attestations);
+        // A task's pipeline runs every step in the one space its task records (#3011): its input's
+        // `space` when its schema declares one, else the default, as the task store records it. Each step is handed that space
+        // and must say it ran there, so neither a step's own schema default nor a command that
+        // takes no space can put a step's result elsewhere.
+        let task_space = context.is_task().then(|| {
+            request
+                .input
+                .as_ref()
+                .filter(|_| self.owner.takes_space)
+                .and_then(|input| input.get("space"))
+                .and_then(Value::as_str)
+                .map_or_else(|| self.owner.default_space.clone(), str::to_owned)
+        });
         // Whether a step's result was labelled content: the pipeline's own result, built fresh
         // from the steps' data below, then carries the label too, so a task store (or anything
         // else that reads it) refuses it as it refuses the step's (#3010).
@@ -507,13 +544,25 @@ impl CommandHandler for PipelineHandler {
             let attestation = attestation.clone();
             let mut context = context.clone();
             let saw_content = Arc::clone(&saw_content);
+            let task_space = task_space.clone();
             Box::pin(async move {
                 let Some(step) = attestations.begin(attestation, &command) else {
                     return no_random_source();
                 };
                 context.trace_id = Some(step.trace().to_owned());
+                let input = match (&task_space, input) {
+                    (Some(space), Value::Object(mut fields)) => {
+                        fields.insert("space".to_owned(), Value::String(space.clone()));
+                        Value::Object(fields)
+                    }
+                    (Some(space), Value::Null) => json!({ "space": space }),
+                    (_, input) => input,
+                };
                 let result = registry.execute(&command, input, Some(context)).await;
                 drop(step);
+                if let Some(refused) = ran_elsewhere(&result, task_space.as_deref(), &command) {
+                    return refused;
+                }
                 if labelled_content(&result) {
                     saw_content.store(true, Ordering::SeqCst);
                 }
@@ -576,6 +625,40 @@ impl CommandHandler for PipelineHandler {
     }
 }
 
+/// The space a step's result says it ran in (`dev.umbel/space`).
+fn ran_in(result: &CommandResult<Value>) -> Option<&str> {
+    result
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.extra.get(crate::middleware::SPACE_KEY))
+        .and_then(Value::as_str)
+}
+
+/// For a task's pipeline (`task_space`), the failure that replaces a successful step whose result
+/// does not say it ran in the task's space, so the pipeline keeps none of it; `None` otherwise.
+fn ran_elsewhere(
+    result: &CommandResult<Value>,
+    task_space: Option<&str>,
+    command: &str,
+) -> Option<CommandResult<Value>> {
+    let space = task_space?;
+    (result.success && ran_in(result) != Some(space))
+        .then(|| failure(step_elsewhere(command, space)))
+}
+
+/// The failure of a task pipeline whose step ran somewhere other than the task's space (#3011):
+/// its result would be read by whoever reads that space, so the pipeline keeps none of it.
+fn step_elsewhere(command: &str, space: &str) -> CommandError {
+    CommandError::new(
+        afd::error_codes::COMMAND_EXECUTION_ERROR,
+        format!("The step `{command}` did not run in the task's space `{space}`, so its pipeline stopped"),
+    )
+    .with_suggestion(
+        "The step changed nothing the task keeps; run the pipeline inline, or fix the step to take the pipeline's space.",
+    )
+    .with_retryable(false)
+}
+
 /// Whether a step's result carries the content trust label (`dev.umbel/trust: "content"`).
 fn labelled_content(result: &CommandResult<Value>) -> bool {
     result
@@ -599,4 +682,42 @@ fn with_content_label(
             .insert(TRUST_KEY.to_owned(), json!("content"));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    fn ran(space: Option<&str>) -> CommandResult<Value> {
+        let mut result = success(json!({ "documents": ["doc-1"] }));
+        if let Some(space) = space {
+            let mut metadata = result.metadata.take().unwrap_or_default();
+            metadata
+                .extra
+                .insert(crate::middleware::SPACE_KEY.to_owned(), json!(space));
+            result.metadata = Some(metadata);
+        }
+        result
+    }
+
+    #[test]
+    fn a_task_s_step_that_did_not_run_in_its_space_keeps_nothing() {
+        // #3011: a successful step whose result says it ran elsewhere, or says nowhere, stops a
+        // task's pipeline; the replacement holds none of its data.
+        for result in [ran(Some("private")), ran(None)] {
+            let refused = ran_elsewhere(&result, Some("main"), "step-run").unwrap();
+            assert!(!refused.success);
+            assert!(refused.data.is_none());
+            let error = refused.error.unwrap();
+            assert_eq!(error.code, afd::error_codes::COMMAND_EXECUTION_ERROR);
+            assert!(error.message.contains("main"), "{}", error.message);
+        }
+        // In its space it stands, as does a failure (stopped already) and any step of an inline
+        // pipeline.
+        assert!(ran_elsewhere(&ran(Some("main")), Some("main"), "step-run").is_none());
+        let failed = failure(CommandError::new("STEP_FAILED", "failed"));
+        assert!(ran_elsewhere(&failed, Some("main"), "step-run").is_none());
+        assert!(ran_elsewhere(&ran(Some("private")), None, "step-run").is_none());
+    }
 }

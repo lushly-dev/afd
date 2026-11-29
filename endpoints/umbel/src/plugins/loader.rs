@@ -446,6 +446,9 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
                 plugin: prepared.manifest.plugin.id.clone(),
                 instance: id.clone(),
                 attestations: Arc::clone(inputs.attestations),
+                default_space: inputs.workspace.default_space().as_str().to_owned(),
+                // The placement the scope policy and the task store read (`space_command`).
+                takes_space: has_space_property(schema),
             };
             register(
                 pipelines::definition(decl, plan, weak.clone(), owner),

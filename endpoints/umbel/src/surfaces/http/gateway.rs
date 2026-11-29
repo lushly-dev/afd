@@ -322,7 +322,7 @@ pub(crate) fn router(
     // credentials the service accepts.
     // Tasks in the shared store (section 12.2); a gateway caller's task ends with its assertion
     // (step 8's amendment).
-    let authorized = crate::shared::tasks::serve(server.clone(), workspace, clock)?
+    let authorized = crate::shared::tasks::serve(server.clone(), workspace, policy, clock)?
         .with_authorization(authorization.clone());
     let check = authorized
         .pre_dispatch_check()
