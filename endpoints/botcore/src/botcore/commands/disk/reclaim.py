@@ -6,6 +6,9 @@ folder and lock, its activity (including the build folder itself), its processes
 path's git state; for an aged folder, its identity, age and protection. Anything that changed,
 or cannot be read, is skipped and recorded, and the run goes on. One run at a time per machine.
 Every run writes a receipt, however it ends; space reclaimed is the change in free space.
+
+Every tier also removes a worktree the test-effectiveness proof marked once its run was cut off (its
+process gone); `disk/proof.py` says how and what is read again first.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from botcore.commands.disk.git import (
     tracked_under,
 )
 from botcore.commands.disk.lock import LockHeld, RunLock, is_locked
+from botcore.commands.disk.proof import remove_proof, strangers
 from botcore.commands.disk.removal import (
     begin_record,
     finish_record,
@@ -107,7 +111,7 @@ LARGE_STRIP_MEASURE_SECONDS = 60.0
 class Action:
     """One thing a reclaim does or would do."""
 
-    kind: str  # "strip", "cache", "aged" or "remove"
+    kind: str  # "strip", "cache", "aged", "remove" or "proof"
     target: str
     root: str | None = None
     worktree: str | None = None
@@ -121,6 +125,7 @@ class Action:
     branch: str | None = None
     landed: str | None = None
     outputs: list[str] = field(default_factory=list)
+    mark: str | None = None  # a proof's lock reason, as planned
     step: str = "normal"
     outcome: str = "planned"
     detail: str | None = None
@@ -223,6 +228,32 @@ def _aged_action_root(pattern: str, target: str) -> str:
     """The root `remove_inside` checks `target` against for an `[[aged]]` action."""
     base, depth, _raw = parse_aged_pattern(pattern)
     return str(base) if depth > 0 else str(Path(target).parent)
+
+
+def plan_proofs(data: dict[str, Any]) -> list[Action]:
+    """Worktrees a proof marked whose run was cut off: its process is gone."""
+    actions = []
+    for repo in data["repos"]:
+        if repo.get("blocked") or repo.get("error") or not repo.get("main"):
+            continue
+        for row in repo.get("worktrees", []):
+            proof = row.get("proof")
+            if row.get("managed_by") != "proof" or not proof or proof["running"]:
+                continue
+            if not row.get("exists"):
+                continue  # a gone folder's record goes only on a request naming it
+            actions.append(
+                Action(
+                    kind="proof",
+                    target=row["path"],
+                    root=repo["main"],
+                    worktree=row["path"],
+                    head=row.get("head"),
+                    mark=row["locked"],
+                    detail=f"its proof's run was cut off (process {proof['pid']} is gone)",
+                )
+            )
+    return actions
 
 
 def plan_tier0(data: dict[str, Any]) -> list[Action]:
@@ -729,6 +760,8 @@ def carry_out(action: Action, run: Run) -> None:
             _run_cache(action)
         elif action.kind == "remove":
             _carry_out_removal(action, run)
+        elif action.kind == "proof":
+            _carry_out_proof(action, run)
     except (GitError, OSError, ValueError, subprocess.SubprocessError) as exc:
         action.outcome, action.detail = "skipped", f"could not be checked: {exc}"
 
@@ -806,6 +839,24 @@ def _carry_out_removal(action: Action, run: Run) -> None:
     finish_record(record_id, "removed")
     action.outcome = "done"
     action.detail = f"removed; its commits are pinned under {refs[0]}; disk-restore {target}"
+
+
+def _carry_out_proof(action: Action, run: Run) -> None:
+    """Remove a cut-off proof's worktree: everything in it is the proof's own."""
+    done = remove_proof(
+        Path(action.target),
+        Path(action.root or ""),
+        action.mark or "",
+        strangers,  # the proof's own listing: one that cannot be read whole counts as busy
+        volume_problem=lambda p: _volume_problem(p, run.ctx),
+    )
+    action.removed_bytes = done.freed_bytes
+    if done.removed:
+        action.outcome, action.detail = "done", "removed: a proof's worktree whose run was cut off"
+    elif done.left:
+        action.outcome, action.detail = "partial", done.why
+    else:
+        action.outcome, action.detail = "skipped", done.why
 
 
 def plan_tier2(data: dict[str, Any], run: Run, include_restorable: bool) -> list[Action]:
@@ -998,10 +1049,11 @@ async def disk_reclaim(
     in steps (1 day, then 6 hours; on still-low volumes, oldest-first down to 1 hour for aged
     folders and largest-first down to 1 hour for >= 5 GiB idle tier-1 build directories) and
     tier 1 also strips `when = "pressure"` patterns until the volume recovers; with
-    pressure=True every threshold step runs. Tier 2 removes worktrees T3 Code does not manage
-    that hold nothing unique and whose work has landed; include_restorable also removes those
-    that hold nothing unique but have not landed. Branches are kept; disk_restore brings one
-    back.
+    pressure=True every threshold step runs. Every tier removes a worktree the
+    test-effectiveness proof marked whose run was cut off (its process gone). Tier 2 removes
+    worktrees T3 Code does not manage that hold nothing unique and whose work has landed;
+    include_restorable also removes those that hold nothing unique but have not landed.
+    Branches are kept; disk_restore brings one back.
     """
     if tier not in (0, 1, 2):
         return error(
@@ -1102,6 +1154,7 @@ def _execute_large_strip_pressure(
 
 def _plan_and_run(run: Run, data: dict[str, Any], pressure: bool, include_restorable: bool) -> None:
     _execute(run, plan_tier0(data))
+    _execute(run, plan_proofs(data))
     ctx = run.ctx
     removed: set[str] = set()
     if run.tier >= 1:

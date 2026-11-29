@@ -730,7 +730,9 @@ folders that one of its threads records (its store, `statev2.sqlite` beside its 
 marked `managed_by: "t3-code"` (T3 Code's storage cleanup removes them); one added there by hand
 is not. While the threads cannot be read or none names a worktree (`t3_code_threads_read:
 false`) every worktree under those folders counts as T3 Code's. Botcore Factory's lane slots
-(`<repository>.factory-slots/`) are `managed_by: "factory"`; tier 2 never removes either. Each
+(`<repository>.factory-slots/`) are `managed_by: "factory"`, and a worktree the
+test-effectiveness proof marked is `managed_by: "proof"` with `proof` (`pid`, `started`,
+`running`); tier 2 never removes any of them. Each
 repository's `idle_worktrees` counts linked worktrees idle `strip_after_days` or longer (kept
 ones and Factory's slots aside; `complete` is false when time ran out first); past the machine's
 `idle_worktree_limit` (20; 0 turns it off) it gets a `warning`, also listed in `warnings`. A
@@ -755,7 +757,9 @@ include_restorable also removes those that hold nothing unique but have not land
 off while T3 Code's settings cannot be read. The hourly job uses tier 2 only after
 `disk_setup(remove_landed=True)`. A folder holding `.git` is never deleted through: inside an
 aged folder it is `kept`, an outcome of its own that is not a failure, and the receipt's
-`kept` lists each such action; inside a strip it leaves the strip `partial`.
+`kept` lists each such action; inside a strip it leaves the strip `partial`. Every tier also
+removes a worktree the proof marked whose run was cut off (action `proof`; see
+disk_remove_proof).
 
 ## disk_setup(uninstall=False, repos=None, install_schedule=True)
 Registers the repository holding the working directory (and `repos`) in the machine settings,
@@ -809,6 +813,46 @@ report lists it. disk_unkeep releases only a botcore keep, never another tool's 
 ## disk_restore(path)
 Recreate a worktree a tier 2 reclaim removed, at the same path and commit: on its branch if the
 branch still points there, on a recreated branch if it was deleted, else detached.
+
+## disk_remove_proof(path=None, repo=None)
+Remove a worktree the test-effectiveness proof (`findings.mjs prove`) made on a commit no branch
+holds, which tier 2 keeps as work. The proof marks it in the command that creates it: `git
+worktree add --detach --lock --reason "botcore-proof pid=<pid> started=<seconds>" <path>
+<commit>`, where `pid` is the process running the proof for its whole run and `started` its
+start in whole seconds since the epoch (Node: `Math.round(Date.now() / 1000 -
+process.uptime())`), both plain decimal integers. Other `key=value` words may follow (a key of
+lower-case letters and underscores, a value without spaces); a key given twice or any other word
+means the lock is not a proof's. The run holds the worktree while that pid runs, unless the
+process with it started more than five minutes after `started` (a later process given the same
+pid); any doubt counts as running. With `path`, removes that worktree when the run is gone, or
+when the mark's process is this call or one of the processes that started it (the proof removing
+its own); `repo` names the repository when the folder is already gone, and git's record of a
+missing folder is removed only then, when its parent folder is there. Without `path`, removes
+every marked worktree of `repo` (else the working directory's repository) whose run is gone:
+runs that were cut off, never a run still going, the caller's own included. An applied
+disk_reclaim does the same at every tier, for folders that are there, so the hourly job does
+when it applies a reclaim (once a day, or when space is low).
+
+One removal at a time per machine. Just before deleting it reads again the watched volumes, that
+git lists the worktree with the same mark (git's absolute path is used from then on), that the
+run is gone or is the caller, that the folder is a real folder and the checkout git records, and
+that no process works in it and none but the caller and the processes that started it names it
+on its command line (a process listing that cannot be read whole counts as busy). Everything but
+the `.git` file then goes as tier 1 deletes, each entry only on the folder's own volume (no link
+followed, no other volume crossed, a nested checkout left whole). Once only `.git` is left in
+the same folder under the same mark, `git worktree remove --force --force` removes it with its
+lock in one step, so the mark lasts until git's record is gone. Nothing is kept, pinned or
+recorded for disk_restore. A worktree without the mark is never touched. Answers `removed` and
+`kept` (each `path`, `pid`, `freed_bytes`, and for kept `why`). Errors: `DISK_NOT_A_WORKTREE`,
+`DISK_NOT_A_PROOF` (no mark), `DISK_PROOF_RUNNING` (its run is another process's),
+`DISK_PROOF_NOT_REMOVED` (it stays marked; `details.left` lists what could not go).
+
+The proof calls it from the checkout's own Botcore, not an installed release, from the
+repository's root: `uv run --project endpoints/botcore botcore disk-remove-proof <path> --json`
+when it ends, and `uv run --project endpoints/botcore botcore disk-remove-proof --repo . --json`
+before it starts, for runs that were cut off. The JSON is the result above; the exit code is 0
+only on success. `uv` stands between the proof and this call, and as a process that started it
+counts as the caller too.
 
 ## disk_run(force=False, own_process=False)
 What the job runs: checks free space and exits, unless a watched volume is low or the last

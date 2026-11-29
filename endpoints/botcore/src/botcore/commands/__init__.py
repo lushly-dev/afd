@@ -60,6 +60,7 @@ from botcore.commands.dev import (
 from botcore.commands.disk import (
     disk_keep,
     disk_reclaim,
+    disk_remove_proof,
     disk_report,
     disk_restore,
     disk_run,
@@ -144,6 +145,7 @@ __all__ = [
     "disk_keep",
     "disk_unkeep",
     "disk_restore",
+    "disk_remove_proof",
     # Docs
     "docs_lint",
     "docs_check_changelog",
