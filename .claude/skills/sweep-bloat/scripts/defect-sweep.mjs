@@ -17,8 +17,8 @@
  * Exit: 0 done, 1 refused or error (reason on stderr).
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { extname, isAbsolute, join, relative, resolve, win32 } from 'node:path';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
@@ -48,8 +48,30 @@ const WIN_SHIMS = new Set([
 	'changeset',
 ]);
 const WIN_UNSAFE = /["%^&|<>\r\n]/;
-const NON_EXEC_RE =
-	/\b(?:Could not find|ENOENT|No such file or directory|Cannot find module|ERR_MODULE_NOT_FOUND|file or directory not found|collected 0 items|no test files found)\b/i;
+const DIR_FLAGS = new Set(['--directory', '--dir', '-C', '--prefix']);
+const INLINE_EVAL_FLAGS = new Map([
+	['node', new Set(['-e', '--eval', '-p', '--print'])],
+	['nodejs', new Set(['-e', '--eval', '-p', '--print'])],
+	['bun', new Set(['-e', '--eval', '-p', '--print'])],
+	['deno', new Set(['eval'])],
+	['python', new Set(['-c'])],
+	['python3', new Set(['-c'])],
+	['py', new Set(['-c'])],
+	['sh', new Set(['-c'])],
+	['bash', new Set(['-c'])],
+	['zsh', new Set(['-c'])],
+	['dash', new Set(['-c'])],
+	['ksh', new Set(['-c'])],
+	['pwsh', new Set(['-c', '-command', '--command'])],
+	['powershell', new Set(['-c', '-command'])],
+	['cmd', new Set(['/c', '/k'])],
+]);
+const RUNNER_NON_EXEC_RE =
+	/(?:^Could not find ['"][^'"]+['"]\s*$|^\s*Error \[ERR_MODULE_NOT_FOUND\]|^\s*ERROR collecting\b|\b(?:ImportError while importing test module|errors? during collection|file or directory not found|collected 0 items|no tests ran|no test files found)\b)/im;
+const GENERIC_MISSING_RE =
+	/\b(?:Could not find|ENOENT|No such file or directory|Cannot find module|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|ImportError)\b/i;
+const canonicalPath =
+	typeof realpathSync.native === 'function' ? realpathSync.native : realpathSync;
 const LANG_BY_EXT = {
 	'.ts': 'ts',
 	'.tsx': 'ts',
@@ -275,6 +297,214 @@ export function buildIssueBody({
 	return `${sections.join('\n')}\n`;
 }
 
+function isInsideDir(base, target) {
+	const rel = relative(base, target).replaceAll('\\', '/');
+	return rel !== '' && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
+}
+
+function joinRaw(base, rel) {
+	if (isAbsolute(rel)) return rel;
+	return base.endsWith(sep) || base.endsWith('/') ? `${base}${rel}` : `${base}${sep}${rel}`;
+}
+
+function resolveRepoTestFile(root, testFile) {
+	if (testFile.includes('\0')) {
+		throw new DefectFilingError(
+			`Refusing to file: invalid --test-file ${JSON.stringify(testFile)}.`
+		);
+	}
+	let realRoot;
+	try {
+		realRoot = canonicalPath(root);
+	} catch {
+		throw new DefectFilingError(`Refusing to file: repository root "${root}" does not exist.`);
+	}
+
+	const rawTestFile = joinRaw(root, testFile);
+
+	// Resolve via OS before any lexical path.resolve so symlink/.. cannot bypass containment.
+	let realTestFile;
+	try {
+		realTestFile = canonicalPath(rawTestFile);
+	} catch {
+		let lstat = null;
+		try {
+			lstat = lstatSync(rawTestFile);
+		} catch {
+			// Target itself does not exist; inspect existing prefixes below.
+		}
+		if (lstat?.isSymbolicLink()) {
+			throw new DefectFilingError(
+				`Refusing to file: --test-file "${testFile}" is a dangling symlink.`
+			);
+		}
+		if (!isAbsolute(testFile)) {
+			const parts = testFile.split(/[\\/]+/).filter((part) => part !== '' && part !== '.');
+			let current = root;
+			for (const part of parts) {
+				current = joinRaw(current, part);
+				try {
+					const realCurrent = canonicalPath(current);
+					if (realCurrent !== realRoot && !isInsideDir(realRoot, realCurrent)) {
+						throw new DefectFilingError(
+							`Refusing to file: --test-file "${testFile}" escapes the repository via symlink or traversal.`
+						);
+					}
+				} catch (err) {
+					if (err instanceof DefectFilingError) throw err;
+					break;
+				}
+			}
+		}
+		const absTestFile = resolve(root, testFile);
+		if (!isInsideDir(root, absTestFile) && !isInsideDir(realRoot, absTestFile)) {
+			throw new DefectFilingError(
+				`Refusing to file: --test-file "${testFile}" must be inside the repository.`
+			);
+		}
+		throw new DefectFilingError(`Refusing to file: --test-file "${testFile}" does not exist.`);
+	}
+
+	if (!isInsideDir(realRoot, realTestFile)) {
+		throw new DefectFilingError(
+			`Refusing to file: --test-file "${testFile}" must be inside the repository.`
+		);
+	}
+
+	let stat;
+	try {
+		stat = statSync(realTestFile);
+	} catch {
+		throw new DefectFilingError(`Refusing to file: --test-file "${testFile}" is not readable.`);
+	}
+	if (!stat.isFile()) {
+		throw new DefectFilingError(
+			`Refusing to file: --test-file "${testFile}" must be a regular file.`
+		);
+	}
+
+	const relPosix = relative(realRoot, realTestFile).replaceAll('\\', '/');
+	return { realRoot, realTestFile, relPosix };
+}
+
+function commandBinary(testCommand) {
+	let idx = 0;
+	let bin = basename(testCommand[0] ?? '')
+		.replace(/\.(?:exe|cmd|bat)$/i, '')
+		.toLowerCase();
+	if (bin === 'env') {
+		idx = 1;
+		while (
+			idx < testCommand.length &&
+			(testCommand[idx].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(testCommand[idx]))
+		) {
+			idx++;
+		}
+		bin = basename(testCommand[idx] ?? '')
+			.replace(/\.(?:exe|cmd|bat)$/i, '')
+			.toLowerCase();
+	}
+	return { bin, argStart: idx + 1 };
+}
+
+function usesInlineEvalFlag(testCommand) {
+	const { bin, argStart } = commandBinary(testCommand);
+	const flags = INLINE_EVAL_FLAGS.get(bin);
+	if (!flags) return false;
+	for (let i = argStart; i < testCommand.length; i++) {
+		const arg = testCommand[i];
+		if (arg === '--') break;
+		const eq = arg.indexOf('=');
+		const token = (eq > 0 ? arg.slice(0, eq) : arg).toLowerCase();
+		if (flags.has(token)) return true;
+	}
+	return false;
+}
+
+function effectiveBaseDirs(testCommand, root, realRoot) {
+	const explicitDirs = [];
+	for (let i = 1; i < testCommand.length; i++) {
+		const arg = testCommand[i];
+		if (arg === '--') break;
+		let rawDir = null;
+		if (DIR_FLAGS.has(arg) && i + 1 < testCommand.length) {
+			rawDir = testCommand[i + 1];
+			i++;
+		} else {
+			for (const flag of DIR_FLAGS) {
+				if (flag.startsWith('--') && arg.startsWith(`${flag}=`)) {
+					rawDir = arg.slice(flag.length + 1);
+					break;
+				}
+			}
+		}
+		if (!rawDir) continue;
+		try {
+			const resolved = canonicalPath(joinRaw(root, rawDir));
+			if (resolved === realRoot || isInsideDir(realRoot, resolved)) {
+				explicitDirs.push(resolved);
+			} else {
+				return [];
+			}
+		} catch {
+			return [];
+		}
+	}
+	return explicitDirs.length > 0 ? [explicitDirs[explicitDirs.length - 1]] : [realRoot];
+}
+
+function stripTestSelector(raw) {
+	const pytestIdx = raw.indexOf('::');
+	const withoutPytest = pytestIdx > 0 ? raw.slice(0, pytestIdx) : raw;
+	return withoutPytest.replace(/:\d+(?::\d+)?$/, '');
+}
+
+export function commandReferencesTestFile(testCommand, { root, realRoot, realTestFile, relPosix }) {
+	if (usesInlineEvalFlag(testCommand)) return false;
+
+	const { bin } = commandBinary(testCommand);
+	if (bin === 'cargo' && extname(realTestFile).toLowerCase() === '.rs') {
+		const stem = basename(realTestFile, '.rs');
+		if (/(?:^|\/)tests\/[^/]+\.rs$/i.test(relPosix)) {
+			for (let i = 1; i < testCommand.length; i++) {
+				const arg = testCommand[i];
+				if (arg === '--test' && testCommand[i + 1] === stem) return true;
+				if (arg === `--test=${stem}`) return true;
+			}
+		}
+	}
+
+	const baseDirs = effectiveBaseDirs(testCommand, root, realRoot);
+
+	const matchesCandidate = (raw) => {
+		if (!raw || raw.includes('\0')) return false;
+		const variants = [...new Set([raw, stripTestSelector(raw)])];
+		for (const candidate of variants) {
+			if (!candidate) continue;
+			const targets = isAbsolute(candidate)
+				? [candidate]
+				: baseDirs.map((base) => joinRaw(base, candidate));
+			for (const target of targets) {
+				try {
+					if (canonicalPath(target) === realTestFile) return true;
+				} catch {
+					// Not a resolvable path from the effective working directory.
+				}
+			}
+		}
+		return false;
+	};
+
+	for (const arg of testCommand) {
+		if (matchesCandidate(arg)) return true;
+		if (arg.startsWith('--')) {
+			const eq = arg.indexOf('=');
+			if (eq > 2 && matchesCandidate(arg.slice(eq + 1))) return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Verify a failing test and file a GitHub bug issue (or return the verified payload under dryRun).
  * Throws `DefectFilingError` and never invokes `gh issue create` if any invariant fails.
@@ -308,13 +538,23 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 		);
 	}
 
-	const absTestFile = resolve(root, testFile);
-	if (!existsSync(absTestFile)) {
-		throw new DefectFilingError(`Refusing to file: --test-file "${testFile}" does not exist.`);
-	}
-	const diskContent = readFileSync(absTestFile, 'utf8');
+	const { realRoot, realTestFile, relPosix } = resolveRepoTestFile(root, testFile);
+	const diskContent = readFileSync(realTestFile, 'utf8');
 	if (!diskContent.trim()) {
 		throw new DefectFilingError(`Refusing to file: --test-file "${testFile}" is empty.`);
+	}
+
+	if (
+		!commandReferencesTestFile(testCommand, {
+			root,
+			realRoot,
+			realTestFile,
+			relPosix,
+		})
+	) {
+		throw new DefectFilingError(
+			`Refusing to file: test command must reference --test-file "${relPosix}" so the attached test is what fails.`
+		);
 	}
 
 	let testSource = null;
@@ -322,12 +562,6 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 	if (testBranch) {
 		if (testBranch.startsWith('-')) {
 			throw new DefectFilingError(`Refusing to file: invalid --test-branch "${testBranch}".`);
-		}
-		const relPosix = relative(root, absTestFile).replaceAll('\\', '/');
-		if (!relPosix || relPosix.startsWith('..') || isAbsolute(relPosix)) {
-			throw new DefectFilingError(
-				`Refusing to file: --test-file "${testFile}" must be inside the repository when using --test-branch.`
-			);
 		}
 		const verifyBranch = exec(
 			'git',
@@ -371,12 +605,12 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 		testSource = diskContent;
 	}
 
-	const labelsScript = join(root, 'scripts', 'issue-labels.mjs');
+	const labelsScript = join(realRoot, 'scripts', 'issue-labels.mjs');
 	const hasLabelsScript = existsSync(labelsScript);
 	const labels = normalizeLabels(options.labels, hasLabelsScript);
 	if (hasLabelsScript) {
 		const check = exec(process.execPath, [labelsScript, 'check', '--labels', labels.join(',')], {
-			cwd: root,
+			cwd: realRoot,
 		});
 		if (check.error || check.status !== 0) {
 			const detail = (check.stderr || check.stdout || check.error?.message || '').trim();
@@ -386,7 +620,7 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 		}
 	}
 
-	const runResult = exec(testCommand[0], testCommand.slice(1), { cwd: root });
+	const runResult = exec(testCommand[0], testCommand.slice(1), { cwd: realRoot });
 	if (runResult.error || runResult.status === null) {
 		const why = runResult.error
 			? runResult.error.message
@@ -406,12 +640,16 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 			`Refusing to file: test command exited ${runResult.status} with no diagnostic output.`
 		);
 	}
-	if (NON_EXEC_RE.test(combinedOutput)) {
+	const identifiesTest = combinedOutput.includes(testName);
+	if (
+		RUNNER_NON_EXEC_RE.test(combinedOutput) ||
+		(!identifiesTest && GENERIC_MISSING_RE.test(combinedOutput))
+	) {
 		throw new DefectFilingError(
 			'Refusing to file: test runner reported a missing file/module or zero tests executed instead of a failing test.'
 		);
 	}
-	if (!combinedOutput.includes(testName)) {
+	if (!identifiesTest) {
 		throw new DefectFilingError(
 			`Refusing to file: test output did not identify the named failing test "${testName}".`
 		);
@@ -430,7 +668,7 @@ export function fileDefect(options, { root = process.cwd(), exec = defaultExec }
 		summary,
 		testName,
 		testCommand,
-		testFile,
+		testFile: relPosix,
 		testBranch,
 		branchSha: branchSha ? branchSha.slice(0, 12) : null,
 		testSource,

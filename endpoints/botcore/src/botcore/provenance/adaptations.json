@@ -4391,10 +4391,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "eb43f6754d883ed41f28f17eaeb32bd40eec952c30825e2744ae314eec0a6658",
+      "current_import_sha256": "19da898801044164543b1a6c921b8551f2015d599aa2627fbc3c56d0dd5af212",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Harden defect-sweep.mjs filing gate, branch-blob verification, dynamic fences, and keep file under 500 lines (lushly-dev/afd#2832)"
+      "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Harden defect-sweep.mjs filing gate, branch-blob verification, dynamic fences, and keep file under 500 lines (lushly-dev/afd#2832); Harden defect-sweep command-to-file binding, repo containment, and runner error matching (#3136); Harden defect-sweep command-to-file binding, POSIX symlink/.. containment, symlinked-root label checks, and pytest collection error matching (#3136)"
     },
     {
       "path": "src/botcore/skills/bloat-sweeper/scripts/cognitive-complexity.mjs",
@@ -4413,10 +4413,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "14c52c114467439d6bf9378c433af4249a9a1cdebfbf078989150a059bcbf40f",
+      "current_import_sha256": "f43961ca936df2ed758b8abb2b556bf07383045980597bd07a9209c5f17ff5d5",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Harden defect-sweep.mjs filing gate, branch-blob verification, dynamic fences, and keep file under 500 lines (lushly-dev/afd#2832); Normalize relative test-file path in defect-sweep.mjs (lushly-dev/afd#2832)"
+      "import_reason": "Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Harden defect-sweep.mjs filing gate, branch-blob verification, dynamic fences, and keep file under 500 lines (lushly-dev/afd#2832); Normalize relative test-file path in defect-sweep.mjs (lushly-dev/afd#2832); Harden defect-sweep command-to-file binding, repo containment, and runner error matching (#3136); Harden defect-sweep command-to-file binding, POSIX symlink/.. containment, symlinked-root label checks, and pytest collection error matching (#3136)"
     },
     {
       "path": "src/botcore/skills/bloat-sweeper/scripts/sweep.mjs",
