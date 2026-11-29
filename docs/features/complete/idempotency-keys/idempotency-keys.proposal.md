@@ -8,10 +8,10 @@ Epic: [#2672](https://github.com/lushly-dev/afd/issues/2672).
 
 | Field | Value |
 |---|---|
-| Status | Approved 2026-11-26: the owner accepted decisions I1 to I9 as recommended. TypeScript merged in #2864; progress is in [STATUS.md](./STATUS.md). |
+| Status | Approved 2026-11-26: the owner accepted decisions I1 to I9 as recommended. Complete 2026-11-29: every step merged in all four languages, epic #2672 closed; the record is in [STATUS.md](./STATUS.md). |
 | Author | The owner (drafted with Claude) |
 | Packages | `spec/`, `packages/core`, `packages/server`, `packages/client`, `packages/cli`, `python/`, `packages/rust`, `packages/cpp` |
-| Related | [`spec/execution-controls.md`](../../../../spec/execution-controls.md), [`spec/error-codes.md`](../../../../spec/error-codes.md), [`spec/recovery.md`](../../../../spec/recovery.md), [authorization, M8](../../../../spec/authorization.md#m8-the-principal-binding), [Factory Gateway](../factory-gateway/factory-gateway.proposal.md), [journal seams](../journal-seams/journal-seams.proposal.md) |
+| Related | [`spec/execution-controls.md`](../../../../spec/execution-controls.md), [`spec/error-codes.md`](../../../../spec/error-codes.md), [`spec/recovery.md`](../../../../spec/recovery.md), [authorization, M8](../../../../spec/authorization.md#m8-the-principal-binding), [Factory Gateway](../../active/factory-gateway/factory-gateway.proposal.md), [journal seams](../../active/journal-seams/journal-seams.proposal.md) |
 
 ## Why
 
@@ -38,7 +38,7 @@ Applications answer it one at a time, each with its own spelling:
 
 - Factory Gateway gave two of its commands a `dedupe_key` input and wrote a job for it, "never
   file the same issue or post the same comment twice"
-  ([scenario 09](../factory-gateway/scenarios/09-never-file-or-say-it-twice.scenario.yaml)).
+  ([scenario 09](../../active/factory-gateway/scenarios/09-never-file-or-say-it-twice.scenario.yaml)).
 - Umbel's `knowledge-propose` takes a required `idempotency_key` input and refuses a reused one
   with `PROPOSAL_KEY_REUSED` (`endpoints/umbel/docs/phases/2-knowledge/spec.md`), and its
   curator carries keys of its own.
@@ -282,7 +282,7 @@ Decided by the owner on 2026-11-26, each as recommended.
 | I6 | Does the retry fix, a changed default in a published package, ship in a minor release? | Yes, as a fix with a changelog line naming the change and `retryMutations: true`. The old default contradicts the catalog's "may still have run". |
 | I7 | A mutation that does not declare `mutation: true` is still retried. Accept that? | Yes. Three of the four languages cannot tell unset from `false`, and `afd validate --surface` is where an undeclared mutation is caught. |
 | I8 | A new `idempotency` error-code profile, or the core catalog? | A profile, as approvals and tasks have, since the engine's tier is optional. |
-| I9 | Does the key go on the journal entry as a named member, or in [journal seams](../journal-seams/journal-seams.proposal.md)' `ext`? | A named member: AFD defines the key, and replay must restore it. This does not depend on that proposal. |
+| I9 | Does the key go on the journal entry as a named member, or in [journal seams](../../active/journal-seams/journal-seams.proposal.md)' `ext`? | A named member: AFD defines the key, and replay must restore it. This does not depend on that proposal. |
 
 ## Exit criteria
 

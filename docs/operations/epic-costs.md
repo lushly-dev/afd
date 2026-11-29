@@ -36,14 +36,16 @@ share of the total.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Apps exposure](../features/active/apps-exposure/STATUS.md) | #1591, #2348 | 2026-11-23 | 1,138 | 608 | 329 | 995 | 817 | 311 | 4,198 | 65% | 1,646 (39%) | 4 days 18 hours 46 minutes | 54 |
 | Journal seams ([#2677](https://github.com/lushly-dev/afd/issues/2677)) | #2796, #2846, #2865, #2937, #2989 | 2026-11-28 | 950 | 1,327 | 1,762 | 1,822 | 1,852 | 85 | 7,798 | 72% | 4,262 (55%) | 1 day 3 hours 55 minutes | 46 |
-| Idempotency keys ([#2672](https://github.com/lushly-dev/afd/issues/2672)) | #2803, #2864, #3051, #3058, #3060 | 2026-11-28 | 2,760 | 3,832 | 3,605 | 4,431 | 3,187 | 239 | 18,054 | 51% | 4,666 (26%) | 1 day 12 hours 22 minutes | 33 |
+| [Idempotency keys](../features/complete/idempotency-keys/STATUS.md) ([#2672](https://github.com/lushly-dev/afd/issues/2672)) | #2803, #2864, #3051, #3058, #3060, #3101, #3274 | 2026-11-29 | 2,846 | 4,060 | 3,767 | 4,516 | 3,321 | 290 | 18,800 | 51% | 4,858 (26%) | 2 days 13 hours 27 minutes | 30 |
 
 Notes:
 
-- These three rows are the record's measurements, rerun with the script. Apps exposure's elapsed
-  time here starts when #1591 opened. The record starts it at that branch's first commit, which
-  makes it 5 days 14 hours.
-- Idempotency keys leaves out step 1 (#2794), whose pull request also carried two unrelated fixes.
+- The Apps exposure and Journal seams rows are the record's measurements, rerun with the script.
+  The Idempotency keys row was remeasured when its epic closed on 2026-11-29, adding #3101 and
+  #3274. Apps exposure's elapsed time here starts when #1591 opened. The record starts it at that
+  branch's first commit, which makes it 5 days 14 hours.
+- Idempotency keys leaves out step 1 (#2794), whose pull request also carried two unrelated fixes,
+  and #3106, which carried its C++ actor-scope fix (#3091) with unrelated secret-calls work.
   Journal seams leaves out step 0 (#3040), which only pinned existing behavior.
 
 ## Gap count over time
@@ -63,3 +65,4 @@ record's [gap count](../features/active/implementation-strategy/proposal.md#the-
 | 2026-11-25 | `5b0744f95` | 8 | 23 | 4 | 35 |
 | 2026-11-27 | `b96288b7e` | 22 | 22 | 4 | 48 |
 | 2026-11-28 | `e7f7b6466` | 5 | 24 | 4 | 33 |
+| 2026-11-29 | `1f8b4bfc4` | 3 | 24 | 3 | 30 |

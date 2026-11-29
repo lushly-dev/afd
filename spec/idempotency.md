@@ -10,7 +10,7 @@ lets it send the same call again and never have the change applied twice. This p
 key, what a command declares about repeats, an optional engine step that answers a repeat from a
 store, and the rule that keeps a retry from repeating a change nobody declared safe.
 
-Proposal and status: [`docs/features/active/idempotency-keys/`](../docs/features/active/idempotency-keys/idempotency-keys.proposal.md).
+Proposal and status: [`docs/features/complete/idempotency-keys/`](../docs/features/complete/idempotency-keys/idempotency-keys.proposal.md).
 TypeScript ([#2675](https://github.com/lushly-dev/afd/issues/2675)), Python
 ([#2955](https://github.com/lushly-dev/afd/issues/2955)), Rust
 ([#2956](https://github.com/lushly-dev/afd/issues/2956)) and C++
