@@ -709,9 +709,15 @@ impl CommandError {
 ///
 /// Use these for consistency across AFD applications. This is the shared
 /// catalog in `spec/error-codes.md`: TypeScript, Python and C++ define the same
-/// codes.
+/// codes, all written by `scripts/generate-error-codes.mjs` from `spec/vectors/error-codes.json`.
+///
+/// In Rust, a handler that panics answers [`COMMAND_EXECUTION_ERROR`](error_codes::COMMAND_EXECUTION_ERROR)
+/// (see [`execution_failure`](crate::execution_failure)), and
+/// [`CommandRegistry::execute`](crate::CommandRegistry::execute) answers
+/// [`APPROVAL_UNAVAILABLE`](error_codes::APPROVAL_UNAVAILABLE) before the handler runs.
 pub mod error_codes {
-    // Validation Errors (4xx range)
+    // BEGIN error codes generated (constants) by scripts/generate-error-codes.mjs
+    // Validation
     /// Input failed schema or semantic validation.
     pub const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
     /// Input value is invalid for the operation.
@@ -721,7 +727,7 @@ pub mod error_codes {
     /// An input value does not match its expected format.
     pub const INVALID_FORMAT: &str = "INVALID_FORMAT";
 
-    // Resource Errors
+    // Resources
     /// The requested resource was not found.
     pub const NOT_FOUND: &str = "NOT_FOUND";
     /// A resource with the same identity already exists.
@@ -729,7 +735,7 @@ pub mod error_codes {
     /// The operation conflicts with the resource's current state.
     pub const CONFLICT: &str = "CONFLICT";
 
-    // Authorization Errors
+    // Application auth
     /// The caller is not authenticated.
     pub const UNAUTHORIZED: &str = "UNAUTHORIZED";
     /// The authenticated caller lacks permission for the operation.
@@ -737,13 +743,13 @@ pub mod error_codes {
     /// The caller's authentication token has expired.
     pub const TOKEN_EXPIRED: &str = "TOKEN_EXPIRED";
 
-    // Rate Limiting
+    // Rate limiting
     /// The caller exceeded the allowed request rate.
     pub const RATE_LIMITED: &str = "RATE_LIMITED";
     /// The caller exceeded an allocated usage quota.
     pub const QUOTA_EXCEEDED: &str = "QUOTA_EXCEEDED";
 
-    // Network/Service Errors
+    // Network and service
     /// A downstream dependency or service is unavailable.
     pub const SERVICE_UNAVAILABLE: &str = "SERVICE_UNAVAILABLE";
     /// The operation exceeded its deadline.
@@ -751,7 +757,7 @@ pub mod error_codes {
     /// A network connection could not be established or was lost.
     pub const CONNECTION_ERROR: &str = "CONNECTION_ERROR";
 
-    // Internal Errors
+    // Internal
     /// An unexpected internal failure occurred.
     pub const INTERNAL_ERROR: &str = "INTERNAL_ERROR";
     /// The requested capability is not implemented.
@@ -759,16 +765,17 @@ pub mod error_codes {
     /// An unclassified error occurred.
     pub const UNKNOWN_ERROR: &str = "UNKNOWN_ERROR";
 
-    // Command-specific
+    // Commands
     /// No registered command matches the requested name.
     pub const COMMAND_NOT_FOUND: &str = "COMMAND_NOT_FOUND";
     /// Command arguments were malformed or incompatible.
     pub const INVALID_COMMAND_ARGS: &str = "INVALID_COMMAND_ARGS";
     /// Command execution was cancelled before completion.
     pub const COMMAND_CANCELLED: &str = "COMMAND_CANCELLED";
-    /// A command handler crashed (panicked) instead of returning a result.
-    /// See [`execution_failure`](crate::execution_failure).
+    /// A command handler threw or crashed instead of returning a result.
     pub const COMMAND_EXECUTION_ERROR: &str = "COMMAND_EXECUTION_ERROR";
+
+    // Routing and access
     /// The command exists but is not exposed to the calling interface.
     pub const COMMAND_NOT_EXPOSED: &str = "COMMAND_NOT_EXPOSED";
     /// The command exists but is not available in the active context.
@@ -782,7 +789,7 @@ pub mod error_codes {
     /// A grouped tool was called without a valid `action`.
     pub const INVALID_GROUPED_CALL: &str = "INVALID_GROUPED_CALL";
 
-    // Contexts
+    // Contexts (spec/contexts.md)
     /// Entering or exiting a context needs a session.
     pub const SESSION_REQUIRED: &str = "SESSION_REQUIRED";
     /// The requested context is not configured.
@@ -804,7 +811,7 @@ pub mod error_codes {
     /// The request uses an option this build does not support.
     pub const UNSUPPORTED_OPTION: &str = "UNSUPPORTED_OPTION";
 
-    // Streaming
+    // Streaming (spec/streaming.md)
     /// The caller aborted the stream.
     pub const STREAM_ABORTED: &str = "STREAM_ABORTED";
     /// The stream deadline passed.
@@ -815,37 +822,49 @@ pub mod error_codes {
     pub const STREAM_ENDED_UNEXPECTEDLY: &str = "STREAM_ENDED_UNEXPECTEDLY";
     /// A streamed command failed without an error of its own.
     pub const COMMAND_FAILED: &str = "COMMAND_FAILED";
-    /// The command declares `confirm_prompt` and the call carried no accepted confirmation.
+
+    // Confirmations (spec/confirmations.md)
+    /// The command declares a confirmation prompt and the call carried no accepted confirmation.
     pub const CONFIRMATION_REQUIRED: &str = "CONFIRMATION_REQUIRED";
     /// The user declined or cancelled the confirmation.
     pub const CONFIRMATION_DECLINED: &str = "CONFIRMATION_DECLINED";
-    /// The command's approval policy requires a human's approval and the call carried no
-    /// valid approval token.
+
+    // Approvals (spec/approvals.md)
+    /// The command's approval policy requires a human's approval and the call carried no valid
+    /// approval token.
     pub const APPROVAL_REQUIRED: &str = "APPROVAL_REQUIRED";
-    /// The command declares an approval policy other than `not-required`, and the server has no
-    /// approval step that admitted the call, so nothing ran: [`CommandRegistry::execute`](crate::CommandRegistry::execute)
-    /// answers it before the handler, with `details.reason` `no-approval-step` or
-    /// `admission-mismatch`.
+    /// The command declares an approval policy other than `not-required` and no approval step
+    /// admitted the call, so nothing ran: the registry answers it before the handler, with
+    /// `details.reason` `no-approval-step` or `admission-mismatch`.
     pub const APPROVAL_UNAVAILABLE: &str = "APPROVAL_UNAVAILABLE";
+
+    // Output budgets (spec/output-budgets.md)
     /// A command's successful result was larger than the call's output budget
     /// (`spec/output-budgets.md`, B5): a read fails with it, a mutation keeps its result and
     /// carries it as a warning's code.
     pub const OUTPUT_BUDGET_EXCEEDED: &str = "OUTPUT_BUDGET_EXCEEDED";
+
+    // Authorization scopes (spec/authorization.md)
     /// The caller's token lacks a scope the call needs, found after routing
     /// (`spec/authorization.md`, M6): `details.scopes` lists every missing scope. Over HTTP the
     /// same case is usually an HTTP 403 before dispatch instead.
     pub const INSUFFICIENT_SCOPE: &str = "INSUFFICIENT_SCOPE";
+
+    // Tasks (spec/tasks.md)
     /// A task was still working when the token that started it expired, so it was stopped and
-    /// completes with this failure (`spec/tasks.md`): start it again with a
-    /// new token. Retryable unless the command is a mutation whose handler started, which may
-    /// have made its change.
+    /// completes with this failure (`spec/tasks.md`): start it again with a new token. Retryable
+    /// unless the command is a mutation whose handler started, which may have made its change.
     pub const TASK_TOKEN_EXPIRED: &str = "TASK_TOKEN_EXPIRED";
+
+    // App calls (spec/app-calls.md)
     /// An app's call (the `apps` interface) to a command it may not call: the command does not
     /// exist, does not set `expose.apps`, or the registry's call grant does not grant it
     /// (`spec/app-calls.md`). One answer for every case.
     pub const CALL_NOT_GRANTED: &str = "CALL_NOT_GRANTED";
-    /// The idempotency key is already held for a call with another input
-    /// (`spec/idempotency.md`, "Errors"), from the registry's idempotency step.
+
+    // Idempotency keys (spec/idempotency.md)
+    /// The idempotency key is already held for a call with another input (`spec/idempotency.md`,
+    /// "Errors"), from the registry's idempotency step.
     pub const IDEMPOTENCY_KEY_REUSED: &str = "IDEMPOTENCY_KEY_REUSED";
     /// An earlier call with the same idempotency key and input is still running
     /// (`spec/idempotency.md`, "Errors"), from the registry's idempotency step.
@@ -853,6 +872,7 @@ pub mod error_codes {
     /// An earlier call may have run and nobody can say whether it was applied: a client's lost
     /// answer, or the idempotency step's never-settled reservation (`spec/idempotency.md`).
     pub const OUTCOME_UNKNOWN: &str = "OUTCOME_UNKNOWN";
+    // END error codes generated (constants)
 }
 
 /// Standard error code alias for parity with other AFD implementations.
@@ -877,8 +897,10 @@ pub struct ErrorCodeInfo {
 }
 
 /// The shared error-code catalog with retryability and contract profile, in catalog order
-/// (`spec/error-codes.md`, `spec/vectors/error-codes.json`).
+/// (`spec/error-codes.md`), written by `scripts/generate-error-codes.mjs` from
+/// `spec/vectors/error-codes.json`.
 pub const ERROR_CODE_CATALOG: &[ErrorCodeInfo] = &[
+    // BEGIN error codes generated (catalog) by scripts/generate-error-codes.mjs
     ErrorCodeInfo {
         code: error_codes::VALIDATION_ERROR,
         retryable: Some(false),
@@ -1144,6 +1166,7 @@ pub const ERROR_CODE_CATALOG: &[ErrorCodeInfo] = &[
         retryable: Some(false),
         profile: "idempotency",
     },
+    // END error codes generated (catalog)
 ];
 
 // ═══════════════════════════════════════════════════════════════════════════════
