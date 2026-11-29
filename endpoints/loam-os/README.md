@@ -226,8 +226,9 @@ A run is a record (`state/loamos/records/runs/<id>.json`), a log
 - `serve` is built in the binary (`src/serve.rs`), not in Umbel's command line, so `main` holds
   the sealed host and runs the supervisor beside the server: `loam-os [--workspace <dir>] [--log
   <filter>] serve (--http [--bind <addr>] [--print-token] | --stdio)`. Every other verb is
-  Umbel's command line, whose process runs no supervisor, so `run-start` there is
-  `SERVICE_UNAVAILABLE` until M1 step 10 forwards the command line to the server. The binary's
+  Umbel's command line, which sends its calls to that server ([below](#one-host-many-callers)).
+  An embedder's process that builds the plugin with no supervision still refuses `run-start` with
+  `SERVICE_UNAVAILABLE`. The binary's
   `serve` does not take Umbel's `--metrics-bind` or `--person-bind`, refuses `--print-token` in a
   hosted mode, gives requests in flight Umbel's 10 s grace after a stop (the supervisor stops at
   the signal, so a run then in flight is left `running` for step 7's recovery), and does not
@@ -311,6 +312,61 @@ Measured on Hero on 2026-11-29, Docker Desktop 29.9.3, with the machine 1 proces
 memory, with a peak of 1.07 GB; and a step writing 3 GB into `build` was `over-limit` on disk at
 3.15 GB, found by the measure at the step's end, since it wrote in 3.5 s.
 
+## One host, many callers
+
+The command line never opens the workspace to run a call (M1 step 10, `src/forward.rs`). The
+records, the plugin's locks (one seat, one machine per branch) and the supervisor live in the
+serving process, so a second process that opened them would make a second host.
+
+- Every `serve`, of either transport, holds an exclusive lock on `state/loamos/host.lock` for as
+  long as it lives (the operating system lets it go however the process ends), and is refused
+  (`SERVER_START_FAILED`) while another host holds it. So a workspace has one host, with no race
+  between two that start at once. Taking the lock removes any `server.json` a killed host left
+  behind, so once the operating system has let a killed host's lock go, only the lock's holder's
+  announcement is read. A narrow window remains while it lets go, and between a caller's check
+  and its connect ([#3212](https://github.com/lushly-dev/afd/issues/3212)).
+- `serve --http` in `auth.mode = "none"` without TLS writes where it listens to
+  `state/loamos/server.json` (`v`, `address`, `path`, `pid`) once it is bound, written beside the
+  file and renamed over it, and removes it when a stop begins, before the grace for requests in
+  flight. A host the command line cannot speak to (TLS, or a hosted mode) writes none.
+- `loam-os call <command> [input]`, the `<domain> <action>` form and `batch` (an empty one too)
+  first check that a host holds the lock, then read that file (a loopback address and an absolute
+  path, or nothing is sent) and the bearer token in `state/keys/http.token`, and send `afd-call`
+  (or `afd-batch`) over loopback HTTP MCP. The caller is the server's MCP caller,
+  `agent:loopback`, as the lane and a cell are, so the journal and the event log hold every
+  caller's call under that one actor (the proposal's
+  [The host](../../docs/features/active/loam-os/loam-os.proposal.md#the-host)). Umbel's command
+  line still parses the input (`key=value`, a JSON object, `@-`) and prints the result as it
+  prints one of its own, with `--format text` too (`umbel::cli::run_forwarding`, Umbel D227).
+- With no host, a call is `SERVICE_UNAVAILABLE` (retryable) and nothing is opened or sent: no
+  file, no host holding the lock (a killed host leaves `server.json` behind, and whatever took its
+  port since is not sent the token, outside #3212's window), or nothing answering. The suggestion names the launchd and
+  systemd services of [the image runbook](../../docs/operations/loam-os-image.md#install-the-host-as-a-service)
+  and `serve --http`. A token the caller cannot read, or the host does not hold, is
+  `UNAUTHORIZED`. A call that reached the host and got no answer (120 s at most, 64 MiB at most)
+  is `OUTCOME_UNKNOWN`, not retryable, since it may have run: read the machine or run first. A
+  refusal before dispatch (the Host check, the body limit, the rate limit) carries Umbel's own
+  code and suggestion, or `HTTP_<status>` (retryable for 5xx and 429); a JSON-RPC error is
+  `JSON_RPC_ERROR` and an answer that is not a command's result `TOOL_ERROR`, as AFD's MCP
+  clients name them.
+- `--yes` on a forwarded call is sent as `afd-call`'s `confirm: true`, the acknowledgement the
+  server's `mcp.confirmations = "enforce"` takes for a command with a confirmation prompt;
+  `--approve` is refused, since an approval the server asks for is answered over MCP. No
+  `loamos` command asks for either.
+- What stays in the caller's process: `init`, `serve`, `help`, `docs` and `schema`, which read only
+  the registry the binary compiles in, and the commands Umbel registers for the command line
+  alone (the backups and restores, the stores' checks, `event-rebuild`, `person-page-serve`, the
+  plugin and skill tools), which no surface of the server reaches, and `workspace-doctor`, which
+  is on MCP too but must run when the host does not start (`forward::LOCAL`). A test holds the
+  rest of `LOCAL` to the sealed host's registry, so a new command of Umbel's for the command line
+  alone cannot be forwarded by mistake. None of them
+  runs a `loamos` command. A `batch` mixing the two is refused. The rule is the name, so in a
+  workspace that enables another plugin, that plugin's commands for the command line alone would
+  be sent to the server and refused there; a Loam OS workspace enables `loamos` alone.
+- A `serve --stdio` host holds the lock and writes no `server.json`, so the command line cannot
+  reach it: its one caller is the process at the other end of its pipes. A call then, or while a
+  host is still starting, is `SERVICE_UNAVAILABLE` saying so (retryable).
+
 ## Records
 
 The host keeps a record of every machine and run it made, in the workspace's state and apart from
@@ -370,9 +426,9 @@ harness when the scenarios or fixtures change.
 cd endpoints/loam-os
 cargo build --release
 mkdir -p ~/loam-os && cp examples/umbel.toml ~/loam-os/   # then edit the image digest and paths
-./target/release/loam-os --workspace ~/loam-os call workspace-doctor
-./target/release/loam-os --workspace ~/loam-os call host-status
-./target/release/loam-os --workspace ~/loam-os serve --http --bind 127.0.0.1:7420   # MCP on loopback
+./target/release/loam-os --workspace ~/loam-os call workspace-doctor   # in this process
+./target/release/loam-os --workspace ~/loam-os serve --http --bind 127.0.0.1:7420 &  # MCP on loopback
+./target/release/loam-os --workspace ~/loam-os call host-status       # sent to the host
 ```
 
 `host-status` drives the runtime through `docker` or `podman` with fixed arguments (`version`,

@@ -19,6 +19,11 @@ path = "src/main.rs"
 
 [dependencies]
 afd = { path = "../../packages/rust", default-features = false }
+# The command line's calls to the running host over loopback HTTP (M1 step 10): the client half of
+# the HTTP stack Umbel's server already builds on, so no new crate.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # The operator's secret patterns, which run-start refuses a step's values against.
 regex = "1"
 serde = { version = "1", features = ["derive"] }

@@ -1574,6 +1574,9 @@ name = "loam-os-host"
 version = "0.1.0"
 dependencies = [
  "afd",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "regex",
  "serde",
  "serde_json",

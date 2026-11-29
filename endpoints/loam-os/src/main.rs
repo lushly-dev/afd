@@ -4,14 +4,14 @@
 //! (see `examples/umbel.toml`).
 //!
 //! `serve` builds the host here and runs the supervisor beside the server, as long-lived work of
-//! `main` and not of a plugin handler (`loam_os_host::serve`); every other verb is Umbel's command
-//! line, whose process runs no supervisor, so `run-start` there is refused until M1 step 10
-//! forwards it to the server.
+//! `main` and not of a plugin handler (`loam_os_host::serve`). Every other verb is Umbel's command
+//! line, which sends each call to that running server (`loam_os_host::forward`, M1 step 10) and
+//! refuses one when no host serves the workspace.
 #![forbid(unsafe_code)]
 
 use std::io::Write;
 
-use umbel::cli::{Environment, is_serve, run};
+use umbel::cli::{Environment, is_serve, run_forwarding};
 
 #[tokio::main]
 async fn main() {
@@ -34,8 +34,9 @@ async fn main() {
             }
         }
     } else {
-        // The plugin keeps its records in the workspace's state, and the host journals each of
-        // its commands by its policy (Umbel D224), reported live by `host-status`.
+        // The verbs that stay in this process (`help`, `docs`, `schema`, `workspace-doctor` and
+        // Umbel's other operator commands) build the host as the server does, with no
+        // supervisor; every other call goes to the server.
         let catalog = |builder: umbel::HostBuilder| {
             loam_os_host::install(
                 builder,
@@ -43,7 +44,14 @@ async fn main() {
                 loam_os_host::journal_policies(),
             )
         };
-        let mut work = Box::pin(run(args, &environment, &mut stdout, catalog));
+        let forwarder = loam_os_host::forward::Forwarder::default();
+        let mut work = Box::pin(run_forwarding(
+            args,
+            &environment,
+            &mut stdout,
+            catalog,
+            &forwarder,
+        ));
         tokio::select! {
             code = &mut work => code,
             _ = tokio::signal::ctrl_c() => 130,
