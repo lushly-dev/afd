@@ -1,0 +1,24 @@
+{
+	"type": "object",
+	"properties": {
+		"id": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 64,
+			"description": "The machine's id, m-…"
+		},
+		"reason": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 500,
+			"description": "Why, kept on the machine's record"
+		},
+		"force": {
+			"type": "boolean",
+			"default": false,
+			"description": "Destroy it even while a run is active; the run is cancelled"
+		}
+	},
+	"required": ["id"],
+	"additionalProperties": false
+}

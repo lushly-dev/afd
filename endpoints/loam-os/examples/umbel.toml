@@ -45,3 +45,16 @@ min_free_disk_gb = 50
 [plugins.loamos.config.retention]
 records_days = 30
 logs_days = 7
+
+# How long a machine lives before the reaper may destroy it when idle; a caller's ttlMinutes is
+# at most `max`.
+[plugins.loamos.config.ttl_minutes]
+default = 120
+max = 480
+
+# What every machine gets and no caller chooses. With no `user`, steps run as the image's own
+# (`agent` in the session image). The paths are the defaults.
+[plugins.loamos.config.machine.mounts]
+work = "/loam/work"
+build = "/loam/build"
+downloads = "/loam/downloads"

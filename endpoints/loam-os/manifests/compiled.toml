@@ -1,5 +1,16 @@
-manifest_version = 1
+manifest_version = 7
 protocol = 1
+# The paragraph the host adds after AFD's default instructions (Umbel D211): what the tools'
+# descriptions cannot say, as the proposal's The host lists it.
+instructions = """\
+This host makes Linux machines, one for each branch's work, and runs that work in them with no \
+credential of the host's. Call host-status first: it names the repositories, images, sizes and \
+network policies the host offers, and a caller chooses among those names and can add none. \
+machine-create takes a repository and for, which is the branch; asking again for the same branch \
+returns the machine it has (created: false). Then run-start runs steps in it, each an argument \
+list that names its network policy; run-wait or run-get until the run's state is final (passed, \
+failed, timed-out, over-limit, cancelled or lost). machine-destroy it when you are done. HOST_FULL, \
+RUNTIME_UNAVAILABLE and JOURNAL_UNAVAILABLE are the host's trouble, not the branch's: retry later."""
 
 [plugin]
 id = "loamos"
@@ -13,6 +24,18 @@ domains = ["host", "machine", "run", "checkpoint"]
 name = "config"
 reason = "Reads the operator's configuration: the container runtime, repositories, images, sizes, network policies, capacity and retention."
 
+[[grants]]
+name = "clock"
+reason = "Stamps when a machine was made, when it expires and when it was destroyed."
+
+[[grants]]
+name = "random"
+reason = "Draws each machine's id."
+
+# The container runtime is driven through its command line with no `http` grant: the plugin is
+# trusted compiled code (D42, D205), and a caller's values reach the runtime only as arguments of
+# their own (Umbel D226). The commands that change something on the runtime declare `external`.
+
 [[commands]]
 name = "host-status"
 description = "Show the host, its container runtime, its journal and everything a caller may ask for: repositories, images by digest, sizes, network policies, capacity and retention."
@@ -22,6 +45,48 @@ category = "host"
 version = "1.0.0"
 first_class = true
 examples = [{ title = "Read the host", input = {} }]
+
+[[commands]]
+name = "machine-create"
+description = "Make a machine for a repository and a branch (for), on the repository's pinned image in a named size, with no credential of the host's. Asking again for the same branch returns its machine with created: false."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/machine-create.input.json"
+category = "machine"
+version = "1.0.0"
+first_class = true
+# The intent is written before the handler runs (D224), so it keeps only names and a time.
+journal = { mode = "digest", keep = ["repository", "for", "image", "size", "ttlMinutes"] }
+examples = [{ title = "A machine for a branch", input = { repository = "afd", for = "fix/tokens" } }]
+
+[[commands]]
+name = "machine-get"
+description = "Read one machine: its state, image, size and limits, mounts, credentials (always none), expiry, its last ten runs and, once destroyed, who destroyed it and why."
+effects = ["inspect"]
+input_schema = "schemas/machine-get.input.json"
+category = "machine"
+version = "1.0.0"
+first_class = true
+examples = [{ title = "Read a machine", input = { id = "m-0123456789" } }]
+
+[[commands]]
+name = "machine-list"
+description = "List the host's machines by id, filtered by repository, branch (for) or state, where active is every state but destroyed; a page at a time."
+effects = ["inspect"]
+input_schema = "schemas/machine-list.input.json"
+category = "machine"
+version = "1.0.0"
+examples = [{ title = "The active machines", input = { state = "active" } }]
+
+[[commands]]
+name = "machine-destroy"
+description = "Destroy a machine with its checkout and build output; its record and its runs' records stay. Refused while a run is active unless force is true. Destroying it again changes nothing."
+effects = ["plugin-state", "external"]
+input_schema = "schemas/machine-destroy.input.json"
+category = "machine"
+version = "1.0.0"
+first_class = true
+destructive = true
+examples = [{ title = "Destroy a machine", input = { id = "m-0123456789", reason = "Validated" } }]
 
 [config]
 schema = "schemas/config.schema.json"

@@ -1,18 +1,24 @@
 //! The Loam OS host's plugin: the commands that govern machines, compiled into the `loam-os`
 //! binary on Umbel's host library (the [Loam OS proposal](../../docs/features/active/loam-os/loam-os.proposal.md)).
 //!
-//! It ships `host-status` and the configuration checks `workspace-doctor` runs, and keeps the
+//! It ships `host-status`, the configuration checks `workspace-doctor` runs, and the machine
+//! commands (`machine-create`, `machine-get`, `machine-list`, `machine-destroy`), and keeps the
 //! host's records of machines and runs ([`records`]). The plugin owns the `host`, `machine`, `run`
 //! and `checkpoint` domains; their other commands arrive in the later steps of M1 and in M2.
+//!
+//! The plugin drives the container runtime's command line with no `http` grant, and a caller's
+//! values reach it only as arguments of their own (Umbel D226).
 #![forbid(unsafe_code)]
 
 pub mod config;
+mod disk;
+mod machines;
 pub mod records;
 pub mod runtime;
 pub mod source;
 mod status;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afd::{Actor, ActorKind, CommandResult};
@@ -21,6 +27,7 @@ use umbel::{HostBuilder, JournalHealth, JournalPolicies, JournalPolicy};
 use umbel_sdk::{Asset, Cx, Outcome, Plugin, failure, success};
 
 use config::Config;
+pub use disk::DEFAULT_DISK_WAIT;
 use records::{FileRecords, Records};
 use runtime::{CliRuntime, Runtime};
 use source::Source;
@@ -39,9 +46,22 @@ pub const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Each command's journal policy (Umbel D208, D221, D224): what starts something is
 /// `required`, what stops something `buffered`, and reads `droppable`. Every command the plugin
-/// serves has one, set as the command is added.
-pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 1] =
-    [("host-status", JournalPolicy::Droppable)];
+/// serves has one, set as the command is added, in the manifest's order.
+///
+/// A `required` command's intent keeps the input keys its manifest's digest mode keeps before
+/// the handler has judged them (D224), so those keys hold no secret: `machine-create` keeps the
+/// operator's names a caller chose (`repository`, `image`, `size`), a branch name and a time.
+pub const JOURNAL_POLICIES: [(&str, JournalPolicy); 5] = [
+    ("host-status", JournalPolicy::Droppable),
+    ("machine-create", JournalPolicy::Required),
+    ("machine-get", JournalPolicy::Droppable),
+    ("machine-list", JournalPolicy::Droppable),
+    ("machine-destroy", JournalPolicy::Buffered),
+];
+
+/// The input keys a `required` command's intent may keep: none of them can hold a secret. A test
+/// holds the manifest's `journal.keep` of every required command to it.
+pub const REQUIRED_KEEP_ALLOWED: [&str; 5] = ["repository", "for", "image", "size", "ttlMinutes"];
 
 /// What a `JOURNAL_UNAVAILABLE` refusal tells the caller to do.
 pub const JOURNAL_SUGGESTION: &str = "The host's journal cannot be written, so nothing new is started. Call host-status to see the journal's state, and free its disk or its lock; reads and stops still run.";
@@ -54,6 +74,13 @@ pub struct LoamOs {
     source: Option<Arc<dyn Source>>,
     records: Option<Arc<dyn Records>>,
     journal: Option<JournalHealth>,
+    /// Held while a machine is made or destroyed, so two calls never both take the last seat or
+    /// both make a machine for one branch.
+    machines: Arc<Mutex<()>>,
+    /// The disk the host's labelled objects use, kept between calls.
+    disk: disk::DiskGauge,
+    /// How long `machine-create` waits for a disk measure; [`DEFAULT_DISK_WAIT`] when unset.
+    disk_wait: Option<Duration>,
 }
 
 impl std::fmt::Debug for LoamOs {
@@ -97,6 +124,14 @@ impl LoamOs {
     #[must_use]
     pub fn with_records(mut self, records: Arc<dyn Records>) -> Self {
         self.records = Some(records);
+        self
+    }
+
+    /// The plugin, waiting at most `wait` for the runtime's disk measure in `machine-create`
+    /// instead of [`DEFAULT_DISK_WAIT`].
+    #[must_use]
+    pub fn with_disk_wait(mut self, wait: Duration) -> Self {
+        self.disk_wait = Some(wait);
         self
     }
 
@@ -213,17 +248,41 @@ impl Plugin for LoamOs {
         umbel_sdk::embedded_assets!()
     }
 
-    fn handle(&self, name: &str, _input: Value, cx: &mut Cx) -> Outcome {
+    fn handle(&self, name: &str, input: Value, cx: &mut Cx) -> Outcome {
+        let config = match read_config(cx) {
+            Ok(config) => config,
+            Err(refusal) => return refusal,
+        };
+        let runtime = self.runtime(&config);
+        if name == "host-status" {
+            return status::host_status(
+                &config,
+                runtime.as_ref(),
+                self.records.as_deref(),
+                self.journal.as_ref(),
+            );
+        }
+        let Some(records) = self.records.as_deref() else {
+            return failure(
+                "RECORDS_UNREADABLE",
+                "the host was built with no records",
+                "Build the host with loam_os_host::install, which keeps the records in the workspace's state.",
+            );
+        };
+        let machines = machines::Machines {
+            config: &config,
+            runtime: &runtime,
+            records,
+            disk: &self.disk,
+            disk_wait: self.disk_wait.unwrap_or(DEFAULT_DISK_WAIT),
+            lock: &self.machines,
+        };
         match name {
-            "host-status" => match read_config(cx) {
-                Ok(config) => status::host_status(
-                    &config,
-                    self.runtime(&config).as_ref(),
-                    self.records.as_deref(),
-                    self.journal.as_ref(),
-                ),
-                Err(refusal) => refusal,
-            },
+            // Each takes the lock itself, after anything slow (src/machines.rs).
+            "machine-create" => machines.create(input, cx),
+            "machine-destroy" => machines.destroy(input, cx),
+            "machine-get" => machines.get(input),
+            "machine-list" => machines.list(input),
             other => failure(
                 "COMMAND_NOT_FOUND",
                 &format!("the Loam OS host has no command `{other}`"),

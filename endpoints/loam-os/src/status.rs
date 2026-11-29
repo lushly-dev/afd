@@ -13,20 +13,29 @@ use umbel_sdk::{Outcome, success};
 
 use crate::config::Config;
 use crate::records::Records;
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, cache_volume_name};
 use crate::{HOST_NAME, HOST_VERSION};
 
-/// What the records say: how many machines are active, and the runtime names they account for.
+/// What the records say: how many machines are active, and the containers and volumes they
+/// account for, apart, so an object of one kind named like one of the other is not accounted for.
 struct Listed {
     active: usize,
-    names: BTreeSet<String>,
+    containers: BTreeSet<String>,
+    volumes: BTreeSet<String>,
 }
 
-fn listed(records: Option<&dyn Records>) -> Result<Listed, String> {
+/// What the records and the configuration account for. A configured repository's shared cache
+/// is the host's own whether or not a machine of it is active, so it is never unlisted.
+fn listed(config: &Config, records: Option<&dyn Records>) -> Result<Listed, String> {
+    let caches = config
+        .repositories
+        .keys()
+        .map(|repository| cache_volume_name(repository));
     let Some(records) = records else {
         return Ok(Listed {
             active: 0,
-            names: BTreeSet::new(),
+            containers: BTreeSet::new(),
+            volumes: caches.collect(),
         });
     };
     let machines = records
@@ -40,10 +49,14 @@ fn listed(records: Option<&dyn Records>) -> Result<Listed, String> {
         active: active.len(),
         // A destroyed machine's record keeps no names; one that still did would be accounting
         // for something its destruction should have removed, so only active ones count.
-        names: active
+        containers: active
             .iter()
-            .flat_map(|machine| machine.runtime_names())
-            .map(str::to_owned)
+            .filter_map(|machine| machine.container.clone())
+            .collect(),
+        volumes: active
+            .iter()
+            .flat_map(|machine| machine.volumes.values().cloned())
+            .chain(caches)
             .collect(),
     })
 }
@@ -70,7 +83,7 @@ pub(crate) fn host_status(
 ) -> Outcome {
     let version = runtime.version();
     let reachable = version.is_ok();
-    let listed = listed(records);
+    let listed = listed(config, records);
     let labelled = if reachable {
         Some(runtime.labelled())
     } else {
@@ -78,15 +91,12 @@ pub(crate) fn host_status(
     };
     let unlisted = match (&labelled, &listed) {
         (Some(Ok(found)), Ok(listed)) => {
-            let count = |names: &[String]| {
-                names
-                    .iter()
-                    .filter(|name| !listed.names.contains(*name))
-                    .count()
+            let count = |names: &[String], known: &BTreeSet<String>| {
+                names.iter().filter(|name| !known.contains(*name)).count()
             };
             json!({
-                "containers": count(&found.containers),
-                "volumes": count(&found.volumes),
+                "containers": count(&found.containers, &listed.containers),
+                "volumes": count(&found.volumes, &listed.volumes),
                 "error": null,
             })
         }
