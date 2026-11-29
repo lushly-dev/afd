@@ -29,7 +29,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ALLOWED_IPV4 = Object.freeze([
@@ -127,8 +127,10 @@ export function run(argv, { cwd = process.cwd(), error = console.error } = {}) {
 	for (const path of paths) {
 		const buffer = readFileSync(path);
 		if (isBinary(buffer)) continue;
+		// Relative to the root, with forward slashes on every platform.
+		const file = relative(root, path).split(sep).join('/');
 		for (const hit of findLiterals(buffer.toString('utf8'))) {
-			findings.push(`${relative(root, path)}:${hit.line}:${hit.column}: ${hit.literal}`);
+			findings.push(`${file}:${hit.line}:${hit.column}: ${hit.literal}`);
 		}
 	}
 	if (findings.length === 0) return 0;
