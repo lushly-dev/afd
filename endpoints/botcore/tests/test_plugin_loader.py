@@ -170,6 +170,29 @@ def test_the_cli_runs_its_own_subcommands_with_a_broken_plugin_installed(
     assert result.exception is None
 
 
+def test_a_real_cli_call_loads_no_installed_plugin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Past --help: a call builds the CLI's host, which names no plugin, so a broken
+    installed one is never imported and the global registry stays unloaded."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(global_registry, "_loaded", False)
+    real = load_plugins
+    calls: list[object] = []
+
+    def spy(allowlist: object = None, **kwargs: Any) -> Any:
+        calls.append(allowlist)
+        return real(allowlist, **kwargs)
+
+    with _patched(broken=Broken()), patch("botcore.plugin.load_plugins", spy):
+        result = CliRunner().invoke(cli, ["--json", "docs-check-agents"])
+    assert result.exception is None, result.output
+    assert all(allowlist == () for allowlist in calls)
+    assert global_registry._loaded is False
+
+
 def test_the_cli_never_loads_plugins_for_its_own_subcommands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

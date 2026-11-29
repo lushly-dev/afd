@@ -9,6 +9,22 @@ from botcore.config import load_config
 from botcore.utils.workspace import find_workspace
 
 
+def _refuse_name(name: str) -> CommandResult[dict] | None:
+    """Refuse a name that is not one folder of the skills directory (``../x``, ``a/b``),
+    which would reach a SKILL.md outside it."""
+    if (
+        name
+        and name not in {".", ".."}
+        and not any(sep in name for sep in ("/", "\\", ":", "\x00"))
+    ):
+        return None
+    return error(
+        "INVALID_SKILL_NAME",
+        f"Not a skill name: {name!r}",
+        suggestion="Pass the name of one folder in the skills directory, such as my-skill",
+    )
+
+
 async def skill_adopt(
     name: str,
     source: str = "local",
@@ -31,6 +47,9 @@ async def skill_adopt(
             suggestion="Run from within a Git repository",
         )
 
+    refused = _refuse_name(name)
+    if refused is not None:
+        return refused
     config = load_config(workspace=ws)
     skills_dir = ws / config.skills.source_dir
     skill_dir = skills_dir / name
@@ -88,6 +107,9 @@ async def skill_unadopt(name: str) -> CommandResult[dict]:
             suggestion="Run from within a Git repository",
         )
 
+    refused = _refuse_name(name)
+    if refused is not None:
+        return refused
     config = load_config(workspace=ws)
     skills_dir = ws / config.skills.source_dir
     skill_dir = skills_dir / name

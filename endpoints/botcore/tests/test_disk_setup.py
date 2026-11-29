@@ -2314,25 +2314,20 @@ def test_the_command_line_runs_the_job_as_a_process_of_its_own(
 ) -> None:
     """Only the scheduler's own process may leave a step behind: the command it runs says
     that is what it is, and nothing else does."""
+    from afd import success
     from click.testing import CliRunner
 
-    import botcore.commands.disk as disk
+    import botcore.commands as commands
     from botcore.cli import cli
 
     asked: list[dict] = []
 
     async def fake(**kwargs):
         asked.append(kwargs)
-        return SimpleNamespace(
-            success=True,
-            data={"ran": False},
-            error=None,
-            reasoning=None,
-            warnings=None,
-            suggestions=None,
-        )
+        return success({"ran": False})
 
-    monkeypatch.setattr(disk, "disk_run", fake)
+    fake.__name__ = "disk_run"  # The CLI's host registers a handler by its name.
+    monkeypatch.setattr(commands, "disk_run", fake)  # Where the CLI's host looks it up.
     out = CliRunner().invoke(cli, ["disk-run", "--force", "--json"])
     assert out.exit_code == 0, out.output
     assert asked == [{"force": True, "own_process": True}]

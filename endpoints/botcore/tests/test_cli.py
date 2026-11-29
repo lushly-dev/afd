@@ -22,6 +22,20 @@ def _workspace(tmp_path: Path) -> Iterator[str]:
         yield str(tmp_path)
 
 
+def _command(name: str, result):
+    """A stand-in for core command ``name``, patched where the CLI's host looks it up
+    (``botcore.commands.<name>``) and named as build_host registers it."""
+    calls: list[dict] = []
+
+    async def fake(**kwargs):
+        calls.append(kwargs)
+        return result
+
+    fake.__name__ = name
+    fake.calls = calls  # type: ignore[attr-defined]
+    return patch(f"botcore.commands.{name}", fake)
+
+
 async def _fake_plugin_command() -> dict[str, str]:
     return {"status": "ok"}
 
@@ -284,16 +298,15 @@ def test_info_json():
 
 def test_command_error_exit_code():
     """Commands that return error status should exit with code 1."""
+    from afd import error
+
     runner = CliRunner()
-    mock_result = {
-        "status": "error",
-        "error": "NO_WORKSPACE",
-        "suggestion": "Run from a git repo",
-    }
-    with patch("botcore.commands.info.info_workspace", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = mock_result
+    failed = error("NO_WORKSPACE", "No workspace", suggestion="Run from a git repo")
+    with _command("info_workspace", failed):
         result = runner.invoke(cli, ["info"])
         assert result.exit_code == 1
+        assert "NO_WORKSPACE" in result.output
+        assert "Run from a git repo" in result.output
 
 
 def test_init_skill_seed_failure_is_non_fatal(tmp_path):
@@ -446,37 +459,33 @@ def test_dev_snapshot_and_pr_cli_commands():
 
     runner = CliRunner()
 
-    with patch(
-        "botcore.commands.dev.snapshot.dev_snapshot",
-        new_callable=AsyncMock,
-        return_value=afd_success({"digest": "a" * 64, "dirty_count": 0}),
+    with _command(
+        "dev_snapshot",
+        afd_success({"digest": "a" * 64, "dirty_count": 0}),
     ):
         res = runner.invoke(cli, ["dev-snapshot", "--json"])
         assert res.exit_code == 0, res.output
         assert json.loads(res.output)["data"]["digest"] == "a" * 64
 
-    with patch(
-        "botcore.commands.pr.status.pr_status",
-        new_callable=AsyncMock,
-        return_value=afd_success({"repo": "acme/app", "number": 7, "ready": True}),
+    with _command(
+        "pr_status",
+        afd_success({"repo": "acme/app", "number": 7, "ready": True}),
     ):
         res = runner.invoke(cli, ["pr-status", "7", "--json"])
         assert res.exit_code == 0, res.output
         assert json.loads(res.output)["data"]["ready"] is True
 
-    with patch(
-        "botcore.commands.pr.drift.pr_drift",
-        new_callable=AsyncMock,
-        return_value=afd_success({"repo": "acme/app", "number": 7, "base_overlap_files": []}),
+    with _command(
+        "pr_drift",
+        afd_success({"repo": "acme/app", "number": 7, "base_overlap_files": []}),
     ):
         res = runner.invoke(cli, ["pr-drift", "7", "--json"])
         assert res.exit_code == 0, res.output
         assert json.loads(res.output)["data"]["number"] == 7
 
-    with patch(
-        "botcore.commands.pr.wait.pr_wait",
-        new_callable=AsyncMock,
-        return_value=afd_success(
+    with _command(
+        "pr_wait",
+        afd_success(
             {"repo": "acme/app", "number": 7, "outcome": "ready", "exit_code": 0, "events": []}
         ),
     ):
@@ -484,10 +493,9 @@ def test_dev_snapshot_and_pr_cli_commands():
         assert res.exit_code == 0, res.output
         assert "acme/app#7: ready" in res.output
 
-    with patch(
-        "botcore.commands.pr.wait.pr_wait",
-        new_callable=AsyncMock,
-        return_value=afd_success(
+    with _command(
+        "pr_wait",
+        afd_success(
             {"repo": "acme/app", "number": 7, "outcome": "timeout", "exit_code": 1, "events": []}
         ),
     ):

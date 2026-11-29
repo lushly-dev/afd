@@ -11,6 +11,7 @@ from botcore.config import (
 from botcore.context import ExecutionContext
 from botcore.host import (
     CDP_POLICIES,
+    TOOL_POLICIES,
     CommandHost,
     CommandPolicy,
     HostSkills,
@@ -44,6 +45,7 @@ __all__ = [
     "CommandPolicy",
     "HostSkills",
     "CDP_POLICIES",
+    "TOOL_POLICIES",
     "QualityVerdict",
     "aggregate_quality",
     "build_host",

@@ -14,6 +14,7 @@ from afd.core.metadata import Warning as AfdWarning
 
 from botcore.commands.skill.lint import find_skill_file, lint_skill_dirs, summarize
 from botcore.config import SkillsConfig, load_config
+from botcore.context import current_context
 from botcore.utils.workspace import find_workspace
 
 
@@ -56,9 +57,13 @@ async def skill_lint_spec(
 
     Args:
         path: Directory containing skills (or a single skill directory).
-              Defaults to current working directory.
+              Defaults to the host's target, or the current working directory outside one.
     """
-    target = Path.cwd() if path is None else Path(path).resolve()
+    context = current_context()
+    if path is None:
+        target = context.target if context is not None and context.target else Path.cwd()
+    else:
+        target = Path(path).resolve()
 
     if not target.exists():
         return error(

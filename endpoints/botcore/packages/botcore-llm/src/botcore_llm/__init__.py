@@ -77,7 +77,16 @@ model, `llm_session_create` returns `CONFIG_ERROR`.
 
 
 class LlmPlugin:
-    """BotCorePlugin implementation for LLM runtime."""
+    """BotCorePlugin implementation for LLM runtime.
+
+    Not host-context-safe: ``configure`` and ``set_tool_host`` set module globals
+    (``commands._config``, ``_tool_host``) and sessions live in a process-wide registry
+    (``session.get_session_registry``), so two hosts in one process would share sessions,
+    configuration and the host their tools run on. A managed host needs a per-host adapter
+    holding its own before admitting it.
+    """
+
+    host_context_safe = False
 
     def configure(self, config: LlmConfig) -> None:
         from .commands import set_config

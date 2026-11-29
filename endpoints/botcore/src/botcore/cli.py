@@ -1,16 +1,29 @@
-"""CLI entry point for botcore — thin Click wrapper over async commands."""
+"""CLI entry point for botcore.
+
+Every core command's subcommand is generated from the catalog of the host the CLI builds
+(``botcore.host_cli``), so the CLI, MCP and DirectClient serve one set of commands under
+one policy. ``init``, ``serve``, ``host-token`` and ``docs`` are written by hand: none is a
+command (``init`` prompts, ``serve`` runs a server, ``host-token`` manages the HTTP
+surface's tokens and ``docs`` reads every installed plugin's topics).
+"""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import click
 
 import botcore
+from botcore import commands
+from botcore.context import ExecutionContext
+from botcore.host_cli import CatalogGroup, CliShape, catalog_command, json_requested
 
 _SUPPORTED_LANGUAGES = ["python", "typescript", "rust"]
 
@@ -35,12 +48,7 @@ def _run_async(coro: Any) -> Any:
 
 def _is_json(ctx: click.Context) -> bool:
     """Check if JSON output is requested on this command or any enclosing Click group."""
-    current: click.Context | None = ctx
-    while current is not None:
-        if current.params.get("json_mode"):
-            return True
-        current = current.parent
-    return False
+    return json_requested(ctx)
 
 
 def _to_dict(result: Any) -> Any:
@@ -148,7 +156,11 @@ _json_option = click.option(
 # ── CLI Group ────────────────────────────────────────────────────────────────
 
 
-@click.group()
+@click.group(
+    cls=CatalogGroup,
+    entries=lambda: _entries(None),
+    build=lambda cli_name, command: _build_command(cli_name, command),
+)
 @click.version_option(version=botcore.__version__, prog_name="botcore")
 @_json_option
 @click.pass_context
@@ -157,9 +169,8 @@ def cli(ctx: click.Context, json_mode: bool) -> None:
     ctx.ensure_object(dict)
     ctx.obj["json"] = json_mode
 
-    # No plugin loads here: a subcommand that calls commands through botcore's client loads
-    # them when it first asks for it (botcore.registry.load_registry), and one that fails is
-    # left out, so a broken plugin cannot break `disk-reclaim` (#1795).
+    # No plugin loads: each subcommand runs on a host built with no plugins, so a broken
+    # installed plugin cannot break `disk-reclaim` (#1792, #1795).
 
 
 # ── init ─────────────────────────────────────────────────────────────────────
@@ -405,828 +416,46 @@ def host_token_revoke(store: Path, token_id: str) -> None:
     click.echo(json.dumps(record.public(), indent=2))
 
 
-# ── Command wrappers ─────────────────────────────────────────────────────────
-
-
-@cli.command("skill-seed")
-@click.option("--update", is_flag=True, default=False, help="Update existing managed skills")
-@click.option("--dry-run", is_flag=True, default=False, help="Show what would be done")
-@_json_option
-@click.pass_context
-def skill_seed_cmd(ctx: click.Context, update: bool, dry_run: bool, **_kwargs: Any) -> None:
-    """Seed bundled skills into the project."""
-    from botcore.commands.skill.seed import skill_seed
-
-    result = _run_async(skill_seed(update=update, dry_run=dry_run))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-list")
-@click.option("--show-source", is_flag=True, default=False, help="Show skill source info")
-@_json_option
-@click.pass_context
-def skill_list_cmd(ctx: click.Context, show_source: bool, **_kwargs: Any) -> None:
-    """List available and installed skills."""
-    from botcore.commands.skill.list import skill_list
-
-    result = _run_async(skill_list(show_source=show_source))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-status")
-@_json_option
-@click.pass_context
-def skill_status_cmd(ctx: click.Context, **_kwargs: Any) -> None:
-    """Show skill version drift status."""
-    from botcore.commands.skill.status import skill_status
-
-    result = _run_async(skill_status())
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-lint")
-@click.argument("path", required=False, default=None)
-@_json_option
-@click.pass_context
-def skill_lint_cmd(ctx: click.Context, path: str | None, **_kwargs: Any) -> None:
-    """Lint SKILL.md files under PATH (default: current directory), rules SK001-SK020."""
-    from botcore.commands.skill_lint import skill_lint_spec
-
-    result = _run_async(skill_lint_spec(path=path))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-usage-collect")
-@click.option(
-    "--since-days",
-    type=int,
-    default=None,
-    help="Re-read this many days instead of continuing from the last collection",
-)
-@click.option(
-    "--t3-store", default=None, help="Read this T3 Code store, not this machine's (needs --machine)"
-)
-@click.option("--machine", default=None, help="The machine a copied store came from")
-@click.option(
-    "--rebuild",
-    is_flag=True,
-    default=False,
-    help="Read everything again and replace what an older botcore recognised",
-)
-@_json_option
-@click.pass_context
-def skill_usage_collect_cmd(  # noqa: PLR0913 - the command's options
-    ctx: click.Context,
-    since_days: int | None,
-    t3_store: str | None,
-    machine: str | None,
-    rebuild: bool,
-    **_kwargs: Any,
-) -> None:
-    """Add the skill loads the harnesses recorded to this machine's record."""
-    from botcore.commands.skill_usage import skill_usage_collect
-
-    result = _run_async(
-        skill_usage_collect(
-            since_days=since_days, t3_store=t3_store, machine=machine, rebuild=rebuild
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-usage-report")
-@click.option("--days", type=int, default=30, show_default=True, help="Days to report")
-@click.option("--project", default=None, help="Only this project (owner/name, or its name)")
-@click.option("--harness", default=None, help="Only this harness: claude or codex")
-@click.option("--skill", default=None, help="Only this skill")
-@click.option("--agent", default=None, help="Only loads by main, delegate or subagent")
-@click.option(
-    "--ending-days-ago",
-    type=int,
-    default=0,
-    show_default=True,
-    help="End the window this many days ago, to compare two periods",
-)
-@click.option("--limit", type=int, default=50, show_default=True, help="Skills to list")
-@_json_option
-@click.pass_context
-def skill_usage_report_cmd(  # noqa: PLR0913 - the command's options
-    ctx: click.Context,
-    days: int,
-    project: str | None,
-    harness: str | None,
-    skill: str | None,
-    agent: str | None,
-    ending_days_ago: int,
-    limit: int,
-    **_kwargs: Any,
-) -> None:
-    """Report which skills were used, how often, and by which harness. Read-only."""
-    from botcore.commands.skill_usage import skill_usage_report
-
-    result = _run_async(
-        skill_usage_report(
-            days=days,
-            project=project,
-            harness=harness,
-            ending_days_ago=ending_days_ago,
-            skill=skill,
-            agent=agent,
-            limit=limit,
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-usage-triggers")
-@click.option("--days", type=int, default=30, show_default=True, help="Days to report")
-@click.option(
-    "--repo",
-    default=None,
-    help="The repository's checkout (default: the one holding the working directory)",
-)
-@_json_option
-@click.pass_context
-def skill_usage_triggers_cmd(
-    ctx: click.Context,
-    days: int,
-    repo: str | None,
-    **_kwargs: Any,
-) -> None:
-    """Report the merged changes whose opener had not loaded a required skill. Read-only."""
-    from botcore.commands.skill_usage import skill_usage_triggers
-
-    result = _run_async(skill_usage_triggers(days=days, repo=repo))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("skill-usage-effect")
-@click.option("--days", type=int, default=30, show_default=True, help="Days to report")
-@click.option(
-    "--repo",
-    default=None,
-    help="The repository's checkout (default: the one holding the working directory)",
-)
-@_json_option
-@click.pass_context
-def skill_usage_effect_cmd(
-    ctx: click.Context,
-    days: int,
-    repo: str | None,
-    **_kwargs: Any,
-) -> None:
-    """Report how often merged changes made each declared mistake with and without the skill
-    loaded. Read-only."""
-    from botcore.commands.skill_usage import skill_usage_effect
-
-    result = _run_async(skill_usage_effect(days=days, repo=repo))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("gate-outcome-collect")
-@click.option(
-    "--since-days",
-    type=click.IntRange(1, 365),
-    default=7,
-    show_default=True,
-    help="Whole UTC days to collect, today included: 1 to 365",
-)
-@click.option(
-    "--source",
-    "sources",
-    multiple=True,
-    help="What to read; repeat for several. ci (the Actions runs) and main (the fix commits "
-    "and reverts on the default branch, and the issues they close); reviews and runs are "
-    "refused. Default: ci",
-)
-@click.option(
-    "--requests",
-    type=click.IntRange(1, 5000),
-    default=1000,
-    show_default=True,
-    help="The most GitHub requests to make: 1 to 5000. It also stops when the account's "
-    "hourly allowance is down to half",
-)
-@click.option(
-    "--rebuild",
-    is_flag=True,
-    default=False,
-    help="Ask GitHub again for everything in the window, whatever the record holds",
-)
-@_json_option
-@click.pass_context
-def gate_outcome_collect_cmd(
-    ctx: click.Context,
-    since_days: int,
-    sources: tuple[str, ...],
-    requests: int,
-    rebuild: bool,
-    **_kwargs: Any,
-) -> None:
-    """Read this checkout's repository's workflow runs from GitHub, or the fix commits on its
-    default branch, into the gate outcome record."""
-    from botcore.commands.gate_outcome import gate_outcome_collect
-
-    result = _run_async(
-        gate_outcome_collect(
-            since_days=since_days,
-            sources=list(sources) or None,
-            requests=requests,
-            rebuild=rebuild,
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("gate-outcome-report")
-@click.option(
-    "--days",
-    type=click.IntRange(1, 365),
-    default=7,
-    show_default=True,
-    help="Whole UTC days in the window: 1 to 365",
-)
-@click.option(
-    "--ending-days-ago",
-    type=click.IntRange(0, 365),
-    default=0,
-    show_default=True,
-    help="The window's last day is this many days before today: 0 to 365",
-)
-@click.option(
-    "--by",
-    type=click.Choice(["workflow", "check", "area", "class", "decision"]),
-    default="workflow",
-    show_default=True,
-    help="Rows by workflow, or by check (a step of a job, or a command of a hook group step), "
-    "and event, or by area (the fix commits on the default branch by the unit that holds "
-    "their files); class and decision are refused until a botcore reports them",
-)
-@click.option(
-    "--where",
-    type=click.Choice(
-        ["pull_request", "merge_group", "schedule", "push", "workflow_dispatch", "local"]
-    ),
-    default=None,
-    help="Only runs of this event (local is refused until it is collected); default: all five",
-)
-@click.option("--workflow", default=None, help="Only this workflow, by its name or its file")
-@click.option(
-    "--check",
-    default=None,
-    help="Only this check, by its id as written: '<workflow file> / <job> / <step>' with "
-    "' / <command>' inside a hook group step (with --by check)",
-)
-@click.option(
-    "--area",
-    default=None,
-    help="Only this area, with --by area: a unit's folder (packages/core), repository or "
-    "several; its commits are listed with the issues each closes",
-)
-@click.option("--finding-class", default=None, help="The plan's filter for --by class")
-@click.option("--decision", default=None, help="The plan's filter for --by class and decision")
-@click.option("--pull-request", type=int, default=None, help="The plan's filter for --by class")
-@click.option("--due/--not-due", default=None, help="The plan's filter for --by decision")
-@click.option(
-    "--sort",
-    type=click.Choice(["minutes", "failed", "runs"]),
-    default="minutes",
-    show_default=True,
-    help="Row order, largest first",
-)
-@click.option(
-    "--limit",
-    type=click.IntRange(1, 75),
-    default=25,
-    show_default=True,
-    help="Rows to give: 1 to 75",
-)
-@_json_option
-@click.pass_context
-def gate_outcome_report_cmd(  # noqa: PLR0913 - the command's options
-    ctx: click.Context,
-    days: int,
-    ending_days_ago: int,
-    by: str,
-    where: str | None,
-    workflow: str | None,
-    check: str | None,
-    area: str | None,
-    finding_class: str | None,
-    decision: str | None,
-    pull_request: int | None,
-    due: bool | None,
-    sort: str,
-    limit: int,
-    **_kwargs: Any,
-) -> None:
-    """Report each workflow's or each check's runs by event: how they ended, what they cost,
-    queue groups, quiet and not-observed checks; or the fix commits and escapes by area.
-    Read-only."""
-    from botcore.commands.gate_outcome import gate_outcome_report
-
-    result = _run_async(
-        gate_outcome_report(
-            days=days,
-            ending_days_ago=ending_days_ago,
-            by=by,
-            where=where,
-            workflow=workflow,
-            check=check,
-            area=area,
-            finding_class=finding_class,
-            decision=decision,
-            pull_request=pull_request,
-            due=due,
-            sort=sort,
-            limit=limit,
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("failing-tests-read")
-@click.option(
-    "--file",
-    "path",
-    default=None,
-    help="The log to read; default: standard input",
-)
-@click.option(
-    "--exit-code",
-    type=int,
-    default=None,
-    help="The run's exit code: 0 gives no other reason, and another with nothing named says "
-    "the run failed for a reason its log does not show",
-)
-@_json_option
-@click.pass_context
-def failing_tests_read_cmd(
-    ctx: click.Context, path: str | None, exit_code: int | None, **_kwargs: Any
-) -> None:
-    """Name the failing tests a run's whole log reports (cargo, Vitest, pytest, node's runner,
-    TAP, CTest, Playwright), and why else the run failed: a full disk, or a pnpm verify step
-    that named no test. Read-only."""
-    from botcore.commands.failing_tests import failing_tests_read
-
-    text = None
-    if path is None:
-        if sys.stdin.isatty():
-            _format_result(
-                {
-                    "success": False,
-                    "error": {
-                        "code": "INVALID_INPUT",
-                        "message": "No log: standard input is a terminal and no --file was given",
-                        "suggestion": "Pipe the log in, or name it with --file",
-                    },
-                },
-                _is_json(ctx),
-            )
-            return
-        text = sys.stdin.buffer.read().decode("utf-8", errors="replace")
-    result = _run_async(failing_tests_read(text=text, path=path, exit_code=exit_code))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("disk-report")
-@click.option("--repo", default=None, help="Report one repository instead of the registered ones")
-@click.option(
-    "--unclassified",
-    is_flag=True,
-    default=False,
-    help="List ignored paths no [disk] pattern covers",
-)
-@click.option(
-    "--budget",
-    "budget_seconds",
-    type=float,
-    default=180.0,
-    show_default=True,
-    help="Seconds to spend measuring before reporting what is left unmeasured",
-)
-@_json_option
-@click.pass_context
-def disk_report_cmd(
-    ctx: click.Context,
-    repo: str | None,
-    unclassified: bool,
-    budget_seconds: float,
-    **_kwargs: Any,
-) -> None:
-    """Report worktrees, caches and volumes, and what a reclaim would free. Read-only."""
-    from botcore.commands.disk import disk_report
-
-    result = _run_async(
-        disk_report(repo=repo, unclassified=unclassified, budget_seconds=budget_seconds)
-    )
-    json_out = _is_json(ctx)
-    if unclassified and not json_out:
-        rendered = _to_dict(result)
-        if (
-            isinstance(rendered, dict)
-            and not _is_error(rendered)
-            and isinstance(rendered.get("data"), dict)
-        ):
-            from botcore.commands.disk.unclassified import format_unclassified_summary
-
-            click.echo(format_unclassified_summary(rendered["data"]))
-            return
-    _format_result(result, json_out)
-
-
-@cli.command("disk-reclaim")
-@click.option(
-    "--tier",
-    type=click.IntRange(0, 2),
-    default=1,
-    show_default=True,
-    help="0: caches and aged folders; 1: also idle build output; 2: also finished worktrees",
-)
-@click.option(
-    "--include-restorable",
-    is_flag=True,
-    default=False,
-    help="With --tier 2, also remove worktrees that hold nothing unique but have not landed",
-)
-@click.option("--apply", is_flag=True, default=False, help="Carry out the plan (default: dry run)")
-@click.option("--repo", default=None, help="Reclaim one repository instead of the registered ones")
-@click.option(
-    "--pressure", is_flag=True, default=False, help="Act as if a watched volume were low on space"
-)
-@_json_option
-@click.pass_context
-def disk_reclaim_cmd(  # noqa: PLR0913 - one argument per option
-    ctx: click.Context,
-    tier: int,
-    include_restorable: bool,
-    apply: bool,
-    repo: str | None,
-    pressure: bool,
-    **_kwargs: Any,
-) -> None:
-    """Prune caches, strip build output, remove finished worktrees. Dry run unless --apply."""
-    from botcore.commands.disk import disk_reclaim
-
-    result = _run_async(
-        disk_reclaim(
-            tier=tier,
-            apply=apply,
-            repo=repo,
-            pressure=pressure,
-            include_restorable=include_restorable,
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("disk-setup")
-@click.option(
-    "--uninstall",
-    is_flag=True,
-    default=False,
-    help="Remove the scheduled job (settings and receipts stay)",
-)
-@click.option("--repo", "repos", multiple=True, help="Also register this repository")
-@click.option(
-    "--no-schedule",
-    is_flag=True,
-    default=False,
-    help="Write the settings without installing the job",
-)
-@click.option(
-    "--remove-landed/--keep-landed",
-    default=None,
-    help="Let the job remove finished worktrees (tier 2); off unless asked",
-)
-@_json_option
-@click.pass_context
-def disk_setup_cmd(  # noqa: PLR0913 - one argument per option
-    ctx: click.Context,
-    uninstall: bool,
-    repos: tuple[str, ...],
-    no_schedule: bool,
-    remove_landed: bool | None,
-    **_kw: Any,
-) -> None:
-    """Register repositories and volumes, and install the hourly disk job."""
-    from botcore.commands.disk import disk_setup
-
-    result = _run_async(
-        disk_setup(
-            uninstall=uninstall,
-            repos=list(repos),
-            install_schedule=not no_schedule,
-            remove_landed=remove_landed,
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("disk-keep")
-@click.argument("path")
-@click.option("--until", default=None, help="YYYY-MM-DD; 14 days from today by default")
-@click.option("--reason", default="", help="Why it is kept")
-@_json_option
-@click.pass_context
-def disk_keep_cmd(
-    ctx: click.Context,
-    path: str,
-    until: str | None,
-    reason: str,
-    **_kw: Any,
-) -> None:
-    """Protect a worktree from every disk-* action until a date."""
-    from botcore.commands.disk import disk_keep
-
-    _format_result(_run_async(disk_keep(path=path, until=until, reason=reason)), _is_json(ctx))
-
-
-@cli.command("disk-unkeep")
-@click.argument("path")
-@_json_option
-@click.pass_context
-def disk_unkeep_cmd(ctx: click.Context, path: str, **_kw: Any) -> None:
-    """Release a keep that disk-keep made."""
-    from botcore.commands.disk import disk_unkeep
-
-    _format_result(_run_async(disk_unkeep(path=path)), _is_json(ctx))
-
-
-@cli.command("disk-restore")
-@click.argument("path")
-@_json_option
-@click.pass_context
-def disk_restore_cmd(ctx: click.Context, path: str, **_kw: Any) -> None:
-    """Recreate a worktree a tier 2 reclaim removed, at the same path and commit."""
-    from botcore.commands.disk import disk_restore
-
-    _format_result(_run_async(disk_restore(path=path)), _is_json(ctx))
-
-
-@cli.command("disk-remove-proof")
-@click.argument("path", required=False)
-@click.option(
-    "--repo",
-    default=None,
-    help="The repository: without PATH, remove its cut-off proofs' worktrees",
-)
-@_json_option
-@click.pass_context
-def disk_remove_proof_cmd(
-    ctx: click.Context,
-    path: str | None,
-    repo: str | None,
-    **_kw: Any,
-) -> None:
-    """Remove a worktree the test-effectiveness proof made, or every cut-off one."""
-    from botcore.commands.disk import disk_remove_proof
-
-    result = _run_async(disk_remove_proof(path=path, repo=repo))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("disk-status")
-@_json_option
-@click.pass_context
-def disk_status_cmd(ctx: click.Context, **_kwargs: Any) -> None:
-    """Show the disk job's state, its last run and watched volumes' free space."""
-    from botcore.commands.disk import disk_status
-
-    result = _run_async(disk_status())
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("disk-run")
-@click.option("--force", is_flag=True, default=False, help="Reclaim now even if not due")
-@_json_option
-@click.pass_context
-def disk_run_cmd(ctx: click.Context, force: bool, **_kwargs: Any) -> None:
-    """The scheduled job: check free space, and reclaim when due or low."""
-    from botcore.commands.disk import disk_run
-
-    # this process is the run's own: a step that only waits is left behind when it ends
-    result = _run_async(disk_run(force=force, own_process=True))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command()
-@_json_option
-@click.pass_context
-def info(ctx: click.Context, **_kwargs: Any) -> None:
-    """Show workspace information."""
-    from botcore.commands.info import info_workspace
-
-    result = _run_async(info_workspace())
-    _format_result(result, _is_json(ctx))
-
-
-# ── Changeset commands ───────────────────────────────────────────────────────
-
-_CHANGESET_TYPES = ["added", "changed", "deprecated", "removed", "fixed", "security"]
-
-
-@cli.command("changeset-create")
-@click.option(
-    "--type",
-    "change_type",
-    required=True,
-    type=click.Choice(_CHANGESET_TYPES, case_sensitive=False),
-    help="Type of change",
-)
-@click.option("--description", "-d", required=True, help="Changelog entry text")
-@_json_option
-@click.pass_context
-def changeset_create_cmd(
-    ctx: click.Context,
-    change_type: str,
-    description: str,
-    **_kw: Any,
-) -> None:
-    """Create a changeset file for the next release."""
-    from botcore.commands.changeset import changeset_create
-
-    result = _run_async(changeset_create(change_type=change_type, description=description))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("changeset-status")
-@_json_option
-@click.pass_context
-def changeset_status_cmd(ctx: click.Context, **_kwargs: Any) -> None:
-    """Show pending changeset files."""
-    from botcore.commands.changeset import changeset_status
-
-    result = _run_async(changeset_status())
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("changeset-consume")
-@click.option("--version", "-v", default=None, help="Version string (e.g. 1.2.0)")
-@_json_option
-@click.pass_context
-def changeset_consume_cmd(ctx: click.Context, version: str | None, **_kwargs: Any) -> None:
-    """Consume changesets and update CHANGELOG.md."""
-    from botcore.commands.changeset import changeset_consume
-
-    result = _run_async(changeset_consume(version=version))
-    _format_result(result, _is_json(ctx))
-
-
-# ── Snapshot & PR inspection commands (read-only by default) ─────────────────
-
-
-@cli.command("dev-snapshot")
-@click.option("--base", default=None, help="Git ref or SHA for diff-size stats (default: HEAD)")
-@click.option(
-    "--compare-to",
-    "compare_to",
-    default=None,
-    help="Prior dev-snapshot JSON string or 64-char sha256 digest",
-)
-@click.option("--path", default=None, help="Directory inside the target git checkout")
-@_json_option
-@click.pass_context
-def dev_snapshot_cmd(
-    ctx: click.Context,
-    base: str | None,
-    compare_to: str | None,
-    path: str | None,
-    **_kwargs: Any,
-) -> None:
-    """Capture a read-only checkout integrity snapshot and optional diff-size comparison."""
-    from botcore.commands.dev.snapshot import dev_snapshot
-
-    result = _run_async(dev_snapshot(base=base, compare_to=compare_to, path=path))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("pr-status")
-@click.argument("pr", required=False, default=None)
-@click.option("--repo", default=None, help="Repository slug (owner/name)")
-@_json_option
-@click.pass_context
-def pr_status_cmd(
-    ctx: click.Context,
-    pr: str | None,
-    repo: str | None,
-    **_kwargs: Any,
-) -> None:
-    """Inspect a pull request's checks, bots, merge queue, and readiness. Read-only."""
-    from botcore.commands.pr.status import pr_status
-
-    result = _run_async(pr_status(pr=pr, repo=repo))
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("pr-drift")
-@click.argument("pr", required=False, default=None)
-@click.option("--repo", default=None, help="Repository slug (owner/name)")
-@click.option(
-    "--fetch",
-    is_flag=True,
-    default=False,
-    help="Fetch origin's base ref before inspecting (default: read-only, no fetch)",
-)
-@click.option(
-    "--after-rebase-from",
-    default=None,
-    help="Pre-rebase head SHA to summarize with git range-diff",
-)
-@click.option(
-    "--scan-overlapping-prs",
-    type=int,
-    default=10,
-    show_default=True,
-    help="Recent open/merged PRs to scan for overlapping files (0 skips)",
-)
-@_json_option
-@click.pass_context
-def pr_drift_cmd(  # noqa: PLR0913 - one argument per CLI option
-    ctx: click.Context,
-    pr: str | None,
-    repo: str | None,
-    fetch: bool,
-    after_rebase_from: str | None,
-    scan_overlapping_prs: int,
-    **_kwargs: Any,
-) -> None:
-    """Gather PR staleness, base-branch drift, overlapping PRs, and author credits."""
-    from botcore.commands.pr.drift import pr_drift
-
-    result = _run_async(
-        pr_drift(
-            pr=pr,
-            repo=repo,
-            fetch=fetch,
-            after_rebase_from=after_rebase_from,
-            scan_overlapping_prs=scan_overlapping_prs,
-        )
-    )
-    _format_result(result, _is_json(ctx))
-
-
-@cli.command("pr-wait")
-@click.argument("pr", required=False, default=None)
-@click.option("--repo", default=None, help="Repository slug (owner/name)")
-@click.option(
-    "--until",
-    type=click.Choice(["ready", "green", "any-change"], case_sensitive=False),
-    default="ready",
-    show_default=True,
-    help="Condition to wait for",
-)
-@click.option("--interval", type=int, default=None, help="Seconds between polls")
-@click.option("--timeout", "timeout_seconds", type=int, default=1800, show_default=True)
-@click.option("--max-polls", type=int, default=None, help="Stop after at most this many polls")
-@click.option(
-    "--persist-state",
-    is_flag=True,
-    default=False,
-    help="Hold a cross-platform single-instance lock and save event watermarks on disk",
-)
-@_json_option
-@click.pass_context
-def pr_wait_cmd(  # noqa: PLR0913 - one argument per CLI option
-    ctx: click.Context,
-    pr: str | None,
-    repo: str | None,
-    until: str,
-    interval: int | None,
-    timeout_seconds: int,
-    max_polls: int | None,
-    persist_state: bool,
-    **_kwargs: Any,
-) -> None:
-    """Wait for PR events until ready, green, or any change. Read-only by default."""
-    from botcore.commands.pr.wait import pr_wait
-
-    json_mode = _is_json(ctx)
-
-    def _emit_line(event: dict[str, Any]) -> None:
+# ── Commands, generated from the host catalog ────────────────────────────────
+#
+# Every core command is a subcommand, made from its row in the catalog of the host the
+# CLI builds (build_host with every core command, trusted-local, on the workspace), and
+# each call runs through that host's policy. A shape keeps a spelling people and scripts
+# already use, or says what a schema cannot.
+
+
+def _render_disk_report(result: Any, json_mode: bool, arguments: dict[str, Any]) -> None:
+    rendered = _to_dict(result)
+    if (
+        arguments.get("unclassified")
+        and not json_mode
+        and isinstance(rendered, dict)
+        and not _is_error(rendered)
+        and isinstance(rendered.get("data"), dict)
+    ):
+        from botcore.commands.disk.unclassified import format_unclassified_summary
+
+        click.echo(format_unclassified_summary(rendered["data"]))
+        return
+    _format_result(result, json_mode)
+
+
+def _pr_wait_events(json_mode: bool, _arguments: dict[str, Any]) -> dict[str, Any]:
+    def emit_line(event: dict[str, Any]) -> None:
         if not json_mode:
             suffix = f" {event['url']}" if event.get("url") else ""
             click.echo(f"{event['message']}{suffix}")
 
-    result = _run_async(
-        pr_wait(
-            pr=pr,
-            repo=repo,
-            until=until.lower(),  # type: ignore[arg-type]
-            interval=interval,
-            timeout_seconds=timeout_seconds,
-            max_polls=max_polls,
-            persist_state=persist_state,
-            on_event=_emit_line,
-        )
-    )
+    return {"on_event": emit_line}
+
+
+def _render_pr_wait(result: Any, json_mode: bool, _arguments: dict[str, Any]) -> None:
     normalized = _to_dict(result)
     if json_mode:
         click.echo(json.dumps(normalized, indent=2, default=str))
         if _is_error(normalized):
             sys.exit(1)
-        data = normalized.get("data") or {}
-        sys.exit(int(data.get("exit_code", 0)))
+        sys.exit(int((normalized.get("data") or {}).get("exit_code", 0)))
     if _is_error(normalized):
         _format_result(normalized, False)
         return
@@ -1235,9 +464,357 @@ def pr_wait_cmd(  # noqa: PLR0913 - one argument per CLI option
     sys.exit(int(data.get("exit_code", 0)))
 
 
-from botcore.cli_cdp import cdp_group  # noqa: E402
+def _form_fields(fields: Any) -> dict[str, str]:
+    """``cdp fill-form``'s JSON object of selector to value, each value as text."""
+    if not isinstance(fields, dict):
+        raise click.BadParameter(
+            """Pass a JSON object of selector to value, such as '{"#name": "Ada"}'""",
+            param_hint="FIELDS",
+        )
+    return {str(selector): str(value) for selector, value in fields.items()}
+
+
+_REPO_SLUG = {"repo": "Repository slug (owner/name)"}
+_CHECKOUT = {"repo": "The repository's checkout (default: the one holding the working directory)"}
+_CHANGESET_TYPES = ["added", "changed", "deprecated", "removed", "fixed", "security"]
+
+#: Spellings the catalog cannot derive, by command. Flags and arguments not named here
+#: come from each command's input schema: ``--kebab-name`` options, required inputs as
+#: arguments.
+SHAPES: dict[str, CliShape] = {
+    "info_workspace": CliShape(aliases=("info",)),
+    "skill_lint_spec": CliShape(
+        name="skill-lint",
+        aliases=("skill-lint-spec",),
+        arguments=("path",),
+        # Lint the working directory, as before, not the workspace the host targets.
+        inject=lambda _json, arguments: {} if "path" in arguments else {"path": os.getcwd()},
+    ),
+    "skill_lint": CliShape(name="skill-lint-workspace"),
+    "skill_seed": CliShape(
+        help={"update": "Update existing managed skills", "dry_run": "Show what would be done"}
+    ),
+    "skill_list": CliShape(help={"show_source": "Show skill source info"}),
+    "skill_usage_collect": CliShape(
+        help={
+            "since_days": "Re-read this many days instead of continuing from the last collection",
+            "t3_store": "Read this T3 Code store, not this machine's (needs --machine)",
+            "machine": "The machine a copied store came from",
+            "rebuild": "Read everything again and replace what an older botcore recognised",
+        }
+    ),
+    "skill_usage_report": CliShape(
+        help={
+            "days": "Days to report",
+            "project": "Only this project (owner/name, or its name)",
+            "harness": "Only this harness: claude or codex",
+            "skill": "Only this skill",
+            "agent": "Only loads by main, delegate or subagent",
+            "ending_days_ago": "End the window this many days ago, to compare two periods",
+            "limit": "Skills to list",
+        }
+    ),
+    "skill_usage_triggers": CliShape(help={"days": "Days to report", **_CHECKOUT}),
+    "skill_usage_effect": CliShape(help={"days": "Days to report", **_CHECKOUT}),
+    "gate_outcome_collect": CliShape(
+        options={"sources": ("--source",)},
+        types={"since_days": click.IntRange(1, 365), "requests": click.IntRange(1, 5000)},
+        help={
+            "since_days": "Whole UTC days to collect, today included: 1 to 365",
+            "sources": "What to read; repeat for several. ci (the Actions runs) and main (the "
+            "fix commits and reverts on the default branch, and the issues they close); "
+            "reviews and runs are refused. Default: ci",
+            "requests": "The most GitHub requests to make: 1 to 5000. It also stops when the "
+            "account's hourly allowance is down to half",
+            "rebuild": "Ask GitHub again for everything in the window, whatever the record holds",
+        },
+    ),
+    "gate_outcome_report": CliShape(
+        options={"due": ("--due/--not-due",)},
+        types={
+            "days": click.IntRange(1, 365),
+            "ending_days_ago": click.IntRange(0, 365),
+            "by": click.Choice(["workflow", "check", "area", "class", "decision"]),
+            "where": click.Choice(
+                ["pull_request", "merge_group", "schedule", "push", "workflow_dispatch", "local"]
+            ),
+            "sort": click.Choice(["minutes", "failed", "runs"]),
+            "limit": click.IntRange(1, 75),
+        },
+        help={
+            "days": "Whole UTC days in the window: 1 to 365",
+            "ending_days_ago": "The window's last day is this many days before today: 0 to 365",
+            "by": "Rows by workflow, or by check (a step of a job, or a command of a hook group "
+            "step), and event, or by area (the fix commits on the default branch by the unit "
+            "that holds their files); class and decision are refused until a botcore reports "
+            "them",
+            "where": "Only runs of this event (local is refused until it is collected); "
+            "default: all five",
+            "workflow": "Only this workflow, by its name or its file",
+            "check": "Only this check, by its id as written: '<workflow file> / <job> / <step>' "
+            "with ' / <command>' inside a hook group step (with --by check)",
+            "area": "Only this area, with --by area: a unit's folder (packages/core), "
+            "repository or several; its commits are listed with the issues each closes",
+            "finding_class": "The plan's filter for --by class",
+            "decision": "The plan's filter for --by class and decision",
+            "pull_request": "The plan's filter for --by class",
+            "due": "The plan's filter for --by decision",
+            "sort": "Row order, largest first",
+            "limit": "Rows to give: 1 to 75",
+        },
+    ),
+    "disk_report": CliShape(
+        options={"budget_seconds": ("--budget", "--budget-seconds")},
+        help={
+            "repo": "Report one repository instead of the registered ones",
+            "unclassified": "List ignored paths no [disk] pattern covers",
+            "budget_seconds": "Seconds to spend measuring before reporting what is left unmeasured",
+        },
+        render=_render_disk_report,
+    ),
+    "disk_reclaim": CliShape(
+        options={"budget_seconds": ("--budget", "--budget-seconds")},
+        types={"tier": click.IntRange(0, 2)},
+        help={
+            "tier": "0: caches and aged folders; 1: also idle build output; 2: also finished "
+            "worktrees",
+            "include_restorable": "With --tier 2, also remove worktrees that hold nothing "
+            "unique but have not landed",
+            "apply": "Carry out the plan (default: dry run)",
+            "repo": "Reclaim one repository instead of the registered ones",
+            "pressure": "Act as if a watched volume were low on space",
+            "budget_seconds": "Seconds to spend measuring before planning",
+        },
+    ),
+    "disk_setup": CliShape(
+        options={
+            "repos": ("--repo",),
+            "install_schedule": ("--schedule/--no-schedule",),
+            "remove_landed": ("--remove-landed/--keep-landed",),
+        },
+        help={
+            "uninstall": "Remove the scheduled job (settings and receipts stay)",
+            "repos": "Also register this repository",
+            "install_schedule": "Install the job (--no-schedule writes the settings only)",
+            "remove_landed": "Let the job remove finished worktrees (tier 2); off unless asked",
+        },
+    ),
+    "disk_remove_proof": CliShape(
+        arguments=("path",),
+        help={"repo": "The repository: without PATH, remove its cut-off proofs' worktrees"},
+    ),
+    "disk_keep": CliShape(
+        help={"until": "YYYY-MM-DD; 14 days from today by default", "reason": "Why it is kept"}
+    ),
+    # This process is the run's own: a step that only waits is left behind when it ends.
+    "disk_run": CliShape(
+        hidden=("own_process",),
+        inject=lambda _json, _arguments: {"own_process": True},
+        help={"force": "Reclaim now even if not due"},
+    ),
+    "changeset_create": CliShape(
+        arguments=(),
+        options={"change_type": ("--type",), "description": ("--description", "-d")},
+        types={"change_type": click.Choice(_CHANGESET_TYPES, case_sensitive=False)},
+        help={"change_type": "Type of change", "description": "Changelog entry text"},
+    ),
+    "changeset_consume": CliShape(
+        options={"version": ("--version", "-v")},
+        help={"version": "Version string (e.g. 1.2.0)"},
+    ),
+    "dev_snapshot": CliShape(
+        help={
+            "base": "Git ref or SHA for diff-size stats (default: HEAD)",
+            "compare_to": "Prior dev-snapshot JSON string or 64-char sha256 digest",
+            "path": "Directory inside the target git checkout",
+        }
+    ),
+    # The proof runs it from Node with the log on standard input: read it there when no
+    # --file names one. A relative --file is the shell's, not the host target's.
+    "failing_tests_read": CliShape(
+        options={"path": ("--file",)},
+        hidden=("text",),
+        inject=lambda _json, arguments: {} if "path" in arguments else _stdin_log(),
+        convert={"path": os.path.abspath},
+        help={
+            "path": "The log to read; default: standard input",
+            "exit_code": "The run's exit code: 0 gives no other reason, and another with "
+            "nothing named says the run failed for a reason its log does not show",
+        },
+    ),
+    "pr_status": CliShape(arguments=("pr",), help=_REPO_SLUG),
+    "pr_drift": CliShape(
+        arguments=("pr",),
+        help={
+            **_REPO_SLUG,
+            "fetch": "Fetch origin's base ref before inspecting (default: read-only, no fetch)",
+            "after_rebase_from": "Pre-rebase head SHA to summarize with git range-diff",
+            "scan_overlapping_prs": "Recent open/merged PRs to scan for overlapping files "
+            "(0 skips)",
+        },
+    ),
+    "pr_wait": CliShape(
+        arguments=("pr",),
+        options={"timeout_seconds": ("--timeout",)},
+        hidden=("on_event",),
+        inject=_pr_wait_events,
+        render=_render_pr_wait,
+        help={
+            **_REPO_SLUG,
+            "until": "Condition to wait for",
+            "interval": "Seconds between polls",
+            "max_polls": "Stop after at most this many polls",
+            "persist_state": "Hold a cross-platform single-instance lock and save event "
+            "watermarks on disk",
+        },
+    ),
+    "cdp_close_page": CliShape(arguments=("index",)),
+    "cdp_fill_form": CliShape(convert={"fields": _form_fields}),
+    "cdp_trace_summary": CliShape(options={"top_slices_limit": ("--top-limit",)}),
+}
+
+#: Commands left off the CLI: research_stream yields chunks rather than returning a
+#: CommandResult, which no host surface serves yet.
+_OFF_CLI = frozenset({"research_stream"})
+_CDP_PREFIX = "cdp_"
+
+
+def _stdin_log() -> dict[str, Any]:
+    """The log on standard input, for failing-tests-read without --file. A terminal gives
+    none, so the command refuses with its own INVALID_INPUT result, as JSON under --json."""
+    if sys.stdin.isatty():
+        return {}
+    return {"text": sys.stdin.buffer.read().decode("utf-8", errors="replace")}
+
+
+def cli_commands() -> tuple[str, ...]:
+    """The core commands the CLI's host admits: every command with a policy."""
+    from botcore.host import CDP_POLICIES, CORE_POLICIES, TOOL_POLICIES
+
+    return (*CORE_POLICIES, *TOOL_POLICIES, *CDP_POLICIES)
+
+
+@functools.cache
+def _catalog() -> tuple[dict[str, dict[str, Any]], dict[str, Callable[..., Any]]]:
+    """The CLI host's catalog rows and handlers, keyed by command name.
+
+    Read from a host holding the handlers as botcore.cli first imported them, with no
+    workspace or configuration, so ``--help`` works anywhere and the flags stay those
+    of the real commands.
+    """
+    from botcore.host import HOST_COMMANDS as host_commands
+    from botcore.host import CommandHost, CommandPolicy
+
+    host = CommandHost("botcore", ExecutionContext(Path.cwd()))
+    policies = _all_policies()
+    for name, handler in _HANDLERS.items():
+        host.register(name, handler, policies[name])
+    for handler in host_commands:
+        host.register(handler.__name__, handler, CommandPolicy())
+    rows = {row["name"]: row for row in host.catalog()}
+    return rows, {name: host.handler(name) for name in rows}
+
+
+def _all_policies() -> dict[str, Any]:
+    from botcore.host import CDP_POLICIES, CORE_POLICIES, TOOL_POLICIES
+
+    return {**CORE_POLICIES, **TOOL_POLICIES, **CDP_POLICIES}
+
+
+def _entries(group: str | None) -> dict[str, str]:
+    """Each generated subcommand name in ``group`` (``None`` for the top level)."""
+    from botcore.host import HOST_COMMANDS as host_commands
+
+    names = [*cli_commands(), *(handler.__name__ for handler in host_commands)]
+    entries: dict[str, str] = {}
+    for command in names:
+        if command in _OFF_CLI or command.startswith(_CDP_PREFIX) != (group == "cdp"):
+            continue
+        shape = SHAPES.get(command, CliShape())
+        for cli_name in (shape.cli_name(command, _CDP_PREFIX), *shape.aliases):
+            entries[cli_name] = command
+    return entries
+
+
+def _build_command(cli_name: str, command: str) -> click.Command:
+    rows, handlers = _catalog()
+    shape = SHAPES.get(command, CliShape())
+    built = catalog_command(rows[command], handlers[command], _invoke, shape, name=cli_name)
+    built.hidden = cli_name in shape.aliases  # An alias works but is not listed twice.
+    return built
+
+
+def _cli_host() -> Any:
+    """The host a CLI call runs on: every core command, trusted-local.
+
+    Its target is the workspace, the nearest folder above the working directory with a
+    workspace marker, as ``find_workspace()`` gives it outside a host; its worktree is the
+    nearest folder at or above that holding ``.git``, so a command that reads the worktree
+    (docs-lint's link boundary) sees the repository, not only the unit.
+    """
+    from botcore.host import build_host
+    from botcore.utils.workspace import find_workspace
+
+    target = (find_workspace() or Path.cwd()).resolve()
+    worktree = next(
+        (folder for folder in (target, *target.parents) if (folder / ".git").exists()), target
+    )
+    context = ExecutionContext(worktree, target, profile="trusted-local")
+    return build_host("botcore", context, core_commands=cli_commands())
+
+
+def _invoke(command: str, arguments: dict[str, Any], json_mode: bool, shape: CliShape) -> None:
+    from afd import error
+
+    try:
+        host = _cli_host()
+    except Exception as exc:  # A workspace config that fails to load, for one.
+        _format_result(
+            error(
+                "HOST_UNAVAILABLE",
+                f"botcore could not build its host here: {exc}",
+                suggestion="Fix the workspace's botcore configuration (botcore.toml or "
+                "[tool.botcore] in pyproject.toml), or run from another folder",
+            ),
+            json_mode,
+        )
+        return
+    # A path the operator types is relative to their shell, not the workspace root.
+    for key in host.policy(command).paths:
+        value = arguments.get(key)
+        if isinstance(value, str):
+            arguments[key] = os.path.abspath(value)
+        elif isinstance(value, list):
+            arguments[key] = [os.path.abspath(item) for item in value]
+    if shape.inject is not None:
+        arguments.update(shape.inject(json_mode, arguments))
+    result = _run_async(host.execute(command, arguments))
+    if shape.render is not None:
+        shape.render(result, json_mode, arguments)
+        return
+    _format_result(result, json_mode)
+    quality = (_to_dict(result).get("metadata") or {}).get("quality") or {}
+    if quality.get("status", "passed") != "passed":
+        sys.exit(1)
+
+
+@click.group(
+    "cdp",
+    cls=CatalogGroup,
+    entries=lambda: _entries("cdp"),
+    build=_build_command,
+)
+@_json_option
+def cdp_group(**_kwargs: Any) -> None:
+    """Drive Chromium over Chrome DevTools Protocol (requires ``lushly-botcore[cdp]``)."""
+
 
 cli.add_command(cdp_group)
+
+#: The handlers as this module first imported them, which the generated flags describe.
+_HANDLERS: dict[str, Callable[..., Any]] = {
+    name: getattr(commands, name) for name in cli_commands()
+}
 
 from botcore.cli_docs import docs_command  # noqa: E402
 

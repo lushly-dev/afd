@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, cast
 
 from afd import (
@@ -383,8 +383,16 @@ class CommandHost:
             ):
                 raise ValueError("Package must be a declared name inside the selected target")
             for key in policy.paths:
-                if kwargs.get(key) is not None:
-                    kwargs[key] = self.context.resolve_path(kwargs[key])
+                value = kwargs.get(key)
+                if isinstance(value, (list, tuple)):  # Each folder of plugin_dirs, say.
+                    kwargs[key] = [
+                        Path(self.context.resolve_path(str(item)))
+                        if isinstance(item, PurePath)
+                        else self.context.resolve_path(item)
+                        for item in value
+                    ]
+                elif value is not None:
+                    kwargs[key] = self.context.resolve_path(value)
         except (TypeError, ValueError) as exc:
             return error(
                 "INVALID_TARGET_OR_INPUT",
@@ -575,6 +583,160 @@ CORE_POLICIES = {
     ),
 }
 
+_SUBPROCESS = ("subprocess",)
+_GITHUB = ("subprocess", "github")
+
+
+def _python_only(arguments: dict[str, Any]) -> bool:
+    """A dev analysis limited to Python, which reads the AST rather than running a tool.
+    ``language=None`` runs every configured language, so it may run one."""
+    return arguments.get("language") == "python"
+
+
+# Audited workspace, machine and repository tools: every other core command. Not in
+# `build_host`'s default `core_commands`, so an existing host's catalog stays as it was
+# (Alfred derives its own set from CORE_POLICIES and registers its own docs_lint and
+# skill_* commands); pass `core_commands=(*CORE_POLICIES, *TOOL_POLICIES)` or single names
+# to admit them. `botcore`'s CLI admits all of them (botcore.cli).
+#
+# Paths: `disk_*` paths and repositories, `skill_usage_*` checkouts and stores, and
+# skill_lint's skills-directory-relative path legitimately lie outside the target, so
+# they are not confined; a host that must keep a caller inside its target leaves those
+# commands out. No command here takes or returns a secret: `gh` and OPENAI_API_KEY are
+# ambient credentials.
+TOOL_POLICIES = {
+    # dev_*: `path` lies inside the target (default <workspace>/src).
+    "dev_skill_lint": CommandPolicy(),
+    "dev_check_paths": CommandPolicy(paths=("path",)),
+    "dev_check_size": CommandPolicy(
+        lambda args: _SUBPROCESS if args.get("staged_only") else ("inspect",),  # git diff
+        _SUBPROCESS,
+        paths=("path",),
+        possible_effects=("inspect", "subprocess"),
+    ),
+    # Runs the test suite, which writes coverage data and build output.
+    "dev_check_coverage": CommandPolicy(
+        ("subprocess", "artifact-write"), _SUBPROCESS, output_scope="target"
+    ),
+    # git diff, pip show, npm and cargo outdated, and PyPI's JSON API.
+    "dev_check_deps": CommandPolicy(("subprocess", "service"), _SUBPROCESS),
+    "dev_circular_imports": CommandPolicy(
+        lambda args: ("inspect",) if _python_only(args) else _SUBPROCESS,  # npx madge
+        _SUBPROCESS,
+        paths=("path",),
+        possible_effects=("inspect", "subprocess"),
+    ),
+    # vulture, knip, or cargo udeps, which builds target/.
+    "dev_dead_code": CommandPolicy(
+        lambda args: _SUBPROCESS if _python_only(args) else ("subprocess", "artifact-write"),
+        _SUBPROCESS,
+        paths=("path",),
+        possible_effects=("subprocess", "artifact-write"),
+    ),
+    "dev_dep_graph": CommandPolicy(
+        lambda args: ("inspect",) if _python_only(args) else _SUBPROCESS,  # madge, cargo modules
+        _SUBPROCESS,
+        paths=("path",),
+        possible_effects=("inspect", "subprocess"),
+    ),
+    "dev_unused_deps": CommandPolicy(
+        lambda args: ("inspect",) if _python_only(args) else ("subprocess", "artifact-write"),
+        _SUBPROCESS,
+        possible_effects=("inspect", "subprocess", "artifact-write"),
+    ),
+    "dev_snapshot": CommandPolicy(_SUBPROCESS, _SUBPROCESS, paths=("path",)),  # read-only git
+    # disk_*: settings, receipts and the lock live in the user's home; paths name worktrees
+    # and repositories anywhere on the machine.
+    "disk_report": CommandPolicy(("subprocess", "service"), _SUBPROCESS),  # git, ps, gh pr list
+    "disk_status": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # queries the scheduler
+    # A dry run still takes the run lock and writes a receipt and status; --apply deletes
+    # build output and caches, and with tier 2 removes worktrees (git worktree remove).
+    "disk_reclaim": CommandPolicy(
+        lambda args: (
+            ("subprocess", "service", "history-write", "artifact-write")
+            if args.get("apply")
+            else ("subprocess", "service", "history-write")
+        ),
+        _SUBPROCESS,
+        possible_effects=("subprocess", "service", "history-write", "artifact-write"),
+    ),
+    # Installing the job also starts it, which runs an applying reclaim out of process.
+    "disk_setup": CommandPolicy(
+        lambda args: (
+            ("subprocess", "config-write")
+            if args.get("uninstall") or not args.get("install_schedule")
+            else ("subprocess", "config-write", "history-write", "artifact-write", "service")
+        ),
+        _SUBPROCESS,
+        possible_effects=(
+            "subprocess",
+            "config-write",
+            "history-write",
+            "artifact-write",
+            "service",
+        ),
+    ),
+    # The scheduled job: may reclaim with --apply, collect skill usage and gate outcomes,
+    # and sets the process's PATH; serve it only where that process is the job's own.
+    "disk_run": CommandPolicy(
+        ("subprocess", "artifact-write", "history-write", "service"), _SUBPROCESS
+    ),
+    "disk_keep": CommandPolicy(("subprocess", "config-write"), _SUBPROCESS),  # git worktree lock
+    "disk_unkeep": CommandPolicy(("subprocess", "config-write"), _SUBPROCESS),
+    "disk_restore": CommandPolicy(("subprocess", "artifact-write"), _SUBPROCESS),  # worktree add
+    # git worktree remove, only of a worktree the test-effectiveness proof marked.
+    "disk_remove_proof": CommandPolicy(("subprocess", "artifact-write"), _SUBPROCESS),
+    "docs_lint": CommandPolicy(paths=("path",)),
+    "docs_check_changelog": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # git diff --cached
+    "docs_check_agents": CommandPolicy(_SUBPROCESS, _SUBPROCESS),
+    # Runs docs_check_changelog and docs_check_agents through the serving host: admit them too.
+    "docs_preflight": CommandPolicy(_SUBPROCESS, _SUBPROCESS),
+    # gh api and git fetch, appended to the gate outcome record in the user's home.
+    "gate_outcome_collect": CommandPolicy(("subprocess", "service", "history-write"), _GITHUB),
+    "gate_outcome_report": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # git remote, git show
+    # Reads one log, given as text or a file inside the target (the handler checks): read-only.
+    "failing_tests_read": CommandPolicy(),
+    "pr_status": CommandPolicy(("subprocess", "service"), _GITHUB),
+    "pr_drift": CommandPolicy(("subprocess", "service"), _GITHUB),  # fetch also moves origin refs
+    # on_event is a callable only a CLI or in-process caller passes; a JSON caller cannot.
+    "pr_wait": CommandPolicy(
+        lambda args: (
+            ("subprocess", "service", "history-write")
+            if args.get("persist_state")
+            else ("subprocess", "service")
+        ),
+        _GITHUB,
+        possible_effects=("subprocess", "service", "history-write"),
+    ),
+    "research_query": CommandPolicy(("service",), ("openai",)),
+    # Yields chunks rather than returning a CommandResult, so a host call to it fails with
+    # INVALID_COMMAND_RESULT until a surface serves streams; declared so it can be admitted.
+    "research_stream": CommandPolicy(("service",), ("openai",)),
+    # plugin_dirs: skill folders to read (and, for skill_seed, copy) beside the bundled ones.
+    "skill_list": CommandPolicy(paths=("plugin_dirs",)),
+    "skill_status": CommandPolicy(paths=("plugin_dirs",)),
+    "skill_lint": CommandPolicy(),  # path is relative to the skills directory, or absolute
+    "skill_lint_spec": CommandPolicy(paths=("path",)),
+    "skill_seed": CommandPolicy(
+        lambda args: ("inspect",) if args.get("dry_run") else ("source-write",),
+        paths=("plugin_dirs",),
+        possible_effects=("inspect", "source-write"),
+    ),
+    "skill_adopt": CommandPolicy(("source-write",)),  # rewrites a SKILL.md's frontmatter
+    "skill_unadopt": CommandPolicy(("source-write",)),
+    "skill_index": CommandPolicy(
+        lambda args: ("source-write",) if args.get("write") else ("inspect",),
+        possible_effects=("inspect", "source-write"),
+    ),
+    # The usage record lives in the user's home; collect runs git on the projects it finds.
+    "skill_usage_collect": CommandPolicy(("subprocess", "history-write"), _SUBPROCESS),
+    "skill_usage_report": CommandPolicy(),
+    "skill_usage_triggers": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # read-only git
+    "skill_usage_effect": CommandPolicy(_SUBPROCESS, _SUBPROCESS),
+    "undo_status": CommandPolicy(),
+    "undo_clear": CommandPolicy(("history-write",)),  # deletes the undo history file
+}
+
 # Audited browser automation commands. Not included in `build_host`'s default `core_commands`
 # so non-browser hosts stay small; pass `core_commands=(*CORE_POLICIES, *CDP_POLICIES)` (or
 # individual names) to admit them with their declared `"browser"` effect and path confinement.
@@ -746,7 +908,7 @@ def build_host(
     host.docs = build_docs(registry)
     host.middleware = registry.middleware
     explicit = policies or {}
-    command_policies = {**CORE_POLICIES, **CDP_POLICIES, **explicit}
+    command_policies = {**CORE_POLICIES, **TOOL_POLICIES, **CDP_POLICIES, **explicit}
     for command_name, declared in registry.policies.items():
         command_policies[command_name] = (
             narrow_policy(command_name, declared, explicit[command_name])
