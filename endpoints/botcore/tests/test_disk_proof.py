@@ -214,6 +214,43 @@ def test_the_caller_and_its_starters_are_set_apart_from_other_processes(tmp_path
         sibling.wait()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32_Process listing is Windows' own")
+@pytest.mark.parametrize("brk", [chr(0x0A), chr(0x2028), chr(0x85), chr(0x0C)])
+def test_a_command_line_with_a_line_break_does_not_spoil_the_listing(brk: str) -> None:
+    """One process whose command line holds a line break (python -c with a script of
+    several lines) made every Windows listing unreadable, so every proof looked busy. A
+    break that only Python reads as one must not part a process's line, nor add one."""
+    # After the break, what would read as a line of its own: a pid no process can have.
+    spoof = 4294967295
+    script = f"x = '''{brk}{spoof}\t{os.getpid()}\tspoofed'''\nimport time\ntime.sleep(30)"
+    sleeper = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        found = proof._windows_table()
+        assert found is not None
+        table, _cwds = found
+        assert "time.sleep(30)" in table[sleeper.pid][1] and spoof not in table
+        seen = proof.listing()
+        assert seen.processes.ok and os.getpid() in seen.ours
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        "5\t1\ta\n5\t1\tb\n",  # a pid twice: some line is not one process's own
+        "²\t1\tx\n",  # a digit int() refuses
+        "5\t١\tx\n",  # a non-ASCII parent pid
+    ],
+)
+def test_a_windows_listing_that_cannot_be_trusted_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch, out: str
+) -> None:
+    monkeypatch.setattr(proof, "_output", lambda *args, **kwargs: out)
+    assert proof._windows_table() is None
+
+
 def test_a_listing_that_cannot_be_read_whole_is_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("_darwin_table", "_linux_table", "_windows_table"):
         monkeypatch.setattr(proof, name, lambda: None)
@@ -246,7 +283,7 @@ def test_the_proof_removes_its_own_worktree(repo: dict[str, Path]) -> None:
     data = ok(proof.disk_remove_proof(str(path)))
     assert [Path(r["path"]).name for r in data["removed"]] == ["mine"]
     assert data["removed"][0]["freed_bytes"] > 0
-    assert not path.exists() and str(path) not in listed(repo["main"])
+    assert not path.exists() and path.as_posix() not in listed(repo["main"])
     assert "refs/botcore/removed" not in git(repo["main"], "for-each-ref")
     assert git(repo["main"], "cat-file", "-t", head).strip() == "commit"  # git's, not deleted
 
@@ -258,7 +295,7 @@ def test_a_relative_path_is_read_from_the_working_directory(
     monkeypatch.chdir(repo["proofs"])
     data = ok(proof.disk_remove_proof("rel"))
     assert [Path(r["path"]).name for r in data["removed"]] == ["rel"]
-    assert not path.exists() and str(path) not in listed(repo["main"])
+    assert not path.exists() and path.as_posix() not in listed(repo["main"])
 
 
 def test_another_caller_cannot_remove_a_running_proof(repo: dict[str, Path]) -> None:
@@ -288,7 +325,7 @@ def test_a_cut_off_proof_is_found_and_removed_by_reclaim(repo: dict[str, Path]) 
     data = ok(reclaim.disk_reclaim(tier=0, apply=True))
     done = [a for a in data["actions"] if a["kind"] == "proof"]
     assert done[0]["outcome"] == "done", done
-    assert not path.exists() and str(path) not in listed(repo["main"])
+    assert not path.exists() and path.as_posix() not in listed(repo["main"])
 
 
 def test_a_cut_off_proof_is_found_and_removed_by_the_sweep(repo: dict[str, Path]) -> None:
@@ -401,7 +438,7 @@ def test_git_failing_at_the_end_leaves_it_marked(
 
     monkeypatch.setattr(proof, "git_out", refuse_remove)
     assert failed(proof.disk_remove_proof(str(path)))[0] == "DISK_PROOF_NOT_REMOVED"
-    assert lock_of(path) == reason and str(path) in listed(repo["main"])
+    assert lock_of(path) == reason and path.as_posix() in listed(repo["main"])
     assert [m for e, m in proof.proof_worktrees(repo["main"]) if e.path.name == "stuck"]
     monkeypatch.setattr(proof, "git_out", real)
     assert ok(proof.disk_remove_proof(str(path)))["removed"]  # the next call finishes it
@@ -453,7 +490,7 @@ def test_a_missing_folder_is_forgotten_only_on_a_request_naming_it(repo: dict[st
     assert not [a for a in data["actions"] if a["kind"] == "proof"]
     assert failed(proof.disk_remove_proof(str(path)))[0] == "DISK_NOT_A_WORKTREE"
     assert ok(proof.disk_remove_proof(str(path), repo=str(repo["main"])))["removed"]
-    assert str(path) not in listed(repo["main"])
+    assert path.as_posix() not in listed(repo["main"])
     assert (away / "added.test.ts").exists()  # nothing elsewhere touched
 
 
@@ -470,4 +507,4 @@ def test_a_missing_folder_on_a_volume_that_is_not_verified_is_kept(
     )
     code, message = failed(proof.disk_remove_proof(str(path), repo=str(repo["main"])))
     assert code == "DISK_PROOF_NOT_REMOVED" and "not the verified volume" in message
-    assert str(path) in listed(repo["main"])
+    assert path.as_posix() in listed(repo["main"])
