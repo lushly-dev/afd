@@ -228,7 +228,10 @@ Botcore, so it waits on no release. #3187 follows #3180, #3181 and #3186; #3188 
 built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 - The class in the reviewer's brief, and `scripts/findings.mjs` with its snapshot, findings, block
-  and body check (#3180): in progress.
+  and body check (#3180): merged in #3211. The lists are in `scripts/findings-lists.mjs`, the
+  block's format (version 1) and the record behind it in
+  [findings-block.md](../../../operations/findings-block.md); the proof's slot stays `null` until
+  #3181, and `prepare-pr` runs the script once #3187 lands.
 
 - The proof, in a worktree of the reviewed state (#3181): not started.
 
