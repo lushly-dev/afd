@@ -265,8 +265,8 @@
 			"evidence": ["packages/cpp/include/afd/journal.hpp"]
 		},
 		"single.journal-secret": {
-			"status": "yes",
-			"note": "`CommandDefinition::secret`; `create_journal_middleware` reads it from the command `CommandRegistry::execute` runs and tells `redact` with a second argument, `JournalRedactInfo::secret` (a one-argument `redact` still works)",
+			"status": "partial",
+			"note": "`CommandDefinition::secret`; `create_journal_middleware` reads it from the command `CommandRegistry::execute` runs and tells `redact` in a second argument, `JournalRedactInfo::secret`; no engine off-tape step yet (#3233)",
 			"evidence": [
 				"packages/cpp/include/afd/journal.hpp",
 				"packages/cpp/src/journal_replay.cpp",
