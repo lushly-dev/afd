@@ -381,6 +381,13 @@ const HOST_IMPORTS =
  *   refusals carry structured `recovery` values (`spec/recovery.md`) and `afd-core` exports the
  *   contract advertisement helpers. Measured on `main` at `ef6d0b0b7` 59,919 / 76,698 / 100,951 /
  *   139,312 bytes with esbuild 0.28.2; raised to 60,300, 77,100, 101,400 and 139,800.
+ *   Canonical JSON in the context digest and whole-millisecond approval times (#3140, #3054):
+ *   `canonicalJson` in `@lushly-dev/afd-core`'s journal writes each member itself (keys by UTF-16
+ *   code units, integer-like and `__proto__` keys kept in place), and the approval middleware
+ *   floors its clock reading and checks whole-millisecond token and hold times. Before #2612 it
+ *   measured 59,303 / 76,178 / 100,307 bytes on `main` at `2b5095244` (raised there to 59,600,
+ *   76,500 and 100,600 under D115); with `main` at `ba71b225a` merged every bundle stays within
+ *   the ceilings above.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.

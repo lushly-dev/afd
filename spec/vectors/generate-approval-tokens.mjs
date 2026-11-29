@@ -283,6 +283,47 @@ export function approvalVectors(canonicalJson) {
 			{},
 			['malformed']
 		),
+		// The times are whole epoch milliseconds (spec/approvals.md), so every language reports
+		// the same issuedAt and expiresAt in the approval summary.
+		verify(
+			'a signed payload whose expiry is not a whole number of milliseconds',
+			withPayload({ ...basePayloadJson, exp: basePayloadJson.exp + 0.5 }),
+			{},
+			['malformed']
+		),
+		verify(
+			'a signed payload whose issue time is not a whole number of milliseconds',
+			withPayload({ ...basePayloadJson, iat: basePayloadJson.iat + 0.5 }),
+			{},
+			['malformed']
+		),
+		verify(
+			'a signed payload whose expiry is beyond 2^53 - 1',
+			withPayload({ ...basePayloadJson, exp: 2 ** 53 }),
+			{},
+			['malformed']
+		),
+		verify(
+			'a signed payload whose expiry is the most negative 64-bit integer',
+			signed(
+				JSON.stringify(basePayloadJson).replace(
+					`"exp":${basePayloadJson.exp}`,
+					'"exp":-9223372036854775808'
+				)
+			),
+			{},
+			['malformed']
+		),
+		verify(
+			'a signed payload whose times are spelled with a zero fraction: still whole numbers',
+			signed(
+				JSON.stringify(basePayloadJson)
+					.replace(`"iat":${basePayloadJson.iat}`, `"iat":${basePayloadJson.iat}.0`)
+					.replace(`"exp":${basePayloadJson.exp}`, `"exp":${basePayloadJson.exp}.0`)
+			),
+			{},
+			['accepted']
+		),
 	];
 
 	// Rule 6 (spec/approvals.md): on MCP calls the held result leaves

@@ -572,6 +572,56 @@
 			},
 			"actor": "agent",
 			"expected": ["malformed"]
+		},
+		{
+			"description": "a signed payload whose expiry is not a whole number of milliseconds",
+			"token": "afdap1.eyJjIjoidG9kby1kZWxldGUiLCJpIjoiWHdiU045UHpxQlY1RnpuN29QbU9nbW92cG55RWRnWk91ZXVRQjkzYmlhbyIsImEiOiIyMk9ISXFQTXRtMU1Ib1UwSklDellHVHFrSzhVZGhPZkRPeDlOMzJxRXJVIiwiaWF0IjoxNzkzMDE2MDAwMDAwLCJleHAiOjE3OTMwMTYzMDAwMDAuNSwibiI6IlRhRm9LUjMtSjhQenE3cW5VY0llOUEifQ.jtQ65BMjHmJjEq-15W5-Tnn6jZIbyXCo2dl5XdHQTw0",
+			"command": "todo-delete",
+			"input": {
+				"id": 42
+			},
+			"actor": "agent",
+			"expected": ["malformed"]
+		},
+		{
+			"description": "a signed payload whose issue time is not a whole number of milliseconds",
+			"token": "afdap1.eyJjIjoidG9kby1kZWxldGUiLCJpIjoiWHdiU045UHpxQlY1RnpuN29QbU9nbW92cG55RWRnWk91ZXVRQjkzYmlhbyIsImEiOiIyMk9ISXFQTXRtMU1Ib1UwSklDellHVHFrSzhVZGhPZkRPeDlOMzJxRXJVIiwiaWF0IjoxNzkzMDE2MDAwMDAwLjUsImV4cCI6MTc5MzAxNjMwMDAwMCwibiI6IlRhRm9LUjMtSjhQenE3cW5VY0llOUEifQ.p7OHb1OE8HyNdZcVUM0wrf4_dTl3xl0lNk5HukM9_SI",
+			"command": "todo-delete",
+			"input": {
+				"id": 42
+			},
+			"actor": "agent",
+			"expected": ["malformed"]
+		},
+		{
+			"description": "a signed payload whose expiry is beyond 2^53 - 1",
+			"token": "afdap1.eyJjIjoidG9kby1kZWxldGUiLCJpIjoiWHdiU045UHpxQlY1RnpuN29QbU9nbW92cG55RWRnWk91ZXVRQjkzYmlhbyIsImEiOiIyMk9ISXFQTXRtMU1Ib1UwSklDellHVHFrSzhVZGhPZkRPeDlOMzJxRXJVIiwiaWF0IjoxNzkzMDE2MDAwMDAwLCJleHAiOjkwMDcxOTkyNTQ3NDA5OTIsIm4iOiJUYUZvS1IzLUo4UHpxN3FuVWNJZTlBIn0.qn6h4iN1BuwI5gL3ephrOm1v5ddhSxuZ7AxnB6BqYGs",
+			"command": "todo-delete",
+			"input": {
+				"id": 42
+			},
+			"actor": "agent",
+			"expected": ["malformed"]
+		},
+		{
+			"description": "a signed payload whose expiry is the most negative 64-bit integer",
+			"token": "afdap1.eyJjIjoidG9kby1kZWxldGUiLCJpIjoiWHdiU045UHpxQlY1RnpuN29QbU9nbW92cG55RWRnWk91ZXVRQjkzYmlhbyIsImEiOiIyMk9ISXFQTXRtMU1Ib1UwSklDellHVHFrSzhVZGhPZkRPeDlOMzJxRXJVIiwiaWF0IjoxNzkzMDE2MDAwMDAwLCJleHAiOi05MjIzMzcyMDM2ODU0Nzc1ODA4LCJuIjoiVGFGb0tSMy1KOFB6cTdxblVjSWU5QSJ9.-1qqs2Zpn_jHwsoSTdSO9x_JHojkBsJLcz_f4HlRX2A",
+			"command": "todo-delete",
+			"input": {
+				"id": 42
+			},
+			"actor": "agent",
+			"expected": ["malformed"]
+		},
+		{
+			"description": "a signed payload whose times are spelled with a zero fraction: still whole numbers",
+			"token": "afdap1.eyJjIjoidG9kby1kZWxldGUiLCJpIjoiWHdiU045UHpxQlY1RnpuN29QbU9nbW92cG55RWRnWk91ZXVRQjkzYmlhbyIsImEiOiIyMk9ISXFQTXRtMU1Ib1UwSklDellHVHFrSzhVZGhPZkRPeDlOMzJxRXJVIiwiaWF0IjoxNzkzMDE2MDAwMDAwLjAsImV4cCI6MTc5MzAxNjMwMDAwMC4wLCJuIjoiVGFGb0tSMy1KOFB6cTdxblVjSWU5QSJ9.yNRA493VvVPbdwMQDsrBBuKjkRTbLaaETyJV9Aqg9UE",
+			"command": "todo-delete",
+			"input": {
+				"id": 42
+			},
+			"actor": "agent",
+			"expected": ["accepted"]
 		}
 	],
 	"tokenDelivery": [

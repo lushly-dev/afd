@@ -1118,3 +1118,24 @@ async def test_a_dict_context_a_middleware_adds_to_still_pickles_during_a_call(h
     (copy,) = restored
     assert type(copy) is dict
     assert copy == {"tenant": "t-3"}
+
+
+@pytest.mark.parametrize(
+    "case", VECTORS["contextDigest"]["cases"], ids=lambda case: case["description"]
+)
+def test_context_digest_cases(case: dict[str, Any]):
+    if GAP is not None:
+        pytest.skip(f"documented Python gap, {GAP}")
+    from afd.core.journal import create_context_digest
+    from afd.server.journal import journal_context_fields
+
+    context = CommandContext(
+        actor=Actor(kind="agent", id="advisor"),
+        trace_id="t1",
+        extra={name: json.loads(text) for name, text in case["extra"].items()},
+    )
+    digest = create_context_digest(context, journal_context_fields(context, case["journal"]))
+    assert digest.hash == case["hash"]
+    assert digest.interface is None
+    canonical = hashlib.sha256(case["canonical"].encode("utf-8")).hexdigest()
+    assert f"sha256:{canonical}" == case["hash"]

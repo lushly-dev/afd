@@ -1309,3 +1309,52 @@ mod refusal {
         assert_eq!(seen.handler_runs(), 0);
     }
 }
+
+#[test]
+fn context_digest_cases() {
+    use afd::journal::{create_context_digest_with_fields, journal_context_fields};
+    use sha2::{Digest, Sha256};
+
+    let vectors = vectors();
+    let cases = cases(&vectors, "contextDigest");
+    assert!(!cases.is_empty());
+    if let Some(gap) = rust_gap(&vectors) {
+        for case in cases {
+            eprintln!(
+                "skipped: {} (documented Rust gap, {gap})",
+                description(case)
+            );
+        }
+        return;
+    }
+    let mut failures = Vec::new();
+    for case in cases {
+        let mut context = CommandContext::default();
+        context.actor =
+            Some(serde_json::from_value(json!({"kind": "agent", "id": "advisor"})).unwrap());
+        context.trace_id = Some("t1".to_string());
+        for (name, text) in case["extra"].as_object().expect("extra") {
+            let value: Value = serde_json::from_str(text.as_str().expect("JSON text")).unwrap();
+            context.extra.insert(name.clone(), value);
+        }
+        let names: Vec<&str> = case["journal"]
+            .as_array()
+            .expect("journal")
+            .iter()
+            .map(|name| name.as_str().expect("name"))
+            .collect();
+        let journaled = journal_context_fields(&context, names);
+        let digest = create_context_digest_with_fields(&context, &journaled);
+        let expected = case["hash"].as_str().expect("hash");
+        if digest.hash != expected || digest.interface.is_some() {
+            failures.push(format!("{}: got {}", description(case), digest.hash));
+        }
+        let canonical = case["canonical"].as_str().expect("canonical");
+        let hex: String = Sha256::digest(canonical.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(format!("sha256:{hex}"), expected, "{}", description(case));
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

@@ -1,0 +1,7 @@
+---
+"afd-spec": patch
+---
+
+The journal's context digest states its canonical JSON exactly (`spec/journal.md`, "Context digest", [#3140](https://github.com/lushly-dev/afd/issues/3140)): object keys at every depth and the names in `keys` are sorted as JavaScript sorts strings, by UTF-16 code units, so a name with a character beyond U+FFFF sorts before one with a character from U+E000 to U+FFFF, and numbers are written as `JSON.stringify` writes them. `vectors/journal-seams.json` gains a `contextDigest` section that pins both with spec-computed hashes. Approval tokens carry whole epoch milliseconds (`spec/approvals.md`, [#3054](https://github.com/lushly-dev/afd/issues/3054)): the middleware issues `iat` as its clock reading rounded down, refuses a TTL that is not a positive whole number when it is created, and treats a token whose `iat` or `exp` is not a whole number within ±(2^53 − 1) as `malformed`, so the approval summary's `issuedAt` and `expiresAt` are the same in every language. `vectors/approval-tokens.json` gains four `verify` cases.
+
+Behaviour change: in all four languages an approval token whose `iat` or `exp` is not a whole number within ±(2^53 − 1) is now `malformed` (`approval-tokens.json` gains `verify` cases for a fractional expiry, a fractional issue time, expiries beyond the safe range and times spelled with a zero fraction), and the journal's context digest is the same text everywhere (`journal-seams.json`'s `contextDigest`).

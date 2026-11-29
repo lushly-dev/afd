@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CommandResult } from '@lushly-dev/afd-core';
-import { success } from '@lushly-dev/afd-core';
+import { fixedClock, success } from '@lushly-dev/afd-core';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1477,6 +1477,28 @@ describe('approval middleware with a relay', () => {
 		const replay = fakeRelay(accepting(hold));
 		expect((await middleware('todo-delete', { id: 1 }, replay.context, ran)).data).toBeUndefined();
 		expect(replay.holds[0]?.message).toMatch(/^The earlier approval expired or was already used/);
+	});
+
+	it('holds until a whole millisecond from a clock that reads fractions, and the summary says so', async () => {
+		const start = 1_793_016_000_000;
+		const summaries: Array<{ expiresAt?: number }> = [];
+		const middleware = createApprovalMiddleware({
+			secret: SECRET,
+			commands: [remove],
+			relay: 'mcp-elicitation',
+			ttlMs: 1000,
+			clock: fixedClock(start + 0.75),
+			onApprovalAccepted: (summary) => {
+				summaries.push(summary);
+			},
+		});
+		const first = fakeRelay(missing);
+		await middleware('todo-delete', { id: 1 }, first.context, ran);
+		const hold = first.holds[0] as ApprovalHold;
+		expect(hold.expiresAt).toBe(start + 1000);
+		const accepted = fakeRelay(accepting(hold));
+		expect((await middleware('todo-delete', { id: 1 }, accepted.context, ran)).data).toBe('ran');
+		expect(summaries).toMatchObject([{ via: 'elicitation', expiresAt: start + 1000 }]);
 	});
 
 	it('does not run an approval whose nonce, expiry or MAC was not issued by the middleware', async () => {

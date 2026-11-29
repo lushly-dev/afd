@@ -12,7 +12,8 @@
  * - `i`: HMAC-SHA256 of the canonical JSON of the validated input;
  * - `a`: HMAC-SHA256 of the canonical JSON of the actor's `kind`, `id` and `onBehalfOf`
  *   (`null` when the call has no actor);
- * - `iat`, `exp`: issue and expiry times in epoch milliseconds;
+ * - `iat`, `exp`: issue and expiry times in whole epoch milliseconds (a token with any other
+ *   time is malformed);
  * - `n`: a 128-bit random nonce.
  *
  * The MAC is HMAC-SHA256 over `afdap1.<payload>` with the application's secret. The input and
@@ -190,7 +191,10 @@ export interface ApprovalMiddlewareOptions {
 	 */
 	commands?: Iterable<ApprovalCommand>;
 
-	/** How long a token stays valid, in milliseconds. Default: 300000 (5 minutes); at most 24 hours. */
+	/**
+	 * How long a token stays valid, in whole milliseconds. Default: 300000 (5 minutes); at most
+	 * 24 hours.
+	 */
 	ttlMs?: number;
 
 	/**
@@ -313,14 +317,15 @@ interface TokenPayload {
  * ```
  *
  * @throws TypeError when no secret is given, a secret is shorter than 32 bytes, `ttlMs` is not
- * a positive number, or a command declares an approval policy that is not valid
+ * a positive whole number of milliseconds, or a command declares an approval policy that is not valid
  */
 export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): CommandMiddleware {
 	const keys = toKeys(options.secret);
 	const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
-	if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_TTL_MS) {
+	// Whole milliseconds, so a token's `exp` is one and every language reports the same expiry.
+	if (!Number.isInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_TTL_MS) {
 		throw new TypeError(
-			'Approval ttlMs must be a positive number of milliseconds, at most 24 hours'
+			'Approval ttlMs must be a positive whole number of milliseconds, at most 24 hours'
 		);
 	}
 	const clock = options.clock ?? systemClock;
@@ -458,8 +463,9 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 			c: commandName,
 			i: base64url(await digest(key, 'input', input)),
 			a: base64url(await digest(key, who.purpose, who.value)),
-			iat: now,
-			exp: now + ttlMs,
+			// Whole milliseconds, even from a clock that reads fractions.
+			iat: Math.floor(now),
+			exp: Math.floor(now) + ttlMs,
 			n: base64url(randomBytes(16)),
 		};
 	}
@@ -494,6 +500,9 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 		if (!key) return false;
 		const expected = await holdMac(key, answer.binding, answer.nonce, answer.expiresAt);
 		if (!safeEqualText(answer.mac, expected)) return false;
+		// Whole milliseconds, as this middleware issues them: a hold signed before that rule (a
+		// fractional expiry) is asked again rather than reported in the summary.
+		if (!Number.isSafeInteger(answer.expiresAt)) return false;
 		return now < answer.expiresAt && answer.expiresAt <= now + ttlMs;
 	}
 
@@ -584,7 +593,8 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 		question: async (bindings, now) => {
 			const binding = bindings[0] as string;
 			const nonce = base64url(randomBytes(16));
-			const expiresAt = now + ttlMs;
+			// Whole milliseconds, as a token's `exp` is: the summary reports this expiry.
+			const expiresAt = Math.floor(now) + ttlMs;
 			const mac = await holdMac(keys[0] as ApprovalKey, binding, nonce, expiresAt);
 			return { binding, bindings, nonce, expiresAt, mac };
 		},
@@ -744,7 +754,8 @@ export function createApprovalMiddleware(options: ApprovalMiddlewareOptions): Co
 			// An expired, spent or invalid approval is asked again, saying why.
 			const binding = bindings[0] as string;
 			const nonce = base64url(randomBytes(16));
-			const expiresAt = now + ttlMs;
+			// Whole milliseconds, as a token's `exp` is: the summary reports this expiry.
+			const expiresAt = Math.floor(now) + ttlMs;
 			relay.hold({
 				binding,
 				bindings,
@@ -903,6 +914,7 @@ function parsePayload(encoded: string): TokenPayload | undefined {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
 	const payload = value as Record<string, unknown>;
 	const strings = ['c', 'i', 'a', 'n'].every((field) => typeof payload[field] === 'string');
-	const times = ['iat', 'exp'].every((field) => Number.isFinite(payload[field]));
+	// Whole epoch milliseconds, so the approval summary reports the same times in every language.
+	const times = ['iat', 'exp'].every((field) => Number.isSafeInteger(payload[field]));
 	return strings && times ? (payload as unknown as TokenPayload) : undefined;
 }

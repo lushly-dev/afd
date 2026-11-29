@@ -363,7 +363,7 @@ fn sort_keys(value: Value) -> Value {
         Value::Array(items) => Value::Array(items.into_iter().map(sort_keys).collect()),
         Value::Object(object) => {
             let mut entries: Vec<(String, Value)> = object.into_iter().collect();
-            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
             Value::Object(
                 entries
                     .into_iter()
@@ -394,7 +394,15 @@ fn context_key_names(context: &CommandContext) -> Vec<String> {
             names.insert(key.clone());
         }
     }
-    names.into_iter().collect()
+    let mut names: Vec<String> = names.into_iter().collect();
+    sort_as_javascript(&mut names);
+    names
+}
+
+/// Sorts `names` as JavaScript's `sort` does, by UTF-16 code units: a character beyond U+FFFF
+/// sorts before U+E000 to U+FFFF, unlike in Rust's byte order.
+fn sort_as_javascript(names: &mut [String]) {
+    names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
 /// What an entry keeps of a call's declared context fields marked `journal: true`
@@ -422,6 +430,9 @@ where
         .into_iter()
         .map(|name| name.as_ref().to_string())
         .collect();
+    let mut names: Vec<String> = names.into_iter().collect();
+    // `contextOmitted` lists the names in JavaScript's order.
+    sort_as_javascript(&mut names);
     let mut kept = Map::new();
     let mut omitted = Vec::new();
     for name in names {
@@ -510,7 +521,9 @@ pub fn create_context_digest_with_fields(
     if let Some(key) = &context.idempotency_key {
         canonical["idempotencyKey"] = serde_json::json!(key);
     }
-    let text = serde_json::to_string(&sort_keys(canonical)).expect("JSON values serialize");
+    // Canonical JSON as TypeScript writes it: keys by UTF-16 code units, numbers as JavaScript
+    // writes them.
+    let text = crate::canonical::nearest(&canonical);
     let digest = Sha256::digest(text.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     JournalContextDigest {
