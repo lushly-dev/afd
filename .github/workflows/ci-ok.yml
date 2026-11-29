@@ -9,10 +9,11 @@ name: CI verdict
 # commits the group holds that main does not, as the queue will land them, and waits for a
 # run of every workflow that has the `merge_group` trigger: none may be missing.
 #
-# The verdict's code (scripts/ci-verdict.mjs, scripts/commit-credit.mjs) comes from the commit the
-# change is built on (main for a pull request; for a merge group, main with the groups queued ahead
-# of it), never from the change it judges, so an edit to either script takes effect once it has
-# landed. A change's own run drives the base's scripts with its own copy of this file: land a new
+# The verdict's code (scripts/ci-verdict.mjs, scripts/commit-credit.mjs, scripts/found-by.mjs and
+# scripts/findings-lists.mjs, which found-by.mjs imports beside commit-credit.mjs) comes from the
+# commit the change is built on (main for a pull request; for a merge group, main with the groups
+# queued ahead of it), never from the change it judges, so an edit to any of them takes effect once
+# it has landed. A change's own run drives the base's scripts with its own copy of this file: land a new
 # argument or variable in the scripts first, as optional, and use it here in a later change; make
 # the scripts stop needing one before this file stops passing it; never move or rename them in one
 # step. The list of workflows to wait for comes from the commit under test, whose
@@ -26,6 +27,9 @@ on:
 permissions:
   actions: read
   contents: read
+  # The Found-by check reads when a pull request was opened and the issues it closes.
+  issues: read
+  pull-requests: read
 
 # A newer push supersedes the verdict on the older head. A merge group has no pull request number:
 # each is its own commit, so no group's verdict cancels another's.
@@ -56,6 +60,8 @@ jobs:
           sparse-checkout: |
             scripts/ci-verdict.mjs
             scripts/commit-credit.mjs
+            scripts/found-by.mjs
+            scripts/findings-lists.mjs
           sparse-checkout-cone-mode: false
 
       # The owner is the credited contributor: no commit names an agent as author or co-author,
@@ -67,6 +73,18 @@ jobs:
           BASE_REF: ${{ github.event.merge_group.base_ref }}
           HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: node .verdict/scripts/commit-credit.mjs ${{ github.event_name == 'merge_group' && '--merge-group' || '' }}
+
+      # A fix that lands says how its bug was found and its class, with a Found-by: line for each
+      # issue it closes, as botcore's fix-commit inventory reads it: every commit the pull request
+      # or the merge group lands, on pull requests opened from the rule's date on.
+      - name: Check Found-by lines
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.merge_group.base_ref }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: node .verdict/scripts/found-by.mjs ${{ github.event_name == 'merge_group' && '--merge-group' || '--pull-request' }}
 
       - name: Wait for the head commit's workflows
         env:
