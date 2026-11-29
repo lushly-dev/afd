@@ -657,6 +657,15 @@ class ValidationLockProtocol(Protocol):
         ...
 
 
+class Webhook(Protocol):
+    """Where the lane posts its events to wake a foreman (``wake``): T3 Code's webhook."""
+
+    def post(self, url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        """POST ``body`` to ``url``; the HTTP status. Raises WorldError when nothing answered,
+        with a message that names neither the URL nor a header's value."""
+        ...
+
+
 @dataclass(frozen=True)
 class World:
     """Everything outside the plugin's own state, injected into every command."""
@@ -668,3 +677,4 @@ class World:
     plans: Plans
     processes: Processes
     validation_lock: ValidationLockProtocol | None = None
+    webhook: Webhook | None = None

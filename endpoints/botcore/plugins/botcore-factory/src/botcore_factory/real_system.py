@@ -4,6 +4,7 @@ processes (liveness, background runs and the detached lane)."""
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import re
@@ -11,6 +12,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +25,33 @@ from botcore_factory.world import TAIL_LINES, Clock, Completed, Plan, WorldError
 
 GIB = 1024**3
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None  # The 3xx comes back as the answer; the signed body goes nowhere else.
+
+
+class HttpWebhook:
+    """Posts to a webhook over HTTP(S), following no redirect. A failure's message names
+    neither the URL, which carries the webhook's token, nor a header's value."""
+
+    def post(self, url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        request = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
+        opener = urllib.request.build_opener(_NoRedirect)
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return int(response.status)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return int(exc.code)
+        except urllib.error.URLError as exc:
+            reason = exc.reason
+            detail = reason.strerror if isinstance(reason, OSError) else None
+            raise WorldError(f"URLError: {detail or type(reason).__name__}") from None
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            # A timeout, a reset, an answer that is not HTTP; ValueError text has the URL.
+            raise WorldError(type(exc).__name__) from None
 
 
 class SystemClock:

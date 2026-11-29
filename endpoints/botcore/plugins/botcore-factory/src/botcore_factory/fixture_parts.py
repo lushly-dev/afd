@@ -537,6 +537,26 @@ class FixtureGit:
         self.store.save()
 
 
+class FixtureWebhook:
+    """Records each post in ``webhookPosts`` (its headers and decoded body); the fixture's
+    ``outcomes.webhook`` scripts the answer: ``ok`` (200, the default), ``status: <code>`` or
+    ``fail: <why>`` (nothing answered)."""
+
+    def __init__(self, store: FixtureWorld) -> None:
+        self.store = store
+
+    def post(self, url: str, body: bytes, headers: dict[str, str], timeout: float) -> int:
+        posts = self.store.data.setdefault("webhookPosts", [])
+        posts.append({"url": url, "headers": dict(headers), "body": json.loads(body)})
+        self.store.save()
+        result = _outcome(self.store, "webhook", None, "ok")
+        if result.startswith("fail"):
+            raise WorldError(result.removeprefix("fail").lstrip(": ") or "webhook failed")
+        if result.startswith("status"):
+            return int(result.removeprefix("status").lstrip(": "))
+        return 200
+
+
 class FixtureClock:
     def __init__(self, store: FixtureWorld) -> None:
         self.store = store

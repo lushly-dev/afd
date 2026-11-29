@@ -23,7 +23,13 @@ from typing import Any
 
 from botcore_factory.adapter import _slot_clean_path
 from botcore_factory.real_run import Run, make_runner, parse_json, resolve_program, run_process
-from botcore_factory.real_system import LocalMachine, OsProcesses, SystemClock, T3Plans
+from botcore_factory.real_system import (
+    HttpWebhook,
+    LocalMachine,
+    OsProcesses,
+    SystemClock,
+    T3Plans,
+)
 from botcore_factory.squash import (
     clean_message,
     fold_message,
@@ -1247,4 +1253,5 @@ def real_world(target: Path, *, caches: Path | None = None) -> World:
         plans=T3Plans(clock, caches),
         processes=processes,
         validation_lock=ValidationLock(processes=processes, clock=clock),
+        webhook=HttpWebhook(),
     )
