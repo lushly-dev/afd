@@ -13,6 +13,7 @@ pub mod process;
 pub mod records;
 pub mod standing;
 pub mod store;
+pub mod sweeper;
 
 use afd::{
     ApprovalPolicy, CommandContext, CommandDefinition, CommandHandler, CommandParameter,

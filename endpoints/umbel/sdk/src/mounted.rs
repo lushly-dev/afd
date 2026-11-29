@@ -345,6 +345,7 @@ impl<P: Plugin> CommandHandler for Handler<P> {
             person_decision: None,
             person_check: None,
             preview_page: None,
+            host_task: None,
         };
         let services = Services {
             shared: Arc::clone(&self.shared),

@@ -103,6 +103,27 @@ pub struct CallContext {
     /// The host fills it for a compiled plugin's command only; a component (WIT worlds 1.0.0 and 1.1.0) and
     /// a mounted server always see none.
     pub preview_page: Option<u32>,
+    /// The host's own task this call is (phase 5 section 8.5): `Some` only when the host itself
+    /// calls [`crate::Plugin::erasure_sweep`], never for a command a caller sent. No surface, no
+    /// input and no context reaches it: the sweep is not a registered command.
+    ///
+    /// The host fills it for a compiled plugin only; a component (WIT worlds 1.0.0 and 1.1.0) and
+    /// a mounted server always see none.
+    pub host_task: Option<HostTask>,
+}
+
+/// A task the host runs in a plugin as itself, with no caller ([`CallContext::host_task`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HostTask {
+    /// The erasure sweep (phase 5 section 8.5, D120): `ids` are memory records a forget or an
+    /// erase took away. The plugin redacts what of its own records cites them, and answers
+    /// counts only. Under it the host's record services admit the instance's own `proposal`
+    /// records, whatever their access set, and nothing else.
+    Erasure {
+        /// The erased memory record ids, sorted.
+        ids: Vec<String>,
+    },
 }
 
 /// The call the host is about to ask a person to decide (phase 5 step 6), as

@@ -178,7 +178,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
 - **Detail and merged steps:** [archived 2026-11-23](STATUS.archive-2026-11-phase-5-1.md#phase-5-auth-and-hosted).
 - **Steps** ([plan](phases/5-auth-hosted/spec.md#16-implementation-plan); one line each, so parallel pull requests touch different lines):
-  - 11, the erasure sweep: not started. It needs step 3, and builds its outbox row into the erasure steps step 10 shares between forget and erase.
+  - 11, the erasure sweep: merged 2026-11-29 in [#3226](https://github.com/lushly-dev/afd/pull/3226) ([#3195](https://github.com/lushly-dev/afd/issues/3195)); the choices it made are in the [specification's amendments](phases/5-auth-hosted/spec.md#amendments-from-step-11).
 
   - 12, the exit: not started. It needs every other step.
 - **Build notes:** heavy steps follow the plan's build note. Steps 5 to 12 take `umbel-testkit-idp` from

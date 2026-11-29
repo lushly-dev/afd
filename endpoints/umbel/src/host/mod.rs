@@ -20,7 +20,7 @@ pub use space::SPACE_NOT_FOUND;
 use crate::commands::{self, Builtin};
 use crate::events::{EventsError, ProjectingSink, Projector, RepairReport};
 use crate::middleware;
-use crate::plugins::{self, Catalog, CompiledPlugin, LoadedPlugins, LoadedSkill};
+use crate::plugins::{self, Catalog, CompiledPlugin, ErasureDrain, LoadedPlugins, LoadedSkill};
 use crate::principal::{Authentication, Principal, Transport};
 use crate::store::{Hub, Stores};
 use crate::surfaces;
@@ -538,6 +538,11 @@ impl HostBuilder {
             meaning: &meaning,
         })?);
         meaning.populate_gates(&loaded);
+        let erasure = Arc::new(ErasureDrain::new(
+            loaded.sweepers.clone(),
+            Arc::clone(&stores),
+            self.clock.clone(),
+        ));
         let _ = loaded_cell.set(Arc::clone(&loaded));
         let _ = prompts.set(terminal_prompts(&loaded));
         for command in get_bootstrap_commands(&registry) {
@@ -596,7 +601,7 @@ impl HostBuilder {
             &ledger,
             &builtin_names,
             self.approval_observer,
-            (&stores, &stash),
+            (&stores, &stash, &erasure),
             (&local_gate, &local_marks),
             journal.as_ref(),
             #[cfg(feature = "auth")]
@@ -652,6 +657,7 @@ impl HostBuilder {
             Err(error) => tracing::warn!("{error}"),
             Ok(()) => {}
         }
+        erasure.drain(None, None); // What a crash or a failed sweep left (phase 5 section 8.5).
 
         Ok(Host {
             journal_health: journal.as_ref().map(|journal| journal.health()),
@@ -790,7 +796,7 @@ fn install_middleware(
     ledger: &Arc<plugins::Ledger>,
     builtins: &HashSet<String>,
     observer: Option<ApprovalObserver>,
-    (stores, stash): (&Hub, &Arc<crate::positions::Stash>),
+    (stores, stash, erasure): (&Hub, &Arc<crate::positions::Stash>, &Arc<ErasureDrain>),
     (local_gate, local_marks): (
         &crate::person::LocalGateSlot,
         &Arc<crate::person::LocalMarks>,
@@ -952,6 +958,7 @@ fn install_middleware(
             default_space: workspace.default_space().to_string(),
             stores: Arc::clone(stores),
             stash: Arc::clone(stash),
+            erasure: Arc::clone(erasure),
             #[cfg(feature = "auth")]
             decisions: (workspace.config().auth.mode.is_hosted()
                 || crate::plugins::loader::local_page_served(workspace.config()))

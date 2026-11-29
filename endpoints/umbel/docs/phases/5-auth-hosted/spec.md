@@ -110,6 +110,12 @@
     a host-owned notice in the erased principal's stream (8.4); the library's own assurance, `embedder`, admitted
     only for the operator's person (the owner's 2026-11-09 settlement); the memory plugin's own comparisons through
     equivalents ([Amendments from step 10](#amendments-from-step-10)).
+  - Step 11, the erasure sweep, done 2026-11-29 ([#3195](https://github.com/lushly-dev/afd/issues/3195)): the
+    erasure log in `memory.sqlite3`, written in every transaction that removes a forget's or an erase's rows, with each
+    instance's progress; the host's drain at open, after an erasing call and before each command that reads drafts;
+    the SDK's `CallContext.host_task` and `Plugin::erasure_sweep`, which no surface reaches; the record services bound
+    to the knowledge instance's own `proposal` records under the task; and `knowledge-erasure-sweep`
+    ([Amendments from step 11](#amendments-from-step-11)).
 - **Last verified:** 2026-11-03 against `main` at `e5b4e43c` (phase 4 done), and again for the review. Read in
   `endpoints/umbel`:
   - `src/principal.rs`:
@@ -1749,7 +1755,7 @@ A step that finds a design decision stops and amends this document. Steps changi
 | 8 | Tasks | 12.2. **Done 2026-11-09**, with the follow-ups on the token's grace and on gateway tasks; the choices it made are in [Amendments from step 8](#amendments-from-step-8) | `tasks.rs` (and the unit tests of `src/shared/tasks.rs`, AFD's `server_tasks.rs` for `create_for`) | M |
 | 9 | Usage | 12.1. **Done 2026-11-10**; the choices it made are in [Amendments from step 9](#amendments-from-step-9) | `usage.rs` (and the unit tests of `src/shared/usage.rs`, `src/usage/parse.rs`, `src/usage/recorder.rs` and `src/usage/mod.rs`) | M |
 | 10 | Memory | 8.1, 8.3, 8.4, and the library's assurance (the owner's settlement of 2026-11-09). **Merged 2026-11-13 in [#1180](https://github.com/lushly-dev/afd/pull/1180)** (implemented 2026-11-10); the choices it made are in [Amendments from step 10](#amendments-from-step-10) | `erase.rs`, `editors.rs`, `confirm_preview.rs` (with `tests/hosted_kit/`; and `store-embedded/tests/memory_erase.rs`, `memory_grants.rs`, the schema cases of `phase5_records.rs`, the unit tests of `erase_step`, the plan and `stores.memory_erase`) | M |
-| 11 | Erasure sweep | 8.5 | `host_redaction.rs` | M |
+| 11 | Erasure sweep | 8.5. **Done 2026-11-29** ([#3195](https://github.com/lushly-dev/afd/issues/3195)); the choices it made are in [Amendments from step 11](#amendments-from-step-11) | `host_redaction.rs` (and `store-embedded/tests/it/memory_outbox.rs`, `plugins/knowledge/tests/it/redaction.rs`'s host sweep, the unit tests of `store/src/outbox.rs`) | M |
 | 12 | Exit | The balancer, `hosted_leaks.rs`, `hosted_not_request_path.rs`, `exit_hosted.rs`; the `hosted` job and its `suites.mjs` entry; STATUS.md marks phase 5 done | The three | L |
 
 **Order:**
@@ -2696,6 +2702,118 @@ marked "(review)"; the fifth improvement was settled by the coordinator on 2026-
 | 8.5's seam | Step 11's erasure outbox, "in the same transaction that destroys the keys" | Not built here. The erase and the forget run the same steps after their first transaction (`Erasure` in `store-embedded/src/memory/erase.rs`), so step 11 adds the outbox row once, in step 2's key-destroying transaction, for both | Step 11's |
 | 14: tests | `plugins/memory/tests/erase.rs`, `editors.rs`, `confirm_preview.rs` | The three, end to end with the kit over real sockets (`tests/hosted_kit/`, which includes the host's `tests/support/hosted.rs` by path; the memory crate's dev-dependencies gain the `auth` feature, `umbel-testkit-idp` and the HTTP client crates, all in the lock): one eraser and two; the same person twice through another client; a changed plan and the window passing voiding the request; a request expiring and a plan going stale between the decision and the run; a non-eraser, an eraser without the `erase` scope (the 403), a hidden space against an undeclared one; the library and a terminal (with their codes); mode `none`; (review) another eraser's wrong plan leaving the request, records changed before the run voiding it, an erase without the eraser's own dry run, the check before begin asking alike whether or not the target has records, a first eraser removed from `erasers` within the window; a gateway's person listener; after an erase another reader's recall, list and status byte for byte as before the records were written, the target reading nothing, the keys destroyed and no canary in any file, the notice in the target's stream alone, the journal's kept input; an editor at a terminal, a person who is not one, an editor's agent over MCP whatever sharing allows (answered by the plugin's own check), the owner through equivalents, the library's person, a `*` group; the confirmation on the page with its preview, a decline, another's record before anyone is asked, a legacy record through equivalents, the library's `embedder` assurance for the operator only, a forged CLI context with and without a person-page mark (neither terminal nor verified), a gateway with a phishing-resistant login (a phishable one refused at return) and with a phishable class (nothing served), and the terminal's preview. Also `store-embedded/tests/memory_erase.rs` (dry runs, a request left by another plan and voided by changed records, purges by a write and a sweep), `tests/memory_grants.rs`'s unguarded erase and the host's `editors` rule with no plugin check in front, the unit tests of `erase_step`, the plan and the doctor check, and `tests/schemas/phase5_records.rs`'s `embedder` and `erasure` shapes (examples `provenance-envelope.v3.embedder.json`, `event.v3.erasure.json`). Clocks are manual and every wait is for a state | Each check has a test that fails without it |
 
+## Amendments from step 11
+
+Step 11 built section 8.5. The code: the store traits (`store/src/outbox.rs`: `ErasureNotice`, `MAX_NOTICE_IDS`, and
+the `ErasureOutbox` trait with `erasures_after` and `erasure_swept`, beside `MemoryStore` until store traits version 3
+folds it in, phase 6's step 2); the embedded store (`store-embedded/src/memory/outbox.rs`, and `erase.rs`, `blind.rs`);
+the SDK (`CallContext.host_task`, `HostTask::Erasure`, `Plugin::sweeps_erasures`, `Plugin::sweep_before` and
+`Plugin::erasure_sweep`); the host (`src/plugins/erasure_sweep.rs`, `grants.rs`, `store_services.rs`, `compiled.rs`,
+`loader.rs`, `ledger.rs`, `memory_services.rs`, `src/middleware.rs`, `src/host/mod.rs`); and the knowledge plugin
+(`src/lib.rs`, `src/proposal/mod.rs`, `redact.rs`, `propose.rs`). None changes the trust model: the sweep is the one
+privileged read D120 admits, and each choice below narrows it or makes a refusal more likely. Two independent reviews
+(GPT-6.2 Astra and Claude Opus, both `high`) of the first version found its outbox of per-instance notices open to a
+crash window, a disabled instance and a restore; this is the revised design.
+
+1. **The command is a trait method, not a registered command.** `knowledge-erasure-sweep` is
+   `Plugin::erasure_sweep`, which the host calls itself, as it calls `check_pack` and `check_config`. It is in no
+   manifest and never in the registry, so no surface, batch, pipeline, task or library call of the registry can reach
+   it. `cx.call().command` names it (`<plugin id>-erasure-sweep`). A component and a mounted server never are swept,
+   and always see `host_task: None`.
+2. **Only the knowledge plugin.** The host sweeps the instances of the plugins D120 admits, `knowledge` alone
+   (`SWEEPING_PLUGINS`); a plugin's own `sweeps_erasures` is not enough, so no other plugin can choose itself in to
+   the privileged read or to the erased ids.
+3. **The filter.** There is no new `ReaderFilter` mode. Under `host_task` four record services take a path of their
+   own (`sweep_stores`): `record_get`, `record_list`, `record_put` and `record_forget_history`, for the `proposal` kind
+   alone, in the instance's own namespace (the only one they ever reach), in the call's one space, with the grant held
+   and, for a write, allowed there; reads use the derivation filter, so every proposal of the instance whatever its
+   access set. Every other service is refused `NotGranted`, the lane's `record_read`, `record_find`, `record_match` and
+   `record_put_cited` included, and every service that checks no grant (derivation reads, maintenance, `as_reader`).
+   The one exception is `clock`, which reads no store and which the redaction's times need. A write's envelope is
+   sealed by the host as for any call: its principal and agent are then none, and its trace id is the sweep's.
+4. **An erasure log, with each instance's progress.** Instead of notices addressed to instances, a forget or an erase
+   appends one entry (`erasure_log`: `seq` `AUTOINCREMENT`, `ids` as sorted JSON, at most 1 000 an entry, and `at`) to
+   its space's log in `memory.sqlite3`, and `erasure_swept` keeps each instance's progress, the last entry its sweep
+   committed. Both tables are created on first use, need no schema version change and are not copied by
+   `store-backup`. An instance with no progress (a new one, or one that was disabled or failed to load through an
+   erasure) starts from the beginning, so the store needs no list of instances and none can miss an erasure. Progress
+   never moves back. Entries hold ids and a time, never text, as tombstones do, and are kept as long (a follow-up).
+   A store whose forgets predate the log starts it with every tombstone as its first entry, so those drafts are swept
+   too.
+5. **"In the same transaction that destroys the keys"**, read strictly. The key file commits first (the erasure
+   point) and the memory transaction that removes the rows commits after it. So the entry is written in the
+   transaction that removes the rows, and every such transaction writes one: step 3 of a forget or an erase, the
+   roll-forward and `memory-reindex`. A crash between the two leaves the rows and their markers, and **the read of the
+   log finishes them first** (`erasures_after` rolls forward when an unsettled marker's row still stands), so the
+   entry exists before any sweep looks, with no other writer needed. A roll-forward the lock keeps from running
+   leaves such a row, and the read then answers `Busy`, so the drain fails closed rather than read a log without it. A purge leaves a record a forget already marked to
+   that roll-forward, so it can never overwrite the marker; a purge appends nothing. The entry's `at` is the erasure's,
+   or the latest marker's on a roll-forward.
+6. **A restored copy is swept again.** The rebuild of a restored copy (phase 3 section 5.4) appends every tombstone the
+   copy has, those its rebuild just made included, and a copy has no progress, so every instance sweeps the copy's
+   erasures again: the copy's documents may hold drafts swept after the documents were copied.
+7. **When the host drains.** At open (the end of `seal`), after any call whose ledger records an erasure (the memory
+   services note one when a forget or an erase removed a record), and before a call of a command the plugin names in
+   `sweep_before`: for knowledge, the proposal commands, the batch and `knowledge-verify`, every command that reads or
+   writes drafts, and not `knowledge-search` or the other reads of documents. The drain before a call runs after the
+   space checks and before the person gate, so a refusal never spends a person's decision. One drain runs at a time per
+   instance and space in a process, on a blocking thread. Two processes may sweep one entry at once, which the sweep's
+   idempotence and its compare-and-set saves absorb.
+8. **A failed sweep fails closed, as a busy store.** Progress is recorded only after a sweep answers a success. Before
+   a command in `sweep_before`, a sweep that fails refuses the call with `STORE_BUSY`, retryable, in a busy store's own
+   words, so a caller who may read the space but not the erased record learns of no erasure; the next call tries again.
+   A failure after an erasing call or at open is logged only. A panic in the sweep is caught and counts as a failure.
+9. **A draft stored as its source is forgotten.** A drafted proposal's sources are checked before it is stored; a
+   forget between that check and the insert could be swept, and its progress recorded, before the insert commits. So
+   once a drafted proposal is stored, the plugin reads its memory sources again and, if one is gone, redacts it at once
+   and answers `PROPOSAL_DRAFT_MISMATCH` (`source-erased`). A forget after that read finds the draft stored when its
+   sweep runs.
+10. **What the host keeps.** The sweep answers `scanned`, `redacted`, `withdrawn` and `forgotten`. The host keeps a typed
+    receipt of those four and logs (`umbel::erasure`) that receipt with the space and the instance, and on a failure
+    the failure's code only if it is an upper-case code, else `PLUGIN_FAILURE`: never an id or anything the plugin
+    wrote. Since the sweep is not a registry call it has no journal entry and no event: the journal's sink projects
+    every entry into the event stream, which is for calls. The redacted proposals' revisions are in the change log, as
+    any write's are, and the drain releases the ledger record the sweep's writes leave.
+11. **What the knowledge plugin's sweep does.** It is phase 4's 9.1 redaction, `redact.rs`'s `erase`, unchanged:
+    every draft of the instance that was not applied and cites an erased id is redacted, a pending one withdrawn by its
+    drafter with `source-erased` (only an attested drafter's proposal cites memory, so the withdrawal is valid against
+    `proposal.v3.json`), and the change log forgets its earlier hashes. There is no proposer or drafter check and no
+    check against the memory store, since the host attests the erasure. Then the host checkpoints the space's document
+    store with no lock wait, as a redacting batch does. A drafter's own `erased` notice now usually finds the draft
+    redacted already (three of the knowledge plugin's tests and two of `umbel-first-party`'s, the phase 4 exit's
+    included, now say so; each still holds the draft withdrawn and redacted, and no text left).
+12. **The follow-ups that named step 11.** The batch item trace ids (2026-11-08), the trace ids' call counter
+    (2026-11-10) and `sources-sync`'s three shared signals (2026-11-08) concern the hosted leak tests, not the erasure
+    sweep. Their owner becomes step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)), in the follow-up
+    rows below.
+
+**Tests.** `tests/it/host_redaction.rs`, with the fixture `tests/support/sweeper.rs` and the memory probe:
+- a forget is swept once, with the ids, and the sweep redacts another principal's private draft;
+- under the task, memory, documents, another kind and the lane's reads are refused, and every proposal is listed;
+- the sweep is no registered command, a call by its name reaches nothing, and a command never carries the task;
+- a failed sweep refuses the next draft read with `STORE_BUSY`, naming no erasure, is swept again, and is recorded
+  once; a command not in `sweep_before` is served meanwhile;
+- an entry a host whose sweep kept failing left is swept when the next host opens;
+- an instance disabled through a forget sweeps it when enabled again;
+- a plugin that is not knowledge, though it asks to sweep, is never given anything.
+
+`tests/it_logs/erasure_log.rs` covers the log, which holds the counts and the failure's code, and never the erased id
+or the plugin's words.
+
+`store-embedded/tests/it/memory_outbox.rs` covers:
+- an entry for a forget and an erase;
+- progress per instance, which never moves back, and an instance never seen that sees everything;
+- a purge appending nothing;
+- no file for a store with no memory;
+- exactly once across a crash at `forget-2` to `forget-4`, read with no writer between;
+- a store whose forgets predate the log, which starts it with every tombstone, once;
+- a restored copy logging every tombstone.
+
+`plugins/knowledge/tests/it/redaction.rs`'s `the_host_sweeps_a_draft_whose_source_was_forgotten_before_it_is_read`
+covers a verified draft whose source another process forgot: it is redacted and withdrawn before
+`knowledge-proposal-show` answers, its canary is out of the store's files, the journal and the events, and a second read
+changes nothing.
+
 ## Amendments from #1771: indexed event reads
 
 Made in the pull request for [#1771](https://github.com/lushly-dev/afd/issues/1771), recorded as
@@ -2798,3 +2916,9 @@ direct call but not for two paths.
 | 2026-11-10 | `first-party/tests/hosted_not_request_path.rs` (12.3) and exit point 7 (each call and poll has one usage event; bo's `usage-list` shows only his) are step 12's; step 9's `tests/usage.rs` holds both on the host's own surfaces (step 9) | Step 12 |
 | 2026-11-10 | Phase 6 moves `UsageStore` into `umbel_store::state` with the other host-state traits, and its PostgreSQL form seals every field but the time (phase 6 section 5.3); the trait's five methods (append with drops and purge, a task's creation, a page, the drop count, purge) are step 9's | Phase 6, step 2 |
 | 2026-11-26 | A sealed `event-list` or `event-ack` now takes time that grows with how many events the caller cannot read lie between its position and its nearest readable one, to about one 256-event block (D209, [Amendments from #1771](#amendments-from-1771-indexed-event-reads)); before, it grew with the stream's length. A timing channel, not a result difference, like the prefix walk's above. Bound it (for example a per-reader cache of readable positions, which would also bound `space-list`'s count) if step 12's hosted leak tests can measure it | Phase 5 owning agent, with step 12 |
+| 2026-11-29 | The 2026-11-08 row "AFD's `batch` gives each item the trace id …", owned "before phase 5's leak sweep (step 11)": the leak sweep is step 12's hosted leak tests, not 8.5's erasure sweep, which shows no trace id (step 11) | Step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)), with the AFD owner |
+| 2026-11-29 | The 2026-11-10 row "AFD's trace ids (`<prefix>-<nanoseconds>-<counter>`) carry a per-process call counter …": likewise step 12's, not the erasure sweep's (step 11) | Step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)), with the AFD owner |
+| 2026-11-29 | The 2026-11-08 row "Three `sources-sync` signals a sealed caller still shares …", owned by step 11: whether they need readable-only forms is a question for the hosted leak tests, which step 12 writes; the erasure sweep does not touch `sources-sync` (step 11) | Step 12 ([#3196](https://github.com/lushly-dev/afd/issues/3196)) |
+| 2026-11-29 | The erasure log keeps its entries, ids and a time, as long as the tombstones; each sweeping instance new to a space sweeps it from the start, which takes longer as it grows. Decide whether entries every configured instance has swept are trimmed, which would need a new instance to be swept from the tombstones instead (step 11) | Phase 5 owning agent |
+| 2026-11-29 | A space's archive (phase 6) carries no erasure log; a restore relies on the rebuild appending every tombstone (step 11, amendment 6). Keep that, or carry the log and the progress in the archive (step 11) | Phase 6, step 6 (archives) |
+| 2026-11-29 | The erasure log's trait, `ErasureOutbox` (`store/src/outbox.rs`), sits beside `MemoryStore` so that `store/src/memory.rs` stays within its size ceiling; store traits version 3 folds its two methods into the memory store, and its suite version 3 holds a backend to them, the roll-forward before a read included (step 11) | Phase 6, step 2 |

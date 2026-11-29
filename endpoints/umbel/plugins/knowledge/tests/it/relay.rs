@@ -1431,9 +1431,12 @@ async fn a_drafts_rechecks_at_the_run_refuse_what_changed_after_the_decision() {
         refused(&run(&client, &ids[1], &states[1]).await),
         "PROPOSAL_ACCESS_WIDENED"
     );
-    for id in &ids {
-        assert_eq!(stored(r.dir(), "main", id).body["state"], "pending");
-    }
+    // Nothing applied: the second draft stays pending, and the first, whose source was forgotten,
+    // the host has swept (phase 5 section 8.5): withdrawn and redacted.
+    assert_eq!(stored(r.dir(), "main", &ids[1]).body["state"], "pending");
+    let first = stored(r.dir(), "main", &ids[0]).body;
+    assert_eq!(first["state"], "withdrawn");
+    assert_eq!(first["redacted"]["reason"], "source-erased");
 }
 
 #[tokio::test]

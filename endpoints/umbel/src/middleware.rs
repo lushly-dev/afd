@@ -342,6 +342,9 @@ pub(crate) struct GateContext {
     pub(crate) stores: crate::store::Hub,
     /// Where a sealed result's host metadata waits for the journal.
     pub(crate) stash: Arc<crate::positions::Stash>,
+    /// The erasure log's drain (phase 5 section 8.5): before a command that reads drafts, and
+    /// after a call that erased memory, in the call's spaces.
+    pub(crate) erasure: Arc<crate::plugins::ErasureDrain>,
     /// The shared stores a person-decided call is checked and spent against (phase 5 section
     /// 7.2, step 5); `None` in mode `none` without the local page, and without the `auth`
     /// feature, where nothing is decided on the person page.
@@ -428,6 +431,15 @@ pub(crate) fn plugin_gate(
                 let trace = context.trace_id.clone().unwrap_or_default();
                 // The mark of a call the local arm admitted, held for its handler while it runs.
                 let mut held_mark = None;
+                // Before a command that reads drafts, what another call or process erased is swept
+                // (phase 5 section 8.5), after the space checks and before a person's decision is
+                // spent; a sweep that fails refuses the call, retryably, as a busy store.
+                if gate.erasure.sweeps_before(&entry.instance, &name) {
+                    let drained = drain(&gate.erasure, Some(entry.instance.clone()), &spaces).await;
+                    if drained.failed > 0 {
+                        return failure(sweep_pending());
+                    }
+                }
                 if entry.require_human {
                     match person_gate(
                         &entry,
@@ -448,6 +460,11 @@ pub(crate) fn plugin_gate(
                 // Whatever the handler did not take goes with the call.
                 drop(held_mark);
                 let record = gate.ledger.take(&trace);
+                // After a forget or an erase, every instance that sweeps does so now; one that
+                // fails is swept again before its next call.
+                if record.erased {
+                    drain(&gate.erasure, None, &spaces).await;
+                }
                 sanitize(&mut result, &entry, &spaces, record);
                 if caller.seals_positions() {
                     present_sealed(&mut result, &gate, &caller);
@@ -456,6 +473,33 @@ pub(crate) fn plugin_gate(
             })
         },
     )
+}
+
+/// The refusal while the erasure sweep before a call has not finished (phase 5 section 8.5):
+/// `STORE_BUSY`, retryable, in the busy store's own words, so a caller who may read the space but
+/// not an erased record learns of no erasure.
+fn sweep_pending() -> CommandError {
+    CommandError::new(crate::store::codes::STORE_BUSY, "busy: the store is busy")
+        .with_suggestion(
+            "Another process holds the store or the index writer; run the command again shortly.",
+        )
+        .with_retryable(true)
+}
+
+/// The erasure drain on a blocking thread, since it reads the log and runs plugin code.
+async fn drain(
+    erasure: &Arc<crate::plugins::ErasureDrain>,
+    instance: Option<String>,
+    spaces: &[String],
+) -> crate::plugins::Drained {
+    let erasure = Arc::clone(erasure);
+    let spaces = spaces.to_vec();
+    tokio::task::spawn_blocking(move || erasure.drain(instance.as_deref(), Some(&spaces)))
+        .await
+        .unwrap_or(crate::plugins::Drained {
+            swept: 0,
+            failed: 1,
+        })
 }
 
 /// The `require-human` gate (phase 2 section 3.4; phase 5 sections 7.1 and 7.2, step 5): on each

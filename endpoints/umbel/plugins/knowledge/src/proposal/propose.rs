@@ -542,7 +542,7 @@ pub(crate) fn submit(
         Parts {
             origin,
             target,
-            session: submission.run,
+            session: submission.run.clone(),
             confidence: submission.confidence,
             doc: proposal.change.doc.clone(),
             content_hash: Some(record_hash),
@@ -560,6 +560,16 @@ pub(crate) fn submit(
         }
         Err(error) => return Err(host(&error)),
     };
+    // A source forgotten between the check above and this insert may have been swept already
+    // (phase 5 section 8.5): check again now the draft is stored, and redact it if one is gone.
+    // A forget after this check finds the draft in the store when its sweep runs.
+    // An error reading them counts as gone: a redaction only removes text.
+    if drafted.is_some()
+        && super::redact::source_gone(caller, &proposal.memory_sources()).unwrap_or(true)
+    {
+        super::redact::redact_stored(caller, &id)?;
+        return Err(super::sources::mismatch("source-erased"));
+    }
     let rev = caller
         .cx
         .doc_position(&caller.space, meta.rev)

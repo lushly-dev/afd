@@ -16,6 +16,7 @@ mod component;
 mod config;
 mod content;
 mod doctor;
+mod erasure_sweep;
 mod error;
 mod files;
 mod grants;
@@ -48,6 +49,7 @@ pub(crate) use doctor::{
     checks as doctor_checks, config_checks_check, first_class_check, loaded_check,
     pack_checks_check, pipelines_check,
 };
+pub(crate) use erasure_sweep::{Drained, ErasureDrain, ErasureSweeper};
 pub use error::{PluginError, codes};
 pub use files::{AssetFiles, DirFiles, PluginFiles};
 #[cfg(feature = "auth")]

@@ -57,6 +57,7 @@ mod first_class_plugins;
 mod grants;
 #[cfg(all(feature = "component", feature = "mounted", feature = "cli"))]
 mod hello_three_ways;
+mod host_redaction;
 mod hybrid_surface;
 mod journal_digest;
 mod journal_events;

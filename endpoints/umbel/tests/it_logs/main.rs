@@ -17,6 +17,7 @@ mod auth_tokens;
 mod call_metrics;
 #[cfg(feature = "component")]
 mod component_limits;
+mod erasure_log;
 mod gateway_mode;
 #[cfg(feature = "component")]
 mod plugin_component;

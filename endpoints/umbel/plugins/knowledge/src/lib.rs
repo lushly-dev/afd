@@ -108,4 +108,31 @@ impl Plugin for Knowledge {
             )),
         }
     }
+
+    /// The knowledge plugin's drafts cite memory records (phase 4 section 9.1), so the host
+    /// sweeps them when one is erased (phase 5 section 8.5).
+    fn sweeps_erasures(&self) -> bool {
+        true
+    }
+
+    /// Every command that reads or writes drafts: the proposal commands, and the batch.
+    fn sweep_before(&self, command: &str) -> bool {
+        command.starts_with("knowledge-proposal-")
+            || matches!(
+                command,
+                "knowledge-propose"
+                    | "knowledge-propose-batch"
+                    | "knowledge-withdraw"
+                    | "knowledge-approve"
+                    | "knowledge-auto-approve"
+                    | "knowledge-reject"
+                    | "knowledge-rejection-preview"
+                    | "knowledge-verify"
+            )
+    }
+
+    /// `knowledge-erasure-sweep`, the host's alone: no surface serves it.
+    fn erasure_sweep(&self, cx: &mut Cx) -> Outcome {
+        proposal::erasure_sweep(cx)
+    }
 }

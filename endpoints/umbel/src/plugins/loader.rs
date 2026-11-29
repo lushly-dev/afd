@@ -212,6 +212,8 @@ pub(crate) struct LoadedPlugins {
     /// Every loaded compiled instance, whose own configuration check the doctor's
     /// `plugins.config_checks` runs, in instance order.
     pub config_checks: Vec<ConfigCheck>,
+    /// Every loaded compiled instance that sweeps erasures (phase 5 section 8.5).
+    pub sweepers: Vec<super::ErasureSweeper>,
 }
 
 impl LoadedPlugins {
@@ -320,6 +322,8 @@ struct Prepared {
     pack_checks: Vec<PackCheck>,
     /// A compiled instance's configuration check, for the doctor.
     config_check: Option<ConfigCheck>,
+    /// A compiled instance that sweeps erasures (phase 5 section 8.5).
+    sweeper: Option<super::ErasureSweeper>,
 }
 
 /// One instance in `plugins.enabled` order: failed, or prepared and waiting for its pipelines.
@@ -465,6 +469,7 @@ pub(crate) fn load(inputs: &Inputs<'_>) -> Result<LoadedPlugins, PluginError> {
         loaded.skills.extend(prepared.skills);
         loaded.pack_checks.extend(prepared.pack_checks);
         loaded.config_checks.extend(prepared.config_check);
+        loaded.sweepers.extend(prepared.sweeper);
         loaded.instances.push(prepared.report);
     }
     Ok(loaded)
@@ -950,6 +955,7 @@ fn prepare(
             skills,
             pack_checks: Vec::new(),
             config_check: None,
+            sweeper: None,
         });
     }
 
@@ -1029,6 +1035,10 @@ fn prepare(
             .flatten()
             .map(|space| space.as_str().to_owned()),
     });
+    let names: Vec<String> = manifest.commands.iter().map(|c| c.name.clone()).collect();
+    let who = (instance.id.as_str(), manifest.plugin.id.as_str());
+    let sweeper =
+        super::ErasureSweeper::of(who, resolved.compiled.as_ref(), &services, &spaces, &names);
     let implementations = match &resolved.compiled {
         Some(plugin) => plugin.commands(services)?,
         #[cfg(feature = "component")]
@@ -1143,6 +1153,7 @@ fn prepare(
         skills,
         pack_checks,
         config_check,
+        sweeper,
     })
 }
 

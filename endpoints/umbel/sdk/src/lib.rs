@@ -54,7 +54,7 @@ pub mod build;
 
 pub use assets::Asset;
 pub use cx::{
-    CallContext, Cx, HostError, Level, PersonCheck, PersonDecision, PipelineAttestation,
+    CallContext, Cx, HostError, HostTask, Level, PersonCheck, PersonDecision, PipelineAttestation,
     WalCheckpoint,
 };
 pub use legacy::HostServices;
@@ -128,5 +128,41 @@ pub trait Plugin: Send + Sync + 'static {
     fn check_config(&self, cx: &mut Cx) -> Option<Outcome> {
         let _ = cx;
         None
+    }
+
+    /// Whether the plugin sweeps erasures (phase 5 section 8.5): `true` asks the host to call
+    /// [`Plugin::erasure_sweep`] for each instance with what each space's erasure log holds that
+    /// it has not swept. The host honours it only for the plugins D120 admits (the knowledge
+    /// plugin). `false`, the default, for a plugin that keeps no record citing a memory record.
+    fn sweeps_erasures(&self) -> bool {
+        false
+    }
+
+    /// Whether the host sweeps before `command` runs (phase 5 section 8.5): `true` for each
+    /// command that reads the records the sweep redacts, so it never sees one whose source is
+    /// gone. The default answers `false`.
+    fn sweep_before(&self, command: &str) -> bool {
+        let _ = command;
+        false
+    }
+
+    /// The erasure sweep, which only the host calls, as itself (phase 5 section 8.5, D120): in
+    /// `cx.call().space`, redact each of the instance's own records that cites one of the ids
+    /// [`CallContext::host_task`] names ([`HostTask::Erasure`]), idempotently, and answer the
+    /// counts `scanned`, `redacted`, `withdrawn` and `forgotten`, which are all the host keeps.
+    /// The host records the instance's progress only after a success, so a failure is swept
+    /// again. `cx.call().command` is the sweep's name (`knowledge-erasure-sweep` for the
+    /// knowledge plugin), which no surface serves.
+    ///
+    /// Under it the record services admit only the instance's own `proposal` records, whatever
+    /// their access set; every other service answers `NotGranted`. A compiled plugin only, as
+    /// [`Plugin::check_pack`] is. The default answers a failure.
+    fn erasure_sweep(&self, cx: &mut Cx) -> Outcome {
+        let _ = cx;
+        failure(
+            "PLUGIN_ERASURE_SWEEP_UNSUPPORTED",
+            "this plugin does not sweep erasures",
+            "Only a plugin whose sweeps_erasures answers true is swept.",
+        )
     }
 }
