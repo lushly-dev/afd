@@ -64,6 +64,17 @@ until it is resolved.
 | `lane-stopped` | Read the end of the event's `logPath` (`lane.log` in the lane's state directory when `lane-start` started it), then `lane-start` and `event-resolve` it. No `logPath`: the launcher did not pass `--log`, so read wherever it sent the output |
 | `queue-empty` | Run `triage-issues`; if a cell can start, start it and then `event-resolve` this; otherwise leave it open (resolving it with nothing to start makes the lane say it again) and finish or wait for a reset |
 
+## The webhook wake
+
+The owner's setup on the lane host, once (an agent creates neither the task nor the secret):
+
+1. Make a secret of at least 16 characters, such as `openssl rand -hex 32`.
+2. Create a T3 Code scheduled task in the AFD project on the lane host: trigger `{type: "webhook"}`, bound to one thread with a fresh session per run (each wake then has the same `session` and renews one lease), with `signature {header: "x-factory-signature", encoding: "hex", prefix: "sha256=", secret}` and `dedupe {replayKey: "{{body.eventId}}"}` (a template; a bare `body.eventId` is literal text, one key for every event, so every event after the first would be dropped) and no `coalesceKey` (it could fold an event into a session that has already read `lane-status`, and no one would see it). Prompt: "You are the AFD fleet foreman, woken by a lane event. Run `run-fleet` from the primary checkout: read `lane-status`, take the lane with a `lane-wait` of `timeout_ms` 0 before anything else, and act only on events still open. End with `foreman-handoff`." T3 Connect returns the `webhookUrl` once, on creation.
+3. Write `{"url": "<webhookUrl>", "secret": "<secret>"}` to `webhook.json` in the lane's state directory (`<state>` under [Host notes](#host-notes)), readable by its owner only (`chmod 600`).
+4. `factory call dial-set '{"key": "foreman.webhook", "value": true}'`. `lane-status`'s `webhook` should show `enabled` and `configured`; the next lane event shows `lastPostedAt` and starts a session. Record that run in `STATUS.md` as the proof.
+
+`dial-set foreman.webhook false` returns to the `lane-wait` fallback; the events stay open either way.
+
 ## Plans
 
 `cell-register` assigns a plan whose provider `cells.providers` admits (by default Claude's and

@@ -28,6 +28,7 @@ from botcore_factory.fixture_parts import (
     FixturePlans,
     FixtureProcesses,
     FixtureValidationLock,
+    FixtureWebhook,
 )
 from botcore_factory.state import StateStore
 from botcore_factory.world import World, WorldError
@@ -58,6 +59,7 @@ WORLD_KEYS = frozenset(
         "branchSlotFiles",  # A branch's own slot files, over slotFiles, by branch.
         "requiredChecks",
         "outcomes",
+        "webhookPosts",  # What the lane posted to the foreman's webhook (FixtureWebhook).
         "main",
         "prs",
         "mergeQueue",  # required, and outcomes by branch: what the queue does with each.
@@ -236,6 +238,7 @@ class FixtureWorld:
             plans=FixturePlans(self),
             processes=FixtureProcesses(self),
             validation_lock=FixtureValidationLock(self),
+            webhook=FixtureWebhook(self),
         )
 
     def issue_data(self, number: int) -> dict[str, Any]:

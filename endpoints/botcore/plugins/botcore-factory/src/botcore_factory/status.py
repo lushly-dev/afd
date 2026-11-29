@@ -10,7 +10,7 @@ from __future__ import annotations
 import difflib
 from typing import Any
 
-from botcore_factory import dials, foreman
+from botcore_factory import dials, foreman, wake
 from botcore_factory.cells import (
     cell_plans,
     choose_plan,
@@ -158,6 +158,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "hostLock": world.validation_lock.status() if world.validation_lock is not None else None,
         "foreman": lane.get("foreman"),
         "foremanHeld": foreman.live(lane.get("foreman"), world.clock.now()),
+        "webhook": wake.summary(factory, state),
         "draining": bool(lane.get("draining")),
         "slots": {
             "total": dials.value(state["dials"], "lane.slots"),

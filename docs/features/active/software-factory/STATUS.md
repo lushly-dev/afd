@@ -782,7 +782,7 @@ conflict when two branches change adjacent lines.
 
 - The `factory` and `factory-cell` command lines and `run-fleet`: merged in #1310.
 
-- The webhook wake: not done.
+- The webhook wake (#3277): built, not yet proven live. With the `foreman.webhook` dial on, the lane posts each open event after every step to the T3 Code webhook in `webhook.json`, in the lane's state directory and never in the repository. The post is signed with HMAC-SHA256 in `X-Factory-Signature` and carries a compact body (no details or log paths). It is retried with backoff while the event is open, and `lane-status` reports it as `webhook`. `run-fleet` states the switch: with the dial off (the default), the `lane-wait` fallback stays. A woken session reads `lane-status`, takes the lane with a zero-timeout `lane-wait` before acting (stopping on `FOREMAN_BUSY` or `FOREMAN_STALE`) and ends with `foreman-handoff`. Evidence: the plugin's `test_wake.py` against the fixture world, including the lane loop. No scenario job runs the lane loop with a webhook, so none gained a step. Not done: the live proof. The owner creates the T3 webhook task and the secret on the lane host ([runbook](../../../../.claude/skills/run-fleet/references/runbook.md#the-webhook-wake)) and records the first woken session here. Follow-up, if wanted: re-posting an event that was posted but never answered; the next event's wake reads it today.
 
 - Experience review (`pr-preview` and the before-and-after screens): not done.
 

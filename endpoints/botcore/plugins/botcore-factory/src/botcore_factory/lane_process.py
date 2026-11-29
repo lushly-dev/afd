@@ -29,6 +29,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from botcore_factory import wake
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
 from botcore_factory.lane_base import AT_THE_FRONT
@@ -36,6 +37,7 @@ from botcore_factory.lock import HostLock, LaneLocked
 from botcore_factory.records import make
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call
 from botcore_factory.state import StateLocked
+from botcore_factory.status import compact_status
 from botcore_factory.world import LANE_HOST_VARIABLE, WorldError, nvmrc_version
 
 POLL_SECONDS = 5.0
@@ -399,6 +401,20 @@ def started_by_parent(factory: Factory, state: dict[str, Any], holder: dict[str,
     )
 
 
+def post_events(factory: Factory) -> list[str]:
+    """After a step, outside the state lock: post open events to the foreman's webhook
+    (``wake``). Nothing the webhook does stops the lane: an unexpected failure is written to
+    the lane's output by kind only, since its message could carry the webhook's URL."""
+    try:
+        lines = wake.deliver(factory, lambda: compact_status(factory))
+    except Exception as exc:  # noqa: BLE001 - the lane outlives any webhook trouble
+        lines = [f"webhook delivery failed: {type(exc).__name__}"]
+    for line in lines:
+        if line.startswith("webhook failed") or line.startswith("webhook delivery"):
+            sys.stderr.write(f"botcore-factory lane: {line}\n")
+    return lines
+
+
 def run_loop(
     factory: Factory,
     *,
@@ -448,6 +464,7 @@ def run_loop(
             sleep(poll)  # A command is writing the state: the next step reads it.
             continue
         count += 1
+        post_events(factory)
         state = factory.store.read()
         lane = state["lane"]
         busy = any(e.get("state") == "validating" for e in state["queue"]) or bool(

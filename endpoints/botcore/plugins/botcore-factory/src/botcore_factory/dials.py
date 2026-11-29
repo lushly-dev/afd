@@ -101,6 +101,13 @@ DIALS: dict[str, Dial] = {
             240,
             "How long a silent foreman keeps the lane from another session",
         ),
+        Dial(
+            "foreman.webhook",
+            False,
+            "bool",
+            trades="Waking a fresh foreman session per event through the T3 Code webhook in "
+            "the lane's webhook.json, against the foreman's own background lane-wait",
+        ),
         _int("cells.maxEjections", 3, 1, 10, "Repair attempts before a branch is parked"),
         Dial("experience.hold", False, "bool", trades="Merging UI changes at once or seeing them"),
         Dial("lane.autostart", True, "bool", trades="Restarting the lane with the host"),

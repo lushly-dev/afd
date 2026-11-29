@@ -51,6 +51,26 @@ foreman still runs, pass its session (from the factory host's `lane_status`) ins
 
 A cell, done and reviewed, calls `lane_enqueue(worktree)` once and ends its turn.
 
+## The webhook wake
+
+With the `foreman.webhook` dial on (off by default), the lane posts each open event, at least
+once (deduplicated by `eventId`), to a T3 Code scheduled task's webhook, which starts a fresh
+foreman session for it, so no foreman waits. The URL and secret are in `webhook.json` (`{"url",
+"secret"}`, readable by its owner only) in the lane's state directory, never in the repository.
+The body is `{kind: "factory-lane-event", eventId, repository, host, event {id, type, branch?,
+reason?, needsOwner?, at?}, openEvents, status {queueLength, held, canStartCell?, nextIssue?,
+waitingOnOwner?, unavailable?}}`, signed `X-Factory-Signature: sha256=<hex>` (HMAC-SHA256 of the
+body), with the type in `X-Factory-Event`; details stay in `lane_status`. Set the task's
+`dedupe.replayKey` to the template `{{body.eventId}}` (a bare path is literal text, which would
+drop every later event) and no `coalesceKey`, which could fold an event into a session that has
+already read `lane_status`. A failed post is tried again (30 s, doubling, up to 30 min) while
+the event is open; posting answers nothing, so `lane_wait` still gets every event, and a failing
+webhook stops nothing (`lane_status.webhook.failing`). A woken session reads `lane_status`, then
+takes the lane with `lane_wait(consumer="foreman", timeout_ms=0, session)` before any other call
+(a wake is recorded when it hands over events), stops without acting on `FOREMAN_BUSY` or
+`FOREMAN_STALE`, acts only on open events, and ends its turn with `foreman_handoff(session)`
+unless it left a `lane_wait`.
+
 ## Events
 
 `ejected` (`reason`: `conflict`, `entry-invalid`, `final-failed`, `push-failed`, `pr-failed`,
@@ -208,7 +228,9 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   `paused`, `pauseReason`, `waitingOnHostLock` (deterministic holder or head waiter summary when
   another lane owns or leads the shared host validation lock), `hostLock {version, owner,
   waiters[]}`, `foreman {session, since, until}` (on `factory-cell`, `{held, until}` only),
-  `foremanHeld` (whether that lease is live), `draining`, `slots {total, busy}`, `queue[]`,
+  `foremanHeld` (whether that lease is live), `webhook {enabled, configured, pending, failing[],
+  problem?, lastPostedAt?, lastError?, lastErrorAt?}` (the webhook wake; never its URL or
+  secret), `draining`, `slots {total, busy}`, `queue[]`,
   `held[]`,
   `cells[] {branch, issue, issues, relatedBecause?, state, plan, route, ejections, excused,
   countedEjections, lastEjection, testChanges?}`, `openEvents[]`,
