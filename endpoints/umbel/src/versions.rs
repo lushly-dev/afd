@@ -95,6 +95,17 @@ pub(crate) const STORE_BACKUP_VERSION: u32 = 1;
 /// `workspace-restore` reads (D214).
 pub(crate) const WORKSPACE_BACKUP_VERSION: u32 = 1;
 
+// Phase 6 (specification section 2, step 1): shapes added before anything writes them.
+
+/// A space archive's manifest and its item lines, version 1 (`schemas/space-archive.v1.json`,
+/// `schemas/archive-item.v1.json`, phase 6 sections 2.2 and 6.1, D143).
+pub const ARCHIVE_VERSION: u32 = 1;
+/// The move record, version 1 (`schemas/store-move.v1.json`, phase 6 sections 2.3 and 6.3, D144).
+pub const MOVE_VERSION: u32 = 1;
+/// The certification report, version 1 (`schemas/certification.v1.json`, phase 6 sections 2.4
+/// and 3.4, D134, D141).
+pub const CERTIFICATION_VERSION: u32 = 1;
+
 /// Every schema-versioned shape the host reads or writes, as the stem of its schema files
 /// (`schemas/<stem>.v<version>.json`) and the versions a deployment reads side by side. Each
 /// pair gives `architecture.json` one surface per version, `<stem>-<version>` (D213). A new
@@ -125,6 +136,10 @@ pub const SCHEMA_SURFACES: &[(&str, &[u32])] = &[
     ("record-eval-report", &[RECORD_EVAL_REPORT_VERSION]),
     ("store-backup", &[STORE_BACKUP_VERSION]),
     ("workspace-backup", &[WORKSPACE_BACKUP_VERSION]),
+    ("space-archive", &[ARCHIVE_VERSION]),
+    ("archive-item", &[ARCHIVE_VERSION]),
+    ("store-move", &[MOVE_VERSION]),
+    ("certification", &[CERTIFICATION_VERSION]),
 ];
 
 /// Schema files in `schemas/` that are not the host's surfaces, with the reason. Every other file

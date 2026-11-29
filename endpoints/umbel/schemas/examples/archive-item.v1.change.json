@@ -1,0 +1,9 @@
+{
+	"kind": "change",
+	"rev": 7,
+	"change": "put",
+	"target": "guides/getting-started",
+	"contentHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	"traceId": "trc-1",
+	"at": "2026-11-09T09:59:00.000Z"
+}

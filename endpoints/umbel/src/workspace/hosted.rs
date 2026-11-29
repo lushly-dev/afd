@@ -2002,7 +2002,7 @@ pub(super) fn split_authority(authority: &str) -> Option<(&str, Option<&str>)> {
 
 /// A file path read by the host (a certificate, a key, a CA, the gateway's JWKS): absolute, or
 /// relative to the workspace and outside `state/`, which the host owns; no `..` segment.
-fn check_file_path(path: &str) -> Result<(), String> {
+pub(super) fn check_file_path(path: &str) -> Result<(), String> {
     if path.is_empty()
         || path.chars().count() > MAX_PATH_CHARS
         || path.chars().any(char::is_control)
@@ -2026,7 +2026,7 @@ fn check_file_path(path: &str) -> Result<(), String> {
 }
 
 /// An `*_env` key (2.2, 10.4): the name of a variable, never a value.
-fn check_env_key(name: &str, key: &str) -> Result<(), WorkspaceError> {
+pub(super) fn check_env_key(name: &str, key: &str) -> Result<(), WorkspaceError> {
     if is_env_name(name) {
         Ok(())
     } else {

@@ -34,6 +34,7 @@ mod config_v5;
 mod config_v6;
 mod config_v7;
 mod config_v8;
+mod config_v9;
 mod confirm_binding;
 mod confirmations;
 mod context_hook;

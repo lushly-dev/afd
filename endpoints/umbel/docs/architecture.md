@@ -700,8 +700,9 @@ material, from loosest to strongest:
   manifest version 5, envelope version 3 with event version 3, memory record
   version 2 and proposal record version 3, cursor version 1, locator version 2,
   the task record, the usage event and the person decision; phase 6
-  adds workspace configuration version 6, the space archive, the
-  move record and the certification report, with store traits version 3.
+  adds workspace configuration version 6 (version 9 under D170, amended
+  2026-11-29), the space archive, the move record and the certification
+  report, with store traits version 3.
 - **Repository placement.** Umbel lives in `endpoints/umbel/`, following
   Botcore's layout: the host runtime, plugin SDK, first-party plugins and
   binary are endpoint units, beside these documents. An engine with no AFD

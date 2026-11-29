@@ -1,0 +1,18 @@
+{
+	"kind": "document",
+	"id": "guides/getting-started",
+	"rev": 7,
+	"bytes": "IyBHZXR0aW5nIHN0YXJ0ZWQK",
+	"metadata": {
+		"collection": "guides",
+		"path": "getting-started.md",
+		"type": "document",
+		"title": "Getting started"
+	},
+	"envelope": {
+		"version": 3
+	},
+	"access": ["space"],
+	"sensitivity": "internal",
+	"flags": []
+}

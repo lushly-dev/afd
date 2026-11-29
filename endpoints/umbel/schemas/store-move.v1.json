@@ -1,0 +1,238 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/umbel/schemas/store-move.v1.json",
+	"title": "Umbel move record, version 1",
+	"description": "The record of one store-move (D144, the phase 6 specification sections 2.3 and 6.3): a space moved from one backend to another, kept in the target from copying on and named by the source's freeze and retired marks. state is copying, verified, switched, retired or aborted; a record whose mac does not verify is STORE_CORRUPT. Phase 6 step 1 adds the shape; nothing writes it yet.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"version",
+		"id",
+		"space",
+		"from",
+		"to",
+		"digest",
+		"heads",
+		"state",
+		"frozenAt",
+		"copiedAt",
+		"switchedAt",
+		"retiredAt",
+		"mac"
+	],
+	"properties": {
+		"version": {
+			"const": 1
+		},
+		"id": {
+			"type": "string",
+			"pattern": "^mv-[A-Za-z0-9_-]{1,64}$"
+		},
+		"space": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$"
+		},
+		"from": {
+			"$ref": "#/$defs/end"
+		},
+		"to": {
+			"$ref": "#/$defs/end"
+		},
+		"digest": {
+			"description": "Section 6.1's content digest, equal across backends whatever their seals, which a move is checked with (6.3).",
+			"type": "string",
+			"pattern": "^sha256:[0-9a-f]{64}$"
+		},
+		"heads": {
+			"description": "The head revision of the documents store and of the memory store; 0 for an empty store.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["documents", "memory"],
+			"properties": {
+				"documents": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"memory": {
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		},
+		"state": {
+			"enum": ["copying", "verified", "switched", "retired", "aborted"]
+		},
+		"frozenAt": {
+			"description": "UTC, to the millisecond.",
+			"type": "string",
+			"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+		},
+		"copiedAt": {
+			"anyOf": [
+				{
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"switchedAt": {
+			"anyOf": [
+				{
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"retiredAt": {
+			"anyOf": [
+				{
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"mac": {
+			"description": "HMAC-SHA256 over the canonical JSON of every other field, under the keyring's attest key (section 4.7).",
+			"type": "string",
+			"pattern": "^hmac-sha256:[0-9a-f]{64}$"
+		}
+	},
+	"$defs": {
+		"end": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["backend", "storeId"],
+			"properties": {
+				"backend": {
+					"description": "embedded, or the id of a [backends] instance (workspace configuration version 9).",
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,62}$"
+				},
+				"storeId": {
+					"description": "The store's own id (store_id).",
+					"type": "string",
+					"pattern": "^[!-~]{1,128}$"
+				}
+			}
+		}
+	},
+	"allOf": [
+		{
+			"description": "copiedAt is set once the move is verified or switched or retired.",
+			"if": {
+				"properties": {
+					"state": {
+						"enum": ["verified", "switched", "retired"]
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"copiedAt": {
+						"type": "string"
+					}
+				}
+			}
+		},
+		{
+			"description": "switchedAt is set once the move is switched or retired.",
+			"if": {
+				"properties": {
+					"state": {
+						"enum": ["switched", "retired"]
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"switchedAt": {
+						"type": "string"
+					}
+				}
+			}
+		},
+		{
+			"description": "retiredAt is set once the move is retired.",
+			"if": {
+				"properties": {
+					"state": {
+						"enum": ["retired"]
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"retiredAt": {
+						"type": "string"
+					}
+				}
+			}
+		},
+		{
+			"description": "A move not yet switched, or aborted (which only happens before the switch), has not switched or retired.",
+			"if": {
+				"properties": {
+					"state": {
+						"enum": ["copying", "verified", "aborted"]
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"switchedAt": {
+						"type": "null"
+					},
+					"retiredAt": {
+						"type": "null"
+					}
+				}
+			}
+		},
+		{
+			"description": "A switched move has not retired.",
+			"if": {
+				"properties": {
+					"state": {
+						"const": "switched"
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"retiredAt": {
+						"type": "null"
+					}
+				}
+			}
+		},
+		{
+			"description": "A move still copying has not finished copying.",
+			"if": {
+				"properties": {
+					"state": {
+						"const": "copying"
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"copiedAt": {
+						"type": "null"
+					}
+				}
+			}
+		}
+	]
+}

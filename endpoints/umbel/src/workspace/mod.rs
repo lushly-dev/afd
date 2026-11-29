@@ -2,6 +2,7 @@
 //! workspace lock (phase 0 specification, section 2).
 
 mod access;
+mod backends;
 mod call_limits;
 mod config;
 mod discovery;
@@ -23,6 +24,12 @@ use std::time::Duration;
 use afd::{FileJournalSink, JournalFileLock, JournalLockError};
 
 pub use access::{AccessToken, PRINCIPAL_KINDS, ReaderEntry, check_member, parse_principal};
+pub use backends::{
+    BackendConfig, BackendsConfig, CollectionSource, Connection, DEFAULT_MAX_FREEZE_MINUTES,
+    DEFAULT_PG_PORT, DEFAULT_POOL_SIZE, DEFAULT_RECOVERY_DAYS, DEFAULT_ROTATE_HOURS,
+    DEFAULT_STATEMENT_TIMEOUT_MS, EMBEDDED_BACKEND, Endpoint, Instances, KeyServiceConfig,
+    KeyServiceKind, KeyringConfig, Secret,
+};
 pub use call_limits::{
     CallLimits, DEFAULT_COMPILED_CALLS, DEFAULT_COMPILED_TIMEOUT_MS, DEFAULT_STORE_MAX_CONNECTIONS,
     MAX_COMPILED_CALLS, MAX_COMPILED_TIMEOUT_MS, MAX_STORE_MAX_CONNECTIONS,
@@ -132,7 +139,7 @@ impl Workspace {
     }
 
     /// Create a workspace in `dir` (made when missing): `umbel.toml` holding only
-    /// `config_version = 8`, when given, `name`, and `[principal] on_behalf_of` equal to the
+    /// `config_version = 9`, when given, `name`, and `[principal] on_behalf_of` equal to the
     /// default `local_id`, so a local agent's records belong to the same person as the CLI's
     /// (phase 3 section 3.2); `spaces/main/`; `state/` with the keys and a `.gitignore` of `*`.
     ///

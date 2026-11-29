@@ -1,0 +1,13 @@
+{
+	"kind": "memory",
+	"id": "mem-01",
+	"version": 2,
+	"state": "live",
+	"metadata": {
+		"scope": "user"
+	},
+	"sealed": {
+		"text": "c2VhbGVk"
+	},
+	"aad": 1
+}

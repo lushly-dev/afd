@@ -1,0 +1,219 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/umbel/schemas/certification.v1.json",
+	"title": "Umbel certification report, version 1",
+	"description": "The report store-certify records (D134, D141, the phase 6 specification sections 2.4, 3.4 and 4.11): the conformance suite run whole against a backend on the deployer's own server, under the runtime role. outcome is passed only when failures and skipped are both empty; cases is the suite's own count. A report whose mac does not verify is not a report. Phase 6 step 1 adds the shape; nothing writes it yet.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"version",
+		"backend",
+		"server",
+		"role",
+		"suite",
+		"outcome",
+		"failures",
+		"skipped",
+		"at",
+		"mac"
+	],
+	"properties": {
+		"version": {
+			"const": 1
+		},
+		"backend": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "crate", "crateVersion", "schema"],
+			"properties": {
+				"kind": {
+					"enum": ["embedded", "postgres"]
+				},
+				"crate": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,63}$"
+				},
+				"crateVersion": {
+					"type": "string",
+					"pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+				},
+				"schema": {
+					"description": "The backend's own schema version.",
+					"type": "integer",
+					"minimum": 1
+				}
+			}
+		},
+		"server": {
+			"description": "The database server the suite ran against; null for a backend with none.",
+			"anyOf": [
+				{
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["product", "major", "version", "systemIdentifier"],
+					"properties": {
+						"product": {
+							"type": "string",
+							"minLength": 1
+						},
+						"major": {
+							"type": "integer",
+							"minimum": 1
+						},
+						"version": {
+							"type": "string",
+							"minLength": 1
+						},
+						"systemIdentifier": {
+							"type": "string",
+							"minLength": 1
+						}
+					}
+				},
+				{
+					"type": "null"
+				}
+			]
+		},
+		"role": {
+			"description": "The role the suite ran as; always runtime for a report the host accepts.",
+			"const": "runtime"
+		},
+		"suite": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["storeTraits", "suiteVersion", "groups", "cases"],
+			"properties": {
+				"storeTraits": {
+					"type": "integer",
+					"minimum": 3
+				},
+				"suiteVersion": {
+					"type": "integer",
+					"minimum": 3
+				},
+				"groups": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"cases": {
+					"type": "integer",
+					"minimum": 1
+				}
+			}
+		},
+		"outcome": {
+			"enum": ["passed", "failed"]
+		},
+		"failures": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/case"
+			}
+		},
+		"skipped": {
+			"type": "array",
+			"items": {
+				"$ref": "#/$defs/case"
+			}
+		},
+		"at": {
+			"description": "UTC, to the millisecond.",
+			"type": "string",
+			"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+		},
+		"mac": {
+			"description": "HMAC-SHA256 over the canonical JSON of every other field, under the keyring's attest key (section 4.7).",
+			"type": "string",
+			"pattern": "^hmac-sha256:[0-9a-f]{64}$"
+		}
+	},
+	"allOf": [
+		{
+			"description": "passed only when failures and skipped are both empty.",
+			"if": {
+				"properties": {
+					"outcome": {
+						"const": "passed"
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"failures": {
+						"maxItems": 0
+					},
+					"skipped": {
+						"maxItems": 0
+					}
+				}
+			},
+			"else": {
+				"anyOf": [
+					{
+						"properties": {
+							"failures": {
+								"minItems": 1
+							}
+						}
+					},
+					{
+						"properties": {
+							"skipped": {
+								"minItems": 1
+							}
+						}
+					}
+				]
+			}
+		},
+		{
+			"description": "A postgres report names its server; an embedded one has none.",
+			"if": {
+				"properties": {
+					"backend": {
+						"properties": {
+							"kind": {
+								"const": "postgres"
+							}
+						}
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"server": {
+						"type": "object"
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"server": {
+						"type": "null"
+					}
+				}
+			}
+		}
+	],
+	"$defs": {
+		"case": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["group", "case", "message"],
+			"properties": {
+				"group": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9_]{0,63}$"
+				},
+				"case": {
+					"type": "string",
+					"minLength": 1
+				},
+				"message": {
+					"type": "string"
+				}
+			}
+		}
+	}
+}

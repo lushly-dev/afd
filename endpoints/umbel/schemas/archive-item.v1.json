@@ -1,0 +1,345 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/umbel/schemas/archive-item.v1.json",
+	"title": "Umbel space archive item, version 1",
+	"description": "One line of a space archive's JSON Lines files (D143, the phase 6 specification section 2.2), told apart by kind: document (documents.jsonl, plaintext), record (records.jsonl, plaintext), change (changes.jsonl, in revision order), graph (graph.jsonl), memory (memory.jsonl, sealed fields as stored), memory-key (memory-keys.jsonl, where a record's key is, never the key) and memory-change (memory-changes.jsonl). Phase 6 step 1 adds the shape; nothing writes it yet.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["kind"],
+	"properties": {
+		"kind": {
+			"enum": ["document", "record", "change", "graph", "memory", "memory-key", "memory-change"]
+		},
+		"id": true,
+		"rev": true,
+		"bytes": true,
+		"metadata": true,
+		"envelope": true,
+		"access": true,
+		"sensitivity": true,
+		"flags": true,
+		"ns": true,
+		"recordKind": true,
+		"body": true,
+		"change": true,
+		"target": true,
+		"contentHash": true,
+		"traceId": true,
+		"at": true,
+		"origin": true,
+		"contribution": true,
+		"version": true,
+		"state": true,
+		"sealed": true,
+		"aad": true,
+		"captureErased": true,
+		"key": true,
+		"recordVersion": true
+	},
+	"oneOf": [
+		{
+			"description": "Each stored document at its current revision. Plaintext.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"kind",
+				"id",
+				"rev",
+				"bytes",
+				"metadata",
+				"envelope",
+				"access",
+				"sensitivity",
+				"flags"
+			],
+			"properties": {
+				"kind": {
+					"const": "document"
+				},
+				"id": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,62}/.+$",
+					"maxLength": 512
+				},
+				"rev": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"bytes": {
+					"description": "The document's bytes, base64url.",
+					"type": "string",
+					"pattern": "^[A-Za-z0-9_-]*$",
+					"contentEncoding": "base64url"
+				},
+				"metadata": {
+					"description": "The rest of the stored document: collection, path, type, title and the other fields of document.v1.json.",
+					"type": "object"
+				},
+				"envelope": {
+					"description": "The provenance envelope as stored, of any version the host reads.",
+					"type": "object"
+				},
+				"access": {
+					"description": "An access set: never empty.",
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"description": "space, group:<id> or principal:<kind>:<id>.",
+						"type": "string",
+						"pattern": "^(space|group:[a-z][a-z0-9-]{0,62}|principal:(human|agent|service|script):[^\\u0000-\\u001f\\u007f-\\u009f]{1,128})$"
+					}
+				},
+				"sensitivity": {
+					"enum": ["public", "internal", "confidential", "restricted"]
+				},
+				"flags": {
+					"description": "A sorted subset of the six flags.",
+					"type": "array",
+					"uniqueItems": true,
+					"items": {
+						"enum": [
+							"broken-links",
+							"fields-limited",
+							"hidden-text",
+							"instruction-like",
+							"schema-invalid",
+							"type-defaulted"
+						]
+					}
+				}
+			}
+		},
+		{
+			"description": "Each plugin record. Plaintext.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "ns", "recordKind", "id", "rev", "body", "envelope"],
+			"properties": {
+				"kind": {
+					"const": "record"
+				},
+				"ns": {
+					"description": "The namespace, a plugin instance id.",
+					"type": "string",
+					"minLength": 1
+				},
+				"recordKind": {
+					"description": "The record's own kind.",
+					"type": "string",
+					"minLength": 1
+				},
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"rev": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"body": {
+					"type": "object"
+				},
+				"envelope": {
+					"description": "The provenance envelope as stored, of any version the host reads.",
+					"type": "object"
+				}
+			}
+		},
+		{
+			"description": "Every change, in revision order.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "rev", "change", "target", "contentHash", "traceId", "at"],
+			"properties": {
+				"kind": {
+					"const": "change"
+				},
+				"rev": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"change": {
+					"enum": ["put", "delete", "record", "standing"]
+				},
+				"target": {
+					"type": "string",
+					"minLength": 1
+				},
+				"contentHash": {
+					"description": "None where forgotten, and for a standing fact.",
+					"type": ["string", "null"],
+					"pattern": "^sha256:[0-9a-f]{64}$"
+				},
+				"traceId": {
+					"type": ["string", "null"]
+				},
+				"at": {
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				}
+			}
+		},
+		{
+			"description": "Each origin document's contribution to the graph.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "origin", "rev", "contribution"],
+			"properties": {
+				"kind": {
+					"const": "graph"
+				},
+				"origin": {
+					"description": "The origin document's id.",
+					"type": "string",
+					"minLength": 1
+				},
+				"rev": {
+					"description": "The applied revision.",
+					"type": "integer",
+					"minimum": 1
+				},
+				"contribution": {
+					"description": "The origin's nodes and edges as the graph store holds them.",
+					"type": "object"
+				}
+			}
+		},
+		{
+			"description": "Each memory record version, a tombstone or a destroyed marker.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "id", "version", "state", "metadata", "sealed", "aad"],
+			"properties": {
+				"kind": {
+					"const": "memory"
+				},
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"version": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"state": {
+					"enum": ["live", "tombstone", "destroyed"]
+				},
+				"metadata": {
+					"type": "object"
+				},
+				"sealed": {
+					"description": "Each sealed field as stored, under the record's own key (D82), base64url; none for a destroyed record.",
+					"type": "object",
+					"additionalProperties": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9_-]*$",
+						"contentEncoding": "base64url"
+					}
+				},
+				"aad": {
+					"description": "The associated-data version each field was sealed under (section 4.9).",
+					"type": "integer",
+					"minimum": 1
+				},
+				"captureErased": {
+					"description": "Whether the capture prefix was erased.",
+					"type": "boolean"
+				}
+			}
+		},
+		{
+			"description": "Where one memory record's key is, never the key.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "id", "key"],
+			"properties": {
+				"kind": {
+					"const": "memory-key"
+				},
+				"id": {
+					"type": "string",
+					"minLength": 1
+				},
+				"key": {
+					"oneOf": [
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["kind", "epoch", "wrapped"],
+							"properties": {
+								"kind": {
+									"const": "wrapped"
+								},
+								"epoch": {
+									"type": "integer",
+									"minimum": 0
+								},
+								"wrapped": {
+									"description": "The record key wrapped under that epoch's key.",
+									"type": "string",
+									"pattern": "^[A-Za-z0-9_-]*$",
+									"contentEncoding": "base64url",
+									"minLength": 1
+								}
+							}
+						},
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["kind", "storeId"],
+							"properties": {
+								"kind": {
+									"const": "keyfile"
+								},
+								"storeId": {
+									"description": "The store's own id (store_id).",
+									"type": "string",
+									"pattern": "^[!-~]{1,128}$"
+								}
+							}
+						}
+					]
+				}
+			}
+		},
+		{
+			"description": "Every memory change, in revision order.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "rev", "change", "id", "recordVersion", "traceId", "at"],
+			"properties": {
+				"kind": {
+					"const": "memory-change"
+				},
+				"rev": {
+					"type": "integer",
+					"minimum": 1
+				},
+				"change": {
+					"description": "umbel-store's MemoryChangeKind.",
+					"enum": ["created", "observed", "invalidated", "confirmed", "erased", "purged"]
+				},
+				"id": {
+					"description": "The memory record.",
+					"type": "string",
+					"minLength": 1
+				},
+				"recordVersion": {
+					"description": "The record's version after the change (its last, for an erase or purge).",
+					"type": "integer",
+					"minimum": 1
+				},
+				"traceId": {
+					"type": ["string", "null"]
+				},
+				"at": {
+					"description": "UTC, to the millisecond.",
+					"type": "string",
+					"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+				}
+			}
+		}
+	]
+}

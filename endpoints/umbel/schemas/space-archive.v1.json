@@ -1,0 +1,267 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/umbel/schemas/space-archive.v1.json",
+	"title": "Umbel space archive manifest, version 1",
+	"description": "manifest.json of a space archive (D143, the phase 6 specification sections 2.2 and 6.1): one space's documents, records, changes, graph and memory from one snapshot per store, of any backend, in one JSON Lines file per kind of item (archive-item.v1.json), each with its item count and SHA-256. Written mode 0600 in a 0700 directory. It never holds keys (D82) or the index, which is rebuilt on restore: memoryKeys says where the memory keys are, and keys is always excluded. An archive holds knowledge in plaintext; only memory stays sealed. Distinct from store-backup.v1.json, the embedded backend's physical copy (D214). Phase 6 step 1 adds the shape; nothing writes it yet.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"version",
+		"space",
+		"createdAt",
+		"source",
+		"heads",
+		"files",
+		"memoryKeys",
+		"digest",
+		"keys"
+	],
+	"properties": {
+		"version": {
+			"const": 1
+		},
+		"space": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,62}$"
+		},
+		"createdAt": {
+			"description": "UTC, to the millisecond.",
+			"type": "string",
+			"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+		},
+		"source": {
+			"description": "The backend the archive was taken from.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "storeTraits", "storeId"],
+			"properties": {
+				"kind": {
+					"enum": ["embedded", "postgres"]
+				},
+				"storeTraits": {
+					"description": "The store traits version the source implements.",
+					"type": "integer",
+					"minimum": 3
+				},
+				"storeId": {
+					"description": "The store's own id (store_id).",
+					"type": "string",
+					"pattern": "^[!-~]{1,128}$"
+				}
+			}
+		},
+		"heads": {
+			"description": "The head revision of the documents store and of the memory store; 0 for an empty store.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["documents", "memory"],
+			"properties": {
+				"documents": {
+					"type": "integer",
+					"minimum": 0
+				},
+				"memory": {
+					"type": "integer",
+					"minimum": 0
+				}
+			}
+		},
+		"files": {
+			"type": "array",
+			"minItems": 1,
+			"maxItems": 7,
+			"uniqueItems": true,
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["name", "items", "sha256"],
+				"properties": {
+					"name": {
+						"enum": [
+							"documents.jsonl",
+							"records.jsonl",
+							"changes.jsonl",
+							"graph.jsonl",
+							"memory.jsonl",
+							"memory-keys.jsonl",
+							"memory-changes.jsonl"
+						]
+					},
+					"items": {
+						"type": "integer",
+						"minimum": 0
+					},
+					"sha256": {
+						"type": "string",
+						"pattern": "^[0-9a-f]{64}$"
+					}
+				}
+			},
+			"description": "One entry per file the archive holds, each name at most once.",
+			"allOf": [
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "documents.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				},
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "records.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				},
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "changes.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				},
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "graph.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				},
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "memory.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				},
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "memory-keys.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				},
+				{
+					"contains": {
+						"properties": {
+							"name": {
+								"const": "memory-changes.jsonl"
+							}
+						}
+					},
+					"minContains": 0,
+					"maxContains": 1
+				}
+			]
+		},
+		"memoryKeys": {
+			"description": "Where the memory keys are, never the keys: the keyring epochs a PostgreSQL source's records are wrapped under, or the embedded key file of that store.",
+			"oneOf": [
+				{
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["kind", "epochs"],
+					"properties": {
+						"kind": {
+							"const": "epochs"
+						},
+						"epochs": {
+							"type": "array",
+							"uniqueItems": true,
+							"items": {
+								"type": "integer",
+								"minimum": 0
+							}
+						}
+					}
+				},
+				{
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["kind", "storeId"],
+					"properties": {
+						"kind": {
+							"const": "keyfile"
+						},
+						"storeId": {
+							"description": "The store's own id (store_id).",
+							"type": "string",
+							"pattern": "^[!-~]{1,128}$"
+						}
+					}
+				}
+			]
+		},
+		"digest": {
+			"description": "Section 6.1's archive digest.",
+			"type": "string",
+			"pattern": "^sha256:[0-9a-f]{64}$"
+		},
+		"keys": {
+			"description": "Always excluded in a backup (D82); a move carries keys on a separate channel.",
+			"const": "excluded"
+		}
+	},
+	"allOf": [
+		{
+			"description": "A PostgreSQL source's memory keys are wrapped under keyring epochs; an embedded source's are in its key file.",
+			"if": {
+				"properties": {
+					"source": {
+						"properties": {
+							"kind": {
+								"const": "postgres"
+							}
+						}
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"memoryKeys": {
+						"properties": {
+							"kind": {
+								"const": "epochs"
+							}
+						}
+					}
+				}
+			},
+			"else": {
+				"properties": {
+					"memoryKeys": {
+						"properties": {
+							"kind": {
+								"const": "keyfile"
+							}
+						}
+					}
+				}
+			}
+		}
+	]
+}

@@ -1,4 +1,4 @@
-//! `umbel.toml`, versions 1 to 8: defaults, key scan and validation (phase 0 specification
+//! `umbel.toml`, versions 1 to 9: defaults, key scan and validation (phase 0 specification
 //! section 2; phase 1 section 9.1 adds the plugin instances of version 2; phase 2 section 4.1
 //! adds the collections, readers, access groups and store of version 3; phase 3 section 2.4 adds
 //! the `memory_write` grant table, `principal.agent_env` and
@@ -10,7 +10,8 @@
 //! [`super::records`]; the Ideas host-review specification sections 4, 6.1 and 6.5 add
 //! `[person]`, `[person.local]` and a space's `verified_levels` of version 7, in
 //! [`super::person`]; D212 adds `limits.kind_records` and `limits.kind_postings` of version 8, in
-//! [`super::record_limits`]).
+//! [`super::record_limits`]; D142 adds the backends, keyring and deployment of version 9, in
+//! [`super::backends`]).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -44,11 +45,12 @@ use super::space::SpaceId;
 /// which is version 4 with no memory policy, version 4, which is version 5 with
 /// `auth.mode = "none"`, version 5, which is version 6 with no person, no own collection and no
 /// model, and version 6, which is version 7 with the default decision lifetime, no local page and
-/// the default `verified_levels`: each reads as version 7 with no change of meaning; and version
-/// 7, which is version 8 with the default records write quota (D212).
-pub const CONFIG_VERSION: u32 = 8;
+/// the default `verified_levels`: each reads as version 7 with no change of meaning; version 7,
+/// which is version 8 with the default records write quota (D212); and version 8, which is
+/// version 9 with every space on the embedded backend (D142).
+pub const CONFIG_VERSION: u32 = 9;
 /// Every configuration version this build reads.
-pub const CONFIG_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+pub const CONFIG_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 const TOP_KEYS: &[&str] = &[
     "config_version",
@@ -414,6 +416,8 @@ pub struct Config {
     pub person: PersonConfig,
     /// `limits.kind_records` and `limits.kind_postings`, version 8 (D212).
     pub record_quota: umbel_store::lane::RecordQuota,
+    /// The backends, keyring and deployment, version 9 (D142); nothing acts on them yet.
+    pub backends: super::backends::BackendsConfig,
     /// The command-writable collections, as `(space, collection)` (the records host
     /// specification, section 3), judged when the configuration was read:
     /// [`Config::command_writable`] answers from it.
@@ -477,7 +481,7 @@ impl ConfigFile {
     ///
     /// # Errors
     /// `WORKSPACE_CONFIG_INVALID` for a syntax error or a missing or mistyped `config_version`;
-    /// `WORKSPACE_CONFIG_UNSUPPORTED` for a version other than 1 to 8.
+    /// `WORKSPACE_CONFIG_UNSUPPORTED` for a version other than 1 to 9.
     pub fn parse(text: &str) -> Result<Self, WorkspaceError> {
         let table: Table = text.parse().map_err(|error: toml::de::Error| {
             let place = error.span().map(|span| {
@@ -493,21 +497,21 @@ impl ConfigFile {
         match table.get("config_version") {
             None => Err(WorkspaceError::config_invalid(
                 "config_version",
-                "is required; set config_version = 8",
+                "is required; set config_version = 9",
             )),
-            Some(Value::Integer(version @ (1..=8))) => {
+            Some(Value::Integer(version @ (1..=9))) => {
                 let version = u32::try_from(*version).unwrap_or(CONFIG_VERSION);
                 Ok(Self { table, version })
             }
             Some(Value::Integer(other)) => Err(WorkspaceError::config_unsupported(other)),
             Some(_) => Err(WorkspaceError::config_invalid(
                 "config_version",
-                "must be the integer 1, 2, 3, 4, 5, 6, 7 or 8",
+                "must be the integer 1, 2, 3, 4, 5, 6, 7, 8 or 9",
             )),
         }
     }
 
-    /// The `config_version` of the file: 1 to 8.
+    /// The `config_version` of the file: 1 to 9.
     pub fn version(&self) -> u32 {
         self.version
     }
@@ -515,7 +519,8 @@ impl ConfigFile {
     /// The unknown and reserved keys.
     pub fn scan_keys(&self) -> KeyScan {
         let scan = super::call_limits::known(self.version, self.scan_keys_as(self.version));
-        super::record_limits::known(&self.table, self.version, scan)
+        let scan = super::record_limits::known(&self.table, self.version, scan);
+        super::backends::known(&self.table, self.version, scan)
     }
 
     /// The unknown and reserved keys, were the file of configuration version `version`.
@@ -698,7 +703,7 @@ impl ConfigFile {
     /// `WORKSPACE_CONFIG_INVALID` naming the first key that breaks a rule.
     pub fn into_config(self, root: &Path) -> Result<Config, WorkspaceError> {
         if let Some(key) = self.scan_keys().unknown.into_iter().next() {
-            let why = super::record_limits::unknown_key(self.version, &key);
+            let why = super::backends::unknown_key(self.version, &key);
             return Err(WorkspaceError::config_invalid(&key, why));
         }
         let general = self.general(root)?;
@@ -714,6 +719,7 @@ impl ConfigFile {
         check_own_collections(&spaces, &writable)?;
         rest.check_hosted(&http)?;
         let record_quota = self.record_quota(rest.auth.mode.is_hosted())?;
+        let backends = self.backends(&spaces, rest.auth.mode)?;
         Ok(Config {
             version: self.version,
             name: general.0,
@@ -735,6 +741,7 @@ impl ConfigFile {
             models: rest.models,
             person: rest.person,
             record_quota,
+            backends,
             command_writable: writable
                 .into_iter()
                 .map(|entry| (entry.space, entry.collection))
@@ -762,6 +769,7 @@ impl ConfigFile {
         if let Ok((spaces, _)) = self.spaces() {
             check_declared_groups(&spaces, &rest.access)?;
             check_meaning_models(&spaces, &rest.models)?;
+            self.backends(&spaces, rest.auth.mode)?;
             if let Ok(plugins) = self.plugins() {
                 check_own_collections(&spaces, &command_writable(&spaces, &plugins, root))?;
             }

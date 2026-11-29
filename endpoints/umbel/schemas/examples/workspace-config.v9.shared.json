@@ -1,0 +1,79 @@
+{
+	"config_version": 9,
+	"principal": {
+		"local_id": "corp/U019488227"
+	},
+	"http": {
+		"bind": "127.0.0.1:8443",
+		"public_url": "https://umbel.example.com/mcp",
+		"allowed_hosts": ["umbel.example.com"]
+	},
+	"auth": {
+		"mode": "oauth",
+		"namespaces": {
+			"corp": {}
+		},
+		"issuers": {
+			"corp-idp": {
+				"issuer": "https://idp.example.com",
+				"access_tokens": true,
+				"namespace": "corp"
+			}
+		}
+	},
+	"backends": {
+		"main": {
+			"kind": "postgres",
+			"host": "db.internal.example",
+			"port": 5432,
+			"database": "umbel",
+			"user": "umbel_runtime",
+			"password_file": "/run/secrets/umbel-runtime",
+			"admin_user": "umbel_admin",
+			"admin_password_file": "/run/secrets/umbel-admin",
+			"ca_file": "certs/db-ca.pem",
+			"pool_size": 16,
+			"statement_timeout_ms": 15000,
+			"epochs": {
+				"rotate_hours": 24,
+				"recovery_days": 30
+			}
+		}
+	},
+	"keyring": {
+		"kind": "postgres",
+		"host": "keys.internal.example",
+		"port": 5432,
+		"database": "umbel_keys",
+		"user": "umbel_keys_runtime",
+		"password_file": "/run/secrets/umbel-keys",
+		"admin_user": "umbel_keys_admin",
+		"admin_password_file": "/run/secrets/umbel-keys-admin",
+		"key_service": {
+			"kind": "pkcs11",
+			"module": "/usr/lib/pkcs11/vendor-pkcs11.so",
+			"token_label": "umbel",
+			"pin_file": "/run/secrets/umbel-hsm-pin",
+			"deletion_delay_days": 0
+		}
+	},
+	"deployment": {
+		"instances": "shared",
+		"state": "main"
+	},
+	"store": {
+		"max_freeze_minutes": 60
+	},
+	"spaces": {
+		"alpha": {
+			"backend": "main",
+			"collections": {
+				"guides": {
+					"root": "content/guides",
+					"kind": "markdown",
+					"source": "store"
+				}
+			}
+		}
+	}
+}

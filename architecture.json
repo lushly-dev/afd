@@ -294,6 +294,7 @@
 				"workspace-config-6",
 				"workspace-config-7",
 				"workspace-config-8",
+				"workspace-config-9",
 				"plugin-manifest-1",
 				"plugin-manifest-2",
 				"plugin-manifest-3",
@@ -336,7 +337,11 @@
 				"record-probes-1",
 				"record-eval-report-1",
 				"store-backup-1",
-				"workspace-backup-1"
+				"workspace-backup-1",
+				"space-archive-1",
+				"archive-item-1",
+				"store-move-1",
+				"certification-1"
 			]
 		},
 		{
