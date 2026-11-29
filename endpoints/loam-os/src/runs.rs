@@ -4,7 +4,7 @@
 //!
 //! `run-start` judges and records the run and hands it to the supervisor
 //! ([`crate::supervisor`]), which checks it out and runs it. A refused `run-start` writes its
-//! steps nowhere: its journal intent keeps only the machine and the commits (digest mode), and
+//! steps nowhere: its journal intent keeps only the commits (`head`, `base`, digest mode), and
 //! no refusal's message repeats a step's values. What a machine wrote, its log lines and its
 //! outputs, is labelled `trust: "content"` and never enters the journal or the event log: every
 //! run command is journaled in digest mode, which keeps no result.
