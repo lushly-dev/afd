@@ -947,9 +947,9 @@ Every scenario tagged `slice` passes for phase 1, and each other after its phase
    one of two proofs. Either every confirmed catch of the test in the record was also failed by
    another check on the same revision, which the replay counts, or the test is shown unable to
    fail. Review reporting everything a check caught supports moving it to daily, where a
-   failure still shows, and not removing it.
+   failure still shows, and not removing it. On 2026-11-29 the owner accepted this.
 3. **Who approves a narrower trigger or a move to daily.** Recommended: the owner, each time,
-   on the replay's output.
+   on the replay's output. On 2026-11-29 the owner accepted this.
 4. **What every session does that it does not do today.** It records each finding through a
    script, runs the proof for a check it adds, which costs one more build of that check, and
    ends the commit that lands a fix with a `Found-by:` line, which the fold refuses to go
@@ -957,12 +957,13 @@ Every scenario tagged `slice` passes for phase 1, and each other after its phase
 5. **Whether the report may point.** It lists checks with the costliest first and marks the
    quiet ones, with what it could not see. It never says which to move. Recommended: keep it to
    that. The first draft's rule for nominating checks would have named a gate that agents
-   satisfy before they push.
+   satisfy before they push. On 2026-11-29 the owner accepted this.
 6. **Whether to give reviewers a failing state to test them.** For a catch no reviewer had the
    chance to report, the only evidence that review would have stopped it is to hand reviewers
    that state without the failure and see what they say, which spends reviewer allowance on
    each one. Recommended: not yet. Phase 3 shows what share of catches fall on a state review
-   had read; if that share is too small to weigh a check, plan it then.
+   had read; if that share is too small to weigh a check, plan it then. On 2026-11-29 the
+   owner accepted this.
 
 Not asked here: step 10 of #1387 (coverage ratchets and the defect sweep) stays as planned. An
 earlier draft recommended replacing the ratchets; nothing measured yet shows what they cost.
