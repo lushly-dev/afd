@@ -174,3 +174,28 @@ async fn a_pack_of_nothing_is_empty_and_a_library_it_lacks_is_not_found() {
     assert_eq!(code(&result), "LIBRARY_NOT_FOUND");
     assert_eq!(details(&result)["libraries"], json!(["example"]));
 }
+
+/// An override that breaks the host's rules for a pack after start (Umbel's D222) is refused on
+/// the call as `PACK_INVALID`, not retryable, without the host's message: the stray file's name is
+/// the deployer's text (D153, amendment A33). Removing the stray file serves the override again.
+#[tokio::test]
+async fn an_override_the_host_refuses_is_invalid_and_quotes_nothing() {
+    let fx = Pack::example().host();
+    assert_eq!(fx.list(json!({})).await["success"], true);
+    let stray = fx.override_dir().join(format!("{CANARY}.txt"));
+    std::fs::write(&stray, "notes").unwrap();
+    for result in [
+        fx.list(json!({})).await,
+        fx.brief(json!({ "tags": ["example-select"] })).await,
+    ] {
+        assert_eq!(code(&result), "PACK_INVALID", "{result}");
+        assert_ne!(result["error"]["retryable"], true, "{result}");
+        assert_eq!(details(&result)["source"], "host", "{result}");
+        let suggestion = result["error"]["suggestion"].as_str().unwrap();
+        assert!(suggestion.contains("spaces/<space>/packs/components/library/"));
+        assert!(!result.to_string().contains(CANARY), "{result}");
+        no_content(&result);
+    }
+    std::fs::remove_file(&stray).unwrap();
+    assert_eq!(fx.list(json!({})).await["success"], true);
+}

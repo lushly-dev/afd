@@ -1115,6 +1115,7 @@ fn read_failure(error: &HostError, library: Option<&str>, touched: &[String]) ->
     match error {
         HostError::TooLarge(_) => fail::pack_too_large(touched),
         HostError::NotGranted(_) => fail::not_granted(),
+        HostError::Invalid(_) => fail::override_refused(),
         _ => fail::pack_unreadable(library),
     }
 }

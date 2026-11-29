@@ -88,8 +88,9 @@ the first release after `0.2.0-preview.6`. On each call's first read of the pack
 the override and checks it against its pack rules (the manifest, the layout and the limits; Umbel's
 D222). A new or changed override is served without a restart, and a removed one gives way to the
 plugin's default. One that breaks those rules while the host runs refuses the calls that read it,
-answered here as `PACK_UNREADABLE`, until it is put right; at start it still fails the plugin's
-load. A space added to the workspace still needs a restart.
+answered here as `PACK_INVALID` with `details.source` `host` (not retryable; the host's log
+names the rule), until it is put right; at start it still fails the plugin's load. A space added
+to the workspace still needs a restart.
 
 ## Use in this repository
 

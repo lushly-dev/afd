@@ -90,6 +90,18 @@ pub(crate) fn pack_too_large(libraries: &[String]) -> Outcome {
     .with_error_details(json!({ "libraries": libraries }))
 }
 
+/// `PACK_INVALID` for a space override the host refused on this call, for breaking its rules for a
+/// pack (the manifest, the layout or the limits) or as unreadable (Umbel's D222, amendment A33). The host's message
+/// can quote the override's own names, so it goes to the host's log, not into the answer (D153).
+pub(crate) fn override_refused() -> Outcome {
+    failure(
+        "PACK_INVALID",
+        "the space's component pack override breaks the host's rules for a pack (its pack.toml, its layout or its limits) or could not be read, so the call was refused",
+        "Correct or remove what the host's log names in the override at `spaces/<space>/packs/components/library/`, or remove the override to serve the plugin's default.",
+    )
+    .with_error_details(json!({ "source": "host" }))
+}
+
 /// `PACK_UNREADABLE`.
 pub(crate) fn pack_unreadable(library: Option<&str>) -> Outcome {
     let outcome = failure(
