@@ -17,11 +17,12 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
+use super::check_targets::{LivePacks, PackCheck, PackCheckSource};
 use super::error::PluginError;
 use super::files::DirFiles;
 use super::loader::{LoadedPlugins, Status, TRUST_NOTE};
 use super::manifest::{Bearer, Manifest, PluginKind, Transport};
-use super::packs::{PackOrigin, check_pack};
+use super::packs::{PackOrigin, PackState, check_pack};
 use super::pipelines::PipelineState;
 use super::skills::check_skill;
 use super::source::{CompiledCatalog, ResolvedSource, resolve_source};
@@ -225,20 +226,43 @@ const SHOWN_PROBLEMS: usize = 3;
 
 /// `plugins.pack_checks` on a sealed host (D172, D223): every space override of a compiled
 /// instance's pack, handed to the plugin's own check, the same reader its commands use, so the
-/// codes match a call's exactly. A failure is `fail` for a required instance, `warn` for an
-/// optional one or a retryable failure. An override whose plugin offers no check is counted, and
-/// checked for its layout only (`plugins.packs`); space overrides of loaded component instances
-/// are likewise counted and named in the check's message (whether it passes, warns or fails on a
-/// compiled instance) as checked for layout only (components have no `check-pack` export until
-/// WIT world 1.2.0, #1381). A check that panics is `fail` whatever its instance; one that gets
-/// no turn of D204's bound, or does not finish, by `deadline` is `warn` (`run_plugin_check`).
+/// codes match a call's exactly. The overrides are found when the check runs, as a call finds
+/// them (D222): one added after start is checked and one removed is not. One that breaks the
+/// host's rules for a pack is not handed to the plugin: `plugins.packs` reports it, and this check
+/// counts it. A failure is `fail` for a required instance, `warn` for an optional one or a
+/// retryable failure. An override whose plugin offers no check is counted, and checked for its
+/// layout only (`plugins.packs`); space overrides of loaded component instances are likewise
+/// counted and named in the check's message (whether it passes, warns or fails on a compiled
+/// instance) as checked for layout only (components have no `check-pack` export until WIT world
+/// 1.2.0, #1381). A check that panics is `fail` whatever its instance; one that gets no turn of
+/// D204's bound, or does not finish, by `deadline` is `warn` (`run_plugin_check`).
 pub(crate) async fn pack_checks_check(
     loaded: &LoadedPlugins,
     turns: &Arc<Semaphore>,
     deadline: Instant,
 ) -> Check {
-    let checks = loaded
-        .pack_checks
+    let sources = loaded.pack_checks.clone();
+    // A loaded component's live packs, or what its report holds when there are none.
+    let components: Vec<(String, ComponentPacks)> = loaded
+        .instances
+        .iter()
+        .filter(|instance| {
+            instance.status == Status::Loaded && instance.kind() == Some(PluginKind::Component)
+        })
+        .map(|instance| {
+            let packs = match loaded.live_packs.get(&instance.id) {
+                Some(packs) => ComponentPacks::Live(packs.clone()),
+                None => ComponentPacks::Reported(instance.packs.clone()),
+            };
+            (instance.id.clone(), packs)
+        })
+        .collect();
+    // The overrides are found on disk once per report, off the runtime's threads.
+    let survey = tokio::task::spawn_blocking(move || PackSurvey::take(&sources, &components))
+        .await
+        .unwrap_or_default();
+    let checks = survey
+        .targets
         .iter()
         .cloned()
         .map(|target| (Arc::clone(&target.in_flight), move || target.run()));
@@ -246,7 +270,7 @@ pub(crate) async fn pack_checks_check(
     let mut issues = Vec::new();
     let mut checked = 0;
     let mut unchecked = 0;
-    for (target, result) in loaded.pack_checks.iter().zip(results) {
+    for (target, result) in survey.targets.iter().zip(results) {
         let result = match result {
             Ok(result) => result,
             Err(failure) => {
@@ -270,23 +294,6 @@ pub(crate) async fn pack_checks_check(
             "Run a command of the plugin in that space for its own suggestion.".to_owned()
         }));
     }
-    let mut component_overrides = 0usize;
-    let mut component_instances = Vec::new();
-    for instance in &loaded.instances {
-        if instance.status != Status::Loaded || instance.kind() != Some(PluginKind::Component) {
-            continue;
-        }
-        let overrides = instance
-            .packs
-            .iter()
-            .flat_map(|(_, states)| states.iter())
-            .filter(|state| state.origin == PackOrigin::Override)
-            .count();
-        if overrides > 0 {
-            component_overrides += overrides;
-            component_instances.push(instance.id.as_str());
-        }
-    }
     let mut pass = format!("{checked} override(s) pass their plugin's own check");
     if unchecked > 0 {
         pass.push_str(&format!(
@@ -294,13 +301,66 @@ pub(crate) async fn pack_checks_check(
         ));
     }
     let mut check = verdict("plugins.pack_checks", pass, &issues, &[]);
-    if component_overrides > 0 {
+    if survey.component_overrides > 0 {
         check.message.push_str(&format!(
-            "; {component_overrides} override(s) of component plugin(s) ({}) are checked for layout only (components have no check-pack export)",
-            component_instances.join(", ")
+            "; {} override(s) of component plugin(s) ({}) are checked for layout only (components have no check-pack export)",
+            survey.component_overrides,
+            survey.component_instances.join(", ")
+        ));
+    }
+    if survey.broken > 0 {
+        check.message.push_str(&format!(
+            "; {} override(s) break the host's rules for a pack and are not checked here: plugins.packs names them",
+            survey.broken
         ));
     }
     check
+}
+
+/// A component instance's packs, for `PackSurvey`.
+enum ComponentPacks {
+    Live(LivePacks),
+    Reported(Vec<(String, Vec<PackState>)>),
+}
+
+/// What `plugins.pack_checks` found on disk for one report.
+#[derive(Default)]
+struct PackSurvey {
+    /// The valid overrides of compiled instances, to hand to the plugins' checks.
+    targets: Vec<PackCheck>,
+    /// Overrides of compiled or component instances that break the host's rules for a pack.
+    broken: usize,
+    /// Valid overrides of component instances, and those instances in order.
+    component_overrides: usize,
+    component_instances: Vec<String>,
+}
+
+impl PackSurvey {
+    fn take(sources: &[PackCheckSource], components: &[(String, ComponentPacks)]) -> Self {
+        let mut survey = Self::default();
+        for source in sources {
+            let (targets, broken) = source.targets();
+            survey.targets.extend(targets);
+            survey.broken += broken;
+        }
+        for (instance, packs) in components {
+            let states = match packs {
+                ComponentPacks::Live(packs) => packs.0.states(&|_| true),
+                ComponentPacks::Reported(states) => states.clone(),
+            };
+            let (broken, valid): (Vec<_>, Vec<_>) = states
+                .iter()
+                .flat_map(|(_, states)| states.iter())
+                .filter(|state| state.origin == PackOrigin::Override)
+                .partition(|state| state.problem.is_some());
+            survey.broken += broken.len();
+            if !valid.is_empty() {
+                survey.component_overrides += valid.len();
+                survey.component_instances.push(instance.clone());
+            }
+        }
+        survey
+    }
 }
 
 /// `plugins.config_checks` on a sealed host (D206): each loaded compiled instance's configuration,
@@ -1147,6 +1207,7 @@ mod plugin_check_tests {
             origin,
             version: "1.0.0".to_owned(),
             files: 1,
+            problem: None,
         }
     }
 

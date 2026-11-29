@@ -1289,7 +1289,13 @@ description = "Salutations hello-greet uses."   # required
   (`required` decides as in section 6); one that becomes invalid after `seal`
   refuses the calls that read it, with the same message, and nothing else (D222).
 - `plugin-show` reports each pack per space as `default` or `override` with
-  its version and file count, as `seal` found them.
+  its version and file count, found and checked as the next call would find
+  it (D222, amended by #3192). An override that breaks a rule shows
+  `invalid: true` instead, with the host's message as `problem` to a caller
+  who sees every space. The doctor's `plugins.pack_checks` finds the
+  overrides the same way when it runs: one added after `seal` is checked, one
+  removed is not, and one that breaks a rule is counted, not checked, since
+  `plugins.packs` names it.
 
 ### 8.3 Skills
 
@@ -1575,7 +1581,7 @@ the file-only checks even when `seal` fails; a doctor run with no catalog
 | `plugins.loaded` | Every instance loaded; reports kinds and counts, and "trusted, not sandboxed" beside each compiled instance's grants | An optional instance failed (names the code); a mounted tool skipped (`PLUGIN_TOOL_UNNAMEABLE`, `PLUGIN_TOOL_SCHEMA_UNSUPPORTED`); a mounted description matched by the `description-injection` rule | Never: a required failure stops the host from opening | `skip` |
 | `plugins.first_class` | Suggestions fit the cap | Suggestions dropped | | `skip` |
 | `plugins.pipelines` | Every pipeline registered | A pipeline not registered (names the missing step) | | `skip` |
-| `plugins.pack_checks` (added 2026-11-11, D172; amended 2026-11-27, D223) | Every space override that `seal` found of a compiled instance's pack passes the plugin's own check (`umbel_sdk::Plugin::check_pack`), or the plugin offers none (counted, layout only); space overrides that `seal` found of loaded component instances are counted and named in the check's message (kept on `warn` and `fail` too) as checked for layout only (components have no `check-pack` export until WIT world 1.2.0, #1381) | An optional instance's override fails it, or the failure is retryable | A required instance's override fails it (names the instance, pack, space, the plugin's code, message and first problems) | `skip` |
+| `plugins.pack_checks` (added 2026-11-11, D172; amended 2026-11-27, D223; amended 2026-11-29, D222 and #3192) | Every space override found when the check runs, as a call finds it, of a compiled instance's pack passes the plugin's own check (`umbel_sdk::Plugin::check_pack`), or the plugin offers none (counted, layout only); space overrides of loaded component instances are counted and named in the check's message (kept on `warn` and `fail` too) as checked for layout only (components have no `check-pack` export until WIT world 1.2.0, #1381) | An optional instance's override fails it, or the failure is retryable | A required instance's override fails it (names the instance, pack, space, the plugin's code, message and first problems). An override that breaks the host's rules for a pack is not handed to the plugin; the message counts it, and `plugins.packs` names it | `skip` |
 | `plugins.config_checks` (added 2026-11-25, D206) | Every loaded compiled instance's configuration passes the plugin's own check (`umbel_sdk::Plugin::check_config`), or the plugin offers none (counted, schema only) | An optional instance's configuration fails it, or the failure is retryable | A required instance's configuration fails it (names the instance, the plugin's code, message and first problems) | `skip` |
 
 ### 9.3 Error codes
@@ -1984,7 +1990,7 @@ section it covers.
 | `plugin_compiled.rs` | An SDK plugin (with its packs and skills from `assets()`) and a raw `CompiledPlugin` load from `with_compiled`; a binary built through `cli::run`'s `configure` hook serves them; a catalog plugin not enabled is not loaded; definitions carry the manifest's metadata and expose flags; a missing handler and an extra handler are refused; a panic is `COMMAND_EXECUTION_ERROR` and the next call works; a result's `dev.umbel/provenance` keeps only the command-supplied fields |
 | `grants.rs` | Each grant of the catalog works when declared; each answers `NotGranted` when undeclared or denied; a denied required grant is `PLUGIN_GRANT_DENIED`; each reserved grant is `PLUGIN_GRANT_UNAVAILABLE`; `allow` in a `[[grants]]` entry is refused as reserved; any grant on a mounted manifest is refused; `events` outside the instance's spaces is `not-granted`; `events` reads under the caller's principal and, with no space, the call's space; `plugin-show` prints "trusted, not sandboxed" for a compiled instance only |
 | `plugin_spaces.rs` | `spaces` limits calls (`PLUGIN_NOT_ENABLED`) and grants; a plugin with a space-less command must include the default space; mutations project into the resolved space |
-| `packs.rs` | Default and override per space; whole replacement (a file only in the default is absent under an override); limits; an invalid override fails the load; `plugin-show` reports `default` and `override` |
+| `packs.rs` | Default and override per space; whole replacement (a file only in the default is absent under an override); limits; an invalid override fails the load; `plugin-show` reports `default` and `override`, and an override added, changed, broken or removed after `seal` as the next call would read it (D222) |
 | `skills.rs` | Name rules and uniqueness; `skills/list`, `skills/get` and `resources/read` in both eras with correct digests, sizes and frontmatter; `-32602` for an unknown URI; `resources/list` with `ttlMs` and `cacheScope` on the result and each resource's `size` and `_meta["dev.afd/digest"]` (amended by step 0a); `skill-export` writes files and the origin file, and refuses to overwrite without `force=true` |
 | `plugin_component.rs` | hello as a component: imports checked (a component importing `wasi:sockets` and one importing `umbel:plugin/events` without the grant are refused with `PLUGIN_IMPORT_DENIED`); the world read from the export and import versions, a `2.0.0` export refused; calls in both eras and the CLI; a trapping fixture is `PLUGIN_TRAPPED` and the next call works; a panicking fixture without the `log` grant loads (stderr is always linked) and its panic message reaches the host log; a forged host-filled provenance field is removed |
 | `component_limits.rs` | Fixtures that loop, allocate and log past the limits: `fuel`, `timeout`, `memory` and `io` each give `PLUGIN_LIMIT_EXCEEDED` with `details.limit`; host caps refuse larger configured limits |

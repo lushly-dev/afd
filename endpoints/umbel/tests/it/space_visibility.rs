@@ -434,6 +434,23 @@ async fn the_listings_name_only_the_spaces_the_caller_reads() {
         assert_eq!(spaces, ["alpha"], "{pack}");
     }
     assert!(!shown.to_string().contains("private"), "{shown}");
+    // An override in alpha that breaks the host's rules (D222): ada sees it is invalid, but not
+    // the host's message, which can name the override's own files.
+    let over = running.dir.path().join("spaces/alpha/packs/probe/p");
+    std::fs::create_dir_all(&over).unwrap();
+    std::fs::write(
+        over.join("pack.toml"),
+        "pack_version = 1\nid = \"p\"\nplugin = \"probe\"\nversion = \"2.0.0\"\ntitle = \"Over\"\ndescription = \"d\"\n",
+    )
+    .unwrap();
+    std::fs::write(over.join("stray-canary.txt"), "x").unwrap();
+    let shown = data(call(&running, &ada, "plugin-show", json!({ "plugin": "probe" })).await);
+    let alpha = &shown["packs"][0]["spaces"][0];
+    assert_eq!(alpha["space"], "alpha", "{shown}");
+    assert_eq!(alpha["invalid"], true, "{shown}");
+    assert!(alpha.get("problem").is_none(), "{shown}");
+    assert!(!shown.to_string().contains("stray-canary"), "{shown}");
+    std::fs::remove_dir_all(&over).unwrap();
     // PLUGIN_NOT_ENABLED in a space ada reads names only the instance's spaces she reads.
     let refused = result(&call(&running, &ada, "probe-note", json!({ "space": "beta" })).await);
     assert_eq!(refused["error"]["code"], json!("PLUGIN_NOT_ENABLED"));

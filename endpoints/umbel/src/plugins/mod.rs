@@ -73,6 +73,7 @@ pub use manifest::{
 };
 #[cfg(feature = "mounted")]
 pub use mounted::{InjectionHit, mount_command_name, scan_description, scan_schema_descriptions};
+pub(crate) use packs::PackState;
 pub use packs::{MAX_PACK_BYTES, MAX_PACK_FILES, PackManifest, PackReport, check_pack};
 pub(crate) use pipelines::PipelineState;
 #[cfg(feature = "store-embedded")]

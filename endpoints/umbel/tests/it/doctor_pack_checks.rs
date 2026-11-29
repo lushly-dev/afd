@@ -172,20 +172,25 @@ async fn sealed(root: &Path) -> (umbel::Host, Value) {
         .with_compiled(sdk(Checker))
         .seal()
         .unwrap();
+    let report = doctor_report(&host).await;
+    (host, report)
+}
+
+/// The doctor's report on `host`, healthy or not.
+async fn doctor_report(host: &umbel::Host) -> Value {
     let actor = Actor::new(ActorKind::Test).with_id("doctor");
     let result = host
         .registry()
         .execute("workspace-doctor", json!({}), Some(host.context(actor)))
         .await;
     // An unhealthy workspace fails with WORKSPACE_UNHEALTHY, the report in the error's details.
-    let report = if result.success {
+    if result.success {
         result.data.unwrap()
     } else {
         let error = result.error.unwrap();
         assert_eq!(error.code, "WORKSPACE_UNHEALTHY", "{error:?}");
         serde_json::to_value(error.details.unwrap()).unwrap()
-    };
-    (host, report)
+    }
 }
 
 fn find<'a>(report: &'a Value, id: &str) -> &'a Value {
@@ -399,4 +404,67 @@ async fn mixed_compiled_and_component_overrides_keep_component_disclosure_on_pas
         check["suggestion"],
         "Remove data/bad.txt from the voice pack."
     );
+}
+
+/// D222: the overrides are found when the doctor runs, as a call finds them, so one added,
+/// changed, broken or removed after start is reported as the next call would read it.
+#[tokio::test]
+async fn the_check_finds_the_overrides_a_call_would_read_now() {
+    let (_dir, root) = workspace("");
+    let (host, report) = sealed(&root).await;
+    let pass = "0 override(s) pass their plugin's own check";
+    assert_eq!(find(&report, "plugins.pack_checks")["message"], pass);
+
+    // Added after start: checked.
+    override_pack(&root, "beta", "voice", &["words.txt"]);
+    let report = doctor_report(&host).await;
+    let check = find(&report, "plugins.pack_checks");
+    assert_eq!(check["status"], "pass", "{check}");
+    assert_eq!(
+        check["message"],
+        "1 override(s) pass their plugin's own check"
+    );
+
+    // Changed so the plugin refuses it: the plugin's code, as a call gets it.
+    override_pack(&root, "beta", "voice", &["bad.txt"]);
+    let report = doctor_report(&host).await;
+    let check = find(&report, "plugins.pack_checks");
+    assert_eq!(check["status"], "fail", "{check}");
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .contains("space `beta` fails the plugin's check: VOICE_INVALID"),
+        "{check}"
+    );
+
+    // Broken so the host refuses it: `plugins.packs` names the rule, once, and the plugin's
+    // check never runs on it.
+    let dir = root.join("spaces/beta/packs/checker/voice");
+    fs::remove_file(dir.join("data/bad.txt")).unwrap();
+    fs::write(dir.join("notes.txt"), "stray").unwrap();
+    let report = doctor_report(&host).await;
+    let packs = find(&report, "plugins.packs");
+    assert_eq!(packs["status"], "fail", "{packs}");
+    assert!(
+        packs["message"]
+            .as_str()
+            .unwrap()
+            .contains("holds `notes.txt`"),
+        "{packs}"
+    );
+    let check = find(&report, "plugins.pack_checks");
+    assert_eq!(check["status"], "pass", "{check}");
+    assert_eq!(
+        check["message"],
+        "0 override(s) pass their plugin's own check; 1 override(s) break the host's rules for a \
+         pack and are not checked here: plugins.packs names them"
+    );
+
+    // Removed: nothing left to check.
+    fs::remove_dir_all(&dir).unwrap();
+    let report = doctor_report(&host).await;
+    let check = find(&report, "plugins.pack_checks");
+    assert_eq!(check["status"], "pass", "{check}");
+    assert_eq!(check["message"], pass);
 }

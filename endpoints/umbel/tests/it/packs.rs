@@ -553,3 +553,55 @@ async fn one_call_keeps_the_copy_it_found_first() {
     .await;
     assert_eq!(next.data.unwrap()["text"], "default b");
 }
+
+async fn shown_spaces(host: &umbel::Host) -> Value {
+    let shown = call(
+        host,
+        agent("a"),
+        "plugin-show",
+        json!({ "plugin": "packer" }),
+    )
+    .await;
+    shown.data.unwrap()["packs"][0]["spaces"].clone()
+}
+
+/// D222: `plugin-show` reports each space's pack as the next call would read it, not as `seal`
+/// saw it.
+#[tokio::test]
+async fn plugin_show_reports_the_pack_a_call_would_read_now() {
+    let dir = workspace_with("");
+    let host = seal(dir.path(), |b| b.with_compiled(Packer::new())).unwrap();
+    let default = json!({ "space": "second", "source": "default", "version": "1.0.0", "files": 3 });
+    assert_eq!(shown_spaces(&host).await[1], default);
+
+    let over = override_dir(dir.path(), "second");
+    write(&over, "pack.toml", &pack_toml("2.0.0"));
+    write(&over, "data/a.txt", "second a");
+    assert_eq!(
+        shown_spaces(&host).await[1],
+        json!({ "space": "second", "source": "override", "version": "2.0.0", "files": 2 })
+    );
+
+    write(&over, "pack.toml", &pack_toml("2.1.0"));
+    write(&over, "data/c.txt", "second c");
+    assert_eq!(
+        shown_spaces(&host).await[1],
+        json!({ "space": "second", "source": "override", "version": "2.1.0", "files": 3 })
+    );
+
+    // Broken: shown as the override calls refuse, with the host's rule.
+    write(&over, "notes.txt", "stray");
+    let spaces = shown_spaces(&host).await;
+    assert_eq!(spaces[1]["source"], "override");
+    assert_eq!(spaces[1]["invalid"], true);
+    let problem = spaces[1]["problem"].as_str().unwrap();
+    assert!(problem.contains("holds `notes.txt`"), "{problem}");
+    assert!(spaces[1].get("version").is_none(), "{spaces}");
+    assert_eq!(
+        spaces[0]["source"], "default",
+        "another space is unaffected"
+    );
+
+    fs::remove_dir_all(&over).unwrap();
+    assert_eq!(shown_spaces(&host).await[1], default);
+}
