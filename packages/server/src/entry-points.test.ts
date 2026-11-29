@@ -389,6 +389,9 @@ const HOST_IMPORTS =
  *   76,500 and 100,600 under D115); with `main` at `ba71b225a` merged every bundle stays within
  *   the ceilings above. The idempotency store's failure to reserve (#3063) brings every-export
  *   to 140,055 on `main` at `3b43d1784`; raised to 140,400.
+ *   `withContextDefaults` copies an actor field by field, so a getter-backed `id` is kept: on
+ *   `main` at `780cc96e9` 60,106 / 76,981 / 101,137 / 140,055 bytes and 60,261 / 77,136 / 101,292 /
+ *   140,210 after, with esbuild 0.28.2; the approval host raised to 77,400.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -406,7 +409,7 @@ const DIRECT_BUDGETS = [
 	{
 		what: 'the same host with the approval middleware',
 		imports: `${HOST_IMPORTS}, createApprovalMiddleware`,
-		bytes: 77_100,
+		bytes: 77_400,
 	},
 	{
 		what: 'a host with the tool surface',

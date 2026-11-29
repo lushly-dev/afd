@@ -74,6 +74,18 @@ export function withContextDefaults(
 		random: context.random ?? defaults.random ?? systemRandom,
 		// A copy: middleware may refine `context.actor` in place, and a shared default
 		// object would carry one caller's identity into the next call.
-		...(actor ? { actor: { ...actor } } : {}),
+		...(actor ? { actor: copyActor(actor) } : {}),
 	};
+}
+
+/**
+ * A plain copy of `actor`. An object spread copies only own enumerable properties, so it would
+ * drop a field an actor class defines as a getter; one destructuring reads each named field once,
+ * a getter's included, and keeps the rest.
+ */
+function copyActor(actor: Actor): Actor {
+	const { kind, id, label, onBehalfOf, ...copy } = actor as Actor & Record<string, unknown>;
+	for (const [key, value] of Object.entries({ kind, id, label, onBehalfOf }))
+		if (value !== undefined) copy[key] = value;
+	return copy as unknown as Actor;
 }
