@@ -363,9 +363,11 @@ is not checked, and `warnings` counts them).
 # Gate Outcome Commands
 
 What each workflow's runs, and each check, observed and what they cost, read from GitHub into
-a record every machine shares, and the fix commits on the default branch with the escapes they
-close. Both commands work on the repository of the checkout they are called from (`owner/name`
-from its `origin`); two repositories' records are never mixed. Design:
+a record every machine shares; the fix commits on the default branch with the escapes they
+close; and the review findings of merged pull requests, with the checks on the state each was
+made on, the proof of a check added for it and what was decided. Both commands work on the
+repository of the checkout they are called from (`owner/name` from its `origin`); two
+repositories' records are never mixed. Design:
 `docs/features/active/test-effectiveness/` in lushly-dev/afd.
 
 ## gate_outcome_collect(since_days=7, sources=["ci"], requests=1000, rebuild=False)
@@ -389,9 +391,8 @@ first, as the limit permits. Each log read is one counted request.
   account's core allowance (`gh api rate_limit`, checked before the first request and every
   100) is at half or less, whichever comes first. The source is then `partly`, and the next
   collection goes on from there.
-- `since_days`: 1 to 365. `sources`: `ci` and `main` (default `ci`); the plan's `reviews` and
-  `runs` are refused (`VALIDATION_ERROR`) until a botcore collects them. With both, `main` is
-  read first. `requests`: 1 to 5000. `rebuild`: ask
+- `since_days`: 1 to 365. `sources`: `ci`, `main`, `reviews` and `runs` (default `ci`), read in
+  the order `main`, `reviews`, `runs`, `ci`. `requests`: 1 to 5000. `rebuild`: ask
   GitHub again for everything in the window; what GitHub no longer has (a deleted run) keeps
   what was read before and is marked `unreadable`. A rebuild cut short goes on at the next
   collection, over the window it was asked for.
@@ -438,6 +439,38 @@ first, as the limit permits. Each log read is one counted request.
   request or commit, leaves those commits unread, never read as closing nothing. An issue's
   state and labels are read once, with its commit; a label added later is seen by a rebuild. A
   commit git cannot read leaves its day unlisted.
+- The `reviews` source. Closed pull requests are listed through GitHub's REST API by when they
+  were last updated, newest first, until a page holds none updated in the window; each merged in
+  the window has its body read as `scripts/findings.mjs check-body` reads it
+  (docs/operations/findings-block.md, version 1): the Review section's one `afd-findings`
+  block, kept as a `review` line. A body with no Review section is `unreviewed` (a release's, a
+  dependency update's) and counted in the coverage; a block that does not parse, or of a version
+  this botcore does not read, is `unreadable` with why (`no-block`, `several-blocks`,
+  `several-sections`, `fence`, `not-closed`, `not-json`, `header`, `version`, `finding`,
+  `counts`). The block is kept as first read after the merge: a later read that finds another
+  block marks the line `edited` and keeps the first (a warning in the report), and of two
+  machines' lines the one read first, then the one that knows of an edit, wins. A body the
+  record cannot hold whole (over 500 findings, over 100 test files to one) is `unreadable`,
+  `too-large`. A reviewer or effort that is not a plain name is kept as `unnamed`, and a proof
+  whose run is not a UUID as `run: null`, which no proof record can answer. A rebuild does
+  not read a block again. Then this machine's proof record (docs/operations/findings-proof.md:
+  `proofs.jsonl` in `<state>/<owner>/<name>/`, `<state>` being `BOTCORE_PROOF_STATE` or botcore's
+  state folder's `proofs`), each run once into a `proof` line, so a proof one machine ran reaches
+  every machine through the shared folder; then, through GraphQL, the state of every issue a
+  deferred finding names (in a block or a decision file), a newer `issue` line when it changed.
+  A limit reached while listing still reads the pull requests listed, and gives `reached`
+  (`pages`, `pull_requests`). Its entry: `found` (pull requests merged in the window), `added`
+  (review lines written),
+  `proofs` (`status`, `found`, `added`, `unreadable`), `issues` (`found`, `added`), `edited`
+  (pull requests whose block changed after it was first read) and `why`. Without `gh` it is
+  `absent` (with only `reviews` asked for, `SERVICE_UNAVAILABLE`); a limit reached is `partly`.
+- The `runs` source: this machine's local `pnpm verify` runs (scripts/verify-runs.mjs:
+  `runs.jsonl` in `<state>/afd/verify-runs/<owner>/<name>/`, `<state>` being
+  `AFD_VERIFY_RUNS_STATE`, else `%LOCALAPPDATA%`, `$XDG_STATE_HOME` or `~/.local/state`), each
+  run that started in the window into a `verify` line, again when it changed (its end read
+  later). A failed step's `retry` line (`--retry-failed`) gives its result: one whose retry
+  passed passed, as a flake. `absent`, with why, on a machine with no record; `unreadable`
+  counts lines of another version or that do not parse.
 - Result: `machine`, `repository`, `state_dir`, `window` (`since_days`, `first_day`,
   `last_day`), `sources` (for `main`: `status` `read`, `partly` or `absent`, `found` (fix
   commits and reverts in the window), `added` (lines written) and `why`; for `ci`:
@@ -480,8 +513,18 @@ first, as the limit permits. Each log read is one counted request.
   (`[number, open or closed, [label, ...]]`; both null until then). Nothing else: no line of a
   log, no output, title, branch name, actor, file contents, commit subject, message or diff
   text. Lines carry the rules' version; a steps line made by older rules is read again.
-  `state.json` beside it holds the spans listed, the commits that landed each day (`main.days`)
-  and how the last collection ended.
+  `review` lines (`review:<pull request>`): `pr`, `merged`, `first_read`, `status`, `why`,
+  `block` (a digest of its lines), `edited`, `passes` (`[pass, tree, reviewer, effort]`) and
+  `findings`, each with the block's keys but a declined improvement's `reason`, which is prose.
+  `proof` lines (`proof:<run>`): `run`, `started`, `tree`, `commit`, `source`, `check`, `steps`
+  (the commands it ran) and `items` (`finding`, `kind`, `tests` or `command`, `covered`,
+  `result`), never its `why` or cases. `verify` lines (`verify:<run>`): `run`, `started`, `tree`,
+  `tree_at_end`, `head`, `clean`, `node`, `status` (null until its end is read) and `steps`
+  (`[workflow, job, leg, step, name, result]`: the origin's job, leg and step, null for a step of
+  its own, and `passed`, `failed`, `stopped` or null where it did not run). `issue` lines
+  (`issue:<number>`): `number`, `state`, `labels`. None of these is folded.
+  `state.json` beside it holds the spans listed, the commits that landed each day (`main.days`),
+  the spans `reviews` and `runs` read whole (`spans`) and how the last collection ended.
 - The fold. At the end of each collection, under its lock, every whole UTC day more than 180
   days before today that is wholly collected (every moment of it listed, every earlier attempt
   on record, every attempt that ran with its steps or on record as one GitHub no longer gives)
@@ -530,11 +573,11 @@ first, as the limit permits. Each log read is one counted request.
 Read-only. For the window of `days` whole UTC days whose last is `ending_days_ago` days before
 today (today 25 Nov, `days: 7, ending_days_ago: 2` is 17 to 23 Nov), one row for each workflow,
 or each check, and event, a run counted once as its latest attempt, by its creation time.
-- `by`: `workflow`, `check` or `area`; the plan's `class` and `decision` are refused
-  (`VALIDATION_ERROR`) until a botcore reports them. `where`: one of `pull_request`,
-  `merge_group`, `schedule`, `push`, `workflow_dispatch` (`local` is refused until it is
-  collected); left out, all five. `workflow`: a workflow by its name or its file. `check`: a
-  check by its id. `sort`: `minutes` (wall time by workflow, step time by check; the default),
+- `by`: `workflow`, `check`, `area`, `class` or `decision`. `where`: one of `pull_request`,
+  `merge_group`, `schedule`, `push`, `workflow_dispatch` (`local` is refused: local runs answer
+  for a finding's state, by class, and are not counted by check yet); left out, all five.
+  `workflow`: a workflow by its name or its file. `check`: a check by its id.
+  `sort`: `minutes` (wall time by workflow, step time by check; the default),
   `failed` or `runs`, largest first. `limit`: 1 to 75, for each list; `more` says how many each
   left out.
 - Filters go with groupings: `where` and `workflow` with `workflow`; `where`, `workflow` and
@@ -574,7 +617,7 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   `result_unknown` (a command whose failed group step's summary could not be read: never
   guessed), `passed_on_later_attempt` and `passed_after`, `minutes` (step time; a command's
   only from a summary that was read), `timed` (runs whose time is known), `quiet` (it passed
-  and never failed), `local: absent` (local runs are not collected yet), `known` (at the tip)
+  and never failed), `local: absent` (local runs are not counted by check), `known` (at the tip)
   and `rates` as above. A check's rows come only from runs whose steps are on record
   (`coverage.steps_share`). `not_observed`: each known check with no row, with `why` (ci
   absent, no run of its workflow, its job skipped or not run, its steps not read yet, a name
@@ -614,6 +657,70 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   (`source`: `architecture.json`, `manifests` or `none`, and `count`) and `not_seen` (fixes
   inside a commit of another type). Warnings: main absent, days not listed, commits without
   GitHub's answer.
+- By class (from the `reviews`, `runs` and `main` sources and the decision files). The
+  population is merged, reviewed pull requests, by when they merged: a finding on a change that
+  was abandoned is in no count. A finding's decision is its block's or, where a decision file at
+  the default branch's tip settles it, that file's (`settled_by`; a declined blocker is refused
+  and warned of). The checks on its state: a local `pnpm verify` run on exactly the tree its
+  reviewer read answers for every check it planned (a step's origin is the CI check
+  `<workflow> / <leg> / <step>`, and a hook group step's commands each `... / <command>` as its
+  summary gave them; a matrix job's leg is its one leg, or the one the file or the record has
+  seen that names the run's Node major version, else the job as written; a step with none is
+  `local / <name>`, as the generated local suites at the tip name it): `unknown` where its tree
+  at the end is another, a step was stopped or a summary was not read, `failed` where a step
+  failed, `not-run` where one did not run (`unknown` while the run has no end), else `passed`.
+  Only the checks for the finding's file answer for it: a step run from a folder is for that
+  folder's files, any other for the files its workflow's pull request path filters (`paths`,
+  `paths-ignore`, at the tip) select, every file where it has none. A proof recorded on that
+  tree with an item for the finding answers for its check (by its last command where a known
+  step runs it): `failed` for a `covered` check that failed as expected, else `unknown`, since a
+  proof names only the finding's own failing cases and `passed-without-the-change` allows
+  others to fail. `failed` wins over `passed`, `unknown` and `not-run`; a finding with no answer
+  is `not-run`. A `check-added` counts only with a `recorded` proof
+  `failed-as-expected`: a proof line, on some machine's record, of the run the block cites, on
+  the reviewed tree, holding an item for the finding with that result; else `check-unproven`,
+  and a citation no line answers is `claimed`. An escape is as by area, its class from its
+  `Found-by:` line (as a `found-by` decision corrects it) or from the deferred finding whose issue
+  it is, with which it counts once. A row (one for each class; with `finding_class`, one for each
+  area of that class): `class`, `area`, `findings` (every disposition), `valid`,
+  `dispositions`, `checks_on_state` (`passed`, `failed`, `not-run`, `unknown`, over valid
+  findings), `findings_passed`, `escapes` (null where `main` is absent for the window),
+  `got_through` (findings passed and escapes, once each; rows come most first), `decisions`
+  (`check-added`, `check-unproven`, `no-check`, `deferred`, `open`), `proofs` (by result),
+  `proof_runs` (`recorded`, `claimed`), `later` (the row's findings and escapes after its first
+  check added, null with none) and `rates` (`too-few` under 10 valid findings, else
+  `passed_per_100_valid`). `totals`: `pull_requests`, `findings`, each disposition,
+  `missing-test` (requests for a test, never a class), `findings_passed`, `escapes`,
+  `got_through`, `decisions`, `escapes_unclassed`. With any filter, `examples`: the valid
+  findings and the escapes, what got through first, newest first; with `decision` or
+  `pull_request` also, after them, the earlier answers of that kind however old (`days` bounds
+  the counts, not the decisions). A finding: `kind`, `pull_request`, `finding`, `class`, `area`,
+  `files`, `url`, `merged`, `age_days`, `tree`, `label`, `disposition`, `checks_on_state`
+  (`check`, `result`), `state`, `decision`, and where they apply `added`, `reason`,
+  `covered_by`, `issue` and `issue_state`, `proof` and `proof_run`, `settled_by`, `escape`. An
+  escape: `kind`, `issue`, `class`, `found_by`, `pull_request`, `commit`, `landed`, `areas`,
+  `finding`. `decision` and `check` narrow to findings, so no escape is listed with them;
+  `pull_request` keeps the escapes its fix closed or its deferred finding was, and a deferred
+  finding's escape is listed once, as that finding (`escape`). `finding_class` and `decision`
+  outside their lists are `VALIDATION_ERROR`; an area or check not known or named is
+  `INVALID_INPUT`. `coverage`: `population`, `sources`
+  (`reviews` and `runs`: `read` when one machine read the window whole, up to the last hour;
+  `main` as by area), `pull_requests_merged`, `reviewed`, `unreviewed`, `unreadable`,
+  `edited_after_merge` (at most `limit`; `more.edited_after_merge`), `proofs` (`cited`,
+  `recorded`, `claimed`, `recorded_share`), `verify_runs`, `found_by_absent`, `fix_commits`,
+  `decisions` (`ref`, `read`, `left_out`), `deferred_closed` (deferred findings whose issue is
+  closed) and `deferred_closed_by_a_fix` (those a fix commit in the window closed, the ones
+  counted as escapes), `not_seen`.
+- By decision: every decision file at the default branch's tip (`scripts/policy/gate-decisions/`,
+  format 1, as `scripts/gate-decisions.mjs` writes them), newest first, whatever its date; a file
+  of a newer format, of another kind or without the script's stamp is left out and warned of. A
+  row: `decision` (its id), `kind`, `date`, `days_since`, `target`, `files`, `look_again`, `due`
+  (its day to look again has come), `state` (`holding`, or `superseded` with `replaced_by`),
+  `replaces`; for `check-added`, `added`, `examples`, `proofs` (by result, and `none`),
+  `proof_runs` and `later` (the findings and escapes of its class in its area from the day after
+  it, whatever the window); for `finding`, `sets`, `proof_run`, `on_record`; for `found-by`,
+  `lines`, `on_record`. Filters: `area`, `check`, `due`. `totals`: `decisions`, `kinds`,
+  `holding`, `superseded`, `due`.
 - `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:
   `sources.ci` (`read` when every moment of the window was listed and every run that ran has
   its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`
@@ -627,7 +734,7 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   by check also `commands_share` (the share of group steps that
   ran whose summary was read), `summaries_unreadable` (by why) and `known` (`ref`, `commit`,
   `checks`, `problems`, and `error` when they could not be read); `sources` gives `ci`, `main`
-  (as by area) and the plan's `reviews` and `runs`, `absent` until collected; `machines` (each
+  (as by area), `reviews` and `runs` (as by class); `machines` (each
   machine's `collected_at`, `ci` and `main` status, `why` and `main_why`); `warnings` (ci
   absent, with the days not all listed; runs still going, in no count; days not all listed; a
   machine whose collection is over a day old; a shared copy not read; lines that could not be

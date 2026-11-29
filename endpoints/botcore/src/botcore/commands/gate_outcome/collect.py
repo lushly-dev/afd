@@ -64,7 +64,7 @@ MAX_DAYS = 365
 DEFAULT_REQUESTS = 1000
 MAX_REQUESTS = 5000  # an account's hourly allowance
 SOURCES = ("ci", "main", "reviews", "runs")  # the plan's sources
-BUILT = ("ci", "main")  # the sources this botcore collects
+BUILT = SOURCES  # the sources this botcore collects
 CAP = 1000  # the most runs GitHub gives for one query
 PAGE = 100
 # A span listed this long after it ended, with every run in it finished, is not listed
@@ -673,15 +673,10 @@ def _check_inputs(since_days: int, sources: list[str], requests: int) -> Command
             "VALIDATION_ERROR",
             f"sources must name some of {', '.join(SOURCES)}"
             + (f"; not {', '.join(map(str, unknown))}" if unknown else ""),
-            f"Pass sources from: {', '.join(SOURCES)}. This botcore collects: "
-            f"{' and '.join(BUILT)}",
+            f"Pass sources from: {', '.join(SOURCES)}: ci (the Actions runs), main (the fix "
+            "commits on the default branch), reviews (merged pull requests' findings and this "
+            "machine's proofs) and runs (this machine's pnpm verify runs)",
         )
-    unbuilt = [source for source in sources if source not in BUILT]
-    if unbuilt:
-        return _fail(
-            "VALIDATION_ERROR", f"This botcore does not collect {', '.join(unbuilt)} yet",
-            f"Pass sources from: {', '.join(BUILT)}, the sources this botcore collects",
-        )  # fmt: skip
     return None
 
 
@@ -696,9 +691,11 @@ async def gate_outcome_collect(
 
     Args:
         since_days: Whole UTC days to collect, today included: 1 to 365 (default 7).
-        sources: What to read: `ci` (the Actions runs) and `main` (the fix commits and
-            reverts on the default branch, and the issues they close). The plan's `reviews`
-            and `runs` are refused until a botcore collects them. Default: `ci`.
+        sources: What to read: `ci` (the Actions runs), `main` (the fix commits and
+            reverts on the default branch, and the issues they close), `reviews` (the
+            findings blocks of pull requests merged in the window, this machine's proof runs
+            and the issues deferred findings name) and `runs` (this machine's local `pnpm
+            verify` runs). Default: `ci`.
         requests: The most GitHub requests this collection makes: 1 to 5000 (default 1000).
             It also stops when the account's hourly allowance is down to half.
         rebuild: Ask GitHub again for everything in the window, whatever the record holds.
@@ -834,6 +831,36 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
                 "Run it from a clone whose origin's default branch has been fetched "
                 "(git fetch origin), then run gate-outcome-collect again",
             )  # fmt: skip
+
+    if "reviews" in sources:
+        from botcore.commands.gate_outcome.collect_evidence import collect_reviews
+        from botcore.commands.gate_outcome.decisions import read_decisions
+
+        settled = read_decisions(root or Path.cwd()).findings().values()
+        named = sorted({
+            entry.data["sets"]["issue"] for entry in settled
+            if entry.data["sets"].get("decision") == "deferred"
+        })  # fmt: skip
+        found["reviews"] = collect_reviews(collection, repo, named)
+        if found["reviews"]["status"] == "absent" and sources == ["reviews"]:
+            why = found["reviews"].get("why", "")
+            if why.startswith("gh"):
+                return _fail(
+                    "SERVICE_UNAVAILABLE", f"GitHub could not be read: {why}",
+                    "Check that gh is installed and signed in (gh auth status) and that "
+                    "GitHub answers, then run gate-outcome-collect again",
+                    retryable=True,
+                )  # fmt: skip
+            return _fail(
+                "SOURCE_UNREADABLE", f"The pull requests of {repo} could not be read: {why}",
+                f"Check that gh's account can read this repository's pull requests (gh api "
+                f"repos/{repo}/pulls), then run gate-outcome-collect again",
+            )  # fmt: skip
+
+    if "runs" in sources:
+        from botcore.commands.gate_outcome.collect_evidence import collect_runs
+
+        found["runs"] = collect_runs(collection, repo)
 
     if "ci" in sources:
         outcome = _collect_ci(collection, requests, alone=sources == ["ci"], repo=repo)

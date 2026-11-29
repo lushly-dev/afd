@@ -66,7 +66,8 @@ from botcore.config import GateOutcomeConfig, config_table
 EVENTS = ("pull_request", "merge_group", "schedule", "push", "workflow_dispatch")
 WHERE = (*EVENTS, "local")  # the plan's values; `local` is not collected yet
 BY = ("workflow", "check", "area", "class", "decision")  # the plan's groupings
-BY_BUILT = ("workflow", "check", "area")
+BY_BUILT = BY
+EVIDENCE_BY = ("class", "decision")  # the groupings report_classes.py gives
 # The plan's filters, and the groupings each goes with
 FILTERS = ("where", "workflow", "check", "area", "finding_class", "decision", "pull_request", "due")
 GOES_WITH = {
@@ -100,7 +101,8 @@ AFTER = ("failed", "cancelled", "unknown")  # what came before a pass on a later
 NOT_SEEN = (
     f"A run rerun more than {SETTLE.days} days after its day ended, until a rebuild "
     "(gate-outcome-collect --rebuild)",
-    "Local runs: work before pnpm verify, and pnpm verify itself, are not collected yet",
+    "Local runs by check: pnpm verify's runs answer for a finding's state (by class), and "
+    "work before pnpm verify is not collected",
 )
 
 
@@ -148,18 +150,32 @@ def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
         )
     if where == "local":
         return _validation(
-            "Local runs are not collected by this botcore yet",
+            "This botcore does not report local runs by workflow or by check yet: pnpm "
+            "verify's runs answer for the checks on a finding's state, by class",
             f"Pass where as one of {', '.join(EVENTS)}, or leave it out for every event",
         )
     for name in ("workflow", "check", "area"):
         if filters.get(name) is not None and not isinstance(filters[name], str):
             return _validation(f"{name} must be text", f"Pass {name} as it is written")
-    if by == "area" and sort != "minutes":
+    if sort not in SORTS:
+        return _validation(
+            f"sort must be one of {', '.join(SORTS)}",
+            f"Pass sort as one of {', '.join(SORTS)} (largest first); minutes is the default",
+        )
+    if by in ("area", *EVIDENCE_BY) and sort != "minutes":
+        order = {
+            "area": "areas come by fix commits, most first",
+            "class": "classes come by what got through, most first",
+            "decision": "decisions come newest first",
+        }[by]
         return error(
             "INVALID_INPUT",
-            "sort does not go with by area: areas come by fix commits, most first",
-            suggestion="Leave sort out with by area; it orders rows by workflow or by check",
+            f"sort does not go with by {by}: {order}",
+            suggestion=f"Leave sort out with by {by}; it orders rows by workflow or by check",
         )
+    refused = _check_evidence_filters(filters)
+    if refused is not None:
+        return refused
     if sort not in SORTS:
         return _validation(
             f"sort must be one of {', '.join(SORTS)}",
@@ -169,6 +185,38 @@ def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
         return _validation(
             f"limit must be a whole number from 1 to {MAX_LIMIT}",
             f"Pass limit from 1 to {MAX_LIMIT}, or leave it out for {DEFAULT_LIMIT}",
+        )
+    return None
+
+
+def _check_evidence_filters(filters: Mapping[str, object]) -> CommandResult[dict] | None:
+    """The values of the filters by class and by decision: from their lists, or of their type."""
+    from botcore.commands.gate_outcome.evidence_read import BUCKETS
+    from botcore.commands.gate_outcome.record import CLASSES
+
+    finding_class, decision = filters.get("finding_class"), filters.get("decision")
+    if finding_class is not None and finding_class not in CLASSES:
+        return _validation(
+            f"finding_class must be one of {', '.join(CLASSES)}",
+            f"Pass finding_class as one of: {', '.join(CLASSES)}",
+        )
+    if decision is not None and decision not in BUCKETS:
+        return _validation(
+            f"decision must be one of {', '.join(BUCKETS)}",
+            f"Pass decision as one of: {', '.join(BUCKETS)} (check-unproven: a check added "
+            "without a recorded proof that failed as expected)",
+        )
+    pull_request = filters.get("pull_request")
+    if pull_request is not None and not (type(pull_request) is int and pull_request >= 1):
+        return _validation(
+            "pull_request must be a whole number from 1",
+            "Pass pull_request as the pull request's number, for example 22",
+        )
+    due = filters.get("due")
+    if due is not None and type(due) is not bool:
+        return _validation(
+            "due must be true or false",
+            "Pass due: true for the decisions whose day to look again has come, false for the rest",
         )
     return None
 
@@ -331,23 +379,28 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     Args:
         days: Whole UTC days in the window: 1 to 365 (default 7).
         ending_days_ago: The window's last day is this many days before today: 0 to 365.
-        by: `workflow`, `check` (a step of a job, or a command of a hook group step) or
+        by: `workflow`, `check` (a step of a job, or a command of a hook group step),
             `area` (the fix commits on the default branch by the unit that holds their files,
-            and the escapes they close). The plan's `class` and `decision` are refused until a
-            botcore reports them.
+            and the escapes they close), `class` (review findings of merged pull requests and
+            escapes, by the class of defect: what got through, most first) or `decision` (the
+            decision files at the default branch's tip, newest first, with what came after).
         where: Only runs of this event: `pull_request`, `merge_group`, `schedule`, `push` or
             `workflow_dispatch`. Left out, every one of them. Goes with both groupings.
         workflow: Only this workflow, by its name (`CI`) or its file (`ci.yml`). Goes with
             both groupings.
         check: Only this check, written as its id (`ci.yml / TypeScript (Node 26.x) / Quality
-            gate / lint`). Goes with `by: check`.
-        area: Only this area, with `by: area`: a unit's folder (`packages/core`),
-            `repository` or `several`; its commits are then listed in `examples`, newest
-            first, with the issues each closes.
-        finding_class: The plan's filter for `by: class`; refused here.
-        decision: The plan's filter for `by: class` and `decision`; refused here.
-        pull_request: The plan's filter for `by: class`; refused here.
-        due: The plan's filter for `by: decision`; refused here.
+            gate / lint`). Goes with `by: check`, `class` (findings whose state it ran on, or
+            that added it or are covered by it) and `decision` (decisions that add it).
+        area: Only this area: a unit's folder (`packages/core`) or `repository`. With
+            `by: area` (or `several`) its commits are listed in `examples`; with `class`, its
+            findings and escapes; with `decision`, the decisions about it.
+        finding_class: With `by: class`, one class (`logic`, `contract`, `parity`, `claim`,
+            `security`, `concurrency`, `interface`, `other`): its rows are then by area.
+        decision: With `by: class`, the findings of one decision: `check-added`,
+            `check-unproven`, `no-check`, `deferred` or `open`, however old.
+        pull_request: With `by: class`, the findings of one pull request.
+        due: With `by: decision`, only the decisions whose day to look again has come (true)
+            or has not (false).
         sort: `minutes` (the default), `failed` or `runs`; largest first.
         limit: Rows to give, and entries of each other list: 1 to 75 (default 25); `more`
             says how many each list left out.
@@ -358,6 +411,12 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
     refused = _check_inputs(days, ending_days_ago, by, where, sort, limit, filters)
     if refused is not None:
         return refused
+    if by in EVIDENCE_BY:
+        from botcore.commands.gate_outcome.report_evidence import evidence_report
+
+        return await run_blocking(
+            evidence_report, days, ending_days_ago, by, filters, limit, record_module.now()
+        )
     return await run_blocking(
         _report_sync, days, ending_days_ago, by, where, workflow, check, sort, limit,
         record_module.now(), area,
@@ -697,8 +756,12 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
             + ", ".join(f"{event} {count}" for event, count in sorted(scan.left_out.items()))
         )
 
-    sources = dict.fromkeys(SOURCES, "absent")  # the others are not collected yet
+    from botcore.commands.gate_outcome.report_evidence import source_status
+
+    sources = dict.fromkeys(SOURCES, "absent")
     sources["ci"] = status
+    sources["reviews"] = source_status(record, "reviews", since, window.until, now)
+    sources["runs"] = source_status(record, "runs", since, window.until, now)
     sources["main"] = main_coverage(record, since, window.until, now).status
     data: dict = {
         "repository": repo,

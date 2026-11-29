@@ -1,0 +1,658 @@
+"""The gate outcome record's review evidence: the findings block read as findings.mjs reads it,
+the evidence lines, the decision files, the verify runs, and what the report by class makes of
+them (recorded or claimed proofs, the checks on a state, escapes and deferred findings).
+
+The jobs themselves (scenarios 04, 05 and 11) run in test_gate_outcome_scenarios.py.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from botcore.commands.gate_outcome import block, decisions, evidence, record, reviews, runs
+from botcore.commands.gate_outcome.evidence_read import read_evidence, verify_checks
+from botcore.commands.gate_outcome.record import Record
+from botcore.commands.gate_outcome.report_classes import Scope, by_class
+
+ROOT = Path(__file__).resolve().parents[3]
+NOW = datetime(2026, 3, 12, 18, tzinfo=UTC)
+TREE = "a" * 40
+OTHER = "b" * 40
+RUN = "00000001-0000-4000-8000-000000000001"
+AT = "2026-03-12T18:00:00.000Z"
+
+
+def header(findings: list[dict], **extra: object) -> dict:
+    return {
+        "format": "afd-findings", "version": 1,
+        "passes": [{"pass": 1, "reviewer": "Bench", "effort": "high", "tree": TREE}],
+        "findings": sum(f["class"] != "missing-test" for f in findings),
+        "missing_tests": sum(f["class"] == "missing-test" for f in findings), **extra,
+    }  # fmt: skip
+
+
+def one(ident: str = "1", **state: object) -> dict:
+    base = {"id": ident, "pass": 1, "label": "blocker", "class": "logic", "file": "src/a.ts",
+            "lines": "4", "disposition": "valid"}  # fmt: skip
+    return {**base, **({"decision": "open"} if not state else state)}
+
+
+def fenced(lines: list[object], opening: str = "```afd-findings") -> str:
+    text = "\n".join(json.dumps(line) for line in lines)
+    return f"## Review\n\n{opening}\n{text}\n```\n"
+
+
+PROVEN = {"result": "failed-as-expected", "run": RUN}
+BODIES = {
+    "none": "No review here.\n",
+    "one": fenced([header([one()]), one()]),
+    "empty": fenced([header([])]),
+    "check-added": fenced(
+        [
+            header(
+                [f := one(decision="check-added", added={"tests": ["src/a.test.ts"]}, proof=PROVEN)]
+            ),
+            f,
+        ]
+    ),  # fmt: skip
+    "covered": fenced(
+        [
+            header(
+                [
+                    f := one(
+                        decision="no-check",
+                        reason="covered",
+                        covered_by="ci.yml / t / x",
+                        proof=None,
+                    )
+                ]
+            ),
+            f,
+        ]
+    ),  # fmt: skip
+    "declined": fenced(
+        [header([f := one(label="improvement", disposition="declined", reason="later")]), f]
+    ),  # fmt: skip
+    "declined blocker": fenced([header([f := one(disposition="declined", reason="no")]), f]),
+    "version 2": fenced([header([], version=2)]),
+    "tildes": fenced([header([])], "~~~afd-findings"),
+    "more words": fenced([header([])], "```afd-findings extra"),
+    "no block": "## Review\n\nNo findings.\n",
+    "two blocks": fenced([header([])]) + "```afd-findings\n" + json.dumps(header([])) + "\n```\n",
+    "two sections": fenced([header([])]) + "\n" + fenced([header([])]),
+    "not closed": "## Review\n\n```afd-findings\n" + json.dumps(header([])) + "\n",
+    "not json": "## Review\n\n```afd-findings\n{nope\n```\n",
+    "bad counts": fenced([{**header([]), "findings": 1}]),
+    "unknown key": fenced([header([f := {**one(), "extra": 1}]), f]),
+    "missing key": fenced([header([f := {**one(), "decision": "deferred"}]), f]),
+    "bad path": fenced([header([f := one(**{"decision": "open"}) | {"file": "../a.ts"}]), f]),
+    "reversed lines": fenced([header([f := one() | {"lines": "9-4"}]), f]),
+    "duplicate id": fenced([header([one(), one()]), one(), one()]),
+    "unknown pass": fenced([header([f := one() | {"pass": 2}]), f]),
+    "bad tree": fenced(
+        [header([]) | {"passes": [{"pass": 1, "reviewer": "B", "effort": "h", "tree": "xyz"}]}]
+    ),  # fmt: skip
+    "nested heading": "# Change\n\n## Review\n\n### Review notes\n\n" + fenced([header([])])[11:],
+    "heading in fence": "```text\n## Review\n```\n",
+    # Whitespace and line ends where Python's and JavaScript's differ
+    **{
+        f"blank line {ch!r}": "## Review\n\n```afd-findings\n"
+        + json.dumps(header([]))
+        + f"\n{ch}\n```\n"
+        for ch in ("\x1f", "\x85", "\ufeff", "\u2028")
+    },  # fmt: skip
+    **{
+        f"reviewer {ch!r}": fenced(
+            [header([]) | {"passes": [{"pass": 1, "reviewer": ch, "effort": "high", "tree": TREE}]}]
+        )
+        for ch in ("\x1f", "\ufeff")
+    },  # fmt: skip
+    **{
+        f"path {ch!r}": fenced([header([f := one() | {"file": f"src/a{ch}b.ts"}]), f])
+        for ch in ("\ufeff", "\x1c", "\u00a0")
+    },  # fmt: skip
+    "a lone surrogate": fenced([header([f := one() | {"file": "src/a\ud800.ts"}]), f]),
+    "a range past 2**53": fenced(
+        [header([f := one() | {"lines": "9007199254740993-9007199254740992"}]), f]
+    ),
+    "a range past a float": fenced([header([f := one() | {"lines": "1-" + "9" * 400}]), f]),
+    "a version past a float": "## Review\n\n```afd-findings\n"
+    + json.dumps(header([])).replace('"version": 1', '"version": ' + "9" * 400)
+    + "\n```\n",
+    "an issue past a float": fenced([header([f := one(decision="deferred", issue=1)]), f]).replace(
+        '"issue": 1', '"issue": ' + "9" * 400
+    ),  # fmt: skip
+    "nesting past Python's parser": "## Review\n\n```afd-findings\n"
+    + json.dumps(header([]))
+    + "\n"
+    + "[" * 200_000
+    + "]" * 200_000
+    + "\n```\n",
+    "heading with a lone CR": "## Review\r\n" + fenced([header([])])[10:],
+    "heading with a line separator": "## Review \u2028 notes\n" + fenced([header([])])[10:],
+}
+
+
+def node_check(bodies: dict[str, str]) -> dict[str, dict]:
+    """findings.mjs's own `checkBody` answer for each body."""
+    script = (
+        "import { checkBody } from './scripts/findings.mjs';"
+        "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{"
+        "const b=JSON.parse(t);const o={};for(const k in b)o[k]=checkBody(b[k]);"
+        "process.stdout.write(JSON.stringify(o));});"
+    )
+    done = subprocess.run(  # noqa: S603 - an argument list, no shell
+        [shutil.which("node") or "node", "--input-type=module", "-e", script],
+        cwd=ROOT, input=json.dumps(bodies), capture_output=True, text=True, check=True,
+        timeout=60,
+    )  # fmt: skip
+    return json.loads(done.stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node for findings.mjs")
+def test_a_body_reads_as_findings_mjs_reads_it() -> None:
+    answers = node_check(BODIES)
+    for name, text in BODIES.items():
+        read = block.read_body(text)
+        theirs = answers[name]
+        if read.status == "unreviewed":
+            assert theirs == {"ok": True, "reason": "the body has no Review section"}, name
+        else:
+            assert theirs["ok"] is (read.status == "reviewed"), (name, read, theirs)
+
+
+def test_a_block_keeps_no_prose() -> None:
+    read = block.read_body(BODIES["declined"])
+    assert read.status == "reviewed"
+    assert "reason" not in read.findings[0]  # a declined improvement's reason is a person's text
+    assert read.passes == [{"pass": 1, "tree": TREE, "reviewer": "Bench", "effort": "high"}]
+    assert block.read_body(BODIES["version 2"]).why == "version"
+    assert block.read_body(BODIES["two blocks"]).why == "several-blocks"
+
+
+# ── The lines ───────────────────────────────────────────────────────────────
+
+
+def review(pr: int, findings: list[dict], *, merged: datetime, first_read: str = AT,
+           edited: bool = False, trees: list[str] | None = None) -> dict:  # fmt: skip
+    line = {
+        "id": f"review:{pr}", "kind": "review", "v": 1, "at": first_read, "pr": pr,
+        "merged": record.stamp(merged), "first_read": first_read, "status": "reviewed",
+        "why": None, "block": "0" * 24, "edited": edited,
+        "passes": [[n, t, "Bench", "high"] for n, t in enumerate(trees or [TREE], start=1)],
+        "findings": findings, "stray": "text",
+    }  # fmt: skip
+    checked = record.checked(line)
+    assert checked is not None
+    return checked
+
+
+def proof_line(
+    run: str = RUN,
+    tree: str = TREE,
+    result: str = "failed-as-expected",
+    finding: str | None = "1",
+    check: str = "ci.yml (tooling tests)",
+    tests: list[str] | None = None,
+) -> dict:
+    line = record.checked({
+        "id": f"proof:{run}", "kind": "proof", "v": 1, "at": AT, "run": run, "started": AT,
+        "tree": tree, "commit": None, "source": "review", "check": check,
+        "steps": ["node --test"], "items": [{"finding": finding, "kind": "tests",
+                                             "tests": tests or ["src/a.test.ts"],
+                                             "result": result,
+                                             "why": "prose the record never keeps"}],
+    })  # fmt: skip
+    assert line is not None
+    return line
+
+
+def test_an_evidence_line_drops_what_it_does_not_know() -> None:
+    line = review(1, [one()], merged=NOW)
+    assert "stray" not in line
+    kept = proof_line()
+    assert "why" not in kept["items"][0]
+    assert record.checked({**kept, "tree": "not a tree"}) is None
+    assert record.checked({**line, "status": "unreadable"}) is None  # an unreadable needs why
+
+
+def test_the_first_read_block_wins_and_an_edit_is_noted() -> None:
+    held = Record()
+    first = review(5, [one()], merged=NOW, first_read="2026-03-10T00:00:00.000Z")
+    later = review(5, [one(decision="deferred", issue=9)], merged=NOW,
+                   first_read="2026-03-11T00:00:00.000Z")  # fmt: skip
+    held.add(later, "zulu")
+    held.add(first, "alpha")
+    assert held.reviews["review:5"]["findings"][0]["decision"] == "open"
+    noted = reviews.review_line(
+        {"number": 5, "merged_at": record.stamp(NOW), "body": BODIES["check-added"]},
+        AT, held.reviews["review:5"],
+    )  # fmt: skip
+    assert noted is not None and noted["edited"] and noted["findings"] == first["findings"]
+    held.add(noted, "alpha")
+    assert held.reviews["review:5"]["edited"]
+    again = reviews.review_line(
+        {"number": 5, "merged_at": record.stamp(NOW), "body": BODIES["check-added"]},
+        AT, held.reviews["review:5"],
+    )  # fmt: skip
+    assert again is None  # an edit is noted once
+
+
+# ── The report's reading ────────────────────────────────────────────────────
+
+
+def evidence_of(held: Record, found: decisions.Decisions | None = None):  # noqa: ANN201
+    since = NOW - timedelta(days=30)
+    return read_evidence(held, found or decisions.Decisions(), None, None, since, NOW)
+
+
+def test_a_check_added_counts_only_with_a_recorded_proof_on_its_tree() -> None:
+    added = one(decision="check-added", added={"tests": ["src/a.test.ts"]}, proof=PROVEN)
+    for proofs, expected, run_state in (
+        ([], "check-unproven", "claimed"),  # no machine's record holds the run
+        ([proof_line(tree=OTHER)], "check-unproven", "claimed"),  # on another tree
+        ([proof_line(result="could-not-replay")], "check-unproven", "claimed"),
+        ([proof_line(finding="2")], "check-unproven", "claimed"),  # another finding's item
+        ([{**proof_line(), "source": "example"}], "check-unproven", "claimed"),  # an example's
+        ([proof_line(tests=["src/other.test.ts"])], "check-unproven", "claimed"),  # other tests
+        ([proof_line()], "check-added", "recorded"),
+    ):
+        held = Record()
+        held.add(review(7, [added], merged=NOW - timedelta(days=2)), "bench")
+        for line in proofs:
+            held.add(line, "bench")
+        (finding,) = evidence_of(held).findings
+        assert (finding.bucket, finding.proof_run) == (expected, run_state)
+
+
+def verify_line(tree: str, results: list[str | None], status: str | None,
+                at_end: str | None = None, steps: list | None = None) -> dict:  # fmt: skip
+    if steps is None:
+        steps = [["beds.yml", "test", "test", "pnpm test:beds", "beds.yml: pnpm test:beds", r,
+                  None, None] for r in results]  # fmt: skip
+    line = record.checked({
+        "id": f"verify:{RUN}", "kind": "verify", "v": 1, "at": AT, "run": RUN, "started": AT,
+        "tree": tree, "tree_at_end": at_end if at_end is not None else tree, "head": None,
+        "clean": True, "node": "v26.0.0", "status": status, "steps": steps,
+    })  # fmt: skip
+    assert line is not None
+    return line
+
+
+@pytest.mark.parametrize(
+    ("results", "status", "at_end", "expected"),
+    [
+        (["passed"], "passed", None, "passed"),
+        (["passed", "failed"], "failed", None, "failed"),  # one origin, two steps: one failed
+        (["passed", None], "failed", None, "not-run"),  # stopped at another failure first
+        ([None], None, None, "unknown"),  # no end line: it may still be going
+        (["stopped"], "stopped", None, "unknown"),
+        (["passed"], "passed", OTHER, "unknown"),  # the tree changed under the run
+        (["failed"], "failed", OTHER, "unknown"),  # its failure may be the change's
+    ],
+)
+def test_a_verify_run_answers_for_the_checks_it_planned(
+    results: list, status: str | None, at_end: str | None, expected: str
+) -> None:
+    held = Record()
+    held.add(verify_line(TREE, results, status, at_end), "bench")
+    answers = verify_checks(held, None)[TREE]
+    assert [(a.check, a.result) for a in answers] == [
+        ("beds.yml / test / pnpm test:beds", expected)
+    ]
+
+
+def known_checks(tmp_path: Path):  # noqa: ANN201 - the checks known at a planted default branch
+    from botcore.commands.gate_outcome.checks import read_known
+
+    repo = tmp_path / "repo"
+    files = {
+        ".github/workflows/ci.yml": (
+            "name: CI\non:\n  pull_request:\n    paths-ignore: ['docs/**']\njobs:\n  ts:\n"
+            "    name: TypeScript (Node ${{ matrix.node }})\n    strategy:\n      matrix:\n"
+            "        node: ${{ fromJSON(vars.NODES) }}\n    runs-on: x\n    steps:\n"
+            "      - name: Quality gate\n        run: pnpm check\n"
+        ),
+        ".github/workflows/beds.yml": (
+            "name: Beds\non:\n  pull_request:\n    paths: ['packages/beds/**', '!**/*.md']\n"
+            "jobs:\n  test:\n    runs-on: x\n    steps:\n      - run: pnpm test:beds\n"
+        ),
+        "package.json": '{"scripts": {"check": "lefthook run check"}}\n',
+        "lefthook.yml": "check:\n  commands:\n    lint:\n      run: x\n    test:\n      run: y\n",
+    }
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+    git = ["git", "-C", str(repo), "-c", "user.name=B", "-c", "user.email=b@example.invalid"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"],
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):  # fmt: skip
+        subprocess.run([*git, *args], check=True, capture_output=True)  # noqa: S603
+    return read_known(repo)
+
+
+def test_a_finding_takes_only_the_checks_for_its_file(tmp_path: Path) -> None:
+    known = known_checks(tmp_path)
+    beds = ["beds.yml", "test", "test", "pnpm test:beds", "beds.yml: pnpm test:beds", "failed",
+            None, None]  # fmt: skip
+    commands = [["lint", "passed"], ["test", "not-run"]]
+    gate = ["ci.yml", "TypeScript (Node ${{ matrix.node }})", None, "Quality gate",
+            "check (ci.yml)", "passed", None, commands]  # fmt: skip
+    shed = ["shed.yml", "e2e", "e2e", "pnpm test:shed", "shed.yml: pnpm test:shed", "failed",
+            "endpoints/shed", None]  # fmt: skip
+    seen = {"ci.yml": {"TypeScript (Node 24.x)", "TypeScript (Node 26.x)"}}
+    for path, expected in (
+        ("packages/beds/src/a.ts", {"beds.yml / test / pnpm test:beds": "failed",
+                                    "ci.yml / TypeScript (Node 26.x) / Quality gate / lint":
+                                    "passed",
+                                    "ci.yml / TypeScript (Node 26.x) / Quality gate / test":
+                                    "not-run"}),
+        ("packages/beds/README.md", {"ci.yml / TypeScript (Node 26.x) / Quality gate / lint":
+                                     "passed",
+                                     "ci.yml / TypeScript (Node 26.x) / Quality gate / test":
+                                     "not-run"}),
+        ("docs/notes.md", {}),
+        ("endpoints/shed/src/b.ts", {"ci.yml / TypeScript (Node 26.x) / Quality gate / lint":
+                                     "passed",
+                                     "ci.yml / TypeScript (Node 26.x) / Quality gate / test":
+                                     "not-run",
+                                     "shed.yml / e2e / pnpm test:shed": "failed"}),
+    ):  # fmt: skip
+        held = Record()
+        held.add(verify_line(TREE, [], "failed", steps=[beds, gate, shed]), "bench")
+        held.add(review(7, [one() | {"file": path}], merged=NOW - timedelta(days=2)), "bench")
+        since = NOW - timedelta(days=30)
+        (finding,) = read_evidence(held, decisions.Decisions(), None, known, since, NOW,
+                                   seen).findings  # fmt: skip
+        assert finding.checks == expected, path
+
+
+def test_a_long_proof_keeps_its_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    folder = tmp_path / "bench-org" / "beds"
+    folder.mkdir(parents=True)
+    tests = [f"scripts/a-very-long-name-of-a-test-file-{n}.test.mjs" for n in range(9)]
+    raw = {"v": 1, "type": "proof", "run": RUN, "at": AT, "tree": TREE, "commit": None,
+           "source": "review", "check": "command: " + "x" * 300,
+           "steps": [f"node --test {' '.join(tests)}"],
+           "items": [{"finding": "1", "kind": "tests", "tests": tests,
+                      "result": "failed-as-expected"}]}  # fmt: skip
+    (folder / reviews.PROOF_FILE).write_text(json.dumps(raw) + "\n", encoding="utf-8")
+    (line,) = reviews.read_proofs("bench-org/beds", Record(), AT)[0]
+    assert len(line["check"]) == 300 and len(line["steps"][0]) == 300
+
+
+def fix_line(sha: str, issue: int, found_by: list, landed: datetime) -> dict:
+    line = record.checked({
+        "id": f"commit:{sha}", "kind": "commit", "v": record.MAIN_RULES, "at": AT, "sha": sha,
+        "landed": record.stamp(landed), "type": "fix", "pr": 50, "files": 1,
+        "units": ["src"], "test_paths": [], "tests": 0, "closes": [], "found_by": found_by,
+        "found_by_unread": 0, "last_edit": None, "last_edit_status": "no-lines",
+        "pr_closes": [issue], "issues": [[issue, "closed", ["bug"]]], "records_only": False,
+    })  # fmt: skip
+    assert line is not None
+    return line
+
+
+def test_a_deferred_finding_whose_issue_a_fix_closed_is_one_escape() -> None:
+    held = Record()
+    deferred = one(decision="deferred", issue=9)
+    held.add(review(7, [deferred], merged=NOW - timedelta(days=10)), "bench")
+    held.add(verify_line(TREE, ["passed"], "passed"), "bench")
+    held.add(fix_line("c" * 40, 9, [], NOW - timedelta(days=3)), "bench")  # no Found-by line
+    found = evidence_of(held)
+    (escape,) = found.escapes
+    assert escape.cls == "logic" and escape.finding is found.findings[0]  # its class from it
+    data: dict = {}
+    window = type("W", (), {"since": NOW - timedelta(days=30), "until": NOW, "first": 1,
+                            "last": 2})  # fmt: skip
+    by_class(data, held, found, Scope(None, None, None, None, None), window, 25, NOW, "o/n")
+    (row,) = data["rows"]
+    assert (row["findings_passed"], row["escapes"], row["got_through"]) == (1, 1, 1)
+    assert data["totals"]["escapes_unclassed"] == 0
+
+
+def test_later_counts_what_came_after_the_first_check_added() -> None:
+    held = Record()
+    added = one(decision="check-added", added={"tests": ["src/a.test.ts"]}, proof=PROVEN)
+    held.add(proof_line(), "bench")
+    held.add(review(7, [added], merged=NOW - timedelta(days=10)), "bench")
+    held.add(review(8, [one()], merged=NOW - timedelta(days=12)), "bench")  # before it
+    held.add(review(9, [one()], merged=NOW - timedelta(days=4)), "bench")
+    held.add(fix_line("c" * 40, 9, [["use", "logic", 9]], NOW - timedelta(days=3)), "bench")
+    held.add(fix_line("d" * 40, 8, [["use", "logic", 8]], NOW - timedelta(days=11)), "bench")
+    window = type("W", (), {"since": NOW - timedelta(days=30), "until": NOW, "first": 1,
+                            "last": 2})  # fmt: skip
+    for main, expected in ((True, {"findings": 1, "escapes": 1}),
+                           (False, {"findings": 1, "escapes": None})):  # fmt: skip
+        data: dict = {}
+        by_class(data, held, evidence_of(held), Scope(None, None, None, None, None), window, 25,
+                 NOW, "o/n", main)  # fmt: skip
+        assert data["rows"][0]["later"] == expected
+
+
+# ── The decision files ──────────────────────────────────────────────────────
+
+
+def entry(ident: str, **changes: object) -> dict:
+    data = {
+        "format": 1, "id": ident, "kind": "finding", "date": "2026-03-01",
+        "target": {"pull_request": 7, "finding": "1"},
+        "sets": {"class": "parity", "disposition": "valid", "decision": "no-check",
+                 "reason": "one-off"},
+        "files": ["src/a.ts:4"], "evidence": ["Read again."], "expected": "Nothing more.",
+        "look_again": "2026-06-01", "replaces": None, **changes,
+    }  # fmt: skip
+    data["digest"] = decisions.digest_of(data)
+    return data
+
+
+def test_a_decision_file_is_read_only_as_the_script_writes_it() -> None:
+    good = entry("a-good-one")
+    assert decisions.problem("a-good-one.json", good) is None
+    assert "digest" in (decisions.problem("a-good-one.json", {**good, "expected": "Edited."}) or "")
+    assert "format 2" in (decisions.problem("x.json", entry("x", format=2)) or "")
+    assert "file" in (decisions.problem("other.json", good) or "")
+    assert decisions.problem("y.json", entry("y", kind="kept")) is not None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node for gate-decisions.mjs")
+def test_the_digest_is_the_one_gate_decisions_mjs_stamps() -> None:
+    data = entry("a-good-one", evidence=['Ünïcode and "quotes" and a tab\t.'])
+    script = (
+        "import { digestOf } from './scripts/gate-decisions.mjs';"
+        "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{"
+        "process.stdout.write(digestOf(JSON.parse(t)));});"
+    )
+    done = subprocess.run(  # noqa: S603 - an argument list, no shell
+        [shutil.which("node") or "node", "--input-type=module", "-e", script],
+        cwd=ROOT, input=json.dumps(data), capture_output=True, text=True, check=True, timeout=60,
+    )  # fmt: skip
+    assert done.stdout == data["digest"]
+
+
+def test_the_kinds_are_gate_decisions_mjs_kinds() -> None:
+    source = (ROOT / "scripts/gate-decisions.mjs").read_text(encoding="utf-8")
+    line = next(text for text in source.splitlines() if text.startswith("export const KINDS"))
+    assert json.loads(line.split("=", 1)[1].strip().rstrip(";").replace("'", '"')) == list(
+        decisions.KINDS
+    )
+
+
+def test_a_standing_decision_settles_its_finding_and_a_replaced_one_does_not() -> None:
+    first = decisions.Entry(entry("first-answer"))
+    second = decisions.Entry(entry("second-answer", replaces="first-answer",
+                                   sets={"class": "parity", "disposition": "valid",
+                                         "decision": "deferred", "issue": 12}))  # fmt: skip
+    first.replaced_by = second.id
+    found = decisions.Decisions(entries=[first, second])
+    held = Record()
+    held.add(review(7, [one()], merged=NOW - timedelta(days=2)), "bench")
+    (finding,) = evidence_of(held, found).findings
+    assert (finding.cls, finding.bucket, finding.settled_by) == ("parity", "deferred",
+                                                                 "second-answer")  # fmt: skip
+
+
+# ── The verify runs ─────────────────────────────────────────────────────────
+
+
+def test_a_verify_runs_record_reads_into_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(runs.RUNS_ENV, str(tmp_path))
+    folder = tmp_path / "afd" / "verify-runs" / "bench-org" / "beds"
+    folder.mkdir(parents=True)
+    plan = {"v": 1, "kind": "plan", "run": RUN, "at": AT, "started": AT, "tree": TREE,
+            "head": None, "clean": True, "runtime": {"node": "v26.0.0"}, "steps": [
+                {"name": "beds.yml: pnpm test:beds", "workflow": "beds.yml", "run": "x",
+                 "origin": {"job": "test", "leg": None, "step": "pnpm test:beds"},
+                 "cwd": "packages/beds"},
+                {"name": "beds.yml: pnpm lint", "workflow": "beds.yml", "run": "y",
+                 "origin": None}]}  # fmt: skip
+    lines = [plan, {"v": 1, "kind": "step", "run": RUN, "index": 0, "result": "failed"},
+             {"v": 1, "kind": "retry", "run": RUN, "index": 0, "result": "passed"},  # a flake
+             {"v": 2, "kind": "plan", "run": "later"}, "not json"]  # fmt: skip
+    text = "\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines)
+    (folder / runs.RUNS_FILE).write_text(text + "\n", encoding="utf-8")
+    read = runs.read_runs("bench-org/beds", Record(), NOW - timedelta(days=1), NOW, AT)
+    assert (read.status, read.found, read.unreadable) == ("read", 1, 2)
+    (line,) = read.lines
+    assert line["status"] is None and line["steps"] == [
+        [
+            "beds.yml",
+            "test",
+            None,
+            "pnpm test:beds",
+            "beds.yml: pnpm test:beds",
+            "passed",
+            "packages/beds",
+            None,
+        ],
+        ["beds.yml", None, None, None, "beds.yml: pnpm lint", None, None, None],
+    ]
+    held = Record()
+    held.add(line, "bench")
+    assert [(a.check, a.result, a.folder) for a in verify_checks(held, None)[TREE]] == [
+        ("beds.yml / test / pnpm test:beds", "passed", "packages/beds"),
+        ("local / beds.yml: pnpm lint", "unknown", None),
+    ]
+    again = runs.read_runs("bench-org/beds", held, NOW - timedelta(days=1), NOW, AT)
+    assert again.found == 1 and not again.lines  # the record holds it as it is
+
+
+def test_no_verify_record_is_absent_with_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(runs.RUNS_ENV, str(tmp_path))
+    read = runs.read_runs("bench-org/beds", Record(), NOW - timedelta(days=1), NOW, AT)
+    assert read.status == "absent" and "no pnpm verify run" in (read.why or "")
+
+
+def test_a_proof_record_reads_each_run_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(reviews.PROOF_ENV, str(tmp_path))
+    folder = tmp_path / "bench-org" / "beds"
+    folder.mkdir(parents=True)
+    raw = {"v": 1, "type": "proof", "run": RUN, "at": AT, "tree": TREE, "commit": None,
+           "source": "review", "check": "ci.yml (tooling tests)", "steps": ["node --test"],
+           "items": [{"finding": "1", "kind": "tests", "tests": ["a.test.mjs"],
+                      "result": "failed-as-expected"}]}  # fmt: skip
+    lines = [raw, raw, {**raw, "v": 2}]
+    (folder / reviews.PROOF_FILE).write_text("".join(json.dumps(x) + "\n" for x in lines))
+    found, entry_ = reviews.read_proofs("bench-org/beds", Record(), AT)
+    assert len(found) == 1 and entry_ == {"status": "read", "found": 2, "added": 1,
+                                          "unreadable": 1}  # fmt: skip
+    assert evidence.checked_evidence(found[0]) == found[0]
+
+
+def test_a_proof_whose_run_is_no_record_s_reads_claimed() -> None:
+    held = Record()
+    typed = one(decision="check-added", added={"tests": ["src/a.test.ts"]},
+                proof={"result": "failed-as-expected", "run": "typed-by-hand"})  # fmt: skip
+    line = review(7, [typed], merged=NOW - timedelta(days=2))
+    assert line["findings"][0]["proof"]["run"] is None
+    held.add(line, "bench")
+    (finding,) = evidence_of(held).findings
+    assert (finding.bucket, finding.proof_run) == ("check-unproven", "claimed")
+
+
+def test_a_malformed_shared_line_is_skipped_not_fatal() -> None:
+    good = review(7, [one()], merged=NOW)
+    bad = {**good, "id": "review:8", "pr": 8, "passes": [[1, TREE, 5, "high"]]}
+    huge = {**good, "id": "review:9", "pr": 9}
+    huge["findings"] = [{**good["findings"][0], "lines": "1-" + "9" * 400}]
+    deep = "[" * 200_000 + "]" * 200_000
+    text = "\n".join([json.dumps(bad), json.dumps(huge), deep, json.dumps(good)]).encode()
+    lines, unreadable = record.parse_lines(text)
+    assert [line["pr"] for line in lines] == [9, 7] and unreadable == 2
+
+
+def test_an_unchanged_block_too_large_to_hold_is_not_an_edit() -> None:
+    findings = [one(str(n)) for n in range(1, 502)]
+    pull = {"number": 5, "merged_at": record.stamp(NOW),
+            "body": fenced([header(findings), *findings])}  # fmt: skip
+    first = reviews.review_line(pull, AT, None)
+    assert first is not None and (first["status"], first["why"]) == ("unreadable", "too-large")
+    assert reviews.review_line(pull, AT, first) is None
+
+
+def test_a_found_by_decision_needs_each_line_s_class() -> None:
+    data = entry("fix-line", kind="found-by", target={"commit": "c" * 40},
+                 was=[], lines=[{"channel": "use", "issue": None}])  # fmt: skip
+    data.pop("sets")
+    data["digest"] = decisions.digest_of(data)
+    assert decisions.problem("fix-line.json", data) is not None
+
+
+def test_a_deferred_finding_and_its_escape_are_one_example() -> None:
+    held = Record()
+    held.add(review(7, [one(decision="deferred", issue=9)], merged=NOW - timedelta(days=10)),
+             "bench")  # fmt: skip
+    held.add(fix_line("c" * 40, 9, [], NOW - timedelta(days=3)), "bench")
+    found = evidence_of(held)
+    assert found.escapes[0].channel == "review"
+    window = type("W", (), {"since": NOW - timedelta(days=30), "until": NOW, "first": 1,
+                            "last": 2})  # fmt: skip
+    for scope in (Scope("logic", None, None, None, None), Scope(None, None, None, None, 50),
+                  Scope(None, None, None, None, 7)):  # fmt: skip
+        data: dict = {}
+        by_class(data, held, found, scope, window, 25, NOW, "o/n")
+        kinds = [(e["kind"], e.get("escape")) for e in data["examples"]]
+        expected = [("escape", None)] if scope.pull_request == 50 else [("finding", 9)]
+        assert kinds == expected, scope
+    # the finding merged before the window: with its pull request, still one example
+    held.reviews.clear()
+    held._ranks.clear()  # noqa: SLF001 - planting the record again
+    held.add(review(7, [one(decision="deferred", issue=9)], merged=NOW - timedelta(days=40)),
+             "bench")  # fmt: skip
+    data = {}
+    by_class(data, held, evidence_of(held), Scope(None, None, None, None, 7), window, 25, NOW,
+             "o/n")  # fmt: skip
+    assert [(e["kind"], e.get("escape")) for e in data["examples"]] == [("finding", 9)]
+
+
+def test_a_local_step_is_for_its_workflow_s_files_and_a_leg_needs_its_node(
+    tmp_path: Path,
+) -> None:
+    known = known_checks(tmp_path)
+    lint = ["beds.yml", None, None, None, "beds.yml: pnpm lint", "failed", None, None]
+    gate = ["ci.yml", "TypeScript (Node ${{ matrix.node }})", None, "Quality gate",
+            "check (ci.yml)", "passed", None, None]  # fmt: skip
+    held = Record()
+    line = verify_line(TREE, [], "failed", steps=[lint, gate])
+    held.add({**line, "node": "v24.3.0"}, "bench")
+    seen = {"ci.yml": {"TypeScript (Node 26.x)"}}  # one leg seen, not this run's Node
+    answers = {a.check: a for a in verify_checks(held, known, seen)[TREE]}
+    template = "ci.yml / TypeScript (Node ${{ matrix.node }}) / Quality gate"
+    assert set(answers) == {"local / beds.yml: pnpm lint", template}
+    from botcore.commands.gate_outcome.evidence_read import owns
+
+    local = answers["local / beds.yml: pnpm lint"]
+    assert owns(local, known, "packages/beds/src/a.ts")
+    assert not owns(local, known, "endpoints/shed/src/a.ts")

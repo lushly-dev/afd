@@ -284,8 +284,12 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 - The findings script in `prepare-pr`, the lane and `ci-ok` (#3187): not started.
 
-- The collector reading findings, proofs and decisions, and the report by class (#3188): not
-  started.
+- The collector reading findings, proofs and decisions, and the report by class (#3188): merged
+  in #3349; three points left for #3324. `gate-outcome-collect`'s `reviews` and `runs` sources and `gate-outcome-report --by
+  class` and `--by decision`; scenarios 04, 05 and 11 run in Botcore's scenario tests. Two
+  readings settled in building it: escapes are null, not 0, where `main` was not collected, so
+  scenario 04's `later.escapes` reads null; and a proof that failed as expected leaves the check's
+  other cases `unknown`, so only a verify run on the reviewed tree says the check passed.
 
 - The Botcore release that carries #3182, #3183 and #3188, installed on each machine, so the
   hourly collection reads findings, proofs and decisions, and raising botcore-factory's Botcore

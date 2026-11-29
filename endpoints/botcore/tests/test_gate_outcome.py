@@ -152,6 +152,8 @@ class FakeGitHub:
             return github.Answer(200, {"resources": {"core": {"remaining": self.remaining,
                                                               "limit": 5000}}})  # fmt: skip
         path, query = urlsplit(endpoint).path, parse_qs(urlsplit(endpoint).query)
+        if path == f"repos/{REPO}/pulls":  # the reviews source: no pull request merged
+            return github.Answer(200, [])
         if path.startswith(f"repos/{REPO}/actions/jobs/") and path.endswith("/logs"):
             log = self.logs.get(int(path.split("/")[-2]))
             if log is None:
@@ -574,8 +576,6 @@ def test_an_unfinished_last_line_does_not_spoil_the_next(bench: Bench) -> None:
         ({"requests": 5001}, "requests"),
         ({"sources": ["ci", "logs"]}, "ci, main, reviews, runs"),
         ({"sources": []}, "ci, main, reviews, runs"),
-        ({"sources": ["runs"]}, "ci, main"),
-        ({"sources": ["reviews"]}, "ci, main"),
     ],
 )
 def test_collect_refuses_a_value_outside_its_list_or_range(
@@ -903,8 +903,11 @@ def test_a_report_before_any_collection_is_refused(bench: Bench) -> None:
         ({"ending_days_ago": -1}, "ending_days_ago"),
         ({"ending_days_ago": 366}, "ending_days_ago"),
         ({"by": "team"}, "workflow"),
-        ({"by": "decision"}, "workflow, check or area"),
-        ({"by": "class"}, "workflow, check or area"),
+        ({"by": "class", "finding_class": "paritty"}, "parity"),
+        ({"by": "class", "decision": "declined"}, "no-check"),
+        ({"by": "class", "pull_request": 0}, "pull_request"),
+        ({"by": "decision", "due": "yes"}, "due: true"),
+        ({"by": "class", "sort": "seconds"}, "minutes, failed, runs"),
         ({"where": "pull-request"}, "merge_group"),
         ({"where": "local"}, "pull_request"),
         ({"sort": "seconds"}, "minutes, failed, runs"),

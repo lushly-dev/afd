@@ -26,6 +26,9 @@ def _no_real_skill_usage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("BOTCORE_SKILL_USAGE_MACHINE", "bench")
     # nor the gate outcome record
     monkeypatch.setenv("BOTCORE_GATE_OUTCOME_STATE", str(tmp_path / "gate-outcome-record"))
+    # The proof's record and pnpm verify's runs, which the reviews and runs sources read
+    monkeypatch.setenv("BOTCORE_PROOF_STATE", str(tmp_path / "proof-record"))
+    monkeypatch.setenv("AFD_VERIFY_RUNS_STATE", str(tmp_path / "verify-runs"))
 
 
 @pytest.fixture(autouse=True)

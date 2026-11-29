@@ -355,6 +355,8 @@ def _issue(node: dict) -> list | None:
     return [number, state, _labels(node)]
 
 
+issue_of = _issue  # an issue's node as `[number, state, labels]`, for the reviews source
+
 Failure = Stop | github.ServiceUnavailable | github.SourceUnreadable
 
 
