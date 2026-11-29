@@ -607,21 +607,21 @@
       "path": "docs/features/complete/connectors/07-graph-connectors.plan.md",
       "upstream_sha256": "773756e70d2ae6f1002bb55d8cff35e5aca16bb116250ca961164680a1888481",
       "staged_sha256": "773756e70d2ae6f1002bb55d8cff35e5aca16bb116250ca961164680a1888481",
-      "current_import_sha256": "773756e70d2ae6f1002bb55d8cff35e5aca16bb116250ca961164680a1888481",
+      "current_import_sha256": null,
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact frozen staged-input bytes"
+      "import_classification": "deleted-after-staging",
+      "import_reason": "Imported exact frozen staged-input bytes; Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "docs/features/complete/connectors/08-phases.plan.md",
       "upstream_sha256": "e92dd5a515cc2b3b77ed6d5ca6e198e3b2b91a349c82c2c330a717a999518a1a",
       "staged_sha256": "e92dd5a515cc2b3b77ed6d5ca6e198e3b2b91a349c82c2c330a717a999518a1a",
-      "current_import_sha256": "e92dd5a515cc2b3b77ed6d5ca6e198e3b2b91a349c82c2c330a717a999518a1a",
+      "current_import_sha256": "304e7519663b5705446b1c09fe39dd1aebf676801a07ec8d561b89019f10e2bf",
       "stage_classification": "unchanged-upstream",
       "stage_reason": "Staged bytes match the immutable upstream Git object",
-      "import_classification": "unchanged-staged",
-      "import_reason": "Imported exact frozen staged-input bytes"
+      "import_classification": "modified-after-staging",
+      "import_reason": "Imported exact frozen staged-input bytes; Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "docs/features/complete/llm-runtime/00-overview.plan.md",
@@ -712,6 +712,17 @@
       "stage_reason": "Staged bytes match the immutable upstream Git object",
       "import_classification": "unchanged-staged",
       "import_reason": "Imported exact frozen staged-input bytes"
+    },
+    {
+      "path": "docs/features/proposed/graph-connectors/07-graph-connectors.plan.md",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "06f8d92e96fc877dc68cd64172c69f79bdc4564caec7a605ce3b3aa124c3a90e",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "docs/features/proposed/skill-research/skill-research.plan.md",
@@ -1434,10 +1445,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "0d4c4c14812c666467d55f53271ea7c452fcd98f85be56fbae376bd06a1f72bd",
+      "current_import_sha256": "ea616648b551184593c4b7f927e970c306373e99d236e463ebe1e843b829d7e1",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Format Botcore, add mypy type checking and py.typed marker (#1757); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757)"
+      "import_reason": "Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Format Botcore, add mypy type checking and py.typed marker (#1757); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/cells.py",
@@ -1500,10 +1511,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "9c53dc34a8bd2a3a971cf104fc945f4b9114c2023c669c13966b0aad53ef912f",
+      "current_import_sha256": "0e747716c24ff19f8da415ce4077936212ee558bbc9fb34e260fe2a3cebfed1b",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "cell-register takes a package of related issues the foreman names (lushly-dev/afd#1431); lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Factory: start cells only on a Claude plan (cells.claudeOnly); skip Claude's Fable window as a plan (#1498); Eject a branch that deletes .nvmrc as node-missing (lushly-dev/afd#1505); Eject a branch that deletes or blanks .nvmrc as node-missing (lushly-dev/afd#1505); Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); lane-enqueue names the install command on PREQUEUE_FAILED (#1594); Skip resolved events when delivering a lane wake (#1608); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Disk hygiene prevention: idle-worktree warning, Cargo arrangement check, Factory slots managed (#1695); The lane folds each branch it validates into one commit (lushly-dev/afd#1809); The texts assume the merge queue rebases (lushly-dev/afd#1809, step 3); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD); Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; the fleet lane names a cell's threads in its fold, and skill-usage-triggers judges by them (#1887); Bug sweep: the factory skips stale plan caches and counts every Claude instance (#2691), the Windows lane ignores console Ctrl+C and records its own log (#2836), and the gate-outcome bench pins its clock (#2753); Bug sweep review fixes: the lane handles Ctrl+C, Ctrl+Break and close and logs each, log_to survives closed stdio, the bench clock starts at noon, stale-plan wording and tests (#2691, #2753, #2836); Bug sweep review fixes: the lane and its steps keep ignoring Ctrl+C; its handler answers Ctrl+Break and close (#2836)"
+      "import_reason": "cell-register takes a package of related issues the foreman names (lushly-dev/afd#1431); lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Factory: start cells only on a Claude plan (cells.claudeOnly); skip Claude's Fable window as a plan (#1498); Eject a branch that deletes .nvmrc as node-missing (lushly-dev/afd#1505); Eject a branch that deletes or blanks .nvmrc as node-missing (lushly-dev/afd#1505); Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); lane-enqueue names the install command on PREQUEUE_FAILED (#1594); Skip resolved events when delivering a lane wake (#1608); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Disk hygiene prevention: idle-worktree warning, Cargo arrangement check, Factory slots managed (#1695); The lane folds each branch it validates into one commit (lushly-dev/afd#1809); The texts assume the merge queue rebases (lushly-dev/afd#1809, step 3); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Add shared host validation lock (botcore_factory.validation_lock) and coverage stop/resume handling for #1309 (Phase A: AFD); Fix botcore bug batch: factory state durability (#1796), teams missing-command errors (#1797), provenance archive member hardening (#1671), and ignored-only tier-2 disk classification (#1933); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Fix botcore bug batch: refuse lane-drop when GitHub holds merging PR (#1628), strip build info before output and align file activity (#1939), collapse/mark truncated unclassified folders with plain-text summary (#1955), and report SQLite/transcript progress so busy hourly collections finish (#2160); Fix Botcore bugs #1628, #1939, #1955, #2160 and review findings; Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Name the earliest standing live claimant, report a renewed holder's lease, and leave the label to another branch's live claim on release (formal verification pilot); Factory gate exemptions need the live foreman; the lane rechecks repair gate edits; the fleet lane names a cell's threads in its fold, and skill-usage-triggers judges by them (#1887); Bug sweep: the factory skips stale plan caches and counts every Claude instance (#2691), the Windows lane ignores console Ctrl+C and records its own log (#2836), and the gate-outcome bench pins its clock (#2753); Bug sweep review fixes: the lane handles Ctrl+C, Ctrl+Break and close and logs each, log_to survives closed stdio, the bench clock starts at noon, stale-plan wording and tests (#2691, #2753, #2836); Bug sweep review fixes: the lane and its steps keep ignoring Ctrl+C; its handler answers Ctrl+Break and close (#2836); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/events.py",
@@ -1918,10 +1929,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "648d8d1ab98b97b2ae6a9c01297235f0be3a2c045009de23b63f7b290984d787",
+      "current_import_sha256": "f1a084fdfdd4a188c34e5e842eb0e039ea1b283ebe99ae423c97ed624d0c54ad",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "cell-register takes a package of related issues the foreman names (lushly-dev/afd#1431); lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); Factory lane ejections list every failing test from the whole job log (lushly-dev/afd#1607); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757)"
+      "import_reason": "cell-register takes a package of related issues the foreman names (lushly-dev/afd#1431); lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); Factory lane ejections list every failing test from the whole job log (lushly-dev/afd#1607); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Format Botcore, add mypy type checking and py.typed marker (#1757); Normalize LF bytes in Botcore provenance digests so Linux CI matches git blobs (#1757); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/report.py",
@@ -2039,10 +2050,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "cc8d2d9394b0440468ca8a77ac4cb1a3a512d19f12bd4aac0e5262169d6ce076",
+      "current_import_sha256": "7f3cecc2ae628d31cbbfab8a7354b5617c137673623b50eff33e942705807471",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Factory lane ejections list every failing test from the whole job log (lushly-dev/afd#1607); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Update report-test-changes.mjs path to canonical scripts/ location (#1801)"
+      "import_reason": "Factory lane ejections list every failing test from the whole job log (lushly-dev/afd#1607); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Attach test_changes reports to factory cell and attempt records and enforce Phase 5 gate-change hold (#1387 step 5); Attach test_changes reports to factory cell and attempt records, enforce Phase 5 gate-change hold and add measure-approve (#1387 step 5); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); Update report-test-changes.mjs path to canonical scripts/ location (#1801); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Validate unique regenerate names and support multi-regenerator merges with generated-tables (lushly-dev/afd#3084)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_claims.py",
@@ -2226,10 +2237,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "847cad61a23dcc08b1dc3f03b205a516295e8f68190ed7eee9f11015084c6017",
+      "current_import_sha256": "2a233f78d67adf3641c61eaea5905e2f8856606bef0b5bb91b1a03416241dd31",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Eject a branch that deletes .nvmrc as node-missing (lushly-dev/afd#1505); Eject a branch that deletes or blanks .nvmrc as node-missing (lushly-dev/afd#1505); Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Use native path expectations in the factory build-directory tests on Windows; The lane folds each branch it validates into one commit (lushly-dev/afd#1809); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); the fleet lane names a cell's threads in its fold, and skill-usage-triggers judges by them (#1887)"
+      "import_reason": "lane-start checks the .nvmrc Node's toolchains, nvm-windows is searched, a branch's own .nvmrc bump ejects as node-missing (lushly-dev/afd#1352); Eject a branch that deletes .nvmrc as node-missing (lushly-dev/afd#1505); Eject a branch that deletes or blanks .nvmrc as node-missing (lushly-dev/afd#1505); Factory: free-disk dial, owner-waiting ejected cells free their seat, superseded foreman sessions refused (#1565, #1593, #1595); Factory: per-slot CARGO_TARGET_DIR under host.buildDir, out-of-disk validations pause the lane (#1641); foreman session checked inside each mutation, gate-allow and lane-drop take a session (#1633); Use native path expectations in the factory build-directory tests on Windows; The lane folds each branch it validates into one commit (lushly-dev/afd#1809); Emit provenance-rerecorded record (schema 4), count it in lane-report, and include Health in regenerate paths (lushly-dev/afd#1472); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims (#1810), keep usable [tools] entries on disk-setup rerun (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Fix botcore bug batch: check free disk before coverage (#1660), clear status:in-progress on merged gateway claims and retries (#1810), keep usable [tools] entries on disk-setup rerun and report changed_tools (#1934), and isolate host ~/.cargo/config.toml in tests (#1954); Clean configured slot_clean_paths on slot recycle, sweep and coverage (#1659); Clean configured slot_clean_paths on slot recycle, parking, sweep and coverage (#1659); the fleet lane names a cell's threads in its fold, and skill-usage-triggers judges by them (#1887); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Validate unique regenerate names and support multi-regenerator merges with generated-tables (lushly-dev/afd#3084)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_lane_git.py",
@@ -2698,11 +2709,11 @@
       "path": "scripts/package_smoke.py",
       "upstream_sha256": null,
       "staged_sha256": null,
-      "current_import_sha256": "7d5aefb950ba02973e17d427aab0dc54ef66d9af03d50a075deec0a1baac14c7",
+      "current_import_sha256": "ec787c2846cd328ae10fe54b881704b3bb6ab1df5c1671e7314538d0f449d967",
       "stage_classification": "not-in-staging",
       "stage_reason": "Not selected in the frozen staged-input payload",
       "import_classification": "added-after-staging",
-      "import_reason": "Build/audit all six artifacts and an isolated installed- wheel app; check the bloat-sweeper skill's script ships, among ten skills; Add the gate-discipline skill and its scripts; list all eleven skills; Added the test-change report, scripts/report-test-changes.mjs, to the gate-discipline skill (lushly-dev/afd#1387, step 4). Written in AFD, not derived from Lushly; the two checks export the patterns it shares.; Stamp the adaptations digest into the wheel and sdist at build, not in the repository (lushly-dev/afd#1610); disk-report review fixes: verify folders, protect before ready, nested checkouts (lushly-dev/afd#1688); Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Seed scripts/check-portability.mjs, converged with Lushly's copy, in the gate-discipline skill, and check the wheel ships it (lushly-dev/afd#2834)"
+      "import_reason": "Build/audit all six artifacts and an isolated installed- wheel app; check the bloat-sweeper skill's script ships, among ten skills; Add the gate-discipline skill and its scripts; list all eleven skills; Added the test-change report, scripts/report-test-changes.mjs, to the gate-discipline skill (lushly-dev/afd#1387, step 4). Written in AFD, not derived from Lushly; the two checks export the patterns it shares.; Stamp the adaptations digest into the wheel and sdist at build, not in the repository (lushly-dev/afd#1610); disk-report review fixes: verify folders, protect before ready, nested checkouts (lushly-dev/afd#1688); Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Replace production assert statements with explicit runtime checks and assert botcore/py.typed ships in wheel (#1757); Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Seed scripts/check-portability.mjs, converged with Lushly's copy, in the gate-discipline skill, and check the wheel ships it (lushly-dev/afd#2834); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "scripts/package_tests.py",
@@ -3576,10 +3587,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "8084dc1c91f35a2f9eeaa761e59457597c95a5560bc2120c414b49ef02e21452",
+      "current_import_sha256": "725fc846d864db83fd7a7d06d77fb69f7dffa7ade311b0528546f2784a10efb5",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829)"
+      "import_reason": "Add skill-usage-collect and skill-usage-report: skill loads read from T3 Code's store (lushly-dev/afd#1815, #1816); Add skill-usage-triggers and [[skills.required]]: merged changes that needed a skill the session that opened them had not loaded (lushly-dev/afd#1817); skill-usage-effect over [[skills.traps]]: whether a loaded skill prevents the mistakes it names (#1829); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "src/botcore/commands/skill_usage/claude_code.py",
@@ -4380,10 +4391,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "38357dd0f7560c4fb27d7f75245e273be1f3ec049de41de6da4156dc601b07c5",
+      "current_import_sha256": "eb43f6754d883ed41f28f17eaeb32bd40eec952c30825e2744ae314eec0a6658",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387)"
+      "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Harden defect-sweep.mjs filing gate, branch-blob verification, dynamic fences, and keep file under 500 lines (lushly-dev/afd#2832)"
     },
     {
       "path": "src/botcore/skills/bloat-sweeper/scripts/cognitive-complexity.mjs",
@@ -4397,15 +4408,26 @@
       "import_reason": "Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387)"
     },
     {
+      "path": "src/botcore/skills/bloat-sweeper/scripts/defect-sweep.mjs",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "14c52c114467439d6bf9378c433af4249a9a1cdebfbf078989150a059bcbf40f",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084); Harden defect-sweep.mjs filing gate, branch-blob verification, dynamic fences, and keep file under 500 lines (lushly-dev/afd#2832); Normalize relative test-file path in defect-sweep.mjs (lushly-dev/afd#2832)"
+    },
+    {
       "path": "src/botcore/skills/bloat-sweeper/scripts/sweep.mjs",
       "origin": "local-after-import",
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "c068c886630aaee9a56dbe8b0d04b1c7879b31e31a7d832b2a9f320218aaf672",
+      "current_import_sha256": "e30d625880aada5ff8ca43f5d5131692680c3d5b5000f4f2f085a4a87b3f3c02",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387)"
+      "import_reason": "Fix bloat-sweeper's story opt-in, measure display, seeded copies, area errors and trend trust (lushly-dev/afd#1124); bloat-sweeper review: ** in include_names, metadata's own source key only, source_dir at the root, trend survives a failed measures command (lushly-dev/afd#1124); Add Health 1.0 trend measures producers to bloat-sweeper and gate-discipline skills (#1387); Update skill_usage docstring (#2854), move unbuilt Graph connectors plan to proposed/ (#3070), add bloat-sweeper defect mode and defect-sweep.mjs (#2832), and validate unique regenerate names in botcore-factory (#3084)"
     },
     {
       "path": "src/botcore/skills/botcore-config/SKILL.md",

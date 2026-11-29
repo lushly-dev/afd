@@ -239,6 +239,14 @@ class FactoryConfig(BaseModel):
             raise ValueError("prequeue stage names must be unique")
         return value
 
+    @field_validator("regenerate")
+    @classmethod
+    def _regenerate_names(cls, value: list[Regenerate]) -> list[Regenerate]:
+        names = [spec.name for spec in value]
+        if len(set(names)) != len(names):
+            raise ValueError("regenerate names must be unique")
+        return value
+
     @field_validator("slot_clean_paths")
     @classmethod
     def _clean_paths(cls, value: list[str]) -> list[str]:

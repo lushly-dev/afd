@@ -350,15 +350,19 @@ function gitMergeFile(git, ours, base, theirs) {
 }
 
 /** Resolves the open merge in `root`; returns what it wrote, or throws why it cannot. */
-export function resolve(git, root) {
+export function resolve(git, root, { onlyOwn = false } = {}) {
 	const unmerged = git(['diff', '--name-only', '--diff-filter=U']).split('\n').filter(Boolean);
 	if (unmerged.length === 0) throw new RecordConflict('no merge conflict to resolve');
 	const units = new Set();
 	for (const path of unmerged) {
 		const found = unitOf(path);
-		if (!found) throw new RecordConflict(`${path} is not a provenance record`);
+		if (!found) {
+			if (onlyOwn) continue;
+			throw new RecordConflict(`${path} is not a provenance record`);
+		}
 		units.add(found.unit);
 	}
+	if (units.size === 0) throw new RecordConflict('no provenance record conflict to resolve');
 	const base = git(['merge-base', 'HEAD', 'MERGE_HEAD']).trim();
 	const showRaw = (ref, path) => {
 		try {
@@ -486,7 +490,8 @@ if (process.argv[1] && isEntry()) {
 		});
 	try {
 		const root = git(['rev-parse', '--show-toplevel']).trim();
-		const written = resolve((args) => git(args, root), root);
+		const onlyOwn = process.argv.includes('--only-own');
+		const written = resolve((args) => git(args, root), root, { onlyOwn });
 		console.log(`provenance-merge: merged and staged ${written.join(', ')}`);
 	} catch (error) {
 		const why = error instanceof RecordConflict ? error.message : String(error.stderr || error);

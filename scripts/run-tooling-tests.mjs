@@ -15,6 +15,7 @@ import { DEFAULT_BASES, resolveScope } from './affected/scope.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const testFiles = [
 	'scripts/bloat-sweeper.test.mjs',
+	'scripts/defect-sweep.test.mjs',
 	'scripts/build-site-afd-theme.test.mjs',
 	'scripts/build-umbel-person-style.test.mjs',
 	'scripts/commit-credit.test.mjs',
@@ -74,6 +75,7 @@ export const testFiles = [
 	'scripts/verify-record.test.mjs',
 	'scripts/review-record.test.mjs',
 	'scripts/provenance-merge.test.mjs',
+	'scripts/generated-tables-merge.test.mjs',
 	'scripts/base-sync.test.mjs',
 	'scripts/branch-squash.test.mjs',
 	'scripts/components-brief-hook.test.mjs',

@@ -152,12 +152,12 @@ gantt
 
 | Task | Spec | Acceptance Criteria |
 |---|---|---|
-| Graph auth (client credentials + device code) | [02](./02-auth.plan.md), [07](./07-graph-connectors.plan.md) | Token resolves per Graph chain |
-| `email_send`, `email_search`, `email_read`, `email_reply` | [07](./07-graph-connectors.plan.md) | Graph Mail API integration |
-| `calendar_create_event`, `calendar_list_events`, `calendar_update_event`, `calendar_find_availability` | [07](./07-graph-connectors.plan.md) | Graph Calendar API integration |
-| `teams_send_message`, `teams_read_messages`, `teams_create_channel`, `teams_list_channels` | [07](./07-graph-connectors.plan.md) | Graph Teams API integration |
-| Permission scope validation per command | [07](./07-graph-connectors.plan.md) | Commands verify required scopes |
-| Unit + integration tests for Graph commands | [07](./07-graph-connectors.plan.md) | All commands tested with mocked Graph API |
+| Graph auth (client credentials + device code) | [02](./02-auth.plan.md), [07](../../proposed/graph-connectors/07-graph-connectors.plan.md) | Token resolves per Graph chain |
+| `email_send`, `email_search`, `email_read`, `email_reply` | [07](../../proposed/graph-connectors/07-graph-connectors.plan.md) | Graph Mail API integration |
+| `calendar_create_event`, `calendar_list_events`, `calendar_update_event`, `calendar_find_availability` | [07](../../proposed/graph-connectors/07-graph-connectors.plan.md) | Graph Calendar API integration |
+| `teams_send_message`, `teams_read_messages`, `teams_create_channel`, `teams_list_channels` | [07](../../proposed/graph-connectors/07-graph-connectors.plan.md) | Graph Teams API integration |
+| Permission scope validation per command | [07](../../proposed/graph-connectors/07-graph-connectors.plan.md) | Commands verify required scopes |
+| Unit + integration tests for Graph commands | [07](../../proposed/graph-connectors/07-graph-connectors.plan.md) | All commands tested with mocked Graph API |
 
 ### Phase 4: DevOps Connectors (Deferred)
 

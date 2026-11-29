@@ -1022,6 +1022,34 @@ def test_without_regenerate_a_records_conflict_ejects_as_before(lane):
     assert "ejected feat/export-csv (conflict)" in run_steps(lane)
 
 
+def test_multiple_regenerate_entries_compose_in_one_merge(lane):
+    from botcore_factory.adapter import Regenerate
+
+    specs = [
+        Regenerate(
+            name="provenance",
+            paths=["endpoints/*/provenance/*.json"],
+            run=["node", "scripts/provenance-merge.mjs", "--only-own"],
+        ),
+        Regenerate(
+            name="generated-tables",
+            paths=["docs/language-parity.md", "spec/*.md"],
+            run=["node", "scripts/generated-tables-merge.mjs", "--only-own"],
+        ),
+    ]
+    both = f"{RECORDS}, docs/language-parity.md"
+    lane.change_world(outcomes={"merge": {"feat/export-csv": f"conflict: {both}"}})
+    actions = run_steps(lane, 1, regenerate=specs)
+    assert actions[:2] == [
+        "regenerated provenance, generated-tables for feat/export-csv",
+        "validating feat/export-csv in slot 1",
+    ]
+    all_records = lane.store.read_records()
+    started = next(r for r in all_records if r["kind"] == "validation-started")
+    assert started["regenerated"] == ["provenance", "generated-tables"]
+    assert not events(lane, "ejected")
+
+
 def test_a_short_disk_pauses_the_lane_before_validating(lane):
     """lushly-dev/afd#1565: a full disk mid-build ejected a good branch; now the lane pauses
     first, names the dial and where the slots build, and ejects nothing."""

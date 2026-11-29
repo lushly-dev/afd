@@ -25,9 +25,10 @@ kind                    required fields                                     writ
                         optional detail, testChanges (authoritative report
                         run from the base's clean checkout)
 ``provenance-rerecorded`` branch, attempt, base, names, paths: the lane   the lane loop
-                        merged provenance-only conflicts with the
-                        adapter's ``regenerate`` command instead of
-                        ejecting (lushly-dev/afd#1472)
+                        resolved generated-file conflicts (provenance
+                        records, generated tables, etc.) with the
+                        adapter's ``regenerate`` commands instead of
+                        ejecting (lushly-dev/afd#1472, #3084)
 ``validation-started``  branch, attempt, head, base, slot; optional         the lane loop
                         regenerated (the ``regenerate`` entries that wrote
                         a merge's conflicting generated files again)

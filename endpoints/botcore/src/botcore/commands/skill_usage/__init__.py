@@ -1,6 +1,6 @@
 """Skill usage commands: which skills agents load, read from what the harnesses record.
 
-Design and progress: docs/features/active/skill-usage/ in lushly-dev/afd.
+Design and progress: docs/features/complete/skill-usage/ in lushly-dev/afd.
 """
 
 from botcore.commands.skill_usage.collect import skill_usage_collect
