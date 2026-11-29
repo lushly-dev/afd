@@ -47,6 +47,7 @@ GitHub labels stay on the linked issues; the table below records each issue's st
 | [#2506](https://github.com/lushly-dev/afd/issues/2506) | Decide whether a finished Umbel task's result may outlive its starting token | Decided (2026-11-26); spec change in review ([#2975](https://github.com/lushly-dev/afd/pull/2975)), Umbel next | Owner, on the issue: yes, readable past the starting token's expiry by the same principal with a refreshed token, still capped by the task's own `ttlMs`. `spec/tasks.md` (Tasks) now says the token bounds the run, not the result, defines the owner as a principal across tokens (M8's binding holds no token), and describes the existing `tokenExpiryGraceMs` / `token_expiry_grace_ms` / `with_ttl_capped_at_token_expiry` as a host's narrowing. The TS, Python and Rust libraries already behave this way without that option. Next: Umbel revisits both of its purges, `with_ttl_capped_at_token_expiry(TOKEN_EXPIRY_GRACE_MS)` and `SqliteTasks`' `content_until_ms`, which also purges a finished result at the token's `exp` (`endpoints/umbel/src/shared/tasks.rs`), with its phase 5 spec's "a gateway task never outlives its assertion" (`endpoints/umbel/docs/phases/5-auth-hosted/spec.md`) |
 | [#2507](https://github.com/lushly-dev/afd/issues/2507) | Decide whether an AFD task may ask a person (`input_required`) | Decided (2026-11-26); proposal next | Owner, on the issue: allow it, revisiting the 2026-11-07 rule; an approval-gated command run as a task may use `input_required` to ask a person partway through. Next: a proposal and the change to `spec/tasks.md` (who answers, how the answer binds to the task's owner, what happens when nobody answers before the task's time runs out), then the four implementations. Related: `#552` |
 | [#2508](https://github.com/lushly-dev/afd/issues/2508) | Adopt MCP File Uploads (`io.modelcontextprotocol/files`) | Deferred (blocked) | Blocked on external dependency: extension is experimental and expects breaking changes; plan once accepted as an Extensions Track SEP with a reference implementation |
+| [#2632](https://github.com/lushly-dev/afd/issues/2632) | Decide whether AFD's default `toolStrategy` stays `grouped` or moves to `individual` | Deferred (needs decision) | 368 headless Claude Code 2.1.332 sessions (Sonnet 5.5 + Haiku 5.5, `n = 5` per cell) on 2026-11-28 against `todo` (19 cmds), `wide` (100 cmds) and a real local `umbel-first-party` build (50 cmds), single-task grouped actions + 4-task multi-task + tool search off: [tool-strategy-default-measurements.md](tool-strategy-default-measurements.md). Recommendation: move default to `individual` across all four languages and `spec/tool-strategies.md`, document `lazy` for non-tool-search/huge catalogs; awaiting owner sign-off before changing any default |
 
 ## Host limits to plan for
 
@@ -83,10 +84,28 @@ Full details and codebase comparison are in the
   command in 2 calls against 3.7 for meta-tools, with about 35% less session input; `grouped`
   tied `individual` there. Without tool search the per-command start cost is 11,161 tokens. All 48 sessions succeeded.
 
+- **Default `toolStrategy` benchmark (`#2632`), 2026-11-28:** Claude Code 2.1.332, headless
+  (`--tools ToolSearch`), `claude-sonnet-5-5` and `claude-haiku-5-5`, 368 sessions (`n = 5` per
+  cell) across `todo` (19 commands), `wide` (100 commands) and a local `umbel-first-party` build
+  (50 commands); results, method and recommendation in
+  [tool-strategy-default-measurements.md](tool-strategy-default-measurements.md). Under tool search,
+  `individual` beat `grouped` in 16/18 cells and all 6/6 multi-task cells (-19% to -46% session
+  input, 0 meta-tool fallbacks, 0 MCP errors, 110/110 OK across all `individual` sessions), while
+  `grouped` hit the 8,192-char `params.anyOf` budget cliff on Umbel's `memory` and `knowledge`
+  groups and triggered Haiku meta-tool fallbacks and `VALIDATION_ERROR` retries. Without tool
+  search, `lazy` (2,763–3,136 start tokens) won all four `wide`/`umbel` cells, while `grouped`
+  started larger than `individual` on `wide` (16,793 vs 16,449). `hybrid` (Umbel's shipped
+  strategy) failed 4/10 `umbel-recall` (tool search on) and 1/5 `umbel-multi` (tool search off)
+  sessions due to visibility bias toward promoted sibling search tools.
+
 ## Open decisions
 
-None. Both were decided by the owner on 2026-11-26 and recorded on their issues; this file
-recorded them on 2026-11-27:
+- **`#2632` (Default `toolStrategy`):** awaiting owner decision on moving AFD's default from
+  `grouped` to `individual` across TypeScript, Python, Rust, C++ and `spec/tool-strategies.md`
+  (see [tool-strategy-default-measurements.md](tool-strategy-default-measurements.md)).
+
+Previously decided by the owner on 2026-11-26 and recorded on their issues; this file recorded
+them on 2026-11-27:
 
 - **`#2506` (Umbel finished-result lifetime vs token expiry):** yes, for the same principal with
   a refreshed token, within the task's own `ttlMs`.
@@ -101,6 +120,8 @@ recorded them on 2026-11-27:
 | 2026-11-27 | `#2506` spec review (Claude, Gemini 4 Neon) | No test in TypeScript, Python or Rust reads a finished task with a later token of the same principal after the starting token expired, with the token-expiry cap off, though the spec now promises it; add one per language (the nearest are `packages/server/src/tasks.test.ts` "enforces auth scopes...", `packages/rust/tests/server_tasks.rs` `the_owner_is_the_issuer_subject_and_client`, `python/tests/test_tasks.py`) | Open |
 | 2026-11-27 | `#2506` spec review (Claude) | `packages/rust/README.md`'s tasks example sets `.with_ttl_capped_at_token_expiry(0)` as if typical; mark it optional with the Umbel follow-up, which touches the Rust and Umbel suites anyway | Open |
 | 2026-11-28 | `#3011` review (GPT-6.2 Astra) | TypeScript's `withContextDefaults` (`packages/server`) copies the actor with an object spread, which drops a getter-backed `id`, when a task command runs; the owner is recorded before it, so the store's lookup is unaffected, but the command sees a different actor. Copy it as `snapshotActor` in `tasks-runtime.ts` does | Open |
+| 2026-11-28 | `#2632` measurements & review (Claude Opus 5.5) | Umbel ships `ToolStrategy::Hybrid` (`endpoints/umbel/src/surfaces/mcp.rs`), which failed 4/10 `umbel-recall` (tool search on) and 1/5 `umbel-multi` (tool search off) runs because promoting sibling search tools (`knowledge-search`, `context-bundle`, `ideas-ask`) hid `memory-recall` and `ideas-find`; revisit Umbel's strategy or `first_class_tools` list once `#2632` is decided | Open |
+| 2026-11-28 | `#2632` review (Claude Opus 5.5) | `spec/tool-strategies.md:90` says only TypeScript and Rust return `AMBIGUOUS_ACTION` on grouped action collisions, but Python (`python/src/afd/server/tool_router.py:745`) and C++ (`packages/cpp/src/mcp_stdio/server.cpp:1097`) do too; update the spec wording in the `#2632` or next `spec/tool-strategies.md` edit | Open |
 
 ## Session log
 
@@ -115,3 +136,4 @@ recorded them on 2026-11-27:
 | 2026-11-27 | `#2504` Botcore skills over MCP | Managed host MCP servers serve Botcore's bundled skills and the plugins' skill folders over `io.modelcontextprotocol/skills`; recorded the owner's `#2506` and `#2507` decisions and `#2505` as unblocked; verified with `tests/test_host_skills.py` and `pnpm verify` |
 | 2026-11-27 | `#2505` retire Botcore's aliases | Removed the managed host's `-start`/`-call`/`-docs` tools; added `info_catalog`, `info_docs` and `effect:*` tags so what they returned stays reachable over MCP, and a `TOOL_RETIRED` refusal naming each replacement |
 | 2026-11-27 | `#2506` spec change | Tasks section: the token bounds a task's run, not its finished result; the owner is a principal across tokens; the token-expiry ttl cap is a host's narrowing |
+| 2026-11-28 | `#2632` default `toolStrategy` measurements | Added `tool-strategy-default-measurements.md`: 368 Claude Code 2.1.332 sessions (`n = 5` per cell, Sonnet 5.5 + Haiku 5.5) over `todo`, `wide` (100 cmds) and a real local `umbel-first-party` build (50 cmds), single-task grouped actions, 4-task multi-task and tool search off; recommended moving AFD's default from `grouped` to `individual` (and documenting `lazy` for non-tool-search/huge catalogs); left `#2632` open for owner sign-off without changing any default; every figure re-derived from the raw session logs by an independent cross-provider reviewer (`Claude Opus 5.5 high`) and verified with `pnpm verify` |
