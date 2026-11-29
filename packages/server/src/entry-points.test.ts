@@ -368,6 +368,14 @@ const HOST_IMPORTS =
  *   run time, so concurrent calls on one context keep their own tapes. Measured on `main` at
  *   `93602fc5f` 56,137 / 72,918 / 97,121 / 135,110 bytes and 58,249 / 75,032 / 99,227 / 137,224
  *   after, with esbuild 0.28.2; raised to 58,500, 75,300, 99,500 and 137,500.
+ *   The engine keeps a secret call off tape (#3093): `execution.ts` runs a call to a command
+ *   declaring `secret` through `journal-off-tape.ts` (moved out of `journal.ts`, so a host without
+ *   the journal does not bundle it), which opens a secret scope (`AsyncLocalStorage`, looked up at
+ *   run time) that every recorder checks, and counts the off-tape calls running below each tape.
+ *   Measured on `main` at `fdd066b2f` 58,252 / 75,035 / 99,254 / 137,251 bytes and 59,040 /
+ *   75,819 / 100,044 / 138,033 after, with esbuild 0.28.2; raised to 59,300, 76,100, 100,300 and
+ *   138,300. With #3101 merged (`main` at `a19b708e1`) every-export measures 138,314; raised to
+ *   138,600.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -380,19 +388,19 @@ const DIRECT_BUDGETS = [
 	{
 		what: 'a host that imports the registry, the journal and defineCommand',
 		imports: HOST_IMPORTS,
-		bytes: 58_500,
+		bytes: 59_300,
 	},
 	{
 		what: 'the same host with the approval middleware',
 		imports: `${HOST_IMPORTS}, createApprovalMiddleware`,
-		bytes: 75_300,
+		bytes: 76_100,
 	},
 	{
 		what: 'a host with the tool surface',
 		imports: `${HOST_IMPORTS}, createDirectToolSurface`,
-		bytes: 99_500,
+		bytes: 100_300,
 	},
-	{ what: 'every export', imports: undefined, bytes: 137_500 },
+	{ what: 'every export', imports: undefined, bytes: 138_600 },
 ];
 
 /** The modules only the tool surface needs. */

@@ -256,20 +256,33 @@ CommandError internal_principal_error() {
 
 namespace {
 
-// Whether the call names a principal of its own: verified credentials, or an actor other than
-// the server's default (a bare agent, or none).
-bool has_own_identity(const CommandContext& context) {
-    return context.credentials.has_value() ||
-           (context.actor && (context.actor->kind != ActorKind::agent || context.actor->id ||
-                              context.actor->on_behalf_of));
+// Whether `actor` binds as `other` does under M8: kind, id and onBehalfOf, never the label.
+bool same_principal(const Actor& actor, const Actor& other) {
+    return actor.kind == other.kind && actor.id == other.id &&
+           actor.on_behalf_of == other.on_behalf_of;
+}
+
+// Whether the call names a principal of its own: verified credentials, or an actor that is none
+// of a bare agent, the registry's default actor or absent (S3).
+bool has_own_identity(const CommandContext& context, const std::optional<Actor>& default_actor) {
+    if (context.credentials.has_value()) {
+        return true;
+    }
+    if (!context.actor) {
+        return false;
+    }
+    const Actor& actor = *context.actor;
+    const bool bare_agent = actor.kind == ActorKind::agent && !actor.id && !actor.on_behalf_of;
+    return !bare_agent && !(default_actor && same_principal(actor, *default_actor));
 }
 
 } // namespace
 
-std::optional<std::string> idempotency_principal(const CommandContext& context) {
+std::optional<std::string> idempotency_principal(const CommandContext& context,
+                                                 const std::optional<Actor>& default_actor) {
     // A stdio caller with no identity of its own, as middleware left it: its keys are its
     // connection's alone (S3).
-    if (context.idempotency_connection && !has_own_identity(context)) {
+    if (context.idempotency_connection && !has_own_identity(context, default_actor)) {
         auto bound = canonical_json(Json{{"connection", context.idempotency_connection->id}});
         return bound ? std::optional<std::string>(std::move(*bound)) : std::nullopt;
     }
@@ -374,7 +387,7 @@ CommandResult run_idempotency_step(const std::optional<PreparedIdempotencyCall>&
     }
     // The scope of the principal as middleware left it (S3, K5): an auth middleware may have set
     // the actor.
-    const auto principal = idempotency_principal(run.context);
+    const auto principal = idempotency_principal(run.context, run.default_actor);
     const auto scope =
         principal ? idempotency_scope(*principal, call->command, call->key) : std::nullopt;
     if (!scope) {
