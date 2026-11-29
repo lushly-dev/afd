@@ -146,13 +146,26 @@
       "path": "endpoints/violet-cli/src/cli.ts",
       "upstream_path": "packages/cli/src/cli.ts",
       "upstream_sha256": "09ec3df6132767797ab6af062ca0f60d0f52ae34f4ba51aa999c928d494d8e76",
-      "current_import_sha256": "e44c4639660b12f63b081d9be3f78160c868f6e3453d5baec1a434765840767f",
+      "current_import_sha256": "ae232c965eeae1066f87d1d267738ed513ad32838bb448ca12da425d63a9cc9e",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498)",
+      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789)",
       "candidate": {
         "path": "packages/cli/src/cli.ts",
         "sha256": "475f80decc27712ff654f3c981d96f6d2e374793846f48a4dd0ccebf85ab3c5b",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "endpoints/violet-cli/src/host-commands.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "1cde33e974df0a9c19a237c8ff7a88edbe5358469523df02eec1c6e7749f0b55",
+      "classification": "afd-authored",
+      "reason": "CLI-only host, transport, and scaffolding commands (mcp, api, cicd, demo, commands, init, call) extracted during schema-driven CLI generation (#1789)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
       }
     },
     {
@@ -179,6 +192,32 @@
         "path": "packages/cli/src/output.ts",
         "sha256": "806827bebcebdf89ea95ad1ab74db40dc6557dd99303a82284657e6b50aebc42",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "endpoints/violet-cli/src/schema-cli.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "e8e425e971dda02d061bdc75a546a025118ca8056e28f6656ee3ae3a87567f32",
+      "classification": "afd-authored",
+      "reason": "Schema-to-flag coverage tests verifying every registered violet-afd command and schema field has a generated CLI flag (#1789)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
+      "path": "endpoints/violet-cli/src/schema-cli.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "d9ef184be28edcbc0bd3b46ba14b2066833202a23e916c986c0ebbd6ee534ac8",
+      "classification": "afd-authored",
+      "reason": "Schema-driven Commander subcommand and flag generator over violet-afd CommandRegistry JSON Schemas (#1789)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
       }
     },
     {
