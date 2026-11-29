@@ -62,6 +62,7 @@ from botcore.commands.disk.settings import (
     load_machine_settings,
     read_repo_disk_config,
     t3_worktree_roots,
+    t3_worktrees,
 )
 from botcore.commands.disk.steps import doing, each, run_blocking
 from botcore.config import DiskConfig
@@ -87,6 +88,9 @@ class Context:
     checkouts: list[str] = field(default_factory=list)  # every registered checkout's key
     listed: dict[str, tuple[Path, list[Worktree]]] = field(default_factory=dict)
     t3_read: bool = True
+    # The worktrees T3 Code's threads record; None when its store cannot tell (then every
+    # worktree under its folders counts as its own).
+    t3_worktrees: set[str] | None = None
     now: float = field(default_factory=time.time)
     complete: bool = True
 
@@ -113,14 +117,23 @@ def repository_of(common: Path) -> Path:
     return common.parent if common.name == ".git" else common
 
 
-def manager(path: Path | str, t3_roots: list[Path], repository: Path | None = None) -> str | None:
+def manager(
+    path: Path | str,
+    t3_roots: list[Path],
+    repository: Path | None = None,
+    t3_worktrees: set[str] | None = None,
+) -> str | None:
     """The tool that creates and removes this worktree itself, if any: tier 2 leaves it alone.
-    A Factory slot sits directly in this repository's `<repository>.factory-slots/`."""
+    A Factory slot sits directly in this repository's `<repository>.factory-slots/`. T3 Code's
+    is under its worktree folders and named by one of its threads (`t3_worktrees`), or under
+    them alone when its threads could not be read: one added there by hand is no one's."""
     if repository is not None and path_key(Path(path).parent) == path_key(
         factory_slots(repository)
     ):
         return "factory"
-    if any(_inside(root, path) for root in t3_roots):
+    if any(_inside(root, path) for root in t3_roots) and (
+        t3_worktrees is None or path_key(path) in t3_worktrees
+    ):
         return "t3-code"
     return None
 
@@ -283,7 +296,9 @@ def _base_row(wt: Worktree, ctx: Context, common: Path) -> dict[str, Any]:
         "exists": False,
         "locked": wt.locked,
         "prunable": wt.prunable,
-        "managed_by": None if wt.is_main else manager(wt.path, ctx.t3_roots, repository_of(common)),
+        "managed_by": None
+        if wt.is_main
+        else manager(wt.path, ctx.t3_roots, repository_of(common), ctx.t3_worktrees),
         "tier": 3,
         "can_strip": False,
         "complete": False,
@@ -750,6 +765,7 @@ def build_report(
         volumes=_volumes(settings, list(repos) + list(t3_roots) + checkouts),
         t3_roots=t3_roots,
         t3_read=t3_read,
+        t3_worktrees=t3_worktrees(settings),
         deadline=deadline,
         checkouts=[path_key(p) for p in checkouts],
         listed=listed,
@@ -777,6 +793,7 @@ def build_report(
         "volumes": [v.as_dict() for v in ctx.volumes.values()],
         "t3_code_roots": [str(r) for r in ctx.t3_roots],
         "t3_code_settings_read": ctx.t3_read,
+        "t3_code_threads_read": ctx.t3_worktrees is not None,
         "repos": repo_rows,
         "orphans": _orphans(ctx, known),
         "caches": cache_rows,

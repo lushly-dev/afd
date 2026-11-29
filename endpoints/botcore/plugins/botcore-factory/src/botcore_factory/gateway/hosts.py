@@ -22,7 +22,7 @@ from botcore_factory.gateway.docs import DOCS
 from botcore_factory.gateway.github import GitHub
 from botcore_factory.gateway.records import WRITE_COMMANDS, audit_record
 from botcore_factory.gateway.service import Gateway
-from botcore_factory.gateway.state import DailyJournalSink, GatewayState
+from botcore_factory.gateway.state import GatewayState
 
 
 def build_gateway_host(
@@ -51,11 +51,7 @@ def build_gateway_host(
         host.register(command, handler, POLICIES[command])
     host.middleware = [
         create_journal_middleware(
-            DailyJournalSink(
-                state.journal_dir,
-                keep_days=config.journal.keep_days,
-                clock=clock,
-            ),
+            state.journal_sink(keep_days=config.journal.keep_days, clock=clock),
             record_failures=True,
             # Journal write commands only (with their failures): pure reads, gateway-wait and
             # lane-heartbeat stay out so polling keeps the journal small (#2413).

@@ -238,15 +238,20 @@ class T3Plans:
     A cache (``~/.t3/caches/<instance>.json``) lists ``usageLimits.windows`` with the share used
     and when the window resets; the share elapsed follows from the window's length and the clock.
     The provider is the cache's ``driver`` (an instance's file is named after the instance, as
-    ``claudeAgent_2``), else the file's name. A window that has reset since the cache was checked,
-    or whose cache was checked longer ago than the window lasts, is stale: T3 Code no longer
-    refreshes it (a removed instance leaves its file behind), so its figures say nothing about
-    the plan now (lushly-dev/afd#2691).
+    ``claudeAgent_2``), else the file's name. A window is stale when T3 Code no longer refreshes
+    it, so its figures say nothing about the plan now: its instance was removed or turned off in
+    T3 Code's settings (``providerInstances``; an instance named after the driver its cache
+    records is built in and needs no entry, lushly-dev/afd#2991), it has reset since the cache
+    was checked, or its cache was checked longer ago than the window lasts (lushly-dev/afd#2691).
+    A removed instance leaves its file behind. Settings that cannot be read judge no instance.
     """
 
-    def __init__(self, clock: Clock, caches: Path | None = None) -> None:
+    def __init__(
+        self, clock: Clock, caches: Path | None = None, settings: Path | None = None
+    ) -> None:
         self.clock = clock
         self.caches = caches or Path.home() / ".t3" / "caches"
+        self.settings = settings or self.caches.parent / "userdata" / "settings.json"
 
     def read(self) -> list[Plan]:
         try:
@@ -255,11 +260,13 @@ class T3Plans:
             raise WorldError(f"Cannot list T3 Code's caches: {exc}") from exc
         plans = []
         now = self.clock.now()
+        instances = _provider_instances(self.settings)
         for path in files:
             try:
                 cache = json.loads(path.read_text(encoding="utf-8"))
                 usage = cache.get("usageLimits") or {}
-                provider = str(cache.get("driver") or path.stem)
+                driver = cache.get("driver")
+                provider = str(driver or path.stem)
                 checked = _checked_at(usage.get("checkedAt")) or _checked_at(cache.get("checkedAt"))
             except (OSError, ValueError, AttributeError):
                 continue  # One unreadable provider cache does not hide the others.
@@ -280,12 +287,39 @@ class T3Plans:
                         float(window.get("usedPercent", 0)),
                         round(elapsed, 1),
                         window["resetsAt"],
-                        _stale(window["resetsAt"], left, checked, length, now),
+                        _instance_gone(path.stem, driver, instances)
+                        or _stale(window["resetsAt"], left, checked, length, now),
                     )
                 )
         if not plans:
             raise WorldError(f"No weekly plan windows in T3 Code's caches ({self.caches})")
         return plans
+
+
+def _provider_instances(settings: Path) -> dict[str, Any] | None:
+    """T3 Code's ``providerInstances`` setting, or None when its settings cannot say."""
+    try:
+        data = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    instances = data.get("providerInstances") if isinstance(data, dict) else None
+    return instances if isinstance(instances, dict) else None
+
+
+def _instance_gone(instance: str, driver: object, instances: dict[str, Any] | None) -> str | None:
+    """Why T3 Code no longer runs this cache's instance, or None while it does or cannot say.
+    An instance named after the driver its cache records is built in: T3 Code runs it without
+    an entry. A cache that records no driver is not taken for a built-in one."""
+    if instances is None:
+        return None
+    entry = instances.get(instance)
+    if isinstance(entry, dict) and entry.get("enabled") is False:
+        return f"T3 Code's settings turn instance {instance} off, so nothing refreshes its cache"
+    if entry is None and instance != driver:
+        return (
+            f"T3 Code's settings no longer list instance {instance}, so nothing refreshes its cache"
+        )
+    return None
 
 
 def _checked_at(value: object) -> datetime | None:

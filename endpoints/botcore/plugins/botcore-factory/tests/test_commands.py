@@ -738,6 +738,25 @@ async def test_a_stale_plan_is_shown_and_never_assigned(make_run):
     assert {p["id"]: p.get("stale") for p in listed["plans"]}["claudeAgent_2:seven_day"]
 
 
+async def test_lane_status_reads_the_plans_once(make_run, monkeypatch):
+    """lushly-dev/afd#2991: stalePlans and canStartCell come from one read of the plans, so
+    they describe the same snapshot."""
+    from botcore_factory.fixture_parts import FixturePlans
+
+    reads = []
+    real_read = FixturePlans.read
+
+    def counted(self):
+        reads.append(1)
+        return real_read(self)
+
+    monkeypatch.setattr(FixturePlans, "read", counted)
+    run = make_run("backlog", plans=GPT_ROOMIER)
+    status = (await run.call("lane_status")).data
+    assert status["canStartCell"] is True and status["stalePlans"] == []
+    assert len(reads) == 1
+
+
 async def test_when_every_claude_plan_is_stale_the_refusal_says_so(make_run):
     stale = {**GPT_ROOMIER[1], "stale": "its cache was last checked at 2029-12-20T00:00:00Z"}
     run = make_run("backlog", plans=[GPT_ROOMIER[0], stale])

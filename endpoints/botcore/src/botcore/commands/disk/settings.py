@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -18,13 +19,17 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from botcore.commands.disk.git import GitError, git_out
+from botcore.commands.disk.git import GitError, git_out, path_key
 from botcore.commands.disk.steps import doing
 from botcore.config import DiskConfig
 
 SETTINGS_ENV = "BOTCORE_DISK_SETTINGS"
 STATE_ENV = "BOTCORE_DISK_STATE"
 T3_SETTINGS_ENV = "BOTCORE_DISK_T3_SETTINGS"
+# T3 Code's store, beside its settings, and the table whose threads name their worktrees (the
+# skill-usage reader, botcore.commands.skill_usage.t3, reads the same table).
+T3_STORE_FILE = "statev2.sqlite"
+T3_THREADS = "orchestration_v2_projection_threads"
 
 
 class VolumeSettings(BaseModel):
@@ -270,3 +275,43 @@ def t3_worktree_roots(settings: MachineSettings) -> tuple[list[Path], bool]:
         if resolved.parent != resolved and resolved not in roots:
             roots.append(resolved)
     return roots, read_ok
+
+
+def t3_worktrees(settings: MachineSettings) -> set[str] | None:
+    """The worktrees T3 Code's threads record, as path keys: T3 Code's own record of the
+    worktrees it made, which its storage cleanup removes (lushly-dev/afd#3065).
+
+    Read from the store beside T3 Code's settings, opened read-only. None when the store
+    cannot tell: no settings or store, a store or a thread that cannot be read, or no thread
+    that names a worktree (an emptied table and a renamed `worktreePath` look the same). Callers
+    then count every worktree under T3 Code's folders as its own.
+    """
+    settings_file = t3_settings_file(settings)
+    store = settings_file.parent / T3_STORE_FILE if settings_file else None
+    if store is None or not store.is_file():
+        return None
+    doing("reading T3 Code's threads", store)
+    try:
+        connection = sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
+        try:
+            columns = {row[1] for row in connection.execute(f"pragma table_info({T3_THREADS})")}
+            if "payload_json" not in columns:
+                return None
+            rows = connection.execute(f"select payload_json from {T3_THREADS}").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return None
+    found: set[str] = set()
+    for (payload,) in rows:
+        try:
+            value = json.loads(payload) if isinstance(payload, str) else None
+        except ValueError:
+            return None  # A thread that cannot be read may own any worktree.
+        if not isinstance(value, dict):
+            return None
+        path = value.get("worktreePath")
+        if isinstance(path, str) and path:
+            found.add(path_key(os.path.expanduser(path)))
+    # No worktree at all says nothing: an emptied table or a renamed field reads the same.
+    return found or None

@@ -926,6 +926,222 @@ def test_gateway_config_and_host_wire_journal_keep_days(tmp_path):
     assert sorted(p.stem for p in journal_dir.glob("*.jsonl")) == ["2030-01-03", "2030-01-04"]
 
 
+def _journal_record(timestamp: str):
+    from afd.core.journal import JournalContextDigest, JournalRecord
+
+    return JournalRecord(
+        timestamp=timestamp,
+        command="issue-claim",
+        input={"repo": REPO, "numbers": [101]},
+        context_digest=JournalContextDigest(hash="sha256:" + "0" * 64),
+        result={"success": True},
+        duration_ms=1.0,
+    )
+
+
+def test_daily_journal_sink_numbers_across_days_and_reads_its_range(tmp_path):
+    """lushly-dev/afd#3138: seq runs on across day files, and read keeps to its range."""
+    import asyncio
+
+    from afd.core.journal import JournalRange
+
+    from botcore_factory.gateway.state import DailyJournalSink
+
+    journal_dir = tmp_path / "journal"
+    sink = DailyJournalSink(journal_dir, keep_days=0)
+    stamps = ["2030-01-01T01:00:00Z", "2030-01-01T02:00:00Z", "2030-01-02T01:00:00Z"]
+    stamps += ["2030-01-03T01:00:00Z", "2030-01-03T02:00:00Z"]
+    seqs = [asyncio.run(sink.append(_journal_record(stamp))).seq for stamp in stamps]
+    assert seqs == [1, 2, 3, 4, 5]
+    assert sorted(p.stem for p in journal_dir.glob("*.jsonl")) == [
+        "2030-01-01",
+        "2030-01-02",
+        "2030-01-03",
+    ]
+
+    def read(range=None):
+        return [entry.seq for entry in asyncio.run(sink.read(range))]
+
+    assert read() == [1, 2, 3, 4, 5]
+    assert read(JournalRange(from_seq=2, to_seq=4)) == [2, 3, 4]
+    assert read(JournalRange(from_seq=4)) == [4, 5]
+    assert read(JournalRange(to_seq=1)) == [1]
+    assert read(JournalRange(from_seq=6)) == []
+
+    # A new sink (a restart) continues from the newest day file, across a day change.
+    reopened = DailyJournalSink(journal_dir, keep_days=0)
+    assert asyncio.run(reopened.append(_journal_record("2030-01-04T01:00:00Z"))).seq == 6
+
+
+def test_daily_journal_sink_mends_an_unfinished_last_line(tmp_path):
+    """lushly-dev/afd#3138: like FileJournalSink, a torn last line is cut and a whole entry
+    that lacks its newline is kept, and both count toward the next seq."""
+    import asyncio
+
+    from afd.core.journal import JournalEntry, serialize_journal_entry
+
+    from botcore_factory.gateway.state import DailyJournalSink
+
+    journal_dir = tmp_path / "journal"
+    journal_dir.mkdir()
+    whole = serialize_journal_entry(
+        JournalEntry.from_record(7, _journal_record("2030-01-01T01:00:00Z"))
+    )
+    (journal_dir / "2030-01-01.jsonl").write_text(whole, encoding="utf-8")  # No newline.
+    torn = serialize_journal_entry(
+        JournalEntry.from_record(1, _journal_record("2030-01-02T01:00:00Z"))
+    )
+    (journal_dir / "2030-01-02.jsonl").write_text(torn[:20], encoding="utf-8")
+
+    sink = DailyJournalSink(journal_dir, keep_days=0)
+    assert [entry.seq for entry in asyncio.run(sink.read())] == [7]
+    assert asyncio.run(sink.append(_journal_record("2030-01-02T02:00:00Z"))).seq == 8
+    assert asyncio.run(sink.append(_journal_record("2030-01-01T03:00:00Z"))).seq == 9
+    assert [entry.seq for entry in asyncio.run(sink.read())] == [7, 8, 9]
+    assert (journal_dir / "2030-01-02.jsonl").read_text(encoding="utf-8").count("\n") == 1
+    assert (journal_dir / "2030-01-01.jsonl").read_text(encoding="utf-8").count("\n") == 2
+
+
+def test_daily_journal_sink_numbers_past_a_journal_numbered_per_day(tmp_path):
+    """lushly-dev/afd#3138: a journal written when each day restarted at 1 is numbered on
+    from its highest seq, whichever day file holds it."""
+    import asyncio
+
+    from afd.core.journal import JournalEntry, serialize_journal_entry
+
+    from botcore_factory.gateway.state import DailyJournalSink
+
+    journal_dir = tmp_path / "journal"
+    journal_dir.mkdir()
+    for day, count in (("2030-01-01", 3), ("2030-01-02", 1)):
+        lines = [
+            serialize_journal_entry(
+                JournalEntry.from_record(seq, _journal_record(f"{day}T01:00:00Z"))
+            )
+            for seq in range(1, count + 1)
+        ]
+        (journal_dir / f"{day}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sink = DailyJournalSink(journal_dir, keep_days=0)
+    assert asyncio.run(sink.append(_journal_record("2030-01-02T02:00:00Z"))).seq == 4
+
+    # Two routes' sinks once wrote one file: its highest seq can come before its last line.
+    lines = [
+        serialize_journal_entry(
+            JournalEntry.from_record(seq, _journal_record("2030-01-03T01:00:00Z"))
+        )
+        for seq in (1, 2, 9, 2)
+    ]
+    (journal_dir / "2030-01-03.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sink = DailyJournalSink(journal_dir, keep_days=0)
+    assert asyncio.run(sink.append(_journal_record("2030-01-03T02:00:00Z"))).seq == 10
+
+
+def test_daily_journal_sink_keeps_its_numbering_past_retention(tmp_path):
+    """lushly-dev/afd#3138: retention keeps the newest day file however old, so a restart
+    after a quiet spell numbers on rather than from 1."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from botcore_factory.gateway.state import DailyJournalSink
+
+    journal_dir = tmp_path / "journal"
+    day_one = DailyJournalSink(
+        journal_dir, keep_days=1, clock=lambda: datetime(2030, 1, 1, tzinfo=UTC)
+    )
+    for stamp in ("2030-01-01T01:00:00Z", "2030-01-01T02:00:00Z"):
+        asyncio.run(day_one.append(_journal_record(stamp)))
+    later = DailyJournalSink(
+        journal_dir, keep_days=1, clock=lambda: datetime(2030, 1, 5, tzinfo=UTC)
+    )
+    assert (journal_dir / "2030-01-01.jsonl").exists()
+    assert asyncio.run(later.append(_journal_record("2030-01-05T01:00:00Z"))).seq == 3
+    # Once a newer file carries the numbering, the old one goes at the next day's first write
+    # (pruning runs before that write, so the day before stays until the day after).
+    asyncio.run(later.append(_journal_record("2030-01-06T01:00:00Z")))
+    assert sorted(p.stem for p in journal_dir.glob("*.jsonl")) == ["2030-01-05", "2030-01-06"]
+
+
+def test_daily_journal_sink_mends_a_line_a_failed_write_left(tmp_path, monkeypatch):
+    """lushly-dev/afd#3138: after a write fails part-way (a full disk), the next append cuts
+    the half line and numbers on from what is on disk."""
+    import asyncio
+
+    from botcore_factory.gateway import state as state_module
+
+    journal_dir = tmp_path / "journal"
+    sink = state_module.DailyJournalSink(journal_dir, keep_days=0)
+    assert asyncio.run(sink.append(_journal_record("2030-01-01T01:00:00Z"))).seq == 1
+
+    class FullDisk:
+        def __init__(self, path, *args, **kwargs):
+            self.file = open(path, *args, **kwargs)  # noqa: SIM115
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, text):
+            self.file.write(text[: len(text) // 2])
+            raise OSError(28, "No space left on device")
+
+    def full_disk(path, mode="r", *args, **kwargs):  # Appends fail; reads still work.
+        return (
+            FullDisk(path, mode, *args, **kwargs)
+            if "a" in mode
+            else open(path, mode, *args, **kwargs)
+        )  # noqa: SIM115
+
+    monkeypatch.setattr(state_module, "open", full_disk, raising=False)
+    with pytest.raises(OSError):
+        asyncio.run(sink.append(_journal_record("2030-01-01T02:00:00Z")))
+    monkeypatch.undo()
+    assert asyncio.run(sink.append(_journal_record("2030-01-01T03:00:00Z"))).seq == 2
+    assert [entry.seq for entry in asyncio.run(sink.read())] == [1, 2]
+
+    # The first write of a day after a quiet spell longer than keep_days fails part-way: its
+    # torn file is the newest, but the older file still carries the numbering.
+    quiet = state_module.DailyJournalSink(tmp_path / "quiet", keep_days=7)
+    assert asyncio.run(quiet.append(_journal_record("2030-01-01T01:00:00Z"))).seq == 1
+    monkeypatch.setattr(state_module, "open", full_disk, raising=False)
+    with pytest.raises(OSError):
+        asyncio.run(quiet.append(_journal_record("2030-02-01T01:00:00Z")))
+    monkeypatch.undo()
+    assert asyncio.run(quiet.append(_journal_record("2030-02-01T02:00:00Z"))).seq == 2
+
+
+def test_hosts_sharing_a_state_share_one_journal_numbering(run, tmp_path):
+    """lushly-dev/afd#3138: every route's host on one GatewayState writes through one sink, so
+    two hosts that take turns never repeat a seq (each once kept its own count)."""
+    import asyncio
+
+    from afd.core.commands import CommandContext
+
+    from botcore_factory.gateway.harness import ROUTE_ACTORS
+
+    run()
+    run_dir = tmp_path / "run"
+    config = GatewayConfig.model_validate_json((run_dir / "config.json").read_text("utf-8"))
+    state = GatewayState(run_dir / "state")
+    hosts = [
+        build_gateway_host(
+            "lane",
+            ExecutionContext(run_dir / "state", profile="remote-caller"),
+            github=FakeGitHub(run_dir / "github.json", bot=config.bot),
+            config=config,
+            state=state,
+            actor=ROUTE_ACTORS["lane"],
+        )
+        for _ in range(2)
+    ]
+    context = CommandContext(actor=ROUTE_ACTORS["lane"])
+    arguments = {"repo": REPO, "numbers": [101], "holder": HOLDER}
+    for host in (hosts[0], hosts[1], hosts[0]):
+        asyncio.run(host.execute("issue-claim", arguments, context))
+    assert [entry.seq for entry in read_journal(state.journal_dir)] == [1, 2, 3]
+
+
 def test_gateway_audit_since_skips_older_day_files(run, tmp_path):
     """lushly-dev/afd#2413: gateway-audit(since=...) skips opening day files before since."""
     gateway = run()
