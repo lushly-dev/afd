@@ -24,7 +24,7 @@
 //! value.
 
 use super::{
-    CliRuntime, DISK_TIMEOUT, DiskUsage, HOST_PATH, MachineDisk, Memory, RuntimeError, Vm,
+    CliRuntime, DISK_TIMEOUT, DiskUsage, HOST_PATH, MachineDisk, Memory, Process, RuntimeError, Vm,
     parse_disk, parse_size,
 };
 
@@ -177,6 +177,89 @@ pub(crate) fn count_processes(out: &str) -> u64 {
         }
     }
     count
+}
+
+/// `top`'s rows of `<pid> <%cpu> <rss in KiB> <elapsed> <command line>` below their header, less
+/// the machine's own idle processes (each left out once). A row the host cannot read is an
+/// error, so a listing in another form is never shown as an empty machine. The error names the
+/// row by its number only: a command line is the machine's word, and an error is not labelled so.
+pub(crate) fn parse_processes(out: &str) -> Result<Vec<Process>, String> {
+    let mut idle = IDLE.to_vec();
+    let mut processes = Vec::new();
+    for (number, line) in out
+        .lines()
+        .enumerate()
+        .skip(1)
+        .map(|(number, line)| (number + 1, line.trim()))
+        .filter(|(_, line)| !line.is_empty())
+    {
+        let mut rest = line;
+        let mut field = || {
+            let text = rest.trim_start();
+            let end = text.find(char::is_whitespace).unwrap_or(text.len());
+            let (word, tail) = text.split_at(end);
+            rest = tail;
+            word
+        };
+        let (pid, cpu, rss, elapsed) = (field(), field(), field(), field());
+        let command = rest.trim().to_owned();
+        let row = || {
+            format!("row {number} of the listing is not `<pid> <%cpu> <rss> <elapsed> <command>`")
+        };
+        // Every column is there: a row cut short is another form, not a process with no command.
+        if elapsed.is_empty() || command.is_empty() {
+            return Err(row());
+        }
+        let pid = pid.parse::<u64>().map_err(|_| row())?;
+        let cpu_percent = cpu
+            .parse::<f64>()
+            .ok()
+            .filter(|cpu| cpu.is_finite() && *cpu >= 0.0)
+            .ok_or_else(row)?;
+        // Kibibytes from `ps`; a size with its unit (as Podman's own listing may give) as it is.
+        let memory_bytes = match rss.parse::<u64>() {
+            Ok(kib) => kib.saturating_mul(1024),
+            Err(_) => parse_size(rss).ok_or_else(row)?,
+        };
+        if let Some(at) = idle.iter().position(|known| *known == command) {
+            idle.remove(at);
+            continue;
+        }
+        processes.push(Process {
+            pid,
+            command,
+            cpu_percent,
+            memory_bytes,
+            elapsed_seconds: parse_elapsed(elapsed),
+        });
+    }
+    Ok(processes)
+}
+
+/// `ps`'s elapsed time as seconds: `etimes`' whole seconds, or `etime`'s `[[dd-]hh:]mm:ss`.
+pub(crate) fn parse_elapsed(text: &str) -> Option<u64> {
+    if let Ok(seconds) = text.parse::<u64>() {
+        return Some(seconds);
+    }
+    let (days, clock) = match text.split_once('-') {
+        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
+        None => (0, text),
+    };
+    let parts: Vec<u64> = clock
+        .split(':')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    let (hours, minutes, seconds) = match parts.as_slice() {
+        [minutes, seconds] => (0, *minutes, *seconds),
+        [hours, minutes, seconds] => (*hours, *minutes, *seconds),
+        _ => return None,
+    };
+    days.checked_mul(24)?
+        .checked_add(hours)?
+        .checked_mul(60)?
+        .checked_add(minutes)?
+        .checked_mul(60)?
+        .checked_add(seconds)
 }
 
 /// Whether `name` can go into the shell `colima ssh` runs in the virtual machine as it is: the
@@ -369,6 +452,30 @@ pub(super) fn process_count(runtime: &CliRuntime, container: &str) -> Result<u64
     Ok(count_processes(&out))
 }
 
+/// [`super::Runtime::processes`] for a [`CliRuntime`]: `top` from outside, which the engine
+/// answers from its own host's `ps`, so nothing runs in the machine.
+pub(super) fn processes(
+    runtime: &CliRuntime,
+    container: &str,
+) -> Result<Vec<Process>, RuntimeError> {
+    // Docker passes `-o` to `ps` in the engine's host (Docker 29.9.3 took this list on
+    // 2026-11-29). Podman reads the container's processes itself for its own descriptors, and
+    // these five are its own; it would run `ps` in the container only for one it does not know.
+    // Untried on a Podman host: its `etime` may be a duration this does not read (`null`).
+    let args: Vec<&str> = if runtime.kind == "podman" {
+        vec!["top", container, "pid", "pcpu", "rss", "etime", "args"]
+    } else {
+        vec!["top", container, "-o", "pid,pcpu,rss,etimes,args"]
+    };
+    let out = runtime.run(&args)?;
+    parse_processes(&out).map_err(|message| {
+        RuntimeError::new(format!(
+            "`{} top` gave a listing the host cannot read: {message}",
+            runtime.program
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{runtime, script, spawning};
@@ -534,6 +641,121 @@ esac"#,
                 .is_some_and(|error| error.contains("not one the host makes")),
             "{measured:?}"
         );
+    }
+
+    #[test]
+    fn a_process_listing_reads_each_row_less_the_idle_ones() {
+        let out = "PID   %CPU  RSS   ELAPSED  COMMAND
+            57638 0.4   692   12       /sbin/docker-init -- /usr/bin/sleep infinity
+            57652 0.0   1044  12       /usr/bin/sleep infinity
+            57653 99.5  2048  7        node  /loam/work/x.js --flag
+            57654 0.0   10    01:02:03 /usr/bin/sleep infinity
+";
+        let processes = parse_processes(out).unwrap();
+        assert_eq!(
+            processes,
+            [
+                Process {
+                    pid: 57653,
+                    command: "node  /loam/work/x.js --flag".to_owned(),
+                    cpu_percent: 99.5,
+                    memory_bytes: 2048 * 1024,
+                    elapsed_seconds: Some(7),
+                },
+                // A second `sleep infinity` is a branch's, not the machine's own.
+                Process {
+                    pid: 57654,
+                    command: "/usr/bin/sleep infinity".to_owned(),
+                    cpu_percent: 0.0,
+                    memory_bytes: 10 * 1024,
+                    elapsed_seconds: Some(3723),
+                },
+            ]
+        );
+        assert_eq!(
+            parse_processes(
+                "PID COMMAND
+"
+            )
+            .unwrap(),
+            []
+        );
+        // Another listing's form is an error, and the error does not repeat the row.
+        let error = parse_processes(
+            "PID COMMAND
+9 secret-looking command
+",
+        )
+        .unwrap_err();
+        assert!(error.contains("row 2"), "{error}");
+        assert!(!error.contains("secret-looking"), "{error}");
+        assert_eq!(parse_elapsed("2-01:00:05"), Some(176_405));
+        assert_eq!(parse_elapsed("00:05"), Some(5));
+        assert_eq!(parse_elapsed("1m2s"), None);
+        assert_eq!(parse_elapsed(&format!("{}-00:00:00", u64::MAX)), None);
+        // A row cut short, or a processor figure that is no number, is another form.
+        for row in [
+            "9 1.0 100",
+            "9 1.0 100 5",
+            "9 NaN 100 5 x",
+            "9 -1 100 5 x",
+            "9 inf 100 5 x",
+        ] {
+            assert!(
+                parse_processes(&format!(
+                    "PID COMMAND
+{row}
+"
+                ))
+                .is_err(),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn processes_are_listed_by_the_engine_from_outside() {
+        let _spawning = spawning();
+        let script = script(
+            r#"printf 'PID %%CPU RSS ELAPSED COMMAND
+1 0.0 600 9 /sbin/docker-init -- /usr/bin/sleep infinity
+7 0.0 900 9 /usr/bin/sleep infinity
+9 50.0 4096 3 pnpm verify
+'"#,
+            "echo PID %%CPU RSS ELAPSED COMMAND
+echo 1 0.0 600 9 /sbin/docker-init -- /usr/bin/sleep infinity
+echo 7 0.0 900 9 /usr/bin/sleep infinity
+echo 9 50.0 4096 3 pnpm verify",
+        );
+        let docker = runtime(&script, 5000);
+        let processes = docker.processes("loam-os-m-1").unwrap();
+        assert_eq!(processes.len(), 1, "{processes:?}");
+        assert_eq!(processes[0].command, "pnpm verify");
+        assert_eq!(processes[0].elapsed_seconds, Some(3));
+        // One call, `top`, and no `exec`: nothing ran in the machine.
+        assert_eq!(
+            script.calls(),
+            ["top loam-os-m-1 -o pid,pcpu,rss,etimes,args"]
+        );
+    }
+
+    #[test]
+    fn podman_is_asked_for_its_own_descriptors_and_its_sizes_are_read() {
+        let _spawning = spawning();
+        let script = script(
+            r#"printf 'PID %%CPU RSS ELAPSED COMMAND\n9 50.0 1.5MB 20.38s pnpm verify\n'"#,
+            "echo PID %%CPU RSS ELAPSED COMMAND\necho 9 50.0 1.5MB 20.38s pnpm verify",
+        );
+        let podman = CliRuntime::new(
+            "podman",
+            script.path.to_string_lossy(),
+            std::time::Duration::from_secs(5),
+        );
+        let processes = podman.processes("loam-os-m-1").unwrap();
+        assert_eq!(processes.len(), 1, "{processes:?}");
+        assert_eq!(processes[0].memory_bytes, 1_500_000);
+        assert_eq!(processes[0].elapsed_seconds, None);
+        assert_eq!(script.calls(), ["top loam-os-m-1 pid pcpu rss etime args"]);
     }
 
     #[test]

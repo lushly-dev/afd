@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use loam_os_host::records::{MachineRecord, Records, RecordsError, RunRecord};
 use loam_os_host::runtime::{
     CHECKOUT_LABEL, ContainerSpec, Copied, Disk, DiskUsage, Labelled, MachineDisk, Memory,
-    Omission, RelayIo, Runtime, RuntimeError, StepExit, StepSpec, Usage,
+    Omission, Process, RelayIo, Runtime, RuntimeError, StepExit, StepSpec, Usage,
 };
 
 use super::network::{self, Relay};
@@ -72,6 +72,8 @@ struct FakeContainer {
     peak_bytes: u64,
     /// How many caller's steps run in it now.
     running: u64,
+    /// The command lines of the caller's steps running in it now, as its process listing shows.
+    commands: Vec<String>,
 }
 
 impl FakeContainer {
@@ -87,6 +89,7 @@ impl FakeContainer {
             oom_kills: 0,
             peak_bytes: 0,
             running: 0,
+            commands: Vec::new(),
         }
     }
 }
@@ -127,6 +130,17 @@ struct RuntimeState {
     /// Whether a hanging step reaches its timeout as soon as it may run, as a fixture's clock,
     /// which cannot move, has it.
     timeouts_at_once: bool,
+    /// Whether steps were let run only as far as a step that hangs, which then hangs until it is
+    /// stopped ([`FakeRuntime::release_steps_to_hang`]).
+    to_hang: bool,
+    /// The containers in which a step that hangs is hanging now, let run.
+    hanging: BTreeSet<String>,
+    /// How many process listings were asked for.
+    listings: usize,
+    /// Processes each container lists beside its running steps, by container.
+    processes: BTreeMap<String, Vec<Process>>,
+    /// What an output file holds, by head and path, where it is not `x`s.
+    texts: BTreeMap<(String, String), String>,
     /// How many trims and disk-usage measures were asked for.
     trims: usize,
     usage_calls: usize,
@@ -139,6 +153,10 @@ struct RuntimeState {
     /// Each container's relay while one runs, and why starting one fails, when it does.
     relays: BTreeMap<String, Relay>,
     relay_error: Option<String>,
+    /// Whether stopping what a step left running waits until [`FakeRuntime::release_stops`],
+    /// and how many stops are waiting: the gap between two steps, held open.
+    hold_stops: bool,
+    held_stops: usize,
     /// Every caller's step's environment, as `(container, label, env)`, and every request a
     /// step made with the proxy's status, as `(label, request, status)`.
     envs: Vec<(String, String, BTreeMap<String, String>)>,
@@ -242,8 +260,92 @@ impl FakeRuntime {
 
     /// Let held steps, and every later one, run.
     pub(crate) fn release_steps(&self) {
-        locked(&self.state).released = true;
+        let mut state = locked(&self.state);
+        state.released = true;
+        state.to_hang = false;
         self.wake.notify_all();
+    }
+
+    /// Let held steps run as far as a step that hangs, which then hangs until it is stopped even
+    /// where timeouts are reached at once: a run a caller looks at while it is still going.
+    pub(crate) fn release_steps_to_hang(&self) {
+        let mut state = locked(&self.state);
+        state.released = true;
+        state.to_hang = true;
+        self.wake.notify_all();
+    }
+
+    /// Wait at most `within` until a step hangs, let run, in some container.
+    pub(crate) fn wait_for_a_hang(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = locked(&self.state);
+        while state.hanging.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .wake
+                .wait_timeout(state, left.min(Duration::from_millis(20)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
+    /// Hold every stop of what a step left running, which the supervisor makes between two
+    /// steps, until [`Self::release_stops`].
+    pub(crate) fn hold_stops(&self) {
+        locked(&self.state).hold_stops = true;
+    }
+
+    /// Let held stops, and every later one, finish.
+    pub(crate) fn release_stops(&self) {
+        locked(&self.state).hold_stops = false;
+        self.wake.notify_all();
+    }
+
+    /// Wait at most `within` until a stop is held between two steps.
+    pub(crate) fn wait_for_a_held_stop(&self, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = locked(&self.state);
+        while state.held_stops == 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .wake
+                .wait_timeout(state, left.min(Duration::from_millis(20)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
+    /// How many process listings were asked for.
+    pub(crate) fn listings(&self) -> usize {
+        locked(&self.state).listings
+    }
+
+    /// List `processes` in `container` beside its running steps.
+    pub(crate) fn set_processes(&self, container: &str, processes: Vec<Process>) {
+        locked(&self.state)
+            .processes
+            .insert(container.to_owned(), processes);
+    }
+
+    /// Make the output file `path` of a checkout of `head` hold `text`.
+    pub(crate) fn file_text(&self, head: &str, path: &str, text: &str) {
+        let mut state = locked(&self.state);
+        state
+            .files
+            .entry(head.to_owned())
+            .or_default()
+            .insert(path.to_owned(), text.len() as u64);
+        state
+            .texts
+            .insert((head.to_owned(), path.to_owned()), text.to_owned());
     }
 
     /// Every checkout command run in `container`, in order.
@@ -552,6 +654,7 @@ impl Runtime for FakeRuntime {
         }
         if let Some(found) = state.containers.get_mut(container) {
             found.running += 1;
+            found.commands.push(step.args.join(" "));
         }
         if script.plants
             && let Some(found) = state.containers.get_mut(container)
@@ -588,13 +691,29 @@ impl Runtime for FakeRuntime {
                     let size = state.sizes.entry(container.to_owned()).or_default();
                     *size = size.saturating_add(bytes);
                 }
+                // Its log as it starts, so a step that hangs has written it while it runs.
+                let mut text = script.log.join("\n");
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(log)
+                    .map_err(|error| RuntimeError::new(error.to_string()))?;
+                std::io::Write::write_all(&mut file, text.as_bytes())
+                    .map_err(|error| RuntimeError::new(error.to_string()))?;
             }
             if !held && !waits {
                 break;
             }
             let left = step.timeout.saturating_sub(started.elapsed());
-            if waits && !held && (left.is_zero() || (script.hangs && state.timeouts_at_once)) {
+            let at_once = script.hangs && state.timeouts_at_once && !state.to_hang;
+            if waits && !held && (left.is_zero() || at_once) {
                 break;
+            }
+            if waits && !held && state.hanging.insert(container.to_owned()) {
+                self.wake.notify_all();
             }
             let wait = if held {
                 Duration::from_secs(3600)
@@ -607,8 +726,13 @@ impl Runtime for FakeRuntime {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
+        state.hanging.remove(container);
         if let Some(found) = state.containers.get_mut(container) {
             found.running = found.running.saturating_sub(1);
+            let command = step.args.join(" ");
+            if let Some(at) = found.commands.iter().position(|known| *known == command) {
+                found.commands.remove(at);
+            }
             if script.oom && !killed {
                 found.oom_kills += 1;
                 found.peak_bytes = found.peak_bytes.max(found.memory_limit);
@@ -646,17 +770,6 @@ impl Runtime for FakeRuntime {
             // Killed at its timeout from outside, as the runtime's own `run_step` does.
             locked(&self.state).stopped.push(container.to_owned());
         }
-        let mut text = script.log.join("\n");
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .map_err(|error| RuntimeError::new(error.to_string()))?;
-        std::io::Write::write_all(&mut file, text.as_bytes())
-            .map_err(|error| RuntimeError::new(error.to_string()))?;
         Ok(if waits {
             StepExit {
                 code: None,
@@ -684,6 +797,17 @@ impl Runtime for FakeRuntime {
 
     fn stop_steps(&self, container: &str) -> Result<(), RuntimeError> {
         let mut state = self.reach()?;
+        if state.hold_stops {
+            state.held_stops += 1;
+            self.wake.notify_all();
+            while state.hold_stops {
+                state = self
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            state.held_stops -= 1;
+        }
         let Some(found) = state.containers.get_mut(container) else {
             return Err(RuntimeError::new(format!("no such container: {container}")));
         };
@@ -745,6 +869,11 @@ impl Runtime for FakeRuntime {
             .and_then(|head| state.files.get(head))
             .and_then(|files| files.get(path))
             .copied();
+        let text = found
+            .head
+            .as_ref()
+            .and_then(|head| state.texts.get(&(head.clone(), path.to_owned())))
+            .cloned();
         drop(state);
         let Some(size) = size else {
             return Ok(Copied::Omitted {
@@ -758,7 +887,10 @@ impl Runtime for FakeRuntime {
                 bytes: Some(size),
             });
         }
-        let bytes = vec![b'x'; usize::try_from(size).unwrap()];
+        let bytes = text.map_or_else(
+            || vec![b'x'; usize::try_from(size).unwrap()],
+            String::into_bytes,
+        );
         std::fs::write(target, &bytes).map_err(|error| RuntimeError::new(error.to_string()))?;
         use sha2::Digest;
         Ok(Copied::File {
@@ -852,6 +984,29 @@ impl Runtime for FakeRuntime {
             .get(container)
             .ok_or_else(|| RuntimeError::new(format!("no such container: {container}")))?;
         Ok(found.running)
+    }
+
+    fn processes(&self, container: &str) -> Result<Vec<Process>, RuntimeError> {
+        let mut state = self.reach()?;
+        state.listings += 1;
+        let found = state
+            .containers
+            .get(container)
+            .ok_or_else(|| RuntimeError::missing(format!("no such container: {container}")))?;
+        let mut listed: Vec<Process> = found
+            .commands
+            .iter()
+            .zip(100..)
+            .map(|(command, pid)| Process {
+                pid,
+                command: command.clone(),
+                cpu_percent: 99.5,
+                memory_bytes: found.memory_bytes,
+                elapsed_seconds: Some(0),
+            })
+            .collect();
+        listed.extend(state.processes.get(container).cloned().unwrap_or_default());
+        Ok(listed)
     }
 
     fn disk(&self) -> Result<Disk, RuntimeError> {

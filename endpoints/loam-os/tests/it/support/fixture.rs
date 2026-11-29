@@ -392,6 +392,7 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
         log: None,
         started_at: None,
         ended_at: None,
+        dispatch_id: None,
     }
 }
 

@@ -59,6 +59,8 @@ pub fn run(plugin: &impl Plugin, name: &str, input: &str, context: types::CallCo
         person_check: None,
         preview_page: None,
         host_task: None,
+        // Nor the host's dispatch id: the WIT world does not carry it.
+        dispatch_id: None,
     };
     let outcome = match serde_json::from_str::<Value>(input) {
         Ok(input) => {

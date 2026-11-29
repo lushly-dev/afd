@@ -65,6 +65,13 @@ const NAMED_UNREACHABLE: usize = 3;
 const SETTLE_TRIES: u32 = 5;
 const SETTLE_BACKOFF: Duration = Duration::from_secs(2);
 
+#[cfg(test)]
+thread_local! {
+    /// How many run log paths this thread has made: what a unit test reads to see that a call
+    /// made none.
+    pub(crate) static LOG_PATHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where the host keeps what its runs leave on its computer, under the workspace's state.
 #[derive(Debug, Clone)]
 pub struct Dirs {
@@ -81,6 +88,8 @@ impl Dirs {
 
     /// The run `id`'s log: every step's standard output and standard error, in order.
     pub fn log(&self, id: &str) -> PathBuf {
+        #[cfg(test)]
+        LOG_PATHS.with(|made| made.set(made.get() + 1));
         self.root.join("logs").join(format!("{id}.log"))
     }
 
@@ -131,7 +140,20 @@ struct Shared {
     generation: u64,
     /// What each machine used at the supervisor's last measure of it.
     usage: BTreeMap<String, UsageRecord>,
+    /// The step each run is in now, by run, and when it started: what `machine-inspect` shows
+    /// of a run in progress, which its record does not hold until it ends.
+    steps: BTreeMap<String, (String, Instant)>,
+    /// Where each step of a run in progress starts in its log, and where it ends once it has, by
+    /// run and label: what `run-log` reads of a step before the run's record holds it.
+    logs: BTreeMap<String, BTreeMap<String, (u64, Option<u64>)>>,
+    /// The runs whose `run-settle` did not take, oldest first, whose places in `logs` are kept
+    /// for `run-log` until [`UNSETTLED_KEPT`] newer ones push them out.
+    unsettled: std::collections::VecDeque<String>,
 }
+
+/// How many runs that could not be settled keep their steps' places in the log, so a host whose
+/// settles keep failing does not grow without bound. An older one's steps read as empty.
+pub(crate) const UNSETTLED_KEPT: usize = 16;
 
 /// What `run-start`, `run-stop`, `run-wait` and `run-settle` share with the supervisor: the
 /// queue of runs to work, the runs stopped from outside, and a signal each time a run ends.
@@ -141,6 +163,10 @@ pub struct Supervision {
     ended: Condvar,
     /// How often a running step's machine is measured.
     measure_every: Duration,
+    /// Run once by the next [`Self::step_log`], after it has read the place it answers: what a
+    /// unit test uses to move a run on between that read and the caller's next.
+    #[cfg(test)]
+    pub(crate) after_step_log: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The host's network proxy, through which each step gets its network.
     proxy: Arc<Proxy>,
 }
@@ -184,6 +210,8 @@ pub fn supervision_with(every: Duration, proxy: Arc<Proxy>) -> (Arc<Supervision>
         shared: Mutex::new(Shared::default()),
         ended: Condvar::new(),
         measure_every: every,
+        #[cfg(test)]
+        after_step_log: Mutex::new(None),
         proxy,
     });
     (
@@ -250,6 +278,67 @@ impl Supervision {
     /// What `machine` used at the supervisor's last measure of it, since the host started.
     pub(crate) fn usage(&self, machine: &str) -> Option<UsageRecord> {
         locked(&self.shared).usage.get(machine).copied()
+    }
+
+    /// The step the run `id` is in now, and how long it has run, while the supervisor runs it.
+    pub(crate) fn step(&self, id: &str) -> Option<(String, Duration)> {
+        locked(&self.shared)
+            .steps
+            .get(id)
+            .map(|(label, started)| (label.clone(), started.elapsed()))
+    }
+
+    fn set_step(&self, id: &str, label: Option<&str>) {
+        let mut shared = locked(&self.shared);
+        match label {
+            Some(label) => {
+                shared
+                    .steps
+                    .insert(id.to_owned(), (label.to_owned(), Instant::now()));
+            }
+            None => {
+                shared.steps.remove(id);
+            }
+        }
+    }
+
+    /// Where the step `label` of the run `id` starts in its log, and where it ends once it has,
+    /// while the supervisor holds the run (until its `run-settle` has been answered).
+    pub(crate) fn step_log(&self, id: &str, label: &str) -> Option<(u64, Option<u64>)> {
+        let place = locked(&self.shared)
+            .logs
+            .get(id)
+            .and_then(|steps| steps.get(label))
+            .copied();
+        #[cfg(test)]
+        if let Some(after) = locked(&self.after_step_log).take() {
+            after();
+        }
+        place
+    }
+
+    pub(crate) fn set_step_log(&self, id: &str, label: &str, start: u64, end: Option<u64>) {
+        locked(&self.shared)
+            .logs
+            .entry(id.to_owned())
+            .or_default()
+            .insert(label.to_owned(), (start, end));
+    }
+
+    fn forget_logs(&self, id: &str) {
+        locked(&self.shared).logs.remove(id);
+    }
+
+    /// Keep the run `id`'s places, whose settle did not take, among the newest
+    /// [`UNSETTLED_KEPT`], forgetting the oldest beyond them.
+    fn keep_unsettled(&self, id: &str) {
+        let mut shared = locked(&self.shared);
+        shared.unsettled.push_back(id.to_owned());
+        while shared.unsettled.len() > UNSETTLED_KEPT {
+            if let Some(old) = shared.unsettled.pop_front() {
+                shared.logs.remove(&old);
+            }
+        }
     }
 
     fn set_usage(&self, machine: &str, usage: UsageRecord) {
@@ -844,12 +933,19 @@ fn work(job: Job, supervision: &Supervision, settles: &mpsc::UnboundedSender<Set
             observed.reason = None;
         }
     }
-    settle(&job.run.id, observed, settles);
+    // Once settled, the record holds each step's place in the log; a run that could not be
+    // settled keeps the supervisor's, so `run-log` still reads its steps.
+    if settle(&job.run.id, observed, settles) {
+        supervision.forget_logs(&job.run.id);
+    } else {
+        supervision.keep_unsettled(&job.run.id);
+    }
 }
 
 fn run_steps(job: &Job, supervision: &Supervision, container: &str, observed: &mut Observed) {
     let mut meter = Meter::new(job, container, supervision.measure_every);
     run_metered(job, supervision, &mut meter, observed);
+    supervision.set_step(&job.run.id, None);
     if meter.usage != UsageRecord::default() {
         observed.usage = Some(meter.usage);
     }
@@ -988,10 +1084,16 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             .map(|memory| memory.oom_kills)
             .or(meter.oom_kills);
         let start = length(&observed.log);
+        supervision.set_step(&job.run.id, Some(&step.label));
+        supervision.set_step_log(&job.run.id, &step.label, start, None);
         let (exit, polled) = watched(job, supervision, meter, spec, &observed.log);
+        // The step has ended: until the next one starts (after the container's restart and its
+        // relay's start, which can take a while), a look finds the run in no step.
+        supervision.set_step(&job.run.id, None);
         let closed = tunnel.close();
         let connections = closed.connections;
         let end = length(&observed.log);
+        supervision.set_step_log(&job.run.id, &step.label, start, Some(end));
         let seen = &mut observed.steps[index];
         seen["connections"] = json!(connections);
         seen["logStart"] = json!(start);
@@ -1104,8 +1206,9 @@ fn network_fault(observed: &mut Observed, label: &str, connections: &Connections
     ));
 }
 
-/// Hand the run's end to the loop's `run-settle`, trying again when it does not take.
-fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>) {
+/// Hand the run's end to the loop's `run-settle`, trying again when it does not take. Whether
+/// it took, so the record holds what the supervisor saw.
+fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>) -> bool {
     let input = observed.into_input(id);
     for attempt in 0..SETTLE_TRIES {
         let (reply, answer) = std::sync::mpsc::channel();
@@ -1116,10 +1219,10 @@ fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>)
             })
             .is_err()
         {
-            return;
+            return false;
         }
         match answer.recv() {
-            Ok(result) if result.success => return,
+            Ok(result) if result.success => return true,
             Ok(result) => {
                 let retry = result.error.as_ref().and_then(|error| error.retryable) == Some(true);
                 if !retry {
@@ -1127,21 +1230,40 @@ fn settle(id: &str, observed: Observed, settles: &mpsc::UnboundedSender<Settle>)
                         "loam-os: run-settle for `{id}` was refused: {:?}",
                         result.error.map(|error| error.message)
                     );
-                    return;
+                    return false;
                 }
             }
-            Err(_) => return,
+            Err(_) => return false,
         }
         if attempt + 1 < SETTLE_TRIES {
             std::thread::sleep(SETTLE_BACKOFF);
         }
     }
     eprintln!("loam-os: run-settle for `{id}` did not take after {SETTLE_TRIES} tries");
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_places_of_runs_that_could_not_be_settled_are_kept_for_the_newest_few() {
+        let (supervision, _supervisor) = supervision(Arc::default());
+        for n in 0..=UNSETTLED_KEPT {
+            let id = format!("r-{n}");
+            supervision.set_step_log(&id, "validate", 0, Some(1));
+            supervision.keep_unsettled(&id);
+        }
+        // The oldest is forgotten; the newest are kept.
+        assert_eq!(supervision.step_log("r-0", "validate"), None);
+        let newest = format!("r-{UNSETTLED_KEPT}");
+        assert_eq!(
+            supervision.step_log(&newest, "validate"),
+            Some((0, Some(1)))
+        );
+        assert_eq!(locked(&supervision.shared).logs.len(), UNSETTLED_KEPT);
+    }
 
     #[test]
     fn the_machines_own_quota_comes_first_whichever_measure_found_it() {
