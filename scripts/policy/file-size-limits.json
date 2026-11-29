@@ -90,7 +90,7 @@
 		},
 		{
 			"file": "python/src/afd/server/factory.py",
-			"lines": 2460,
+			"lines": 2173,
 			"reason": "Pre-existing Python file over 1,500 lines when Python joined the size gate (#1802)"
 		}
 	]

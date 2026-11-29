@@ -114,6 +114,7 @@ module = [
     "afd.client",
     "afd.connectors.*",
     "afd.direct",
+    "afd.direct_registry",
     "afd.handoff_client",
     "afd.lushx_ext.*",
     "afd.platform",
