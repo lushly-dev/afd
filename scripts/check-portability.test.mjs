@@ -26,8 +26,8 @@ function makeFixture(files) {
 	return dir;
 }
 
-function runCheck(cwd, args = []) {
-	return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' });
+function runCheck(cwd, args = [], env = process.env) {
+	return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', env });
 }
 
 /** Build a spawn call string without embedding a raw shim launch literal in this test file. */
@@ -253,16 +253,47 @@ test('refuses a full scan that finds no file, but not a hook call whose files ar
 	assert.equal(runCheck(dir, ['notes.txt']).status, 0);
 });
 
-test('lists files from git, so an ignored file is never scanned', () => {
+/** A git repository with an ignored build file that would fail the check if scanned. */
+function gitFixture() {
 	const dir = makeFixture({
 		'.gitignore': 'build/\n',
 		'build/out.json': JSON.stringify({ path: winHome }),
 		'src/ok.ts': 'export const ok = true;\n',
 	});
 	spawnSync('git', ['init', '-q'], { cwd: dir });
-	const result = runCheck(dir);
+	return dir;
+}
+
+test('lists files from git, so an ignored file is never scanned', () => {
+	const result = runCheck(gitFixture());
 	assert.equal(result.status, 0, result.stderr);
 	assert.match(result.stdout, /across 1 file\(s\)/);
+});
+
+test("ignores a caller's GIT_DIR, so a hook's environment cannot redirect the listing", () => {
+	const dir = gitFixture();
+	const result = runCheck(dir, [], {
+		...process.env,
+		GIT_DIR: join(dir, 'no-such-git-dir'),
+		GIT_WORK_TREE: join(dir, 'build'),
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /across 1 file\(s\)/);
+});
+
+test('fails closed in a work tree git cannot list, instead of walking the folder', () => {
+	const dir = gitFixture();
+	const result = runCheck(dir, [], { ...process.env, PATH: '', Path: '' });
+	assert.equal(result.status, 1, result.stdout);
+	assert.match(result.stderr, /Unable to enumerate tracked files with git under .+ \(ENOENT\)/);
+	assert.doesNotMatch(result.stdout, /passed/);
+});
+
+test('refuses a named file that is not there, rather than passing an empty scan', () => {
+	const dir = makeFixture({ 'src/ok.ts': 'export const ok = true;\n' });
+	const result = runCheck(dir, ['src/ok.ts', 'src/missing.ts']);
+	assert.equal(result.status, 2, result.stdout);
+	assert.match(result.stderr, /not a file: src\/missing\.ts/);
 });
 
 test('refuses an unknown config key or a bad value with exit 2', () => {
