@@ -8,12 +8,13 @@ import type { CommandContext, CommandError, CommandResult } from '@lushly-dev/af
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import { createAppCallRegistry } from '@lushly-dev/afd-server/direct';
 import {
+	type ManifestRead,
 	type ManifestV4,
 	NOTICES_V1,
 	type ProjectionAppV1,
 	SHELL_DOMAINS_V1,
 } from '@lushly-dev/loam-manifest';
-import { needsInput, readManifest } from '@lushly-dev/loam-manifest/validate';
+import { checkManifest, needsInput } from '@lushly-dev/loam-manifest/validate';
 import type { AppDefinitionV1 } from '@lushly-dev/loam-sdk';
 import type { AppCommandRowV1, AppsRuntime, CommandOwner } from '../apps-runtime.js';
 import { ADMISSION, type AdmissionV1, appCallGranted } from '../call-grant.js';
@@ -41,6 +42,7 @@ import { createMountedHost } from './mounted.js';
 import { createNativeHost, type NativeHost } from './native.js';
 import { type AppRecord, createOperations, createRefusalCommands } from './operations.js';
 import { createAppPort, packageFile } from './port.js';
+import { loadRefusals } from './refusals-loader.js';
 import { createStoreQuota } from './store.js';
 import { pageDecided } from './support.js';
 import { type AppsHost, type AppsHostInput, layoutNamesOf } from './types.js';
@@ -386,10 +388,39 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		}
 	}
 
+	// Each package's check, which is pure, so it runs before the entries do. What a schema refused is mapped by the
+	// manifest's `refusals`, which loads only when a manifest needs it (#3143). A check that threw, or a mapping that
+	// did not load, refuses that app alone, through `loadEntry`'s catch (D66).
+	const checks = raws.map((raw) => {
+		if (raw.unavailable !== undefined) return undefined;
+		try {
+			return { check: checkManifest(raw.raw) };
+		} catch (thrown) {
+			return { thrown };
+		}
+	});
+	const mapping = checks.some(
+		(checked) => checked?.check !== undefined && 'schemaErrors' in checked.check
+	)
+		? await loadRefusals().then(
+				(module) => ({ module }),
+				(thrown: unknown) => ({ thrown })
+			)
+		: undefined;
+	const readOf = (index: number): ManifestRead | undefined => {
+		const checked = checks[index];
+		if (checked === undefined) return undefined;
+		const { check, thrown } = checked;
+		if (check === undefined) throw thrown;
+		if (!('schemaErrors' in check)) return check;
+		if (mapping === undefined || 'thrown' in mapping) throw mapping?.thrown;
+		return mapping.module.manifestRefused(check);
+	};
+
 	/** One entry, in deployment order. */
 	const loadEntry = (entry: ProjectionAppV1, index: number) => {
 		const raw = raws[index] as { raw?: unknown; unavailable?: string };
-		const read = raw.unavailable === undefined ? readManifest(raw.raw) : undefined;
+		const read = readOf(index);
 		const manifest = read?.ok ? read.manifest : undefined;
 		const { initial, declared } = firstLayout(manifest);
 		// Its own record, and each project's that stage A cloned from its boot record: the manifest wins in

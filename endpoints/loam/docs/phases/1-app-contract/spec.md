@@ -1927,8 +1927,9 @@ const deployment = isEmptyProjection(raw) ? undefined : await readOrNotice(raw);
 const host = await createHostKernel({ environment, deployment, ports: webPorts(document) });
 ```
 
-- **`readOrNotice`** imports `@lushly-dev/loam-manifest/validate` dynamically and calls `readProjection`. The host
-  owns this, and `createKernel` takes only a validated value.
+- **`readOrNotice`** imports `@lushly-dev/loam-manifest/validate` dynamically and calls `checkProjection`, and on a
+  refusal imports `@lushly-dev/loam-manifest/refusals` for its text (#3143). The host owns this, and `createKernel`
+  takes only a validated value.
 
 - **`webPorts`.** `fetchJson`, `fetchText` (same-origin `fetch`), `importNative` (`import(/* @vite-ignore */ url)`,
   under `script-src 'self'`, with the absolute URL, since a relative one would resolve against the chunk),

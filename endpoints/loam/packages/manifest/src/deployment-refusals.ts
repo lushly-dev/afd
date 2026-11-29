@@ -2,10 +2,11 @@
  * @fileoverview A deployment file's or projection's validator errors as refusals.
  */
 
-import { ADMITTED_KEYS } from './_generated/facts.js';
+import { ADMITTED_KEYS } from './_generated/admitted-keys.js';
 import { admittedAt, keyOf, suggestKey } from './pointers.js';
 import type { DeploymentRefusal } from './types.js';
 import { pointerOf, refusesKey, reportedErrors, type ValidatorError } from './validator-errors.js';
+import { withMessages } from './validator-messages.js';
 
 const EXPOSE_KEY = /^\/apps\/[^/]+\/(?:commands\/[^/]+\/)?expose\/(apps|mcp|cli)$/;
 
@@ -109,7 +110,7 @@ export function deploymentRefusals(
 	errors: readonly ValidatorError[],
 	schema: DeploymentSchema
 ): DeploymentRefusal[] {
-	return [...reportedErrors(errors).values()].map((error) => {
+	return [...reportedErrors(withMessages(errors)).values()].map((error) => {
 		const pointer = pointerOf(error);
 		return { ...deploymentRow(pointer, error, schema), key: keyOf(pointer) };
 	});

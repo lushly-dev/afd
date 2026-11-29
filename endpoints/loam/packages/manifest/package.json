@@ -18,6 +18,10 @@
 			"types": "./dist/validate.d.ts",
 			"import": "./dist/validate.js"
 		},
+		"./refusals": {
+			"types": "./dist/refusals.d.ts",
+			"import": "./dist/refusals.js"
+		},
 		"./json-schema": {
 			"types": "./dist/json-schema.d.ts",
 			"import": "./dist/json-schema.js"
