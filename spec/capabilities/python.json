@@ -812,9 +812,15 @@
 			"evidence": ["python/tests/test_scenarios.py", "python/tests/test_surface_rules.py"]
 		},
 		"tooling.skill-limits": {
-			"status": "planned",
-			"note": "([#2627](https://github.com/lushly-dev/afd/issues/2627)): the same check in the Python CLI, on the shared vectors",
-			"evidence": ["packages/testing/src/surface/skill-limits-vectors.json"]
+			"status": "yes",
+			"note": "([#2627](https://github.com/lushly-dev/afd/issues/2627)): `check_claude_code_skill_limits` in `afd.testing.surface` on the shared vectors, and `afd validate --surface` reads `skills/list` when declared",
+			"evidence": [
+				"packages/testing/src/surface/skill-limits-vectors.json",
+				"python/src/afd/testing/surface/skill_limits.py",
+				"python/src/afd/cli/surface_skills.py",
+				"python/tests/test_skill_limits.py",
+				"python/tests/test_cli_surface_skills.py"
+			]
 		},
 		"tooling.ui-packages": {
 			"status": "na",

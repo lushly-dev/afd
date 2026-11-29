@@ -61,6 +61,21 @@ class _HttpBasedTransport:
         """Get the current connection state."""
         return self._state
 
+    @property
+    def capabilities(self) -> dict[str, Any] | None:
+        """Server capabilities reported during handshake/discovery, if known."""
+        return self._capabilities
+
+    async def send_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """Send an arbitrary JSON-RPC request and return its ``result`` payload."""
+        return await self._send_request(method, params, timeout=timeout)
+
     # ── JSON-RPC helpers ──────────────────────────────────────────────────
 
     def _next_request_id(self) -> int:

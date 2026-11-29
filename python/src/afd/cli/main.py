@@ -865,7 +865,7 @@ def status(ctx: click.Context) -> None:
 @click.option(
     "--suppress",
     multiple=True,
-    help="Suppress a surface validation rule or rule:command pair (repeatable)",
+    help="Suppress a surface validation rule, rule:command pair, or skill rule:skill (repeatable)",
 )
 @click.option("--strict", is_flag=True, help="Treat warnings as errors in validation")
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed validation output")
@@ -940,6 +940,7 @@ def validate(
             await transport.disconnect()
 
     async def _validate_surface() -> None:
+        from afd.cli.surface_skills import check_skill_catalog
         from afd.testing.surface.types import SurfaceValidationOptions
 
         transport = _get_transport(server, headers=request_headers)
@@ -956,38 +957,70 @@ def validate(
                     configured_contexts=configured_contexts or None,
                 ),
             )
+            skill_check = await check_skill_catalog(transport, suppress)
+            skill_warnings = sum(
+                1 for finding in skill_check.findings if not finding.suppressed
+            ) + (1 if skill_check.warning else 0)
+            skill_suppressed = sum(1 for finding in skill_check.findings if finding.suppressed)
+            all_warnings = [
+                *source_warnings,
+                *([skill_check.warning] if skill_check.warning else []),
+            ]
+            effective_valid = result.valid and not (strict and skill_warnings > 0)
+            total_warning_count = result.summary.warning_count + skill_warnings
+            total_suppressed_count = result.summary.suppressed_count + skill_suppressed
 
             if json_output:
-                click.echo(
-                    json.dumps(
+                payload: dict[str, Any] = {
+                    "valid": effective_valid,
+                    "warnings": all_warnings,
+                    "findings": [
                         {
-                            "valid": result.valid,
-                            "warnings": source_warnings,
-                            "findings": [
-                                {
-                                    "rule": finding.rule,
-                                    "severity": finding.severity,
-                                    "message": finding.message,
-                                    "commands": finding.commands,
-                                    "suggestion": finding.suggestion,
-                                    "suppressed": finding.suppressed,
-                                    "evidence": finding.evidence,
-                                }
-                                for finding in result.findings
-                            ],
-                            "summary": {
-                                "commandCount": result.summary.command_count,
-                                "errorCount": result.summary.error_count,
-                                "warningCount": result.summary.warning_count,
-                                "infoCount": result.summary.info_count,
-                                "suppressedCount": result.summary.suppressed_count,
-                                "rulesEvaluated": result.summary.rules_evaluated,
-                                "durationMs": result.summary.duration_ms,
-                            },
-                        },
-                        indent=2,
-                    )
-                )
+                            "rule": finding.rule,
+                            "severity": finding.severity,
+                            "message": finding.message,
+                            "commands": finding.commands,
+                            "suggestion": finding.suggestion,
+                            "suppressed": finding.suppressed,
+                            "evidence": finding.evidence,
+                        }
+                        for finding in result.findings
+                    ],
+                    "summary": {
+                        "commandCount": result.summary.command_count,
+                        "errorCount": result.summary.error_count,
+                        "warningCount": total_warning_count,
+                        "infoCount": result.summary.info_count,
+                        "suppressedCount": total_suppressed_count,
+                        "rulesEvaluated": result.summary.rules_evaluated,
+                        "durationMs": result.summary.duration_ms,
+                    },
+                }
+                if skill_check.skill_count is not None or skill_check.warning is not None:
+                    skills_payload: dict[str, Any] = {
+                        "findings": [
+                            {
+                                "rule": finding.rule,
+                                "severity": finding.severity,
+                                "skill": finding.skill,
+                                **({"file": finding.file} if finding.file is not None else {}),
+                                "source": finding.source,
+                                "message": finding.message,
+                                "suggestion": finding.suggestion,
+                                "suppressed": finding.suppressed,
+                                "evidence": finding.evidence,
+                            }
+                            for finding in skill_check.findings
+                        ],
+                    }
+                    if skill_check.skill_count is not None:
+                        skills_payload["skillCount"] = skill_check.skill_count
+                    if skill_check.warning is not None:
+                        skills_payload["warning"] = skill_check.warning
+                    payload["skills"] = skills_payload
+                click.echo(json.dumps(payload, indent=2))
+                if not effective_valid:
+                    sys.exit(1)
             else:
                 for warning in source_warnings:
                     print_warning(warning)
@@ -1028,12 +1061,32 @@ def validate(
                                 evidence = json.dumps(finding.evidence, sort_keys=True)
                                 console.print(plain(f"    Evidence: {evidence}"))
 
-                if result.summary.suppressed_count:
-                    print_info(f"{result.summary.suppressed_count} finding(s) suppressed")
+                if skill_check.warning:
+                    print_warning(skill_check.warning)
+                if skill_check.skill_count is not None:
+                    print_info(
+                        f"Skill catalog: {skill_check.skill_count} skill(s) checked against "
+                        "Claude Code's limits"
+                    )
+                    shown_skills = [
+                        finding for finding in skill_check.findings if not finding.suppressed
+                    ]
+                    if shown_skills:
+                        print_warning(f"{len(shown_skills)} skill warning finding(s)")
+                        for finding in shown_skills:
+                            console.print(plain(f"  [warning] {finding.rule}: {finding.message}"))
+                            if verbose:
+                                console.print(plain(f"    Fix: {finding.suggestion}"))
+                                if finding.evidence:
+                                    evidence = json.dumps(finding.evidence, sort_keys=True)
+                                    console.print(plain(f"    Evidence: {evidence}"))
 
-                if result.valid and result.summary.warning_count == 0:
+                if total_suppressed_count:
+                    print_info(f"{total_suppressed_count} finding(s) suppressed")
+
+                if effective_valid and total_warning_count == 0:
                     print_success("Surface validation passed!")
-                elif result.valid:
+                elif effective_valid:
                     print_warning("Surface validation passed with warnings")
                 else:
                     print_error("Surface validation failed")

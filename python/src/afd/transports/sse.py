@@ -319,6 +319,36 @@ class SseTransport(_HttpBasedTransport):
             self._raise_operation_error(exc, session)
             raise  # unreachable
 
+    async def send_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """Send a JSON-RPC request through the live MCP session and return its result."""
+        if self._session is None:
+            raise RuntimeError("Transport not connected. Call connect() first.")
+
+        session = self._session
+        rpc_session = getattr(session, "session", session)
+        effective_timeout = self._timeout if timeout is None else timeout
+        params_cls, request_cls, result_cls = _generic_rpc_models()
+        req_params = params_cls(**(params or {})) if params is not None else None
+        try:
+            result = await self._bounded(
+                rpc_session.send_request(
+                    request_cls(method=method, params=req_params),
+                    result_cls,
+                    request_read_timeout_seconds=float(effective_timeout),
+                ),
+                timeout=effective_timeout,
+            )
+            return result.model_dump(by_alias=True, mode="json", exclude_none=True)
+        except Exception as exc:
+            self._raise_operation_error(exc, session)
+            raise  # unreachable
+
     async def _bounded(self, operation: Any, *, timeout: float | None = None) -> Any:
         """Await ``operation`` for at most the transport timeout.
 
@@ -411,3 +441,26 @@ class SseTransport(_HttpBasedTransport):
             self._on_close()
         if self._client_on_close:
             self._client_on_close()
+
+
+_GENERIC_RPC_MODELS: tuple[Any, Any, Any] | None = None
+
+
+def _generic_rpc_models() -> tuple[Any, Any, Any]:
+    global _GENERIC_RPC_MODELS
+    if _GENERIC_RPC_MODELS is None:
+        from mcp_types import Request, RequestParams, Result
+        from pydantic import ConfigDict
+
+        class _GenericParams(RequestParams):
+            model_config = ConfigDict(extra="allow")
+
+        class _GenericRequest(Request[_GenericParams | None, str]):
+            method: str
+            params: _GenericParams | None = None
+
+        class _GenericResult(Result):
+            model_config = ConfigDict(extra="allow")
+
+        _GENERIC_RPC_MODELS = (_GenericParams, _GenericRequest, _GenericResult)
+    return _GENERIC_RPC_MODELS

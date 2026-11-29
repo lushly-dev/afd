@@ -71,6 +71,8 @@ class MockTransport:
         self._state = TransportState.DISCONNECTED
         self._tools: dict[str, tuple[Callable[..., Any], str]] = {}
         self._mock_responses: dict[str, Any] = {}
+        self._mock_requests: dict[str, Any] = {}
+        self._capabilities: dict[str, Any] | None = None
         self._calls: list[MockCall] = []
         self._should_fail_connect = False
         self._connection_error: str | None = None
@@ -79,6 +81,15 @@ class MockTransport:
     def state(self) -> TransportState:
         """Get current transport state."""
         return self._state
+
+    @property
+    def capabilities(self) -> dict[str, Any] | None:
+        """Server capabilities reported by this mock transport."""
+        return self._capabilities
+
+    @capabilities.setter
+    def capabilities(self, value: dict[str, Any] | None) -> None:
+        self._capabilities = value
 
     @property
     def calls(self) -> list[MockCall]:
@@ -139,6 +150,31 @@ class MockTransport:
             response: Response to return when tool is called.
         """
         self._mock_responses[tool_name] = response
+
+    def add_mock_request_response(self, method: str, response: Any) -> None:
+        """Add a canned response or async/sync handler for a JSON-RPC request method."""
+        self._mock_requests[method] = response
+
+    async def send_request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """Send a mock JSON-RPC request."""
+        from afd.transports.base import JsonRpcError
+
+        del timeout
+        if method not in self._mock_requests:
+            raise JsonRpcError(-32601, f"Method not found: {method}")
+        entry = self._mock_requests[method]
+        if callable(entry):
+            value = entry(params or {})
+            if asyncio.iscoroutine(value):
+                return await value
+            return value
+        return entry
 
     async def call_tool(
         self,
@@ -246,6 +282,8 @@ class MockTransport:
         self._calls.clear()
         self._tools.clear()
         self._mock_responses.clear()
+        self._mock_requests.clear()
+        self._capabilities = None
         self._state = TransportState.DISCONNECTED
         self._should_fail_connect = False
         self._connection_error = None

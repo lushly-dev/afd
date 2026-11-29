@@ -307,7 +307,11 @@ export const WORKFLOW_GRAPH = {
 	'python.yml': {
 		usesSetupAction: false,
 		groups: ['python', 'specNonMarkdown'],
-		extra: ['.github/workflows/publish-python.yml', 'scripts/python-wheel-smoke.py'],
+		extra: [
+			'.github/workflows/publish-python.yml',
+			'scripts/python-wheel-smoke.py',
+			'packages/testing/src/surface/skill-limits-vectors.json',
+		],
 	},
 	'rust.yml': {
 		usesSetupAction: false,

@@ -23,6 +23,8 @@ Example:
     >>> assert vr.valid
 """
 
+from typing import TYPE_CHECKING, Any
+
 # Adapters
 from afd.testing.adapters import (
     AppAdapter,
@@ -67,11 +69,19 @@ from afd.testing.commands import (
     scenario_list,
     scenario_suggest,
 )
-from afd.testing.fixtures import (
-    command_context,
-    isolated_registry,
-    mock_server,
-)
+
+if TYPE_CHECKING:
+    from afd.testing.fixtures import (
+        command_context as command_context,
+    )
+    from afd.testing.fixtures import (
+        isolated_registry as isolated_registry,
+    )
+    from afd.testing.fixtures import (
+        mock_server as mock_server,
+    )
+
+
 from afd.testing.helpers import (
     CommandTestResult,
     create_failure_command,
@@ -120,9 +130,15 @@ from afd.testing.scenarios import (
 
 # Surface Validation
 from afd.testing.surface import (
+    CLAUDE_CODE_SKILL_LIMITS,
+    CLAUDE_CODE_SOURCE,
+    ClaudeCodeSkillLimits,
+    SkillLimitFinding,
+    SkillLimitRule,
     SurfaceFinding,
     SurfaceValidationOptions,
     SurfaceValidationResult,
+    check_claude_code_skill_limits,
     validate_command_surface,
 )
 from afd.testing.validators import (
@@ -134,6 +150,17 @@ from afd.testing.validators import (
     validate_error,
     validate_result,
 )
+
+_FIXTURE_EXPORTS = frozenset({"command_context", "isolated_registry", "mock_server"})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _FIXTURE_EXPORTS:
+        from afd.testing import fixtures
+
+        return getattr(fixtures, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     # Assertions
@@ -207,6 +234,12 @@ __all__ = [
     "SurfaceValidationResult",
     "SurfaceFinding",
     "SurfaceValidationOptions",
+    "check_claude_code_skill_limits",
+    "CLAUDE_CODE_SKILL_LIMITS",
+    "CLAUDE_CODE_SOURCE",
+    "ClaudeCodeSkillLimits",
+    "SkillLimitFinding",
+    "SkillLimitRule",
     # Adapters
     "AppAdapter",
     "create_adapter_registry",
