@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { withBasePath, withFrameSrc } from '@lushly-dev/loam-cli/deployment';
+import { withBasePath, withFrameSrc } from '@lushly-dev/loam-deployment';
 import { Window } from 'happy-dom';
 import { describe, expect, it } from 'vitest';
 import {

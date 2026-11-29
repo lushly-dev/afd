@@ -6,7 +6,7 @@
 
 import { chmod, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type WriteDeploymentResult, writeDeployment } from '@lushly-dev/loam-cli/deployment';
+import { type WriteDeploymentResult, writeDeployment } from '@lushly-dev/loam-deployment';
 import { restrictAcls } from './acl.js';
 
 export const PUBLIC_DIRECTORY = 'public';

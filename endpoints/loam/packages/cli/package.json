@@ -47,6 +47,7 @@
 	"dependencies": {
 		"@lushly-dev/afd-server": "workspace:*",
 		"@lushly-dev/afd-testing": "workspace:*",
+		"@lushly-dev/loam-deployment": "workspace:*",
 		"@lushly-dev/loam-manifest": "workspace:*",
 		"@lushly-dev/loam-theme": "workspace:*",
 		"smol-toml": "^1.9.1",

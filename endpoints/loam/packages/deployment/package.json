@@ -1,0 +1,48 @@
+{
+	"name": "@lushly-dev/loam-deployment",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Reading and writing a Loam deployment: analyzeDeployment, writeDeployment, the TOML parse and the copilot frame's header policy, shared by the loam bin and the hosted server",
+	"license": "MIT",
+	"type": "module",
+	"sideEffects": false,
+	"engines": {
+		"node": ">=22.12.0"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./frame-policy": {
+			"types": "./dist/frame-policy.d.ts",
+			"import": "./dist/frame-policy.js"
+		},
+		"./toml": {
+			"types": "./dist/toml.d.ts",
+			"import": "./dist/toml.js"
+		}
+	},
+	"scripts": {
+		"build": "tsc",
+		"clean": "rimraf dist coverage",
+		"typecheck": "tsc -p tsconfig.typecheck.json",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@lushly-dev/loam-manifest": "workspace:*",
+		"smol-toml": "^1.9.1"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.6",
+		"@vitest/coverage-v8": "^5.1.1",
+		"rimraf": "^6.1.4",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.1"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/lushly-dev/afd.git",
+		"directory": "endpoints/loam/packages/deployment"
+	}
+}
