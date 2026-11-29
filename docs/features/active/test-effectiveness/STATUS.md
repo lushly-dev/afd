@@ -266,8 +266,11 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   closes. Open: whether the job's token reads the queue's branches, seen on the first group with
   commits ahead (a warning in "Check Found-by lines" if not).
 
-- Decision files for a finding, a `Found-by:` line and a check added for a class (#3186): in
-  progress.
+- Decision files for a finding, a `Found-by:` line and a check added for a class (#3186): merged
+  in #3269. `scripts/gate-decisions.mjs` writes them, checks the folder in `pnpm check` and reads
+  them by area for `prepare-pr`; format 1 is in `scripts/policy/gate-decisions/README.md`. A
+  check added cites the run `findings.mjs prove` made on each example, or `null`, which reads
+  as unproven.
 
 - The findings script in `prepare-pr`, the lane and `ci-ok` (#3187): not started.
 
