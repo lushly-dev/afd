@@ -55,6 +55,7 @@ export const CEILINGS = Object.freeze({
 	accountMinified: 53_500, // D115: phase 5 step 10's 9.2 (the SDK's events): 40,241 to 40,951; #2784 (the agents tab's access dialog, against `main` at `2462564f`), 40,951 to 44,407; 44,467 with `main` at `f166dd38f` merged; 44,621 with the refused-save focus fix; #2781's Withdraw on the sponsor's row, 45,105 merged with acd726d0c; #2783's personas tab, 48,867 merged with 11ef07b83; #3017's avatar, defaults and emphasis fields, 48,867 to 51,825 against `main` at `9681fcce`; #3017's look (the personas form's columns, main's landing hidden under the section), 51,825 to 53,068 against `main` at `d88bd5e2`.
 	urlMinified: 6_900,
 	appsMinified: 523_000, // D115: phase 5 step 10's 9.1–9.3, #2846 to 481,004; phase 5 step 11a manifest v4 `agents[]` validator, `agentRules`, and `app-get` `specialists` (measured 496,855); phase 5 step 11b pre-compiled specialist `input_schema` validators (measured 498,361); phase 5 step 13a plain-MCP `tools/list` fallback, `MOUNT_PLAIN_MCP_WHOLE_ONLY`, and `ui://` view discovery; phase 5 step 12 `projection.v5.json` validator (`manifestSha256` + reserved `packs`), `readPackManifest` (visited-set `$ref` + reserved `mountedInstance`), and lazy stage-B raw-byte `loadPackManifests`.
+	refusalsMinified: 21_400, // #3143: the manifest's and projection's refusal mapping, loaded only on a refusal (measured 19,489).
 	surfacesMinified: 104_500, // #2755 (D174's floor): 103,036 at `7d0135d8`; phase 5 step 10's 9.2 to 103,680, raised; D115: its mounted-ui slot (#2719), 104,121 to 104,299.
 	viewMinified: 30_100,
 	consoleMinified: 130_000, // D115: phase 5 step 13a console complete — depth-3 nested objects, array add/remove/reorder + keyboard focus/defaults, `oneOf`/`anyOf`, JSON fallback with best-effort preservation, history & activity, capabilities/specialists/`ui://` views, and persistent confirmation/status live regions (measured 127,782).
@@ -269,6 +270,10 @@ async function measurePage() {
 	const apps = closure(/^assets\/(apps|validate\.generated|deployment)-/, afterLate);
 	if (apps.size < 3) throw new Error('budget: the build has no `apps` chunks to measure');
 	const afterApps = new Set([...afterLate, ...apps]);
+	// The refusal mapping (#3143): imported by `apps` or `deployment` only when a manifest or projection is refused,
+	// so a healthy deployment never loads it. Charged after `apps`, which is loaded by then, and left out of `afterApps`.
+	const refusals = closure(/^assets\/refusals-/, afterApps);
+	if (refusals.size === 0) throw new Error('budget: the build has no `refusals` chunk to measure');
 	// The URL's chunk loads when stage B ends, after `apps` and before the surfaces start (6.3).
 	const url = closure(/^assets\/url-sync-/, afterApps);
 	if (url.size === 0) throw new Error('budget: the build has no `url-sync` chunk to measure');
@@ -391,6 +396,7 @@ async function measurePage() {
 		accountMinified: sizeOf(account),
 		urlMinified: sizeOf(url),
 		appsMinified: sizeOf(apps),
+		refusalsMinified: sizeOf(refusals),
 		surfacesMinified: sizeOf(surfaces),
 		viewMinified: sizeOf(view),
 		consoleMinified: sizeOf(consoleFiles),
@@ -496,6 +502,7 @@ const ROWS = [
 	],
 	['urlMinified', "The chrome's `url-sync` chunk and its imports, minified"],
 	['appsMinified', "The kernel's `apps` chunks and imports, with classic Zod"],
+	['refusalsMinified', "The manifest's `refusals` chunk, loaded only on a refusal, minified"],
 	['surfacesMinified', "The chrome's `surfaces` chunk and its imports, minified"],
 	['viewMinified', "The chrome's `view` chunk and its imports, minified"],
 	['consoleMinified', 'The `console` chunk and its imports, minified'],

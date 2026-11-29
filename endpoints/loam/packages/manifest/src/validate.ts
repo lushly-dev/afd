@@ -3,6 +3,8 @@
  * calls directly. Each validator is generated ahead of time, so the page runs no `new Function`.
  */
 
+export { checkManifest, type ManifestSchemaErrors } from './check-manifest.js';
+export { checkProjection, type ProjectionSchemaErrors } from './check-projection.js';
 export { inputSchemaProblem, needsInput } from './core-rules.js';
 export { fromJsonSchema, stripOwnProto } from './json-schema.js';
 export { deriveMutation, mountCommandName } from './naming.js';

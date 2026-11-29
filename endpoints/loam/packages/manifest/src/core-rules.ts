@@ -192,6 +192,16 @@ function textFindings(manifest: CoreView, found: Finding[]): void {
 
 const major = (version: string): string => version.split('.')[0] as string;
 
+/**
+ * The last segment of a path, trailing slashes aside, as `path.replace(/\/+$/, '').split('/').at(-1)` gave it, without
+ * that pattern's backtracking: a manifest is untrusted, and a long run of `/` made it polynomial (code scanning #12).
+ */
+export function lastSegment(path: string): string {
+	const segments = path.split('/');
+	while (segments.length > 1 && segments.at(-1) === '') segments.pop();
+	return segments.at(-1) as string;
+}
+
 /** The refusals and warnings of the rules, in the order the page lists them. */
 export function coreRules(manifest: CoreView): { refusals: Finding[]; warnings: Finding[] } {
 	const refusals: Finding[] = [];
@@ -373,7 +383,7 @@ export function coreRules(manifest: CoreView): { refusals: Finding[]; warnings: 
 			);
 		}
 		once(skillNames, skill.name, pointer, 'The skill');
-		if (skill.path.replace(/\/+$/, '').split('/').at(-1) !== skill.name) {
+		if (lastSegment(skill.path) !== skill.name) {
 			push(
 				'MANIFEST_SKILL_NAME',
 				`/skills/${index}/path`,

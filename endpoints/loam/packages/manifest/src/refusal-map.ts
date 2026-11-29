@@ -3,11 +3,12 @@
  * and carries the code and a suggestion of its row.
  */
 
-import { ADMITTED_KEYS } from './_generated/facts.js';
+import { ADMITTED_KEYS } from './_generated/admitted-keys.js';
 import { COMPOSITIONS_V1, SHELL_DOMAINS_V1, SURFACE_CATALOG_V1 } from './catalogs.js';
 import { admittedAt, keyOf, shapeOf, suggestKey, valueAt } from './pointers.js';
 import type { ManifestRefusal, ManifestRefusalCode } from './types.js';
 import { refusesKey, reportedErrors, type ValidatorError } from './validator-errors.js';
+import { withMessages } from './validator-messages.js';
 
 interface Row {
 	code: ManifestRefusalCode;
@@ -325,7 +326,7 @@ export function refusalsFrom(
 ): ManifestRefusal[] {
 	const table = ADMITTED_KEYS.manifest as Readonly<Record<string, readonly string[]>>;
 	const refusals: ManifestRefusal[] = [];
-	for (const [pointer, error] of reportedErrors(errors)) {
+	for (const [pointer, error] of reportedErrors(withMessages(errors))) {
 		const row = refusesKey(error) ? keyRow(pointer, table) : refusalFor(pointer, error, document);
 		refusals.push({ ...row, key: keyOf(pointer) });
 	}

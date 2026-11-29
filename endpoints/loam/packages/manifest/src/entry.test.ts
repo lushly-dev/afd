@@ -85,6 +85,7 @@ describe('entries', { timeout: 20_000 }, () => {
 	it.each([
 		['.', 'index.ts'],
 		['./validate', 'validate.ts'],
+		['./refusals', 'refusals.ts'],
 	])('%s never reaches tldts, the server reader or a Node.js builtin', async (subpath, file) => {
 		const exports = packageJson.exports as Record<string, { import?: string }>;
 		expect(exports[subpath]?.import).toBe(`./dist/${file.replace(/\.ts$/, '.js')}`);

@@ -908,6 +908,17 @@ handler deadline and post-timeout/commit-time store/client guard in `native.ts`/
 Bug batch #2179/#2119/#2118/#2016/#1952 merged with `main` at `b868f8c1`: 474,014 (+217 over its 473,797 at
 `a5e79aab`, main's changes since); set to 474,500 under D115.
 
+#3141 and #3143, against `main` at `32b615207`: 520,755 to 467,952 (-52,803). The page's generated validator is
+compiled with `messages: false`, a refusal quoting `validator-messages.ts`'s rebuilding of Ajv's message instead
+(-34,199, to 486,556), and the refusal mapping (`refusal-map`, `deployment-refusals`, `validator-messages` and the
+admitted keys, now `_generated/admitted-keys.ts`) is a `refusals` chunk that `apps` and `deployment` import only on a
+refusal (-18,604; the chunk is 19,489, so the boundary costs about 885). The ceiling stays at 523,000.
+
+### `refusalsMinified`
+
+New row by #3143: the `refusals` chunk's closure after `apps`, 19,489 against `main` at `32b615207`; set to 21,400,
+its measurement plus 10%.
+
 ### `surfacesMinified`
 
 Steps 4 and 5 together: 94,868 (step 4's slot and dialogs beside the inbox's Open inbox and hidden toasts' timers);

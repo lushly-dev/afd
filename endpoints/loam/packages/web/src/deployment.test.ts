@@ -16,8 +16,8 @@ const EMPTY = {
 };
 
 describe('readOrNotice', () => {
-	it('gives the kernel a checked projection and its ports', () => {
-		const read = readOrNotice(
+	it('gives the kernel a checked projection and its ports', async () => {
+		const read = await readOrNotice(
 			{
 				...EMPTY,
 				apps: [{ instance: 'hello', app: 'hello', package: 'apps/hello/' }],
@@ -32,8 +32,8 @@ describe('readOrNotice', () => {
 		expect(read.ports.baseUrl).toBe(BASE);
 	});
 
-	it('refuses a projection holding a key that must never reach a page', () => {
-		const read = readOrNotice(
+	it('refuses a projection holding a key that must never reach a page', async () => {
+		const read = await readOrNotice(
 			{
 				...EMPTY,
 				apps: [{ instance: 'x', app: 'x', package: 'apps/x/', url: 'http://secret' }],
@@ -48,11 +48,11 @@ describe('readOrNotice', () => {
 		expect(read.refused).not.toContain('http://secret');
 	});
 
-	it('refuses what did not parse', () => {
-		expect('refused' in readOrNotice(undefined, page, BASE, noView, noMount)).toBe(true);
+	it('refuses what did not parse', async () => {
+		expect('refused' in (await readOrNotice(undefined, page, BASE, noView, noMount))).toBe(true);
 		// Version 1 is not read: `dist` and its projection are written together.
 		const v1 = { deployment_version: 1, sandbox_origin: null, apps: [] };
-		expect('refused' in readOrNotice(v1, page, BASE, noView, noMount)).toBe(true);
+		expect('refused' in (await readOrNotice(v1, page, BASE, noView, noMount))).toBe(true);
 	});
 });
 

@@ -6,7 +6,13 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { compileValidators, generateFacts, generateTypes, packageRoot } from './compile.mjs';
+import {
+	compileValidators,
+	generateAdmittedKeys,
+	generateFacts,
+	generateTypes,
+	packageRoot,
+} from './compile.mjs';
 
 const generated = resolve(packageRoot, 'src/_generated');
 const dist = resolve(packageRoot, 'dist');
@@ -17,3 +23,4 @@ for (const [file, source] of Object.entries(compileValidators()))
 	writeFileSync(resolve(dist, file), source);
 writeFileSync(resolve(generated, 'types.ts'), await generateTypes());
 writeFileSync(resolve(generated, 'facts.ts'), generateFacts());
+writeFileSync(resolve(generated, 'admitted-keys.ts'), generateAdmittedKeys());

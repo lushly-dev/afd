@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
 	compileValidators,
+	generateAdmittedKeys,
 	generateFacts,
 	generateTypes,
 	packageRoot,
@@ -30,6 +31,7 @@ describe('what schema:build writes', () => {
 	it('leaves the committed files as it would write them', async () => {
 		expect(source('src/_generated/types.ts')).toBe(await generateTypes());
 		expect(source('src/_generated/facts.ts')).toBe(generateFacts());
+		expect(source('src/_generated/admitted-keys.ts')).toBe(generateAdmittedKeys());
 	}, 30_000);
 
 	it('P2-E11: compiles every schema under strict, and each $ref resolves against spec/', () => {

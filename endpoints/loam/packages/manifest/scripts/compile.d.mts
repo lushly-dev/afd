@@ -25,3 +25,4 @@ export function readShapeSchema(): { $id: string };
 export function compileValidators(): Record<string, string>;
 export function generateTypes(): Promise<string>;
 export function generateFacts(): string;
+export function generateAdmittedKeys(): string;
