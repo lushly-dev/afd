@@ -74,14 +74,22 @@ export interface ConfirmationDeps {
 	/** A project's name, for the header. */
 	projectName(project: string): string | undefined;
 	/** The signed-in person's name, never an email; null for none. */
-	personLabel(): string | null;
+	personLabel(context?: CommandContext): string | null;
 	/** The kernel's `execute`, past the queue: a top-level call journaled as its own (7.2's run, 7.1's). */
 	runNow(
-		iface: 'palette' | 'agent' | 'apps',
+		iface: 'palette' | 'agent' | 'apps' | 'mcp',
 		name: string,
 		input: unknown,
 		fields: Record<string | symbol, unknown>
 	): Promise<CommandResult>;
+	/** Prefix for inbox confirmation ids (`ntf` in browsers, `sntf` on principal-gated servers; phase 5, 10.1.5). */
+	idPrefix?: 'ntf' | 'sntf';
+	/** Whether this kernel is a principal-gated hosted server (phase 5, 10.1.5). */
+	gated?: boolean;
+	/** Whether `name` is a mutation command (for server confirmation live `loam:write` standing check). */
+	isMutation?(name: string): boolean;
+	/** Server-only hook for confirmed MCP calls: verifies live standing and mints/retires a fresh principal. */
+	runConfirmed?: import('../kernel.js').RunConfirmedHook;
 	/** Boot's own: `prompt-settle`, journaled before the answer it waits for. */
 	runBoot(name: string, input: unknown): Promise<CommandResult>;
 	replaying(): boolean;
@@ -92,9 +100,9 @@ export interface ConfirmationDeps {
 	inputOver(input: unknown): boolean;
 	/**
 	 * The person signed in now, as `personKey` keys them (`local` outside `provider` mode, signed out): a confirmed run
-	 * runs only for the person it was asked of (step 6's fifth round, 2).
+	 * runs only for the person it was asked of (step 6's fifth round, 2). On a principal-gated server, reads `context.actor`.
 	 */
-	personNow(): string | undefined;
+	personNow(context?: CommandContext): string | undefined;
 	/** Whether `command` is a mutation under an archived project in `scope` (line 6; step 6's second round, 4). */
 	archived(command: string, scope: ScopeV1): boolean;
 	/** Release the queue a queued call holds, as it starts waiting on a person (7.2; step 6's second round, 3). */

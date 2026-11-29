@@ -220,6 +220,7 @@ const applyInput = z.strictObject({
 	workspace: z.strictObject({ id: z.string(), name: z.string() }),
 	entries: z.array(entry),
 	host: z.optional(z.strictObject({ kind: z.enum(HOST_KINDS) })),
+	hostedRoutingVersion: z.optional(z.number().check(z.int(), z.minimum(1))),
 });
 const STRING: JsonSchema = { type: 'string' };
 const RECORD_JSON = (values: object): JsonSchema =>
@@ -287,6 +288,10 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 	const shown = (project: ProjectV1, context: CommandContext) =>
 		(context as KernelFieldContext).caller === undefined ? project : forApp(project);
 
+	/** Who wrote a project or workspace record (phase 5, 10.1.5 Obligation 4): `agent:<id>` for an agent, else the person. */
+	const writerOf = (context: CommandContext): string =>
+		context.actor?.kind === 'agent' ? `agent:${context.actor.id}` : personOf(context);
+
 	/**
 	 * The workspace row, created from the projection's values when no deployment wrote it yet (4.1). Its
 	 * generation is the projection's only when stage B applied it, or it was empty: otherwise a row that
@@ -304,7 +309,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			tenant: null,
 			createdAt: at,
 			updatedAt: at,
-			updatedBy: personOf(context),
+			updatedBy: writerOf(context),
 		});
 	}
 
@@ -407,7 +412,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			...project,
 			status,
 			updatedAt: now(context),
-			updatedBy: personOf(context),
+			updatedBy: writerOf(context),
 		};
 		await stores.putProject(next, () =>
 			deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
@@ -458,7 +463,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 			}
 			await ensureWorkspace(context);
 			const at = now(context);
-			const actor = personOf(context);
+			const actor = writerOf(context);
 			const project: ProjectV1 = {
 				id: projectId(context),
 				workspace: workspaceId,
@@ -595,7 +600,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 				...changes,
 				...(changes.access !== undefined ? { memberEpoch: project.memberEpoch + 1 } : {}),
 				updatedAt: now(context),
-				updatedBy: personOf(context),
+				updatedBy: writerOf(context),
 			};
 			await stores.putProject(next, () =>
 				deps.recordOrder?.(context.traceId, 'record:project')?.wrote()
@@ -999,6 +1004,7 @@ export function createScopeCommands(deps: ScopeCommandDeps): ZodCommandDefinitio
 					required: ['kind'],
 					additionalProperties: false,
 				},
+				hostedRoutingVersion: { type: 'integer', minimum: 1 },
 			},
 			required: ['generation', 'workspace', 'entries'],
 			additionalProperties: false,

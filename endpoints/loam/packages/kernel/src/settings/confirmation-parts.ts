@@ -4,22 +4,23 @@
  * prompt of a command's input. Apart from `confirmations.ts` so that file keeps to the size gate; it imports types alone.
  */
 
-import type { Actor, CommandContext, CommandResult } from '@lushly-dev/afd-core';
-import type {
-	ConfirmationAskedV1,
-	ConfirmationRecordV1,
-	ConfirmationStateV1,
-	NotificationV1,
-	PromptFieldV1,
-	PromptSchemaV1,
-} from '@lushly-dev/loam-sdk';
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import type { ConfirmationAskedV1, PromptFieldV1, PromptSchemaV1 } from '@lushly-dev/loam-sdk';
 import type { LoamKernelErrorCode } from '../errors.js';
 import type { Opener } from '../overlays/commands.js';
+import {
+	KERNEL_ONLY_FIELDS,
+	NOTIFICATION_TABLE,
+	type StoredConfirmation,
+	stateNow,
+} from '../scope/phase4-records.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { SettingsKit } from './settings.js';
 
+export { KERNEL_ONLY_FIELDS, type StoredConfirmation, stateNow };
+
 /** The workspace store's table the inbox keeps its rows in (10.1): a pending confirmation is one of them. */
-export const TABLE = 'notification';
+export const TABLE = NOTIFICATION_TABLE;
 
 /** A pending confirmation expires after 10 minutes (7.2). */
 export const CONFIRMATION_TTL_MS = 600_000;
@@ -37,41 +38,7 @@ export const PERSON_LIMIT = 50;
 /** At most this many live slot declines a person holds from one app (step 6's second round, 9; third round, E). */
 export const SLOT_KEPT = 20;
 
-export const ID = /^ntf_[a-z0-9]{16}$/;
-
-/** A confirmation's row as the store keeps it: the record, and what the kernel alone reads, never listed. */
-export type StoredConfirmation = NotificationV1 & {
-	kind: 'confirmation';
-	confirmation: ConfirmationRecordV1;
-	/** The key (F4): the caller, the command, the input's digest and the scope, of one person in one workspace. */
-	ckey: string;
-	/** The actor that asked, and the interface it asked through: the shell's run is the same call (7.2). */
-	cactor?: Actor;
-	ciface: 'palette' | 'agent' | 'apps';
-	/**
-	 * Who raised it, as the kernel tells callers apart (the trust review's R1): an app's instance, or the agent
-	 * interface's bucket, one per person (the copilot apart), since an agent's name is the caller's own choice. The key,
-	 * the limits and who reads or withdraws it go by it; `source` and `confirmation.caller` only say who asked.
-	 */
-	cbucket: string;
-	/** A decline in the slot, kept so the window holds across a reload and the inbox's path (blocker 6). */
-	cslot?: true;
-	/** The agent that raised it, by id (phase 5's 9.2 and 9.3): whom `event-list` and `shell-open` let read it. */
-	raiserAgent?: string;
-	/** The act's claim, as a notice's (step 5): a confirm runs once. */
-	claim?: string;
-};
-
-/** The fields a row carries that no list shows (10.2). */
-export const KERNEL_ONLY_FIELDS = [
-	'ckey',
-	'cactor',
-	'ciface',
-	'cbucket',
-	'cslot',
-	'claim',
-	'raiserAgent',
-] as const;
+export const ID = /^s?ntf_[a-z0-9]{16}$/;
 
 /**
  * Who a caller is to its confirmations (R1), each in a namespace of its own (step 6's second round, 5), so an instance
@@ -102,11 +69,6 @@ export const ownedBy = (
 	row.cbucket === bucket &&
 	// The copilot's own session's alone (phase 5's 6.2, T19): every session of a person shares its bucket.
 	(row.confirmation?.session === undefined || row.confirmation.session === session);
-
-/** The state a row stands in now: a pending one past its `expiresAt` has expired (7.2), which no write records. */
-export function stateNow(record: ConfirmationRecordV1, now: number): ConfirmationStateV1 {
-	return record.state === 'pending' && now >= record.expiresAt ? 'expired' : record.state;
-}
 
 /** What a command's `confirm_prompt` asks, as the gate needs it. */
 export interface AskedFor {

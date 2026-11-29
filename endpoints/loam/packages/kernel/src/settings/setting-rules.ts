@@ -118,11 +118,9 @@ export function isHumanGesture(
 }
 
 /** A stored value at one level, with who wrote it and when (3.2). */
-export interface StoredSettingV1 {
-	value: unknown;
-	updatedAt: number;
-	updatedBy: string;
-}
+import type { StoredSettingV1 } from '../scope/phase4-records.js';
+
+export type { StoredSettingV1 };
 
 /** Where a resolved value came from (3.3). */
 export type SettingFromV1 = SettingLevelV1 | 'default';

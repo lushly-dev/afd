@@ -464,13 +464,41 @@ describe('Step 4: the route, the metadata and the server kernel (3.4, 3.6, 3.7, 
 		}
 	});
 
-	it("a connected agent's `project-create` lands in `loam.sqlite`, journaled as the agent for its person, and survives a restart; `access` is HUMAN_REQUIRED", async () => {
+	it("a connected agent's `project-create` asks for confirmation, lands in `loam.sqlite` once confirmed, is journaled as the agent for its person, and survives a restart; `access` is HUMAN_REQUIRED", async () => {
 		const bea = await connect(await tokenFor('bea@acme.example'));
-		const created = await bea.call<{ slug: string; id: string }>('project-create', {
+		// Under phase 5 step 16 (10.1.5), connected MCP mutations default to `ask` (`sntf_*`).
+		const asked = await bea.call<{ slug: string; id: string }>('project-create', {
 			name: 'Field notes',
 			slug: 'field-notes',
 		});
-		expect(created.success, JSON.stringify(created.error)).toBe(true);
+		expect(asked.error?.code, JSON.stringify(asked.error)).toBe('CONFIRMATION_PENDING');
+		const notification = (asked.error?.details as { notification?: string } | undefined)
+			?.notification;
+		expect(notification).toMatch(/^sntf_[a-z0-9]{16}$/);
+		// Bea confirms her agent's request through `/api/kernel/call` `notification-act`.
+		const signIn = await call(`${BASE}api/auth/sign-in/email`, {
+			headers: { origin: profile.origin },
+			json: { email: 'bea@acme.example', password: PASSWORD },
+		});
+		expect(signIn.status, signIn.body).toBe(200);
+		const beaId = (JSON.parse(signIn.body) as { user: { id: string } }).user.id;
+		const cookie = [signIn.headers['set-cookie']]
+			.flat()
+			.filter((value): value is string => typeof value === 'string')
+			.map((value) => value.split(';')[0])
+			.join('; ');
+		const acted = await call(`${BASE}api/kernel/call`, {
+			headers: { origin: profile.origin, cookie, 'loam-person': beaId },
+			json: {
+				command: 'notification-act',
+				input: { notification, answer: 'confirm' },
+				scope: { workspace: 'acme' },
+			},
+		});
+		expect(acted.status, acted.body).toBe(200);
+		const actBody = JSON.parse(acted.body) as { result: CommandResult<{ state: string }> };
+		expect(actBody.result.success, JSON.stringify(actBody.result.error)).toBe(true);
+		expect(actBody.result.data?.state).toBe('confirmed');
 		const withAccess = await bea.call('project-create', {
 			name: 'Secret',
 			slug: 'secret',
@@ -511,6 +539,173 @@ describe('Step 4: the route, the metadata and the server kernel (3.4, 3.6, 3.7, 
 		);
 		expect(JSON.stringify(listed.data)).toContain('field-notes');
 		await again.transport.disconnect();
+	});
+
+	it('Phase 5 step 16 (P5-C2, P5-C3): connected MCP calls all 8 added shell reads/confirmations, and server kernel reads app manifest ui.settings/ui.experiments without running app code', async () => {
+		const bea = await connect(await tokenFor('bea@acme.example'));
+		try {
+			for (const [cmd, input] of [
+				['setting-schema-get', {}],
+				['setting-list', {}],
+				['setting-get', { section: 'loam.limits', key: 'messageBytes' }],
+				['autonomy-get', { command: 'project-create' }],
+				['autonomy-list', {}],
+				['experiment-list', {}],
+			] as const) {
+				const res = await bea.call(cmd, input);
+				expect(res.success, `${cmd}: ${JSON.stringify(res.error)}`).toBe(true);
+			}
+			// `confirmation-get` and `confirmation-withdraw` are served (answer NOTIFICATION_NOT_FOUND for unknown id).
+			const missingGet = await bea.call('confirmation-get', {
+				notification: 'sntf_0000000000000000',
+			});
+			expect(missingGet.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+			const missingWithdraw = await bea.call('confirmation-withdraw', {
+				notification: 'sntf_0000000000000000',
+			});
+			expect(missingWithdraw.error?.code).toBe('NOTIFICATION_NOT_FOUND');
+		} finally {
+			await bea.transport.disconnect();
+		}
+
+		// Verify app manifest `ui.settings` and `ui.experiments` are read by `createServerKernel` over `serverPorts`
+		// without calling `importNative` or `openHandlerFrame`.
+		const { createKernelParts } = await import('@lushly-dev/loam-kernel');
+		const { createNoSessionAdapter } = await import('@lushly-dev/loam-identity');
+		const { MemoryJournalSink } = await import('@lushly-dev/afd-core');
+		const { MemoryAdapter } = await import('@lushly-dev/local-db');
+		const { createFixedEnvironment, createSeededRandom, createSteppingClock, scopedDeployment } =
+			await import('@lushly-dev/loam-kernel/testing');
+		const site = await temporaryDirectory();
+		await mkdir(join(site, 'apps', 'notes'), { recursive: true });
+		await writeFile(
+			join(site, 'apps', 'notes', 'app-manifest.json'),
+			JSON.stringify({
+				manifest_version: 4,
+				protocol: 1,
+				plugin: {
+					id: 'notes',
+					title: 'Notes',
+					version: '1.0.0',
+					description: 'Notes fixture for server manifest loading.',
+					kind: 'native',
+					domains: ['notes'],
+				},
+				native: { entry: 'dist/native.js' },
+				grants: [{ name: 'settings', reason: 'Reads its own settings.' }],
+				commands: [
+					{
+						name: 'notes-ping',
+						title: 'Ping',
+						description: 'Read ping.',
+						effects: ['inspect'],
+						input_schema: { type: 'object', properties: {}, additionalProperties: false },
+					},
+				],
+				ui: {
+					surfaces: { main: { element: 'notes-main' } },
+					settings: [
+						{
+							id: 'editor',
+							title: 'Editor',
+							levels: ['workspace', 'project'],
+							schema: {
+								type: 'object',
+								properties: {
+									fontSize: {
+										type: 'number',
+										title: 'Font size',
+										default: 14,
+										minimum: 10,
+										maximum: 32,
+									},
+								},
+								additionalProperties: false,
+							},
+						},
+					],
+					experiments: [
+						{
+							id: 'outline',
+							title: 'Outline pane',
+							changes: 'Shows a live document outline',
+							ends: '2099-01-01',
+							stage: 'visible',
+						},
+					],
+				},
+			})
+		);
+		const baseUrl = 'https://localhost:8443/loam/';
+		const rawPorts = serverPorts(site, baseUrl);
+		const importSpy = vi.spyOn(rawPorts, 'importNative');
+		const frameSpy = vi.spyOn(rawPorts, 'openHandlerFrame');
+		const parts = await createKernelParts({
+			store: new MemoryAdapter(),
+			storeKind: 'memory',
+			journal: new MemoryJournalSink(),
+			auth: createNoSessionAdapter(),
+			environment: createFixedEnvironment(),
+			host: 'hosted',
+			clock: createSteppingClock(),
+			random: createSeededRandom('step16-manifest'),
+			deployment: {
+				...scopedDeployment(),
+				deployment_version: 4,
+				host: { kind: 'hosted' },
+				apps: [
+					{
+						instance: 'notes',
+						app: 'notes',
+						package: 'apps/notes/',
+					},
+				],
+			} as never,
+			ports: rawPorts,
+			identity: { mode: 'provider', organization: 'acme', path: 'api/auth', methods: ['passkey'] },
+			gate: 'principal',
+		});
+		try {
+			await parts.kernel.call('shell-info-get');
+			const principal = parts.admitPrincipal?.({
+				actor: { kind: 'human', id: 'usr_olu' },
+				person: 'usr_olu',
+				role: 'owner',
+				digest: 'd',
+			});
+			if (!principal || !parts.callAs) throw new Error('missing principal gate');
+			try {
+				const schemas = await parts.callAs(
+					principal,
+					'setting-schema-get',
+					{ section: 'notes.editor' },
+					{ workspace: 'personal' }
+				);
+				expect(schemas.success, JSON.stringify(schemas.error)).toBe(true);
+				expect(JSON.stringify(schemas.data)).toContain('fontSize');
+
+				const exps = await parts.callAs(
+					principal,
+					'experiment-list',
+					{},
+					{ workspace: 'personal' }
+				);
+				expect(exps.success, JSON.stringify(exps.error)).toBe(true);
+				expect(JSON.stringify(exps.data)).toContain('notes.outline');
+			} finally {
+				parts.retirePrincipal?.(principal);
+			}
+			// App code never ran on the server (serverPorts refuses `importNative`/`openHandlerFrame` or kernel skips them).
+			expect(frameSpy).not.toHaveBeenCalled();
+			// Even if `importNative` was attempted during app loading, it always rejects APP_NOT_READY and never executes app code.
+			for (const result of importSpy.mock.results) {
+				if (result.type === 'return') {
+					await expect(result.value).rejects.toMatchObject({ code: 'APP_NOT_READY' });
+				}
+			}
+		} finally {
+			await parts.kernel.dispose();
+		}
 	});
 });
 

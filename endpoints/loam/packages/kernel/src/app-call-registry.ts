@@ -15,9 +15,10 @@ import type { DirectCommandRegistry } from '@lushly-dev/afd-server/direct';
 import type { CopilotTraceV1 } from './copilot/types.js';
 import { kernelFailure } from './errors.js';
 
-/** The kernel's registries: one per interface and `boot`'s; `apps` once an app has called another app's command. */
+/** The kernel's registries: one per interface and `boot`'s; `apps` for app-to-app; `mcp` on principal-gated servers. */
 export type KernelRegistries = Record<'palette' | 'agent' | 'boot', DirectCommandRegistry> & {
 	apps?: DirectCommandRegistry;
+	mcp?: DirectCommandRegistry;
 };
 
 /** The copilot's traces by trace ID, and the traced calls that have ended (B12). */

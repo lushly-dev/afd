@@ -209,6 +209,57 @@ describe('6.2: the transport refuses before anything runs', () => {
 		expect(projectCount()).toBe(before);
 	});
 
+	it('Step 16 (10.1.1): refuses unserved person-level settings and local/bulk notifications 404, and serves routed Step 16 writes 200', async () => {
+		for (const bad of [
+			{
+				command: 'setting-set',
+				input: { section: 'loam.appearance', key: 'theme', value: 'dark', level: 'person' },
+			},
+			{
+				command: 'setting-reset',
+				input: { section: 'loam.appearance', key: 'theme', level: 'person' },
+			},
+			{ command: 'notification-read', input: { notification: 'ntf_0123456789abcdef' } },
+			{ command: 'notification-read', input: { all: true } },
+			{ command: 'notification-archive', input: { all: true } },
+			{
+				command: 'notification-act',
+				input: { notification: 'ntf_0123456789abcdef', answer: 'confirm' },
+			},
+		]) {
+			const refused = await kernelCall(owner, { ...bad, scope: { workspace: 'acme' } });
+			expect(
+				[refused.status, JSON.parse(refused.body).code],
+				`${bad.command} ${JSON.stringify(bad.input)}`
+			).toEqual([404, 'SERVER_COMMAND_NOT_SERVED']);
+		}
+
+		// Served Step 16 commands: workspace `setting-set`, `autonomy-set`, `trust-record-migrate`.
+		const setLimit = await kernelCall(owner, {
+			command: 'setting-set',
+			input: { section: 'loam.limits', key: 'messageBytes', value: 65_536, level: 'workspace' },
+			scope: { workspace: 'acme' },
+		});
+		expect(setLimit.status, setLimit.body).toBe(200);
+		expect(JSON.parse(setLimit.body).result.success).toBe(true);
+
+		const setAuto = await kernelCall(owner, {
+			command: 'autonomy-set',
+			input: { level: 'person', cap: 'ask' },
+			scope: { workspace: 'acme' },
+		});
+		expect(setAuto.status, setAuto.body).toBe(200);
+		expect(JSON.parse(setAuto.body).result.success).toBe(true);
+
+		const migrated = await kernelCall(owner, {
+			command: 'trust-record-migrate',
+			input: {},
+			scope: { workspace: 'acme' },
+		});
+		expect(migrated.status, migrated.body).toBe(200);
+		expect(JSON.parse(migrated.body).result.success).toBe(true);
+	});
+
 	it('refuses a call naming no person 400, and one naming another than the session 409 SESSION_CHANGED', async () => {
 		const before = projectCount();
 		const unnamed = await request(`${BASE}api/kernel/call`, {
@@ -315,11 +366,61 @@ describe("A4 and A8: the provider's removal settles the removed sponsor's agent 
 		});
 		const agent = JSON.parse(added.body).result as { success: boolean; data: { id: string } };
 		expect(agent.success, added.body).toBe(true);
+		// Seed a pending `sntf_*` confirmation for Bea before removal (phase 5 10.1.8): removing Bea must
+		// retire it to `declined` so it cannot be confirmed even if she is later re-invited before expiry.
+		const pendingId = 'sntf_bearemoval000001';
+		const seedDb = new DatabaseSync(join(profile.data, KERNEL_DATABASE));
+		try {
+			seedDb.prepare('INSERT INTO records (tbl, id, value) VALUES (?, ?, ?)').run(
+				'notification',
+				pendingId,
+				JSON.stringify({
+					id: pendingId,
+					workspace: 'acme',
+					person: ids['bea@acme.example'],
+					source: `agent:${agent.data.id}`,
+					kind: 'confirmation',
+					title: 'Create project',
+					tone: 'warning',
+					scope: { workspace: 'acme' },
+					createdAt: Date.now(),
+					confirmation: {
+						command: 'project-create',
+						caller: `agent:${agent.data.id}`,
+						input: { name: 'AfterRemoval' },
+						header: 'Requested by Helper for you',
+						prompt: 'Allow project-create?',
+						title: 'Create project',
+						expiresAt: Date.now() + 600_000,
+						state: 'pending',
+					},
+				})
+			);
+		} finally {
+			seedDb.close();
+		}
 		const removed = await request(`${BASE}api/auth/organization/remove-member`, {
 			headers: { ...SHELL(), cookie: owner },
 			body: JSON.stringify({ organizationId, memberIdOrEmail: 'bea@acme.example' }),
 		});
 		expect(removed.status, removed.body).toBe(200);
+		// Bea's old session was revoked on removal (401); even after signing back in as a non-member,
+		// `/api/kernel/call` `notification-act` is refused `WORKSPACE_NOT_MEMBER`, and her pending `sntf_*` is declined.
+		const beaOld = await kernelCall(member, {
+			command: 'notification-act',
+			input: { notification: pendingId, answer: 'confirm' },
+			scope: { workspace: 'acme' },
+		});
+		expect(beaOld.status, beaOld.body).toBe(401);
+		const beaReauth = await cookieFor('bea@acme.example');
+		personOf.set(beaReauth, ids['bea@acme.example'] as string);
+		const beaAct = await kernelCall(beaReauth, {
+			command: 'notification-act',
+			input: { notification: pendingId, answer: 'confirm' },
+			scope: { workspace: 'acme' },
+		});
+		expect(beaAct.status, beaAct.body).toBe(200);
+		expect(JSON.parse(beaAct.body).result.error.code).toBe('WORKSPACE_NOT_MEMBER');
 		const { readFileSync } = await import('node:fs');
 		const settles = readFileSync(join(profile.data, KERNEL_JOURNAL), 'utf8')
 			.trim()
@@ -341,6 +442,10 @@ describe("A4 and A8: the provider's removal settles the removed sponsor's agent 
 				status: 'suspended',
 				suspended: 'sponsor-left',
 			});
+			const ntfRow = database
+				.prepare("SELECT value FROM records WHERE tbl = 'notification' AND id = ?")
+				.get(pendingId) as { value: string };
+			expect(JSON.parse(ntfRow.value).confirmation.state).toBe('declined');
 		} finally {
 			database.close();
 		}

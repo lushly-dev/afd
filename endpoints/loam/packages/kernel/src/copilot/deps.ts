@@ -153,6 +153,8 @@ export interface CopilotDeps {
 	projectSlugOf?(projectId: string): string | undefined;
 	/** Active-scope deployer-installed pack skills for a turn (9.6, T42). */
 	packSkills?(scope: ScopeV1, text: string): PackSkillContextV1[];
+	/** Whether this kernel is a principal-gated hosted server (enforces MCP agent calls, phase 5, 10.1.5). */
+	gated?: boolean;
 }
 
 export interface CopilotParts {
@@ -177,9 +179,9 @@ export interface CopilotParts {
 	 * `agent-member-withdraw`, `agent-member-remove`), stopping affected agent-member delegations immediately.
 	 */
 	onCommitted?(command: string): Promise<void> | undefined;
-	/** Told by phase 4's confirmations when an agent's confirmation is raised or ends (6.3, 3.5). */
+	/** Told by phase 4's confirmations when an agent's confirmation is raised or ends (6.3, 3.5, 10.1.2). */
 	observe(
-		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn',
+		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn' | 'expired',
 		row: {
 			id: string;
 			person: string;

@@ -1,15 +1,19 @@
 /**
- * @fileoverview Where `late/` meets phase 6's trust records (its 6.1, 6.3, 6.4; step 5): on the server's kernel, the
- * snapshot query and `persona-list`'s `default`; in a hosted `provider` deployment's browser, or a replay of one, the
- * `late-hosted` chunk's routing and copy. Each loads only where it is used; anywhere else nothing changes, and every
- * command keeps its phase 3 handler (P6-E3).
+ * @fileoverview Where `late/` meets phase 6's trust records (its 6.1, 6.3, 6.4; step 5) and phase 5's step 16 (10.1):
+ * on the server's kernel, `trust-record-snapshot`, `trust-record-migrate`, and `persona-list`'s `default`; in a hosted
+ * `provider` deployment's browser, or a replay of one, the `late-hosted` chunk's routing, migration and copy. Each loads
+ * only where it is used; anywhere else nothing changes, and every command keeps its phase 3 handler (P6-E3).
  */
 
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { NotificationV1 } from '@lushly-dev/loam-sdk';
 import type { HostedDeps, HostedParts } from '../identity/hosted.js';
 import type { SessionSettle } from '../identity/session-settle.js';
+import type { AccessActorV1 } from '../scope/access.js';
 import type { LateScope } from '../scope/middleware.js';
+import type { Experiments } from '../settings/experiments.js';
+import type { Settings } from '../settings/types.js';
 import { DOCUMENT_KIT } from './command-kit.js';
 import type { LateCommandDeps } from './index.js';
 
@@ -19,8 +23,11 @@ export const SERVER_UNSETTLED: readonly string[] = Object.freeze([
 	'membership-settle',
 ]);
 
-/** Registered with the shell's own, though `SHELL_COMMAND_NAMES` does not name it: the server's alone (6.1). */
-export const TRUST_COMMAND_NAMES: readonly string[] = Object.freeze(['trust-record-snapshot']);
+/** Registered with the shell's own, though `SHELL_COMMAND_NAMES` does not name them: the server's alone (6.1, 10.1.3). */
+export const TRUST_COMMAND_NAMES: readonly string[] = Object.freeze([
+	'trust-record-snapshot',
+	'trust-record-migrate',
+]);
 
 /** What `late/` built that the wiring reads. */
 export interface TrustWiringParts {
@@ -34,8 +41,22 @@ export interface TrustWiringParts {
 	sessions?: Pick<SessionSettle, 'reread' | 'rereadsBefore' | 'follow'> | undefined;
 	/** The identity commands, whose `humanRequired` the session's line −1 runs first: A6 joins it. */
 	identityCommands: {
-		humanRequired(call: CommandContext, name: string): CommandResult<never> | undefined;
+		humanRequired(
+			call: CommandContext,
+			name: string,
+			input?: unknown
+		): CommandResult<never> | undefined;
 	};
+	settings: Pick<Settings, 'serialize' | 'readLimits' | 'readCopilotLimits'>;
+	experiments: Pick<Experiments, 'declaredDigest' | 'refresh'>;
+	recordId(person: string | undefined): string;
+	personKey(actor: AccessActorV1): string | undefined;
+	onConfirmationSettled?:
+		| ((
+				state: 'confirmed' | 'declined' | 'withdrawn' | 'expired',
+				row: NotificationV1
+		  ) => void | Promise<void>)
+		| undefined;
 	shellPerson(): string | undefined;
 	lateScope: Pick<LateScope, 'applyScopeChange'>;
 	sha256(text: string): Promise<string>;
@@ -44,12 +65,13 @@ export interface TrustWiringParts {
 /** What `late/` asks of the wiring after it has run; absent where nothing is routed. */
 export type TrustWiring = Pick<
 	HostedParts,
-	'recorded' | 'routed' | 'after' | 'begin' | 'stop' | 'connected'
+	'recorded' | 'routed' | 'servesPhase4' | 'after' | 'begin' | 'stop' | 'connected'
 >;
 
 /**
- * Wire phase 6's trust records into `byName`, the late commands by name, before they are registered. Returns the
- * browser's routing parts, or undefined on the server and wherever nothing is routed.
+ * Wire phase 6's trust records and phase 5 step 16's server-authoritative phase 4 records into `byName`, the late
+ * commands by name, before they are registered. Returns the browser's routing parts, or undefined on the server and
+ * wherever nothing is routed.
  */
 export async function wireTrustRecords(
 	byName: Map<string, ZodCommandDefinition>,
@@ -58,14 +80,26 @@ export async function wireTrustRecords(
 ): Promise<TrustWiring | undefined> {
 	const workspace = deps.scope.workspace.id;
 	if (deps.gated) {
-		const { createTrustSnapshot, defaultPersonaOnly } = await import('../server/trust-records.js');
-		const snapshot = createTrustSnapshot({
-			definitionOf: (name) => byName.get(name),
+		const { createTrustMigrate, createTrustSnapshot, defaultPersonaOnly } = await import(
+			'../server/trust-records.js'
+		);
+		const serverDeps = {
+			definitionOf: (name: string) => byName.get(name),
 			workspace,
+			store: deps.store,
+			allows: (actor: AccessActorV1, scope: { workspace: string; project?: string }) =>
+				deps.scope.allows(actor, scope),
+			personKey: built.personKey,
+			recordId: built.recordId,
+			serializeSettings: <T>(work: () => Promise<T>) => built.settings.serialize(work),
+			declaredDigest: (fullId: string) => built.experiments.declaredDigest(fullId),
 			digest: built.sha256,
 			kit: DOCUMENT_KIT,
-		});
+		};
+		const snapshot = createTrustSnapshot(serverDeps);
+		const migrate = createTrustMigrate(serverDeps);
 		byName.set(snapshot.name, snapshot);
+		byName.set(migrate.name, migrate);
 		const personas = byName.get('persona-list');
 		if (personas) byName.set('persona-list', defaultPersonaOnly(personas));
 		return undefined;
@@ -95,12 +129,19 @@ export async function wireTrustRecords(
 				message === null ? null : { id: 'trust-records', message, tone: 'warning' }
 			),
 		journalBytes: () => deps.limits?.values().journalEntryBytes ?? Number.POSITIVE_INFINITY,
+		serializeSettings: (work) => built.settings.serialize(work),
+		onSettled: async () => {
+			await built.settings.readLimits();
+			await built.settings.readCopilotLimits();
+			await built.experiments.refresh();
+		},
+		onConfirmationSettled: built.onConfirmationSettled,
 		kit: DOCUMENT_KIT,
 	});
 	byName.set(parts.settle.name, parts.settle);
 	// The server suspends a removed sponsor's agent members (A4): the browser's own settle would write the copy (6.1).
 	built.agentMembers.holdSettles();
-	// A replay follows each period's host, from each apply it replays (A5).
+	// A replay follows each period's host and routing version, from each apply it replays (A5, 10.1.7).
 	const apply = byName.get('workspace-deployment-apply');
 	if (apply && hostedReplay)
 		byName.set('workspace-deployment-apply', {
@@ -115,26 +156,35 @@ export async function wireTrustRecords(
 		const reread = sessions.reread.bind(sessions);
 		const rereadsBefore = sessions.rereadsBefore.bind(sessions);
 		sessions.reread = (name, input) =>
-			parts.routed(name) ? Promise.resolve(undefined) : reread(name, input);
-		sessions.rereadsBefore = (name) => !parts.routed(name) && rereadsBefore(name);
+			parts.routed(name, input) ? Promise.resolve(undefined) : reread(name, input);
+		sessions.rereadsBefore = (name, input) =>
+			!parts.routed(name, input) && rereadsBefore(name, input);
 	}
 	// A6 before anything else decides the call: the session's line −1 reads `humanRequired` at each call.
 	const held = built.identityCommands.humanRequired.bind(built.identityCommands);
-	built.identityCommands.humanRequired = (call, name) =>
-		held(call, name) ?? parts.agentRefusal(call, name);
+	built.identityCommands.humanRequired = (call, name, input) =>
+		held(call, name, input) ?? parts.agentRefusal(call, name, input);
 	for (const [name, command] of byName) byName.set(name, parts.route(command));
 	return parts;
 }
 
 /**
- * The projection stage B applies, naming the host when the browser routes and the projection does not (a boot whose
- * deployment lists no app gives the kernel none): the apply's journaled input is what a replay reads it from (A5).
+ * The projection stage B applies, naming the host and routing version when the browser routes: the apply's journaled
+ * input is what a replay reads both from (A5, 10.1.7).
  */
-export const withHost = <T extends { host?: { kind: 'static' | 'hosted' | 'desktop' } }>(
+export const withHost = <
+	T extends { host?: { kind: 'static' | 'hosted' | 'desktop' }; hostedRoutingVersion?: number },
+>(
 	trust: TrustWiring | undefined,
 	projection: T
 ): T =>
-	trust && !projection.host ? { ...projection, host: { kind: 'hosted' as const } } : projection;
+	trust
+		? {
+				...projection,
+				host: projection.host ?? { kind: 'hosted' as const },
+				hostedRoutingVersion: 2,
+			}
+		: projection;
 
 /** The scope middleware's preparation of a call, skipped for a routed write: the server prepares it (6.1). */
 export const preparedUnlessRouted =
@@ -147,4 +197,4 @@ export const preparedUnlessRouted =
 		) => Promise<CommandResult<never> | undefined>
 	) =>
 	(name: string, input: unknown, call: CommandContext) =>
-		trust()?.routed(name) ? Promise.resolve(undefined) : prepare(name, input, call);
+		trust()?.routed(name, input) ? Promise.resolve(undefined) : prepare(name, input, call);

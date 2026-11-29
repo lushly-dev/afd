@@ -297,8 +297,41 @@ describe('P6-H4: the MCP route and the well-known documents', () => {
 		const apps = await bea.call('app-list');
 		expect(apps.success, JSON.stringify(apps.error)).toBe(true);
 		expect(JSON.stringify(apps.data)).toContain('hello');
-		const created = await bea.call('project-create', { name: 'Field notes', slug: 'field-notes' });
-		expect(created.success, JSON.stringify(created.error)).toBe(true);
+		const asked = await bea.call('project-create', { name: 'Field notes', slug: 'field-notes' });
+		expect(asked.error?.code, JSON.stringify(asked.error)).toBe('CONFIRMATION_PENDING');
+		const notification = (asked.error?.details as { notification?: string } | undefined)
+			?.notification;
+		expect(notification).toMatch(/^sntf_[a-z0-9]{16}$/);
+		const signIn = await hosted(host, `${BASE}api/auth/sign-in/email`, {
+			method: 'POST',
+			headers: { origin: host.origin, 'content-type': 'application/json' },
+			body: JSON.stringify({ email: 'bea@acme.example', password: PASSWORD }),
+		});
+		expect(signIn.status, signIn.body).toBe(200);
+		const beaId = (JSON.parse(signIn.body) as { user: { id: string } }).user.id;
+		const cookie = [signIn.headers['set-cookie']]
+			.flat()
+			.filter((value): value is string => typeof value === 'string')
+			.map((value) => value.split(';')[0])
+			.join('; ');
+		const acted = await hosted(host, `${BASE}api/kernel/call`, {
+			method: 'POST',
+			headers: {
+				origin: host.origin,
+				'content-type': 'application/json',
+				cookie,
+				'loam-person': beaId,
+			},
+			body: JSON.stringify({
+				command: 'notification-act',
+				input: { notification, answer: 'confirm' },
+				scope: { workspace: 'acme' },
+			}),
+		});
+		expect(acted.status, acted.body).toBe(200);
+		expect(
+			(JSON.parse(acted.body) as { result: CommandResult<{ state: string }> }).result.data?.state
+		).toBe('confirmed');
 		await bea.transport.disconnect();
 		const rows = host
 			.db()

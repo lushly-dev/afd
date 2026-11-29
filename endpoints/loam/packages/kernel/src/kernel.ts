@@ -87,10 +87,10 @@ import type {
 } from './types.js';
 
 /**
- * The kernel's interfaces, one registry each: the person's, the agent's, and an app's call to another app's command
- * (phase 5 specification, 9.1), which runs on AFD's `createAppCallRegistry`.
+ * The kernel's interfaces, one registry each: the person's, the agent's, an app's call to another app's command
+ * (phase 5 specification, 9.1), and on a principal-gated server, `'mcp'` for confirmed MCP re-runs (phase 5, 10.1.5).
  */
-export type KernelInterface = 'palette' | 'agent' | 'apps';
+export type KernelInterface = 'palette' | 'agent' | 'apps' | 'mcp';
 
 /** Suggestion for a refused name (phase 0 specification, 6.1). */
 export const COMMAND_NAME_SUGGESTION = 'Rename it domain-action, e.g. reports-create';
@@ -280,6 +280,20 @@ export interface KernelParts extends InboundParts {
 }
 
 /**
+ * Server-only hook for confirmed MCP calls (phase 5, 10.1.5): re-verifies live membership and `loam_connected_agent`
+ * standing before minting a fresh principal and invoking `dispatch`, retiring the principal in `finally`.
+ */
+export type RunConfirmedHook = (
+	args: {
+		person: string;
+		agentId: string;
+		command: string;
+		mutation: boolean;
+	},
+	dispatch: (principal: KernelPrincipalV1) => Promise<CommandResult>
+) => Promise<{ standingFailure: CommandResult<never> } | { result: CommandResult }>;
+
+/**
  * `createKernelParts`' options: the kernel's, and which gate its chain opens with (phase 3 specification, 9.5).
  * `'session'`, the default, is the browser's: afd-auth's middleware over the adapter's session. `'principal'` is the
  * server's: every registry opens with `principalGate`, so every call, top-level or nested, runs under the request's
@@ -287,6 +301,8 @@ export interface KernelParts extends InboundParts {
  */
 export interface KernelPartsOptions extends KernelOptions {
 	gate?: 'session' | 'principal';
+	/** Server-only hook for confirmed MCP runs (`notification-act` on `sntf_*`, phase 5, 10.1.5). */
+	runConfirmed?: RunConfirmedHook;
 }
 
 /**
@@ -597,6 +613,17 @@ export async function createKernelParts(
 			palette: build('palette', commands, middleware),
 			agent: build('agent', commands, middleware),
 			boot: build('palette', bootOnly, middleware),
+			...(gated
+				? {
+						// `registries.mcp` is kernel-internal for confirmed MCP re-runs (phase 5, 10.1.5); copy definitions
+						// with `expose.mcp: true` as `hostedCommands` does, never mutating `SHELL_EXPOSE` or `commands`.
+						mcp: build(
+							'mcp',
+							commands.map((command) => ({ ...command, expose: { ...command.expose, mcp: true } })),
+							middleware
+						),
+					}
+				: {}),
 		};
 		current = { commands, middleware };
 		if (lateParts) lateInstalled = true;
@@ -1006,7 +1033,12 @@ export async function createKernelParts(
 		// Only a call the caller's interface may make: one it is not exposed to runs, and is refused as it was live, so a
 		// replay never answers it from an entry its handler could not have reached (#859). An app's call to another app's
 		// command, on the `apps` registry, which the `apps` chunk builds: none before the apps load, when nothing runs.
-		const runsOn = iface === 'apps' ? appsRegistry() : registries[iface];
+		const runsOn =
+			iface === 'apps'
+				? appsRegistry()
+				: iface === 'mcp'
+					? (registries.mcp ?? registries.agent)
+					: registries[iface];
 		if (runsOn === undefined) return failure(runtimeUnavailable('no app has loaded yet'));
 		let rerun: NestedRerunV1['rerun'] | undefined;
 		if (fields.parent !== undefined && runsOn.hasCommand(name)) {
@@ -1141,7 +1173,7 @@ export async function createKernelParts(
 		rerun?.done(result);
 		const event: KernelEvent = {
 			command: name,
-			interface: iface,
+			interface: iface === 'mcp' ? 'agent' : iface,
 			success: result.success,
 			// Boot's own work (`BOOT_FIELDS`) is a boot-only command, each a mutation, which `mutations`, built
 			// before `late/` loaded, does not hold yet.

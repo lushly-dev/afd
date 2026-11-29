@@ -37,7 +37,7 @@ export const INBOUND_AGENT = 'loam-inbound';
  * hosted list.
  */
 export const DESKTOP_MCP_COMMANDS = Object.freeze([
-	// Section 7's hosted list.
+	// Section 7's hosted list (widened by phase 5 step 16, 10.1.5).
 	'shell-info-get',
 	'workspace-get',
 	'workspace-app-list',
@@ -54,6 +54,14 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	'member-list',
 	'agent-member-list',
 	'agent-member-get',
+	'setting-schema-get',
+	'setting-list',
+	'setting-get',
+	'autonomy-get',
+	'autonomy-list',
+	'experiment-list',
+	'confirmation-get',
+	'confirmation-withdraw',
 	// The documents, in this webview.
 	'document-list',
 	'document-get',
@@ -71,9 +79,6 @@ export const DESKTOP_MCP_COMMANDS = Object.freeze([
 	'document-type-list',
 	'new-list',
 	'project-summary-get',
-	// Phase 5's step 3: the confirmations an inbound call raised.
-	'confirmation-get',
-	'confirmation-withdraw',
 	// Phase 5's step 10 (D170): what changed since a cursor, as `loam-inbound` may read it.
 	'event-list',
 	// And `shell-open`, governed by the agent's autonomy, default `act` (D170).

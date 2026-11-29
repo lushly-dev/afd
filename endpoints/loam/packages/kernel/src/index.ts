@@ -55,6 +55,7 @@ export {
 	type KernelPartsOptions,
 	kernelJournalOptions,
 	NEEDS_STAGE_B,
+	type RunConfirmedHook,
 	redactJournalRecord,
 	UNJOURNALED_COMMANDS,
 } from './kernel.js';
@@ -116,15 +117,25 @@ export { SHELL_COMMAND_NAMES } from './shell-command-names.js';
 export { APPS_VIEW_STATE_ID, type MainStateV2, SCOPE_VIEW_STATE_ID } from './shell-state.js';
 // Phase 6's trust records: the routed list and the transport's shapes, for the hosts.
 export {
+	ANY_NOTIFICATION_ID,
 	canonicalJson,
+	isServerCommandCall,
+	isServerRoutedCall,
+	ROUTED_WRITES,
+	ROUTED_WRITES_V1,
 	SERVER_COMMANDS,
+	SERVER_NOTIFICATION_ID,
+	SERVER_NOTIFICATION_PREFIX,
 	type ServerCallAnswerV1,
 	type ServerCallRequestV1,
 	type ServerCallV1,
 	type ServerCommandV1,
 	TRUST_RECORDS_MAX_BYTES,
+	type TrustRecordMigrateInputV1,
+	type TrustRecordMigrateResultV1,
 	type TrustRecordSettleInputV1,
 	type TrustRecordSnapshotV1,
+	type WorkspaceExperimentRecordV1,
 } from './trust-records.js';
 export {
 	type AgentMemberV1,

@@ -5,42 +5,13 @@
  * {@link resolveAutonomy} (its D145), so its shape is 4.2's: `{ mode, from, ceilings, cap, chain }`.
  */
 
-/** D41's three modes, strictest first. */
-export const AUTONOMY_MODES = ['suggest', 'ask', 'act'] as const;
-export type AutonomyModeV1 = (typeof AUTONOMY_MODES)[number];
+import {
+	AUTONOMY_MODES,
+	type AutonomyModeV1,
+	type AutonomyRowV1,
+} from '../scope/phase4-records.js';
 
-/** A stored row (4.1). */
-export interface AutonomyRowV1 {
-	/** `<level>/<project or ->/<instance or *>/<command or *>`. */
-	id: string;
-	level: 'workspace' | 'project';
-	project?: string;
-	/** An instance, or `shell`; required with `command`. */
-	instance?: string;
-	/** A command `instance` registers. */
-	command?: string;
-	/**
-	 * **Amended (step 8, R2):** the identity of the app the owner decided about, stored with a row naming an instance:
-	 * {@link SHELL_IDENTITY} for the shell's, `plugin:<plugin id>` for a native or view app, and for a mounted instance
-	 * `mounted:<app>:<transport>:<route>` as its deployment entry names its server. A row whose instance's identity
-	 * changes is orphaned, and only the same identity backs it again.
-	 */
-	app?: string;
-	/**
-	 * The mode. **Amended (step 8):** absent only on the workspace's general row while it holds a `ceiling` alone, so an
-	 * owner can let projects go further without changing the workspace's own mode from the default.
-	 */
-	mode?: AutonomyModeV1;
-	/** The workspace's general row only. */
-	ceiling?: AutonomyModeV1;
-	/**
-	 * Set when `command` or `instance` no longer exists, or the instance's app changed (R2). **Amended (step 8, R1):**
-	 * ignored as a mode, but still a bound wherever it would apply, so flagging a row never loosens a resolution.
-	 */
-	orphan?: true;
-	updatedAt: number;
-	updatedBy: string;
-}
+export { AUTONOMY_MODES, type AutonomyModeV1, type AutonomyRowV1 };
 
 /** What resolution needs to know of the command it resolves for (4.2's default). */
 export interface AutonomyCommandV1 {

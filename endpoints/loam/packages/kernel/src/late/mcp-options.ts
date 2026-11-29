@@ -1,0 +1,135 @@
+/**
+ * @fileoverview Builds `createMcpHandler` options for Loam's kernel (`mcpOptions`, phase 6 spec 2.3, 3.3, 5.4;
+ * phase 5 step 16, 10.1.5): command surface filter and non-gated page-event notification middleware.
+ */
+
+import type { CommandMiddleware } from '@lushly-dev/afd-core';
+import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import { INTERNAL_COMMANDS } from '../commands.js';
+import { PERSON_SESSION } from '../identity/person-session.js';
+import { MCP_CONTEXT_FIELDS } from '../scope/field.js';
+import { sessionActor } from '../scope/middleware.js';
+import type { ScopeV1 } from '../scope/records.js';
+import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
+import type { KernelEvent, KernelMcpOptions } from '../types.js';
+import type { LateCommandDeps } from './index.js';
+import { TRUST_COMMAND_NAMES } from './trust-wiring.js';
+
+/**
+ * The commands whose record is one page's view state rather than the workspace's (phase 3 specification, 9.5; step 7's
+ * re-check): the layout, the appearance, the palette, the view-state records, the overlays and the status and
+ * selection values. Not served over MCP by a principal-gated kernel, so no principal reads or builds on another's.
+ */
+const PAGE_STATE_COMMANDS =
+	/^(layout-|appearance-|palette-|view-state-|overlay-|modal-|toast-|popover-|dialog-|prompt-|status-item-|app-selection-)/;
+
+/** The shell's inbox commands (phase 4 specification, 10.2), none served over MCP (its section 13). */
+const SHELL_NOTIFICATION_COMMANDS: ReadonlySet<string> = new Set(
+	SHELL_COMMAND_NAMES.filter((name) => name.startsWith('notification-'))
+);
+
+/** Phase 5 step 16 (10.1.5): shell reads and confirmation lifecycle admitted on the hosted MCP surface. */
+const HOSTED_MCP_STEP16_COMMANDS: ReadonlySet<string> = new Set([
+	'setting-schema-get',
+	'setting-list',
+	'setting-get',
+	'autonomy-get',
+	'autonomy-list',
+	'experiment-list',
+	'confirmation-get',
+	'confirmation-withdraw',
+]);
+
+/** The overlays no MCP caller opens (phase 4 specification, 6.1): only a person, an app or the agent interface does. */
+const MCP_UNSERVED_OVERLAYS: ReadonlySet<string> = new Set([
+	'toast-show',
+	'popover-open',
+	'dialog-open',
+	'modal-open',
+	'prompt-open',
+	// Nor does an MCP caller close or list one (the review's R2): its `none` path has no overlay of its own.
+	'overlay-dismiss',
+	'overlay-list',
+]);
+
+export function buildMcpOptions(
+	deps: LateCommandDeps,
+	current: {
+		commands: readonly ZodCommandDefinition[];
+		middleware: readonly CommandMiddleware[];
+	},
+	listeners: ReadonlySet<(event: KernelEvent) => void>,
+	excluded: { human: readonly string[]; owner: readonly string[] },
+	reportLate: (cause: unknown) => void
+): KernelMcpOptions {
+	const { commands, middleware } = current;
+	return {
+		// A server holds no active scope or person's session (3.3): the commands that move them are not served, nor the
+		// human commands only a person runs (3.4: "not served over MCP means left out of `mcpOptions().commands`").
+		commands: commands.filter(
+			(command) =>
+				!INTERNAL_COMMANDS.includes(command.name) &&
+				!TRUST_COMMAND_NAMES.includes(command.name) &&
+				!PERSON_SESSION.includes(command.name) &&
+				!(deps.gated && PAGE_STATE_COMMANDS.test(command.name)) &&
+				!excluded.human.includes(command.name) &&
+				!excluded.owner.includes(command.name) &&
+				// The copilot's and agent packs' commands are not served on the hosted MCP surface (9.6).
+				command.category !== 'copilot' &&
+				command.category !== 'pack' &&
+				// Phase 4 serves none of its commands over MCP until phase 5 step 16 (10.1.5), which admits eight
+				// read/confirmation commands on a principal-gated hosted server (`deps.gated`).
+				(command.category !== 'setting' ||
+					(deps.gated === true && HOSTED_MCP_STEP16_COMMANDS.has(command.name))) &&
+				// The shell's inbox by name (the reviews' item 9): an app's own command of that category stays served.
+				!SHELL_NOTIFICATION_COMMANDS.has(command.name) &&
+				(!command.name.startsWith('confirmation-') ||
+					(deps.gated === true && HOSTED_MCP_STEP16_COMMANDS.has(command.name))) &&
+				!MCP_UNSERVED_OVERLAYS.has(command.name)
+		),
+		// The server's chain alone (9.5): the page-event middleware reads the adapter's session, which a server's kernel
+		// holds none of.
+		middleware: deps.gated
+			? [...middleware]
+			: [
+					async (command, _input, context, next) => {
+						const trace = context.traceId as string;
+						// Before and after: a call that takes the page's actor out of a scope is heard too.
+						const before = deps.scope.allows(
+							sessionActor(deps.auth, deps.clock),
+							(context as { scope?: ScopeV1 }).scope ?? { workspace: deps.scope.workspace.id }
+						);
+						deps.scope.seen.set(trace, {});
+						const result = await next();
+						const seen = deps.scope.seen.get(trace);
+						deps.scope.seen.delete(trace);
+						// Only of a scope the page's actor may enter: of any other, the page has nothing to render.
+						if (
+							result.success &&
+							deps.isMutation(command) &&
+							(before ||
+								!seen?.scope ||
+								deps.scope.allows(sessionActor(deps.auth, deps.clock), seen.scope))
+						) {
+							const event = {
+								command,
+								interface: 'agent',
+								success: true,
+								mutation: true,
+								...seen,
+							} as const;
+							for (const listener of [...listeners]) {
+								try {
+									listener(event);
+								} catch (cause) {
+									reportLate(cause);
+								}
+							}
+						}
+						return result;
+					},
+					...middleware,
+				],
+		contextFields: MCP_CONTEXT_FIELDS,
+	};
+}

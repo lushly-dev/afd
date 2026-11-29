@@ -229,7 +229,7 @@ export interface SessionSettle {
 	 * signed in, or a call stamped as a person the shell is not settled for, is `SESSION_CHANGED`. The kernel's
 	 * own internal commands are never refused, nor is an `auth-*` call the last.
 	 */
-	refuse(call: CommandContext, name: string): CommandResult<never> | undefined;
+	refuse(call: CommandContext, name: string, input?: unknown): CommandResult<never> | undefined;
 	/** The auth gate keeps a call's copied actor here, before afd-auth's middleware stamps the session's. */
 	copied: WeakMap<object, Actor>;
 	/**
@@ -252,7 +252,7 @@ export interface SessionSettle {
 	 */
 	afterAuth(): void;
 	/** Whether line 0 waits for the membership read before `name`, in `run` rather than before it (I5). */
-	rereadsBefore(name: string): boolean;
+	rereadsBefore(name: string, input?: unknown): boolean;
 	/**
 	 * After a command that may have changed the person's own membership (an invitation accepted, a member removed or
 	 * their role set, 5.3, 7.2), once its entry is journaled: the membership is read again, and the next call waits
@@ -817,9 +817,9 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			arm();
 			await notice('tab');
 		},
-		refuse(call, name) {
+		refuse(call, name, input) {
 			// A human command through the agent interface (3.4): the same refusal in a replay, which re-runs it.
-			const human = deps.identityCommands?.humanRequired(call, name);
+			const human = deps.identityCommands?.humanRequired(call, name, input);
 			if (human) return human;
 			if (replaying() || kit.internal.includes(name)) return undefined;
 			const ticket = kit.ticket(call);
@@ -933,13 +933,15 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 				if (reading === check) reading = undefined;
 			});
 		},
-		rereadsBefore: (name) =>
+		rereadsBefore: (name, _input?: unknown) =>
 			provider &&
 			(name === 'project-create' ||
 				name === 'project-update' ||
 				name === 'setting-set' ||
 				name === 'setting-reset' ||
 				name === 'autonomy-set' ||
+				name === 'experiment-enable' ||
+				name === 'experiment-disable' ||
 				OWNER_COMMANDS.includes(name)),
 		reread(name, input) {
 			if (!provider || replaying() || !needsMembershipRead(name, input))

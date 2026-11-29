@@ -508,7 +508,11 @@ export function createIdentityCommands(deps: IdentityCommandsDeps) {
 		 * `HUMAN_REQUIRED` (3.4, 15): a human or an owner command on any interface but the palette's, which the chrome
 		 * and the person's own calls use, journaled: the agent interface, and an MCP server should one ever serve it.
 		 */
-		humanRequired(call: CommandContext, name: string): CommandResult<never> | undefined {
+		humanRequired(
+			call: CommandContext,
+			name: string,
+			_input?: unknown
+		): CommandResult<never> | undefined {
 			// An agent's actor is refused on any interface, the palette's included: an agent member acting for its sponsor
 			// never confirms itself or runs an owner's command (8.3, D40).
 			if (

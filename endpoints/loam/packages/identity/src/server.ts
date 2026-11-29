@@ -12,7 +12,7 @@
  */
 
 import type { AuthAdapter, AuthSessionState } from '@lushly-dev/afd-auth';
-import type { CommandMiddleware } from '@lushly-dev/afd-core';
+import { type CommandMiddleware, failure } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server';
 import {
 	createKernelParts,
@@ -20,9 +20,12 @@ import {
 	type KernelPartsOptions,
 	type LoamAccountAccessV1,
 	type LoamAuthAdapter,
+	type RunConfirmedHook,
 } from '@lushly-dev/loam-kernel';
+import { membershipOf } from './binding.js';
 import {
 	type ConnectionAdapter,
+	connectedAgentById,
 	connectedAgentOf,
 	connectedAgentRows,
 } from './connected-agents.js';
@@ -160,7 +163,71 @@ export async function createServerKernel(options: ServerKernelOptions): Promise<
 		...createNoSessionAdapter(),
 		accountFor: (person) => serverAccountAccess(provider, person),
 	};
-	const parts = await createKernelParts({ ...kernel, auth, gate: 'principal' });
+	let heldParts: KernelParts | undefined;
+	/**
+	 * Server-only hook for confirmed MCP calls (`notification-act` on `sntf_*`, phase 5, 10.1.5 Obligation 6):
+	 * re-reads live membership and `loam_connected_agent` standing, returns `WORKSPACE_NOT_MEMBER` or
+	 * `AGENT_NOT_CONNECTED` directly (unmasked) if standing lapsed, else mints a fresh principal and retires it in `finally`.
+	 */
+	const runConfirmed: RunConfirmedHook = async ({ person, agentId, mutation }, dispatch) => {
+		const admitNow = heldParts?.admitPrincipal;
+		if (!admitNow) throw new Error('The server kernel has no principal gate');
+		const adapter = (await provider.adapter()) as ConnectionAdapter;
+		const membership = await membershipOf(adapter, provider.workspace, person);
+		if (!membership) {
+			return {
+				standingFailure: failure({
+					code: 'WORKSPACE_NOT_MEMBER',
+					message: 'You are no longer a member of this workspace',
+					suggestion: 'Ask an owner of the workspace to invite you again',
+					retryable: false,
+				}),
+			};
+		}
+		const row = await connectedAgentById(adapter, provider.workspace, agentId);
+		if (!row || row.status !== 'active' || row.sponsor !== person) {
+			return {
+				standingFailure: failure({
+					code: 'AGENT_NOT_CONNECTED',
+					message: 'This app is not connected to the workspace for you',
+					suggestion:
+						'Connect it again from the app, and approve it on the consent page; the account section’s agents tab lists what is connected',
+					retryable: false,
+				}),
+			};
+		}
+		const agent = connectedAgentOf(row);
+		if (!agent.scopes.includes('loam:read') || (mutation && !agent.scopes.includes('loam:write'))) {
+			return {
+				standingFailure: failure({
+					code: 'AGENT_NOT_CONNECTED',
+					message: 'This app no longer holds the scope required to run this command',
+					suggestion: 'Reconnect the app with the required scope',
+					retryable: false,
+				}),
+			};
+		}
+		const { scopes: _scopes, ...record } = agent;
+		const principal = admitNow({
+			actor: { kind: 'agent', id: agent.id, label: agent.name, onBehalfOf: person },
+			person,
+			role: membership.role,
+			digest: membership.digest,
+			agent: record,
+		});
+		try {
+			return { result: await dispatch(principal) };
+		} finally {
+			heldParts?.retirePrincipal?.(principal);
+		}
+	};
+	const parts = await createKernelParts({
+		...kernel,
+		auth,
+		gate: 'principal',
+		runConfirmed: kernel.runConfirmed ?? runConfirmed,
+	});
+	heldParts = parts;
 	const admit = parts.admitPrincipal;
 	if (!admit) throw new Error('The kernel was not built with its principal gate');
 	return {

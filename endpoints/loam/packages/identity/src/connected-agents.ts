@@ -263,6 +263,13 @@ const rowById = (adapter: ConnectionAdapter, workspace: string, agent: string) =
 		],
 	});
 
+/** Exported lookup of a connected agent row by its `agt_` id in `workspace`, for server confirmation standing checks (phase 5, 10.1.5). */
+export const connectedAgentById = (
+	adapter: ConnectionAdapter,
+	workspace: string,
+	agent: string
+): Promise<ConnectedAgentRow | null> => rowById(adapter, workspace, agent);
+
 /**
  * A person's OAuth connections ended (5.3, 4.6, 5.7): their consents deleted and their refresh tokens revoked, for one
  * client or for all. JWT access tokens cannot be revoked (S86), so the last one lives out its 10 minutes.

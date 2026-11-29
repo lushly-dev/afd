@@ -801,7 +801,7 @@ export async function replayKernel(
 					const confirmation = entry.context?.confirmation;
 					if (
 						typeof confirmation === 'string' &&
-						confirmation.startsWith('ntf_') &&
+						(confirmation.startsWith('ntf_') || confirmation.startsWith('sntf_')) &&
 						entry.context?.parent === undefined
 					) {
 						const origin = entry.context?.origin;

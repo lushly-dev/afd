@@ -1,0 +1,315 @@
+/**
+ * @fileoverview Confirmation caller commands (`confirmation-get`, `confirmation-withdraw`, phase 4 spec 7.2;
+ * phase 5 step 16, 10.1.8): caller-isolated read and withdrawal of pending confirmations.
+ */
+
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
+import type { JsonSchema, ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type {
+	ConfirmationPreviewV1,
+	ConfirmationStateV1,
+	ConfirmationV1,
+	OverlayRefV1,
+	PromptInputV1,
+} from '@lushly-dev/loam-sdk';
+import type { LoamKernelErrorCode } from '../errors.js';
+import type { AccessActorV1 } from '../scope/access.js';
+import type { ConfirmationDeps } from './confirmation-deps.js';
+import {
+	bucketOf,
+	ownedBy,
+	type StoredConfirmation,
+	settleInputOf,
+	stateNow,
+} from './confirmation-parts.js';
+
+/** A slot confirmation: in this page's memory, answered in the slot, never in the inbox. */
+export interface SlotRecord {
+	overlayId: string;
+	key: string;
+	command: string;
+	/** The overlay's answer once closed (kept here until read, never re-read from bounded overlay history). */
+	answer?: { result: string; reason: string; byPerson: boolean };
+}
+
+export interface ConfirmationCommandHelpers {
+	personOf(context: CommandContext): string | undefined;
+	rowsOf(person: string): Promise<StoredConfirmation[]>;
+	readOrder(context: CommandContext): void;
+	putBack(row: StoredConfirmation, ctx?: CommandContext): Promise<void>;
+	serial<T>(person: string, work: () => Promise<T>): Promise<T>;
+	observed(
+		context: CommandContext,
+		event: 'asked' | 'confirmed' | 'declined' | 'withdrawn',
+		row: StoredConfirmation
+	): Promise<void>;
+	expired(command: string): CommandResult<never>;
+	fail(
+		code: LoamKernelErrorCode,
+		message: string,
+		suggestion: string,
+		extra?: { details?: Record<string, unknown>; retryable?: boolean }
+	): CommandResult<never>;
+}
+
+/** Build `confirmation-get` and `confirmation-withdraw` (7.2). */
+export function createConfirmationReadCommands(
+	deps: ConfirmationDeps,
+	helpers: ConfirmationCommandHelpers
+): [ZodCommandDefinition, ZodCommandDefinition] {
+	const { kit } = deps;
+	const { z } = kit;
+	const oneInput = z.strictObject({
+		notification: z.string().check(z.minLength(1), z.maxLength(64)),
+	});
+	const oneJson: JsonSchema = {
+		type: 'object',
+		properties: { notification: { type: 'string', minLength: 1, maxLength: 64 } },
+		required: ['notification'],
+		additionalProperties: false,
+	};
+
+	/** The caller's own confirmation (7.2): only the caller that raised it reads or withdraws it, its person's. */
+	async function own(
+		notification: string,
+		context: CommandContext
+	): Promise<StoredConfirmation | CommandResult<never>> {
+		const opener = deps.openerOf(context);
+		const person = helpers.personOf(context);
+		// By bucket (R1): the raising app's instance, or any agent of the same person on the agent interface, which share
+		// one, or the copilot for its own, or an MCP connected agent's own `mcp:<person>:<agentId>` bucket (10.1.8).
+		const caller = bucketOf(opener);
+		if (person !== undefined) helpers.readOrder(context);
+		const row =
+			person === undefined
+				? undefined
+				: (await helpers.rowsOf(person)).find(
+						(each) =>
+							each.id === notification &&
+							// The copilot's own session's alone (phase 5's 6.2): the one ownership rule.
+							ownedBy(each, caller, (context as { trace?: { session?: unknown } }).trace?.session)
+					);
+		if (!row || !deps.allows(context.actor as AccessActorV1, row.scope)) {
+			return helpers.fail(
+				'NOTIFICATION_NOT_FOUND',
+				`You raised no confirmation '${notification}'`,
+				'Read only the confirmations this caller raised, by the id CONFIRMATION_PENDING gave'
+			);
+		}
+		return row;
+	}
+
+	const get = kit.define<typeof oneInput, ConfirmationV1>({
+		name: 'confirmation-get',
+		title: 'Read a confirmation',
+		description:
+			'Read the state and outcome of a confirmation this caller raised: pending, confirmed with the result of the call the shell ran, declined, expired or withdrawn',
+		category: 'confirmation',
+		mutation: false,
+		executionTime: 'instant',
+		input: oneInput,
+		jsonSchema: oneJson,
+		async handler(input, context) {
+			const row = await own(input.notification, context);
+			if (!('confirmation' in row)) return row;
+			const record = row.confirmation;
+			const state = stateNow(record, kit.callNow(context));
+			return kit.success({
+				state,
+				...(record.reason !== undefined ? { reason: record.reason } : {}),
+				...(state === 'confirmed' && record.result !== undefined
+					? { result: structuredClone(record.result) as CommandResult }
+					: state === 'expired'
+						? { result: helpers.expired(record.command) as CommandResult }
+						: {}),
+				expiresAt: record.expiresAt,
+			});
+		},
+	});
+
+	const withdrawOne = kit.define<typeof oneInput, { state: ConfirmationStateV1; running?: true }>({
+		name: 'confirmation-withdraw',
+		title: 'Withdraw a confirmation',
+		description:
+			'Withdraw a confirmation this caller raised that still waits for the person; it never holds the next call back',
+		category: 'confirmation',
+		mutation: true,
+		executionTime: 'instant',
+		input: oneInput,
+		jsonSchema: oneJson,
+		async handler(input, context) {
+			const row = await own(input.notification, context);
+			if (!('confirmation' in row)) return row;
+			const person = row.person;
+			deps.noteInbox(context);
+			return helpers.serial(person, async () => {
+				const stored = (await helpers.rowsOf(person)).find((each) => each.id === row.id) ?? row;
+				const state = stateNow(stored.confirmation, kit.callNow(context));
+				// One that ended, or is running, answers where it stands (improvement 15): nothing changes.
+				if (state !== 'pending' || stored.claim !== undefined) {
+					return kit.success({
+						state,
+						...(stored.claim !== undefined ? { running: true } : {}),
+					});
+				}
+				// Withdrawn before the person acted on it is not news (R3): marked read.
+				await helpers.putBack(
+					{
+						...stored,
+						confirmation: { ...stored.confirmation, state: 'withdrawn' },
+						...(stored.readAt === undefined ? { readAt: kit.callNow(context) } : {}),
+					},
+					context
+				);
+				await helpers.observed(context, 'withdrawn', stored);
+				return kit.success({ state: 'withdrawn' as const });
+			});
+		},
+	});
+
+	return [get as unknown as ZodCommandDefinition, withdrawOne as unknown as ZodCommandDefinition];
+}
+
+export interface PromptSettleHelpers {
+	slots: Map<string, SlotRecord>;
+	writeDecline(decline: never, context: CommandContext): Promise<void>;
+	settleRow(
+		ended: {
+			id: string;
+			person: string;
+			command: string;
+			state: 'confirmed' | 'declined';
+			result?: unknown;
+		},
+		context: CommandContext
+	): Promise<CommandResult | undefined>;
+	slotBusy(): CommandResult<never>;
+	closedPrompt(id: string): CommandResult<never>;
+	fail(
+		code: LoamKernelErrorCode,
+		message: string,
+		suggestion: string,
+		extra?: { details?: Record<string, unknown>; retryable?: boolean }
+	): CommandResult<never>;
+}
+
+/** Build the boot-only `prompt-settle` command (7.1, 7.2). */
+export function createPromptSettleCommand(
+	deps: ConfirmationDeps,
+	helpers: PromptSettleHelpers
+): ZodCommandDefinition {
+	const { kit, overlays } = deps;
+	const { z } = kit;
+	const settleInput = settleInputOf(z);
+	return kit.define<typeof settleInput, { overlay?: OverlayRefV1 }>({
+		name: 'prompt-settle',
+		description:
+			"The shell's own prompts in the slot: close the palette's input prompt, open a confirmation, keep a decline (7.1, 7.2). Boot's alone",
+		category: 'prompt',
+		mutation: true,
+		executionTime: 'instant',
+		input: settleInput,
+		jsonSchema: { type: 'object', additionalProperties: true } as JsonSchema,
+		async handler(input, context) {
+			const { open } = input;
+			// The whole input checked before anything is written (sixth round): a decline and a settle each stand alone.
+			if (
+				(input.decline && (input.settle || input.open || input.close !== undefined)) ||
+				(input.settle && (input.open || input.close !== undefined))
+			) {
+				return helpers.fail(
+					'VALIDATION_ERROR',
+					'decline and settle are each a whole prompt-settle of its own',
+					'None: only the kernel settles one'
+				);
+			}
+			if (
+				input.close !== undefined &&
+				overlays.get(input.close) &&
+				overlays.forOf(input.close)?.kind !== 'input'
+			) {
+				return helpers.fail(
+					'VALIDATION_ERROR',
+					'close names the palette input prompt a fill answered or replaced',
+					'None: only the kernel closes one'
+				);
+			}
+			if (input.decline) await helpers.writeDecline(input.decline as never, context);
+			if (input.settle) {
+				const settled = await helpers.settleRow(input.settle, context);
+				if (settled) return settled as CommandResult<never>;
+			}
+			// Checked and reserved in one step, with no await between (blocker 7): the slot is free once the prompt this
+			// replaces closes, or nothing opens.
+			const held = overlays.modalOpen();
+			// The prompt a confirmation replaces must still be open (third round, D): one the person closed meanwhile ends it.
+			if (
+				open &&
+				input.reason === 'replaced' &&
+				input.close !== undefined &&
+				held?.overlayId !== input.close
+			)
+				return overlays.get(input.close) ? helpers.slotBusy() : helpers.closedPrompt(input.close);
+			if (open && held && held.overlayId !== input.close) {
+				return helpers.fail(
+					'OVERLAY_MODAL_BUSY',
+					'A modal or a prompt is already open, so the shell cannot ask to confirm this',
+					'Answer or close it, then call again',
+					{ retryable: true }
+				);
+			}
+			// Boot closes the palette's input prompt alone: a confirmation is answered by the person (fifth round, 4).
+			if (
+				input.close !== undefined &&
+				overlays.get(input.close) &&
+				overlays.forOf(input.close)?.kind !== 'input'
+			) {
+				return helpers.fail(
+					'VALIDATION_ERROR',
+					'close names the palette input prompt a fill answered or replaced',
+					'None: only the kernel closes one'
+				);
+			}
+			if (input.close !== undefined && overlays.get(input.close)) {
+				overlays.close(
+					input.close,
+					input.reason === 'replaced' ? 'cancel' : 'confirm',
+					input.reason ?? 'user'
+				);
+			}
+			if (!open) return kit.success({});
+			const prompt: PromptInputV1 = {
+				title: open.header,
+				body: open.prompt,
+				confirmLabel: 'Confirm',
+				cancelLabel: 'Decline',
+				...(open.danger ? { danger: true } : {}),
+			};
+			const overlay = overlays.open({ kind: 'shell', id: 'shell' }, 'prompt', prompt, {
+				for: {
+					command: open.command,
+					...(open.caller !== undefined ? { caller: open.caller } : {}),
+					kind: 'confirmation',
+					...(open.scope !== undefined ? { scope: open.scope } : {}),
+					input: open.input,
+					...(open.preview ? { preview: open.preview as ConfirmationPreviewV1 } : {}),
+				},
+			});
+			const record: SlotRecord = {
+				overlayId: overlay.overlayId,
+				key: open.key,
+				command: open.command,
+			};
+			helpers.slots.set(open.id, record);
+			const closing = overlays.whenClosed(overlay.overlayId);
+			void closing?.settled.then(async (closed) => {
+				record.answer = {
+					result: closed.result,
+					reason: closed.reason,
+					byPerson: await closing.byPerson,
+				};
+			});
+			return kit.success({ overlay });
+		},
+	}) as unknown as ZodCommandDefinition;
+}

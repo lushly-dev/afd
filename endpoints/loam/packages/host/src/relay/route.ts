@@ -71,6 +71,8 @@ export interface RelayOptions {
 	/** The deployment's workspace. */
 	workspace: string;
 	limits: ServerLimitsV1;
+	/** Live workspace `loam.limits.messageBytes` bound (phase 5, 10.1.8); enforces `min(request_body_bytes, messageBytes)`. */
+	messageBytes?: () => number;
 	instances: readonly RelayInstance[];
 	/** The session's person, from the provider with no cookie cache (8.1 step 3). */
 	session(incoming: IncomingMessage): Promise<SessionRead>;
@@ -619,8 +621,15 @@ export function createRelay(options: RelayOptions): Relay {
 				}
 				return;
 			}
-			// Step 5: one message, within the body limit.
-			const body = await readBody(incoming, limits.request_body_bytes);
+			// Step 5: one message, within the tighter of `limits.request_body_bytes` and workspace `loam.limits.messageBytes` (10.1.8).
+			const configuredMessageBytes = options.messageBytes?.();
+			const maxBodyBytes =
+				typeof configuredMessageBytes === 'number' &&
+				Number.isFinite(configuredMessageBytes) &&
+				configuredMessageBytes > 0
+					? Math.min(limits.request_body_bytes, configuredMessageBytes)
+					: limits.request_body_bytes;
+			const body = await readBody(incoming, maxBodyBytes);
 			if (body === undefined)
 				return refuse(refusal('REQUEST_TOO_LARGE', 'The message is over the body limit'));
 			const message = parseMessage(body, { depth: DISCOVERY_LIMITS.depth, workspace });
