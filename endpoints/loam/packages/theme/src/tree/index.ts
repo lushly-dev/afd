@@ -7,8 +7,10 @@
  *   │   └── loam/light/compact      compact density (custom)
  *   ├── loam/dark (theme)           color and shadow overrides
  *   │   └── loam/dark/compact
- *   └── loam/high-contrast (theme)  7:1 text, 3:1 non-text, 3px focus, borders for shadows
- *       └── loam/high-contrast/compact
+ *   ├── loam/high-contrast (theme)  7:1 text, 3:1 non-text, 3px focus, borders for shadows
+ *   │   └── loam/high-contrast/compact
+ *   └── loam/high-contrast-dark (theme)  high contrast drawn on black, for a dark color scheme
+ *       └── loam/high-contrast-dark/compact
  */
 import { readdir, readFile } from 'node:fs/promises';
 import { type CommandContext, importTreeCommand } from '@lushly-dev/violet-afd/commands';
@@ -23,8 +25,17 @@ import type { ContractType } from './types.js';
 
 export * from './types.js';
 
-export const THEMES = ['light', 'dark', 'high-contrast'] as const;
+export const THEMES = ['light', 'dark', 'high-contrast', 'high-contrast-dark'] as const;
 export type ThemeName = (typeof THEMES)[number];
+
+/**
+ * The themes Loam's own sheet (`loam-theme.css`) writes: the ones its appearance setting can
+ * select. `high-contrast-dark` is in the tree and the component export (#2721), but Loam's
+ * `resolveTheme` never gives it yet, so its blocks would only add bytes to first paint.
+ */
+export const CSS_THEMES: readonly ThemeName[] = THEMES.filter(
+	(theme) => theme !== 'high-contrast-dark'
+);
 
 export const ROOT_NODE = 'loam';
 export const themeNode = (theme: ThemeName): string => `${ROOT_NODE}/${theme}`;

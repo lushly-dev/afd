@@ -6,7 +6,7 @@
  * `default-src 'none'; style-src 'self'` and no scripts, so it cannot load the
  * shared components. It takes their look instead: its one style sheet,
  * endpoints/umbel/src/person/style.css, opens with the `--violet-*` custom
- * properties of the light, dark and high-contrast presets in
+ * properties of the light, dark, high-contrast and high-contrast-dark presets in
  * foundations/fast-af/packages/violet-elements/tokens/violet-theme.export.json,
  * and its hand-written rules below them use nothing else for colour, radius,
  * shadow or type (#1490).
@@ -59,15 +59,17 @@ const indent = (text) =>
  */
 export function generate(theme, used) {
 	const presets = theme?.presets ?? {};
-	for (const name of ['light', 'dark', 'high-contrast']) {
+	for (const name of ['light', 'dark', 'high-contrast', 'high-contrast-dark']) {
 		if (!Array.isArray(presets[name])) throw new Error(`${EXPORT_PATH} has no "${name}" preset`);
 	}
 	const light = new Map(presets.light.map(({ id, value }) => [id, value]));
 	const dark = new Map(presets.dark.map(({ id, value }) => [id, value]));
 	const high = new Map(presets['high-contrast'].map(({ id, value }) => [id, value]));
+	const highDark = new Map(presets['high-contrast-dark'].map(({ id, value }) => [id, value]));
 	for (const [name, map] of [
 		['dark', dark],
 		['high-contrast', high],
+		['high-contrast-dark', highDark],
 	]) {
 		for (const id of map.keys()) {
 			if (!light.has(id))
@@ -87,6 +89,16 @@ export function generate(theme, used) {
 					(dark.has(id) && dark.get(id) !== light.get(id)))
 		)
 		.map((id) => [id, high.get(id) ?? light.get(id)]);
+	// High contrast on dark (#2721) comes last and matches only when both media queries do. It
+	// restates every token it differs from light in, and every token an earlier block set, so
+	// neither the dark nor the high-contrast block shows through.
+	const earlier = new Set([...darkTokens, ...highTokens].map(([id]) => id));
+	const highDarkTokens = [...light.keys()]
+		.filter(
+			(id) =>
+				wanted(id) && ((highDark.get(id) ?? light.get(id)) !== light.get(id) || earlier.has(id))
+		)
+		.map((id) => [id, highDark.get(id) ?? light.get(id)]);
 	return [
 		BEGIN,
 		block(':root', lightTokens, ['color-scheme: light dark;']),
@@ -94,6 +106,8 @@ export function generate(theme, used) {
 		`@media (prefers-color-scheme: dark) {\n${indent(block(':root', darkTokens, ['color-scheme: dark;']))}\n}`,
 		'',
 		`@media (prefers-contrast: more) {\n${indent(block(':root', highTokens, ['color-scheme: light;']))}\n}`,
+		'',
+		`@media (prefers-color-scheme: dark) and (prefers-contrast: more) {\n${indent(block(':root', highDarkTokens, ['color-scheme: dark;']))}\n}`,
 		END,
 	].join('\n');
 }

@@ -7,6 +7,6 @@
 export const VIOLET_THEME_DEFAULT_PRESET = "light";
 
 /** The built-in default set's presets. */
-export const violetThemePresets = ["light", "dark", "high-contrast"] as const;
+export const violetThemePresets = ["light", "dark", "high-contrast", "high-contrast-dark"] as const;
 
 export type VioletBuiltInThemePreset = (typeof violetThemePresets)[number];

@@ -32,6 +32,7 @@ export const CONTRAST_FLOORS: Record<ThemeName, Record<PairKind, number>> = {
 	light: { text: 4.5, 'non-text': 3 },
 	dark: { text: 4.5, 'non-text': 3 },
 	'high-contrast': { text: 7, 'non-text': 3 },
+	'high-contrast-dark': { text: 7, 'non-text': 3 },
 };
 
 const SURFACES = ['page', 'card', 'subtle', 'floating', 'selected'].map(
@@ -58,7 +59,7 @@ const action = (name: string) => [
 
 const STATES = ['success', 'warning', 'danger'] as const;
 const FIELD_BACKGROUNDS = ['color.field.background', 'color.field.background.readonly'];
-const HIGH_CONTRAST = ['high-contrast'] as const;
+const HIGH_CONTRAST = ['high-contrast', 'high-contrast-dark'] as const;
 
 /** The surfaces a field sits on: its pairs are measured over each. */
 export const FIELD_SURFACES: readonly string[] = [

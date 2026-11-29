@@ -9,12 +9,12 @@ import {
 	buildLoamTree,
 	type ContractKind,
 	type ContractType,
+	CSS_THEMES,
 	compactNode,
 	contractTypeOf,
 	isPrimitive,
 	NODE_IDS,
 	ROOT_NODE,
-	THEMES,
 	type TreeFile,
 	themeNode,
 } from './tree/index.js';
@@ -142,10 +142,10 @@ export function renderCss(resolved: ResolvedTree): string {
 	const light = themeNode('light');
 	const blocks = [
 		block(`:root,\n${themeSelector('light')}`, node(resolved, light)),
-		...THEMES.filter((theme) => theme !== 'light').map((theme) =>
+		...CSS_THEMES.filter((theme) => theme !== 'light').map((theme) =>
 			block(themeSelector(theme), diff(resolved, themeNode(theme), light))
 		),
-		...THEMES.map((theme) =>
+		...CSS_THEMES.map((theme) =>
 			block(
 				`${themeSelector(theme)}[data-loam-density="compact"]`,
 				diff(resolved, compactNode(theme), themeNode(theme))

@@ -29,7 +29,7 @@ export type VioletRegistryToken = {
   id: string;
   /** The light value, which is also every component's literal fallback. */
   value: VioletTokenValue;
-  /** The value in each preset of the export: light, dark and high-contrast. */
+  /** The value in each preset of the export: light, dark, high-contrast and high-contrast-dark. */
   presets: Record<string, string>;
   metadata: TokenMetadata;
 };

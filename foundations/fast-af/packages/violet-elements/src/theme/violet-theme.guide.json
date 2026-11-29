@@ -1,10 +1,10 @@
 {
   "tag": "violet-theme",
-  "summary": "Scope element that applies a Violet theme preset (light, dark, high-contrast) to its subtree, such as a dark panel in a light page.",
+  "summary": "Scope element that applies a Violet theme preset (light, dark, high-contrast, high-contrast-dark) to its subtree, such as a dark panel in a light page.",
   "usage": [
     {
       "id": "theme.preset",
-      "text": "preset is light, dark or high-contrast; any other or missing value falls back to light. Changing the attribute restyles the subtree at once.",
+      "text": "preset is light, dark, high-contrast or high-contrast-dark; any other or missing value falls back to light. Changing the attribute restyles the subtree at once.",
       "members": ["preset"]
     },
     {
@@ -27,7 +27,7 @@
     },
     {
       "id": "theme.contrast",
-      "text": "high-contrast is a black-on-white preset you choose; nothing follows the OS contrast or color-scheme setting, and it sets no color-scheme, so native controls stay light under dark.",
+      "text": "high-contrast is a black-on-white preset you choose, and high-contrast-dark its white-on-black counterpart; nothing follows the OS contrast or color-scheme setting, and it sets no color-scheme, so native controls stay light under dark.",
       "members": ["preset"]
     }
   ]

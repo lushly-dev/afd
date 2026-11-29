@@ -1,0 +1,202 @@
+{
+  "$extensions": {
+    "dev.lushly.violet": {
+      "node": "loam/high-contrast-dark",
+      "parent": "loam",
+      "type": "theme"
+    }
+  },
+  "color": {
+    "accent": {
+      "background": {
+        "$value": "{ref.color.black}"
+      },
+      "text": {
+        "$value": "{ref.color.contrast.dark.blue}"
+      }
+    },
+    "action": {
+      "danger": {
+        "background": {
+          "$value": "{ref.color.contrast.dark.red}"
+        },
+        "hover": {
+          "$value": "{ref.color.contrast.dark.red.hover}"
+        },
+        "pressed": {
+          "$value": "{ref.color.contrast.dark.red.pressed}"
+        },
+        "text": {
+          "$value": "{ref.color.black}"
+        }
+      },
+      "primary": {
+        "background": {
+          "$value": "{ref.color.white}"
+        },
+        "hover": {
+          "$value": "{ref.color.grey.200}"
+        },
+        "pressed": {
+          "$value": "{ref.color.grey.300}"
+        },
+        "text": {
+          "$value": "{ref.color.black}"
+        }
+      },
+      "secondary": {
+        "background": {
+          "$value": "{ref.color.black}"
+        },
+        "border": {
+          "$value": "{ref.color.white}"
+        },
+        "hover": {
+          "$value": "{ref.color.grey.925}"
+        },
+        "pressed": {
+          "$value": "{ref.color.grey.800}"
+        },
+        "text": {
+          "$value": "{ref.color.white}"
+        }
+      }
+    },
+    "border": {
+      "strong": {
+        "$value": "{ref.color.white}"
+      },
+      "subtle": {
+        "$value": "{ref.color.grey.350}"
+      }
+    },
+    "control": {
+      "selected": {
+        "background": {
+          "$value": "{ref.color.grey.900}"
+        },
+        "border": {
+          "$value": "{ref.color.white}"
+        },
+        "foreground": {
+          "$value": "{ref.color.white}"
+        }
+      }
+    },
+    "field": {
+      "background": {
+        "$value": "{ref.color.black}"
+      },
+      "background.readonly": {
+        "$value": "{ref.color.grey.925}"
+      },
+      "border": {
+        "$value": "{color.border.subtle}"
+      },
+      "border.hover": {
+        "$value": "{color.border.strong}"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "{ref.color.white}"
+      }
+    },
+    "state": {
+      "danger": {
+        "background": {
+          "$value": "{ref.color.black}"
+        },
+        "border": {
+          "$value": "{ref.color.contrast.dark.red}"
+        },
+        "foreground": {
+          "$value": "{ref.color.contrast.dark.red}"
+        },
+        "text": {
+          "$value": "{ref.color.contrast.dark.red}"
+        }
+      },
+      "success": {
+        "background": {
+          "$value": "{ref.color.black}"
+        },
+        "border": {
+          "$value": "{ref.color.contrast.dark.green}"
+        },
+        "foreground": {
+          "$value": "{ref.color.contrast.dark.green}"
+        },
+        "text": {
+          "$value": "{ref.color.contrast.dark.green}"
+        }
+      },
+      "warning": {
+        "background": {
+          "$value": "{ref.color.black}"
+        },
+        "border": {
+          "$value": "{ref.color.contrast.dark.amber}"
+        },
+        "text": {
+          "$value": "{ref.color.contrast.dark.amber}"
+        }
+      }
+    },
+    "surface": {
+      "card": {
+        "$value": "{ref.color.black}"
+      },
+      "floating": {
+        "$value": "{ref.color.black}"
+      },
+      "highlight": {
+        "$value": "{ref.color.grey.900}"
+      },
+      "page": {
+        "$value": "{ref.color.black}"
+      },
+      "pressed": {
+        "$value": "{ref.color.grey.925}"
+      },
+      "selected": {
+        "$value": "{ref.color.grey.900}"
+      },
+      "subtle": {
+        "$value": "{ref.color.grey.950}"
+      }
+    },
+    "text": {
+      "muted": {
+        "$value": "{ref.color.grey.200}"
+      },
+      "primary": {
+        "$value": "{ref.color.white}"
+      },
+      "secondary": {
+        "$value": "{ref.color.grey.100}"
+      }
+    }
+  },
+  "shadow": {
+    "card": {
+      "$value": "0 0 0 1px #ffffff"
+    },
+    "control": {
+      "$value": "0 0 0 1px #ffffff"
+    },
+    "floating": {
+      "$value": "0 0 0 2px #ffffff"
+    },
+    "well": {
+      "$value": "inset 0 0 0 0 #ffffff"
+    }
+  },
+  "shell": {
+    "size": {
+      "focus": {
+        "$value": "3px"
+      }
+    }
+  }
+}

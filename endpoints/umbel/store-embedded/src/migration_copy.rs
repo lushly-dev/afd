@@ -7,61 +7,15 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 use umbel_store::StoreError;
+use umbel_store::migration_copy;
 
-/// The suffix of a copy taken before a migration: `<file>.v<version>.pre-migration`.
-pub const PRE_MIGRATION_SUFFIX: &str = ".pre-migration";
+pub use umbel_store::migration_copy::{PRE_MIGRATION_SUFFIX, pre_migration_path};
 
-/// Where the first copy of `path` at schema version `from` goes: `<file>.v<from>.pre-migration`,
-/// beside it. A later copy from the same version goes to `<file>.v<from>.<n>.pre-migration`.
-#[must_use]
-pub fn pre_migration_path(path: &Path, from: u32) -> PathBuf {
-    numbered(path, from, 1)
-}
-
-fn numbered(path: &Path, from: u32, n: u32) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    if n == 1 {
-        name.push(format!(".v{from}{PRE_MIGRATION_SUFFIX}"));
-    } else {
-        name.push(format!(".v{from}.{n}{PRE_MIGRATION_SUFFIX}"));
-    }
-    path.with_file_name(name)
-}
-
-/// Copy the database at `path` to `dest`, which must not exist, with `VACUUM INTO` on a
-/// read-only connection of its own: one consistent snapshot of what is committed, mode 0600. The
-/// copy is written to `<dest>.partial`, synced, then linked to `dest`, so `dest` exists only
-/// whole: a copy cut short by a crash is left as `.partial`, which the next copy replaces.
-///
-/// # Errors
-/// `Io` when the copy cannot be written, or `dest` exists.
-pub fn copy_database(path: &Path, dest: &Path) -> Result<(), StoreError> {
-    let io = |e: &dyn std::fmt::Display| {
-        StoreError::Io(format!(
-            "copying {} to {}: {e}",
-            path.display(),
-            dest.display()
-        ))
-    };
-    let mut partial = dest.as_os_str().to_os_string();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    match std::fs::remove_file(&partial) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io(&e)),
-    }
-    // `VACUUM INTO` writes into a file that does not exist or is empty: create it private first,
-    // so the copy never has a wider mode than the store.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(&partial).map(drop).map_err(|e| io(&e))?;
-    let copied = Connection::open_with_flags(
+/// Snapshot the database at `path` into `partial` (empty, made private by
+/// [`migration_copy::write_whole`]) with `VACUUM INTO` on a read-only connection of its own: one
+/// consistent snapshot of what is committed. The host's shared stores take theirs the same way.
+fn vacuum_into(path: &Path, partial: &Path) -> std::io::Result<()> {
+    Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -71,44 +25,36 @@ pub fn copy_database(path: &Path, dest: &Path) -> Result<(), StoreError> {
         conn.execute("VACUUM INTO ?1", [partial.to_string_lossy().as_ref()])
             .map(drop)
     })
-    .map_err(|e| io(&e))
-    .and_then(|()| {
-        // Opened to write: Windows refuses to flush a handle opened only to read.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&partial)
-            .and_then(|file| file.sync_all())
-            .map_err(|e| io(&e))
-    })
-    // A link, not a rename: it refuses to replace a `dest` that exists.
-    .and_then(|()| std::fs::hard_link(&partial, dest).map_err(|e| io(&e)));
-    let _ = std::fs::remove_file(&partial);
-    copied
+    .map_err(std::io::Error::other)
 }
 
-/// Copy the database at `path`, at schema version `from`, beside it with [`copy_database`], to
-/// [`pre_migration_path`] or, when a copy from that version is already there (an earlier
-/// upgrade, or an attempt that rolled back), to the next free `<file>.v<from>.<n>.pre-migration`:
-/// no copy is ever reused or replaced, so each one is the store its own migration started from.
-/// Call it while another connection holds the write lock the migration runs under
-/// (`BEGIN IMMEDIATE`, not yet written): this read then sees exactly the store the migration
-/// starts from. Answers the copy's path.
+/// Copy the database at `path` to `dest`, which must not exist, with `VACUUM INTO` on a
+/// read-only connection of its own: one consistent snapshot of what is committed, mode 0600,
+/// written whole by [`migration_copy::write_whole`] (a copy cut short by a crash is left as
+/// `<dest>.partial`, which the next copy replaces).
+///
+/// # Errors
+/// `Io` when the copy cannot be written, or `dest` exists.
+pub fn copy_database(path: &Path, dest: &Path) -> Result<(), StoreError> {
+    migration_copy::write_whole(dest, |partial| vacuum_into(path, partial)).map_err(|e| {
+        StoreError::Io(format!(
+            "copying {} to {}: {e}",
+            path.display(),
+            dest.display()
+        ))
+    })
+}
+
+/// Copy the database at `path`, at schema version `from`, beside it before it is migrated:
+/// [`migration_copy::copy_before_migration`] with a `VACUUM INTO` snapshot. Call it while another
+/// connection holds the write lock the migration runs under (`BEGIN IMMEDIATE`, not yet
+/// written). Answers the copy's path.
 ///
 /// # Errors
 /// `Io` when the copy cannot be written. The caller must not migrate then.
 pub fn copy_before_migration(path: &Path, from: u32) -> Result<PathBuf, StoreError> {
-    let fail = |error: &dyn std::fmt::Display| {
-        StoreError::Io(format!(
-            "the copy before migrating {} from version {from}: {error}",
-            path.display()
-        ))
-    };
-    let copy = (1..=1000)
-        .map(|n| numbered(path, from, n))
-        .find(|candidate| !candidate.exists())
-        .ok_or_else(|| fail(&"a thousand copies from this version are already there"))?;
-    copy_database(path, &copy).map_err(|error| fail(&error))?;
-    Ok(copy)
+    migration_copy::copy_before_migration(path, from, |partial| vacuum_into(path, partial))
+        .map_err(|e| StoreError::Io(e.to_string()))
 }
 
 #[cfg(test)]

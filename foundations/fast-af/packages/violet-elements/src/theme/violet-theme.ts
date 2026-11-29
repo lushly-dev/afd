@@ -38,7 +38,7 @@ const template = html<VioletTheme>`
 export class VioletTheme extends FASTElement {
   /**
    * Selects which preset of the installed Violet theme set this scoped host exposes. Any name the
-   * set has works; the built-in set has light, dark and high-contrast.
+   * set has works; the built-in set has light, dark, high-contrast and high-contrast-dark.
    */
   @attr
   declare public preset: VioletThemePreset;

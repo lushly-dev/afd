@@ -15,7 +15,7 @@
 			{
 				"basis": "authored",
 				"id": "theme.contrast",
-				"text": "high-contrast is a black-on-white preset you choose; nothing follows the OS contrast or color-scheme setting, and it sets no color-scheme, so native controls stay light under dark."
+				"text": "high-contrast is a black-on-white preset you choose, and high-contrast-dark its white-on-black counterpart; nothing follows the OS contrast or color-scheme setting, and it sets no color-scheme, so native controls stay light under dark."
 			}
 		]
 	},
@@ -23,7 +23,7 @@
 		"attributes": [
 			{
 				"basis": "observed",
-				"description": "Selects which preset of the installed Violet theme set this scoped host exposes. Any name the set has works; the built-in set has light, dark and high-contrast.",
+				"description": "Selects which preset of the installed Violet theme set this scoped host exposes. Any name the set has works; the built-in set has light, dark, high-contrast and high-contrast-dark.",
 				"name": "preset",
 				"property": "preset",
 				"rules": [
@@ -67,13 +67,13 @@
 		"taxonomy.preset"
 	],
 	"status": "stable",
-	"summary": "Scope element that applies a Violet theme preset (light, dark, high-contrast) to its subtree, such as a dark panel in a light page.",
+	"summary": "Scope element that applies a Violet theme preset (light, dark, high-contrast, high-contrast-dark) to its subtree, such as a dark panel in a light page.",
 	"tag": "violet-theme",
 	"usage": [
 		{
 			"basis": "authored",
 			"id": "theme.preset",
-			"text": "preset is light, dark or high-contrast; any other or missing value falls back to light. Changing the attribute restyles the subtree at once."
+			"text": "preset is light, dark, high-contrast or high-contrast-dark; any other or missing value falls back to light. Changing the attribute restyles the subtree at once."
 		},
 		{
 			"basis": "authored",

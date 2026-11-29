@@ -215,7 +215,7 @@ describe("violet runtime theme", () => {
   });
 
   it("derives the built-in exports from the built-in set", () => {
-    expect(violetThemePresets).toEqual(["light", "dark", "high-contrast"]);
+    expect(violetThemePresets).toEqual(["light", "dark", "high-contrast", "high-contrast-dark"]);
     expect(violetThemeBuiltInSet.defaultPreset).toBe(VIOLET_THEME_DEFAULT_PRESET);
     expect(builtInAccentBackground).toMatch(/^#[0-9a-f]{6}$/);
     expect(violetThemeCssText).toBe(createVioletThemeCss(violetThemeBuiltInSet));
@@ -414,7 +414,12 @@ describe("a product's replacement theme set", () => {
     resetVioletThemeSet();
 
     expect(sheetText(sheet)).toBe(parsed(violetThemeCssText));
-    expect(getVioletThemePresets()).toEqual(["light", "dark", "high-contrast"]);
+    expect(getVioletThemePresets()).toEqual([
+      "light",
+      "dark",
+      "high-contrast",
+      "high-contrast-dark",
+    ]);
   });
 
   it("refuses an unsound set before installing anything", () => {
@@ -439,7 +444,12 @@ describe("a product's replacement theme set", () => {
     ]);
     expect(() => installVioletThemeSet(unsound)).toThrow(TypeError);
     expect(runtimeSheets()).toEqual([]);
-    expect(getVioletThemePresets()).toEqual(["light", "dark", "high-contrast"]);
+    expect(getVioletThemePresets()).toEqual([
+      "light",
+      "dark",
+      "high-contrast",
+      "high-contrast-dark",
+    ]);
     // An open bracket or quote would swallow the rest of the stylesheet, so each is refused.
     for (const value of ["rgb(0 0 0", "var(--x", '"Inter', "'Segoe UI", "attr(x]", "a)b", "[x"]) {
       expect(
@@ -504,7 +514,12 @@ describe("the runtime sheet's targets", () => {
 
     // A set refused for its target is not installed either.
     expect(() => installVioletThemeSet(productSet, created)).toThrow(noWindow);
-    expect(getVioletThemePresets()).toEqual(["light", "dark", "high-contrast"]);
+    expect(getVioletThemePresets()).toEqual([
+      "light",
+      "dark",
+      "high-contrast",
+      "high-contrast-dark",
+    ]);
     expect(runtimeSheets()).toEqual([]);
   });
 

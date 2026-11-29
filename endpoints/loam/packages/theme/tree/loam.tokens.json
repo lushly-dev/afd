@@ -407,6 +407,32 @@
             "$type": "color",
             "$value": "#004A80"
           },
+          "dark": {
+            "amber": {
+              "$type": "color",
+              "$value": "#FFC25C"
+            },
+            "blue": {
+              "$type": "color",
+              "$value": "#8FC8FF"
+            },
+            "green": {
+              "$type": "color",
+              "$value": "#5FD38A"
+            },
+            "red": {
+              "$type": "color",
+              "$value": "#FF8A80"
+            },
+            "red.hover": {
+              "$type": "color",
+              "$value": "#FFA399"
+            },
+            "red.pressed": {
+              "$type": "color",
+              "$value": "#FFBDB5"
+            }
+          },
           "green": {
             "$type": "color",
             "$value": "#0B5A1E"
@@ -447,6 +473,14 @@
             "$type": "color",
             "$value": "#CCCCCC"
           },
+          "300": {
+            "$type": "color",
+            "$value": "#B3B3B3"
+          },
+          "350": {
+            "$type": "color",
+            "$value": "#A6A6A6"
+          },
           "650": {
             "$type": "color",
             "$value": "#595959"
@@ -466,6 +500,14 @@
           "900": {
             "$type": "color",
             "$value": "#1F1F1F"
+          },
+          "925": {
+            "$type": "color",
+            "$value": "#1A1A1A"
+          },
+          "950": {
+            "$type": "color",
+            "$value": "#0D0D0D"
           }
         },
         "ink": {
