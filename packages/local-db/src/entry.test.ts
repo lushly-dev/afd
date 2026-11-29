@@ -1,7 +1,7 @@
 /**
  * @fileoverview The package's entries bundle for the browser.
  *
- * The root, `/indexeddb` and `/testing` entries must not reach any Node.js builtin, so a
+ * The root, `/indexeddb`, `/support` and `/testing` entries must not reach any Node.js builtin, so a
  * browser app (and a Vitest browser-mode suite) can import them. The root entry must not load
  * the IndexedDB or SQLite adapters or the contract suite, and no other entry reaches `/sqlite`,
  * which is for Node.js 22.13 or later.
@@ -60,6 +60,7 @@ describe('entries', () => {
 	it.each([
 		['.', 'index.ts'],
 		['./indexeddb', 'indexeddb-adapter.ts'],
+		['./support', 'support.ts'],
 		['./testing', 'testing.ts'],
 	])(
 		'%s is exported and bundles for the browser with no Node.js builtin',
@@ -80,11 +81,36 @@ describe('entries', () => {
 		).toEqual([]);
 	});
 
+	it('P6-E7: ./support exports the shared rules and loads no adapter or the contract suite', async () => {
+		const support = await import('./support.js');
+		expect(Object.keys(support).sort()).toEqual(
+			[
+				'UPSERT_TABLES',
+				'asRow',
+				'assertValidName',
+				'jsonCopy',
+				'parseBatchPath',
+				'queryRows',
+				'recordId',
+				'requireId',
+				'rolledBack',
+			].sort()
+		);
+		const inputs = await browserInputs('support.ts');
+		expect(
+			inputs.filter((input) =>
+				/src\/(indexeddb-adapter|sqlite-adapter|memory-adapter|http-adapter|testing)\.ts$/.test(
+					input
+				)
+			)
+		).toEqual([]);
+	});
+
 	it('P6-E7: ./sqlite is exported on its own, and no other entry reaches it', async () => {
 		const exports = packageJson.exports as Record<string, { import: string }>;
 		expect(exports['./sqlite']?.import).toBe('./dist/sqlite-adapter.js');
 		expect(await browserInputs('sqlite-adapter.ts')).toContain('src/sqlite-adapter.ts');
-		for (const file of ['index.ts', 'indexeddb-adapter.ts', 'testing.ts'])
+		for (const file of ['index.ts', 'indexeddb-adapter.ts', 'support.ts', 'testing.ts'])
 			expect(
 				(await browserInputs(file)).filter((input) => input.endsWith('src/sqlite-adapter.ts')),
 				file
