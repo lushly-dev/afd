@@ -726,12 +726,15 @@ plain-text form prints a grouped summary across worktrees and lists incomplete s
 
 Tiers: 0 tool caches and aged folders; 1 build output in an idle worktree; 2 a finished
 worktree; 3 report only (missing worktrees, orphan folders). Worktrees under T3 Code's worktree
-folders are marked `managed_by: "t3-code"` (T3 Code's storage cleanup removes them), and
-Botcore Factory's lane slots (`<repository>.factory-slots/`) `managed_by: "factory"`; tier 2
-never removes either. Each repository's `idle_worktrees` counts linked worktrees idle
-`strip_after_days` or longer (kept ones and Factory's slots aside; `complete` is false when time
-ran out first); past the machine's `idle_worktree_limit` (20; 0 turns it off) it gets a
-`warning`, also listed in `warnings`. A repository whose `[disk]` cannot be read is not counted.
+folders that one of its threads records (its store, `statev2.sqlite` beside its settings) are
+marked `managed_by: "t3-code"` (T3 Code's storage cleanup removes them); one added there by hand
+is not. While the threads cannot be read or none names a worktree (`t3_code_threads_read:
+false`) every worktree under those folders counts as T3 Code's. Botcore Factory's lane slots
+(`<repository>.factory-slots/`) are `managed_by: "factory"`; tier 2 never removes either. Each
+repository's `idle_worktrees` counts linked worktrees idle `strip_after_days` or longer (kept
+ones and Factory's slots aside; `complete` is false when time ran out first); past the machine's
+`idle_worktree_limit` (20; 0 turns it off) it gets a `warning`, also listed in `warnings`. A
+repository whose `[disk]` cannot be read is not counted.
 
 ## disk_reclaim(tier=1, apply=False, repo=None, pressure=False, include_restorable=False)
 A dry run unless `apply=True`. Tier 0 prunes tool caches with their own commands (`uv cache

@@ -79,6 +79,7 @@ from botcore.commands.disk.settings import (
     load_machine_settings,
     state_path,
     t3_worktree_roots,
+    t3_worktrees,
 )
 from botcore.commands.disk.steps import command, doing, run_blocking
 from botcore.config import DiskConfig
@@ -746,7 +747,7 @@ def _t3_owned(target: Path, run: Run, repository: Path) -> str | None:
     roots, read_ok = t3_worktree_roots(run.ctx.settings)
     if not read_ok:
         return "T3 Code's settings cannot be read, so its worktrees are unknown"
-    owner = manager(target, roots, repository)
+    owner = manager(target, roots, repository, t3_worktrees(run.ctx.settings))
     return MANAGERS[owner] if owner else None
 
 
@@ -788,6 +789,13 @@ def _carry_out_removal(action: Action, run: Run) -> None:
     except OSError as exc:
         unpin(main, refs)
         action.outcome, action.detail = "skipped", f"the removal could not be recorded: {exc}"
+        return
+    # T3 Code may have given the worktree to a thread while its commits were pinned.
+    owned = _t3_owned(target, run, _repository(main, run))
+    if owned:
+        unpin(main, refs)
+        finish_record(record_id, "skipped", owned)
+        action.outcome, action.detail = "skipped", owned
         return
     done, problem = remove_worktree(target, main)
     if not done:

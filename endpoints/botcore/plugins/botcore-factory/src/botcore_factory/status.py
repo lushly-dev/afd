@@ -27,7 +27,7 @@ from botcore_factory.intake import Backlog, dispatchable, read_backlog
 from botcore_factory.labels import NEEDS_OWNER
 from botcore_factory.lane_base import counted_ejections
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
-from botcore_factory.world import LANE_HOST_VARIABLE, WorldError
+from botcore_factory.world import LANE_HOST_VARIABLE, Plan, WorldError
 
 CELL_FIELDS = (
     "branch",
@@ -55,18 +55,32 @@ def _cell_view(cell: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
-def can_start(factory: Factory, state: dict[str, Any], ready: list[int]) -> dict[str, Any]:
-    """Whether the foreman may start a cell now: on which plan and issue, or why not."""
+def plans_or_refusal(factory: Factory) -> list[Plan] | Refusal:
+    """The plans, or why they cannot be read: one read a status can share."""
+    try:
+        return read_plans(factory)
+    except Refusal as refusal:
+        return refusal
+
+
+def can_start(
+    factory: Factory,
+    state: dict[str, Any],
+    ready: list[int],
+    read: list[Plan] | Refusal | None = None,
+) -> dict[str, Any]:
+    """Whether the foreman may start a cell now: on which plan and issue, or why not. ``read``
+    is the plans a caller already read (lane-status shares one read with stalePlans)."""
     overrides = state["dials"]
     if state["lane"].get("draining"):
         return {"canStartCell": False, "reason": "The lane is draining to move hosts: no new cells"}
     most = dials.value(overrides, "cells.max")
     if len(holding_seats(state)) >= most:
         return {"canStartCell": False, "reason": f"Every seat is taken (cells.max is {most})"}
-    try:
-        plans = cell_plans(read_plans(factory), overrides)
-    except Refusal as refusal:
-        return {"canStartCell": False, "reason": refusal.message}
+    read = plans_or_refusal(factory) if read is None else read
+    if isinstance(read, Refusal):
+        return {"canStartCell": False, "reason": read.message}
+    plans = cell_plans(read, overrides)
     choice = choose_plan(plans, dials.value(overrides, "plans.ceiling"), factory.world.clock.now())
     if choice.plan is None:
         return {
@@ -96,13 +110,10 @@ def can_start(factory: Factory, state: dict[str, Any], ready: list[int]) -> dict
     }
 
 
-def stale_plan_list(factory: Factory) -> list[dict[str, str]]:
+def stale_plan_list(read: list[Plan] | Refusal) -> list[dict[str, str]]:
     """The plans whose usage cache is out of date; empty when the plans cannot be read, which
     ``reason`` already says."""
-    try:
-        return stale_plans(read_plans(factory))
-    except Refusal:
-        return []
+    return [] if isinstance(read, Refusal) else stale_plans(read)
 
 
 def waiting_on_owner(state: dict[str, Any], backlog: Backlog) -> int:
@@ -130,6 +141,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
     host_id = world.machine.id()
     lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
     lane = state["lane"]
+    plans = plans_or_refusal(factory)  # One read, so stalePlans and canStartCell agree.
     lists = {
         "queue": state["queue"],
         "held": state["held"],
@@ -160,8 +172,8 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
         "waitingOnOwner": waiting_on_owner(state, backlog),
         "dials": dials.values(state["dials"]),
         "diskWarnings": world.machine.disk_warnings(),
-        "stalePlans": stale_plan_list(factory),
-        **can_start(factory, state, dispatchable(backlog)),
+        "stalePlans": stale_plan_list(plans),
+        **can_start(factory, state, dispatchable(backlog), plans),
     }
 
 

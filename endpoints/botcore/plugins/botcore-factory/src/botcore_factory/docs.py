@@ -213,7 +213,8 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   `waitingOnOwner` (owner-decision issues, parked cells and ejected cells at the limit, and
   events that need the owner), `dials`, `diskWarnings[]` (botcore `disk-status` warnings on
   this machine; empty without disk hygiene), `stalePlans[] {id, reason}` (plans whose usage
-  cache is out of date: never assigned), `canStartCell` with `plan` (with its `pace`) and
+  cache is out of date, or whose instance T3 Code's settings no longer list or turn off: never
+  assigned), `canStartCell` with `plan` (with its `pace`) and
   `nextIssue`, or `reason`. `slots.busy` leaves out a validated branch that gave its slot up.
 - `lane_enqueue(worktree, title?, body_file?)` -> `state` (`queued` or `held`), `position`,
   `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held (`queue-full`,

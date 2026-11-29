@@ -380,6 +380,46 @@ def test_a_second_claude_instance_takes_its_provider_from_the_driver(tmp_path):
     assert providers == {"claudeAgent_2:seven_day": "claudeAgent", "older:seven_day": "older"}
 
 
+def test_a_removed_or_disabled_instance_s_cache_is_stale_before_its_reset(tmp_path):
+    """lushly-dev/afd#2991: a cache checked a day ago, its reset days ahead, is stale once T3
+    Code's settings no longer list its instance or turn it off; a built-in instance (named
+    after its driver) needs no entry, and unreadable settings judge no instance."""
+    caches = tmp_path / "caches"
+    caches.mkdir()
+    checked, resets = "2030-01-03T00:00:00Z", "2030-01-07T12:00:00Z"
+    _cache(caches, "claudeAgent", 30, resets, checked, driver="claudeAgent")
+    _cache(caches, "claudeAgent_2", 20, resets, checked, driver="claudeAgent")  # removed
+    _cache(caches, "claudeAgent_3", 20, resets, checked, driver="claudeAgent")  # listed
+    _cache(caches, "codex", 20, resets, checked, driver="codex")  # listed, turned off
+    _cache(caches, "claudeAgent_4", 20, resets, checked)  # removed, and names no driver
+    settings = tmp_path / "userdata" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(
+        json.dumps(
+            {
+                "providerInstances": {
+                    "claudeAgent_3": {"driver": "claudeAgent"},
+                    "codex": {"driver": "codex", "enabled": False},
+                }
+            }
+        )
+    )
+
+    def stale(**kwargs):
+        return {plan.id: plan.stale for plan in T3Plans(FixedClock(), caches, **kwargs).read()}
+
+    plans = stale()  # The settings beside the caches, as in ~/.t3.
+    assert plans["claudeAgent:seven_day"] is None
+    assert plans["claudeAgent_3:seven_day"] is None
+    assert "no longer list instance claudeAgent_2" in plans["claudeAgent_2:seven_day"]
+    assert "turn instance codex off" in plans["codex:seven_day"]
+    assert "no longer list instance claudeAgent_4" in plans["claudeAgent_4:seven_day"]
+
+    settings.write_text("{")
+    assert set(stale().values()) == {None}
+    assert set(stale(settings=tmp_path / "missing.json").values()) == {None}
+
+
 def test_no_plan_windows_is_unreadable(tmp_path):
     with pytest.raises(WorldError, match="No weekly plan windows"):
         T3Plans(FixedClock(), tmp_path).read()

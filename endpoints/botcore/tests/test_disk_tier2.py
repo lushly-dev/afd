@@ -123,6 +123,128 @@ def test_t3_codes_worktrees_are_never_tier_2(
     assert by["done"]["managed_by"] == "t3-code" and by["done"]["tier"] != 2
 
 
+def t3_code_with_threads(
+    repo: dict[str, Path], monkeypatch: pytest.MonkeyPatch, payloads: list[dict | str]
+) -> None:
+    """T3 Code's settings naming the worktrees' folder, with its store beside them holding
+    these thread payloads (a string is stored as it is)."""
+    import sqlite3
+
+    folder = repo["tmp"] / "t3"
+    folder.mkdir()
+    (folder / "settings.json").write_text(
+        json.dumps({"worktreesDirectory": str(repo["done"].parent)})
+    )
+    store = sqlite3.connect(folder / "statev2.sqlite")
+    store.execute(
+        "create table orchestration_v2_projection_threads (thread_id text, payload_json text)"
+    )
+    store.executemany(
+        "insert into orchestration_v2_projection_threads values (?, ?)",
+        [
+            (f"thread-{i}", payload if isinstance(payload, str) else json.dumps(payload))
+            for i, payload in enumerate(payloads)
+        ],
+    )
+    store.commit()
+    store.close()
+    monkeypatch.setenv("BOTCORE_DISK_T3_SETTINGS", str(folder / "settings.json"))
+
+
+def test_a_worktree_no_t3_code_thread_names_is_not_t3_codes(
+    repo: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """lushly-dev/afd#3065: under T3 Code's folder, only the worktrees its threads record are
+    its own; one added there by hand is removed once it has landed."""
+    t3_code_with_threads(
+        repo, monkeypatch, [{"worktreePath": str(repo["squashed"])}, {"worktreePath": None}]
+    )
+    data = run(report.disk_report())
+    assert data["t3_code_threads_read"] is True
+    by = rows(data)
+    assert by["squashed"]["managed_by"] == "t3-code" and by["squashed"]["tier"] != 2
+    assert by["done"]["managed_by"] is None and by["done"]["tier"] == 2
+    assert removed(run(reclaim.disk_reclaim(tier=2, apply=True))) == {"done"}
+    assert repo["squashed"].exists() and not repo["done"].exists()
+
+
+def test_a_thread_that_takes_a_worktree_before_its_removal_stops_it(
+    repo: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """lushly-dev/afd#3065: the removal reads T3 Code's threads again just before it acts."""
+    from botcore.commands.disk.git import path_key
+
+    t3_code_with_threads(repo, monkeypatch, [{"worktreePath": str(repo["open"])}])
+    monkeypatch.setattr(reclaim, "t3_worktrees", lambda settings: {path_key(repo["done"])})
+    data = run(reclaim.disk_reclaim(tier=2, apply=True))
+    outcomes = {
+        Path(a["target"]).name: a["detail"] for a in data["actions"] if a["kind"] == "remove"
+    }
+    assert "T3 Code removes this worktree" in outcomes["done"] and repo["done"].exists()
+    assert "squashed" in removed(data)
+
+
+def test_a_thread_that_takes_a_worktree_while_its_commits_are_pinned_stops_it(
+    repo: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """lushly-dev/afd#3065: ownership is read once more after the pins, just before the
+    removal, and a worktree T3 Code took meanwhile is left with its pins undone."""
+    from botcore.commands.disk.git import path_key
+
+    t3_code_with_threads(repo, monkeypatch, [{"worktreePath": str(repo["open"])}])
+    taken: set[str] = set()
+    monkeypatch.setattr(reclaim, "t3_worktrees", lambda settings: set(taken))
+    real_pin = reclaim.pin_commits
+
+    def pin_then_taken(target, main, head):
+        refs = real_pin(target, main, head)
+        if Path(target).name == "done":
+            taken.add(path_key(repo["done"]))
+        return refs
+
+    monkeypatch.setattr(reclaim, "pin_commits", pin_then_taken)
+    data = run(reclaim.disk_reclaim(tier=2, apply=True))
+    outcomes = {
+        Path(a["target"]).name: (a["outcome"], a["detail"])
+        for a in data["actions"]
+        if a["kind"] == "remove"
+    }
+    assert outcomes["done"][0] == "skipped" and "T3 Code removes" in outcomes["done"][1]
+    assert repo["done"].exists() and "squashed" in removed(data)
+    pins = git(repo["main"], "for-each-ref", "--format=%(refname)", "refs/botcore/removed")
+    assert "done" not in pins
+
+
+@pytest.mark.parametrize(
+    "payloads",
+    [
+        [{"title": "a thread"}],
+        [{"worktreePath": None}],
+        [],
+        [{"worktreePath": "/elsewhere"}, "{not json"],
+        None,
+    ],
+)
+def test_t3_codes_folder_is_all_its_own_when_its_threads_cannot_tell(
+    repo: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    payloads: list[dict | str] | None,
+) -> None:
+    """lushly-dev/afd#3065: no thread naming a worktree (an empty table, a renamed field), a
+    thread that cannot be read, or a store that cannot be read leave every worktree under T3
+    Code's folder its own, as before."""
+    t3_code_with_threads(repo, monkeypatch, payloads or [])
+    if payloads is None:
+        (repo["tmp"] / "t3" / "statev2.sqlite").write_bytes(b"not a database")
+    data = run(report.disk_report())
+    assert data["t3_code_threads_read"] is False
+    assert rows(data)["done"]["managed_by"] == "t3-code" and rows(data)["done"]["tier"] != 2
+    assert not removed(run(reclaim.disk_reclaim(tier=2, apply=True)))
+
+
 def test_a_recent_worktree_is_not_finished(repo: dict[str, Path]) -> None:
     import os
 

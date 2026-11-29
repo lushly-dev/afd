@@ -5,7 +5,7 @@ description: >
   full, a build fails for space, or a worktree, cache or build folder needs removing.
 metadata:
   source: botcore
-  version: 1.3.0
+  version: 1.3.1
   portable: true
 ---
 
@@ -50,8 +50,11 @@ without `--apply` deletes nothing but writes a receipt. `disk-reclaim --apply`, 
 
 - T3 Code removes the worktrees it creates once its storage cleanup rules are on (Settings,
   storage cleanup: when the pull request merged, when the thread was deleted, after it has been
-  settled for some days). The report marks them `managed_by: "t3-code"`; Botcore Factory's lane
-  slots are `managed_by: "factory"`, and Factory removes those itself.
+  settled for some days). The report marks them `managed_by: "t3-code"`: a worktree under T3
+  Code's folder that one of its threads records. One added there by hand is no one's, so tier 2
+  removes it once it has landed; while T3 Code's threads cannot be read or none names a worktree
+  (`t3_code_threads_read: false`), everything under the folder counts as T3 Code's. Botcore
+  Factory's lane slots are `managed_by: "factory"`, and Factory removes those itself.
 - `disk-status` `warnings` (also in `disk-report`) name a repository with more idle worktrees
   than the machine's `idle_worktree_limit`. Tell the owner: the fix is T3 Code's storage
   cleanup rules, or tier 2 for the rest, never removing them by hand.
