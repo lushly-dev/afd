@@ -1,0 +1,481 @@
+/**
+ * The record of what each `pnpm verify` run on this machine planned, ran and passed, on which tree,
+ * so that a local run can stand beside CI's runs as a run of the same checks (the test-effectiveness
+ * plan, docs/features/active/test-effectiveness/). Botcore's gate outcome collector reads it.
+ *
+ * This is not `verify-record.mjs`, the pass pre-push accepts: that is one file per worktree, kept
+ * only for a full pass on a clean commit. This one holds every run that planned a step, passed or
+ * not, clean or not, and is never read by a gate. A run that plans no step (`--list`, or nothing
+ * triggered with `--skip-check`) writes nothing, and so does a push pre-push lets through on the
+ * pass record: neither ran a check.
+ *
+ * Where it lives: `<state>/afd/verify-runs/<owner>/<name>/runs.jsonl`, one file for each repository
+ * on the machine, shared by all its clones and worktrees, so removing a worktree keeps its runs.
+ * `<state>` is `AFD_VERIFY_RUNS_STATE` when set (tests, or a scratch folder), else `%LOCALAPPDATA%`
+ * on Windows, else `$XDG_STATE_HOME`, else `~/.local/state`. `<owner>/<name>` is the GitHub
+ * repository `origin` names, in lower case; a checkout whose `origin` names none writes nothing.
+ *
+ * Its format: UTF-8 JSON lines, each ended by LF, only ever appended (by several runs at once, one
+ * line in one write). A line an interrupted write left unfinished is ended before the next, so it
+ * is one line a reader cannot parse and skips. Every line has `v` (this format's version,
+ * `VERSION`), `kind`, `run` (the run's id, a random UUID of its own) and `at` (when it was written,
+ * ISO 8601 UTC). The kinds:
+ *
+ * - `plan`, written once before the first step: `started`; `runtime` (`node`, `platform`, `arch`:
+ *   what a collector maps a matrix job's leg from, such as ci.yml's Node version; a Python suite's
+ *   interpreter is its uv project's own and is not recorded); `head` (the commit checked out); `base`
+ *   (its merge base with the default base, or null); `default_base` (false when `--base` named
+ *   another); `tree` (the id of the tree verify ran on: the working tree with staged, unstaged and
+ *   untracked files that are not ignored, written into the repository's objects through a
+ *   temporary index, no ref and no change to the real index; null when git could not write it);
+ *   `clean` (no uncommitted change); `scope` (`mode`, and `packages`, those `pnpm check` covers);
+ *   `options` (`all`, `skip_check`, `keep_going`); and `steps`, in the order they run, each
+ *   `{ name, workflow, run, cwd, origin, group }`: `origin` the workflow step it stands in for, as
+ *   `scripts/affected/suites.generated.mjs` names it: `{ job, leg, step }`, the job as the file
+ *   writes it, the job as GitHub names it where it has one leg (null for a matrix job, whose leg
+ *   is read from `runtime` where it can be) and the step, so the check's id is
+ *   `<workflow> / <leg> / <step>`; or null for a check of its own. `group` is the hook group a
+ *   step runs (`check` for `pnpm check`) or null. Several plan steps can share one origin, when
+ *   the generator runs a workflow step's lines one by one: that check ran only where every plan
+ *   step with its origin has a `step` line, and passed only where all of them passed.
+ * - `step`, once a step ends: `index` (into the plan's `steps`), `result` (`passed`, `failed`, or
+ *   `stopped` when a signal ended it), `seconds`, and for a group step `group`: `status` (`read`;
+ *   `no-summary` when its output held no closing summary; `mismatch` when it held more than one)
+ *   and `commands`, each group command as `[name, end, seconds]` (a group that could not start is
+ *   `no-summary`). With the summary read, `end` is
+ *   `passed`, `failed` or `not-run` (the summary does not name it) and `seconds` is the summary's,
+ *   or null where it gives none; without it, every `end` is `unknown` and `seconds` null. A name
+ *   is kept only when `lefthook.yml` gives the group that command, so no text of the log is kept.
+ * - `end`, once the run ends: `status` (`passed`, `failed` or `stopped`), `finished`, `seconds`,
+ *   and `tree_at_end`, the same id taken again: a run whose two ids differ changed under it.
+ *
+ * A plan step with no `step` line did not run, after a failure verify stopped at, or did not
+ * finish, in a run with no `end` line: one that was cut off, or is still going. Nothing else is
+ * kept: no output, no file contents, no environment.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import {
+	closeSync,
+	copyFileSync,
+	existsSync,
+	fstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+
+export const VERSION = 1;
+export const STATE_ENV = 'AFD_VERIFY_RUNS_STATE';
+export const RECORD_FILE = 'runs.jsonl';
+export const STEP_RESULTS = ['passed', 'failed', 'stopped'];
+export const GROUP_STATUS = ['read', 'no-summary', 'mismatch'];
+// What a group step's output is searched for: the end of it, where Lefthook writes its summary
+export const OUTPUT_TAIL_BYTES = 1024 * 1024;
+
+const PART = /^[a-z0-9_][a-z0-9._-]{0,99}$/;
+const COMMAND = /^[A-Za-z0-9][A-Za-z0-9 :_.@+-]{0,99}$/;
+
+// GitHub's remote forms: https://github.com/o/n, ssh://git@github.com/o/n and git@github.com:o/n
+const GITHUB_REMOTE =
+	/^(?:(?:https?|ssh|git):\/\/(?:[^@/\s]+@)?github\.com(?::\d+)?\/|[^@:/\s]+@github\.com:)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i;
+
+/** `owner/name` of a GitHub remote URL, lower case, or null. */
+export function repositoryOf(url) {
+	const match = GITHUB_REMOTE.exec(url?.trim() ?? '');
+	if (!match) return null;
+	const [owner, name] = [match[1].toLowerCase(), match[2].toLowerCase()];
+	return PART.test(owner) && PART.test(name) ? `${owner}/${name}` : null;
+}
+
+/** The folder a repository's runs are kept in on this machine. */
+export function runsFolder(
+	repository,
+	{ env = process.env, platform = process.platform, home = homedir() } = {}
+) {
+	const [owner, name] = repository.split('/');
+	let state = env[STATE_ENV];
+	if (!state)
+		state =
+			platform === 'win32'
+				? (env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'))
+				: (env.XDG_STATE_HOME ?? join(home, '.local', 'state'));
+	return join(state, 'afd', 'verify-runs', owner, name);
+}
+
+const TEMPORARY_INDEX = /\.afd-verify-(\d+)-[0-9a-f-]{36}(?:\.lock)?$/;
+
+function alive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error.code === 'EPERM';
+	}
+}
+
+/** Removes temporary indexes a cut-off run left beside `index`, whose process has ended. */
+export function sweepTemporaryIndexes(index, { isAlive = alive } = {}) {
+	let names = [];
+	try {
+		names = readdirSync(dirname(index));
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		if (!name.startsWith(`${basename(index)}.afd-verify-`)) continue;
+		const match = TEMPORARY_INDEX.exec(name);
+		if (match && !isAlive(Number(match[1]))) rmSync(join(dirname(index), name), { force: true });
+	}
+}
+
+/**
+ * The id of the tree in `root` as it stands, staged, unstaged and untracked files that are not
+ * ignored included: written through a temporary copy of the index, so the real index, the working
+ * tree and every ref are untouched. Null when git cannot write it.
+ *
+ * The copy keeps the index's modification time. Git rereads a file whose time is not older than
+ * the index's, since an edit made in the second the index was written leaves its size and time as
+ * the index has them; a copy made later would make git trust them and miss that edit.
+ */
+export function workingTree(root, { env = process.env } = {}) {
+	const git = (args, extra = {}) =>
+		execFileSync('git', args, {
+			cwd: root,
+			encoding: 'utf8',
+			env: { ...env, ...extra },
+			stdio: ['ignore', 'pipe', 'pipe'],
+		}).trim();
+	let temporary = null;
+	try {
+		const index = git(['rev-parse', '--path-format=absolute', '--git-path', 'index']);
+		sweepTemporaryIndexes(index);
+		temporary = `${index}.afd-verify-${process.pid}-${randomUUID()}`;
+		if (existsSync(index)) {
+			copyFileSync(index, temporary);
+			const { atime, mtime } = statSync(index);
+			utimesSync(temporary, atime, mtime);
+		}
+		git(['add', '--all', '--', ':/'], { GIT_INDEX_FILE: temporary });
+		return git(['write-tree'], { GIT_INDEX_FILE: temporary });
+	} catch {
+		return null;
+	} finally {
+		if (temporary) {
+			rmSync(temporary, { force: true });
+			rmSync(`${temporary}.lock`, { force: true });
+		}
+	}
+}
+
+/** The commands of a Lefthook group in `lefthook.yml`'s text, in order. */
+export function groupCommands(text, group) {
+	const lines = text.replaceAll('\r\n', '\n').split('\n');
+	const start = lines.findIndex((line) => line.replace(/\s+#.*$/, '').trimEnd() === `${group}:`);
+	if (start < 0) return [];
+	const commands = [];
+	let inCommands = false;
+	for (const line of lines.slice(start + 1)) {
+		if (/^\S/.test(line) && !line.startsWith('#')) break; // the next group
+		if (/^ {2}\S/.test(line)) inCommands = /^ {2}commands:\s*(#.*)?$/.test(line);
+		const match = inCommands && /^ {4}([^\s:#][^:]*):\s*(#.*)?$/.exec(line);
+		if (match && COMMAND.test(match[1])) commands.push(match[1]);
+	}
+	return commands;
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: the colour escapes are what this strips.
+const COLOUR = /\x1b\[[0-9;]*[A-Za-z]/g;
+const SUMMARY_START = /^summary: \(done in \d+(?:\.\d+)? seconds\)$/;
+const SUMMARY_LINE =
+	/^(?:(✔️?|🥊)\s+(\S(?:.*\S)?)\s+\((\d+(?:\.\d+)?) seconds\)|(🥊)\s+(\S(?:.*\S)?))$/u;
+
+/**
+ * Each closing summary Lefthook wrote in `output`: `[command, 'passed' | 'failed', seconds | null]`
+ * lines, read as Botcore's gate outcome collector reads them in a CI log (`summary.py`).
+ */
+export function summaries(output) {
+	const found = [];
+	let current = null;
+	for (const raw of output.split(/\r?\n/)) {
+		const line = raw.replace(COLOUR, '').trim();
+		if (SUMMARY_START.test(line)) {
+			current = [];
+			found.push(current);
+			continue;
+		}
+		if (!current) continue;
+		const match = SUMMARY_LINE.exec(line);
+		if (!match) {
+			current = null; // the summary ended
+			continue;
+		}
+		if (match[1])
+			current.push([match[2], match[1] === '🥊' ? 'failed' : 'passed', Number(match[3])]);
+		else current.push([match[5], 'failed', null]);
+	}
+	return found.filter((summary) => summary.length > 0);
+}
+
+/** What a group step's summary says of each of the group's commands, and nothing else. */
+export function readGroup(output, commands) {
+	const found = summaries(output);
+	if (found.length !== 1)
+		return {
+			status: found.length === 0 ? 'no-summary' : 'mismatch',
+			commands: commands.map((name) => [name, 'unknown', null]),
+		};
+	const ended = new Map(found[0].map(([name, end, seconds]) => [name, [end, seconds]]));
+	return {
+		status: 'read',
+		commands: commands.map((name) => {
+			const [end, seconds] = ended.get(name) ?? ['not-run', null];
+			return [name, end, seconds === null ? null : Math.round(seconds * 100) / 100];
+		}),
+	};
+}
+
+/** Keeps the last `limit` bytes of a stream. */
+export function outputTail(limit = OUTPUT_TAIL_BYTES) {
+	let tail = Buffer.alloc(0);
+	return {
+		add(chunk) {
+			tail = Buffer.concat([tail, chunk]);
+			if (tail.length > limit) tail = tail.subarray(tail.length - limit);
+		},
+		text: () => tail.toString('utf8'),
+	};
+}
+
+/** Appends one line, ending first a line an interrupted write left unfinished. */
+export function appendLine(file, line) {
+	const fd = openSync(file, 'a+');
+	try {
+		const { size } = fstatSync(fd);
+		let lead = '';
+		if (size > 0) {
+			const last = Buffer.alloc(1);
+			readSync(fd, last, 0, 1, size - 1);
+			if (last[0] !== 0x0a) lead = '\n';
+		}
+		writeSync(fd, `${lead}${JSON.stringify(line)}\n`);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+/** Every line of a record a reader can parse, in order. */
+export function readLines(file) {
+	if (!existsSync(file)) return [];
+	return readFileSync(file, 'utf8')
+		.split('\n')
+		.flatMap((text) => {
+			try {
+				return text ? [JSON.parse(text)] : [];
+			} catch {
+				return [];
+			}
+		});
+}
+
+/**
+ * A run's record. `folder` null records nothing (`reason` says why). A write that fails is
+ * reported through `warn` once and never fails verify.
+ */
+export function startRun({
+	folder,
+	reason,
+	identity,
+	tree,
+	scope,
+	options,
+	steps,
+	warn = () => {},
+	now = () => Date.now(),
+	id = randomUUID(),
+	runtime = { node: process.version, platform: process.platform, arch: process.arch },
+}) {
+	const started = now();
+	let file = null;
+	let failed = !folder || steps.length === 0;
+	if (!folder) warn(`no run record: ${reason}`);
+	const write = (kind, fields) => {
+		if (failed) return;
+		try {
+			if (!file) {
+				mkdirSync(folder, { recursive: true });
+				file = join(folder, RECORD_FILE);
+			}
+			appendLine(file, { v: VERSION, kind, run: id, at: new Date(now()).toISOString(), ...fields });
+		} catch (error) {
+			failed = true;
+			warn(`could not write the run record in ${folder}: ${error.message}`);
+		}
+	};
+	write('plan', {
+		started: new Date(started).toISOString(),
+		runtime,
+		head: identity.head,
+		base: identity.base,
+		default_base: options.defaultBase,
+		tree,
+		clean: identity.clean,
+		scope,
+		options: { all: options.all, skip_check: options.skipCheck, keep_going: options.keepGoing },
+		steps: steps.map(({ name, workflow, run, cwd, origin, group }) => ({
+			name,
+			workflow,
+			run,
+			cwd: cwd ?? null,
+			origin: origin ?? null,
+			group: group ?? null,
+		})),
+	});
+	return {
+		id,
+		get file() {
+			return failed ? null : file;
+		},
+		step(index, { result, seconds, group }) {
+			write('step', {
+				index,
+				result,
+				seconds: Math.round(seconds * 100) / 100,
+				...(group ? { group } : {}),
+			});
+		},
+		end({ status, treeAtEnd }) {
+			const finished = now();
+			write('end', {
+				status,
+				finished: new Date(finished).toISOString(),
+				seconds: Math.round((finished - started) / 10) / 100,
+				tree_at_end: treeAtEnd,
+			});
+		},
+	};
+}
+
+/** How a run ended, from its step results: a signal wins, then a failure or a step not run. */
+export function runStatus(results, planned) {
+	if (results.some(({ result }) => result === 'stopped')) return 'stopped';
+	if (results.length < planned || results.some(({ result }) => result !== 'passed'))
+		return 'failed';
+	return 'passed';
+}
+
+/**
+ * Runs a command with its output passed straight through, as `stdio: 'inherit'` would, keeping
+ * the tail of its standard output for the hook group's summary. Never rejects: resolves with the
+ * exit `code`, the `signal` that ended it, the kept `output`, and `error` when it could not start.
+ */
+export function spawnTee(
+	command,
+	args,
+	{ cwd, env, shell = false, stdout = process.stdout, stderr = process.stderr } = {}
+) {
+	return new Promise((resolve) => {
+		const tail = outputTail();
+		const child = spawn(command, args, { cwd, env, shell, stdio: ['inherit', 'pipe', 'pipe'] });
+		child.stdout.on('data', (chunk) => {
+			stdout.write(chunk);
+			tail.add(chunk);
+		});
+		child.stderr.on('data', (chunk) => stderr.write(chunk));
+		let error = null;
+		child.on('error', (failure) => {
+			error = failure;
+		});
+		child.on('close', (code, signal) => resolve({ code, signal, output: tail.text(), error }));
+	});
+}
+
+/**
+ * Runs a plan's steps in order and records each as it ends. `execute(step)` resolves with the
+ * group's reading for a group step (or nothing), or throws; an error with a `signal` was stopped
+ * by one, and an error may carry the `group` its output gave. Without `keepGoing` the first step
+ * that does not pass ends the plan and its error is thrown once it is recorded.
+ */
+export async function runPlan({ steps, execute, runs, keepGoing = false, now = () => Date.now() }) {
+	const results = [];
+	for (const [index, step] of steps.entries()) {
+		const started = now();
+		let result = 'passed';
+		let group;
+		let failure = null;
+		try {
+			group = (await execute(step)) ?? undefined;
+		} catch (error) {
+			failure = error;
+			result = error?.signal ? 'stopped' : 'failed';
+			group = error?.group;
+		}
+		const seconds = (now() - started) / 1000;
+		results.push({ name: step.name, result, ok: result === 'passed', seconds });
+		runs.step(index, { result, seconds, group });
+		if (failure && !keepGoing) {
+			failure.results = results;
+			throw failure;
+		}
+	}
+	return results;
+}
+
+/**
+ * Runs a hook group (`lefthook run <group>`) with its output passed through, and reads what its
+ * closing summary says of each of `commands`. Its standard output is a pipe, as in CI, so its
+ * commands print without colour; `FORCE_COLOR` is not set, since it would reach every test's own
+ * child processes and the text they compare. Resolves with that reading; throws, with the reading
+ * as `group` (`no-summary` when the group could not start), when it did not pass.
+ */
+export async function runGroup(command, args, { commands, ...options }) {
+	const ended = await spawnTee(command, args, options);
+	const group = readGroup(ended.error ? '' : ended.output, commands);
+	if (ended.error)
+		throw Object.assign(new Error(`${command} could not start: ${ended.error.message}`), {
+			status: 1,
+			group,
+		});
+	if (ended.code !== 0 || ended.signal)
+		throw Object.assign(new Error(`${command} ${args.join(' ')} failed`), {
+			status: ended.code || 1,
+			signal: ended.signal,
+			group,
+		});
+	return group;
+}
+
+/**
+ * Runs a plan and records it to its end: the steps (`runPlan`), then, however they ended, `report`
+ * given the results and the run's `end` line with the tree taken again (`treeAtEnd`). Resolves
+ * with the results, or throws the first failure verify stopped at, with `results` on it.
+ */
+export async function runRecorded({
+	steps,
+	execute,
+	runs,
+	keepGoing = false,
+	treeAtEnd,
+	report = () => {},
+}) {
+	let results = [];
+	try {
+		results = await runPlan({ steps, execute, runs, keepGoing });
+		return results;
+	} catch (error) {
+		results = error.results ?? results;
+		error.results = results;
+		throw error;
+	} finally {
+		report(results);
+		runs.end({ status: runStatus(results, steps.length), treeAtEnd: treeAtEnd() });
+	}
+}

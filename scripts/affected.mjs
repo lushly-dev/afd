@@ -34,10 +34,11 @@
  * default: 1 on a loaded machine, where parallel suites time out (#3055).
  */
 import { execFileSync, execSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BASES, resolveScope } from './affected/scope.mjs';
+import { CHECK } from './affected/suites.generated.mjs';
 import { matchesFilters, readSuiteTrigger, SUITES } from './affected/suites.mjs';
 import { readWorkspace } from './affected/workspace.mjs';
 import {
@@ -48,6 +49,15 @@ import {
 import { bashCommand } from './release/exec-tool.mjs';
 import { defaultTargets, sweep } from './rust-sweep.mjs';
 import { buildRecord, currentIdentity, recordPath, writeRecord } from './verify-record.mjs';
+import {
+	groupCommands,
+	repositoryOf,
+	runGroup,
+	runRecorded,
+	runsFolder,
+	startRun,
+	workingTree,
+} from './verify-runs.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = process.platform === 'win32';
@@ -455,7 +465,7 @@ export function preflightRustVerify(
 	return messages;
 }
 
-function verify(scope, options) {
+async function verify(scope, options) {
 	const plan = planSuites(scope, { root });
 	console.error(`[verify] check (ci.yml): ${describeRun(scope, scope.affected)}`);
 	let workflow = null;
@@ -475,36 +485,34 @@ function verify(scope, options) {
 	preflightRustVerify(plan, { root, onMessage: (line) => console.error(line) });
 
 	const before = currentIdentity(git);
-	const results = [];
-	const record = (name, action) => {
-		const started = Date.now();
-		try {
-			action();
-			results.push({ name, ok: true, seconds: (Date.now() - started) / 1000 });
-		} catch (error) {
-			results.push({ name, ok: false, seconds: (Date.now() - started) / 1000 });
-			if (!options.keepGoing) throw error;
-		}
-	};
+	const steps = verifySteps(plan, options);
+	const runs = startRun({
+		...runsLocation(),
+		identity: before,
+		tree: workingTree(root),
+		scope: { mode: scope.mode, packages: scope.affected },
+		options: { ...options, defaultBase: options.bases === DEFAULT_BASES },
+		steps,
+		warn: (line) => console.error(`[verify] ${line}`),
+	});
+	let results;
 	try {
-		if (!options.skipCheck) record('check (ci.yml)', () => runCheck(options.all));
-		for (const { suite, step } of plan)
-			record(`${suite.workflow}: ${step.run}`, () => {
-				console.error(`\n[verify] ${suite.workflow}: ${step.run}`);
-				const cwd = join(root, step.cwd ?? '.');
-				const exec = stepExecution(step.run, { cwd });
-				if (exec.kind === 'execFile') execFileSync(exec.file, exec.args, { cwd, stdio: 'inherit' });
-				else if (exec.kind === 'execFiles') {
-					for (const cmd of exec.commands)
-						execFileSync(cmd.file, cmd.args, { cwd, stdio: 'inherit' });
-				} else execSync(exec.command, { cwd, stdio: 'inherit' });
-			});
+		results = await runRecorded({
+			steps,
+			execute: executeStep,
+			runs,
+			keepGoing: options.keepGoing,
+			treeAtEnd: () => workingTree(root),
+			report: (ran) => {
+				console.error('\n[verify] summary');
+				for (const result of ran)
+					console.error(
+						`  ${result.ok ? 'pass' : 'FAIL'}  ${result.seconds.toFixed(0)}s  ${result.name}`
+					);
+			},
+		});
 	} finally {
-		console.error('\n[verify] summary');
-		for (const result of results)
-			console.error(
-				`  ${result.ok ? 'pass' : 'FAIL'}  ${result.seconds.toFixed(0)}s  ${result.name}`
-			);
+		if (runs.file) console.error(`[verify] run ${runs.id} recorded in ${runs.file}`);
 	}
 	if (results.some((result) => !result.ok))
 		throw Object.assign(new Error('verify failed'), { status: 1 });
@@ -522,6 +530,67 @@ function verify(scope, options) {
 	} else console.error(`[verify] no record for pre-push: ${reason}`);
 }
 
+/** Where this repository's verify runs are recorded on this machine (scripts/verify-runs.mjs). */
+function runsLocation() {
+	let url = '';
+	try {
+		url = git(['remote', 'get-url', 'origin']);
+	} catch {}
+	const repository = repositoryOf(url);
+	if (!repository) return { folder: null, reason: 'origin names no GitHub repository' };
+	return { folder: runsFolder(repository) };
+}
+
+/**
+ * The steps verify runs, in order, as its run record names them: `pnpm check` first (the hook
+ * group `check`, standing in for ci.yml's quality gate), then each planned suite step.
+ */
+export function verifySteps(plan, { skipCheck = false, all = false } = {}) {
+	const steps = [];
+	if (!skipCheck)
+		steps.push({
+			name: 'check (ci.yml)',
+			workflow: CHECK.workflow,
+			run: CHECK.run,
+			origin: CHECK.origin,
+			group: 'check',
+			all,
+		});
+	for (const { suite, step } of plan)
+		steps.push({
+			name: `${suite.workflow}: ${step.run}`,
+			workflow: suite.workflow,
+			run: step.run,
+			cwd: step.cwd,
+			origin: step.origin,
+		});
+	return steps;
+}
+
+async function executeStep(step) {
+	if (step.group) return runCheckGroup(step.all);
+	console.error(`\n[verify] ${step.name}`);
+	const cwd = join(root, step.cwd ?? '.');
+	const exec = stepExecution(step.run, { cwd });
+	if (exec.kind === 'execFile') execFileSync(exec.file, exec.args, { cwd, stdio: 'inherit' });
+	else if (exec.kind === 'execFiles') {
+		for (const cmd of exec.commands) execFileSync(cmd.file, cmd.args, { cwd, stdio: 'inherit' });
+	} else execSync(exec.command, { cwd, stdio: 'inherit' });
+}
+
+/**
+ * `lefthook run check` with its output passed through, and what its closing summary says of
+ * each of the group's commands in lefthook.yml.
+ */
+function runCheckGroup(all) {
+	return runGroup('npx', ['lefthook', 'run', 'check'], {
+		cwd: root,
+		shell: windows,
+		env: checkEnvironment(all),
+		commands: groupCommands(readFileSync(join(root, 'lefthook.yml'), 'utf8'), 'check'),
+	});
+}
+
 /** Grade the coverage the scope's test run wrote (scripts/check-coverage-ratchets.mjs). */
 function runRatchets(scope) {
 	const paths = ratchetPaths(scope, readWorkspace(root));
@@ -536,7 +605,7 @@ function runRatchets(scope) {
 	});
 }
 
-function main(argv) {
+async function main(argv) {
 	const options = parseArgs(argv);
 	// The lefthook steps diff the branch themselves; a narrower --files scope would disagree.
 	if (
@@ -608,7 +677,7 @@ function main(argv) {
 			return;
 		}
 		case 'verify':
-			verify(scope, options);
+			await verify(scope, options);
 			return;
 		default:
 			throw new Error('expected list, run, ratchets, gate, trigger, check or verify');
@@ -616,10 +685,8 @@ function main(argv) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	try {
-		main(process.argv.slice(2));
-	} catch (error) {
+	main(process.argv.slice(2)).catch((error) => {
 		if (error.status === undefined) console.error(`affected: ${error.message}`);
 		process.exitCode = error.status || 1;
-	}
+	});
 }

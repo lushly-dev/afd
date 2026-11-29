@@ -253,7 +253,11 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   `botcore docs disk` has the rules.
 
 - `pnpm verify` recording its plan, results and the hook group's summary, and each local step's
-  origin (#3184): in progress.
+  origin (#3184): merged in #3270. Each run that plans a step is appended to
+  `<state>/afd/verify-runs/<owner>/<name>/runs.jsonl` on the machine (`plan`, `step` and `end`
+  lines; `scripts/verify-runs.mjs` gives the place and every field, for #3188). Each generated
+  local step built from a workflow step names it as `origin: { job, leg, step }`; `leg` is null
+  for a matrix job, whose leg a collector reads from the plan's `runtime`.
 
 - The `Found-by:` line in the fold, then in `ci-ok` (#3185): the fold merged in #3243 (`pnpm
   branch:squash` and the lane's fold refuse a landing fix without a line the inventory reads, by

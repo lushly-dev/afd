@@ -1,0 +1,704 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Writable } from 'node:stream';
+import test from 'node:test';
+import { CHECK } from './affected/suites.generated.mjs';
+import { verifySteps } from './affected.mjs';
+import { fixtureEnvironment } from './run-tooling-tests.mjs';
+import {
+	appendLine,
+	groupCommands,
+	RECORD_FILE,
+	readGroup,
+	readLines,
+	repositoryOf,
+	runGroup,
+	runRecorded,
+	runStatus,
+	runsFolder,
+	spawnTee,
+	startRun,
+	summaries,
+	sweepTemporaryIndexes,
+	workingTree,
+} from './verify-runs.mjs';
+
+const repoRoot = join(import.meta.dirname, '..');
+// What no line of a record may hold: it is in a step's output, a file of the tree and a commit
+const CANARY = 'CANARY-7f3c9a1e-output-and-contents';
+const COMMANDS = ['lint', 'build', 'typecheck', 'test'];
+
+function temporary(t, prefix) {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+/** A sink for a child's output, so a test does not print it. */
+function sink() {
+	const chunks = [];
+	const stream = new Writable({
+		write(chunk, _encoding, done) {
+			chunks.push(chunk);
+			done();
+		},
+	});
+	stream.text = () => Buffer.concat(chunks).toString('utf8');
+	return stream;
+}
+
+function repository(t) {
+	const dir = temporary(t, 'afd-verify-runs-repo-');
+	const env = fixtureEnvironment();
+	const git = (...args) =>
+		execFileSync('git', args, { cwd: dir, encoding: 'utf8', env, stdio: 'pipe' }).trim();
+	git('init', '-q', '-b', 'main');
+	git('config', 'user.email', 'test@example.invalid');
+	git('config', 'user.name', 'Test');
+	git('config', 'commit.gpgsign', 'false');
+	writeFileSync(join(dir, '.gitignore'), 'ignored.txt\n');
+	writeFileSync(join(dir, 'tracked.txt'), 'one\n');
+	git('add', '.');
+	git('commit', '-q', '-m', `chore: ${CANARY}`);
+	return { dir, git, env };
+}
+
+/** A Lefthook-like group: prints the canary, then a closing summary as Lefthook writes it. */
+function groupScript({ fail = false, summary = true } = {}) {
+	const lines = [
+		`console.log(${JSON.stringify(`${CANARY} in the group's output`)});`,
+		summary &&
+			`console.log("summary: (done in 3.21 seconds)\\n\\u2714\\ufe0f lint (1.20 seconds)\\n\\u2714\\ufe0f build (0.50 seconds)\\n${fail ? '\\ud83e\\udd4a' : '\\u2714\\ufe0f'} test (1.51 seconds)\\n\\u2714\\ufe0f ${CANARY} (0.01 seconds)");`,
+		fail && 'process.exitCode = 1;',
+	];
+	return lines.filter(Boolean).join('\n');
+}
+
+/** What verify's own steps do: a group step reads its summary, any other passes or throws. */
+function executor(scripts, out) {
+	return async (step) => {
+		const ended = await spawnTee(process.execPath, ['-e', scripts[step.name]], {
+			stdout: out,
+			stderr: out,
+		});
+		const group = step.group ? readGroup(ended.output, COMMANDS) : undefined;
+		if (ended.code !== 0 || ended.signal)
+			throw Object.assign(new Error(`${step.name} failed`), { signal: ended.signal, group });
+		return group;
+	};
+}
+
+async function recordRun(t, { scripts, keepGoing = false }) {
+	const { dir, git, env } = repository(t);
+	// An unstaged edit and an untracked file, both holding the canary, and an ignored file
+	writeFileSync(join(dir, 'tracked.txt'), `two ${CANARY}\n`);
+	writeFileSync(join(dir, 'untracked.txt'), `${CANARY}\n`);
+	writeFileSync(join(dir, 'ignored.txt'), `${CANARY}\n`);
+	const folder = join(temporary(t, 'afd-verify-runs-state-'), 'afd', 'verify-runs', 'o', 'n');
+	const steps = [
+		{
+			name: 'check (ci.yml)',
+			workflow: 'ci.yml',
+			run: 'pnpm check',
+			origin: CHECK.origin,
+			group: 'check',
+		},
+		{ name: 'rust.yml: cargo test', workflow: 'rust.yml', run: 'cargo test', origin: null },
+		{ name: 'rust.yml: cargo fmt', workflow: 'rust.yml', run: 'cargo fmt', origin: null },
+	];
+	const tree = workingTree(dir, { env });
+	const warnings = [];
+	const runs = startRun({
+		folder,
+		identity: { head: git('rev-parse', 'HEAD'), base: null, clean: false },
+		tree,
+		scope: { mode: 'affected', packages: ['@lushly-dev/afd-core'] },
+		options: { all: false, skipCheck: false, keepGoing, defaultBase: true },
+		steps,
+		warn: (line) => warnings.push(line),
+	});
+	const out = sink();
+	let reported = null;
+	let thrown = null;
+	try {
+		await runRecorded({
+			steps,
+			execute: executor(scripts, out),
+			runs,
+			keepGoing,
+			treeAtEnd: () => workingTree(dir, { env }),
+			report: (results) => {
+				reported = results;
+			},
+		});
+	} catch (error) {
+		thrown = error;
+		assert.equal(error.results, reported, 'the failure carries the results reported');
+	}
+	assert.ok(reported, 'the results were reported however the run ended');
+	assert.deepEqual(warnings, []);
+	assert.match(out.text(), new RegExp(CANARY), 'the output reached its stream');
+	const file = join(folder, RECORD_FILE);
+	return { file, lines: readLines(file), tree, thrown, git, head: git('rev-parse', 'HEAD') };
+}
+
+test('repositoryOf reads a GitHub remote, and nothing else', () => {
+	assert.equal(repositoryOf('https://github.com/Lushly-Dev/AFD.git'), 'lushly-dev/afd');
+	assert.equal(repositoryOf('git@github.com:lushly-dev/afd.git\n'), 'lushly-dev/afd');
+	assert.equal(repositoryOf('ssh://git@github.com/lushly-dev/afd'), 'lushly-dev/afd');
+	assert.equal(
+		repositoryOf('https://x-access-token:secret@github.com/lushly-dev/afd'),
+		'lushly-dev/afd'
+	);
+	assert.equal(repositoryOf('https://example.com/lushly-dev/afd.git'), null);
+	assert.equal(repositoryOf('https://notgithub.com/lushly-dev/afd.git'), null);
+	assert.equal(repositoryOf('https://example.org/mirror/github.com/lushly-dev/afd.git'), null);
+	assert.equal(repositoryOf('git@github.com.example.org:lushly-dev/afd.git'), null);
+	assert.equal(repositoryOf('https://github.com/lushly-dev/afd/extra'), null);
+	assert.equal(repositoryOf(''), null);
+});
+
+test('runsFolder keeps one folder for each repository under the machine state folder', () => {
+	const home = join('fixture', 'home');
+	assert.equal(
+		runsFolder('lushly-dev/afd', { env: { AFD_VERIFY_RUNS_STATE: '/scratch' }, home }),
+		join('/scratch', 'afd', 'verify-runs', 'lushly-dev', 'afd')
+	);
+	assert.equal(
+		runsFolder('lushly-dev/afd', { env: { XDG_STATE_HOME: '/state' }, platform: 'linux', home }),
+		join('/state', 'afd', 'verify-runs', 'lushly-dev', 'afd')
+	);
+	assert.equal(
+		runsFolder('lushly-dev/afd', { env: {}, platform: 'darwin', home }),
+		join(home, '.local', 'state', 'afd', 'verify-runs', 'lushly-dev', 'afd')
+	);
+	assert.equal(
+		runsFolder('lushly-dev/afd', {
+			env: { LOCALAPPDATA: join('fixture', 'Local') },
+			platform: 'win32',
+			home,
+		}),
+		join('fixture', 'Local', 'afd', 'verify-runs', 'lushly-dev', 'afd')
+	);
+});
+
+test('groupCommands reads a group of lefthook.yml, and the check group verify runs', () => {
+	const text = [
+		'output:',
+		'  - summary',
+		'other:',
+		'  commands:',
+		'    elsewhere:',
+		'      run: x',
+		'check: # the gate',
+		'  parallel: false',
+		'  commands:',
+		'    lint:',
+		'      run: pnpm lint',
+		'    # a comment',
+		'    tooling-tests:',
+		'      run: node t.mjs',
+		'      env:',
+		'        nested: 1',
+		'after:',
+		'  commands:',
+		'    later:',
+		'      run: y',
+	].join('\n');
+	assert.deepEqual(groupCommands(text, 'check'), ['lint', 'tooling-tests']);
+	assert.deepEqual(groupCommands(text, 'missing'), []);
+	const real = groupCommands(readFileSync(join(repoRoot, 'lefthook.yml'), 'utf8'), 'check');
+	for (const name of ['lint', 'build', 'typecheck', 'test', 'ci-sync', 'tooling-tests'])
+		assert.ok(real.includes(name), `check runs ${name}`);
+	assert.ok(!real.includes('verified-or-checks'), 'a pre-push command is not one of check');
+});
+
+test("readGroup keeps each of the group's commands as the summary ends it", () => {
+	const output = [
+		'\x1b[32msync hooks: ✔️\x1b[0m',
+		'some failure output',
+		'summary: (done in 9.87 seconds)',
+		'\x1b[32m✔️ lint (1.234 seconds)\x1b[0m',
+		'✔ build (2 seconds)',
+		'🥊 test',
+		`✔️ ${CANARY} (0.10 seconds)`,
+		'after the summary',
+	].join('\n');
+	assert.deepEqual(summaries(output), [
+		[
+			['lint', 'passed', 1.234],
+			['build', 'passed', 2],
+			['test', 'failed', null],
+			[CANARY, 'passed', 0.1],
+		],
+	]);
+	assert.deepEqual(readGroup(output, COMMANDS), {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 1.23],
+			['build', 'passed', 2],
+			['typecheck', 'not-run', null],
+			['test', 'failed', null],
+		],
+	});
+});
+
+test('readGroup says when the summary cannot be read, and every command is unknown', () => {
+	const unknown = COMMANDS.map((name) => [name, 'unknown', null]);
+	assert.deepEqual(readGroup('lefthook: command not found\n', COMMANDS), {
+		status: 'no-summary',
+		commands: unknown,
+	});
+	assert.deepEqual(readGroup('summary: (done in 1 seconds)\nno line follows\n', COMMANDS), {
+		status: 'no-summary',
+		commands: unknown,
+	});
+	const twice = 'summary: (done in 1 seconds)\n✔️ lint (1 seconds)\n\n'.repeat(2);
+	assert.deepEqual(readGroup(twice, COMMANDS), { status: 'mismatch', commands: unknown });
+});
+
+test('workingTree names the tree with every edit, and leaves the index and refs as they were', (t) => {
+	const { dir, git, env } = repository(t);
+	const committed = git('rev-parse', 'HEAD^{tree}');
+	assert.equal(workingTree(dir, { env }), committed);
+	const index = readFileSync(join(dir, '.git', 'index'));
+	const refs = git('for-each-ref');
+
+	writeFileSync(join(dir, 'ignored.txt'), 'ignored\n');
+	assert.equal(workingTree(dir, { env }), committed, 'an ignored file is not in the tree');
+	writeFileSync(join(dir, 'tracked.txt'), 'two\n');
+	const unstaged = workingTree(dir, { env });
+	assert.notEqual(unstaged, committed);
+	writeFileSync(join(dir, 'untracked.txt'), 'new\n');
+	const untracked = workingTree(dir, { env });
+	assert.notEqual(untracked, unstaged);
+	assert.equal(git('cat-file', '-t', untracked), 'tree');
+	assert.match(git('ls-tree', '--name-only', untracked), /untracked\.txt/);
+	assert.doesNotMatch(git('ls-tree', '--name-only', untracked), /ignored\.txt/);
+
+	assert.deepEqual(readFileSync(join(dir, '.git', 'index')), index, 'the real index is untouched');
+	assert.equal(git('for-each-ref'), refs, 'no ref was made');
+	assert.deepEqual(git('status', '--porcelain', '--untracked-files=all').split('\n').sort(), [
+		'?? untracked.txt',
+		'M tracked.txt',
+	]);
+	assert.equal(workingTree(join(dir, 'missing')), null, 'no repository, no tree');
+});
+
+test("a passing run's record: its plan, each step, the group's commands and its end", async (t) => {
+	const { file, lines, tree, head } = await recordRun(t, {
+		scripts: {
+			'check (ci.yml)': groupScript(),
+			'rust.yml: cargo test': `console.log(${JSON.stringify(CANARY)})`,
+			'rust.yml: cargo fmt': `console.error(${JSON.stringify(CANARY)})`,
+		},
+	});
+	assert.deepEqual(
+		lines.map((line) => line.kind),
+		['plan', 'step', 'step', 'step', 'end']
+	);
+	const [plan, check, , , end] = lines;
+	assert.ok(lines.every((line) => line.v === 1 && line.run === plan.run && line.at));
+	assert.match(plan.run, /^[0-9a-f-]{36}$/);
+	assert.equal(plan.head, head);
+	assert.equal(plan.tree, tree);
+	assert.equal(plan.clean, false);
+	assert.deepEqual(plan.steps[0], {
+		name: 'check (ci.yml)',
+		workflow: 'ci.yml',
+		run: 'pnpm check',
+		cwd: null,
+		origin: CHECK.origin,
+		group: 'check',
+	});
+	assert.deepEqual(plan.options, { all: false, skip_check: false, keep_going: false });
+	assert.deepEqual(
+		lines.slice(1, 4).map(({ index, result }) => [index, result]),
+		[
+			[0, 'passed'],
+			[1, 'passed'],
+			[2, 'passed'],
+		]
+	);
+	assert.deepEqual(check.group, {
+		status: 'read',
+		commands: [
+			['lint', 'passed', 1.2],
+			['build', 'passed', 0.5],
+			['typecheck', 'not-run', null],
+			['test', 'passed', 1.51],
+		],
+	});
+	assert.equal(end.status, 'passed');
+	assert.equal(end.tree_at_end, tree, 'nothing changed under the run');
+	assert.ok(end.seconds >= 0);
+	const text = readFileSync(file, 'utf8');
+	assert.ok(!text.includes(CANARY), 'the record holds no output, no file contents, no message');
+	assert.ok(!text.includes('CANARY'), 'not even a part of the canary');
+});
+
+test("a failing run's record: the step that failed, the steps not run, and how it ended", async (t) => {
+	const { file, lines, thrown } = await recordRun(t, {
+		scripts: {
+			'check (ci.yml)': groupScript({ fail: true }),
+			'rust.yml: cargo test': 'process.exitCode = 3',
+			'rust.yml: cargo fmt': 'process.exitCode = 0',
+		},
+	});
+	assert.match(thrown.message, /check \(ci\.yml\) failed/);
+	assert.deepEqual(
+		lines.map((line) => line.kind),
+		['plan', 'step', 'end'],
+		'verify stopped at the first failure; the steps after it have no line'
+	);
+	assert.equal(lines[1].result, 'failed');
+	assert.deepEqual(lines[1].group.commands.at(-1), ['test', 'failed', 1.51]);
+	assert.equal(lines[2].status, 'failed');
+	assert.ok(!readFileSync(file, 'utf8').includes('CANARY'));
+});
+
+test('with --keep-going every step runs, and a summary that cannot be read leaves its commands unknown', async (t) => {
+	const { file, lines } = await recordRun(t, {
+		keepGoing: true,
+		scripts: {
+			'check (ci.yml)': groupScript({ fail: true, summary: false }),
+			'rust.yml: cargo test': 'process.exitCode = 3',
+			'rust.yml: cargo fmt': '',
+		},
+	});
+	assert.deepEqual(
+		lines.map((line) => line.result ?? line.status ?? line.kind),
+		['plan', 'failed', 'failed', 'passed', 'failed']
+	);
+	assert.deepEqual(lines[1].group, {
+		status: 'no-summary',
+		commands: COMMANDS.map((name) => [name, 'unknown', null]),
+	});
+	assert.ok(!readFileSync(file, 'utf8').includes('CANARY'));
+});
+
+test('a step a signal ended is stopped, and so is its run', {
+	skip: process.platform === 'win32',
+}, async (t) => {
+	const { lines } = await recordRun(t, {
+		scripts: {
+			'check (ci.yml)': `process.stdout.write(${JSON.stringify(`${CANARY}\n`)}, () => process.kill(process.pid, 'SIGTERM'))`,
+			'rust.yml: cargo test': '',
+			'rust.yml: cargo fmt': '',
+		},
+	});
+	assert.equal(lines[1].result, 'stopped');
+	assert.deepEqual(lines[1].group.commands[0], ['lint', 'unknown', null]);
+	assert.equal(lines.at(-1).status, 'stopped');
+});
+
+test('runStatus: a signal, then a failure or a step not run, else passed', () => {
+	const passed = { result: 'passed' };
+	assert.equal(runStatus([passed, passed], 2), 'passed');
+	assert.equal(runStatus([passed], 2), 'failed');
+	assert.equal(runStatus([passed, { result: 'failed' }], 2), 'failed');
+	assert.equal(runStatus([{ result: 'failed' }, { result: 'stopped' }], 2), 'stopped');
+});
+
+test('appendLine ends a line an interrupted write left unfinished, so it alone is unreadable', (t) => {
+	const file = join(temporary(t, 'afd-verify-runs-append-'), RECORD_FILE);
+	appendLine(file, { a: 1 });
+	writeFileSync(file, `${readFileSync(file, 'utf8')}{"cut":`);
+	appendLine(file, { b: 2 });
+	assert.equal(readFileSync(file, 'utf8'), '{"a":1}\n{"cut":\n{"b":2}\n');
+	assert.deepEqual(readLines(file), [{ a: 1 }, { b: 2 }]);
+});
+
+test('a run with nowhere to record writes nothing, and a failed write never fails verify', (t) => {
+	const warnings = [];
+	const base = {
+		identity: { head: 'h', base: null, clean: true },
+		tree: null,
+		scope: { mode: 'all', packages: [] },
+		options: { all: true, skipCheck: true, keepGoing: false, defaultBase: true },
+		steps: [],
+		warn: (line) => warnings.push(line),
+	};
+	const none = startRun({ ...base, folder: null, reason: 'origin names no GitHub repository' });
+	none.end({ status: 'passed', treeAtEnd: null });
+	assert.equal(none.file, null);
+	assert.deepEqual(warnings, ['no run record: origin names no GitHub repository']);
+
+	const dir = temporary(t, 'afd-verify-runs-blocked-');
+	writeFileSync(join(dir, 'afd'), 'a file where the folder would be');
+	warnings.length = 0;
+	const blocked = startRun({
+		...base,
+		steps: [{ name: 'check (ci.yml)', workflow: 'ci.yml', run: 'pnpm check' }],
+		folder: join(dir, 'afd', 'verify-runs'),
+	});
+	blocked.step(0, { result: 'passed', seconds: 1 });
+	blocked.end({ status: 'passed', treeAtEnd: null });
+	assert.equal(blocked.file, null);
+	assert.equal(warnings.length, 1, 'warned once');
+	assert.match(warnings[0], /could not write the run record/);
+});
+
+test('verifySteps names pnpm check by its ci.yml step, then each planned step by its origin', () => {
+	const suite = { workflow: 'rust.yml' };
+	const origin = { job: 'Rust', leg: 'Rust', step: 'Format' };
+	const plan = [
+		{ suite, step: { run: 'cargo fmt --check', cwd: 'packages/rust', origin } },
+		{ suite, step: { run: 'pnpm local-only' } },
+	];
+	const steps = verifySteps(plan, { all: true });
+	assert.deepEqual(
+		steps.map(({ name, workflow, origin: from, group }) => [name, workflow, from, group]),
+		[
+			['check (ci.yml)', 'ci.yml', CHECK.origin, 'check'],
+			['rust.yml: cargo fmt --check', 'rust.yml', origin, undefined],
+			['rust.yml: pnpm local-only', 'rust.yml', undefined, undefined],
+		]
+	);
+	assert.equal(steps[0].all, true);
+	assert.deepEqual(
+		verifySteps(plan, { skipCheck: true }).map(({ name }) => name),
+		['rust.yml: cargo fmt --check', 'rust.yml: pnpm local-only']
+	);
+});
+
+test('workingTree sees a staged edit, and one made in the second the index was written', (t) => {
+	const { dir, git, env } = repository(t);
+	// Compare only what checkStat=minimal compares (size and whole seconds), as a fast edit can leave
+	git('config', 'core.trustctime', 'false');
+	git('config', 'core.checkStat', 'minimal');
+	const file = join(dir, 'tracked.txt');
+	const past = new Date(Math.floor(Date.now() / 1000) * 1000 - 100_000);
+	writeFileSync(file, 'abc\n');
+	utimesSync(file, past, past);
+	git('add', 'tracked.txt');
+	git('commit', '-q', '-m', 'chore: an older time');
+	const committed = git('rev-parse', 'HEAD^{tree}');
+	// The same size, at the time the index has for it, in the second the index was written
+	writeFileSync(file, 'xyz\n');
+	utimesSync(file, past, past);
+	const index = join(dir, '.git', 'index');
+	utimesSync(index, past, past);
+	assert.equal(git('diff', '--name-only'), 'tracked.txt', 'git itself sees the edit');
+	const racy = workingTree(dir, { env });
+	assert.notEqual(racy, committed, 'the copy keeps the index time, so git rereads the file');
+	assert.equal(statSync(index).mtimeMs, past.getTime(), 'the real index keeps its time');
+
+	git('add', 'tracked.txt');
+	writeFileSync(file, 'abc\n');
+	const staged = workingTree(dir, { env });
+	assert.equal(staged, committed, 'a staged edit undone in the tree is the tree as it stands');
+	writeFileSync(join(dir, 'new.txt'), 'n\n');
+	git('add', 'new.txt');
+	assert.notEqual(workingTree(dir, { env }), committed, 'a staged new file is in it');
+});
+
+test('workingTree works in a linked worktree and leaves no temporary index behind', (t) => {
+	const { dir, git, env } = repository(t);
+	const linked = join(temporary(t, 'afd-verify-runs-linked-'), 'linked');
+	git('worktree', 'add', '-q', '-b', 'linked', linked);
+	writeFileSync(join(linked, 'only-here.txt'), 'x\n');
+	const tree = workingTree(linked, { env });
+	assert.match(git('ls-tree', '--name-only', tree), /only-here\.txt/);
+	assert.equal(
+		workingTree(dir, { env }),
+		git('rev-parse', 'HEAD^{tree}'),
+		'the main tree is apart'
+	);
+	const leftovers = (folder) => readdirSync(folder).filter((name) => name.includes('afd-verify'));
+	assert.deepEqual(leftovers(join(dir, '.git')), []);
+	assert.deepEqual(leftovers(join(dir, '.git', 'worktrees', 'linked')), []);
+});
+
+test('sweepTemporaryIndexes removes what a cut-off run left, and not what a live run holds', (t) => {
+	const dir = temporary(t, 'afd-verify-runs-sweep-');
+	const index = join(dir, 'index');
+	const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+	const names = {
+		ended: `index.afd-verify-111-${uuid}`,
+		endedLock: `index.afd-verify-111-${uuid}.lock`,
+		live: `index.afd-verify-222-${uuid}`,
+		other: 'index.lock',
+	};
+	for (const name of Object.values(names)) writeFileSync(join(dir, name), '');
+	sweepTemporaryIndexes(index, { isAlive: (pid) => pid === 222 });
+	assert.deepEqual(readdirSync(dir).sort(), [names.live, names.other].sort());
+});
+
+test('appends from several processes at once each keep their lines whole', async (t) => {
+	const file = join(temporary(t, 'afd-verify-runs-concurrent-'), RECORD_FILE);
+	const module = new URL('./verify-runs.mjs', import.meta.url).href;
+	const writers = 6;
+	const each = 40;
+	const script = `import { appendLine } from ${JSON.stringify(module)};
+for (let n = 0; n < ${each}; n++) appendLine(process.argv[1], { w: Number(process.argv[2]), n, pad: 'x'.repeat(3000) });`;
+	await Promise.all(
+		Array.from(
+			{ length: writers },
+			(_, w) =>
+				new Promise((resolve, reject) => {
+					const child = spawn(
+						process.execPath,
+						['--input-type=module', '-e', script, file, String(w)],
+						{
+							stdio: 'inherit',
+						}
+					);
+					child.on('error', reject);
+					child.on('close', (code) =>
+						code === 0 ? resolve() : reject(new Error(`writer ${w}: ${code}`))
+					);
+				})
+		)
+	);
+	const lines = readLines(file);
+	assert.equal(lines.length, writers * each, 'every line is whole and readable');
+	for (let w = 0; w < writers; w++)
+		assert.deepEqual(
+			lines.filter((line) => line.w === w).map((line) => line.n),
+			Array.from({ length: each }, (_, n) => n),
+			`writer ${w}'s lines are all there, in its order`
+		);
+});
+
+const LEFTHOOK = join(repoRoot, 'node_modules', '.bin', 'lefthook');
+
+test("runGroup reads a real Lefthook group's summary through the pipe, and passes its output on", {
+	skip: process.platform === 'win32' || !existsSync(LEFTHOOK),
+}, async (t) => {
+	const { dir, env } = repository(t);
+	writeFileSync(
+		join(dir, 'lefthook.yml'),
+		[
+			'output:',
+			'  - summary',
+			'  - failure',
+			'good:',
+			'  parallel: false',
+			'  commands:',
+			'    lint:',
+			`      run: echo ${CANARY}`,
+			'    test:',
+			'      run: "true"',
+			'    skipped:',
+			'      skip: true',
+			'      run: "true"',
+			'bad:',
+			'  parallel: false',
+			'  commands:',
+			'    lint:',
+			'      run: "true"',
+			'    test:',
+			`      run: echo ${CANARY}; exit 3`,
+			'',
+		].join('\n')
+	);
+	const commands = (text, group) => groupCommands(text, group);
+	const text = readFileSync(join(dir, 'lefthook.yml'), 'utf8');
+	const out = sink();
+	const options = { cwd: dir, env, stdout: out, stderr: out };
+	const good = await runGroup(LEFTHOOK, ['run', 'good'], {
+		...options,
+		commands: commands(text, 'good'),
+	});
+	assert.equal(good.status, 'read');
+	assert.deepEqual(
+		good.commands.map(([name, end]) => [name, end]),
+		[
+			['lint', 'passed'],
+			['test', 'passed'],
+			['skipped', 'not-run'],
+		]
+	);
+	assert.ok(good.commands.slice(0, 2).every(([, , seconds]) => typeof seconds === 'number'));
+
+	const bad = await runGroup(LEFTHOOK, ['run', 'bad'], {
+		...options,
+		commands: commands(text, 'bad'),
+	}).then(
+		() => assert.fail('a failing group throws'),
+		(error) => error
+	);
+	assert.ok(bad.status > 0, 'it fails with the exit code lefthook gave');
+	assert.deepEqual(
+		bad.group.commands.map(([name, end]) => [name, end]),
+		[
+			['lint', 'passed'],
+			['test', 'failed'],
+		]
+	);
+	assert.match(out.text(), new RegExp(CANARY), "the failing command's output was passed on");
+	assert.ok(!JSON.stringify([good, bad.group]).includes('CANARY'));
+
+	const missing = await runGroup(join(dir, 'no-such-lefthook'), ['run', 'good'], {
+		...options,
+		commands: ['lint'],
+	}).then(
+		() => assert.fail('a group that cannot start throws'),
+		(error) => error
+	);
+	assert.match(missing.message, /could not start/);
+	assert.deepEqual(missing.group, { status: 'no-summary', commands: [['lint', 'unknown', null]] });
+});
+
+test('a run that plans no step writes nothing', (t) => {
+	const folder = join(temporary(t, 'afd-verify-runs-empty-'), 'runs');
+	const runs = startRun({
+		folder,
+		identity: { head: 'h', base: null, clean: true },
+		tree: null,
+		scope: { mode: 'affected', packages: [] },
+		options: { all: false, skipCheck: true, keepGoing: false, defaultBase: true },
+		steps: [],
+	});
+	runs.end({ status: 'passed', treeAtEnd: null });
+	assert.equal(runs.file, null);
+	assert.equal(existsSync(folder), false);
+});
+
+test('the plan line names the runtime a matrix leg is read from', async (t) => {
+	const { lines } = await recordRun(t, {
+		scripts: {
+			'check (ci.yml)': groupScript(),
+			'rust.yml: cargo test': '',
+			'rust.yml: cargo fmt': '',
+		},
+	});
+	assert.deepEqual(lines[0].runtime, {
+		node: process.version,
+		platform: process.platform,
+		arch: process.arch,
+	});
+});
+
+test('pre-push, which may let a push through on the pass record, never reaches the run record', () => {
+	// What it imports, followed through the repository's own modules
+	const seen = new Set();
+	const visit = (file) => {
+		if (seen.has(file)) return;
+		seen.add(file);
+		const text = readFileSync(file, 'utf8');
+		for (const [, spec] of text.matchAll(
+			/^\s*(?:import|export)\b[^'"]*?from\s+['"](\.[^'"]+)['"]/gm
+		))
+			visit(join(file, '..', spec));
+	};
+	visit(join(repoRoot, 'scripts', 'pre-push.mjs'));
+	assert.ok(seen.size > 1, 'pre-push imports modules of its own');
+	assert.ok(
+		![...seen].some((file) => file.endsWith('verify-runs.mjs') || file.endsWith('affected.mjs')),
+		[...seen].join('\n')
+	);
+});
