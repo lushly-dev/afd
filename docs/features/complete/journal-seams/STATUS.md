@@ -1,12 +1,12 @@
 # Journal seams: status
 
-Epic: [#2677](https://github.com/lushly-dev/afd/issues/2677).
+Epic: [#2677](https://github.com/lushly-dev/afd/issues/2677), closed 2026-11-29 as a partially complete archive (approved J2 scope merged; held entry members and adjacent journal follow-up bugs detached as standalone issues).
 
 | Field | Value |
 | --- | --- |
 | Proposal | [journal-seams.proposal.md](./journal-seams.proposal.md) |
-| Decisions | J1 to J6, accepted by the owner as recommended on 2026-11-26 ([Decisions](./journal-seams.proposal.md#decisions)). J2 builds the dispatch id and the approval hook now and holds every member of the journal entry and the result ([Approved and held](./journal-seams.proposal.md#approved-and-held)) |
-| Last verified | 2026-11-28, against `main` at `f166dd38f`: every language sets the dispatch id (`packages/core/src/dispatch-id.ts`, `python/src/afd/core/dispatch_id.py`, `packages/rust/src/commands/execute.rs`, `packages/cpp/src/registry.cpp`) and builds the approval summary; `spec/vectors/journal-seams.json`'s `gaps` is empty; and `git grep` finds no `recordAbandoned` or `record_abandoned` outside Markdown, as the held items require |
+| Decisions | J1 to J6, accepted by the owner as recommended on 2026-11-26 ([Decisions](./journal-seams.proposal.md#decisions)). J2 builds the dispatch id and the approval hook now and holds every member of the journal entry and the result ([Approved and held](./journal-seams.proposal.md#approved-and-held)). On 2026-11-29 the owner kept J2's hold and closed the epic with the remaining issues detached |
+| Last verified | 2026-11-29, against `main` at `32b615207`: every language sets the dispatch id (`packages/core/src/dispatch-id.ts`, `python/src/afd/core/dispatch_id.py`, `packages/rust/src/commands/execute.rs`, `packages/cpp/src/registry.cpp`) and builds the approval summary; Umbel's D208/D221 write-ahead middleware is built (`endpoints/umbel/src/journal_policy.rs`, D224); `spec/vectors/journal-seams.json`'s `gaps` is empty; and `git grep` finds no `recordAbandoned` or `record_abandoned` in code, as the held items require |
 
 ## Steps
 
@@ -23,10 +23,12 @@ the pull request's number.
 
 - **4. Python and C++** ([#2682](https://github.com/lushly-dev/afd/issues/2682)): Python merged in #2989 (`context.dispatch_id`, `create_approval_middleware(on_approval_accepted=...)`, `ApprovalSummary`; every case runs) and C++ merged in #2937 (`CommandContext::dispatch_id`, `ApprovalMiddlewareOptions::on_approval_accepted`, `ApprovalSummary`; the relay case skipped, as C++ has no `HumanRelay`).
 
+- **Rust seams test follow-up** ([#2899](https://github.com/lushly-dev/afd/issues/2899)): merged in #3012. Pins the Rust seams' approver token, panicking `on_approval_accepted` hook, and `wasm32` dispatch id cases.
+
 ## Held
 
 Not to be started until the owner decides to build the layered product the entry members are
-for (J2).
+for (J2). Kept on hold and detached from [#2677](https://github.com/lushly-dev/afd/issues/2677) as standalone unparented issues on 2026-11-29 so the epic could close:
 
 - **The entry members** ([#2725](https://github.com/lushly-dev/afd/issues/2725)): `ext` and `annotate` (S2), `recordAbandoned` (S4), and the `dispatchIds` stamp on results and entries (S1).
 
@@ -54,6 +56,34 @@ for (J2).
 
 - **The worked example** ([#2683](https://github.com/lushly-dev/afd/issues/2683)): the `pond` example chained by hash. Needs the entry members.
 
+## Standalone follow-ups
+
+Detached from [#2677](https://github.com/lushly-dev/afd/issues/2677) as standalone unparented issues on 2026-11-29 (adjacent journal and secret-call parity bugs found in later sweeps, outside the journal seams scope):
+
+- Which names the journal context digest's `keys` holds for explicit `null` declared fields, timeout, and approval ([#3169](https://github.com/lushly-dev/afd/issues/3169)).
+- Python: a secret call a bare thread hands back to its parent's loop via `run_coroutine_threadsafe` loses the parent's ancestry ([#3171](https://github.com/lushly-dev/afd/issues/3171)).
+- C++: run a declared-secret dispatch off tape in `CommandRegistry::execute` ([#3233](https://github.com/lushly-dev/afd/issues/3233), blocked on [#1597](https://github.com/lushly-dev/afd/issues/1597)).
+
+## Cost
+
+Measured with `node scripts/epic-cost.mjs` when the epic closed. Step 0 (#3040) is left out, because it only pinned existing deadline behavior, and so is #3205, which fixed the fractional approval TTL (#3054) alongside #3140's UTF-16 digest-sort fix.
+
+| | Files | Lines added | Of which tests | Of which vector harnesses |
+| --- | --- | --- | --- | --- |
+| Spec and vectors | 14 | 950 | n/a | n/a |
+| TypeScript | 19 | 1,327 | 1,029 | 977 |
+| Rust | 18 | 1,954 | 1,531 | 1,488 |
+| Python | 16 | 1,822 | 1,157 | 1,157 |
+| C++ | 22 | 1,852 | 1,364 | 789 |
+| Docs | 9 | 76 | n/a | n/a |
+| Other | 5 | 9 | 3 | 0 |
+| **Total** | **103** | **7,990** (391 deleted) | | **4,411** |
+
+- Pull requests: #2796 (`bdc08b4b3`), #2846 (`7f994c7e4`), #2865 (`ece9110ca`), #2937 (`be59ec412`), #2989 (`9ab343305`), #3012 (`d027a31e3`).
+- Vector harnesses (files outside `spec/` with `vectors` in the name, most of them also counted as tests): 4,411 lines, 55% of the total.
+- Elapsed: the first pull request opened at 2026-11-27T02:25:48Z and the last merged at 2026-11-28T08:13:15Z, which is 1 day 5 hours 47 minutes.
+- Parity gaps at `d027a31e3` (`docs/language-parity.md`): 46 (Planned 18, Partial 24, No 4).
+
 ## What future sessions must know
 
 - Umbel's D66 (the journal is fail-open) and D208 (the Loam OS write-ahead record is Umbel's, not
@@ -65,12 +95,12 @@ for (J2).
 - `onApprovalAccepted` is given the approval summary and the call's `dispatchId`, never a token,
   a nonce or a decision id. The `dispatchId` argument was added while recording J2.
 - While the entry members are held, the journal entry carries no `dispatchId`. A host that keys
-  its own record by it, as Umbel's D208 middleware will (D221, 2026-11-27), settles each intent in that record after
+  its own record by it, as Umbel's D208 middleware does (D221, 2026-11-27; built in #2947, D224,
+  [#2913](https://github.com/lushly-dev/afd/issues/2913)), settles each intent in that record after
   the call returns.
-- For a token with a fractional `exp` (a fractional TTL) or `iat` (a fractional clock), the
-  summary's `issuedAt` and `expiresAt` differ by language: TypeScript keeps the fraction, Python
-  and Rust truncate it, and C++ rounds `expiresAt` up and `issuedAt` down
-  ([#3054](https://github.com/lushly-dev/afd/issues/3054)).
+- Approval summary `issuedAt` and `expiresAt` originally diverged across languages for fractional
+  `exp` or `iat` ([#3054](https://github.com/lushly-dev/afd/issues/3054)); fixed in #3205 by
+  requiring whole-millisecond integer times in all four languages ([`spec/approvals.md`](../../../../spec/approvals.md)).
 
 ## How to keep this file
 

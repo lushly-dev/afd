@@ -157,7 +157,7 @@ of the handler's result: the command's own deadline (`TIMEOUT`), a batch's (`BAT
 pipeline's (`PIPELINE_TIMEOUT`) ([execution controls](./execution-controls.md)). What the journal
 holds for such a call differs by language, as below. In no language does an entry hold the failure
 the caller was given or mark the call as cut short; a rule that does is held
-([journal seams, S4](../docs/features/active/journal-seams/journal-seams.proposal.md#s4-abandoned-calls),
+([journal seams, S4](../docs/features/complete/journal-seams/journal-seams.proposal.md#s4-abandoned-calls),
 [#2725](https://github.com/lushly-dev/afd/issues/2725)). Streams (`STREAM_TIMEOUT`) are not covered
 here.
 
