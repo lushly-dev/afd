@@ -1,10 +1,11 @@
-/** @fileoverview The console's stylesheet: tokens only, and the adapters' classes (7.7, 9.8). */
+/** @fileoverview The console's stylesheet: tokens only, and the adapters' classes (7.7, 9.7, 9.8). */
 
 import { css } from '@lushly-dev/fast-element';
 
 export const consoleStyles = css`
 	:host {
 		display: block;
+		position: relative;
 		box-sizing: border-box;
 		container-type: inline-size;
 		padding: var(--violet-space-layout-page);
@@ -18,10 +19,13 @@ export const consoleStyles = css`
 	}
 	h1,
 	h2,
+	h3,
 	p,
 	dl,
 	dd,
-	ul {
+	ul,
+	fieldset,
+	legend {
 		margin: 0;
 		padding: 0;
 	}
@@ -37,8 +41,15 @@ export const consoleStyles = css`
 		font-weight: var(--violet-type-heading-section-weight);
 		overflow-wrap: anywhere;
 	}
+	h3 {
+		font-size: var(--violet-type-body-size);
+		line-height: var(--violet-type-body-line);
+		font-weight: var(--violet-weight-semibold);
+		overflow-wrap: anywhere;
+	}
 	/* minmax(0, 1fr), so an unbroken name wraps at 320 CSS pixels and does not widen the rest (WCAG 1.4.10). */
-	.stack {
+	.stack,
+	.capabilities-panel {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--violet-space-layout-page);
@@ -60,12 +71,31 @@ export const consoleStyles = css`
 		line-height: var(--violet-type-label-line);
 		overflow-wrap: anywhere;
 	}
+	.mono {
+		font-family: var(--violet-font-family-mono);
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		overflow-wrap: anywhere;
+	}
 	.notice,
 	.command-description,
 	.result-status,
 	.refresh-status,
-	.filter-status {
+	.filter-status,
+	.action-status {
 		overflow-wrap: anywhere;
+	}
+	.sr-only,
+	.action-status:empty {
+		position: absolute;
+		inline-size: 1px;
+		block-size: 1px;
+		padding: 0;
+		margin: 0;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+		border: 0;
 	}
 	/*
 	 * A notice is a card one surface step up with the components' card shadow, as violet-card is, and a failure
@@ -86,21 +116,75 @@ export const consoleStyles = css`
 		box-shadow: none;
 		color: var(--violet-color-state-danger-text);
 	}
+	.confirmation-cue {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--violet-space-inline-group);
+		border-color: var(--violet-color-state-warning-border);
+		background: var(--violet-color-state-warning-background);
+		box-shadow: none;
+		color: var(--violet-color-state-warning-text);
+	}
+	.confirmation-badge {
+		font-weight: var(--violet-weight-semibold);
+		overflow-wrap: anywhere;
+	}
 	.command-flag {
 		font-weight: var(--violet-weight-semibold);
 	}
-	.instance {
+	.instance,
+	.meta-list {
 		display: flex;
 		flex-wrap: wrap;
 		gap: var(--violet-space-stack-tight) var(--violet-space-layout-page);
 	}
-	.instance dt {
+	.instance dt,
+	.meta-list dt {
 		color: var(--violet-color-text-secondary);
 		font-size: var(--violet-type-label-size);
 		line-height: var(--violet-type-label-line);
 	}
-	.instance dd {
+	.instance dd,
+	.meta-list dd {
 		overflow-wrap: anywhere;
+	}
+	/* Console view tabs: non-color selected edge + weight + aria-selected (loam-design). */
+	.tablist {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		border-block-end: 1px solid var(--violet-color-border-subtle);
+	}
+	.tab {
+		appearance: none;
+		border: 0;
+		border-block-end: var(--violet-space-inline-hairline) solid transparent;
+		border-radius: var(--violet-radius-control) var(--violet-radius-control) 0 0;
+		padding: var(--violet-space-stack-tight) var(--violet-space-inline-group);
+		min-block-size: var(--violet-size-target-natural);
+		background: transparent;
+		color: var(--violet-color-text-secondary);
+		font-family: var(--violet-font-family-body);
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-type-label-weight);
+		cursor: pointer;
+	}
+	.tab:hover {
+		background: var(--violet-color-surface-subtle);
+		color: var(--violet-color-text-primary);
+	}
+	.tab[aria-selected='true'] {
+		border-block-end-color: var(--violet-color-control-selected-foreground);
+		background: var(--violet-color-control-selected-background);
+		color: var(--violet-color-control-selected-foreground);
+		font-weight: var(--violet-weight-semibold);
+	}
+	.tab:focus-visible {
+		outline: var(--violet-space-inline-hairline) solid var(--violet-color-focus-ring);
+		outline-offset: var(--violet-space-inline-hairline);
 	}
 	.columns {
 		display: grid;
@@ -118,8 +202,63 @@ export const consoleStyles = css`
 		grid-template-columns: minmax(0, 1fr);
 		gap: var(--violet-space-layout-panel);
 	}
+	/* Structured nested objects, arrays, and oneOf/anyOf unions. */
+	.structured-group {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--violet-space-stack-group);
+		padding: var(--violet-space-layout-panel);
+		border: 1px solid var(--violet-color-border-strong);
+		border-radius: var(--violet-radius-control);
+		min-inline-size: 0;
+	}
+	.structured-group legend {
+		padding-inline: var(--violet-space-inline-tight);
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-weight-semibold);
+		color: var(--violet-color-text-primary);
+	}
+	.nested-fields,
+	.array-rows,
+	.union-branch {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--violet-space-stack-group);
+		min-inline-size: 0;
+	}
+	.array-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--violet-space-stack-tight);
+		padding: var(--violet-space-stack-group);
+		border: 1px solid var(--violet-color-border-subtle);
+		border-radius: var(--violet-radius-control);
+		background: var(--violet-color-surface-subtle);
+	}
+	.array-row-field {
+		min-inline-size: 0;
+	}
+	.array-row-controls,
+	.array-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		align-items: center;
+	}
+	.field-help {
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+	}
+	.field-error {
+		color: var(--violet-color-state-danger-text);
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+		font-weight: var(--violet-weight-semibold);
+	}
 	.actions {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: var(--violet-space-inline-group);
 		min-block-size: var(--violet-size-target-natural);
@@ -161,6 +300,61 @@ export const consoleStyles = css`
 		font-size: var(--violet-type-label-size);
 		line-height: var(--violet-type-label-line);
 		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	/* History, activity, and capabilities cards. */
+	.card-list {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--violet-space-stack-group);
+		list-style: none;
+	}
+	.card-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--violet-space-stack-tight);
+		padding: var(--violet-space-layout-panel);
+		border: 1px solid var(--violet-color-border-subtle);
+		border-radius: var(--violet-radius-control);
+		background: var(--violet-color-surface-card);
+	}
+	.row-header {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: var(--violet-space-inline-group);
+	}
+	.row-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-stack-tight) var(--violet-space-inline-group);
+		color: var(--violet-color-text-secondary);
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+	}
+	.outcome-ok {
+		color: var(--violet-color-state-success-text);
+		font-weight: var(--violet-weight-semibold);
+	}
+	.outcome-error {
+		color: var(--violet-color-state-danger-text);
+		font-weight: var(--violet-weight-semibold);
+	}
+	.pill-list {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		list-style: none;
+	}
+	.pill {
+		padding: var(--violet-space-inline-hairline) var(--violet-space-inline-tight);
+		border: 1px solid var(--violet-color-border-strong);
+		border-radius: var(--violet-radius-round);
+		background: var(--violet-color-surface-subtle);
+		color: var(--violet-color-text-primary);
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
 		overflow-wrap: anywhere;
 	}
 	/* The adapters' classes, under 'classes' styling (step 0b): state colors, and weight as well as color. */
@@ -236,8 +430,14 @@ export const consoleStyles = css`
 		.secondary,
 		.name,
 		.failure,
+		.confirmation-cue,
 		.instance dt,
+		.meta-list dt,
 		.labels,
+		.row-meta,
+		.outcome-ok,
+		.outcome-error,
+		.field-error,
 		.afd-status-success,
 		.afd-status-failure,
 		.afd-status-warning,
@@ -248,9 +448,27 @@ export const consoleStyles = css`
 		/* Forced colors drops box-shadow, so the boundary comes back as a border. */
 		.notice,
 		.failure,
-		.output {
+		.confirmation-cue,
+		.output,
+		.structured-group,
+		.array-row,
+		.card-row,
+		.pill {
 			border-color: CanvasText;
 			background: Canvas;
+		}
+		.tab {
+			color: ButtonText;
+			background: Canvas;
+		}
+		.tab[aria-selected='true'] {
+			border-block-end-color: Highlight;
+			background: Highlight;
+			color: HighlightText;
+			forced-color-adjust: none;
+		}
+		.tab:focus-visible {
+			outline-color: Highlight;
 		}
 		violet-text-field[invalid]::part(error-message),
 		violet-text-area[invalid]::part(error-message),

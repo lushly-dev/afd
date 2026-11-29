@@ -14,15 +14,17 @@ import {
 	StreamableHttpTransport,
 	type StreamableHttpTransportOptions,
 } from '@lushly-dev/afd-client/streamable-http';
-import type { McpTool, McpToolCallResult, MountTransport } from '@lushly-dev/loam-kernel';
+import type { McpToolCallResult, MountTransport } from '@lushly-dev/loam-kernel';
 import type { MountFailureCode } from '@lushly-dev/loam-kernel/mounted';
 import {
 	isJSONRPCErrorResponse,
 	isJSONRPCResultResponse,
 	parseJSONRPCMessage,
 } from '@modelcontextprotocol/client';
+import { collectListedTools, PLAIN_MCP_TRANSPORT_LIMITS } from './mount-list-tools.js';
 
 export { createDesktopMountTransport } from './mount-desktop.js';
+export { PLAIN_MCP_TRANSPORT_LIMITS };
 
 /** More than a `CommandResult` needs, and the journal keeps 256 KiB of one (7.6). */
 export const RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
@@ -337,9 +339,6 @@ const CLIENT = {
 	fetch: boundedFetch,
 } as const;
 
-/** Pages of `tools/list` read, so a server cannot keep a discovery in a loop. */
-const TOOL_PAGES_MAX = 20;
-
 /** A refusal that says only its code. */
 class MountRefusal extends Error {
 	constructor(readonly code: MountFailureCode) {
@@ -450,20 +449,15 @@ export function createMountTransport(
 
 	return {
 		connect,
-		async listTools(signal) {
-			const tools: McpTool[] = [];
-			let cursor: unknown;
-			for (let page = 0; page < TOOL_PAGES_MAX; page++) {
-				const listed = (await request(
-					'tools/list',
-					typeof cursor === 'string' ? { cursor } : {},
-					signal
-				)) as { tools?: McpTool[]; nextCursor?: unknown };
-				tools.push(...(Array.isArray(listed?.tools) ? listed.tools : []));
-				cursor = listed?.nextCursor;
-				if (typeof cursor !== 'string') break;
-			}
-			return tools;
+		listTools(signal) {
+			return collectListedTools(
+				(cursor) =>
+					request('tools/list', cursor !== undefined ? { cursor } : {}, signal) as Promise<{
+						tools?: unknown;
+						nextCursor?: unknown;
+					} | null>,
+				signal
+			);
 		},
 		/** A command's call carries the kernel's `_meta`, its scope; discovery's carry none (phase 2, 9.2). */
 		async callTool(name, args, signal, meta) {

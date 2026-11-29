@@ -244,7 +244,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
   - 12, agent packs: not started.
 
   - 13, the console complete, Violet through the console, Health native (split 2026-11-29 into independent deliverables):
-    - 13a, the console complete and Violet through the console (P5-B8): not started.
+    - 13a, the console complete and Violet through the console (P5-B8, T43): implemented on `lush/loam-p5-13a-console-violet`, pending independent review ([its record](phases/5-copilot/spec.md#step-13a--console-complete-and-violet-through-the-console-2026-11-29)).
     - 13b, Health as a native Loam app (`@lushly-dev/loam-app-health`, P5-B9): implemented on `lush/loam-p5-13b-health-native`, pending independent review ([its record](phases/5-copilot/spec.md#step-13b--health-native-app-2026-11-29)).
 
   - 14, runs: not started.

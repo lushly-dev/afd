@@ -143,8 +143,8 @@ export const SUITES = [
 		],
 		"steps": [
 			{
-				"gate": "mounted",
-				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"!@lushly-dev/loam-host\" build"
+				"gate": "run",
+				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"@lushly-dev/violet-server...\" -F \"!@lushly-dev/loam-host\" build"
 			},
 			{
 				"gate": "run",
@@ -198,6 +198,10 @@ export const SUITES = [
 			{
 				"gate": "run",
 				"run": "pnpm -F @lushly-dev/loam-web budget"
+			},
+			{
+				"gate": "mounted",
+				"run": "pnpm -F \"@lushly-dev/loam-web...\" -F \"!@lushly-dev/loam-host\" build"
 			},
 			{
 				"gate": "mounted",

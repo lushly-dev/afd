@@ -183,6 +183,10 @@ function instanceOf(record: AppRecord, host: AppsHost): AppInstance {
 		...(mounted?.reading.toolStrategy !== undefined
 			? { toolStrategy: mounted.reading.toolStrategy }
 			: {}),
+		...(mounted?.reading.plainMcp === true ? { plainMcp: true as const } : {}),
+		...(mounted?.reading.views && mounted.reading.views.length > 0
+			? { views: mounted.reading.views.map((view) => ({ ...view })) }
+			: {}),
 		...(mounted?.reading.discoveredAt !== undefined
 			? { discoveredAt: mounted.reading.discoveredAt }
 			: {}),

@@ -1,0 +1,217 @@
+/**
+ * @fileoverview Console-only input helpers (`readJsonInput`, `valuesFromInput`, `bestEffortInput`)
+ * kept apart from `form.ts` so `@lushly-dev/loam-chrome`'s `settings` chunk (which imports
+ * `@lushly-dev/loam-console/form`) does not bundle JSON-fallback or call-history hydration helpers.
+ */
+
+import type {
+	FormBranch,
+	FormField,
+	FormModel,
+	FormObjectValue,
+	FormReading,
+	FormUnionValue,
+	FormValue,
+	FormValues,
+} from './form.js';
+import { defaultValueFor, readForm } from './form-rich.js';
+
+type Schema = Readonly<Record<string, unknown>>;
+
+const isObject = (value: unknown): value is Schema =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+function bestEffortField(field: FormField, raw: FormValue): { present: boolean; value?: unknown } {
+	if (raw === undefined) return { present: false };
+	const probe = readForm({ fields: [field] }, { [field.name]: raw });
+	if (probe.ok) {
+		if (field.whole) return { present: true, value: probe.input };
+		return Object.hasOwn(probe.input, field.name)
+			? { present: true, value: probe.input[field.name] }
+			: { present: false };
+	}
+	switch (field.control) {
+		case 'checkbox':
+			return typeof raw === 'boolean' ? { present: true, value: raw } : { present: false };
+		case 'object': {
+			if (!isObject(raw)) return { present: false };
+			const record = raw as FormObjectValue;
+			const entries: [string, unknown][] = [];
+			for (const child of field.fields ?? []) {
+				const childRaw = Object.hasOwn(record, child.name) ? record[child.name] : undefined;
+				const next = bestEffortField(child, childRaw);
+				if (next.present) entries.push([child.name, next.value]);
+			}
+			return entries.length > 0
+				? { present: true, value: Object.fromEntries(entries) }
+				: { present: false };
+		}
+		case 'array': {
+			if (!Array.isArray(raw) || raw.length === 0 || !field.itemField) return { present: false };
+			const items: unknown[] = [];
+			for (const entry of raw) {
+				const next = bestEffortField(field.itemField, entry);
+				if (next.present) items.push(next.value);
+			}
+			return items.length > 0 ? { present: true, value: items } : { present: false };
+		}
+		case 'union': {
+			if (!isObject(raw)) return { present: false };
+			const u = raw as unknown as FormUnionValue;
+			const chosen =
+				typeof u.branch === 'number' && u.branch >= 0 ? field.branches?.[u.branch] : undefined;
+			return chosen ? bestEffortField(chosen.field, u.value) : { present: false };
+		}
+		case 'lines': {
+			if (typeof raw !== 'string') return { present: false };
+			const lines = raw.split(/\r?\n/).filter((line) => line.trim() !== '');
+			return lines.length > 0 ? { present: true, value: lines } : { present: false };
+		}
+		case 'number': {
+			if (typeof raw !== 'string' || raw.trim() === '') return { present: false };
+			const trimmed = raw.trim();
+			const n = NUMBER.test(trimmed) ? Number(trimmed) : Number.NaN;
+			return { present: true, value: Number.isFinite(n) ? n : trimmed };
+		}
+		case 'json': {
+			if (typeof raw !== 'string' || raw.trim() === '') return { present: false };
+			try {
+				return { present: true, value: JSON.parse(raw) };
+			} catch {
+				return { present: true, value: raw };
+			}
+		}
+		default:
+			return typeof raw === 'string' && raw !== ''
+				? { present: true, value: raw }
+				: { present: false };
+	}
+}
+
+/**
+ * Serialize best-effort current values from a form into a JSON object when toggling to JSON mode,
+ * preserving partially filled or not-yet-valid entries instead of wiping to `{}`.
+ */
+export function bestEffortInput(model: FormModel, values: FormValues): Record<string, unknown> {
+	const reading = readForm(model, values);
+	if (reading.ok) return reading.input;
+	const entries: [string, unknown][] = [];
+	for (const field of model.fields) {
+		const raw = Object.hasOwn(values, field.name) ? values[field.name] : undefined;
+		const next = bestEffortField(field, raw);
+		if (!next.present) continue;
+		if (field.whole) {
+			return isObject(next.value) ? Object.fromEntries(Object.entries(next.value)) : {};
+		}
+		entries.push([field.name, next.value]);
+	}
+	return Object.fromEntries(entries);
+}
+
+function matchesBranchType(field: FormField, data: unknown): boolean {
+	switch (field.control) {
+		case 'checkbox':
+			return typeof data === 'boolean';
+		case 'number':
+			return typeof data === 'number';
+		case 'select':
+			return typeof data === 'string' && (field.options?.some((o) => o.value === data) ?? false);
+		case 'text-field':
+		case 'text-area':
+			return typeof data === 'string';
+		case 'lines':
+		case 'array':
+			return Array.isArray(data);
+		case 'object':
+			return isObject(data);
+		default:
+			return true;
+	}
+}
+
+/** Convert an existing JSON value into the form value shape for `field` (for "Load into form"). */
+export function valueFromData(field: FormField, data: unknown): FormValue {
+	if (data === undefined) return defaultValueFor(field);
+	switch (field.control) {
+		case 'checkbox':
+			return typeof data === 'boolean' ? data : field.initial;
+		case 'select':
+			return typeof data === 'string' ? data : '';
+		case 'number':
+			return typeof data === 'number' && Number.isFinite(data) ? String(data) : '';
+		case 'lines':
+			return Array.isArray(data) ? data.map((v) => String(v)).join('\n') : '';
+		case 'object': {
+			const record = isObject(data) ? data : {};
+			return Object.fromEntries(
+				(field.fields ?? []).map((child) => [
+					child.name,
+					Object.hasOwn(record, child.name)
+						? valueFromData(child, record[child.name])
+						: defaultValueFor(child),
+				])
+			);
+		}
+		case 'array': {
+			if (!Array.isArray(data) || !field.itemField) return [];
+			const item = field.itemField;
+			return data.map((entry) => valueFromData(item, entry));
+		}
+		case 'union': {
+			const branches = field.branches ?? [];
+			for (let i = 0; i < branches.length; i++) {
+				const branch = branches[i] as FormBranch;
+				const candidate = valueFromData(branch.field, data);
+				const probe = readForm({ fields: [branch.field] }, { [branch.field.name]: candidate });
+				if (probe.ok && matchesBranchType(branch.field, data)) {
+					return { branch: i, value: candidate };
+				}
+			}
+			const fallbackBranch = branches[0];
+			return fallbackBranch
+				? { branch: 0, value: valueFromData(fallbackBranch.field, data) }
+				: { branch: -1, value: undefined };
+		}
+		case 'json':
+			return JSON.stringify(data, null, 2);
+		default:
+			return typeof data === 'string' ? data : '';
+	}
+}
+
+/** Hydrate a full `FormValues` map from a saved input object (used by "Load into form" and JSON->Form). */
+export function valuesFromInput(
+	model: FormModel,
+	input: Readonly<Record<string, unknown>>
+): Record<string, FormValue> {
+	if (model.fields.length === 1 && model.fields[0]?.whole) {
+		const whole = model.fields[0];
+		return { [whole.name]: valueFromData(whole, input) };
+	}
+	return Object.fromEntries(
+		model.fields.map((field) => [
+			field.name,
+			Object.hasOwn(input, field.name)
+				? valueFromData(field, input[field.name])
+				: defaultValueFor(field),
+		])
+	);
+}
+
+/** Validate raw JSON text from the explicit JSON fallback editor before dispatch. */
+export function readJsonInput(raw: string): FormReading {
+	const trimmed = raw.trim();
+	if (trimmed === '') return { ok: true, input: {} };
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(trimmed);
+	} catch {
+		return { ok: false, errors: { input: 'Enter valid JSON.' } };
+	}
+	if (!isObject(parsed)) {
+		return { ok: false, errors: { input: 'Enter a JSON object.' } };
+	}
+	return { ok: true, input: Object.fromEntries(Object.entries(parsed)) };
+}

@@ -30,6 +30,7 @@ on:
       - 'foundations/specimen/**'
       - 'integrations/specimen-afd-runner/**'
       - 'integrations/violet-afd/**'
+      - 'endpoints/violet-server/**'
       - 'architecture.json'
       - 'endpoints/loam/docs/decisions.md'
       - '.github/workflows/loam.yml'
@@ -66,6 +67,7 @@ on:
       - 'foundations/specimen/**'
       - 'integrations/specimen-afd-runner/**'
       - 'integrations/violet-afd/**'
+      - 'endpoints/violet-server/**'
       - 'architecture.json'
       - 'endpoints/loam/docs/decisions.md'
       - '.github/workflows/loam.yml'
@@ -117,7 +119,7 @@ jobs:
       # `theme:check` below scans every `.ts` file of violet-elements' source, specs included, and a
       # spec reaches no dependent, so the path is named: no other workflow runs that check.
       - id: run
-        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --path foundations/fast-af/packages/violet-elements/src/ --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
+        run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --package @lushly-dev/violet-server --path foundations/fast-af/packages/violet-elements/src/ --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/
       # The same packages, and an Umbel or `afd` crate change, which reaches this job and not the ones below.
       - id: mounted
         run: node scripts/affected.mjs gate --package @lushly-dev/loam-app-checklist --package @lushly-dev/loam-app-hello --package @lushly-dev/loam-app-notes --package @lushly-dev/loam-app-tally --package @lushly-dev/loam-app-tasks --package @lushly-dev/loam-chrome --package @lushly-dev/loam-cli --package @lushly-dev/loam-console --package @lushly-dev/loam-copilot --package @lushly-dev/loam-deployment --package @lushly-dev/loam-desktop --package @lushly-dev/loam-identity --package @lushly-dev/loam-kernel --package @lushly-dev/loam-manifest --package @lushly-dev/loam-sdk --package @lushly-dev/loam-testing --package @lushly-dev/loam-theme --package @lushly-dev/loam-web --path .cargo/config.toml --path .github/workflows/loam.yml --path .github/actions/setup-node-pnpm/ --path .github/actions/playwright-install/ --path endpoints/umbel/ --except endpoints/umbel/docs/ --path packages/rust/
@@ -143,7 +145,7 @@ jobs:
       # "Hosted development profile" job builds and tests it. scripts/affected.test.mjs holds every job but that one to
       # the `!` filter.
       - name: Build the web host and its dependencies
-        run: pnpm -F "@lushly-dev/loam-web..." -F "!@lushly-dev/loam-host" build
+        run: pnpm -F "@lushly-dev/loam-web..." -F "@lushly-dev/violet-server..." -F "!@lushly-dev/loam-host" build
       - name: Typecheck the packages and apps
         run: pnpm -F "./endpoints/loam/packages/*" -F "./endpoints/loam/apps/*" -F "!@lushly-dev/loam-host" typecheck
       # Verbose, so each test's title is in the log for the exit check (scripts/loam-exit-check.mjs).

@@ -1,8 +1,8 @@
 /**
- * @fileoverview `loam-console` (phase 1 specification, 7.7; D48): the mounted kind's renderer and every
- * new app's first UI. It binds to the SDK's client alone, so it has no kernel dependency. Whatever a
- * server or a package said is set as text, by property; the one `innerHTML` is the adapters' output,
- * which escapes every value (`result.ts`).
+ * @fileoverview `loam-console` (phase 1 specification, 7.7; phase 5 specification, 9.7; D48): the
+ * mounted kind's renderer and every new app's first UI. It binds to the SDK's client alone, so it has no
+ * kernel dependency. Whatever a server or a package said is set as text, by property; the one `innerHTML`
+ * is the adapters' output, which escapes every value (`result.ts`).
  */
 
 import {
@@ -19,12 +19,27 @@ import '@lushly-dev/violet-elements/button/define';
 import '@lushly-dev/violet-elements/listbox/define';
 import '@lushly-dev/violet-elements/option/define';
 import '@lushly-dev/violet-elements/spinner/define';
+import '@lushly-dev/violet-elements/text-area/define';
 import '@lushly-dev/violet-elements/text-field/define';
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { LoamClientV1 } from '@lushly-dev/loam-sdk';
 import type { VioletButton } from '@lushly-dev/violet-elements/button';
 import type { VioletListbox } from '@lushly-dev/violet-elements/listbox';
+import type { VioletTextArea } from '@lushly-dev/violet-elements/text-area';
 import type { VioletTextField } from '@lushly-dev/violet-elements/text-field';
+import {
+	type AppDetailReading,
+	asFailure,
+	type FailureReading,
+	type GrantReading,
+	type MountedViewReading,
+	type PendingConfirmationReading,
+	readAppDetail,
+	readMountedViews,
+	readPendingConfirmations,
+	type ScopeReading,
+	type SpecialistReading,
+} from './capabilities.js';
 import {
 	type ConsoleCommand,
 	filterCommands,
@@ -33,8 +48,18 @@ import {
 	rowFlag,
 	rowTitle,
 } from './commands.js';
-import { errorOf, type FormModel, readForm, renderForm } from './form.js';
+import type { FormModel } from './form.js';
+import { bestEffortInput, readJsonInput, valuesFromInput } from './form-input.js';
+import { readForm, renderForm } from './form-rich.js';
 import { type FieldView, fieldView } from './form-view.js';
+import {
+	type ActivityEvent,
+	createHistoryEntry,
+	formatDuration,
+	type HistoryEntry,
+	MAX_HISTORY_ENTRIES,
+	readActivityEvents,
+} from './history.js';
 import { resultHtml, resultLabels } from './result.js';
 import { consoleStyles } from './styles.js';
 
@@ -44,21 +69,7 @@ export interface ConsoleContext {
 	readonly client: LoamClientV1;
 }
 
-/** The fields of the kernel's `AppDetail` the console shows, so it needs no kernel dependency. */
-interface AppReading {
-	title: string;
-	kind: string;
-	trustLine: string;
-	state: string;
-	notices: Array<{ code: string; message: string }>;
-	error?: Failure;
-}
-
-interface Failure {
-	code: string;
-	message: string;
-	suggestion?: string;
-}
+export type ConsoleTab = 'commands' | 'history' | 'capabilities';
 
 interface InstanceReading {
 	instance: string;
@@ -66,11 +77,20 @@ interface InstanceReading {
 	state: string;
 	commands: number;
 	hidden: number;
-	error?: Failure;
+	plainMcp?: true;
+	views?: MountedViewReading[];
+	error?: FailureReading;
 	warnings?: Array<{ code: string; message: string }>;
 }
 
-const failureText = (failure: Failure): string => `Failed: ${failure.message} (${failure.code})`;
+const TABS: readonly { id: ConsoleTab; label: string }[] = [
+	{ id: 'commands', label: 'Commands' },
+	{ id: 'history', label: 'History & activity' },
+	{ id: 'capabilities', label: 'Capabilities' },
+];
+
+const failureText = (failure: FailureReading): string =>
+	`Failed: ${failure.message} (${failure.code})`;
 
 /** What a live region says of a result: the failure's message and way out too, since focus does not move. */
 function outcomeText(name: string, result: CommandResult): string {
@@ -95,6 +115,113 @@ const rowTemplate = html<ConsoleCommand>`
 
 const noticeTemplate = html<{ message: string }>`<p class="notice">${(x) => x.message}</p>`;
 const labelTemplate = html<string>`<li>${(x) => x}</li>`;
+const pillTemplate = html<string>`<li class="pill">${(x) => x}</li>`;
+
+const historyRowTemplate = html<HistoryEntry, LoamConsole>`
+	<li class="card-row">
+		<div class="row-header">
+			<span class="mono">${(x) => x.command}</span>
+			<span class="${(x) => (x.success ? 'outcome-ok' : 'outcome-error')}">
+				${(x) => (x.success ? 'Succeeded' : `Failed${x.errorCode ? ` (${x.errorCode})` : ''}`)}
+			</span>
+		</div>
+		<p class="secondary mono">${(x) => x.inputSummary}</p>
+		<div class="row-meta">
+			<span>${(x) => x.timestamp}</span>
+			<span>${(x) => formatDuration(x.durationMs)}</span>
+		</div>
+		<div class="actions">
+			<violet-button
+				class="load-into-form"
+				appearance="secondary"
+				:ariaLabel="${(x) => `Load into form: ${x.command} (${x.timestamp})`}"
+				@click="${(x, c) => c.parent.loadHistoryIntoForm(x)}"
+				>Load into form</violet-button
+			>
+		</div>
+	</li>
+`;
+
+const activityRowTemplate = html<ActivityEvent>`
+	<li class="card-row">
+		<div class="row-header">
+			<span class="mono">${(x) => x.command || x.kind}</span>
+			<span class="secondary">${(x) => x.kind}</span>
+		</div>
+		<div class="row-meta">
+			<span>Actor: ${(x) => x.actor}</span>
+			${when((x) => x.at !== '', html<ActivityEvent>`<span>${(x) => x.at}</span>`)}
+			${when((x) => x.scope !== '', html<ActivityEvent>`<span>Scope: ${(x) => x.scope}</span>`)}
+		</div>
+	</li>
+`;
+
+const grantRowTemplate = html<GrantReading>`
+	<li class="card-row">
+		<div class="row-header">
+			<span class="mono">${(x) => x.name}</span>
+			<span class="secondary">
+				${(x) => `${x.required ? 'Required' : 'Optional'} · ${x.served ? 'Served' : 'Not served'}`}
+			</span>
+		</div>
+		${when((x) => x.reason !== '', html<GrantReading>`<p class="secondary">${(x) => x.reason}</p>`)}
+	</li>
+`;
+
+const specialistRowTemplate = html<SpecialistReading, LoamConsole>`
+	<li class="card-row">
+		<div class="row-header">
+			<h3>${(x) => x.title}</h3>
+			<span class="mono secondary">${(x) => x.qualifiedId}</span>
+		</div>
+		${when(
+			(x) => x.description !== '',
+			html<SpecialistReading>`<p class="secondary">${(x) => x.description}</p>`
+		)}
+		${when(
+			(x) => x.tools.length > 0,
+			html<SpecialistReading>`
+				<ul class="pill-list">${repeat((x) => x.tools, pillTemplate)}</ul>
+			`
+		)}
+		${when(
+			(x) => x.budgetSummary !== '',
+			html<SpecialistReading>`<p class="row-meta">Budget: ${(x) => x.budgetSummary}</p>`
+		)}
+		<div class="actions">
+			<violet-button
+				class="run-specialist"
+				appearance="secondary"
+				?disabled="${(_x, c) => !c.parent.hasCopilotProvider}"
+				:ariaLabel="${(x) => `Run specialist ${x.title}`}"
+				@click="${(x, c) => c.parent.runSpecialist(x)}"
+				>Run specialist</violet-button
+			>
+			${when(
+				(_x, c) => !c.parent.hasCopilotProvider,
+				html`<span class="secondary">Configure a copilot provider to run specialists.</span>`
+			)}
+		</div>
+	</li>
+`;
+
+const viewRowTemplate = html<MountedViewReading, LoamConsole>`
+	<li class="card-row">
+		<div class="row-header">
+			<span class="mono">${(x) => x.uri}</span>
+			${when((x) => Boolean(x.mimeType), html<MountedViewReading>`<span class="secondary">${(x) => x.mimeType ?? ''}</span>`)}
+		</div>
+		<div class="actions">
+			<violet-button
+				class="open-view"
+				appearance="secondary"
+				:ariaLabel="${(x) => `Open view ${x.uri}`}"
+				@click="${(x, c) => c.parent.openMountedView(x.uri)}"
+				>Open view</violet-button
+			>
+		</div>
+	</li>
+`;
 
 const template = html<LoamConsole>`
 	<div class="stack" aria-busy="${(x) => (x.loading ? 'true' : null)}">
@@ -115,6 +242,29 @@ const template = html<LoamConsole>`
 				</div>
 			`
 		)}
+		<div
+			class="${(x) => (x.pendingConfirmations.length > 0 ? 'notice confirmation-cue' : 'sr-only')}"
+			role="status"
+		>
+			<span class="confirmation-badge">
+				${(x) =>
+					x.pendingConfirmations.length > 0
+						? `${x.pendingConfirmations.length} pending ${x.pendingConfirmations.length === 1 ? 'confirmation' : 'confirmations'} for ${x.app?.title ?? x.context?.instance ?? 'this app'}`
+						: ''}
+			</span>
+			${when(
+				(x) => x.pendingConfirmations.length > 0,
+				html<LoamConsole>`
+					<violet-button
+						class="open-inbox"
+						appearance="secondary"
+						:ariaLabel="${(x) => `Open in inbox: pending confirmation for ${x.app?.title ?? x.context?.instance ?? 'this app'}`}"
+						@click="${(x) => x.openConfirmationInbox()}"
+						>Open in inbox</violet-button
+					>
+				`
+			)}
+		</div>
 		${when(
 			(x) => x.app !== null && x.app.notices.length > 0,
 			html<LoamConsole>`
@@ -165,7 +315,39 @@ const template = html<LoamConsole>`
 				</div>
 			`
 		)}
-		<div class="columns" ?hidden="${(x) => !x.app}">
+		<div
+			class="tablist"
+			role="tablist"
+			aria-label="Console views"
+			?hidden="${(x) => !x.app}"
+			@keydown="${(x, c) => x.handleTabKey(c.event as KeyboardEvent)}"
+		>
+			${repeat(
+				() => TABS,
+				html<{ id: ConsoleTab; label: string }, LoamConsole>`
+					<button
+						type="button"
+						class="tab"
+						role="tab"
+						id="${(t) => `tab-${t.id}`}"
+						aria-controls="${(t) => `panel-${t.id}`}"
+						aria-selected="${(t, c) => (c.parent.activeTab === t.id ? 'true' : 'false')}"
+						tabindex="${(t, c) => (c.parent.activeTab === t.id ? '0' : '-1')}"
+						@click="${(t, c) => c.parent.selectTab(t.id)}"
+					>
+						${(t) => t.label}
+					</button>
+				`
+			)}
+		</div>
+		<p class="secondary action-status" role="status">${(x) => x.actionStatus}</p>
+		<div
+			id="panel-commands"
+			role="tabpanel"
+			aria-labelledby="tab-commands"
+			class="columns"
+			?hidden="${(x) => !x.app || x.activeTab !== 'commands'}"
+		>
 			<section class="group" aria-labelledby="console-commands">
 				<h2 id="console-commands">Commands</h2>
 				<violet-text-field
@@ -201,8 +383,22 @@ const template = html<LoamConsole>`
 					@input="${(x) => x.handleEdit()}"
 					@change="${(x) => x.handleEdit()}"
 				>
-					<div class="fields"></div>
-					<p class="secondary no-input" ?hidden="${(x) => !x.noInput}">No input</p>
+					<div class="fields" ?hidden="${(x) => x.jsonMode || x.noInput}"></div>
+					${when(
+						(x) => x.jsonMode,
+						html<LoamConsole>`
+							<violet-text-area
+								class="json-input"
+								label="Input (JSON)"
+								supporting-text="Enter a JSON object matching this command's input schema."
+								value="${(x) => x.jsonText}"
+								?invalid="${(x) => x.jsonError !== ''}"
+								error-text="${(x) => (x.jsonError ? `Error: ${x.jsonError}` : '')}"
+								@input="${(x, c) => x.handleJsonInput(c.event)}"
+							></violet-text-area>
+						`
+					)}
+					<p class="secondary no-input" ?hidden="${(x) => x.jsonMode || !x.noInput}">No input</p>
 					<div class="actions">
 						<violet-button
 							class="run"
@@ -210,6 +406,12 @@ const template = html<LoamConsole>`
 							?disabled="${(x) => x.running}"
 							@click="${(x) => x.run()}"
 							>Run</violet-button
+						>
+						<violet-button
+							class="json-toggle"
+							appearance="secondary"
+							@click="${(x) => x.toggleJsonMode()}"
+							>${(x) => (x.jsonMode ? 'Use form' : 'Edit as JSON')}</violet-button
 						>
 						<violet-spinner decorative size="sm" ?hidden="${(x) => !x.running}"></violet-spinner>
 					</div>
@@ -223,11 +425,115 @@ const template = html<LoamConsole>`
 				</section>
 			</section>
 		</div>
+		<div
+			id="panel-history"
+			role="tabpanel"
+			aria-labelledby="tab-history"
+			class="columns"
+			?hidden="${(x) => !x.app || x.activeTab !== 'history'}"
+		>
+			<section class="group" aria-labelledby="console-history-heading">
+				<h2 id="console-history-heading">Call history</h2>
+				<p class="secondary" ?hidden="${(x) => x.history.length > 0}">
+					No commands run in this session yet.
+				</p>
+				<ul class="card-list" ?hidden="${(x) => x.history.length === 0}">
+					${repeat((x) => x.history, historyRowTemplate)}
+				</ul>
+			</section>
+			<section class="group" aria-labelledby="console-activity-heading">
+				<h2 id="console-activity-heading">Scoped activity</h2>
+				<div class="actions">
+					<violet-button
+						class="refresh-activity"
+						appearance="secondary"
+						?disabled="${(x) => x.activityLoading}"
+						@click="${(x) => x.loadActivity()}"
+						>Refresh activity</violet-button
+					>
+					<violet-spinner decorative size="sm" ?hidden="${(x) => !x.activityLoading}"></violet-spinner>
+				</div>
+				<p class="secondary" role="status">${(x) => x.activityStatus}</p>
+				<ul class="card-list" ?hidden="${(x) => x.activity.length === 0}">
+					${repeat((x) => x.activity, activityRowTemplate)}
+				</ul>
+			</section>
+		</div>
+		<div
+			id="panel-capabilities"
+			role="tabpanel"
+			aria-labelledby="tab-capabilities"
+			class="capabilities-panel"
+			?hidden="${(x) => !x.app || x.activeTab !== 'capabilities'}"
+		>
+			<section class="group" aria-labelledby="console-meta-heading">
+				<h2 id="console-meta-heading">Metadata</h2>
+				<dl class="meta-list">
+					<div>
+						<dt>Kind</dt>
+						<dd>${(x) => x.app?.kind ?? ''}</dd>
+					</div>
+					<div>
+						<dt>Version</dt>
+						<dd>${(x) => x.app?.version ?? ''}</dd>
+					</div>
+					<div>
+						<dt>State</dt>
+						<dd>${(x) => x.app?.state ?? ''}</dd>
+					</div>
+					<div>
+						<dt>Trust</dt>
+						<dd>${(x) => x.app?.trustLine ?? ''}</dd>
+					</div>
+				</dl>
+			</section>
+			<section class="group" aria-labelledby="console-grants-heading">
+				<h2 id="console-grants-heading">Grants</h2>
+				<p class="secondary" ?hidden="${(x) => (x.app?.grants.length ?? 0) > 0}">No grants declared.</p>
+				<ul class="card-list" ?hidden="${(x) => (x.app?.grants.length ?? 0) === 0}">
+					${repeat((x) => x.app?.grants ?? [], grantRowTemplate)}
+				</ul>
+			</section>
+			<section class="group" aria-labelledby="console-contexts-heading">
+				<h2 id="console-contexts-heading">Contexts &amp; skills</h2>
+				<div>
+					<h3>Contexts</h3>
+					<p class="secondary" ?hidden="${(x) => (x.app?.contexts.length ?? 0) > 0}">None declared.</p>
+					<ul class="pill-list" ?hidden="${(x) => (x.app?.contexts.length ?? 0) === 0}">
+						${repeat((x) => x.app?.contexts ?? [], pillTemplate)}
+					</ul>
+				</div>
+				<div>
+					<h3>Skills</h3>
+					<p class="secondary" ?hidden="${(x) => (x.app?.skills.length ?? 0) > 0}">None declared.</p>
+					<ul class="pill-list" ?hidden="${(x) => (x.app?.skills.length ?? 0) === 0}">
+						${repeat((x) => x.app?.skills ?? [], pillTemplate)}
+					</ul>
+				</div>
+			</section>
+			<section class="group" aria-labelledby="console-specialists-heading">
+				<h2 id="console-specialists-heading">Specialists</h2>
+				<p class="secondary" ?hidden="${(x) => (x.app?.specialists.length ?? 0) > 0}">
+					No specialists declared.
+				</p>
+				<ul class="card-list" ?hidden="${(x) => (x.app?.specialists.length ?? 0) === 0}">
+					${repeat((x) => x.app?.specialists ?? [], specialistRowTemplate)}
+				</ul>
+			</section>
+			${when(
+				(x) => x.app?.kind === 'mounted' && x.mountedViews.length > 0,
+				html<LoamConsole>`
+					<section class="group" aria-labelledby="console-views-heading">
+						<h2 id="console-views-heading">Mounted views</h2>
+						<ul class="card-list">
+							${repeat((x) => x.mountedViews, viewRowTemplate)}
+						</ul>
+					</section>
+				`
+			)}
+		</div>
 	</div>
 `;
-
-const hasError = (element: HTMLElement): boolean =>
-	(element as HTMLElement & { invalid?: boolean }).invalid === true;
 
 /** Focus an element only if focus has fallen to nothing, as it does when a focused button is disabled. */
 function focusIfLost(element: HTMLElement | null): void {
@@ -235,38 +541,43 @@ function focusIfLost(element: HTMLElement | null): void {
 	if (activeElement === null || activeElement === body) element?.focus();
 }
 
-const asFailure = (error: Failure | undefined): Failure | null =>
-	error
-		? {
-				code: String(error.code),
-				message: String(error.message),
-				...(error.suggestion !== undefined ? { suggestion: String(error.suggestion) } : {}),
-			}
-		: null;
-
 export class LoamConsole extends FASTElement {
 	/** Assigned by `loam-mount` before it connects (the surface contract). */
 	declare context: ConsoleContext | undefined;
 	declare selection: string | null | undefined;
-	declare app: AppReading | null;
+	declare app: AppDetailReading | null;
 	declare mounted: InstanceReading | null;
-	declare instanceError: Failure | null;
-	declare loadFailure: Failure | null;
+	declare mountedViews: MountedViewReading[];
+	declare instanceError: FailureReading | null;
+	declare loadFailure: FailureReading | null;
 	declare loading: boolean;
+	declare activeTab: ConsoleTab;
 	declare commands: ConsoleCommand[];
 	declare visible: ConsoleCommand[];
 	declare filter: string;
 	declare filterStatus: string;
 	declare selected: ConsoleCommand | null;
 	declare noInput: boolean;
+	declare jsonMode: boolean;
+	declare jsonText: string;
+	declare jsonError: string;
 	declare running: boolean;
 	declare refreshing: boolean;
 	declare refreshStatus: string;
 	declare status: string;
+	declare actionStatus: string;
 	declare labels: string[];
+	declare history: HistoryEntry[];
+	declare activity: ActivityEvent[];
+	declare activityLoading: boolean;
+	declare activityStatus: string;
+	declare pendingConfirmations: PendingConfirmationReading[];
+	declare hasCopilotProvider: boolean;
+
 	#model: FormModel = { fields: [] };
 	#views: FieldView[] = [];
 	#loads = 0;
+	#historySeq = 0;
 	#validationFailed = false;
 	#activeWatch = { handleChange: () => this.#syncActive() };
 
@@ -274,20 +585,32 @@ export class LoamConsole extends FASTElement {
 		super();
 		this.app = null;
 		this.mounted = null;
+		this.mountedViews = [];
 		this.instanceError = null;
 		this.loadFailure = null;
 		this.loading = false;
+		this.activeTab = 'commands';
 		this.commands = [];
 		this.visible = [];
 		this.filter = '';
 		this.filterStatus = '';
 		this.selected = null;
 		this.noInput = false;
+		this.jsonMode = false;
+		this.jsonText = '{}';
+		this.jsonError = '';
 		this.running = false;
 		this.refreshing = false;
 		this.refreshStatus = '';
 		this.status = '';
+		this.actionStatus = '';
 		this.labels = [];
+		this.history = [];
+		this.activity = [];
+		this.activityLoading = false;
+		this.activityStatus = '';
+		this.pendingConfirmations = [];
+		this.hasCopilotProvider = false;
 	}
 
 	/** By selector rather than FAST's `ref`, which would split a chunk out of first paint's (9.8). */
@@ -318,11 +641,12 @@ export class LoamConsole extends FASTElement {
 		const load = ++this.#loads;
 		this.loading = true;
 		const { client, instance } = context;
-		const detail = await client.call<AppReading>('app-get', { instance });
+		const detail = await client.call('app-get', { instance });
 		if (load !== this.#loads) return;
-		if (!detail.success || !detail.data) {
+		const appDetail = detail.success ? readAppDetail(detail.data) : null;
+		if (!detail.success || !appDetail) {
 			this.loading = false;
-			this.loadFailure = asFailure(detail.error as Failure | undefined);
+			this.loadFailure = asFailure(detail.error);
 			return;
 		}
 		const list = await client.call<{ commands: unknown; hidden: number }>('app-command-list', {
@@ -330,25 +654,77 @@ export class LoamConsole extends FASTElement {
 		});
 		if (load !== this.#loads) return;
 		let mounted: InstanceReading | null = null;
-		if (detail.data.kind === 'mounted') {
+		if (appDetail.kind === 'mounted') {
 			const instances = await client.call<{ instances: InstanceReading[] }>('app-instance-list');
 			if (load !== this.#loads) return;
 			mounted = instances.data?.instances.find((row) => row.instance === instance) ?? null;
 		}
 		this.loading = false;
-		this.loadFailure = asFailure(list.error as Failure | undefined);
-		this.app = detail.data;
+		this.loadFailure = asFailure(list.error);
+		this.app = appDetail;
 		this.mounted = mounted;
-		this.instanceError = asFailure(mounted?.error ?? (mounted ? detail.data.error : undefined));
+		this.mountedViews = readMountedViews(mounted?.views);
+		this.instanceError = asFailure(mounted?.error ?? (mounted ? appDetail.error : undefined));
 		this.commands = readCommands(list.data?.commands);
 		this.#applyFilter();
 		const kept = this.commands.find(({ name }) => name === this.selected?.name);
 		this.#select(kept ?? this.commands[0] ?? null);
+		void this.#loadAux(load);
+	}
+
+	/** Load secondary metadata (pending confirmations, copilot provider status) without blocking commands. */
+	async #loadAux(load: number): Promise<void> {
+		const context = this.context;
+		if (!context) return;
+		const { client, instance } = context;
+		const [notifRes, providerRes] = await Promise.all([
+			client
+				.call<{ notifications?: unknown }>('notification-list', { kind: 'confirmation' })
+				.catch(() => ({ success: false as const })),
+			client
+				.call<{ providers?: unknown[] }>('copilot-provider-list', {})
+				.catch(() => ({ success: false as const })),
+		]);
+		if (load !== this.#loads || !this.isConnected) return;
+		const commandNames = new Set(this.commands.map((command) => command.name));
+		this.pendingConfirmations =
+			notifRes.success && notifRes.data
+				? readPendingConfirmations(notifRes.data.notifications, instance, commandNames)
+				: [];
+		this.hasCopilotProvider =
+			providerRes.success &&
+			Array.isArray(providerRes.data?.providers) &&
+			providerRes.data.providers.length > 0;
 	}
 
 	/** A discovery from elsewhere, an agent's or the automatic one. Its own Refresh re-reads when it ends. */
 	async reload(): Promise<void> {
 		if (!this.refreshing) await this.load();
+	}
+
+	// ─── Tabs ──────────────────────────────────────────────────────────────────────
+
+	selectTab(tab: ConsoleTab): void {
+		if (this.activeTab === tab) return;
+		this.activeTab = tab;
+		if (tab === 'history') void this.loadActivity();
+	}
+
+	handleTabKey(event: KeyboardEvent): boolean {
+		const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+		if (!keys.includes(event.key)) return true;
+		event.preventDefault();
+		const index = TABS.findIndex((t) => t.id === this.activeTab);
+		let next = index;
+		if (event.key === 'ArrowRight') next = (index + 1) % TABS.length;
+		else if (event.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length;
+		else if (event.key === 'Home') next = 0;
+		else if (event.key === 'End') next = TABS.length - 1;
+		const target = TABS[next];
+		if (!target) return true;
+		this.selectTab(target.id);
+		void Updates.next().then(() => this.#find<HTMLButtonElement>(`#tab-${target.id}`)?.focus());
+		return true;
 	}
 
 	// ─── The list ──────────────────────────────────────────────────────────────────
@@ -380,11 +756,12 @@ export class LoamConsole extends FASTElement {
 		this.#select(this.commands.find((command) => command.name === name) ?? null);
 	}
 
-	#select(command: ConsoleCommand | null): void {
+	#select(command: ConsoleCommand | null, forceRebuild = false): void {
 		const previous = this.selected;
 		this.selected = command;
 		// A refresh of the same schema keeps what the person typed.
 		if (
+			!forceRebuild &&
 			previous &&
 			command?.name === previous.name &&
 			JSON.stringify(command.inputSchema) === JSON.stringify(previous.inputSchema)
@@ -392,11 +769,13 @@ export class LoamConsole extends FASTElement {
 			return;
 		}
 		if (command?.name !== previous?.name) this.#clearResult();
-		this.#model = renderForm(command?.inputSchema);
+		this.jsonMode = false;
+		this.jsonText = '{}';
+		this.jsonError = '';
+		this.#model = renderForm(command?.inputSchema, { richControls: true });
 		this.#views = this.#model.fields.map(fieldView);
 		const fields = this.#find<HTMLElement>('.fields');
 		fields?.replaceChildren(...this.#views.map(({ element }) => element));
-		if (fields) fields.hidden = this.#views.length === 0;
 		this.noInput = command !== null && this.#views.length === 0;
 		void Updates.next().then(() => {
 			for (const view of this.#views) view.connected?.();
@@ -408,6 +787,54 @@ export class LoamConsole extends FASTElement {
 		this.#validationFailed = false;
 		this.labels = [];
 		this.#find('.output')?.replaceChildren();
+	}
+
+	// ─── JSON fallback toggle ──────────────────────────────────────────────────────
+
+	toggleJsonMode(): void {
+		if (!this.selected) return;
+		if (!this.jsonMode) {
+			const values = Object.fromEntries(this.#views.map(({ field, read }) => [field.name, read()]));
+			const seed = bestEffortInput(this.#model, values);
+			this.jsonText = JSON.stringify(seed, null, 2);
+			this.jsonError = '';
+			this.jsonMode = true;
+			void Updates.next().then(() => this.#find<VioletTextArea>('.json-input')?.focus());
+		} else {
+			const parsed = readJsonInput(this.jsonText);
+			if (!parsed.ok) {
+				this.jsonError = parsed.errors.input ?? 'Enter valid JSON.';
+				this.#refused('Fix JSON before switching back to the form.');
+				this.#find<VioletTextArea>('.json-input')?.focus();
+				return;
+			}
+			this.jsonMode = false;
+			this.jsonError = '';
+			this.#populateForm(parsed.input);
+		}
+		this.#validationFailed = false;
+		this.status = '';
+	}
+
+	handleJsonInput(event: Event): boolean {
+		this.jsonText = (event.target as VioletTextArea).value;
+		if (this.jsonError !== '') {
+			this.jsonError = '';
+			if (this.#validationFailed) {
+				this.#validationFailed = false;
+				this.status = '';
+			}
+		}
+		return true;
+	}
+
+	#populateForm(input: Readonly<Record<string, unknown>>): void {
+		const values = valuesFromInput(this.#model, input);
+		for (const view of this.#views) {
+			if (Object.hasOwn(values, view.field.name)) {
+				view.write(values[view.field.name]);
+			}
+		}
 	}
 
 	// ─── Running ───────────────────────────────────────────────────────────────────
@@ -431,7 +858,11 @@ export class LoamConsole extends FASTElement {
 
 	/** A "did not run" goes once nothing is in error, and an error goes with its own field's change. */
 	handleEdit(): boolean {
-		if (this.#validationFailed && !this.#views.some(({ element }) => hasError(element))) {
+		if (
+			this.#validationFailed &&
+			this.jsonError === '' &&
+			!this.#views.some((view) => view.hasError())
+		) {
 			this.#validationFailed = false;
 			this.status = '';
 		}
@@ -451,29 +882,46 @@ export class LoamConsole extends FASTElement {
 		const context = this.context;
 		const command = this.selected;
 		if (!context || !command || this.running) return;
-		const reading = readForm(
-			this.#model,
-			Object.fromEntries(this.#views.map(({ field, read }) => [field.name, read()]))
-		);
-		for (const view of this.#views) {
-			view.showError(reading.ok ? null : errorOf(reading.errors, view.field.name));
-		}
-		if (!reading.ok) {
-			const count = Object.keys(reading.errors).length;
-			this.#refused(
-				`${command.name} did not run: ${count} ${count === 1 ? 'field needs' : 'fields need'} attention.`
+		let inputToSend: Record<string, unknown>;
+		if (this.jsonMode) {
+			const reading = readJsonInput(this.jsonText);
+			if (!reading.ok) {
+				this.jsonError = reading.errors.input ?? 'Enter valid JSON.';
+				this.#refused(`${command.name} did not run: 1 field needs attention.`);
+				this.#find<VioletTextArea>('.json-input')?.focus();
+				return;
+			}
+			this.jsonError = '';
+			inputToSend = reading.input;
+		} else {
+			const reading = readForm(
+				this.#model,
+				Object.fromEntries(this.#views.map(({ field, read }) => [field.name, read()]))
 			);
-			this.#views.find(({ field }) => errorOf(reading.errors, field.name))?.element.focus();
-			return;
+			let firstInvalid: HTMLElement | null = null;
+			for (const view of this.#views) {
+				const bad = view.showErrors(reading.ok ? {} : reading.errors, view.field.name);
+				if (!firstInvalid && bad) firstInvalid = bad;
+			}
+			if (!reading.ok) {
+				const count = Object.keys(reading.errors).length;
+				this.#refused(
+					`${command.name} did not run: ${count} ${count === 1 ? 'field needs' : 'fields need'} attention.`
+				);
+				firstInvalid?.focus();
+				return;
+			}
+			inputToSend = reading.input;
 		}
 		const runButton = this.#find<VioletButton>('.run');
 		const hadFocus = this.shadowRoot?.activeElement === runButton;
 		this.#validationFailed = false;
 		this.running = true;
 		this.status = `Running ${command.name}…`;
+		const startedAt = Date.now();
 		let result: CommandResult;
 		try {
-			result = await context.client.call(command.name, reading.input);
+			result = await context.client.call(command.name, inputToSend);
 		} catch (cause) {
 			result = {
 				success: false,
@@ -485,8 +933,19 @@ export class LoamConsole extends FASTElement {
 			};
 		}
 		if (!this.isConnected) return;
+		const finishedAt = Date.now();
 		this.running = false;
+		const entry = createHistoryEntry(
+			++this.#historySeq,
+			command.name,
+			inputToSend,
+			startedAt,
+			finishedAt,
+			result
+		);
+		this.history = [entry, ...this.history].slice(0, MAX_HISTORY_ENTRIES);
 		this.#show(command.name, result);
+		void this.#loadAux(this.#loads);
 		// A disabled button loses focus. Taken back only if it went nowhere: the person may have moved on.
 		if (hadFocus) void Updates.next().then(() => focusIfLost(runButton));
 	}
@@ -505,6 +964,121 @@ export class LoamConsole extends FASTElement {
 			this.labels = [];
 			output.textContent = 'This result is not a CommandResult, so it cannot be shown.';
 		}
+	}
+
+	// ─── History & scoped activity ─────────────────────────────────────────────────
+
+	loadHistoryIntoForm(entry: HistoryEntry): void {
+		const command = this.commands.find((candidate) => candidate.name === entry.command);
+		if (!command) {
+			this.actionStatus = `Command ${entry.command} is no longer available.`;
+			return;
+		}
+		this.activeTab = 'commands';
+		this.#select(command, true);
+		const modelKeys = new Set(this.#model.fields.map((field) => field.name));
+		const inputKeys = Object.keys(entry.input);
+		const hasUnknownKeys =
+			this.#model.fields.length === 0
+				? inputKeys.length > 0
+				: !this.#model.fields[0]?.whole && inputKeys.some((key) => !modelKeys.has(key));
+		if (hasUnknownKeys) {
+			this.jsonText = JSON.stringify(entry.input, null, 2);
+			this.jsonError = '';
+			this.jsonMode = true;
+		} else {
+			this.#populateForm(entry.input);
+		}
+		this.actionStatus = `Loaded ${entry.command} input into form.`;
+		void Updates.next().then(() => {
+			if (this.jsonMode) this.#find<VioletTextArea>('.json-input')?.focus();
+			else this.#views[0]?.focus();
+		});
+	}
+
+	async loadActivity(): Promise<void> {
+		const context = this.context;
+		if (!context || this.activityLoading) return;
+		this.activityLoading = true;
+		this.activityStatus = 'Loading activity…';
+		try {
+			const res = await context.client.call<{ events?: unknown }>('event-list', {
+				instance: context.instance,
+				limit: 25,
+			});
+			if (!this.isConnected) return;
+			if (!res.success) {
+				this.activity = [];
+				this.activityStatus = res.error?.message
+					? `Activity unavailable: ${String(res.error.message)}`
+					: 'Activity unavailable.';
+			} else {
+				const events = readActivityEvents(res.data?.events);
+				this.activity = events;
+				this.activityStatus =
+					events.length === 0
+						? 'No activity recorded for this app in scope.'
+						: `Showing ${events.length} ${events.length === 1 ? 'event' : 'events'}.`;
+			}
+		} catch {
+			if (!this.isConnected) return;
+			this.activity = [];
+			this.activityStatus = 'Activity unavailable.';
+		} finally {
+			if (this.isConnected) this.activityLoading = false;
+		}
+	}
+
+	// ─── Capabilities, specialists, views, and pending confirmations ───────────────
+
+	async runSpecialist(specialist: SpecialistReading): Promise<void> {
+		const context = this.context;
+		if (!context || !this.hasCopilotProvider) return;
+		const res = await context.client.call('palette-open', { query: 'copilot-delegate' });
+		if (!this.isConnected) return;
+		this.actionStatus = res.success
+			? `Opened palette for ${specialist.qualifiedId}.`
+			: `Could not open palette: ${String(res.error?.message ?? res.error?.code ?? 'unknown error')}`;
+	}
+
+	async openMountedView(uri: string): Promise<void> {
+		const context = this.context;
+		if (!context) return;
+		const scope = await this.#readScope();
+		if (!scope) {
+			this.actionStatus = 'Could not determine active scope to open view.';
+			return;
+		}
+		const res = await context.client.call('shell-open', {
+			target: { kind: 'mounted-ui', instance: context.instance, uri, scope },
+		});
+		if (!this.isConnected) return;
+		this.actionStatus = res.success
+			? `Opened view ${uri}.`
+			: `Could not open view: ${String(res.error?.message ?? res.error?.code ?? 'unknown error')}`;
+	}
+
+	async openConfirmationInbox(): Promise<void> {
+		const context = this.context;
+		const first = this.pendingConfirmations[0];
+		if (!context || !first) return;
+		const res = await context.client.call('shell-open', {
+			target: { kind: 'confirmation', notification: first.id, scope: first.scope },
+		});
+		if (!this.isConnected) return;
+		this.actionStatus = res.success
+			? 'Opened pending confirmation in inbox.'
+			: `Could not open inbox: ${String(res.error?.message ?? res.error?.code ?? 'unknown error')}`;
+	}
+
+	async #readScope(): Promise<ScopeReading | null> {
+		const context = this.context;
+		if (!context) return null;
+		const res = await context.client.call<{ scope?: ScopeReading }>('scope-get', {});
+		if (res.success && res.data?.scope && typeof res.data.scope.workspace === 'string') {
+			return res.data.scope;
+		}
+		return null;
 	}
 
 	// ─── A mounted instance ────────────────────────────────────────────────────────
@@ -531,20 +1105,32 @@ export class LoamConsole extends FASTElement {
 for (const name of [
 	'app',
 	'mounted',
+	'mountedViews',
 	'instanceError',
 	'loadFailure',
 	'loading',
+	'activeTab',
 	'commands',
 	'visible',
 	'filter',
 	'filterStatus',
 	'selected',
 	'noInput',
+	'jsonMode',
+	'jsonText',
+	'jsonError',
 	'running',
 	'refreshing',
 	'refreshStatus',
 	'status',
+	'actionStatus',
 	'labels',
+	'history',
+	'activity',
+	'activityLoading',
+	'activityStatus',
+	'pendingConfirmations',
+	'hasCopilotProvider',
 ]) {
 	observable(LoamConsole.prototype, name);
 }

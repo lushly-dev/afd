@@ -1337,6 +1337,31 @@ test("loam-desktop.yml runs on the slice's scenario files, p4-base's calls and a
 	}
 });
 
+test('loam.yml and loam-desktop.yml run and build @lushly-dev/violet-server when violet-server changes (P5-B8)', () => {
+	const root = join(import.meta.dirname, '..');
+	const scope = (files) => resolveScope({ root, files, git: () => '' });
+	for (const workflowFile of ['loam.yml', 'loam-desktop.yml']) {
+		const text = readFileSync(join(root, '.github/workflows', workflowFile), 'utf8');
+		const { paths, gates } = readTrigger(text);
+		const changed = scope(['endpoints/violet-server/src/server.ts']);
+		assert.equal(
+			workflowTrigger(changed, { paths, gates }).run,
+			true,
+			`${workflowFile} trigger should match endpoints/violet-server/src/server.ts`
+		);
+		assert.equal(
+			gate(changed, parseArgs(['gate', ...gates.get('run')], {})).run,
+			true,
+			`${workflowFile} run gate should open for endpoints/violet-server/src/server.ts`
+		);
+		assert.match(
+			text,
+			/-F "@lushly-dev\/violet-server\.\.\."/,
+			`${workflowFile} should build @lushly-dev/violet-server... before tests`
+		);
+	}
+});
+
 test("loam.yml runs the web host's units on the decision log, which ceiling-raises reads, and on no other Loam doc (#2926)", () => {
 	const root = join(import.meta.dirname, '..');
 	const { paths, gates } = readTrigger(

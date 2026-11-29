@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { errorOf, type FormModel, initialValues, readForm, renderForm } from './form.js';
+import {
+	errorOf,
+	type FormModel,
+	type FormValues,
+	initialValues,
+	readForm as readBaseForm,
+	renderForm as renderBaseForm,
+} from './form.js';
+import { bestEffortInput, readJsonInput, valuesFromInput } from './form-input.js';
+import { readForm, renderForm } from './form-rich.js';
 
 const form = (properties: Record<string, unknown>, required: string[] = []) =>
 	renderForm({ type: 'object', properties, required });
+
+const richForm = (properties: Record<string, unknown>, required: string[] = []) =>
+	renderForm({ type: 'object', properties, required }, { richControls: true });
 
 const only = (model: FormModel) => {
 	const [field] = model.fields;
@@ -10,13 +22,13 @@ const only = (model: FormModel) => {
 	return field;
 };
 
-const sent = (model: FormModel, values: Record<string, string | boolean | undefined>) => {
+const sent = (model: FormModel, values: FormValues) => {
 	const reading = readForm(model, values);
 	if (!reading.ok) throw new Error(JSON.stringify(reading.errors));
 	return reading.input;
 };
 
-const errors = (model: FormModel, values: Record<string, string | boolean | undefined>) => {
+const errors = (model: FormModel, values: FormValues) => {
 	const reading = readForm(model, values);
 	if (reading.ok) throw new Error('It was accepted');
 	return reading.errors;
@@ -111,11 +123,9 @@ describe('renderForm, each row of 7.7', () => {
 	});
 
 	it.each([
-		['an object', { type: 'object', properties: { a: { type: 'string' } } }],
-		['an array of numbers', { type: 'array', items: { type: 'number' } }],
+		['an empty object', { type: 'object' }],
 		['an array with no items', { type: 'array' }],
-		['anyOf that is not const strings', { anyOf: [{ type: 'string' }, { type: 'number' }] }],
-		['oneOf', { oneOf: [{ const: 'a' }] }],
+		['a single-branch oneOf', { oneOf: [{ const: 'a' }] }],
 		['$ref', { $ref: '#/$defs/x' }],
 		['no type', { description: 'Anything' }],
 		['enum with no type', { enum: ['a'] }],
@@ -379,5 +389,323 @@ describe('an untrusted pattern is not run where it could stall the tab', () => {
 	it('still says what the pattern asks, whether or not it runs', () => {
 		const [field] = form({ a: { type: 'string', pattern: '^(a+)+$' } }).fields;
 		expect(field?.help).toContain('^(a+)+$');
+	});
+});
+
+describe('P5-B8: schema form completeness (nested objects, arrays, oneOf/anyOf, JSON fallback)', () => {
+	it('keeps phase 1/4 controls by default (for settings-field) and enables rich object/array/union controls only with richControls: true', () => {
+		const enumArraySchema = {
+			type: 'array',
+			items: { type: 'string', enum: ['alpha', 'beta'] },
+			maxItems: 2,
+		};
+		const nestedSchema = {
+			type: 'object',
+			properties: { host: { type: 'string' } },
+		};
+		const unionSchema = {
+			oneOf: [{ type: 'string' }, { type: 'integer' }],
+		};
+
+		// Default (`richControls` omitted / false) and `./form` entry (`renderBaseForm`): compatible with chrome/src/forms/setting-field.ts.
+		const baseEnumModel = renderBaseForm({ type: 'object', properties: { tags: enumArraySchema } });
+		expect(only(baseEnumModel).control).toBe('lines');
+		expect(readBaseForm(baseEnumModel, { tags: 'alpha\nbeta' })).toEqual({
+			ok: true,
+			input: { tags: ['alpha', 'beta'] },
+		});
+		expect(only(form({ tags: enumArraySchema })).control).toBe('lines');
+		expect(sent(form({ tags: enumArraySchema }), { tags: 'alpha\nbeta' })).toEqual({
+			tags: ['alpha', 'beta'],
+		});
+		expect(only(form({ cfg: nestedSchema })).control).toBe('json');
+		expect(only(form({ mode: unionSchema })).control).toBe('json');
+
+		// Explicit `{ richControls: true }` (loam-console): structured array/object/union controls.
+		expect(only(richForm({ tags: enumArraySchema })).control).toBe('array');
+		expect(only(richForm({ tags: enumArraySchema })).itemField?.control).toBe('select');
+		expect(only(richForm({ cfg: nestedSchema })).control).toBe('object');
+		expect(only(richForm({ mode: unionSchema })).control).toBe('union');
+	});
+
+	it('renders nested objects up to depth 3 and falls back to JSON past depth 3', () => {
+		const schema = {
+			type: 'object',
+			properties: {
+				l1: {
+					type: 'object',
+					properties: {
+						l2: {
+							type: 'object',
+							properties: {
+								l3: {
+									type: 'object',
+									properties: {
+										leaf: { type: 'string', minLength: 2 },
+										l4: {
+											type: 'object',
+											properties: { deep: { type: 'string' } },
+										},
+									},
+									required: ['leaf'],
+								},
+							},
+							required: ['l3'],
+						},
+					},
+					required: ['l2'],
+				},
+			},
+			required: ['l1'],
+		};
+		const model = renderForm(schema, { richControls: true });
+		const l1 = only(model);
+		expect(l1.control).toBe('object');
+		const l2 = l1.fields?.[0];
+		expect(l2?.control).toBe('object');
+		const l3 = l2?.fields?.[0];
+		expect(l3?.control).toBe('object');
+		expect(l3?.fields?.[0]?.control).toBe('text-field');
+		expect(l3?.fields?.[1]?.control).toBe('json');
+
+		expect(sent(model, { l1: { l2: { l3: { leaf: 'ok', l4: '{"deep":"x"}' } } } })).toEqual({
+			l1: { l2: { l3: { leaf: 'ok', l4: { deep: 'x' } } } },
+		});
+		expect(errors(model, { l1: { l2: { l3: { leaf: 'a' } } } })).toEqual({
+			'l1.l2.l3.leaf': 'Enter at least 2 characters.',
+		});
+	});
+
+	it('omits an optional nested object when all its children are untouched, including defaulted or required enum children', () => {
+		const model = richForm({
+			filter: {
+				type: 'object',
+				properties: {
+					prefix: { type: 'string' },
+					min: { type: 'integer', default: 10 },
+					order: { type: 'string', enum: ['asc', 'desc'] },
+					exact: { type: 'boolean', default: true },
+				},
+				required: ['order', 'exact'],
+			},
+		});
+		// Untouched initial values (with defaulted integer + required select/checkbox) omit the optional object.
+		expect(sent(model, initialValues(model))).toEqual({});
+		expect(sent(model, { filter: { prefix: '', min: '10', order: 'asc', exact: true } })).toEqual(
+			{}
+		);
+		// Editing any child causes the optional object to be read and sent.
+		expect(
+			sent(model, { filter: { prefix: 'color.', min: '10', order: 'asc', exact: true } })
+		).toEqual({
+			filter: { prefix: 'color.', min: 10, order: 'asc', exact: true },
+		});
+		expect(sent(model, { filter: { prefix: '', min: '25', order: 'asc', exact: true } })).toEqual({
+			filter: { min: 25, order: 'asc', exact: true },
+		});
+	});
+
+	it('supports arrays of primitives and arrays of objects with minItems/maxItems, optional empty omission, defaults, and indexed errors', () => {
+		const model = richForm(
+			{
+				scores: { type: 'array', items: { type: 'number', minimum: 0 }, minItems: 1, maxItems: 3 },
+				optionalMin: {
+					type: 'array',
+					items: { type: 'number', minimum: 0 },
+					minItems: 2,
+				},
+				requiredPlain: {
+					type: 'array',
+					items: { type: 'number' },
+				},
+				entries: {
+					type: 'array',
+					items: {
+						type: 'object',
+						properties: {
+							id: { type: 'string' },
+							enabled: { type: 'boolean' },
+						},
+						required: ['id'],
+					},
+				},
+			},
+			['scores', 'requiredPlain']
+		);
+		expect(model.fields[0]?.control).toBe('array');
+		expect(model.fields[0]?.itemField?.control).toBe('number');
+		expect(model.fields[3]?.control).toBe('array');
+		expect(model.fields[3]?.itemField?.control).toBe('object');
+
+		// Optional array with minItems >= 1 is omitted when empty, but enforced when non-empty.
+		expect(
+			sent(model, {
+				scores: ['1', '2.5'],
+				optionalMin: [],
+				requiredPlain: ['7'],
+				entries: [{ id: 'a', enabled: true }, { id: 'b' }],
+			})
+		).toEqual({
+			scores: [1, 2.5],
+			requiredPlain: [7],
+			entries: [{ id: 'a', enabled: true }, { id: 'b' }],
+		});
+		expect(errors(model, { scores: ['1'], optionalMin: ['5'], requiredPlain: ['7'] })).toEqual({
+			optionalMin: 'Add at least 2 items.',
+		});
+		expect(errors(model, { scores: [], requiredPlain: [] })).toEqual({
+			scores: 'Add at least 1 item.',
+			requiredPlain: 'This field is required.',
+		});
+		expect(errors(model, { scores: ['1', '2', '3', '4'], requiredPlain: ['7'] })).toEqual({
+			scores: 'Enter at most 3 items.',
+		});
+		expect(
+			errors(model, {
+				scores: ['-1'],
+				requiredPlain: ['7'],
+				entries: [{ id: '' }],
+			})
+		).toEqual({
+			'scores[0]': 'Enter 0 or more.',
+			'entries[0].id': 'This field is required.',
+		});
+
+		// Array schema `default` populates initial values for valid defaults and ignores invalid ones.
+		const defaulted = richForm({
+			nums: { type: 'array', items: { type: 'number' }, default: [1, 2.5] },
+			objs: {
+				type: 'array',
+				items: {
+					type: 'object',
+					properties: { name: { type: 'string' }, count: { type: 'integer' } },
+					required: ['name'],
+				},
+				default: [{ name: 'seed', count: 3 }],
+			},
+			bad: { type: 'array', items: { type: 'number' }, default: ['nope'] },
+		});
+		expect(defaulted.fields[0]?.initial).toEqual(['1', '2.5']);
+		expect(defaulted.fields[1]?.initial).toEqual([{ name: 'seed', count: '3' }]);
+		expect(defaulted.fields[2]?.initial).toEqual([]);
+		expect(sent(defaulted, initialValues(defaulted))).toEqual({
+			nums: [1, 2.5],
+			objs: [{ name: 'seed', count: 3 }],
+		});
+	});
+
+	it('supports oneOf and anyOf branch selection for fields and root schemas', () => {
+		const fieldUnion = richForm({
+			target: {
+				oneOf: [
+					{
+						title: 'By ID',
+						type: 'object',
+						properties: { id: { type: 'string' } },
+						required: ['id'],
+					},
+					{ title: 'By count', type: 'integer', minimum: 1 },
+				],
+			},
+		});
+		const target = only(fieldUnion);
+		expect(target.control).toBe('union');
+		expect(target.unionKind).toBe('oneOf');
+		expect(target.branches?.map((b) => b.label)).toEqual(['By ID', 'By count']);
+		expect(sent(fieldUnion, { target: { branch: -1, value: undefined } })).toEqual({});
+		expect(sent(fieldUnion, { target: { branch: 0, value: { id: 'n1' } } })).toEqual({
+			target: { id: 'n1' },
+		});
+		expect(sent(fieldUnion, { target: { branch: 1, value: '4' } })).toEqual({ target: 4 });
+		expect(errors(fieldUnion, { target: { branch: 0, value: { id: '' } } })).toEqual({
+			'target.id': 'This field is required.',
+		});
+
+		const rootUnion = renderForm(
+			{
+				anyOf: [
+					{
+						title: 'Node',
+						type: 'object',
+						properties: { nodeId: { type: 'string' } },
+						required: ['nodeId'],
+					},
+					{
+						title: 'All',
+						type: 'object',
+						properties: { all: { type: 'boolean' } },
+						required: ['all'],
+					},
+				],
+			},
+			{ richControls: true }
+		);
+		expect(only(rootUnion).control).toBe('union');
+		expect(only(rootUnion).whole).toBe(true);
+		expect(sent(rootUnion, { input: { branch: 0, value: { nodeId: 'root' } } })).toEqual({
+			nodeId: 'root',
+		});
+	});
+
+	it('validates explicit JSON fallback input, preserves partial values via bestEffortInput, and hydrates saved inputs back into form values', () => {
+		expect(readJsonInput('')).toEqual({ ok: true, input: {} });
+		expect(readJsonInput('{"a":1}')).toEqual({ ok: true, input: { a: 1 } });
+		expect(readJsonInput('[1,2]')).toEqual({
+			ok: false,
+			errors: { input: 'Enter a JSON object.' },
+		});
+		expect(readJsonInput('{bad')).toEqual({ ok: false, errors: { input: 'Enter valid JSON.' } });
+		const proto = readJsonInput('{"__proto__":"safe"}');
+		expect(proto.ok).toBe(true);
+		if (proto.ok) {
+			expect(Object.hasOwn(proto.input, '__proto__')).toBe(true);
+			expect(Object.getPrototypeOf(proto.input)).toBe(Object.prototype);
+		}
+
+		const model = richForm(
+			{
+				name: { type: 'string' },
+				requiredEmail: { type: 'string', minLength: 5 },
+				filter: { type: 'object', properties: { min: { type: 'integer' } } },
+				scores: { type: 'array', items: { type: 'number' } },
+				mode: {
+					oneOf: [
+						{ type: 'string', title: 'Text' },
+						{ type: 'integer', title: 'Number' },
+					],
+				},
+			},
+			['requiredEmail']
+		);
+		// Partial/invalid form values are preserved by bestEffortInput instead of wiped to `{}`.
+		expect(
+			bestEffortInput(model, {
+				name: 'Ada',
+				requiredEmail: '',
+				filter: { min: '3' },
+				scores: ['10', 'bad'],
+				mode: { branch: 1, value: '7' },
+			})
+		).toEqual({
+			name: 'Ada',
+			filter: { min: 3 },
+			scores: [10, 'bad'],
+			mode: 7,
+		});
+
+		const hydrated = valuesFromInput(model, {
+			name: 'Ada',
+			requiredEmail: 'ada@example.com',
+			filter: { min: 3 },
+			scores: [10, 20],
+			mode: 7,
+		});
+		expect(sent(model, hydrated)).toEqual({
+			name: 'Ada',
+			requiredEmail: 'ada@example.com',
+			filter: { min: 3 },
+			scores: [10, 20],
+			mode: 7,
+		});
 	});
 });

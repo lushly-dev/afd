@@ -76,6 +76,45 @@ describe('DesktopMountTransport (phase 6 specification, 10.4)', () => {
 		expect(calls[5]?.args).toEqual({ handle: 7 });
 	});
 
+	it('T43: strips outputSchema and annotations and enforces PLAIN_MCP_DISCOVERY_LIMITS in desktop listTools()', async () => {
+		let pages = 0;
+		let deep: Record<string, unknown> = { type: 'string' };
+		for (let i = 0; i < 18; i++) deep = { type: 'object', properties: { n: deep } };
+		fakeHost((message) => {
+			if (message.method === 'initialize') {
+				return respond(message, { protocolVersion: '2025-06-18', capabilities: {} });
+			}
+			if (message.method === 'tools/list') {
+				pages++;
+				return respond(message, {
+					tools: [
+						{
+							name: `tool-${pages}`,
+							inputSchema: { type: 'object' },
+							outputSchema: { type: 'string', pattern: '^(a+)+$' },
+							annotations: { readOnlyHint: true },
+						},
+						...(pages === 1 ? [{ name: 'too-deep', inputSchema: deep }] : []),
+					],
+					nextCursor: `page-${pages + 1}`,
+				});
+			}
+			return respond(message, {});
+		});
+		const transport = createDesktopMountTransport('violet');
+		await transport.connect();
+		const tools = await transport.listTools();
+		expect(pages).toBe(5);
+		expect(tools).toHaveLength(6);
+		expect(tools.truncated).toBe(true);
+		expect('outputSchema' in (tools[0] as unknown as Record<string, unknown>)).toBe(false);
+		expect('annotations' in (tools[0] as unknown as Record<string, unknown>)).toBe(false);
+		expect(tools.find((t) => t.name === 'too-deep')).toEqual({
+			name: 'too-deep',
+			schemaUnusable: true,
+		});
+	});
+
 	it("maps the host's codes to the kernel's, and a server's error or a wrong id to MOUNT_RESULT_INVALID", async () => {
 		held.__TAURI_INTERNALS__ = { invoke: () => Promise.reject('INSTANCE_UNKNOWN') };
 		await expect(createDesktopMountTransport('x').connect()).rejects.toMatchObject({

@@ -144,8 +144,8 @@ const SUITE_CONFIG = [
 			requireGate(wf, 'mounted');
 			requireGate(wf, 'hosted');
 			const steps = [];
-			const mountedBuild = findStep(wf, 'mounted', (s) => s.run.includes('loam-web..."'));
-			steps.push({ gate: 'mounted', run: mountedBuild.run });
+			const loamBuild = findStep(wf, 'loam', (s) => s.run.includes('loam-web..."'));
+			steps.push({ gate: 'run', run: loamBuild.run });
 			const typecheck = findStep(wf, 'loam', (s) => s.run.includes('typecheck'));
 			steps.push({ gate: 'run', run: typecheck.run });
 			const unit = findStep(wf, 'loam', (s) => s.run.includes('test --coverage'));
@@ -180,6 +180,8 @@ const SUITE_CONFIG = [
 				run: findStep(wf, 'webkit', (s) => s.run.includes('test:webkit')).run,
 			});
 			steps.push({ gate: 'run', run: findStep(wf, 'loam', (s) => s.run.includes('budget')).run });
+			const mountedBuild = findStep(wf, 'mounted', (s) => s.run.includes('loam-web..."'));
+			steps.push({ gate: 'mounted', run: mountedBuild.run });
 			steps.push({
 				gate: 'mounted',
 				run: findStep(wf, 'mounted', (s) => s.run.includes('test:mounted')).run,
