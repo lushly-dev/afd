@@ -85,14 +85,37 @@ function isValidRegex(source: string): boolean {
 	}
 }
 
+const EXACT_STEP_REFERENCE = /^\$\{\{\s*steps\[\d+\]\.(?:(?!\}\}).)+?\s*\}\}$/;
+
+export function isStepReferenceString(value: unknown): boolean {
+	return typeof value === 'string' && EXACT_STEP_REFERENCE.test(value);
+}
+
 function isFiniteNumber(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value);
+}
+
+export interface FindExpectationProblemsOptions {
+	/**
+	 * When true (parse / static validation time), exact `${{ steps[i]... }}`
+	 * strings are accepted for typed matcher values (such as `gte`, `lte`,
+	 * `length`, `exists`, `notExists`, `between`, `matches`) because they will
+	 * resolve to typed values before `evaluateResult` runs.
+	 */
+	allowStepReferences?: boolean;
 }
 
 /**
  * Describe what is wrong with a matcher value, or return undefined when it is valid.
  */
-function matcherValueProblem(key: string, value: unknown): string | undefined {
+function matcherValueProblem(
+	key: string,
+	value: unknown,
+	allowStepReferences: boolean
+): string | undefined {
+	if (allowStepReferences && isStepReferenceString(value)) {
+		return undefined;
+	}
 	switch (key) {
 		case 'contains':
 			return typeof value === 'string' ? undefined : 'expects a string';
@@ -109,14 +132,20 @@ function matcherValueProblem(key: string, value: unknown): string | undefined {
 		case 'gte':
 		case 'lte':
 			return isFiniteNumber(value) ? undefined : 'expects a number';
-		case 'between':
-			return Array.isArray(value) &&
-				value.length === 2 &&
-				isFiniteNumber(value[0]) &&
-				isFiniteNumber(value[1]) &&
-				value[0] <= value[1]
+		case 'between': {
+			if (!Array.isArray(value) || value.length !== 2) {
+				return 'expects [min, max] with min <= max';
+			}
+			const [min, max] = value;
+			if (allowStepReferences && (isStepReferenceString(min) || isStepReferenceString(max))) {
+				const minOk = isFiniteNumber(min) || isStepReferenceString(min);
+				const maxOk = isFiniteNumber(max) || isStepReferenceString(max);
+				return minOk && maxOk ? undefined : 'expects [min, max] with min <= max';
+			}
+			return isFiniteNumber(min) && isFiniteNumber(max) && min <= max
 				? undefined
 				: 'expects [min, max] with min <= max';
+		}
 		default:
 			// `equals` and `includes` accept any value
 			return undefined;
@@ -126,14 +155,20 @@ function matcherValueProblem(key: string, value: unknown): string | undefined {
 function collectProblems(
 	expected: Record<string, unknown>,
 	basePath: string,
-	problems: string[]
+	problems: string[],
+	allowStepReferences: boolean
 ): void {
 	for (const [key, value] of Object.entries(expected)) {
-		collectValueProblems(value, `${basePath}.${key}`, problems);
+		collectValueProblems(value, `${basePath}.${key}`, problems, allowStepReferences);
 	}
 }
 
-function collectValueProblems(value: unknown, path: string, problems: string[]): void {
+function collectValueProblems(
+	value: unknown,
+	path: string,
+	problems: string[],
+	allowStepReferences: boolean
+): void {
 	let matcher: boolean;
 	try {
 		matcher = isAssertionMatcher(value, path);
@@ -143,7 +178,7 @@ function collectValueProblems(value: unknown, path: string, problems: string[]):
 	}
 	if (matcher) {
 		for (const [matcherKey, matcherValue] of Object.entries(value as Record<string, unknown>)) {
-			const problem = matcherValueProblem(matcherKey, matcherValue);
+			const problem = matcherValueProblem(matcherKey, matcherValue, allowStepReferences);
 			if (problem) {
 				problems.push(`Invalid assertion at ${path}: '${matcherKey}' ${problem}`);
 			}
@@ -151,10 +186,10 @@ function collectValueProblems(value: unknown, path: string, problems: string[]):
 	} else if (Array.isArray(value)) {
 		// Items of an array that holds objects are evaluated item by item, so check them too.
 		value.forEach((item, index) => {
-			collectValueProblems(item, `${path}[${index}]`, problems);
+			collectValueProblems(item, `${path}[${index}]`, problems, allowStepReferences);
 		});
 	} else if (isPlainObject(value)) {
-		collectProblems(value, path, problems);
+		collectProblems(value, path, problems, allowStepReferences);
 	}
 }
 
@@ -164,33 +199,108 @@ function collectValueProblems(value: unknown, path: string, problems: string[]):
  * an expected failure, and `error` assertions on an expected success.
  */
 export function findExpectationProblems(
-	expectation: Pick<Expectation, 'success' | 'data' | 'error'>
+	expectation: Pick<
+		Expectation,
+		| 'success'
+		| 'data'
+		| 'error'
+		| 'reasoning'
+		| 'confidence'
+		| 'alternatives'
+		| 'warnings'
+		| 'sources'
+	>,
+	options: FindExpectationProblemsOptions = {}
 ): string[] {
+	const allowStepReferences = options.allowStepReferences === true;
 	const problems: string[] = [];
-	if (expectation.data) {
-		if (expectation.success) {
-			collectProblems(expectation.data, 'data', problems);
-		} else {
+	if (expectation.data !== undefined) {
+		if (!expectation.success) {
 			problems.push("'data' assertions are only checked when 'success' is true");
+		} else if (allowStepReferences && isStepReferenceString(expectation.data)) {
+			// Resolved at runtime before evaluation
+		} else if (!isPlainObject(expectation.data)) {
+			problems.push("'data' must be an object");
+		} else {
+			collectProblems(expectation.data, 'data', problems, allowStepReferences);
 		}
 	}
-	if (expectation.error && expectation.success) {
+	if (expectation.error !== undefined && expectation.success) {
 		problems.push("'error' assertions are only checked when 'success' is false");
 	}
-	const recovery = expectation.error?.recovery;
-	if (recovery !== undefined) {
-		if (!isPlainObject(recovery)) {
-			problems.push("'error.recovery' must be an object of the recovery fields to check");
+	if (expectation.error !== undefined) {
+		if (!isPlainObject(expectation.error)) {
+			problems.push("'error' must be an object");
 		} else {
-			collectProblems(recovery, 'error.recovery', problems);
+			if (expectation.error.code !== undefined && typeof expectation.error.code !== 'string') {
+				problems.push("'error.code' must be a string");
+			}
+			if (
+				expectation.error.message !== undefined &&
+				typeof expectation.error.message !== 'string'
+			) {
+				problems.push("'error.message' must be a string");
+			}
 		}
 	}
-	const suggestion = expectation.error?.suggestion;
+	const recovery = isPlainObject(expectation.error) ? expectation.error.recovery : undefined;
+	if (recovery !== undefined) {
+		if (allowStepReferences && isStepReferenceString(recovery)) {
+			// Resolved at runtime before evaluation
+		} else if (!isPlainObject(recovery)) {
+			problems.push("'error.recovery' must be an object of the recovery fields to check");
+		} else {
+			collectProblems(recovery, 'error.recovery', problems, allowStepReferences);
+		}
+	}
+	const details = isPlainObject(expectation.error) ? expectation.error.details : undefined;
+	if (details !== undefined) {
+		if (allowStepReferences && isStepReferenceString(details)) {
+			// Resolved at runtime before evaluation
+		} else if (!isPlainObject(details)) {
+			problems.push("'error.details' must be an object of detail assertions or a matcher object");
+		} else {
+			collectValueProblems(details, 'error.details', problems, allowStepReferences);
+		}
+	}
+	const suggestion = isPlainObject(expectation.error) ? expectation.error.suggestion : undefined;
 	if (suggestion !== undefined && typeof suggestion !== 'string') {
 		const before = problems.length;
-		collectProblems({ suggestion }, 'error', problems);
+		collectProblems({ suggestion }, 'error', problems, allowStepReferences);
 		if (problems.length === before && !isAssertionMatcher(suggestion)) {
 			problems.push("'error.suggestion' must be a string or a matcher object");
+		}
+	}
+	if (expectation.reasoning !== undefined && typeof expectation.reasoning !== 'string') {
+		problems.push("'reasoning' must be a string");
+	}
+	if (expectation.confidence !== undefined) {
+		if (allowStepReferences && isStepReferenceString(expectation.confidence)) {
+			// Resolved at runtime before evaluation
+		} else if (
+			!isFiniteNumber(expectation.confidence) ||
+			expectation.confidence < 0 ||
+			expectation.confidence > 1
+		) {
+			problems.push("'confidence' must be a number between 0 and 1");
+		}
+	}
+	for (const field of ['alternatives', 'warnings', 'sources'] as const) {
+		const expected = expectation[field];
+		if (expected === undefined) continue;
+		if (allowStepReferences && isStepReferenceString(expected)) {
+			continue;
+		}
+		if (Array.isArray(expected)) {
+			collectValueProblems(expected, field, problems, allowStepReferences);
+		} else if (isPlainObject(expected)) {
+			const before = problems.length;
+			collectValueProblems(expected, field, problems, allowStepReferences);
+			if (problems.length === before && !isAssertionMatcher(expected, field)) {
+				problems.push(`'${field}' must be an array or a matcher object`);
+			}
+		} else {
+			problems.push(`'${field}' must be an array or a matcher object`);
 		}
 	}
 	return problems;

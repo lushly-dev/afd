@@ -10,15 +10,18 @@
 
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import type { ActorKind } from '@lushly-dev/afd-core';
 import { parse as parseYaml, YAMLError } from 'yaml';
-import { findExpectationProblems } from '../types/matchers.js';
+import { findExpectationProblems, isStepReferenceString } from '../types/matchers.js';
 import type {
 	AssertionMatcher,
+	CollectionExpectation,
 	Expectation,
 	FixtureConfig,
 	FollowExpectation,
 	Scenario,
 	Step,
+	StepActor,
 } from '../types/scenario.js';
 import { UNSUPPORTED_SCENARIO_FIELDS } from '../types/scenario.js';
 
@@ -52,6 +55,7 @@ const SCENARIO_KEYS = [
 	'version',
 	'fixture',
 	'timeout',
+	'clock',
 	'steps',
 ] as const;
 const STEP_KEYS = [
@@ -60,11 +64,24 @@ const STEP_KEYS = [
 	'description',
 	'expect',
 	'continueOnFailure',
+	'actor',
+	'advanceClockMs',
 	'follow',
 ] as const;
+const ACTOR_KEYS = ['kind', 'id', 'label', 'onBehalfOf'] as const;
+const ACTOR_KINDS: readonly ActorKind[] = ['human', 'agent', 'service', 'script', 'test'];
 const FOLLOW_KEYS = ['input', 'expect', 'retry'] as const;
-const EXPECT_KEYS = ['success', 'data', 'error', 'reasoning', 'confidence'] as const;
-const EXPECT_ERROR_KEYS = ['code', 'message', 'suggestion', 'recovery'] as const;
+const EXPECT_KEYS = [
+	'success',
+	'data',
+	'error',
+	'reasoning',
+	'confidence',
+	'alternatives',
+	'warnings',
+	'sources',
+] as const;
+const EXPECT_ERROR_KEYS = ['code', 'message', 'suggestion', 'recovery', 'details'] as const;
 const FIXTURE_KEYS = ['file', 'base', 'overrides'] as const;
 
 /** A shape problem found while validating the parsed YAML. */
@@ -154,6 +171,8 @@ function toScenario(raw: unknown): Scenario {
 		timeout = raw.timeout;
 	}
 
+	const clock = parseClock(raw.clock);
+
 	return {
 		name,
 		description,
@@ -162,7 +181,65 @@ function toScenario(raw: unknown): Scenario {
 		version: optionalString(raw.version, "'version'"),
 		fixture: parseFixture(raw.fixture),
 		timeout,
+		...(clock !== undefined ? { clock } : {}),
 		steps: raw.steps.map((item, index) => parseStep(item, index + 1)),
+	};
+}
+
+/**
+ * Parse a scenario's initial `clock` instant (ISO 8601 string or finite epoch ms).
+ */
+function parseClock(raw: unknown): string | number | undefined {
+	if (raw === undefined || raw === null) {
+		return undefined;
+	}
+	if (typeof raw === 'number') {
+		if (!Number.isFinite(raw)) {
+			fail("'clock' must be a valid ISO timestamp string or finite epoch milliseconds");
+		}
+		return raw;
+	}
+	if (typeof raw === 'string') {
+		if (raw.trim() === '' || !Number.isFinite(Date.parse(raw))) {
+			fail("'clock' must be a valid ISO timestamp string or finite epoch milliseconds");
+		}
+		return raw;
+	}
+	fail("'clock' must be a valid ISO timestamp string or finite epoch milliseconds");
+}
+
+/**
+ * Parse a step's optional `actor`: an `ActorKind` string or `{ kind, id?, label?, onBehalfOf? }`.
+ */
+function parseActor(raw: unknown, stepNum: number): StepActor | undefined {
+	if (raw === undefined || raw === null) {
+		return undefined;
+	}
+	if (typeof raw === 'string') {
+		if (!ACTOR_KINDS.includes(raw as ActorKind)) {
+			fail(
+				`Step ${stepNum} 'actor' must be one of ${ACTOR_KINDS.join(', ')} or an object { kind, id?, label?, onBehalfOf? }`
+			);
+		}
+		return raw as ActorKind;
+	}
+	if (!isRecord(raw)) {
+		fail(
+			`Step ${stepNum} 'actor' must be one of ${ACTOR_KINDS.join(', ')} or an object { kind, id?, label?, onBehalfOf? }`
+		);
+	}
+	checkKeys(raw, ACTOR_KEYS, `step ${stepNum} 'actor'`);
+	if (typeof raw.kind !== 'string' || !ACTOR_KINDS.includes(raw.kind as ActorKind)) {
+		fail(`Step ${stepNum} 'actor.kind' must be one of ${ACTOR_KINDS.join(', ')}`);
+	}
+	const id = optionalString(raw.id, `Step ${stepNum} 'actor.id'`);
+	const label = optionalString(raw.label, `Step ${stepNum} 'actor.label'`);
+	const onBehalfOf = optionalString(raw.onBehalfOf, `Step ${stepNum} 'actor.onBehalfOf'`);
+	return {
+		kind: raw.kind as ActorKind,
+		...(id !== undefined ? { id } : {}),
+		...(label !== undefined ? { label } : {}),
+		...(onBehalfOf !== undefined ? { onBehalfOf } : {}),
 	};
 }
 
@@ -189,6 +266,20 @@ function parseStep(raw: unknown, stepNum: number): Step {
 		fail(`Step ${stepNum} 'continueOnFailure' must be true or false`);
 	}
 
+	const actor = parseActor(raw.actor, stepNum);
+
+	let advanceClockMs: number | undefined;
+	if (raw.advanceClockMs !== undefined && raw.advanceClockMs !== null) {
+		if (
+			typeof raw.advanceClockMs !== 'number' ||
+			!Number.isFinite(raw.advanceClockMs) ||
+			raw.advanceClockMs < 0
+		) {
+			fail(`Step ${stepNum} 'advanceClockMs' must be a non-negative number of milliseconds`);
+		}
+		advanceClockMs = raw.advanceClockMs;
+	}
+
 	const expect = parseExpectation(raw.expect, stepNum);
 	const follow = parseFollow(raw.follow, stepNum);
 	if (follow && expect.success) {
@@ -201,6 +292,8 @@ function parseStep(raw: unknown, stepNum: number): Step {
 		description: optionalString(raw.description, `Step ${stepNum} 'description'`),
 		expect,
 		continueOnFailure: continueOnFailure === true,
+		...(actor !== undefined ? { actor } : {}),
+		...(advanceClockMs !== undefined ? { advanceClockMs } : {}),
 		...(follow ? { follow } : {}),
 	};
 }
@@ -249,6 +342,7 @@ function parseExpectation(raw: unknown, stepNum: number, field = 'expect'): Expe
 		checkKeys(rawError, EXPECT_ERROR_KEYS, `step ${stepNum} '${field}.error'`);
 		const suggestion = rawError.suggestion;
 		const recovery = rawError.recovery;
+		const details = rawError.details;
 		error = {
 			code: optionalString(rawError.code, `Step ${stepNum} '${field}.error.code'`),
 			message: optionalString(rawError.message, `Step ${stepNum} '${field}.error.message'`),
@@ -259,26 +353,47 @@ function parseExpectation(raw: unknown, stepNum: number, field = 'expect'): Expe
 			...(recovery !== undefined && recovery !== null
 				? { recovery: recovery as Record<string, unknown> }
 				: {}),
+			...(details !== undefined && details !== null
+				? { details: details as Record<string, unknown> | AssertionMatcher }
+				: {}),
 		};
 	}
 
 	let confidence: number | undefined;
 	if (raw.confidence !== undefined && raw.confidence !== null) {
-		if (typeof raw.confidence !== 'number' || raw.confidence < 0 || raw.confidence > 1) {
-			fail(`Step ${stepNum} '${field}.confidence' must be a number between 0 and 1`);
+		if (isStepReferenceString(raw.confidence)) {
+			confidence = raw.confidence as unknown as number;
+		} else {
+			if (typeof raw.confidence !== 'number' || raw.confidence < 0 || raw.confidence > 1) {
+				fail(`Step ${stepNum} '${field}.confidence' must be a number between 0 and 1`);
+			}
+			confidence = raw.confidence;
 		}
-		confidence = raw.confidence;
 	}
+
+	const rawData =
+		raw.data !== undefined && raw.data !== null && isStepReferenceString(raw.data)
+			? (raw.data as unknown as Record<string, unknown>)
+			: optionalRecord(raw.data, `Step ${stepNum} '${field}.data'`);
 
 	const expectation: Expectation = {
 		success: raw.success,
-		data: optionalRecord(raw.data, `Step ${stepNum} '${field}.data'`),
+		data: rawData,
 		error,
 		reasoning: optionalString(raw.reasoning, `Step ${stepNum} '${field}.reasoning'`),
 		confidence,
+		...(raw.alternatives !== undefined && raw.alternatives !== null
+			? { alternatives: raw.alternatives as CollectionExpectation }
+			: {}),
+		...(raw.warnings !== undefined && raw.warnings !== null
+			? { warnings: raw.warnings as CollectionExpectation }
+			: {}),
+		...(raw.sources !== undefined && raw.sources !== null
+			? { sources: raw.sources as CollectionExpectation }
+			: {}),
 	};
 
-	const problems = findExpectationProblems(expectation);
+	const problems = findExpectationProblems(expectation, { allowStepReferences: true });
 	if (problems.length > 0) {
 		fail(`Step ${stepNum}${field === 'expect' ? '' : ` '${field}'`}: ${problems.join('; ')}`);
 	}

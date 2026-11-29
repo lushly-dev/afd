@@ -7,6 +7,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
+import type { Expectation } from '../types/scenario.js';
 
 /** Thrown when a step reference cannot be resolved. */
 export class StepReferenceError extends Error {
@@ -16,8 +17,8 @@ export class StepReferenceError extends Error {
 	}
 }
 
-const EXACT_REFERENCE = /^\$\{\{\s*steps\[(\d+)\]\.(.+?)\s*\}\}$/;
-const EMBEDDED_REFERENCE = /\$\{\{\s*steps\[(\d+)\]\.(.+?)\s*\}\}/g;
+const EXACT_REFERENCE = /^\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}$/;
+const EMBEDDED_REFERENCE = /\$\{\{\s*steps\[(\d+)\]\.((?:(?!\}\}).)+?)\s*\}\}/g;
 
 /**
  * Get a value at a dot-notation path, with `name[index]` array access.
@@ -97,6 +98,37 @@ function resolveValue(value: unknown, stepOutputs: ReadonlyArray<CommandResult<u
 		return resolved;
 	}
 	return value;
+}
+
+/**
+ * Resolve every step reference inside an arbitrary value (strings, arrays, objects).
+ *
+ * @param value - Value containing zero or more `${{ steps[N].path }}` references
+ * @param stepOutputs - Results of the steps that already ran, by index
+ * @throws StepReferenceError when a reference points at a step that has not
+ *   run or at a path with no value
+ */
+export function resolveStepReferencesInValue(
+	value: unknown,
+	stepOutputs: ReadonlyArray<CommandResult<unknown>>
+): unknown {
+	return resolveValue(value, stepOutputs);
+}
+
+/**
+ * Resolve every step reference inside a step expectation (`data`, `error`,
+ * `reasoning`, `alternatives`, `warnings`, `sources`, etc.).
+ *
+ * @param expectation - The step expectation
+ * @param stepOutputs - Results of the steps that already ran, by index
+ * @throws StepReferenceError when a reference points at a step that has not
+ *   run or at a path with no value
+ */
+export function resolveExpectationReferences(
+	expectation: Expectation,
+	stepOutputs: ReadonlyArray<CommandResult<unknown>>
+): Expectation {
+	return resolveValue(expectation, stepOutputs) as Expectation;
 }
 
 /**

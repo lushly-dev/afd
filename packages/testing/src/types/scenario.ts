@@ -5,6 +5,8 @@
  * a sequence of CLI commands with expected outcomes.
  */
 
+import type { Actor, ActorKind } from '@lushly-dev/afd-core';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // SCENARIO DEFINITION
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -63,6 +65,12 @@ export interface Scenario {
 	 */
 	timeout?: number;
 
+	/**
+	 * Optional initial clock instant for deterministic time in scenarios
+	 * (ISO 8601 timestamp string or finite epoch milliseconds).
+	 */
+	clock?: string | number;
+
 	/** Steps to execute */
 	steps: Step[];
 
@@ -105,6 +113,13 @@ export interface FixtureConfig {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
+ * Principal executing a scenario step: either an `ActorKind` shorthand
+ * (`'human'`, `'agent'`, `'service'`, `'script'`, `'test'`) or an explicit
+ * `Actor` object (`{ kind, id?, label?, onBehalfOf? }`).
+ */
+export type StepActor = ActorKind | Actor;
+
+/**
  * A single step in a scenario.
  *
  * Each step executes a command and verifies the result.
@@ -124,6 +139,18 @@ export interface Step {
 
 	/** Continue scenario even if this step fails (default: false) */
 	continueOnFailure?: boolean;
+
+	/**
+	 * Principal executing this step: an `ActorKind` shorthand or an `Actor` object.
+	 * Propagated into `CommandContext.actor` by the scenario runner.
+	 */
+	actor?: StepActor;
+
+	/**
+	 * Advance the scenario's test clock by this many milliseconds before executing
+	 * this step (finite, non-negative number).
+	 */
+	advanceClockMs?: number;
 
 	/**
 	 * Follow the refusal's `error.recovery` (`spec/recovery.md`) and check that it gets further.
@@ -190,6 +217,13 @@ export interface FollowExpectation {
  * `data` is only checked when `success` is true, and `error` only when
  * `success` is false; the parser rejects the other combinations.
  */
+/**
+ * Assertion on an array-valued result field (`alternatives`, `warnings`, `sources`):
+ * either an `AssertionMatcher` (e.g. `{ length: 2 }`, `{ exists: true }`) or an array
+ * of item assertions (evaluated item by item when items are objects).
+ */
+export type CollectionExpectation = AssertionMatcher | unknown[];
+
 export interface Expectation {
 	/** Whether command should succeed */
 	success: boolean;
@@ -213,6 +247,11 @@ export interface Expectation {
 		 * must match, and others are ignored. `{ kind: call, command: issue-check }`.
 		 */
 		recovery?: Record<string, unknown>;
+		/**
+		 * Assertions on `result.error.details`, checked like `data` (supporting
+		 * matchers and dot-notation paths).
+		 */
+		details?: Record<string, unknown> | AssertionMatcher;
 	};
 
 	/** Pattern match on reasoning field */
@@ -220,6 +259,15 @@ export interface Expectation {
 
 	/** Minimum confidence threshold */
 	confidence?: number;
+
+	/** Assertions on `result.alternatives` (matcher or array/item assertions) */
+	alternatives?: CollectionExpectation;
+
+	/** Assertions on `result.warnings` (matcher or array/item assertions) */
+	warnings?: CollectionExpectation;
+
+	/** Assertions on `result.sources` (matcher or array/item assertions) */
+	sources?: CollectionExpectation;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

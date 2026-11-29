@@ -19,8 +19,15 @@ export type {
 	AppliedCommand,
 	ApplyFixtureOptions,
 	ApplyFixtureResult,
+	CollectionEntrySeed,
+	CollectionFixture,
+	CollectionSeedingHook,
 	FixtureCommandHandler,
 	FixtureData,
+	PluginRecordSeed,
+	PluginRecordSeedingHook,
+	PluginRecordsFixture,
+	WorkspaceCollectionsFixture,
 } from './fixture-applier.js';
 export { applyFixture } from './fixture-applier.js';
 
