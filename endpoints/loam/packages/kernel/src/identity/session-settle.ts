@@ -387,6 +387,14 @@ export function createSessionSettle(deps: SessionSettleDeps): SessionSettle {
 			for (const drafts of held.values()) drafts.dirty.delete(key);
 			askIfHeld();
 		};
+	// In `provider` mode a page's editor may leave a tab while its person is away, and its clear then meets the next
+	// person's records, where the tab id names another tab or none. While someone not signed in holds a mark of that
+	// tab and document, `editor-dirty-set` refuses such a clear, so the chrome keeps it until they are back (#3087).
+	else
+		deps.drafts.heldElsewhere = (key, document) =>
+			[...held.values()].some((drafts) =>
+				document === undefined ? drafts.dirty.has(key) : drafts.dirty.get(key) === document
+			);
 
 	/**
 	 * `~signed-out`'s records, cleared at each sign-out (4.5): what was written while no one was signed in holds

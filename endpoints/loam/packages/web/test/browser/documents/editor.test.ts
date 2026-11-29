@@ -318,13 +318,15 @@ const settleOldest = (page: Page, tab: string, how: 'pass' | 'fail') =>
 		{ tab, how }
 	);
 
-/** The tabs the controller owes a mark's clear, as `<scope> <tab>`. */
+/** The tabs the controller owes a mark's clear, as `<scope> <tab>`: each key without its document (#3087). */
 const owedOf = (page: Page) =>
 	page.evaluate(() => {
 		const shell = document.querySelector('loam-shell') as unknown as {
 			editor: { lifecycle: readonly unknown[] };
 		};
-		return [...(shell.editor.lifecycle[8] as Map<string, unknown>).keys()];
+		return [...(shell.editor.lifecycle[8] as Map<string, unknown>).keys()].map((key) =>
+			key.slice(0, key.lastIndexOf(' '))
+		);
 	});
 
 /** Whether the controller holds a frame for `tab` that is on the page, with its editor. */

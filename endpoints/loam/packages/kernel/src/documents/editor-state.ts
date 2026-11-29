@@ -431,6 +431,13 @@ export interface Editors {
 	 * another's call closed, until the chrome's save of its editor clears it (Status deviation 16).
 	 */
 	dirty(project: string | undefined, tab: string): boolean;
+	/**
+	 * In `provider` mode, whether a person other than the one signed in holds a mark of this tab id in their drafts,
+	 * of `document` when it is given, which a leave's clear sent while they are away must not count as settled (#3087).
+	 */
+	heldElsewhere(project: string | undefined, tab: string, document?: string): boolean;
+	/** The document a marked tab shows, by its record and id; undefined when the tab holds no mark. */
+	dirtyDocument(project: string | undefined, tab: string): string | undefined;
 	setDirty(project: string | undefined, tab: string, dirty: boolean): void;
 	/** A tab of `document` holding an unsaved change, in any scope's record, and whether it is open. */
 	unsaved(document: string): { tab: string; open: boolean } | undefined;
@@ -450,12 +457,17 @@ export interface EditorDraftsV1 {
 	 * leave's save or the person's close, goes from every person's held drafts too, so none brings it back (#3081).
 	 */
 	forget?(key: string): void;
+	/**
+	 * Set by `session-settle` in `provider` mode, where each person has their own records: whether a person not signed
+	 * in holds a mark under `key` in their drafts, of `document` when it is given (#3087).
+	 */
+	heldElsewhere?(key: string, document?: string): boolean;
 }
 
 /**
  * The drafts are the maps the dirty tabs (by record and tab, the document each unsaved tab shows) and the
  * selections live in, which `late` makes, so a change of person can move them out to be held and put the next
- * person's in (phase 3 specification, 4.4 and 4.5) with nothing added here but the call of `forget`.
+ * person's in (phase 3 specification, 4.4 and 4.5) with nothing added here but the calls of `forget` and `heldElsewhere`.
  */
 export function createEditors(viewState: ViewStateRegistry, drafts: EditorDraftsV1): Editors {
 	const { dirty, selections } = drafts;
@@ -501,6 +513,9 @@ export function createEditors(viewState: ViewStateRegistry, drafts: EditorDrafts
 			viewState.set(editorStateId(project), checked.state as unknown as Record<string, unknown>);
 		},
 		dirty: (project, tab) => dirty.has(key(project, tab)),
+		heldElsewhere: (project, tab, document) =>
+			drafts.heldElsewhere?.(key(project, tab), document) ?? false,
+		dirtyDocument: (project, tab) => dirty.get(key(project, tab)),
 		setDirty(project, tab, value) {
 			const record = records.get(editorStateId(project));
 			const found = record && findTab(record, tab);
