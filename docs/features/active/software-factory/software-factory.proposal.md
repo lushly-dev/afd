@@ -697,7 +697,7 @@ What it has to add:
 - [ ] **Phase 2: concurrency.** `lane.slots` above 1, the shared host lock, the
   re-validate-on-moved-main rule; measure against Phase 1.
 - [ ] **Phase 3: cells on other machines.** `lane-handoff` from the Mac mini and the
-  MacBook Air, so their plans feed the workstation's lane.
+  laptop, so their plans feed the workstation's lane.
 - [ ] **Phase 4: Lushly moves on.** A Lushly adapter (receipts, review lanes, flake rule,
   its pre-queue check) reaches parity with `scripts/merge-lane.mjs`; Lushly's lane retires.
 - [ ] **Phase 5: the improvement loop.** First in Lushly's lane, which has the history to

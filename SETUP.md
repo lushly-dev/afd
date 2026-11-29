@@ -106,9 +106,9 @@ Rust builds across this repository's worktrees share one target directory, which
 
 ## Factory gateway (operators only)
 
-The software factory's GitHub writes are moving behind the Factory Gateway, a service on
-`random` that writes as the `lushly-factory-gateway` GitHub App. Nothing changes for agents or
-sessions yet. Whoever operates it reads the [runbook](docs/operations/factory-gateway.md):
+The software factory's GitHub writes are moving behind the Factory Gateway, a service on the
+always-on Mac that writes as the `lushly-factory-gateway` GitHub App. Nothing changes for agents
+or sessions yet. Whoever operates it reads the [runbook](docs/operations/factory-gateway.md):
 checking it with `gateway-status`, tokens, configuration, updates, the App's key and recovery.
 
 ## Disk hygiene
@@ -203,6 +203,7 @@ Lefthook manages git hooks. Installed automatically via `pnpm install`.
 | `check-portability.mjs` | Machine-specific paths (drive letters, user homes) and package managers started without a shell, which fail on Windows. Escape: `// portability-ok: reason` |
 | `check-orphan-files.mjs` | Unreferenced `.ts` files across packages (warning only) |
 | `check-doc-links.mjs` | Every relative link in a tracked Markdown file names a file or folder that exists (anchors are not checked; `.changeset/` is skipped) |
+| `check-tailnet-literals.mjs` | No tracked file holds an address on the owner's tailnet (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`, plain or with escaped dots), since the repository is public. The ranges, the edge addresses `100.64.0.0`, `100.64.0.1`, `100.64.1.1` and `100.127.255.254`, and `fd7a:115c:a1e0::5` are allowed for tests; there is no escape comment |
 | `check-versions.mjs` | Package versions and the AFD contract version (`spec/VERSION`) against the language constants, `docs/language-parity.md`, the README table and the README's skill pin (`@lushly-dev/afd-core@<version>`) |
 
 The gate-discipline scripts are canonical in `scripts/` and mirrored into Botcore's `gate-discipline` skill (`.claude/skills/maintain-gates/scripts/`) by `pnpm skills:sync`, shared with every repository that seeds it:

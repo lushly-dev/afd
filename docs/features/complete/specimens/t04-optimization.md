@@ -1,6 +1,6 @@
 # T04 optimization rounds
 
-**Verdict, 2026-11-01:** with the native host, Specimen passes every T04 criterion for both consumers, in-process and isolated, in a paired session on `random` with every probe in band and no held cell ([below](#verdict-session)). Post-close footprint is parity within the policy's noise floor, not a reduction, except on Lushly's isolated path.
+**Verdict, 2026-11-01:** with the native host, Specimen passes every T04 criterion for both consumers, in-process and isolated, in a paired session on the always-on Mac with every probe in band and no held cell ([below](#verdict-session)). Post-close footprint is parity within the policy's noise floor, not a reduction, except on Lushly's isolated path.
 
 T04's first verdict session did not pass as declared: Specimen failed CPU per verified case for FAST-AF and post-close footprint for both consumers ([record](resource-budget-validation.md)). The owner chose the first [revision option](resource-budget-validation.md#decision-needed) on 2026-10-31: change the architecture, then remeasure under the unchanged criteria.
 
@@ -8,7 +8,7 @@ T04's first verdict session did not pass as declared: Specimen failed CPU per ve
 
 > I am not concerned about cost of re-write at all, only the best outcome. So, we don't have to do it first, but don't hesitate to use Rust (or other methods) if the outcome will be better.
 
-The policy, tolerances, probe gate, font and browser condition and the declared workload are unchanged, including the candidate's repeat and 100 comparisons. Candidate-only sessions on `random` are progress evidence, not verdicts. Only a full paired session with the incumbent, gated and in band, can pass the workstream 0 exit. T02 requires a language rewrite to have its own measured case, and this record is that case for the native host.
+The policy, tolerances, probe gate, font and browser condition and the declared workload are unchanged, including the candidate's repeat and 100 comparisons. Candidate-only sessions on the always-on Mac are progress evidence, not verdicts. Only a full paired session with the incumbent, gated and in band, can pass the workstream 0 exit. T02 requires a language rewrite to have its own measured case, and this record is that case for the native host.
 
 ## Round 0: instrumentation
 
@@ -25,7 +25,7 @@ What it showed, locally on FAST-AF:
 
 Committed as `de210501`. Automation renders load one in-memory Vite build of the bench, served from 127.0.0.1 under a per-render path, so the server records exactly which files a render loaded. A changed source file rebuilds the bundle before the next render. Each render loaded 3 resources, and warm Node CPU fell to 13–27 ms per render.
 
-Candidate-only session on `random` at `de210501`, 2026-11-01 04:29–05:22 UTC: the quiet gate passed after its ten-minute window and every probe was in band (0.408–0.429 s).
+Candidate-only session on the always-on Mac at `de210501`, 2026-11-01 04:29–05:22 UTC: the quiet gate passed after its ten-minute window and every probe was in band (0.408–0.429 s).
 
 | Consumer / path | CPU per case | Peak MiB | Post-close MiB | Cold ms | Warm ms |
 | --- | --- | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ An independent review of `941a66c2` found defects that are fixed on the branch, 
 
 ### Preview paired session
 
-This session ran on `random` at `941a66c2`, before the review's fixes, so it is a preview and not the verdict. It took place on 2026-11-01: the quiet gate passed at 08:25 UTC, and 12 jobs (nested ABBA per consumer) finished by 08:36. Every probe was in band, between 0.410 and 0.421 s against a limit of 0.450 s. The host binary's digest is `d0d51d57…`. Ratios are candidate over incumbent, with the in-process and isolated paths given as ranges.
+This session ran on the always-on Mac at `941a66c2`, before the review's fixes, so it is a preview and not the verdict. It took place on 2026-11-01: the quiet gate passed at 08:25 UTC, and 12 jobs (nested ABBA per consumer) finished by 08:36. Every probe was in band, between 0.410 and 0.421 s against a limit of 0.450 s. The host binary's digest is `d0d51d57…`. Ratios are candidate over incumbent, with the in-process and isolated paths given as ranges.
 
 | Criterion | FAST-AF | Lushly (held) |
 | --- | --- | --- |
@@ -112,7 +112,7 @@ The verdict session runs on the fixed commit.
 
 ### Local diagnostic sessions
 
-These are on the recording Mac, 2026-11-01, `run-t04-pairs.mjs --paths candidate,candidate-isolated --skip-quiet`. They are not a verdict: the quiet gate was skipped and nothing was paired with the incumbent. Footprints read about 8 MiB higher on this Mac than on `random`. In the T04 smoke session's incumbent jobs here, which were not valid comparisons themselves, FAST-AF's post-close footprint was 38.9–39.0 MiB, against 30–31 MiB on `random`.
+These are on the recording Mac, 2026-11-01, `run-t04-pairs.mjs --paths candidate,candidate-isolated --skip-quiet`. They are not a verdict: the quiet gate was skipped and nothing was paired with the incumbent. Footprints read about 8 MiB higher on this Mac than on the always-on Mac. In the T04 smoke session's incumbent jobs here, which were not valid comparisons themselves, FAST-AF's post-close footprint was 38.9–39.0 MiB, against 30–31 MiB on the always-on Mac.
 
 | Consumer / path | CPU per case | Peak MiB | Post-close MiB | Cold ms | Warm ms |
 | --- | --- | --- | --- | --- | --- |
@@ -125,7 +125,7 @@ Before the Node side was trimmed (host rendering, with Zod and parse5 still in t
 
 ## Verdict session
 
-This is the paired session under the unchanged policy, on `random` at `542d5e74`, the reviewed and fixed host. The tree was clean, and the host binary's digest is `9bd6e996…`. The session ran on 2026-11-01: the quiet gate passed at 09:24:57 UTC after its ten-minute window, and the 12 jobs (nested ABBA per consumer, five cold and five warm samples each) finished at 09:35:09. Every job passed, with every probe between 0.410 and 0.420 s against a limit of 0.451 s. No cell was held, so both sides met the 10% CPU and peak repeatability rules. Both sides ran the incumbent's headless Chromium with the recorded fonts, on Node 24.21.0.
+This is the paired session under the unchanged policy, on the always-on Mac at `542d5e74`, the reviewed and fixed host. The tree was clean, and the host binary's digest is `9bd6e996…`. The session ran on 2026-11-01: the quiet gate passed at 09:24:57 UTC after its ten-minute window, and the 12 jobs (nested ABBA per consumer, five cold and five warm samples each) finished at 09:35:09. Every job passed, with every probe between 0.410 and 0.420 s against a limit of 0.451 s. No cell was held, so both sides met the 10% CPU and peak repeatability rules. Both sides ran the incumbent's headless Chromium with the recorded fonts, on Node 24.21.0.
 
 Ratios are candidate over incumbent, with in-process and isolated given as a range:
 
@@ -159,9 +159,9 @@ Limits of this verdict:
 
 ## Evidence
 
-Evidence is local and ignored, under `test-results/specimens-t04-optimize/` in the recording worktree:
+Evidence is local and ignored, under `test-results/specimens-t04-optimize/` in the recording worktree (`<host>` is the always-on Mac's name):
 - `r0-local` and `r1-local`: traces and profiles.
-- `r1-random`: the round 1 session.
+- `r1-<host>`: the round 1 session.
 - `r2-local`: the round 2 local sessions, with `fast-af-before-lean` from before the Node side was trimmed.
-- `r2-random-preview`: the preview session, with its budgets.
-- `r2-random-verdict`: the verdict session, with its budgets.
+- `r2-<host>-preview`: the preview session, with its budgets.
+- `r2-<host>-verdict`: the verdict session, with its budgets.

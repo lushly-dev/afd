@@ -8,7 +8,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Proposed 2026-11-24. Work is tracked per sub-issue in [STATUS.md](STATUS.md). |
-| Author | jasfalk (drafted with Claude and Gemini) |
+| Author | The owner (drafted with Claude and Gemini) |
 | Epic | [#2497](https://github.com/lushly-dev/afd/issues/2497) |
 | Packages | `spec/`, `packages/server`, `python/`, `packages/rust`, `packages/examples/todo`, `endpoints/botcore`, `endpoints/umbel` |
 | Related | [MCP Resources and Skills](../../complete/mcp-resources-skills/STATUS.md); [MCP Tasks](../../complete/mcp-tasks/STATUS.md); [MCP Confirmations](../../complete/mcp-confirmations/STATUS.md); [Apps Exposure](../../active/apps-exposure/STATUS.md); [MCP Authorization](../../complete/mcp-authorization/STATUS.md) ([#1552](https://github.com/lushly-dev/afd/issues/1552)); elicitation phase 4 ([#552](https://github.com/lushly-dev/afd/issues/552)) |

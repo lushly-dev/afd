@@ -38,7 +38,7 @@ The owner's answers of 2026-11-14.
 | Question | Decision | What it changes |
 |---|---|---|
 | Where it lives | `botcore-factory`, the botcore plugin the factory is built as | One implementation, in Python, as AFD commands on botcore's managed host. No new package, and no third copy beside Lushly's lane and the factory |
-| Where it runs | The always-on machine, `random`: always on, on the tailnet, with HTTPS certificates, already serving an MCP server | The gateway is a long-running service there. The lane can run on any host; only the gateway holds a GitHub credential |
+| Where it runs | The always-on machine: always on, on the tailnet, with HTTPS certificates, already serving an MCP server | The gateway is a long-running service there. The lane can run on any host; only the gateway holds a GitHub credential |
 | How it is built | An MVP first, then features in milestones | [Milestones](#milestones) G0 to G5, each with jobs, an exit, and the process it changes |
 | Process | As each milestone lands, update the skills, tools and `AGENTS.md` that tell agents how to use it | Each milestone has a process manifest and none is done until its files change and the checks pass ([Keeping the process current](#keeping-the-process-current)) |
 | Lifecycle | Goes in `active/`; work starts when the proposal is done | The owner ranks and cuts the jobs before G1 starts |
@@ -49,7 +49,7 @@ The owner's answers of 2026-11-15.
 |---|---|---|
 | Credit | Work reaching GitHub is credited to the owner as its main contributor; agents are listed as supporting (an email-free `Assisted-by:` trailer), never as author or co-author | `branch-push` refuses a commit whose author is not one of the owner's emails (`COMMIT_AUTHOR_NOT_OWNER`); `pr-merge` uses each repository's merge method (merge commits in AFD, which keep the original authors); G0 reads how GitHub credits an App's squash merge in Lushly, and rebase merging is enabled there only if it credits the App. Updated 2026-11-21, after G0 read it: a squash by the App credits the bot and a rebase merge keeps the commit's author, so by the owner's decision the gateway rebase-merges one commit he authored, in both repositories (AFD allows only squash merges since 2026-11-18, and its merge queue moves to rebase in [#1809](https://github.com/lushly-dev/afd/issues/1809)). Both repositories' `ci-ok` refuse agent authors and co-authors (afd#1250, lushly#2403) |
 | Sessions and `main` | Interactive sessions hand their branches to the lane through the gateway instead of merging them themselves; a documentation-only pull request may still merge directly | The `/session` route gains `branch-push` to `refs/factory/queue/<branch>` in G1, and the prepare-PR skills in both repositories default to handing off. The part of G5 that keeps `main` from moving under a running validation lands in G1; the rest of G5 is unchanged |
-| Where the lane runs | `random`, beside the gateway, instead of the Mac, which is not always on | `gateway-status` reports the lane (`lanes[] { repo, host, running, stale, queued, lastMergeAt, reportedAt, otherHosts[]? }`, one per repository), so a stopped lane is seen rather than stalling every handoff; the lane's validation checkouts need space on `random`'s dev drive |
+| Where the lane runs | The always-on machine, beside the gateway, instead of the laptop, which is not always on | `gateway-status` reports the lane (`lanes[] { repo, host, running, stale, queued, lastMergeAt, reportedAt, otherHosts[]? }`, one per repository), so a stopped lane is seen rather than stalling every handoff; the lane's validation checkouts need space on the gateway host's dev drive |
 | Other people | Nothing is set up for other people until there are other people; G4 stays the last milestone | G4's separate operating-system users are for the agents and validation on the owner's machines, not for other people, and need no second GitHub account |
 
 The owner's answer of 2026-11-26.
@@ -136,7 +136,7 @@ and it does not change how fast the lane validates.
  cells ────────► /cell ─────┐
  sessions ─────► /session ──┤
  foreman ──────► /foreman ──┤                                  App installation token
- lane process ─► /lane ─────┼─► gateway on random ─────────────────────────────► GitHub
+ lane process ─► /lane ─────┼─► gateway on host ───────────────────────────────► GitHub
  owner (CLI) ──► /owner ────┘   botcore hosts, journal,        (issues, PRs, checks,
                                 read cache, event cursors       refs, variables)
                                       ▲                                │
@@ -145,7 +145,7 @@ and it does not change how fast the lane validates.
 
 ### Identity: a GitHub App
 
-A new App, installed on each repository the factory serves. Its private key sits on `random`,
+A new App, installed on each repository the factory serves. Its private key sits on the gateway host,
 readable only by the gateway's service user. The gateway exchanges it for installation tokens,
 which last an hour, and never hands a token to a caller.
 
@@ -174,7 +174,7 @@ route (five at first; `/heartbeat` added 2026-11-24):
 | `/heartbeat` | `gateway-heartbeat` | A lane's loop, reporting its health | `gateway-status` and `lane-heartbeat` for the host its token names; no uploads |
 
 - **Tokens.** Each caller has its own bearer token, issued, listed and revoked with an operator
-  CLI on `random` that is not served over any route. The route checks the token before the host;
+  CLI on the gateway host that is not served over any route. The route checks the token before the host;
   the token decides the host and the actor (`kind`, `id`, such as `lane@workstation`).
   `onBehalfOf` (the cell a lane step served) is what the caller says, and the journal keeps it
   marked as asserted.
@@ -275,7 +275,7 @@ acted on, a failed connection or a rate limit, stays retryable)
 
 `branch-push` takes a git bundle uploaded first to the gateway's upload route (`POST /uploads` on
 the caller's own route, returning an id that lasts an hour; an MCP result cannot carry the bytes),
-and pushes one ref from it through a bare mirror of the repository on `random`. It refuses `main`
+and pushes one ref from it through a bare mirror of the repository on the gateway host. It refuses `main`
 and protected refs, a head the bundle does not contain, and a non-fast-forward to a branch people
 see (`NOT_FAST_FORWARD`, whose suggestion is to merge `main` in and validate again). On the cell's
 and session's routes it pushes only to `refs/factory/queue/<branch>`, which is what the factory's `lane-enqueue`
@@ -327,7 +327,7 @@ coalescing a burst (`wake.coalesceSeconds`) so fifteen answers from the owner st
 session, not fifteen. `owner-commented` carries `sharedAccount: true` until G5: it is a prompt for
 triage to read the comment, never authority.
 
-### When `random` is down
+### When the gateway host is down
 
 Every factory write stops, and the CLI reports `GATEWAY_UNAVAILABLE`. The lane pauses with a
 `lane-error`, which reaches the owner's queue as operator work. Nothing is lost: claims are on
@@ -443,7 +443,7 @@ must pass, the process it changes and its exit.
 ### G0: stand it up
 
 - **Builds:** the App, created and installed by the owner (operator work); the service user on
-  `random`; botcore's host changes 1, 2 and 4 ([What botcore needs](#what-botcore-needs)); the
+  the gateway host; botcore's host changes 1, 2 and 4 ([What botcore needs](#what-botcore-needs)); the
   gateway with `gateway-status`, the five routes, the token CLI and the journal; start on boot; a
   runbook, `docs/operations/factory-gateway.md`.
 - **Settles:** squash-merge attribution for App merges; each permission with a test write,
@@ -451,7 +451,7 @@ must pass, the process it changes and its exit.
 - **Process:** the runbook and `SETUP.md` in both repositories (operators only; nothing changes for
   agents yet).
 - **Exit:** `gateway-status` answers on each route from each of the owner's machines over the
-  tailnet, names the App and both repositories, and survives a restart of `random`.
+  tailnet, names the App and both repositories, and survives a restart of the gateway host.
 
 ### G1 (MVP): one writer
 
@@ -460,7 +460,7 @@ must pass, the process it changes and its exit.
   and lane steps on the gateway; Lushly's claim script, lane steps and flake filer on the gateway;
   the cutover rule; the cells' read-only token and the hooks. By the owner's decisions of
   2026-11-15: the `/session` route's queue push and sessions handing off to the lane by default;
-  the lane on `random`, reported in `gateway-status`; `COMMIT_AUTHOR_NOT_OWNER` and each
+  the lane on the gateway host, reported in `gateway-status`; `COMMIT_AUTHOR_NOT_OWNER` and each
   repository's merge method. By the owner's decision of 2026-11-26, issue types and sub-issues:
   `type` and `parent` on `issue-create`, and `issue-set`
   ([#2515](https://github.com/lushly-dev/afd/issues/2515)). A session that opens an epic does not
@@ -567,7 +567,7 @@ changes.
 
 | Threat | Answer |
 |---|---|
-| The App key leaks from `random` | The file is readable only by the service user; the gateway never returns an installation token; the App has no administration permission, so it cannot remove protection; `gateway-status` reports the key's age, and rotation is in the runbook |
+| The App key leaks from the gateway host | The file is readable only by the service user; the gateway never returns an installation token; the App has no administration permission, so it cannot remove protection; `gateway-status` reports the key's age, and rotation is in the runbook |
 | A caller's token leaks | Tokens are per caller and revoked with the operator CLI; the route listens on the tailnet only; the write budget bounds the damage before anyone notices |
 | An agent is misled by text in an issue | Issue text arrives labelled content; cells have no write but their queue ref; the foreman has no merge or push; the lane merges only a head it recorded as validated |
 | Code under validation reaches a credential | Until G4, a branch's tests run where the lane's token and the owner's sign-in are readable, as they do today; G4 runs validation as a user with neither |
@@ -742,7 +742,7 @@ them, the cutover's start, a created issue referenced by step).
 ## Exit criteria
 
 - G0: `gateway-status` on each route from each of the owner's machines, after a restart of
-  `random`.
+  the gateway host.
 - G1: every `mvp` scenario passes; one fleet run per repository with every factory write by the bot
   and journaled, no unjournaled write to factory work, and requests per merge reported; the G1
   process checks pass in both repositories.
@@ -764,7 +764,7 @@ them, the cutover's start, a created issue referenced by step).
    the fleet is where agents write at volume. *Answered in part on 2026-11-15:* sessions hand off
    to the lane from G1 ([Decisions](#decisions)); their other writes stay as recommended.
 5. **Webhooks.** Events by polling with conditional requests (recommended: no public endpoint), or
-   GitHub webhooks through Tailscale Funnel on one path of `random` for faster events.
+   GitHub webhooks through Tailscale Funnel on one path of the gateway host for faster events.
 6. **G4's separate users.** An operating-system user for agents and one for validation on each
    machine that runs them, which is operator work on each. *Answered on 2026-11-15:* G4 stays
    last and nothing is set up for other people until there are some ([Decisions](#decisions)).

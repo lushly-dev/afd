@@ -20,15 +20,15 @@ it says the preview is too long to list, and offers "Show the full preview" in p
 until the read by id has shown it (`inbox/inbox-cut.ts`). A change of person or access now also
 forgets what was read whole, and a read by id begun before it, in the inbox or for the notice it opens at, shows nothing after it.
 
-Verified 2026-11-27 on Hero. In the kernel, `notifications.test.ts`'s #2801 cases seed a
-65,536-byte preview, pending and declined, and read it as the bell, the inbox, by id and as an
-agent; a row past the page's budget is refused with the new suggestion, and following it answers.
-`mounted-approvals.test.ts` lists a real mounted 65,536-byte preview the same way.
+Verified 2026-11-27 on the Windows machine. In the kernel, `notifications.test.ts`'s #2801 cases
+seed a 65,536-byte preview, pending and declined, and read it as the bell, the inbox, by id and
+as an agent; a row past the page's budget is refused with the new suggestion, and following it
+answers. `mounted-approvals.test.ts` lists a real mounted 65,536-byte preview the same way.
 `chrome/src/apps/inbox-bell.test.ts` drives the bell against a real kernel with a 64 KiB
 confirmation. With the kernel's bound removed, all three fail with the issue's refusal.
 `web/test/browser/confirmations.test.ts`'s #2801 case runs `loam-inbox` in Chromium on a stubbed
-`notification-list`: Confirm is withheld until "Show the full preview" reads it whole, and
-again for a reshown confirmation's new id.
+`notification-list`: Confirm is withheld until "Show the full preview" reads it whole, and again
+for a reshown confirmation's new id.
 
 Size limits (D115): `inbox` 12,366 to 13,076, so its ceiling goes from 12,700 to 13,400;
 `late-settings` 130,466 of 130,500, unchanged.

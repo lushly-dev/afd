@@ -143,7 +143,7 @@ def token() -> None:
 @click.option(
     "--kind", required=True, type=click.Choice(["human", "agent", "service"]), help="Actor kind"
 )
-@click.option("--actor", "actor_id", required=True, help="Such as lane@random or cell-3")
+@click.option("--actor", "actor_id", required=True, help="Such as lane@<host> or cell-3")
 @click.option("--label", default=None)
 def token_issue(data_dir: Path, route: str, kind: str, actor_id: str, label: str | None) -> None:
     """Issue a token; it is printed once and only its digest is kept."""

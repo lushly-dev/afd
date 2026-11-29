@@ -7,7 +7,7 @@
 | Field | Value |
 |---|---|
 | Status | Complete (closed 2026-11-14; C++ #467, Python client #468 and phase 4 #552 continue as issues). Accepted 2026-10-25 with every recommendation (C1–C6). Phase 1 merged in #410. Phase 2 merged in #435. Phase 3 (Python and Rust servers) merged in #442. C++ enforcement (#467), Python client elicitation (#468) and the optional phase 4 decision (#552) remain open. Ranked 1 of 4 among the [MCP 2026-07-28 Phase 7 follow-ons](../mcp-2026-07-28/proposal.md#phase-7-optional-follow-ons-each-its-own-proposal). Resolves decision D10 of that plan. |
-| Author | jasfalk (drafted with Claude) |
+| Author | The owner (drafted with Claude) |
 | Spec | [MRTR](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr), [elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) |
 | Packages | `spec/`, `packages/core`, `packages/server`, `packages/client`, `packages/cli`, `python/`, `packages/rust`, the C++ todo backend |
 | Related | [Command trust config](../../complete/command-trust-config/) (added `destructive` and `confirmPrompt`), [command exposure and undo](../../complete/command-exposure-undo/), [MCP authorization](../mcp-authorization/mcp-authorization.proposal.md) (supplies the principal that confirmations bind to) |

@@ -39,7 +39,7 @@ cases call `analyzeDeployment` directly) stayed in `cli/src/deployment-cli.test.
 copied. The P6-E1 host-mismatch case was split along that line. The original file had 71
 cases, so none were lost.
 
-Verified 2026-11-28 on Hero: builds and typechecks of `loam-deployment`, `loam-cli` and `loam-host`.
+Verified 2026-11-28 on the Windows machine: builds and typechecks of `loam-deployment`, `loam-cli` and `loam-host`.
 `loam-deployment` passed 65/65 with coverage of 86.6% statements, 81.0% branches, 87.8% functions and
 88.5% lines. `loam-cli` passed 333/333 with coverage. `loam-host` passed 343/344 with coverage. Its one
 failure was `dev-host.test.ts` finding its recorded port in use under load, and that file passed 13/13

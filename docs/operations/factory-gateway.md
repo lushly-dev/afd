@@ -10,8 +10,8 @@ topic tells a caller how to use it. What is built and what is not is in the
 
 | | |
 |---|---|
-| Host | `random` (macOS), reached over the tailnet at `http://100.82.142.64:8787` |
-| GitHub App | `lushly-factory-gateway`, App ID `5777732`, installation `182417554` on `lushly-dev`, limited to `lushly-dev/afd` and `lushly-dev/lushly`. Its writes appear as `lushly-factory-gateway[bot]` |
+| Host | The always-on Mac (macOS), reached over the tailnet at the address in its `listen` file. Callers find it in `FACTORY_GATEWAY_URL` ([Where callers keep the address](#where-callers-keep-the-address)) |
+| GitHub App | `lushly-factory-gateway`, installed on `lushly-dev` and limited to `lushly-dev/afd` and `lushly-dev/lushly`. Its writes appear as `lushly-factory-gateway[bot]` |
 | Service | The launch daemon `dev.lushly.factory-gateway`, which runs `factory-gateway-admin serve` and is set to start at boot ([Restart and boot](#restart-and-boot)) |
 | Account | `_factorygw` (user and group 450): hidden, no login shell, no home |
 | Code | `/Library/FactoryGateway/app`, a link to the release that runs, in `/Library/FactoryGateway/releases`. Each release is named for its commit and the time it was built, and holds the source (`src`), its own Python (`python`), the environment (`venv`) and `REVISION`, the commit of `main` it was built from. All of it is owned by root so the service cannot change what it runs. `app.last-good` links to the last release that answered after an install, and `.install.lock` is held while one runs |
@@ -25,7 +25,7 @@ The files beside this page are what is installed:
 [the launch daemon](factory-gateway/dev.lushly.factory-gateway.plist) and
 [an example configuration](factory-gateway/gateway.example.json).
 
-Run the commands on this page from the root of an AFD checkout on `random`. The two scripts run
+Run the commands on this page from the root of an AFD checkout on the gateway host. The two scripts run
 as root and trust the account that stages them: root runs the staged `uv` and installs the
 staged launch daemon. So each procedure takes the scripts from `origin/main`, never from a
 branch, and installs straight after staging.
@@ -33,7 +33,6 @@ branch, and installs straight after staging.
 ## Check it
 
 ```bash
-export FACTORY_GATEWAY_URL=http://100.82.142.64:8787
 export FACTORY_GATEWAY_ROUTE=owner
 export FACTORY_GATEWAY_TOKEN_FILE=~/.config/factory-gateway/owner.token
 uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-gateway call gateway-status
@@ -49,13 +48,13 @@ is one request:
 ```bash
 printf 'Authorization: Bearer %s\n' "$(cat ~/.config/factory-gateway/owner.token)" |
   curl -s -H @- -H 'Content-Type: application/json' -d '{"command":"gateway-status"}' \
-    http://100.82.142.64:8787/owner/call
+    "$FACTORY_GATEWAY_URL/owner/call"
 ```
 
 The header goes in on standard input so the token is never an argument another process can
 read.
 
-On `random` itself:
+On the gateway host itself:
 
 ```bash
 cat /Library/FactoryGateway/app/REVISION                    # the commit it runs
@@ -66,6 +65,38 @@ sudo tail -30 /Library/FactoryGateway/log/gateway.log
 At startup the gateway fetches each repository's `main` into its mirror. It logs
 `Could not fetch <repo>'s main yet` when that fails and nothing when it works; an upload fetches
 again.
+
+### Where callers keep the address
+
+The commands above take the gateway's address from `FACTORY_GATEWAY_URL`; the client refuses
+to run without it. This repository does not name the address. Read it once on the gateway host,
+where `etc/listen` holds `<address> <port>`:
+
+```bash
+sudo cat /Library/FactoryGateway/etc/listen   # <address> <port>
+```
+
+The URL is `http://<address>:<port>`, with an IPv6 address in brackets
+(`http://[<address>]:<port>`). Quote it in every command below: unquoted, zsh reads the
+brackets as a pattern and stops.
+
+Then keep it on each calling machine, outside any checkout:
+
+- **macOS or Linux:** an `export FACTORY_GATEWAY_URL='http://<address>:<port>'` line in
+  `~/.zshenv` (for bash, in both `~/.bashrc` and `~/.profile`). zsh reads `~/.zshenv` for every
+  shell, login or not, so an agent's `zsh -c` commands see it too. An app started from the Dock
+  or Finder inherits launchd's environment, not a shell's; run
+  `launchctl setenv FACTORY_GATEWAY_URL '<url>'` after each login for such an app, or start it
+  from a terminal.
+- **Windows:** a user environment variable, set once from PowerShell with
+  `[Environment]::SetEnvironmentVariable('FACTORY_GATEWAY_URL', 'http://<address>:<port>', 'User')`.
+  Programs started after that see it.
+
+A process started by launchd or a scheduled task starts no shell, so it is given the URL its own
+way: Lushly's merge lane, for example, reads its `gateway.url` dial
+(`node scripts/merge-lane.mjs dial gateway.url 'http://<address>:<port>'`). The deployment's
+address, App ID and installation ID are also recorded in the owner's private operations
+repository.
 
 ## Callers and tokens
 
@@ -85,14 +116,14 @@ nothing more, but it takes nothing away either: while the lane runs as the owner
 that code can also read the owner's gateway token and `gh` sign-in. Only a separate OS user
 for the lane (G4) closes that. The gateway keeps a digest of each token, never the token.
 
-The owner's token was written at install to `~/.config/factory-gateway/owner.token` on `random`,
-mode 0600. Issue any other token on `random`, straight into a file only its user can read, so it
+The owner's token was written at install to `~/.config/factory-gateway/owner.token` on the gateway
+host, mode 0600. Issue any other token there, straight into a file only its user can read, so it
 is never printed:
 
 ```bash
 sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin token issue \
-  --data /Library/FactoryGateway/data --route lane --kind service --actor lane@random \
-  --label "the lane on random" |
+  --data /Library/FactoryGateway/data --route lane --kind service --actor "lane@$(hostname -s)" \
+  --label "the lane on $(hostname -s)" |
   (umask 077; python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' \
     > ~/.config/factory-gateway/lane.token)
 ```
@@ -121,7 +152,7 @@ in them. [The example](factory-gateway/gateway.example.json) shows the fields in
 | `owner`, `ownerEmails` | The owner's GitHub login and every address his commits use. A push that adds a commit by any other author is refused (`COMMIT_AUTHOR_NOT_OWNER`) |
 | `repositories` | The repositories the gateway serves; the App must be installed on each |
 | `mergeMethods` | How `pr-merge` merges in each repository: `rebase`, `squash` or `merge` (the default). See [Merges and credit](#merges-and-credit) |
-| `githubApp` | The App's ID and its installation's ID |
+| `githubApp` | The App's ID and its installation's ID. The example holds `0` for both; the real values are in the host's `gateway.json`, on the App's settings page and in the owner's private operations repository |
 | `allowedVariables` | The repository variables `variable-set` may write; `FACTORY_LANE_HOST` when left out |
 | `laneStaleMinutes` | Minutes after its last `lane-heartbeat` that a repository's lane reads as not running in `gateway-status`; 5 when left out |
 | `cache.graphqlSeconds` | Seconds callers share one read of a repository's issues or pull requests (behind `claim-list`, `gateway-audit` and `gateway-wait`); 15 when left out, 0 to read GitHub every time. A write through the gateway clears it at once |
@@ -145,7 +176,7 @@ back, install `gateway.json.prev` the same way.
 ## Update the code
 
 The service runs the commit in `REVISION` until it is rebuilt; merging to `main` changes nothing
-on `random`. Stage the new source as yourself:
+on the host. Stage the new source as yourself:
 
 ```bash
 STAGE=$(mktemp -d)
@@ -290,7 +321,7 @@ Generate a second key under Credentials, then Key pairs (an App may hold several
 [Update the code](#update-the-code), run `install.sh` with the new file as its second argument,
 and confirm `gateway-status` answers with a fresh `ages.appKey`. Then
 delete the old key on the same page and the downloaded file. Do the same at once if the key may
-have left `random`: the old key works until GitHub deletes it.
+have left the host: the old key works until GitHub deletes it.
 
 ## Restart and boot
 
@@ -300,12 +331,12 @@ sudo launchctl kickstart -k system/dev.lushly.factory-gateway
 
 The daemon is set to start at boot, and launchd starts it again after any exit, at most once
 every 30 seconds. It binds the tailnet address, which exists only once Tailscale is up: started
-before that, it exits and launchd tries again. If Tailscale on `random` starts only when someone
-logs in, the gateway answers only after that. After a restart of `random`, run
+before that, it exits and launchd tries again. If Tailscale on the host starts only when someone
+logs in, the gateway answers only after that. After a restart of the host, run
 [Check it](#check-it) from another machine; the [status](../features/active/factory-gateway/STATUS.md)
 says whether a restart has been tried yet.
 
-Another service may hold port 8787 on the loopback address (an Umbel server does on `random`);
+Another service may hold port 8787 on the loopback address (an Umbel server does on the gateway host);
 the gateway binds only the tailnet address, so the two do not meet.
 
 ## Merges and credit
@@ -334,7 +365,7 @@ did not author, and how it merges decides who authors the commit on `main`.
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on `random`; the Tailscale app on both |
+| `GATEWAY_UNAVAILABLE`, or the connection is refused | The daemon is down, or Tailscale is, on either machine | `launchctl print` and the log on the gateway host; the Tailscale app on both |
 | `UNAUTHORIZED` (HTTP 401) | No token, or one that was revoked or never issued here | Check the token file; issue a new token |
 | `FORBIDDEN`: "This token opens /cell, not /lane" | A token used on another route | Use the token's own route, or issue one for the route |
 | `GITHUB_UNAVAILABLE` | GitHub did not answer, or one of the App's rate limits is spent | Retry when the answer says `retryable`; an `issue-create` or `issue-comment` without a `dedupe_key` says not to, because GitHub may have made it, so look for it first. `gateway-status` shows both GitHub's REST (`rateLimit`) and GraphQL (`rateLimit.graphql`) budgets and when each resets |

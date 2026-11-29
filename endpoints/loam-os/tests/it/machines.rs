@@ -927,7 +927,7 @@ async fn machines_are_kept_in_the_workspace_and_outlive_the_host() {
 
 #[tokio::test]
 async fn a_slow_disk_measure_never_holds_a_call_past_its_wait() {
-    // A cold `system df` took 23.5 s on Hero, and a compiled call's deadline is 25 s.
+    // A cold `system df` took 23.5 s on the Windows machine, and a compiled call's deadline is 25 s.
     let seeded = fixture::seed_with(&host_fixture(), |plugin| {
         plugin.with_disk_wait(Duration::from_millis(20))
     });

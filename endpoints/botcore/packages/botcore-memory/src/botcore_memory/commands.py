@@ -409,7 +409,7 @@ List entries with pagination.
 
 - Through a Botcore host (its CLI, MCP or HTTP surface, or an LLM session's tools): the
   actor the host verified. Its agent-scope id is `<kind>_<id>` (`agent_researcher`), or
-  `<kind>-<digest>` for any id not all lowercase `[a-z0-9_-]` (`Alex`, `lane@random`).
+  `<kind>-<digest>` for any id not all lowercase `[a-z0-9_-]` (`Alex`, `lane@host-1`).
   A host call whose actor has no id is refused with `MEMORY_PRINCIPAL_UNKNOWN`.
 - Directly in your own process (the `botcore` CLI, the stdio `run` tool, a script): one
   local user, `default`, unless the embedder sets `botcore_memory.access.current_agent`.

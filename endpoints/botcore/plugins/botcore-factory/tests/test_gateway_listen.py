@@ -237,7 +237,7 @@ def test_rendering_changes_only_the_address_and_port():
 def test_a_template_that_names_an_address_is_refused():
     with_address = listen.render(TRACKED_PLIST.read_bytes(), Listen("100.64.0.1", 8787))
     with pytest.raises(ListenError, match="carries 'LISTEN_ADDRESS'"):
-        listen.render(with_address, Listen("100.64.0.2", 8787))
+        listen.render(with_address, Listen("100.127.255.254", 8787))
 
 
 @pytest.mark.parametrize(
@@ -276,7 +276,7 @@ def test_an_installed_plist_that_binds_the_listen_file_passes():
     listen.check(installed, Listen("100.64.0.1", 8787))
 
 
-@pytest.mark.parametrize("wanted", [Listen("100.64.0.2", 8787), Listen("100.64.0.1", 8788)])
+@pytest.mark.parametrize("wanted", [Listen("100.127.255.254", 8787), Listen("100.64.0.1", 8788)])
 def test_an_installed_plist_that_drifted_from_the_listen_file_is_refused(wanted):
     installed = listen.render(TRACKED_PLIST.read_bytes(), Listen("100.64.0.1", 8787))
     with pytest.raises(ListenError, match="but the listen file says"):
@@ -349,10 +349,10 @@ def test_the_command_line_renders_and_checks_a_roots_file(tmp_path, monkeypatch)
     url = runner.invoke(listen.main, ["url", "--plist", str(out)])
     assert (url.exit_code, url.output) == (0, "http://100.64.0.1:8787/owner/call\n")
     path.chmod(0o644)
-    path.write_text("100.64.0.2 8787\n", encoding="ascii")
+    path.write_text("100.127.255.254 8787\n", encoding="ascii")
     drifted = runner.invoke(listen.main, ["check", "--listen", str(path), "--plist", str(out)])
     assert drifted.exit_code == 1
-    assert "but the listen file says 100.64.0.2 8787" in drifted.output
+    assert "but the listen file says 100.127.255.254 8787" in drifted.output
 
 
 @pytest.mark.parametrize(

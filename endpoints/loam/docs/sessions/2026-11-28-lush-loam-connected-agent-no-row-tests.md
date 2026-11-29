@@ -19,6 +19,7 @@ agents tab's Save after an owner's removal (written to the row while the dialog 
 refused with the kernel's exact message and focus on `account-heading`, and the disconnected
 case now checks its exact message and the heading's id rather than the tag.
 
-Verified on 2026-11-28 on Hero: both files pass alone (`vitest run src/mcp-identity.test.ts`, 31
-tests; `vitest run --config vitest.browser.config.ts test/browser/identity/oauth.test.ts`, 11
-tests). The `pnpm verify` result is in the pull request.
+Verified on 2026-11-28 on the Windows machine: both files pass alone
+(`vitest run src/mcp-identity.test.ts`, 31 tests;
+`vitest run --config vitest.browser.config.ts test/browser/identity/oauth.test.ts`, 11 tests).
+The `pnpm verify` result is in the pull request.

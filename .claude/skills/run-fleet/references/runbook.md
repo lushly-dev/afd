@@ -101,6 +101,6 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   `lane-stopped`, by starting the task (`Start-ScheduledTask <name>`) instead of `lane-start`,
   so the lane stays out of the foreman's process tree; then `event-resolve` the event.
 
-- **`random`** also runs Lushly's script lane. Both lanes take one host validation lock
+- **The always-on Mac** also runs Lushly's script lane. Both lanes take one host validation lock
   (`~/.cache/lushly-factory/validation-lock.json`), so each waits for the other's validation;
   `lane-status` shows the wait as `waitingOnHostLock`, which is not a stall.

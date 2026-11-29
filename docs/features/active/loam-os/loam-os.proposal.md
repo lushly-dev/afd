@@ -25,7 +25,7 @@ runs is the software factory's validation of a branch. Originally drafted under 
   [#2872](https://github.com/lushly-dev/afd/issues/2872)), so M0 had not exited. **M0 exited on
   2026-11-27:** with both fixed, `pnpm verify --all` on `main` at `f2d827efa` passed all 171 steps
   in a container from the pinned image on the lane host, in 2 h 10 min, and `host-status` still
-  answered there with the image by digest ([STATUS](STATUS.md#2026-11-27-run-7-the-exit-run-on-random)).
+  answered there with the image by digest ([STATUS](STATUS.md#2026-11-27-run-7-the-exit-run-on-the-lane-host)).
 - **Origin:** a conversation with the owner on 2026-11-21 about an operating system built on AFD
   from its core, starting as a headless runner for agents in a container image, with
   [Omarchy](https://omarchy.org/) as the example of an opinionated system built on an existing
@@ -58,8 +58,8 @@ runs is the software factory's validation of a branch. Originally drafted under 
     the host's load,
     [#2767](https://github.com/lushly-dev/afd/issues/2767) and
     [#2800](https://github.com/lushly-dev/afd/issues/2800)); with `UV_OFFLINE=1` a validation needs no network once an online run has fetched and
-    built; a cold validation takes 2 h 10 min to 3 h 32 min there (1 h 50 min on Hero's 32
-    processors), and on 2026-11-27 one passed in full (all 171 steps); the
+    built; a cold validation takes 2 h 10 min to 3 h 32 min there (1 h 50 min on the Windows machine's
+    32 processors), and on 2026-11-27 one passed in full (all 171 steps); the
     host can fetch a commit that no ref names over Git's protocol version 2; and history costs
     about 5 s and 47 MB a clone.
   - **For M1:** the proxy (the install step passes through one, and reaches three GitHub hosts
@@ -106,7 +106,7 @@ The owner's answers of 2026-11-25, settling [For the owner](#for-the-owner) and 
 | Validation on Linux only | Run the lane's `coverage` in a Linux machine too, and rely on CI's macOS and Windows jobs for those systems | Both `validate` and `coverage` run in machines once `validate_in = "machine"` is active |
 | Images | Hand-built and pinned by digest by the operator in M0–M1 | No image-building command or CI image pipeline until the steps are proven |
 | Base distribution | Minimal headless Ubuntu LTS for M0–M4; M5 reopens the choice | Matches CI and Playwright support without fighting desktop bloat inside session containers |
-| Container runtime | No preference before M0 benchmarks | M0 measures candidate runtimes on the lane hosts and records the choice. On 2026-11-26 the owner chose Colima for the lane host, `random`; no other runtime was measured there ([STATUS](STATUS.md#m0-measurements-on-random)) |
+| Container runtime | No preference before M0 benchmarks | M0 measures candidate runtimes on the lane hosts and records the choice. On 2026-11-26 the owner chose Colima for the lane host, the always-on Mac; no other runtime was measured there ([STATUS](STATUS.md#m0-measurements-on-the-lane-host)) |
 | Gateway G4 | Amend G4 at M1 exit | Records the validation half met by Loam OS (install, tests, and hook-free push) and what remains: regeneration during a merge (closed by M3 or G4), and G4's half about agents' own users, kept until M3 |
 | Hook-free lane push | Approved for M1 | Lane verifies the host's observed passing run and `main`'s `acceptRecord` on the external output file, then pushes with the branch's pre-push hook off |
 
@@ -472,7 +472,7 @@ keeping time has passed. The journal and the event log follow AFD's own journal 
 
 This repository's validation is heavy: a machine that starts from nothing downloads every
 dependency and compiles every Rust crate before it tests anything, and M0 measures how long that
-takes (2 h 10 min to 3 h 32 min on the lane host, [STATUS](STATUS.md#m0-measurements-on-random)). A checkpoint is a machine's state after a passing run of the steps the operator's
+takes (2 h 10 min to 3 h 32 min on the lane host, [STATUS](STATUS.md#m0-measurements-on-the-lane-host)). A checkpoint is a machine's state after a passing run of the steps the operator's
 configuration names for it, on the head of the base branch, in a machine that has run nothing
 else. The lane asks for one when `main` moves. Because machines are keyed one per `(repository, for)`, the lane destroys any existing
 `for: main` machine (waiting for an active `coverage` run to settle first) before creating the
@@ -615,7 +615,7 @@ Linux, as CI's does, and no longer on the lane host's own system; on 2026-11-25 
 to run the lane's `coverage` in a Linux machine too and rely on CI's macOS and Windows jobs for
 those systems ([Decisions](#decisions)). On Apple silicon the machines are arm64 while CI's runners
 are x86-64, and whether every suite passes there is M0's to find out. M0 found none that fails
-because of arm64 (STATUS, [M0 measurements on random](STATUS.md#m0-measurements-on-random)).
+because of arm64 (STATUS, [M0 measurements on the lane host](STATUS.md#m0-measurements-on-the-lane-host)).
 
 ## Commands (draft)
 
@@ -1017,7 +1017,7 @@ Declined, with the reason:
   reads the whole log from `log.location`, as it reads a log path today.
 - **A wait on several runs, and a time to retry after `HOST_FULL`.** The lane's loop reads on
   each pass and cannot block, and the host cannot know when a seat will free. M0 measures what
-  the reads cost the journal (1,420 bytes a `host-status` read, [STATUS](STATUS.md#m0-measurements-on-random)).
+  the reads cost the journal (1,420 bytes a `host-status` read, [STATUS](STATUS.md#m0-measurements-on-the-lane-host)).
 - **An AFD surface inside the machine in M1.** A validation has no agent in it. It is M3's.
 - **Folding job 14 into job 11.** They serve different moments: an incident and a review after
   one.
@@ -1116,7 +1116,8 @@ remains open for when Loam OS is announced publicly).
 7. **Base distribution (answered 2026-11-25).** Minimal headless Ubuntu LTS for M0–M4; M5 reopens
    the choice.
 8. **The container runtime (answered 2026-11-25).** No owner preference; M0 measures candidates on
-   the lane hosts. On 2026-11-26 the owner chose Colima for `random`, and M0 measured it alone.
+   the lane hosts. On 2026-11-26 the owner chose Colima for the always-on Mac, and M0 measured it
+   alone.
 9. **G4 (answered 2026-11-25).** Amend Factory Gateway G4 at M1 exit to record the validation half
    met here (install, tests, and hook-free push) and what remains: regeneration during a merge
    (closed by M3 or G4), and G4's half about agents' own users, kept until M3.

@@ -255,7 +255,7 @@ def test_a_route_not_named_for_uploads_is_refused_without_reaching_the_handler(t
 # ── Binding ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::5"])
+@pytest.mark.parametrize("address", ["127.0.0.1", "::1", "100.127.255.254", "fd7a:115c:a1e0::5"])
 def test_loopback_and_tailnet_addresses_may_be_bound(address):
     check_bind_address(address)
 

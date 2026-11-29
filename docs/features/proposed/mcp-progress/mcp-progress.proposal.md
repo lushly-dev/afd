@@ -10,7 +10,7 @@
 | Field | Value |
 |---|---|
 | Status | Proposed 2026-10-25. Ranked 3 of 4 among the [MCP 2026-07-28 Phase 7 follow-ons](../../complete/mcp-2026-07-28/proposal.md#phase-7-optional-follow-ons-each-its-own-proposal). |
-| Author | jasfalk (drafted with Claude) |
+| Author | The owner (drafted with Claude) |
 | Spec | [Progress](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/progress), [cancellation](https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation), [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) |
 | Packages | `spec/`, `packages/core`, `packages/server`, `packages/client`, `python/`, `packages/rust`, `packages/cpp` |
 | Related | `spec/wire/stream-chunks.json`, [MCP tasks](../../complete/mcp-tasks/mcp-tasks.proposal.md) (tasks carry status messages instead of progress) |

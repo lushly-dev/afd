@@ -41,6 +41,6 @@ No code or ceiling changed: 2.4's rule lowers a ceiling only under 70%. Filed
 compile with `messages: false` came out about 8% smaller in source, but refusals quote Ajv's
 messages.
 
-Verified 2026-11-28 on Hero. `pnpm -F @lushly-dev/loam-web budget --json` passed every row, the
-dump's seven chunks sum to the `appsMinified` row exactly, and a build with a chunk per manifest
-group gave the figures above.
+Verified 2026-11-28 on the Windows machine. `pnpm -F @lushly-dev/loam-web budget --json` passed
+every row, the dump's seven chunks sum to the `appsMinified` row exactly, and a build with a
+chunk per manifest group gave the figures above.

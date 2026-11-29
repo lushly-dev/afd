@@ -27,7 +27,7 @@ At proposal acceptance on 2026-09-27, the four implementations were TypeScript 2
 | Field | Value |
 |---|---|
 | Status | Complete (closed 2026-11-14; core 1.0, decided 2026-11-21 in #541, is #1926, site versions #551; see [STATUS.md](STATUS.md)). Accepted 2026-09-27, with every recommendation (V1–V6); first releases are published and the independent version policy remains ongoing |
-| Author | jasfalk |
+| Author | The owner |
 | Updated | 2026-11-13 (lifecycle reconciliation; release snapshots retained) |
 | Related | [Language parity](../../../language-parity.md), [Parity closure plan](../../complete/parity-closure/parity-closure.plan.md), the `cut-release` skill, `.github/workflows/release.yml`, `.github/workflows/publish-python.yml` |
 

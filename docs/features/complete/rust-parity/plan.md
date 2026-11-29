@@ -29,7 +29,7 @@ This plan tracked the Rust-side closure work only. TypeScript remains the source
 | Field | Value |
 |---|---|
 | Status | Complete: export names. Behavioral gaps are tracked in [`docs/language-parity.md`](../../../language-parity.md) |
-| Author | jasfalk |
+| Author | The owner |
 | Updated | 2026-09-27 |
 | Shipped In | 98af776, "Complete Rust export parity (#181)" |
 | Package | `packages/rust` |

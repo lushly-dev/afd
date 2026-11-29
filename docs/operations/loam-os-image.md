@@ -16,17 +16,17 @@ Nothing builds or publishes one automatically.
 
 - A container runtime with BuildKit: Docker Desktop, Colima or Docker Engine with
   `docker buildx`. On macOS and Windows it runs the machines in a Linux virtual machine. The lane
-  host's is Colima ([Container runtime on random](#container-runtime-on-random)).
+  host's is Colima ([Container runtime on the lane host](#container-runtime-on-the-lane-host)).
 - About 10 GB free for the build and its cache. The image is about 5.2 GB unpacked (1.4 GB of
   compressed layers).
 - About 70 GB more for each check below: one `pnpm verify --all` leaves its dependencies, build
   output and caches in the container (53 to 67 GB on 2026-11-26).
 - A checkout of `main`, fresh (`git fetch origin main`, then build from `origin/main`'s tree).
 
-### Container runtime on random
+### Container runtime on the lane host
 
-The lane host (`random`, a Mac mini M4 with 10 cores and 24 GB) runs Colima, installed on
-2026-11-26:
+The lane host (the always-on Mac, a Mac mini M4 with 10 cores and 24 GB) runs Colima, installed
+on 2026-11-26:
 
 - **What:** `brew install colima docker docker-buildx` (Colima 0.10.3 on Lima 2.3.0, the Docker
   29.10.1 client, buildx 0.39.1). The engine in the virtual machine is Docker 29.5.2 (linux/arm64)
@@ -135,12 +135,12 @@ docker run --name loam-os-check --init --shm-size=2g --ulimit core=0 \
 ```
 
 - `--shm-size=2g`: Chromium needs more shared memory than Docker's 64 MB default.
-- `--ulimit core=0`: no process in the container writes a core dump. Under Colima on `random` a
-  container's core limit is unlimited and the kernel's `core_pattern` is `core`, so a crash
-  writes a `core` file into its working directory (Docker Desktop on Hero sets the limit to 0 and
-  pipes dumps away). A file left in the clone keeps `pnpm verify` from writing its record. The
-  image cannot set this: the limit is the runtime's, and an entrypoint's `ulimit` would not reach
-  `docker exec`. Umbel's crash-point tests turn off their own dumps since
+- `--ulimit core=0`: no process in the container writes a core dump. Under Colima on the lane
+  host a container's core limit is unlimited and the kernel's `core_pattern` is `core`, so a
+  crash writes a `core` file into its working directory (Docker Desktop on the Windows machine
+  sets the limit to 0 and pipes dumps away). A file left in the clone keeps `pnpm verify` from
+  writing its record. The image cannot set this: the limit is the runtime's, and an entrypoint's
+  `ulimit` would not reach `docker exec`. Umbel's crash-point tests turn off their own dumps since
   [#2898](https://github.com/lushly-dev/afd/issues/2898); the flag covers a crash nobody planned.
   M1's host is to start its machines with the same limit (a follow-up in the Loam OS STATUS).
 - `--keep-going` runs every suite and prints a summary with each step's time, so one failure
@@ -230,7 +230,7 @@ In `~/loam-os/umbel.toml`, set the image's `reference` to the digest pinned abov
 absolute path so the service does not depend on its `PATH` (Docker Desktop's per-user install puts
 it in `~/.docker/bin`; Homebrew's, which Colima uses, in `/opt/homebrew/bin`). Keep the workspace
 on the internal disk, as `~/loam-os` is: a job launchd starts cannot read an external volume until
-macOS has its consent for that binary (see [Container runtime on random](#container-runtime-on-random)). The Docker
+macOS has its consent for that binary (see [Container runtime on the lane host](#container-runtime-on-the-lane-host)). The Docker
 client reaches Colima's socket on the Dev volume from launchd all the same. Then check the
 configuration, which needs no running host:
 
