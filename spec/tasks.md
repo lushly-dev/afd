@@ -45,6 +45,11 @@ refused at registration, since authorization may be configured later.
 
 **Creating one.** Everything an inline call meets before dispatch happens first: the HTTP layer's
 403 ([authorization, M6](./authorization.md#m6-scopes)), the context hook and the scope check.
+The input is then validated against the command's schema, as the inline call's is: an input the
+schema refuses is answered inline with that call's `VALIDATION_ERROR`, and gets no task. The input
+is validated once: the store sees it as validated, with the schema's defaults filled in, and the
+runner hands the command that same validated value, so a default computed at validation (a time,
+an id) is the one both see.
 Then:
 - the task id holds at least 128 bits from a cryptographic random source, so it cannot be guessed;
 - the record is in the `TaskStore` before the server answers with `CreateTaskResult`; a store that
@@ -125,13 +130,28 @@ cancellation; a finished task is unchanged. `Mcp-Name` carries the task id on St
 
 ```text
 TaskStore
-    create(record)                      // durable before it returns
+    create(record, call)                // durable before it returns; may refuse the call
     get(id, owner) -> record | none     // none when the owner differs
     get_for(id, owner, caller)          // optional; default get
         -> record | none
     update(id, owner, change)
     expire(now) -> count                // removes tasks past their ttl
 ```
+
+`create` receives the `call` beside the record: the command, its validated input and the context
+it will run with. The input is the store's own copy, so a store that edits it changes nothing the
+command runs with: in TypeScript the validated value as JSON (`JSON.stringify`'s form, a transform's
+output included), in Python a deep copy of the validated value itself (a Pydantic model stays a model), in Rust the
+validated JSON. A value that cannot be
+copied fails the call as a store that cannot record it does. (Python: an AFD command function that a
+host's own decorator wraps validates the value it is handed again, as on every call, so a default
+factory or a validator with an effect runs twice there.) A host's store may refuse the call as a task for a reason of its own, such as a
+caller who may not read the space the call runs in, with an error of its own (Rust:
+`TaskStoreError::Refused`; TypeScript: `TaskStoreError` of kind `'refused'` with its `error`;
+Python: `TaskStoreError("refused", ..., error)`). The server then answers the call inline with that
+error, as though the command had failed it: nothing is recorded and nothing runs. A store at its
+capacity fails the call with `RATE_LIMITED`, below; any other store failure fails it with an
+internal error, as before.
 
 For a `tasks/get`, `tasks/update` or `tasks/cancel` request the server calls `get_for` with the
 `caller`: the context that request runs with (its actor, verified credentials and whatever the

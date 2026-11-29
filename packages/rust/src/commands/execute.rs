@@ -124,7 +124,7 @@ impl CommandRegistry {
             context.extra.remove("dispatch_id");
             context.extra.remove("dispatchId");
         }
-        let context = context;
+        let mut context = context;
         if context.interface == Some(CommandInterface::Apps)
             && !self.app_call_granted(name, &context)
         {
@@ -260,9 +260,23 @@ impl CommandRegistry {
             .up_front_approval
             .as_ref()
             .and_then(|up_front| up_front.validated(&command.name, &input));
-        let input = match self.validate(&command, input) {
-            Ok(input) => approved.unwrap_or(input),
-            Err(error) => return failure(*error),
+        // A task runs on the input validated before it was recorded (`spec/tasks.md`), taken
+        // once here, so its handler, and any command it calls, never sees it again.
+        let validated_for_task = context
+            .server()
+            .task_input
+            .as_ref()
+            .filter(|carried| carried.0 == command.name)
+            .map(|carried| carried.1.clone());
+        if validated_for_task.is_some() {
+            context.server_mut().task_input = None;
+        }
+        let input = match validated_for_task {
+            Some(input) => input,
+            None => match self.validate(&command, input) {
+                Ok(input) => approved.unwrap_or(input),
+                Err(error) => return failure(*error),
+            },
         };
 
         // This call's own admission record (#1886): fresh for every call, so a batch item, a

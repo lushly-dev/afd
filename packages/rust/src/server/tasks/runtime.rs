@@ -365,6 +365,15 @@ impl McpServer {
         input: Value,
         mut context: CommandContext,
     ) -> Result<CallToolResponse, ErrorData> {
+        // Validated as the inline call would be, before anything is recorded: an input the
+        // command refuses is answered inline and gets no task. The store sees the input as
+        // validated, its schema's defaults filled in, and the runner hands the registry that same
+        // value to run on in place of validating it again (`spec/tasks.md`): a second pass is not
+        // idempotent, since a default filled in on the first can have defaults of its own.
+        let input = match self.inner.registry.validate(command, input) {
+            Ok(validated) => validated,
+            Err(error) => return refused(*error),
+        };
         // The owner (M8). Credentials that cannot be bound get no task, and nothing runs.
         let Ok(binding) =
             crate::principal_binding(context.actor.as_ref(), context.credentials.as_deref())
@@ -409,6 +418,8 @@ impl McpServer {
             Err(TaskStoreError::OwnerLimit { .. } | TaskStoreError::TotalLimit { .. }) => {
                 return refused(task_limit());
             }
+            // The host's own refusal, answered as the inline call's failure.
+            Err(TaskStoreError::Refused(error)) => return refused(*error),
             Err(_) => {
                 return refused(
                     CommandError::new(
@@ -423,6 +434,7 @@ impl McpServer {
         let progress = Arc::new(TaskProgress::default());
         context.cancellation = Some(running.signal.clone());
         context.server_mut().task_progress = Some(Arc::clone(&progress));
+        context.server_mut().task_input = Some(Arc::new((command.name.clone(), input.clone())));
         let token_deadline = expires_at.map(|exp| exp.saturating_mul(1000));
         let job = Job {
             registered,

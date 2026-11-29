@@ -64,6 +64,7 @@ class RelayDispatchAdmission:
 class _RelayCarrier:
     evidence: RelayEvidence | None = None
     validated_input: tuple[str, Any] | None = None
+    task_input: tuple[str, Any] | None = None
     dispatch_admission: RelayDispatchAdmission | None = None
     context_fields_validated: bool = False
     transferred: bool = False
@@ -141,6 +142,7 @@ def clear_relay_evidence(context: Any) -> None:
             return
         carrier.evidence = None
         carrier.validated_input = None
+        carrier.task_input = None
         if carrier.dispatch_admission is None:
             _pop_locked(context)
 
@@ -157,6 +159,28 @@ def attach_relay_validated_input(context: Any, command: str, data: Any) -> None:
     """Attach already-validated input for a host-verified dispatch so dynamic defaults never drift."""
     with _LOCK:
         _get_or_create_locked(context).validated_input = (command, data)
+
+
+def attach_task_validated_input(context: Any, command: str, data: Any) -> None:
+    """Attach a task's input as validated before the task was recorded (``spec/tasks.md``), for
+    its execution to run on in place of validating the input again."""
+    with _LOCK:
+        _get_or_create_locked(context).task_input = (command, data)
+
+
+def take_task_validated_input(context: Any, command: str) -> tuple[Any] | None:
+    """Take a task's validated input for ``command`` once, in a 1-tuple, if attached."""
+    if context is None:
+        return None
+    with _LOCK:
+        carrier = _get_locked(context)
+        if carrier is None or carrier.task_input is None:
+            return None
+        name, data = carrier.task_input
+        if name != command:
+            return None
+        carrier.task_input = None
+        return (data,)
 
 
 def take_relay_validated_input(context: Any, command: str) -> tuple[Any] | None:

@@ -3478,3 +3478,228 @@ mod authorized {
         }
     }
 }
+
+// ─── Validated before it is recorded; a store's refusal ──────────────────────────────────────
+
+/// A store that records the input of each call it is asked to create a task for, and refuses
+/// the next one with its error when told to.
+#[derive(Default)]
+struct RecordsInputs {
+    inner: InMemoryTaskStore,
+    inputs: Mutex<Vec<Value>>,
+    refuse: Mutex<Option<CommandError>>,
+}
+
+#[async_trait]
+impl TaskStore for RecordsInputs {
+    async fn create(&self, record: TaskRecord) -> Result<(), TaskStoreError> {
+        self.inner.create(record).await
+    }
+    async fn create_for(
+        &self,
+        record: TaskRecord,
+        call: TaskCall<'_>,
+    ) -> Result<(), TaskStoreError> {
+        self.inputs.lock().unwrap().push(call.input.clone());
+        if let Some(error) = self.refuse.lock().unwrap().take() {
+            return Err(TaskStoreError::Refused(Box::new(error)));
+        }
+        self.inner.create(record).await
+    }
+    async fn get(&self, id: &str, owner: &TaskOwner) -> Result<Option<TaskRecord>, TaskStoreError> {
+        self.inner.get(id, owner).await
+    }
+    async fn update(
+        &self,
+        id: &str,
+        owner: &TaskOwner,
+        change: TaskChange,
+    ) -> Result<(), TaskStoreError> {
+        self.inner.update(id, owner, change).await
+    }
+    async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
+        self.inner.expire(now).await
+    }
+}
+
+/// `job-defaulted`: an echo whose schema gives `note` a default and takes an integer `n`.
+fn with_defaulted(fixture: &Fixture) {
+    fixture
+        .registry
+        .register_with_schema(
+            exposed(
+                CommandDefinition::new(
+                    "job-defaulted",
+                    "Echo",
+                    vec![],
+                    Echo(Arc::clone(&fixture.runs)),
+                )
+                .with_task(TaskSupport::Optional),
+            ),
+            json!({
+                "type": "object",
+                "properties": {
+                    "note": { "type": "string", "default": "filled" },
+                    "n": { "type": "integer" },
+                },
+                "additionalProperties": false,
+            }),
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_task_s_input_is_validated_before_it_is_recorded_and_runs_as_validated() {
+    let fixture = fixture();
+    with_defaulted(&fixture);
+    let store = Arc::new(RecordsInputs::default());
+    let server = fixture.hooked().with_task_store(Arc::clone(&store));
+    // An input the schema refuses is answered inline, as the inline call is: no task, no record.
+    let refused = send(
+        &server,
+        "tools/call",
+        call("job-defaulted", json!({ "n": "not a number" })),
+        true,
+        &[],
+    )
+    .await;
+    let inline = send(
+        &server,
+        "tools/call",
+        call("job-defaulted", json!({ "n": "not a number" })),
+        false,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        refused.body["result"]["resultType"], "complete",
+        "{}",
+        refused.text
+    );
+    assert_eq!(refused.body["result"]["isError"], true, "{}", refused.text);
+    // The inline call's answer, envelope and text included.
+    assert_eq!(refused.body["result"], inline.body["result"]);
+    assert_eq!(
+        refused.body["result"]["structuredContent"]["error"]["code"],
+        error_codes::VALIDATION_ERROR
+    );
+    assert!(store.inputs.lock().unwrap().is_empty());
+    assert_eq!(Runs::count(&fixture.runs.echo), 0);
+    // A valid one: the store sees it with the schema's default filled in, and so does the command.
+    let id = created(
+        &send(
+            &server,
+            "tools/call",
+            call("job-defaulted", json!({ "n": 2 })),
+            true,
+            &[],
+        )
+        .await,
+    );
+    assert_eq!(
+        *store.inputs.lock().unwrap(),
+        vec![json!({ "note": "filled", "n": 2 })]
+    );
+    let done = settle_over_http(&server, &id, &[]).await;
+    assert_eq!(
+        task_command_result(&done)["data"]["input"],
+        json!({ "note": "filled", "n": 2 })
+    );
+}
+
+/// `job-nested`: an echo whose `filter` defaults to `{ "limit": 5 }` while `filter.sort` has a
+/// default of its own, which `spec/validation.md` says an absent `filter` does not take.
+#[tokio::test]
+async fn a_task_runs_on_the_input_its_store_saw_even_where_a_second_pass_would_differ() {
+    let fixture = fixture();
+    fixture
+        .registry
+        .register_with_schema(
+            exposed(
+                CommandDefinition::new(
+                    "job-nested",
+                    "Echo",
+                    vec![],
+                    Echo(Arc::clone(&fixture.runs)),
+                )
+                .with_task(TaskSupport::Optional),
+            ),
+            json!({
+                "type": "object",
+                "properties": {
+                    "filter": {
+                        "type": "object",
+                        "default": { "limit": 5 },
+                        "properties": {
+                            "limit": { "type": "integer" },
+                            "sort": { "type": "string", "default": "asc" },
+                        },
+                    },
+                },
+            }),
+        )
+        .unwrap();
+    let store = Arc::new(RecordsInputs::default());
+    let server = fixture.hooked().with_task_store(Arc::clone(&store));
+    let id = created(
+        &send(
+            &server,
+            "tools/call",
+            call("job-nested", json!({})),
+            true,
+            &[],
+        )
+        .await,
+    );
+    let expected = json!({ "filter": { "limit": 5 } });
+    assert_eq!(*store.inputs.lock().unwrap(), vec![expected.clone()]);
+    let done = settle_over_http(&server, &id, &[]).await;
+    assert_eq!(task_command_result(&done)["data"]["input"], expected);
+}
+
+#[tokio::test]
+async fn a_store_may_refuse_a_task_and_the_call_fails_inline_with_its_error() {
+    let fixture = fixture();
+    let store = Arc::new(RecordsInputs::default());
+    let server = fixture.hooked().with_task_store(Arc::clone(&store));
+    *store.refuse.lock().unwrap() = Some(
+        CommandError::new("SPACE_NOT_READABLE", "The space is not readable")
+            .with_suggestion("Ask for access.")
+            .with_retryable(false),
+    );
+    let answer = send(
+        &server,
+        "tools/call",
+        call("job-write", json!({})),
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        answer.body["result"]["resultType"], "complete",
+        "{}",
+        answer.text
+    );
+    assert_eq!(answer.body["result"]["isError"], true, "{}", answer.text);
+    let error = &answer.body["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "SPACE_NOT_READABLE");
+    assert_eq!(error["suggestion"], "Ask for access.");
+    assert_eq!(error["retryable"], false);
+    // Nothing ran, and nothing was recorded: the next call is a task as usual.
+    assert_eq!(Runs::count(&fixture.runs.started), 0);
+    assert_eq!(store.inner.expire(i64::MAX).await.unwrap(), 0);
+    let id = created(
+        &send(
+            &server,
+            "tools/call",
+            call("job-echo", json!({})),
+            true,
+            &[],
+        )
+        .await,
+    );
+    assert_eq!(
+        settle_over_http(&server, &id, &[]).await["result"]["status"],
+        "completed"
+    );
+}

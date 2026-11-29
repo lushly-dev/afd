@@ -27,9 +27,11 @@ import { withHostState } from './host-state.js';
 import { JsonRpcError } from './json-rpc.js';
 import { bindOutputBudgetAsk, OUTPUT_BUDGET_ASK } from './output-budget.js';
 import { type PrincipalCredentials, principalBinding } from './principal-binding.js';
+import { attachRelayValidatedInput } from './relay-evidence.js';
 import type { ZodCommandDefinition } from './schema.js';
 import { bindScopeView, type ScopeView, scopeViewOf } from './scope-view.js';
 import type { TaskDispatch } from './task-dispatch.js';
+import type { InputCheck } from './task-input.js';
 import {
 	finishedTaskTtlFor,
 	InMemoryTaskStore,
@@ -461,6 +463,16 @@ export interface TaskRuntimeDeps {
 		input: unknown,
 		context?: CommandContext
 	) => Promise<CommandResult>;
+	/**
+	 * Validate a call's input as its inline call is, once, before a task is recorded; the task
+	 * runs on that validated value.
+	 */
+	validateCommand: (
+		name: string,
+		command: ZodCommandDefinition,
+		input: unknown,
+		context: CommandContext
+	) => Promise<InputCheck>;
 	store?: TaskStore;
 	options?: TaskOptions;
 	clock?: Clock;
@@ -486,6 +498,7 @@ export class TaskRuntime {
 	private readonly hasContextHook: boolean;
 	private readonly actor: Actor | undefined;
 	private readonly executeCommand: TaskRuntimeDeps['executeCommand'];
+	private readonly validateCommand: TaskRuntimeDeps['validateCommand'];
 	private readonly running = new Map<string, RunningTask>();
 
 	constructor(deps: TaskRuntimeDeps) {
@@ -496,6 +509,7 @@ export class TaskRuntime {
 		this.hasContextHook = deps.hasContextHook;
 		this.actor = deps.actor;
 		this.executeCommand = deps.executeCommand;
+		this.validateCommand = deps.validateCommand;
 		this.servesTasks = deps.commands.some(
 			(cmd) => cmd.task === 'optional' || cmd.task === 'required'
 		);
@@ -699,6 +713,12 @@ export class TaskRuntime {
 		input: unknown,
 		context: CommandContext
 	): Promise<ToolCallResult> {
+		// Validated once, as the inline call would be, before anything is recorded: an input the
+		// command refuses is answered inline and gets no task. The store sees the validated value,
+		// and the runner hands the command that same value, so a default computed at validation
+		// is the one both see (`spec/tasks.md`).
+		const checked = await this.validateCommand(command.name, command, input, context);
+		if (!checked.ok) return resultContent(checked.result, true);
 		const actor = (context.actor ?? this.actor) as Actor | undefined;
 		const credentials = context.credentials as
 			| (PrincipalCredentials & { expiresAt?: unknown })
@@ -736,9 +756,18 @@ export class TaskRuntime {
 		this.running.set(id, running);
 
 		try {
+			// The validated input as JSON, as `JSON.stringify` gives it: a copy of its own, so a store
+			// that edits what it is given cannot change what the handler runs. A value JSON cannot
+			// hold fails here, as a store that cannot record it does: nothing ran.
+			// (A root `undefined` has no JSON form: `JSON.parse` throws, and nothing runs.)
+			const input = JSON.parse(JSON.stringify(checked.data) as string) as unknown;
 			await this.store.create(record, { command, input, context });
 		} catch (error) {
 			this.running.delete(id);
+			// The host's own refusal, answered as the inline call's failure.
+			if (error instanceof TaskStoreError && error.kind === 'refused' && error.error) {
+				return resultContent(failure(error.error), true);
+			}
 			if (
 				error instanceof TaskStoreError &&
 				(error.kind === 'owner-limit' || error.kind === 'total-limit')
@@ -772,6 +801,8 @@ export class TaskRuntime {
 				}
 			}
 		);
+		// The input validated above, taken by the executor in place of validating it again.
+		attachRelayValidatedInput(taskContext, command.name, checked.data);
 		const takeProgress = (): string | undefined => {
 			if (!hasProgress) return undefined;
 			hasProgress = false;

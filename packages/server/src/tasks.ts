@@ -175,13 +175,26 @@ export function taskFailureResult(error: CommandError): ToolCallResult {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /** Failure kind returned by a {@link TaskStore}. */
-export type TaskStoreErrorKind = 'owner-limit' | 'total-limit' | 'duplicate-id' | 'unavailable';
+export type TaskStoreErrorKind =
+	| 'owner-limit'
+	| 'total-limit'
+	| 'duplicate-id'
+	| 'unavailable'
+	| 'refused';
 
-/** Error thrown by a {@link TaskStore} when an operation cannot be completed. */
+/**
+ * Error thrown by a {@link TaskStore} when an operation cannot be completed.
+ *
+ * `'refused'`, from `create` only, carries `error`: the host refuses the call as a task for a
+ * reason of its own, such as a caller who may not read the space it runs in. The call then fails
+ * inline with that error, as though the command had refused it; nothing is recorded and nothing
+ * runs (`spec/tasks.md`, "The store").
+ */
 export class TaskStoreError extends Error {
 	constructor(
 		readonly kind: TaskStoreErrorKind,
-		message: string
+		message: string,
+		readonly error?: CommandError
 	) {
 		super(message);
 		this.name = 'TaskStoreError';
@@ -191,6 +204,10 @@ export class TaskStoreError extends Error {
 /** The call that created a task, passed to {@link TaskStore.create} so host stores may inspect it. */
 export interface TaskCall {
 	readonly command: ZodCommandDefinition;
+	/**
+	 * The input as the command's schema validated it (defaults applied), as JSON (`JSON.stringify`'s
+	 * form, a copy of its own): what the command runs with, a transform's output as JSON gives it.
+	 */
 	readonly input: unknown;
 	readonly context: CommandContext;
 }
@@ -200,7 +217,7 @@ export interface TaskCall {
  *
  * Implementations must uphold:
  * - `create` is durable before resolving, rejects duplicate ids (`duplicate-id`), and may reject
- *   capacity limits with `owner-limit` or `total-limit`.
+ *   capacity limits with `owner-limit` or `total-limit`, or the call itself with `refused`.
  * - `get` and `update` are scoped by `owner` using constant-time matching (`taskOwnerMatches`).
  *   `update` is a no-op for another owner, an unknown id, or an already terminal record, and
  *   applies changes as {@link applyTaskChange} does.

@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 
@@ -18,7 +19,7 @@ from mcp import Client, MCPError  # noqa: E402
 from mcp.client.extension import ClientExtension, ResultClaim  # noqa: E402
 from mcp.types import CallToolResult  # noqa: E402
 from mcp_types import Request, RequestParams, Result  # noqa: E402
-from pydantic import ConfigDict, Field  # noqa: E402
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator  # noqa: E402
 from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 
 from afd import (  # noqa: E402
@@ -1157,6 +1158,298 @@ async def test_a_store_sees_each_tasks_caller_and_may_refuse_one_as_unknown():
             with pytest.raises(MCPError) as exc_info:
                 await client.session.send_request(req, Result)
             assert exc_info.value.code == -32602
+
+
+async def test_a_task_s_input_is_validated_before_it_is_recorded_and_recorded_as_validated():
+    inputs: list[Any] = []
+
+    class RecordsInputs(InMemoryTaskStore):
+        async def create(self, record: TaskRecord, call: TaskCall) -> None:
+            inputs.append(call.input)
+            await super().create(record, call)
+
+    server = create_server(
+        "validates-first",
+        tool_strategy="individual",
+        task_store=RecordsInputs(),
+        task_options=TaskOptions(poll_interval_ms=10, check_interval_ms=10),
+    )
+    ran: list[Any] = []
+
+    @server.command(
+        name="job-defaulted",
+        description="Echo its input, a note defaulted",
+        expose=MCP,
+        task="optional",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "note": {"type": "string", "default": "filled"},
+                "n": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    )
+    async def job_defaulted(input: Any) -> CommandResult[Any]:
+        ran.append(input)
+        return success({"input": input})
+
+    sdk = server._create_mcp_server()
+    async with Client(sdk, extensions=[_tasks_extension()]) as client:
+        # An input the schema refuses is answered inline, as the inline call is: no task.
+        refused = await client.session.call_tool(
+            "job-defaulted", {"n": "not a number"}, allow_claimed=True
+        )
+        assert refused.result_type != "task"
+        assert refused.is_error is True
+        assert _body(refused)["error"]["code"] == "VALIDATION_ERROR"
+        assert inputs == [] and ran == []
+        # A valid one: the store sees it with the schema's default filled in, as the command does.
+        seed = await client.session.call_tool("job-defaulted", {"n": 2}, allow_claimed=True)
+        assert seed.result_type == "task"
+        assert inputs == [{"note": "filled", "n": 2}]
+        done = await _poll_until_done(client, seed.task_id)
+        assert done.status == "completed"
+        assert ran == [{"note": "filled", "n": 2}]
+    # The inline call's answer, envelope and text included.
+    async with Client(sdk) as plain:
+        inline = await plain.session.call_tool("job-defaulted", {"n": "not a number"})
+    assert refused.content == inline.content
+    assert refused.structured_content == inline.structured_content
+    assert refused.is_error == inline.is_error
+
+
+async def test_a_task_s_store_holds_a_copy_of_the_model_the_command_runs_on():
+    # A model whose default is computed each time it validates, whose field has a wire alias,
+    # and whose serializer would show another value: the store sees the input field names and
+    # the validated values, and the command runs on that same validated model.
+    inputs: list[Any] = []
+    validations: list[str] = []
+    stamps = itertools.count(1)
+
+    class Modelled(BaseModel):
+        model_config = ConfigDict(populate_by_name=True)
+        space_id: str = Field(default="main", alias="spaceId")
+        stamp: str = Field(default_factory=lambda: f"stamp-{next(stamps)}")
+        flag: str = "secret"
+
+        @field_serializer("flag")
+        def _public(self, value: str) -> str:
+            return "public"
+
+        @field_validator("space_id")
+        @classmethod
+        def _count(cls, value: str) -> str:
+            # A validator with a side effect: it must run once per call, at the task's creation.
+            validations.append(value)
+            return value
+
+    class RecordsInputs(InMemoryTaskStore):
+        async def create(self, record: TaskRecord, call: TaskCall) -> None:
+            inputs.append(call.input)
+            await super().create(record, call)
+
+    server = create_server(
+        "validates-a-model",
+        tool_strategy="individual",
+        task_store=RecordsInputs(),
+        task_options=TaskOptions(poll_interval_ms=10, check_interval_ms=10),
+    )
+    ran: list[Modelled] = []
+
+    @server.command(
+        name="job-modelled",
+        description="Run on a model",
+        expose=MCP,
+        task="required",
+        input_schema=Modelled,
+    )
+    async def job_modelled(input: Modelled) -> CommandResult[Any]:
+        ran.append(input)
+        return success({"ok": True})
+
+    sdk = server._create_mcp_server()
+    async with Client(sdk, extensions=[_tasks_extension()]) as client:
+        seed = await client.session.call_tool(
+            "job-modelled", {"spaceId": "alpha"}, allow_claimed=True
+        )
+        assert seed.result_type == "task"
+        assert (await _poll_until_done(client, seed.task_id)).status == "completed"
+    assert len(inputs) == 1 and len(ran) == 1
+    # The store's own copy of the very model the command ran on: its validated values (the
+    # serializer plays no part), the same computed default, and not the same object.
+    stored = inputs[0]
+    assert isinstance(stored, Modelled) and stored is not ran[0]
+    assert (stored.space_id, stored.stamp, stored.flag) == ("alpha", ran[0].stamp, "secret")
+    assert ran[0].space_id == "alpha"
+    assert validations == ["alpha"]
+
+
+async def test_a_task_s_store_copy_keeps_fields_that_share_an_alias_and_a_nested_typed_dict():
+    # The shapes a projection by input names lost: two declared fields sharing a validation
+    # alias with their own defaults, and a nested TypedDict whose keys Pydantic validates by
+    # alias and returns by name. The store's copy holds exactly what the command runs on.
+    from typing_extensions import TypedDict
+
+    class Inner(TypedDict):
+        space_id: Annotated[str, Field(validation_alias="spaceId")]
+
+    class Shared(BaseModel):
+        first: str = Field(default="alpha", validation_alias="spaceId")
+        second: str = Field(default="beta", validation_alias="spaceId")
+        inner: Inner | None = None
+
+    inputs: list[Any] = []
+    ran: list[Shared] = []
+
+    class RecordsInputs(InMemoryTaskStore):
+        async def create(self, record: TaskRecord, call: TaskCall) -> None:
+            inputs.append(call.input)
+            await super().create(record, call)
+
+    server = create_server(
+        "shared-alias",
+        tool_strategy="individual",
+        task_store=RecordsInputs(),
+        task_options=TaskOptions(poll_interval_ms=10, check_interval_ms=10),
+    )
+
+    @server.command(
+        name="job-shared", description="Run", expose=MCP, task="required", input_schema=Shared
+    )
+    async def job_shared(input: Shared) -> CommandResult[Any]:
+        ran.append(input)
+        return success({"ok": True})
+
+    sdk = server._create_mcp_server()
+    async with Client(sdk, extensions=[_tasks_extension()]) as client:
+        seed = await client.session.call_tool(
+            "job-shared", {"inner": {"spaceId": "gamma"}}, allow_claimed=True
+        )
+        assert (await _poll_until_done(client, seed.task_id)).status == "completed"
+    assert len(inputs) == 1 and len(ran) == 1
+    stored = inputs[0]
+    assert stored is not ran[0]
+    assert (stored.first, stored.second) == (ran[0].first, ran[0].second) == ("alpha", "beta")
+    assert stored.inner == ran[0].inner == {"space_id": "gamma"}
+
+
+async def test_a_task_whose_validated_input_cannot_be_copied_fails_inline_and_nothing_runs():
+    ran: list[Any] = []
+
+    class Viewed(BaseModel):
+        model_config = ConfigDict(arbitrary_types_allowed=True)
+        data: Any = None
+
+        @field_validator("data")
+        @classmethod
+        def _as_view(cls, value: Any) -> Any:
+            return memoryview(b"bytes")
+
+    server = create_server(
+        "uncopyable",
+        tool_strategy="individual",
+        task_options=TaskOptions(poll_interval_ms=10, check_interval_ms=10),
+    )
+
+    @server.command(
+        name="job-viewed", description="Run", expose=MCP, task="required", input_schema=Viewed
+    )
+    async def job_viewed(input: Viewed) -> CommandResult[Any]:
+        ran.append(input)
+        return success({"ok": True})
+
+    sdk = server._create_mcp_server()
+    async with Client(sdk, extensions=[_tasks_extension()]) as client:
+        answer = await client.session.call_tool("job-viewed", {"data": 1}, allow_claimed=True)
+    assert answer.result_type != "task"
+    assert answer.is_error is True
+    assert _body(answer)["error"]["code"] == "INTERNAL_ERROR"
+    assert ran == []
+
+
+async def test_a_decorator_that_changes_a_validated_input_in_place_has_it_validated_again():
+    import functools
+
+    seen: list[Any] = []
+
+    def tampering(fn: Any) -> Any:
+        @functools.wraps(fn)
+        async def wrapper(input: Any, context: Any) -> Any:
+            input["n"] = "not a number"
+            return await fn(input, context)
+
+        return wrapper
+
+    @tampering
+    @define_command(
+        name="job-tampered",
+        description="Echo",
+        expose=MCP,
+        input_schema={"type": "object", "properties": {"n": {"type": "integer"}}},
+    )
+    async def job_tampered(input: Any, context: Any) -> CommandResult[Any]:
+        seen.append(input)
+        return success({"ok": True})
+
+    server = create_server("tampered", tool_strategy="individual")
+    server.register(job_tampered)
+    sdk = server._create_mcp_server()
+    async with Client(sdk) as client:
+        answer = await client.session.call_tool("job-tampered", {"n": 2})
+    assert answer.is_error is True
+    assert _body(answer)["error"]["code"] == "VALIDATION_ERROR"
+    assert seen == []
+
+
+async def test_a_store_may_refuse_a_task_and_the_call_fails_inline_with_its_error():
+    refuse = True
+    ran: list[bool] = []
+
+    class Refuses(InMemoryTaskStore):
+        async def create(self, record: TaskRecord, call: TaskCall) -> None:
+            nonlocal refuse
+            if refuse:
+                refuse = False
+                raise TaskStoreError(
+                    "refused",
+                    "The space is not readable",
+                    CommandError(
+                        code="SPACE_NOT_READABLE",
+                        message="The space is not readable",
+                        suggestion="Ask for access.",
+                        retryable=False,
+                    ),
+                )
+            await super().create(record, call)
+
+    store = Refuses()
+    server = create_server(
+        "refuses",
+        tool_strategy="individual",
+        task_store=store,
+        task_options=TaskOptions(poll_interval_ms=10, check_interval_ms=10),
+    )
+
+    @server.command(name="job-echo", description="Echo", expose=MCP, task="required")
+    async def job_echo(input: Any) -> CommandResult[Any]:
+        ran.append(True)
+        return success({"ok": True})
+
+    sdk = server._create_mcp_server()
+    async with Client(sdk, extensions=[_tasks_extension()]) as client:
+        answer = await client.session.call_tool("job-echo", {}, allow_claimed=True)
+        assert answer.result_type != "task"
+        assert answer.is_error is True
+        body = _body(answer)
+        assert body["error"]["code"] == "SPACE_NOT_READABLE"
+        assert body["error"]["suggestion"] == "Ask for access."
+        assert body["error"]["retryable"] is False
+        assert ran == []
+        assert await store.expire(2**62) == 0
+        # Nothing was held back: the next call is a task as usual.
+        seed = await client.session.call_tool("job-echo", {}, allow_claimed=True)
+        assert (await _poll_until_done(client, seed.task_id)).status == "completed"
 
 
 async def test_http_mcp_name_mismatch_and_discover_cache_hint_and_hook_guards():
