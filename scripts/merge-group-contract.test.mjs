@@ -653,19 +653,34 @@ describe('what the contract cannot read, or reads two ways', () => {
 			'.github/workflows/future.yaml',
 		])
 			assert.ok(taken(head, path), `${path} is not in ci-ok.yml's checkout of the commit`);
-		for (const path of ['scripts/ci-verdict.mjs', 'scripts/commit-credit.mjs']) {
+		const run = ['scripts/ci-verdict.mjs', 'scripts/commit-credit.mjs', 'scripts/found-by.mjs'];
+		for (const path of [...run, 'scripts/findings-lists.mjs']) {
 			assert.ok(taken(base, path), `${path} is not in ci-ok.yml's checkout of the base`);
 			assert.ok(!taken(head, path), `${path} must come from the base, not the commit under test`);
-			assert.match(verdict, new RegExp(`run: node \\.verdict/${path.replace('.', '\\.')}`));
 		}
-		// The base checkout holds the scripts alone, so a relative import would be missing there.
-		for (const path of ['scripts/ci-verdict.mjs', 'scripts/commit-credit.mjs']) {
+		for (const path of run)
+			assert.match(verdict, new RegExp(`run: node \\.verdict/${path.replace('.', '\\.')}`));
+		// The base checkout holds the scripts alone, so a relative import must be one of them, and
+		// so must every import of that.
+		const seen = new Set();
+		const reach = (path) => {
+			if (seen.has(path)) return;
+			seen.add(path);
+			assert.ok(taken(base, path), `${path} is imported, and ci-ok's base checkout lacks it`);
 			const text = readFileSync(join(root, path), 'utf8');
 			const imports = [...text.matchAll(/(?:from|import\(?)\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-			assert.ok(imports.length > 0, `${path} has imports to read`);
-			for (const name of imports)
-				assert.match(name, /^node:/, `${path} imports ${name}, which ci-ok's base checkout lacks`);
-		}
+			if (run.includes(path)) assert.ok(imports.length > 0, `${path} has imports to read`);
+			for (const name of imports) {
+				if (name.startsWith('node:')) continue;
+				assert.match(
+					name,
+					/^\.\/[\w.-]+\.mjs$/,
+					`${path} imports ${name}, which ci-ok's base checkout lacks`
+				);
+				reach(`scripts/${name.slice(2)}`);
+			}
+		};
+		for (const path of run) reach(path);
 		// The verdict's code is main's: the base of the pull request, or of the merge group.
 		assert.match(
 			checkouts[1],

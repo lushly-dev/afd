@@ -250,7 +250,10 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 - The `Found-by:` line in the fold, then in `ci-ok` (#3185): the fold merged in #3243 (`pnpm
   branch:squash` and the lane's fold refuse a landing fix without a line the inventory reads, by
-  git's `%s` and `%B`); `ci-ok` not started, which also asks a line for each issue closed.
+  git's `%s` and `%B`); `ci-ok` merged in #3254, from the base, in the pull request and the merge
+  group, for pull requests opened from 2026-11-30 on, and also asks a line for each issue a fix
+  closes. Open: whether the job's token reads the queue's branches, seen on the first group with
+  commits ahead (a warning in "Check Found-by lines" if not).
 
 - Decision files for a finding, a `Found-by:` line and a check added for a class (#3186): in
   progress.
