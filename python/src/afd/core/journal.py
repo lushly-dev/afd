@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -41,6 +42,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+
+from pydantic import BaseModel
 
 from afd.core.actor import Actor, is_actor_kind
 from afd.core.dispatch_id import DISPATCH_ID_NAMES
@@ -368,8 +371,14 @@ def canonical_json(value: Any) -> str:
     return _dumps(value, sort_keys=True)
 
 
-def _context_values(context: Any) -> dict[str, Any]:
-    """The context's attributes, with the entries of ``extra`` as attributes of their own."""
+def _context_values(context: Any, *, recorded: bool = False) -> dict[str, Any]:
+    """The context's attributes, with the entries of ``extra`` as attributes of their own.
+
+    With ``recorded``, as they were after the journal recorded a call on it: the recorder used to
+    leave the clock and random source it read on the context, so ``clock`` and ``random`` count as
+    set wherever such an assignment showed here (:func:`_recorder_showed`). The recorder no longer
+    writes them (#2703).
+    """
     if context is None:
         return {}
     if dataclasses.is_dataclass(context) and not isinstance(context, type):
@@ -388,6 +397,10 @@ def _context_values(context: Any) -> dict[str, Any]:
         values = dict(context)
     else:
         values = {name: value for name, value in vars(context).items() if not name.startswith("_")}
+    if recorded:
+        for name in ("clock", "random"):
+            if _recorder_showed(context, name, values):
+                values[name] = True
     extra = values.pop("extra", None)
     if isinstance(extra, dict):
         for name, value in extra.items():
@@ -396,6 +409,26 @@ def _context_values(context: Any) -> dict[str, Any]:
     for name in DISPATCH_ID_NAMES:
         values.pop(name, None)
     return values
+
+
+def _recorder_showed(context: Any, name: str, values: dict[str, Any]) -> bool:
+    """Whether the recorder's old ``setattr(context, name, source)`` showed in
+    :func:`_context_values`: on a dataclass, a declared field; never in a mapping's items; else in
+    the instance's ``__dict__``, where a name the type serves itself (a property or a slot) shows
+    only if it already keeps it there, and a pydantic model keeps an undeclared one in its
+    ``extra``."""
+    if dataclasses.is_dataclass(context):
+        return name in values
+    if isinstance(context, dict):
+        return False
+    kind = type(context)
+    served = inspect.getattr_static(kind, name, None)
+    if served is not None and hasattr(type(served), "__set__"):
+        # A property or a slot took the assignment: it showed only if it keeps the name in __dict__.
+        return name in values
+    if isinstance(context, BaseModel):
+        return name in values
+    return hasattr(context, "__dict__")
 
 
 @dataclass
@@ -435,8 +468,21 @@ def create_context_digest(
     is unchanged. A context with an ``idempotency_key`` hashes it as the member
     ``idempotencyKey``, and its name leaves the key list.
     """
+    return _digest_of(_context_values(context), journaled, output_budget)
+
+
+def _recorded_context_digest(
+    context: Any, journaled: JournalContextFields | None = None, *, output_budget: Any = _UNSET
+) -> JournalContextDigest:
+    """:func:`create_context_digest` of ``context`` as the recorder left it (``_context_values``,
+    ``recorded``), without writing to a context other calls may share (#2703)."""
+    return _digest_of(_context_values(context, recorded=True), journaled, output_budget)
+
+
+def _digest_of(
+    values: dict[str, Any], journaled: JournalContextFields | None, output_budget: Any
+) -> JournalContextDigest:
     journaled = journaled or JournalContextFields()
-    values = _context_values(context)
     actor = journal_actor(values.get("actor"))
     interface = values.get("interface")
     interface = interface if isinstance(interface, str) else None
