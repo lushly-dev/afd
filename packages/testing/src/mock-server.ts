@@ -33,7 +33,6 @@ import {
 	type DirectRegistryOptions,
 	zodToJsonSchema,
 } from '@lushly-dev/afd-server/direct';
-import { z } from 'zod';
 import {
 	discoverResult,
 	MODERN_PROTOCOL_VERSION,
@@ -42,6 +41,7 @@ import {
 	requestedModernVersion,
 	unsupportedVersionError,
 } from './mcp/protocol.js';
+import { serverCommand } from './server-command.js';
 
 /** Name of the built-in batch tool, as on the real server. */
 const BATCH_TOOL = 'afd-batch';
@@ -50,26 +50,6 @@ const BATCH_TOOL = 'afd-batch';
  * Options for {@link MockMcpServer}.
  */
 export interface MockServerOptions extends Omit<DirectRegistryOptions, 'interface' | 'tools'> {}
-
-/**
- * Keep parameter-based helpers working alongside production Zod command definitions, on classic
- * Zod or Zod Mini.
- */
-function serverCommand(
-	command: CommandDefinition | AnyZodCommandDefinition
-): AnyZodCommandDefinition {
-	if ('inputSchema' in command) return command;
-	const jsonSchema = commandToMcpTool(command).inputSchema;
-	return {
-		...command,
-		jsonSchema,
-		// Core definitions have no runtime Zod schema. Preserve their historical passthrough;
-		// production validation requires the original definition from defineCommand().
-		inputSchema: z.unknown(),
-		outputJsonSchema: command.returns,
-		toCommandDefinition: () => command,
-	};
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value);

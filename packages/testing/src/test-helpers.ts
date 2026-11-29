@@ -23,7 +23,14 @@ import {
 	systemRandom,
 	wrapError,
 } from '@lushly-dev/afd-core';
-
+import {
+	type AnyZodCommandDefinition,
+	createDirectRegistry,
+	createDirectToolSurface,
+	type DirectCommandRegistry,
+	type DirectRegistryOptions,
+} from '@lushly-dev/afd-server/direct';
+import { serverCommand } from './server-command.js';
 import {
 	type ResultValidationOptions,
 	type ValidationResult,
@@ -292,7 +299,44 @@ export function createFailureCommand(
 }
 
 /**
+ * Options for {@link createDirectTestRegistry}: `createDirectRegistry`'s, less `tools`.
+ */
+export interface DirectTestRegistryOptions extends Omit<DirectRegistryOptions, 'tools'> {}
+
+/**
+ * Create a test registry that runs the production server engine.
+ *
+ * It is a `createDirectRegistry` registry with the MCP tool surface
+ * (`createDirectToolSurface()`), so calls run what production runs: exposure to the registry's
+ * interface (`agent` unless `options.interface` names another, whatever the call's context
+ * names), validation, middleware, contexts, approval, deadlines and result metadata, and the
+ * meta-tools (`afd-call`, `afd-batch`, `afd-pipe`) route as on an MCP server. Core definitions
+ * such as those from {@link createMockCommand} have no Zod schema, so their input is not
+ * validated; pass `defineCommand` definitions to test validation.
+ *
+ * @example
+ * ```typescript
+ * const registry = createDirectTestRegistry([createSuccessCommand('user-get', { id: 'user-1' })]);
+ * const result = await registry.execute('user-get', {});
+ * ```
+ */
+export function createDirectTestRegistry(
+	commands: Array<CommandDefinition | AnyZodCommandDefinition>,
+	options: DirectTestRegistryOptions = {}
+): DirectCommandRegistry {
+	return createDirectRegistry(commands.map(serverCommand), {
+		...options,
+		tools: createDirectToolSurface(),
+	});
+}
+
+/**
  * Create a test registry with mock commands.
+ *
+ * @deprecated It is core's `createCommandRegistry`, whose `execute` runs none of the server
+ * engine's steps (validation, middleware, contexts, approval, deadline, metadata) and checks
+ * exposure only when the context names an interface, so tests built on it can pass where
+ * production fails. Use {@link createDirectTestRegistry}, which runs the server engine.
  */
 export function createTestRegistry(
 	commands: CommandDefinition[]

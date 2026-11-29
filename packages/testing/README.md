@@ -1234,7 +1234,7 @@ import {
   createMockCommand,
   createSuccessCommand,
   createFailureCommand,
-  createTestRegistry,
+  createDirectTestRegistry,
 } from '@lushly-dev/afd-testing';
 
 // Simple mock that returns static data
@@ -1257,11 +1257,24 @@ const deleteProtected = createFailureCommand('protected-delete', {
 });
 
 // Create registry with all mocks
-const registry = createTestRegistry([getUser, createDoc, deleteProtected]);
+const registry = createDirectTestRegistry([getUser, createDoc, deleteProtected]);
 
 // Execute commands
 const result = await registry.execute('document-create', { title: 'New Doc' });
 ```
+
+`createTestRegistry` is **deprecated**: it is core's `createCommandRegistry`, whose `execute`
+runs none of the server engine's steps and checks exposure only when the context names an
+interface, so a test can pass where production fails. Use
+`createDirectTestRegistry(commands, options?)` instead. It returns a `createDirectRegistry`
+registry with the MCP tool surface (`createDirectToolSurface()`), so calls run the production
+server engine: exposure to the registry's interface (`agent` unless `options.interface` names
+another, whatever the call's context names), validation, middleware, contexts, approval,
+deadlines and result metadata, and `afd-call`, `afd-batch` and `afd-pipe` route as on an MCP
+server. `options` takes `createDirectRegistry`'s options except `tools`. It accepts
+`defineCommand` definitions and core definitions; as with the mock server, core definitions'
+input is not validated. Pass every command up front, list with `listCommands()`,
+`listCommandNames()` or `listTools()`, and run a batch with `execute('afd-batch', { commands })`.
 
 ## Validation Rules
 
