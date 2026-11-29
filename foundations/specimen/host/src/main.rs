@@ -32,6 +32,7 @@ mod navigate;
 mod page;
 mod point;
 mod process;
+mod screenshot;
 mod serve;
 
 use anyhow::{Result, anyhow};

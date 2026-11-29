@@ -46,6 +46,17 @@ export interface PackHost extends CoverageHost {
 	): Promise<Observation | null>;
 }
 
+/**
+ * What a pack case's capture asks of the host beyond the bundle and the observed properties. A
+ * remount runs no accessibility check: it is compared on the elements it shows alone (#2910).
+ */
+export function caseCaptureOptions(
+	accessibility: boolean,
+	remount?: string
+): { accessibility: boolean; remount?: string } {
+	return remount === undefined ? { accessibility } : { accessibility: false, remount };
+}
+
 /** Ids of shadow content serialized into the DOM, which an example leaves out. */
 function lightDom(raw: string): string {
 	let text = raw;

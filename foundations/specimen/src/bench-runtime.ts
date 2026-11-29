@@ -10,6 +10,7 @@ import type { BenchRuntime } from './bench.js';
 import { runGateInRuntime, suggestInRuntime } from './bench-gates.js';
 import { captureCheckpointsInRuntime, runJobForCaptureSet, runJobInRuntime } from './bench-jobs.js';
 import { runCompare } from './compare.js';
+import { captureCompleteness } from './completeness.js';
 import {
 	bundled,
 	defaultContext,
@@ -32,7 +33,7 @@ import { JOBS_COVERAGE_OBLIGATIONS, readJobCoverageFromSet } from './job-coverag
 import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { readA11yFromSet, readObservationFromSet } from './jobs.js';
 import * as noteRun from './note-run.js';
-import { type PackHost, runPack } from './pack-run.js';
+import { caseCaptureOptions, type PackHost, runPack } from './pack-run.js';
 import {
 	checkImplementationContexts,
 	effectiveGateContext,
@@ -82,7 +83,6 @@ import {
 	type CheckpointsRun,
 	type CompareRequest,
 	type CompareRun,
-	type Completeness,
 	type ContractRequest,
 	type ContractRun,
 	type CoverageRequest,
@@ -136,13 +136,6 @@ import {
 	parseThemesRequest,
 } from './validate.js';
 
-function coverage(
-	status: Completeness['status'],
-	scope: string,
-	reasons: string[] = []
-): Completeness {
-	return { status, scope, reasons };
-}
 /** Bundling, Chromium's startup (bounded at 10 s) and two seconds of cleanup, beyond a deadline. */
 const HOST_GRACE = 30_000;
 /** A retained story's deadline: Vitest's `testTimeout` in browser mode, its incumbent's runner. */
@@ -303,12 +296,6 @@ export async function createInProcessBench(
 		source: { revision: string | null; dirty: boolean | null };
 		dependencies: string;
 	}): Observation {
-		const limitations = args.captured.limitations;
-		const unstable = limitations.filter((value) => value.includes('time-dependent'));
-		const contextual = [
-			...unstable,
-			...limitations.filter((value) => value.startsWith('Context mismatch')),
-		];
 		return {
 			manifest: {
 				captureVersion: CAPTURE_VERSION,
@@ -360,45 +347,7 @@ export async function createInProcessBench(
 				console: args.console,
 				visual: { path: args.screenshot },
 			},
-			completeness: {
-				dom: coverage(
-					limitations.some((value) => value.toLowerCase().includes('closed'))
-						? 'partial'
-						: 'complete',
-					'light DOM and accessible open shadow roots',
-					limitations.filter((value) => value.toLowerCase().includes('closed'))
-				),
-				a11y:
-					args.axe && args.axe.status !== 'not-run'
-						? coverage('complete', 'ARIA snapshot and axe', [])
-						: coverage('partial', 'ARIA snapshot; axe not run', ['AXE_NOT_RUN']),
-				layout: coverage(
-					contextual.length ? 'partial' : 'complete',
-					'boxes and scroll extents of accessible elements; pseudo-element geometry excluded',
-					contextual
-				),
-				styles: coverage(
-					contextual.length ? 'partial' : 'complete',
-					'versioned selected computed CSS properties on accessible elements',
-					contextual
-				),
-				tokens: coverage('unsupported', 'token dependencies', ['TOKEN_DETECTOR_NOT_IMPLEMENTED']),
-				events: args.captured.events.declared.length
-					? coverage(
-							args.captured.events.unresolved.length ? 'partial' : 'complete',
-							'declared events on their targets and roots',
-							args.captured.events.unresolved.map(
-								(target) => `Declared event target '${target}' did not resolve.`
-							)
-						)
-					: coverage('not-requested', 'declared event history', ['NO_EVENTS_DECLARED']),
-				visual: coverage(args.screenshot ? 'partial' : 'not-requested', 'appearance', [
-					...limitations,
-					...(args.screenshot
-						? ['PIXEL_COMPARISON_NOT_IMPLEMENTED']
-						: ['SCREENSHOT_NOT_REQUESTED']),
-				]),
-			},
+			completeness: captureCompleteness(args.captured, args.axe, args.screenshot),
 		};
 	}
 
@@ -413,6 +362,8 @@ export async function createInProcessBench(
 			observe?: SpecimenEntry['observe'];
 			/** Mount this markup, after loading the entry's module, in place of the entry. */
 			remount?: string;
+			/** Keep no capture, only the screenshot, encoded for speed (a themes frame). */
+			frameOnly?: boolean;
 			/** Native portable gate execution payload (`spec.md` §4.3). */
 			gate?: {
 				id: string;
@@ -427,6 +378,9 @@ export async function createInProcessBench(
 		accessibility: AxeOutcome | null;
 		profile: PageMeasurements | null;
 		pointMeta: pointRun.PointCaptureMeta;
+		/** The context the page rendered in (a story settles its own), and the screenshot taken. */
+		context: SpecimenContext;
+		screenshot: string | null;
 	}> {
 		const request = {
 			...parsed,
@@ -469,6 +423,7 @@ export async function createInProcessBench(
 									? { requested: request.context ?? {}, defaults: defaultContext }
 									: {}),
 								...(options.capture ? { capture: options.capture } : {}),
+								...(options.frameOnly ? { frameOnly: true } : {}),
 								...(options.reuseBundle ? { reuseBundle: true } : {}),
 								...(options.accessibility ? { accessibility: true } : {}),
 								...(options.profile ? { profile: true } : {}),
@@ -490,8 +445,8 @@ export async function createInProcessBench(
 							request.timeoutMs + HOST_GRACE
 						) as Promise<HostRender>
 				),
-				// A suite reads this once for the stories it keeps a capture of, below.
-				options.capture
+				// A suite reads this once for the stories it keeps a capture of, below; a frame, never.
+				options.capture || options.frameOnly
 					? null
 					: traced(trace, 'provenance', () =>
 							Promise.all([sourceState(config.root), dependencyIdentity(config.root)])
@@ -500,13 +455,17 @@ export async function createInProcessBench(
 			const accessibility = rendered.accessibility ?? null;
 			const profile = rendered.profile ?? null;
 			const pointMeta = pointRun.extractPointMeta(rendered);
-			if (!rendered.captured)
+			const context = entry.story ? rendered.context : provisional;
+			// A frame reads only its screenshot and context, even from a host that captured in full.
+			if (!rendered.captured || options.frameOnly)
 				return {
 					observation: null,
 					outcome: rendered.outcome ?? null,
 					accessibility,
 					profile,
 					pointMeta,
+					context,
+					screenshot: rendered.screenshot,
 				};
 			const storyOutcome = rendered.outcome && 'a11y' in rendered.outcome ? rendered.outcome : null;
 			// The capture is of the settled page, so it records the settled check when one ran.
@@ -518,15 +477,7 @@ export async function createInProcessBench(
 				identity ??
 				(await Promise.all([sourceState(config.root), dependencyIdentity(config.root)]));
 			const { captured, snapshot, loaded } = rendered;
-			const context = entry.story ? rendered.context : provisional;
 			trace?.record({ resources: loaded.length });
-			const limitations = captured.limitations;
-			const unstable = limitations.filter((value) => value.includes('time-dependent'));
-			// Layout and styles observed under a context other than the manifest's are not evidence for it.
-			const contextual = [
-				...unstable,
-				...limitations.filter((value) => value.startsWith('Context mismatch')),
-			];
 			const observation = {
 				manifest: {
 					captureVersion: CAPTURE_VERSION,
@@ -581,45 +532,7 @@ export async function createInProcessBench(
 					console: rendered.console,
 					visual: { path: rendered.screenshot },
 				},
-				completeness: {
-					dom: coverage(
-						limitations.some((value) => value.toLowerCase().includes('closed'))
-							? 'partial'
-							: 'complete',
-						'light DOM and accessible open shadow roots',
-						limitations.filter((value) => value.toLowerCase().includes('closed'))
-					),
-					a11y:
-						axe && axe.status !== 'not-run'
-							? coverage('complete', 'ARIA snapshot and axe', [])
-							: coverage('partial', 'ARIA snapshot; axe not run', ['AXE_NOT_RUN']),
-					layout: coverage(
-						contextual.length ? 'partial' : 'complete',
-						'boxes and scroll extents of accessible elements; pseudo-element geometry excluded',
-						contextual
-					),
-					styles: coverage(
-						contextual.length ? 'partial' : 'complete',
-						'versioned selected computed CSS properties on accessible elements',
-						contextual
-					),
-					tokens: coverage('unsupported', 'token dependencies', ['TOKEN_DETECTOR_NOT_IMPLEMENTED']),
-					events: captured.events.declared.length
-						? coverage(
-								captured.events.unresolved.length ? 'partial' : 'complete',
-								'declared events on their targets and roots',
-								captured.events.unresolved.map(
-									(target) => `Declared event target '${target}' did not resolve.`
-								)
-							)
-						: coverage('not-requested', 'declared event history', ['NO_EVENTS_DECLARED']),
-					visual: coverage(rendered.screenshot ? 'partial' : 'not-requested', 'appearance', [
-						...limitations,
-						...(rendered.screenshot
-							? ['PIXEL_COMPARISON_NOT_IMPLEMENTED']
-							: ['SCREENSHOT_NOT_REQUESTED']),
-					]),
-				},
+				completeness: captureCompleteness(captured, axe, rendered.screenshot),
 			} satisfies Observation;
 			return {
 				observation,
@@ -627,6 +540,8 @@ export async function createInProcessBench(
 				accessibility,
 				profile,
 				pointMeta,
+				context,
+				screenshot: rendered.screenshot,
 			};
 		} finally {
 			await trace?.flush();
@@ -923,8 +838,7 @@ export async function createInProcessBench(
 					{
 						reuseBundle: true,
 						observe,
-						accessibility,
-						...(remount === undefined ? {} : { remount }),
+						...caseCaptureOptions(accessibility, remount),
 					}
 				)
 			).observation;
@@ -1402,9 +1316,12 @@ export async function createInProcessBench(
 							screenshot,
 							...(timeoutMs ? { timeoutMs } : {}),
 						};
-						const { observation } = await capture(request, { reuseBundle: true });
-						if (!observation) throw new Error('The render captured no frame.');
-						return observation.manifest.context.theme;
+						// The frame and the theme it rendered in are all a themes run reads, so the page
+						// keeps no capture: no observation, provenance or accessibility tree (#1069). A
+						// host that predates frameOnly captures in full, which reads the same.
+						const rendered = await capture(request, { reuseBundle: true, frameOnly: true });
+						if (!rendered.screenshot) throw new Error('The render captured no frame.');
+						return rendered.context.theme;
 					},
 				},
 				parseThemesRequest(rawRequest)
