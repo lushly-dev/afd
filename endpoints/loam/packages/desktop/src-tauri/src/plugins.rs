@@ -17,7 +17,7 @@ use crate::plugin_archive::{
     BundleLimits, PLUGIN_ARCHIVE_EXTENSION, StagedBundle, stage_and_validate_archive,
     stage_and_validate_directory,
 };
-use crate::plugin_manifest::{Approvals, AuthMode, Labels, PluginManifest, Target};
+use crate::plugin_manifest::{AuthMode, PluginManifest, Target};
 use crate::plugins_engine::{
     HEALTH_POLL_TIMEOUT, ProbeOutcome, allocate_port, check_version, pair_engine,
     poll_engine_health_blocking, probe_error, unpair_engine,
@@ -31,6 +31,10 @@ use crate::plugins_error::{
 pub(crate) use crate::plugins_ops::retry_pending_revocations_under_lock;
 pub use crate::plugins_ops::{
     list_installed, retry_revocation, rotate_token, service_action, uninstall,
+};
+pub use crate::plugins_policy::{
+    PolicyChange, ProposalCommandPolicy, ProposalMountPolicy, ProposalPreviewSummary, command_text,
+    defaults_text, mount_policy, policy_changes, views_text,
 };
 use crate::service::{self, ServiceSpec};
 use crate::site;
@@ -159,15 +163,6 @@ pub struct ProposalAppSummary {
     pub is_native: bool,
 }
 
-/// Sanitized engine command preview entry shown on consent screens.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProposalPreviewSummary {
-    pub command: String,
-    pub preview_command: String,
-    pub input: Vec<String>,
-}
-
 /// Sanitized engine summary shown on consent screens and CLI output.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,13 +173,10 @@ pub struct ProposalEngineSummary {
     pub artifact_name: String,
     pub engine_sha256: String,
     pub mount_app: String,
-    pub auth_mode: String,
-    pub labels: String,
-    pub approvals: String,
-    /// Whether `shell-open` may render the engine's `ui://` views (`engine.mount.views`, D169; amendment 7.2).
-    pub views: bool,
-    pub previews: Vec<ProposalPreviewSummary>,
-    pub exposed_commands: Vec<String>,
+    /// `authMode`, `labels`, `approvals`, `views`, `expose`, `commands`, `previews` and `exposedCommands` (the
+    /// last two derived from `commands`), beside the fields above.
+    #[serde(flatten)]
+    pub mount: ProposalMountPolicy,
 }
 
 /// Previous version details when `kind == "upgrade"`.
@@ -195,6 +187,10 @@ pub struct ProposalPrevious {
     pub bundle_sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_sha256: Option<String>,
+    /// The installed bundle's engine policy, so consent shows each change previous → new (7.2; #2965). Absent
+    /// when the installed bundle has no engine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<ProposalMountPolicy>,
 }
 
 /// Sanitized install/upgrade proposal returned by Phase 1 Inspect (amendment 7.1 & 7.2).
@@ -288,6 +284,9 @@ struct PendingInstall {
     bundle_sha256: String,
     engine_target: Option<Target>,
     domains: HashSet<String>,
+    /// The installed bundle the proposal was compared with (`None` for an install), so confirm refuses one whose
+    /// previous → new no longer holds (7.2; #2965).
+    installed_bundle_sha256: Option<String>,
     expires_at: Instant,
 }
 
@@ -435,6 +434,7 @@ fn check_state_conflicts(
                 version: prev_manifest.plugin.version,
                 bundle_sha256: existing.bundle_sha256.clone(),
                 engine_sha256: prev_engine_sha,
+                mount: prev_manifest.engine.as_ref().map(mount_policy),
             });
             continue;
         }
@@ -507,36 +507,6 @@ pub fn inspect(
                 cleanup(&staging_dir);
                 return Err(PluginError::from_code(PLUGIN_HASH_MISMATCH));
             }
-            let mount = engine.mount.as_ref();
-            let labels = mount
-                .and_then(|m| m.labels)
-                .unwrap_or(Labels::Whole)
-                .as_str()
-                .to_owned();
-            let approvals = mount
-                .and_then(|m| m.approvals)
-                .unwrap_or(Approvals::None)
-                .as_str()
-                .to_owned();
-            let views = mount.and_then(|m| m.views) == Some(true);
-            let mut previews = Vec::new();
-            let mut exposed_commands = Vec::new();
-            if let Some(cmds) = mount.and_then(|m| m.commands.as_ref()) {
-                for (name, ov) in cmds {
-                    if let Some(p) = &ov.preview {
-                        previews.push(ProposalPreviewSummary {
-                            command: name.clone(),
-                            preview_command: p.command.clone(),
-                            input: p.input.clone(),
-                        });
-                    }
-                    if ov.expose.as_ref().is_some_and(|e| {
-                        e.agent == Some(true) || e.apps == Some(true) || e.palette == Some(true)
-                    }) {
-                        exposed_commands.push(name.clone());
-                    }
-                }
-            }
             let artifact_name = artifact
                 .path
                 .rsplit('/')
@@ -550,12 +520,7 @@ pub fn inspect(
                 artifact_name,
                 engine_sha256: computed.clone(),
                 mount_app: engine.mount_app.clone(),
-                auth_mode: engine.auth.mode.as_str().to_owned(),
-                labels,
-                approvals,
-                views,
-                previews,
-                exposed_commands,
+                mount: mount_policy(engine),
             };
             (Some(target), Some(summary))
         }
@@ -617,6 +582,10 @@ pub fn inspect(
         previous,
     };
 
+    let installed_bundle_sha256 = proposal
+        .previous
+        .as_ref()
+        .map(|prev| prev.bundle_sha256.clone());
     store.replace(PendingInstall {
         proposal_id,
         staging_dir,
@@ -624,6 +593,7 @@ pub fn inspect(
         bundle_sha256: staged.bundle_sha256,
         engine_target,
         domains,
+        installed_bundle_sha256,
         expires_at: Instant::now() + PROPOSAL_TTL,
     });
 
@@ -707,6 +677,14 @@ pub fn confirm(
     {
         let _ = std::fs::remove_dir_all(&pending.staging_dir);
         return Err(PluginError::from_code(PLUGIN_ALREADY_INSTALLED));
+    }
+    // The person consented to previous → new from the version installed at Inspect; another install or upgrade
+    // since (the CLI, another window) makes that consent stale, so it is inspected again.
+    if prev_record.as_ref().map(|prev| &prev.bundle_sha256)
+        != pending.installed_bundle_sha256.as_ref()
+    {
+        let _ = std::fs::remove_dir_all(&pending.staging_dir);
+        return Err(PluginError::from_code(PLUGIN_PROPOSAL_EXPIRED));
     }
     let new_app_ids: HashSet<&str> = pending
         .manifest
