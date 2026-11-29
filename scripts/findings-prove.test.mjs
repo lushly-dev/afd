@@ -14,7 +14,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readState, recordPath, run } from './findings.mjs';
@@ -32,6 +32,7 @@ import {
 	NOT_PROVEN,
 	namesFile,
 	PROOF_VERSION,
+	portableName,
 	proofRecordPath,
 	proofStateDir,
 	prove,
@@ -349,6 +350,40 @@ describe("telling a finding's failures apart", () => {
 		assert.ok(!loadFailure('scripts/a.test.mjs:3:1: adds', 'scripts/a.test.mjs'));
 	});
 
+	it("reads node:test's Windows paths as the finding names its files", () => {
+		assert.equal(portableName('scripts\\a.test.mjs:3:1: adds'), 'scripts/a.test.mjs:3:1: adds');
+		assert.equal(
+			portableName('scripts\\a.test.mjs:1:1: scripts\\a.test.mjs'),
+			'scripts/a.test.mjs:1:1: scripts/a.test.mjs'
+		);
+		// A case's own title keeps its backslashes; other readers' names are left as they are.
+		assert.equal(portableName('scripts\\a.test.mjs:3:1: a \\ b'), 'scripts/a.test.mjs:3:1: a \\ b');
+		assert.equal(
+			portableName('scripts\\a.test.mjs:3:1: reads scripts\\a.test.mjs'),
+			'scripts/a.test.mjs:3:1: reads scripts\\a.test.mjs'
+		);
+		assert.equal(
+			portableName('proof_fixture src\\lib.rs: tests::adds_two'),
+			'proof_fixture src/lib.rs: tests::adds_two'
+		);
+		for (const name of [
+			'tests/test_a.py::test_a\\b',
+			'src/a.test.ts > a\\b',
+			'crate: a::b',
+			'ctest: foo\\bar: x',
+			'parses tmp\\x: ok',
+			'tests/t.py::test[x a\\d: y]',
+		])
+			assert.equal(portableName(name), name);
+		// classifyFailure reads a Windows name as the finding's file: a case, and a file that would
+		// not load.
+		const windows = reader(['scripts\\a.test.mjs:3:1: adds']);
+		assert.equal(classifyFailure(job, windows).result, 'failed-as-expected');
+		assert.deepEqual(classifyFailure(job, windows).cases, ['scripts/a.test.mjs:3:1: adds']);
+		const unloaded = reader(['scripts\\a.test.mjs:1:1: scripts\\a.test.mjs']);
+		assert.equal(classifyFailure(job, unloaded).result, 'failed-otherwise');
+	});
+
 	it('gives each result', () => {
 		assert.deepEqual(classifyFailure(job, reader(['scripts/a.test.mjs:3:1: adds'])), {
 			result: 'failed-as-expected',
@@ -640,17 +675,17 @@ function reviewed(fx, findings) {
 
 async function proveIn(fx, argv, options = {}) {
 	const calls = [];
-	const state = join(fx.root, '..', `${fx.root.split('/').pop()}-state`);
+	const state = join(fx.root, '..', `${basename(fx.root)}-state`);
 	temporary.push(state);
 	const before = treeHash(fx.root);
 	const result = await prove(argv, {
 		root: fx.root,
 		botcore: fakeBotcore(fx.root, calls, options),
 		stateDir: state,
-		proofRoot: join(fx.root, '..', `${fx.root.split('/').pop()}-proofs`),
+		proofRoot: join(fx.root, '..', `${basename(fx.root)}-proofs`),
 		err: () => {},
 	});
-	temporary.push(join(fx.root, '..', `${fx.root.split('/').pop()}-proofs`));
+	temporary.push(join(fx.root, '..', `${basename(fx.root)}-proofs`));
 	const record = proofRecordPath(state, 'fixture/repo');
 	return {
 		result,
@@ -1032,16 +1067,20 @@ describe('prove', () => {
 		gitIn(fx.root)(['worktree', 'remove', '--force', '--force', out.left[0].path]);
 	});
 
-	it('stops on a signal and still removes its worktree', async () => {
+	it('stops on a signal and still removes its worktree', {
+		// On Windows Node cannot send a process SIGINT: `kill` ends it at once, with no handler run,
+		// and the check it started keeps the pipes open until it exits.
+		skip: process.platform === 'win32' && 'Windows cannot send a child process SIGINT',
+	}, async () => {
 		const fx = fixture();
 		reviewed(fx, [
 			{
 				amend: ['--decision', 'check-added', '--command', `node -e "setTimeout(() => {}, 60000)"`],
 			},
 		]);
-		const calls = join(fx.root, '..', `${fx.root.split('/').pop()}-calls.jsonl`);
+		const calls = join(fx.root, '..', `${basename(fx.root)}-calls.jsonl`);
 		temporary.push(calls, `${fx.root}-signal-state`, `${fx.root}-signal-proofs`);
-		const harness = join(fx.root, '..', `${fx.root.split('/').pop()}-harness.mjs`);
+		const harness = join(fx.root, '..', `${basename(fx.root)}-harness.mjs`);
 		temporary.push(harness);
 		writeFileSync(
 			harness,

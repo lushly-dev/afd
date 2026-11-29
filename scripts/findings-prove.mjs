@@ -131,6 +131,32 @@ const testName = (name) => {
 	return at === -1 ? name : name.slice(at + 2);
 };
 
+/** node:test's location in a reader's name: `<path>:<line>:<column>: `. */
+const NODE_AT = /^(\S+?):(\d+):(\d+): /;
+/** A cargo test in a reader's name: `<crate> <source>: `, its source always a `.rs` file. */
+const CARGO_AT = /^(\S+) (\S+\.rs): /;
+
+/**
+ * A reader's name with its file's Windows path in `/` form. On Windows node:test names a file
+ * `scripts\name.test.mjs` (`test at ...`), as the leaf too when the file would not load, and cargo
+ * its source `src\lib.rs`; Botcore's reader keeps them so. A finding names its files with `/`, and
+ * so does a proof's record. A case's own title is left as it is.
+ */
+export function portableName(name) {
+	const node = NODE_AT.exec(name);
+	if (node) {
+		if (!node[1].includes('\\')) return name;
+		const leaf = name.slice(node[0].length);
+		// A file that would not load is its own leaf, by the same path or an absolute one.
+		const own =
+			leaf === node[1] || leaf.endsWith(`\\${node[1]}`) ? leaf.replaceAll('\\', '/') : leaf;
+		return `${node[1].replaceAll('\\', '/')}:${node[2]}:${node[3]}: ${own}`;
+	}
+	const cargo = CARGO_AT.exec(name);
+	if (!cargo?.[2].includes('\\')) return name;
+	return `${cargo[1]} ${cargo[2].replaceAll('\\', '/')}: ${name.slice(cargo[0].length)}`;
+}
+
 /** Whether a reader's name is a file that failed to load rather than a case that failed. */
 export function loadFailure(name, rel) {
 	if (/\(the file failed to run\)(?: \[[^\]]*\])?$/.test(name)) return true;
@@ -184,9 +210,9 @@ export function wasThere(title, reviewed) {
  */
 export function classifyFailure(job, reader, { errors = new Set() } = {}) {
 	// A Rust module's added cases are known by name and crate, so only they count; elsewhere a file's.
-	const own = reader.tests.filter((name) =>
-		job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)
-	);
+	const own = reader.tests
+		.map(portableName)
+		.filter((name) => (job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)));
 	const loads = job.cases
 		? []
 		: own.filter(
