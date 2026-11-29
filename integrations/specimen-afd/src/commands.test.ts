@@ -660,6 +660,35 @@ function bench(): SpecimenCommandBench {
 			stagedStatus: 'proposed' as const,
 			nextSteps: ['Approve via decision-record.'],
 		})),
+		patternSave: vi.fn(async (request) => {
+			const typed = (code: string, message: string, suggestion?: string) =>
+				Object.assign(new Error(message), {
+					code,
+					...(suggestion ? { suggestion } : {}),
+					details: { pattern: request.pattern },
+				});
+			if (request.refreshStale)
+				return { dryRun: true, preview: [], refreshed: [], downgraded: [], failed: [] };
+			if (request.pattern === 'empty-collections')
+				throw typed('PATTERN_UNKNOWN', "No local pattern 'empty-collections'.");
+			if (request.name === 'demote')
+				throw typed('COPY_DOWNGRADE_REFUSED', 'Saving would demote the copy.');
+			return {
+				pattern: request.pattern as string,
+				implementation: request.name as string,
+				status: 'complete' as const,
+				lifecycle: 'stable' as const,
+				revision: `sha256:${'a'.repeat(64)}`,
+				fingerprint: `sha256:${'b'.repeat(64)}`,
+				tokens: [],
+				written: [`specimens/patterns/${request.pattern}/copies/${request.name}.json`],
+				created: { pattern: false, copy: true },
+				stripped: [],
+				remount: { same: true, errors: [] },
+				screenshot: `.specimen/copies/${request.pattern}/${request.name}.png`,
+				gaps: [],
+			};
+		}),
 		panelReview: vi.fn(async (request) =>
 			request.action === 'withdraw'
 				? {
@@ -861,6 +890,7 @@ describe('specimen commands', () => {
 			'specimen-pattern-fork',
 			'specimen-pattern-compare',
 			'specimen-pattern-merge',
+			'specimen-pattern-save',
 			'panel-review',
 			'panel-calibrate',
 		]);
@@ -3263,6 +3293,7 @@ describe('specimen commands', () => {
 			mutation: true,
 			outputBudget: { defaultBytes: 16384, maxBytes: 49152 },
 		});
+		expect(byName('specimen-pattern-save')).toMatchObject({ mutation: true });
 
 		const forked = await executeSpecimenCommand(instance, 'specimen-pattern-fork', {
 			source: 'afd-defaults/error-recovery',
@@ -3577,5 +3608,60 @@ describe('specimen commands', () => {
 		} finally {
 			await rm(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe('specimen-pattern-save (Patterns B4)', () => {
+	it('validates modes, passes results through and gives each typed error its suggestion', async () => {
+		const instance = bench();
+		const saved = await executeSpecimenCommand(instance, 'specimen-pattern-save', {
+			id: 'orders-empty',
+			target: { role: 'region', name: 'Orders' },
+			pattern: 'empty-collection',
+			name: 'collection-empty',
+			createPattern: true,
+		});
+		expect(saved.success).toBe(true);
+		expect(saved.data).toMatchObject({ status: 'complete', implementation: 'collection-empty' });
+
+		const preview = await executeSpecimenCommand(instance, 'specimen-pattern-save', {
+			refreshStale: true,
+			dryRun: true,
+		});
+		expect(preview.success).toBe(true);
+		expect(preview.data).toMatchObject({ dryRun: true, preview: [] });
+
+		for (const input of [
+			{ refreshStale: true, name: 'collection-empty' },
+			{ pattern: 'empty-collection', name: 'collection-empty', dryRun: true, replace: true },
+			{
+				id: 'orders-empty',
+				target: { role: 'region' },
+				point: 'pt-0123456789ab',
+				pattern: 'empty-collection',
+				name: 'collection-empty',
+			},
+		]) {
+			const refused = await executeSpecimenCommand(instance, 'specimen-pattern-save', input);
+			expect(refused.success).toBe(false);
+			expect(refused.error?.code).toBe('VALIDATION_ERROR');
+		}
+
+		const unknown = await executeSpecimenCommand(instance, 'specimen-pattern-save', {
+			id: 'orders-empty',
+			target: { role: 'region', name: 'Orders' },
+			pattern: 'empty-collections',
+			name: 'collection-empty',
+		});
+		expect(unknown.error).toMatchObject({ code: 'PATTERN_UNKNOWN' });
+		expect(unknown.error?.suggestion).toContain('createPattern');
+
+		const demoted = await executeSpecimenCommand(instance, 'specimen-pattern-save', {
+			pattern: 'empty-collection',
+			name: 'demote',
+			replace: true,
+		});
+		expect(demoted.error).toMatchObject({ code: 'COPY_DOWNGRADE_REFUSED' });
+		expect(demoted.error?.suggestion).toContain('allowDowngrade');
 	});
 });

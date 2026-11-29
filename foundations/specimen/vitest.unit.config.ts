@@ -29,6 +29,7 @@ export const browserSuites = [
 	'src/note.test.ts',
 	'src/pattern-gates.test.ts',
 	'src/pattern-gates-edge.test.ts',
+	'src/pattern-save.test.ts',
 	'src/portable-gates.test.ts',
 	'src/targets.test.ts',
 	'src/network.test.ts',

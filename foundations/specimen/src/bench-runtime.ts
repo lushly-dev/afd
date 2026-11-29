@@ -20,6 +20,7 @@ import {
 	resolveContext,
 } from './config.js';
 import { runContract } from './contract.js';
+import { renderForCopy } from './copy-render.js';
 import { runCoverage } from './coverage-run.js';
 import { diffObservations } from './diff.js';
 import {
@@ -29,6 +30,7 @@ import {
 	HostProcess,
 	type SpecimenHostError,
 } from './host.js';
+import type { HostRender, PageMeasurements } from './host-render.js';
 import { JOBS_COVERAGE_OBLIGATIONS, readJobCoverageFromSet } from './job-coverage.js';
 import { type JobSource, loadJobSourceModule } from './job-source.js';
 import { readA11yFromSet, readObservationFromSet } from './jobs.js';
@@ -42,7 +44,11 @@ import {
 	listEntriesOf,
 	type SynthesizedGateCase,
 } from './pattern-gates.js';
-import type { JobDriverResult } from './plugin.js';
+import type {
+	CopyRenderRequest,
+	RegionExtract,
+	RegionExtractRequest,
+} from './pattern-save-types.js';
 import * as pointRun from './point-run.js';
 import {
 	BASELINE_RUNNER,
@@ -156,44 +162,6 @@ const bench = createRequire(import.meta.url)('../package.json') as {
 };
 /** Bundling a whole suite's stories has no render's deadline; this covers a host that hangs. */
 const BUNDLE_GRACE = 300_000;
-/** What the native host returns for one render. */
-/** A sample's measurements, as the page and host report them, before its console counts. */
-type PageMeasurements = Omit<ProfileSample, 'consoleErrors' | 'consoleWarnings'>;
-
-interface HostCheckpointCapture {
-	key: string | null;
-	name: string;
-	step: number | null;
-	captured: BrowserObservation & { normalized: string };
-	snapshot: string;
-	screenshot: string | null;
-	accessibility?: AxeOutcome | null;
-	console?: { errors: string[]; warnings: string[] };
-}
-
-interface HostRender extends pointRun.PointRenderFields {
-	/** The page's capture, with its DOM normalized in the page by `normalizeDom`. */
-	/** `null` when a suite's capture mode left this story without one. */
-	captured: (BrowserObservation & { normalized: string }) | null;
-	snapshot: string;
-	screenshot: string | null;
-	console: { errors: string[]; warnings: string[] };
-	/** `file:digest` for every bundle file the page loaded, sorted. */
-	loaded: string[];
-	browser: string;
-	/** The context the page rendered in; a retained story settles its own. */
-	context: SpecimenContext;
-	/** A retained story's or synthesized gate's run outcome, at the after-run checkpoint. */
-	outcome: StoryOutcome | GateOutcome | null;
-	/** An accessibility check the request asked for. */
-	accessibility?: AxeOutcome | null;
-	/** The page's measurements at the checkpoint, when the request asked for them. */
-	profile?: PageMeasurements | null;
-	/** Multiple kept checkpoints captured during a single fresh pass. */
-	captures?: HostCheckpointCapture[] | null;
-	/** Final step outcomes returned by an in-page job driver. */
-	jobOutcome?: JobDriverResult | null;
-}
 /**
  * The bench runtime. Rendering runs in the native host (`host/`): it bundles the bench with
  * Rolldown, serves it from memory and drives Chromium over CDP, so this process loads neither
@@ -363,6 +331,10 @@ export async function createInProcessBench(
 			observe?: SpecimenEntry['observe'];
 			/** Mount this markup, after loading the entry's module, in place of the entry. */
 			remount?: string;
+			/** Extract this region at capture, for `specimen-pattern-save`. */
+			extract?: RegionExtractRequest;
+			/** Mount `remount` alone, as a saved copy. */
+			isolated?: boolean;
 			/** Keep no capture, only the screenshot, encoded for speed (a themes frame). */
 			frameOnly?: boolean;
 			/** Native portable gate execution payload (`spec.md` §4.3). */
@@ -379,6 +351,7 @@ export async function createInProcessBench(
 		accessibility: AxeOutcome | null;
 		profile: PageMeasurements | null;
 		pointMeta: pointRun.PointCaptureMeta;
+		region: RegionExtract | null;
 		/** The context the page rendered in (a story settles its own), and the screenshot taken. */
 		context: SpecimenContext;
 		screenshot: string | null;
@@ -391,10 +364,15 @@ export async function createInProcessBench(
 		const found = config.entries.find((item) => item.id === request.id);
 		if (!found) throw new Error(`Specimen not found: ${request.id}`);
 		// Markup mounted again is no longer the story: the page loads its module and mounts the markup.
-		const entry: SpecimenEntry =
+		const remounted: SpecimenEntry =
 			options.remount === undefined
 				? found
 				: (({ story: _, ...rest }) => ({ ...rest, remount: options.remount }))(found);
+		const entry: SpecimenEntry = {
+			...remounted,
+			...(options.extract === undefined ? {} : { extract: options.extract }),
+			...(options.isolated && options.remount !== undefined ? { isolated: true } : {}),
+		};
 		// A retained story settles its own context in the page, starting from the request.
 		const provisional: SpecimenContext = entry.story
 			? resolveContext({ ...request.context, themeMedia: 'browser-default' })
@@ -465,6 +443,7 @@ export async function createInProcessBench(
 					accessibility,
 					profile,
 					pointMeta,
+					region: null,
 					context,
 					screenshot: rendered.screenshot,
 				};
@@ -541,6 +520,7 @@ export async function createInProcessBench(
 				accessibility,
 				profile,
 				pointMeta,
+				region: captured.region ?? null,
 				context,
 				screenshot: rendered.screenshot,
 			};
@@ -1012,6 +992,8 @@ export async function createInProcessBench(
 			return (await capture(request)).observation as Observation;
 		},
 		...pointRun.createPointApi(ensureOpen, { config, capture }),
+		copyRender: (request: CopyRenderRequest) =>
+			renderForCopy(ensureOpen, capture, DEFAULT_STORY_TIMEOUT_MS, request),
 		...noteRun.createNoteApi(ensureOpen, { config, capture }),
 		async captureSet(rawRequest: CaptureSetRequest = {}): Promise<CaptureSetRun> {
 			ensureOpen();

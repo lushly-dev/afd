@@ -91,6 +91,7 @@ function discoverImplementations(
 	// 2. Setup entries (component-bound and tagless consumer cases).
 	const gateCasesBySetupId = new Map<string, SynthesizedGateCase[]>();
 	for (const gateCase of config.gateCases ?? []) {
+		if (gateCase.copy) continue;
 		const list = gateCasesBySetupId.get(gateCase.setupEntry.id) ?? [];
 		list.push(gateCase);
 		gateCasesBySetupId.set(gateCase.setupEntry.id, list);
@@ -128,6 +129,33 @@ function discoverImplementations(
 			existing.push(gateCase);
 			impl.gatesByName.set(gateCase.gateName, existing);
 		}
+	}
+
+	// 3. Complete saved copies (`kind: 'copy'`); a draft never enters the pack, so it implements nothing.
+	for (const copy of config.patterns?.copies ?? []) {
+		const { record } = copy;
+		// An edited copy still claims the pattern: until verified again its gates count as missing.
+		if (record.status !== 'complete') continue;
+		const target = resolvePatternTarget(config.patterns, localLibrary, config.root, {
+			pattern: record.pattern,
+		});
+		if (!target) continue;
+		const key = `${target.library}\0${target.pattern}\0copy\0${record.name}`;
+		const impl: DiscoveredImplementation = {
+			key,
+			patternLibrary: target.library,
+			pattern: target.pattern,
+			patternData: target.data,
+			kind: 'copy',
+			name: record.name,
+			...(record.contexts ? { contexts: record.contexts } : {}),
+			gatesByName: new Map(),
+		};
+		for (const gateCase of config.gateCases ?? []) {
+			if (gateCase.copy?.name !== record.name || gateCase.pattern !== target.pattern) continue;
+			impl.gatesByName.set(gateCase.gateName, [gateCase]);
+		}
+		byKey.set(key, impl);
 	}
 
 	let implementations = [...byKey.values()];

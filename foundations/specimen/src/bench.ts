@@ -47,6 +47,7 @@ import {
 	filterAndPaginateListEntries,
 	listEntriesOf,
 } from './pattern-gates.js';
+import { runPatternSave } from './pattern-save.js';
 import { withPatterns } from './patterns.js';
 import {
 	diffRecordedDigests,
@@ -81,6 +82,8 @@ import type {
 	CompareRun,
 	ContractRequest,
 	ContractRun,
+	CopyRenderRequest,
+	CopyRenderResult,
 	CoverageRequest,
 	CoverageRun,
 	DecisionCheckRequest,
@@ -136,12 +139,15 @@ import type {
 	PanelReviewResult,
 	PanelWalkRequest,
 	PanelWalkResult,
+	PatternBatchRefreshResult,
 	PatternCompareRequest,
 	PatternCompareResult,
 	PatternForkRequest,
 	PatternForkResult,
 	PatternMergeRequest,
 	PatternMergeResult,
+	PatternSaveRequest,
+	PatternSaveResult,
 	PointCheckRequest,
 	PointCheckResult,
 	PointMoveRequest,
@@ -392,6 +398,11 @@ export interface SpecimenBench {
 	patternCompare(request?: PatternCompareRequest): Promise<PatternCompareResult>;
 	/** Stage selected upstream pattern updates and declines onto a pinned guidance decision card. */
 	patternMerge(request: PatternMergeRequest): Promise<PatternMergeResult>;
+	/**
+	 * Save a region as a pattern's copy, re-verify an edited copy in place, or refresh the copies
+	 * a manifest change made stale (`spec.md` §5.1). Writes under `specimens/patterns/`.
+	 */
+	patternSave(request: PatternSaveRequest): Promise<PatternSaveResult | PatternBatchRefreshResult>;
 	build(
 		outDir: string
 	): Promise<{ directory: string; shellBytes: number; budget: number; files: string[] }>;
@@ -426,7 +437,10 @@ export type BenchRuntime = Omit<
 	| 'patternFork'
 	| 'patternCompare'
 	| 'patternMerge'
+	| 'patternSave'
 > & {
+	/** One render for `specimen-pattern-save`: resolve a target, extract a region, or remount a copy. */
+	copyRender(request: CopyRenderRequest): Promise<CopyRenderResult>;
 	/** Build the configured pack from two passes over every case, and write nothing. */
 	packBuild(
 		request?: PackBuildRequest,
@@ -538,6 +552,7 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 		| 'noteAdd'
 		| 'noteCheck'
 		| 'noteMove'
+		| 'copyRender'
 		| 'build'
 		| 'close'
 	>;
@@ -598,12 +613,20 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 	const panelWalkAbort = new AbortController();
 	const computePatternsDigest = async (current: LoadedConfig): Promise<string> => {
 		const dir = resolve(dirname(current.file), 'specimens/patterns');
-		const fileSet = new Set<string>((current.patterns?.patterns ?? []).map((item) => item.file));
+		const fileSet = new Set<string>(
+			(current.patterns?.patterns ?? []).map((item) => resolve(current.root, item.file))
+		);
 		const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
 		if (entries) {
 			for (const entry of entries) {
 				if (entry.isDirectory()) fileSet.add(join(dir, entry.name, 'pattern.json'));
 			}
+		}
+		// Saved copies beside each pattern file: a new or edited copy changes its gate cases.
+		for (const file of [...fileSet]) {
+			const copies = join(dirname(file), 'copies');
+			for (const name of await readdir(copies).catch(() => [] as string[]))
+				if (/\.(?:json|html|css)$/.test(name)) fileSet.add(join(copies, name));
 		}
 		const files = [...fileSet].sort();
 		if (files.length === 0) return '';
@@ -947,28 +970,30 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 			return diffCaptures(snapshot.root, request);
 		},
 		async run(rawRequest) {
-			const snapshot = ensureDiscovered();
+			ensureDiscovered();
 			const raw = rawRequest as Record<string, unknown> | undefined;
 			if (raw && (raw.checkpoint !== undefined || raw.set !== undefined))
 				throw new Error('A run always ends at the after-run checkpoint; omit checkpoint and set.');
 			const request = parseRunRequest(rawRequest);
-			const gateCase = snapshot.gateCases?.find((item) => item.id === request.id);
-			if (gateCase) {
-				const effective = effectiveGateContext(gateCase.gate, request.context);
-				const reason = checkImplementationContexts(effective, gateCase.contexts);
-				if (reason !== undefined) {
-					return {
-						id: gateCase.id,
-						outcome: { status: 'out-of-context', reason, failures: [] },
-						observation: null,
-					};
-				}
-				return enqueue((client) => client.run(request));
-			}
-			if (!snapshot.entries.some((entry) => entry.id === request.id))
-				throw new Error(`Specimen not found: ${request.id}`);
 			resolveContext(request.context);
-			return enqueue((client) => client.run(request));
+			// Pattern files and saved copies edited since the last run change the gate cases.
+			return enqueueLocal(async (initial) => {
+				const snapshot = await refreshConfigIfChanged(initial);
+				const gateCase = snapshot.gateCases?.find((item) => item.id === request.id);
+				if (gateCase) {
+					const effective = effectiveGateContext(gateCase.gate, request.context);
+					const reason = checkImplementationContexts(effective, gateCase.contexts);
+					if (reason !== undefined) {
+						return {
+							id: gateCase.id,
+							outcome: { status: 'out-of-context' as const, reason, failures: [] },
+							observation: null,
+						};
+					}
+				} else if (!snapshot.entries.some((entry) => entry.id === request.id))
+					throw new Error(`Specimen not found: ${request.id}`);
+				return (await ensureBackend(snapshot)).run(request);
+			});
 		},
 		async matrix(rawRequest) {
 			ensureDiscovered();
@@ -1005,7 +1030,9 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 					captures: request.captures,
 				});
 			}
-			return enqueue((client) => client.coverage(request));
+			return enqueueLocal(async (initial) =>
+				(await ensureBackend(await refreshConfigIfChanged(initial))).coverage(request)
+			);
 		},
 		async pack(rawRequest = {}) {
 			const snapshot = await refreshConfigIfChanged(ensureDiscovered());
@@ -1038,7 +1065,9 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 		async runSuite(rawRequest = {}) {
 			ensureDiscovered();
 			const request = parseSuiteRequest(rawRequest);
-			return enqueue((client) => client.runSuite(request));
+			return enqueueLocal(async (initial) =>
+				(await ensureBackend(await refreshConfigIfChanged(initial))).runSuite(request)
+			);
 		},
 		async inspect(rawRequest) {
 			const snapshot = ensureDiscovered();
@@ -1334,6 +1363,24 @@ export async function createSpecimenBench(options: BenchOptions): Promise<Specim
 			return enqueueLocal(async (initial) => {
 				const current = await refreshConfigIfChanged(initial);
 				return runPatternMerge(current, rawRequest);
+			});
+		},
+		async patternSave(rawRequest) {
+			ensureDiscovered();
+			return enqueueLocal(async (initial) => {
+				const current = await refreshConfigIfChanged(initial);
+				const runtime = await ensureBackend(current);
+				try {
+					return await runPatternSave(
+						{ config: current, render: (request) => runtime.copyRender(request) },
+						rawRequest
+					);
+				} finally {
+					// What the save wrote changes the bench's patterns, copies and gate cases. A reload that
+					// fails here leaves the old snapshot; the next command reloads and reports the problem,
+					// and the files this save wrote stay its result.
+					await refreshConfigIfChanged(current).catch(() => {});
+				}
 			});
 		},
 		close() {

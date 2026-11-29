@@ -1,6 +1,7 @@
 import { isAbsolute, relative, sep } from 'node:path';
 import type { LoadedGuides } from './guides.js';
 import { PACK_PATTERNS } from './pack-schema.js';
+import { copyRemountMarkup } from './pattern-copies.js';
 import type { LoadedPatterns } from './patterns.js';
 import type {
 	EventDeclaration,
@@ -46,6 +47,9 @@ export interface SynthesizedGateCase {
 	events: EventDeclaration[];
 	/** List-facing entry shape (`kind: 'gate'`) for `specimen-list` and `specimen-capture` skipping. */
 	entry: SpecimenEntry;
+	/** A saved copy's gate: its name, and the markup remounted after the setup entry's module. */
+	copy?: { name: string };
+	remount?: string;
 }
 
 export interface ResolvedPatternTarget {
@@ -206,6 +210,78 @@ export function synthesizeGateCases(options: {
 		}
 	}
 
+	return synthesized;
+}
+
+/**
+ * Synthesize a gate case `<pattern>--<name>--gate--<gate>` for every complete saved copy that
+ * names a setup (`spec.md` §4.1 item 3, §4.2). The case mounts the copy's markup and styles
+ * after loading the module of the specimen it was captured from, which registers its elements.
+ */
+export function synthesizeCopyGateCases(options: {
+	root: string;
+	entries: readonly SpecimenEntry[];
+	patterns: LoadedPatterns | undefined;
+	localLibrary?: string;
+	/** Ids already taken by specimens, stories and setup gate cases. */
+	taken: ReadonlySet<string>;
+	/** `pack.themeStylesheet`'s text, mounted before the copy's styles. */
+	theme: string | null;
+}): SynthesizedGateCase[] {
+	const { root, entries, patterns, localLibrary, taken, theme } = options;
+	if (!patterns?.copies) return [];
+	const library = localLibrary ?? DEFAULT_PATTERN_LIBRARY;
+	const seen = new Set(taken);
+	const synthesized: SynthesizedGateCase[] = [];
+	for (const copy of patterns.copies) {
+		const { record } = copy;
+		if (record.status !== 'complete' || !copy.current || record.setup === undefined) continue;
+		const target = resolvePatternTarget(patterns, localLibrary, root, { pattern: record.pattern });
+		const setup = target?.data.setups?.[record.setup];
+		const origin = entries.find((entry) => entry.id === record.origin.id && !entry.job);
+		if (!target || !setup || !origin) continue;
+		const remount = copyRemountMarkup(copy.html, copy.css, theme);
+		const orderedGates = Object.entries(target.data.gates ?? {}).sort(([left], [right]) =>
+			left < right ? -1 : left > right ? 1 : 0
+		);
+		for (const [gateName, gate] of orderedGates) {
+			if (gate.setup !== record.setup) continue;
+			const id = `${record.pattern}--${record.name}--gate--${gateName}`;
+			if (!PACK_PATTERNS.story.test(id) || id.length > 200 || seen.has(id)) continue;
+			seen.add(id);
+			const title = `${target.pattern} / ${gateName}`;
+			const pattern: SpecimenListPatternMeta = {
+				library,
+				pattern: target.pattern,
+				setup: record.setup,
+				gate: gateName,
+			};
+			synthesized.push({
+				id,
+				title,
+				file: target.file,
+				patternLibrary: library,
+				pattern: target.pattern,
+				setupName: record.setup,
+				gateName,
+				setupEntry: origin,
+				setup,
+				gate,
+				contexts: record.contexts ? [record.contexts] : [],
+				events: gateEventDeclarations(gate),
+				entry: {
+					id,
+					title,
+					module: target.file,
+					exportName: gateName,
+					kind: 'gate',
+					pattern,
+				},
+				copy: { name: record.name },
+				remount,
+			});
+		}
+	}
 	return synthesized;
 }
 

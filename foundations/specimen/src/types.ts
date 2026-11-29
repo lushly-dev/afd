@@ -248,9 +248,11 @@ export type {
 
 export type * from './panel-types.js';
 export type * from './pattern-fork-types.js';
+export type * from './pattern-save-types.js';
 
 import type { JobConfig, JobScenario, JobSource, ResolvedJobCapture } from './job-types.js';
 import type { PanelConfig } from './panel-types.js';
+import type { RegionExtract, RegionExtractRequest } from './pattern-save-types.js';
 /** High-level specimen list kind filter and entry classification. */
 export type SpecimenListKind = 'job' | 'component' | 'story' | 'native' | 'gate';
 export interface SpecimenListFilter {
@@ -291,6 +293,13 @@ export interface SpecimenEntry {
 	observe?: Record<string, string[]>;
 	/** Sent with a render, not discovered: markup the page mounts after loading the module. */
 	remount?: string;
+	/** Sent with a render, not discovered: the region `specimen-pattern-save` extracts at capture. */
+	extract?: RegionExtractRequest;
+	/**
+	 * Sent with a render, not discovered: mount `remount` alone, as a saved copy, in a plain `div`
+	 * with no ancestor a page gave it, letting an element nothing defines stay undefined.
+	 */
+	isolated?: boolean;
 }
 /** What Storybook's index gives a retained story, and what discovery could not read. */
 export interface StoryIdentity {
@@ -792,6 +801,8 @@ export interface BrowserObservation {
 	plugins: { id: string; version: string | null }[];
 	resources: CaptureResources;
 	evidence: EvidenceChannel;
+	/** The region a render's `extract` asked for, when it asked. */
+	region?: RegionExtract;
 }
 /** What the page loaded beyond the bench's own files, whose digests are in `source.digest`. */
 export interface CaptureResources {

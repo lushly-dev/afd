@@ -5,6 +5,8 @@ export interface CaptureInstrumentation {
 	closedHosts: WeakSet<Element>;
 	limitations: readonly string[];
 	setMotionMode(mode: 'natural' | 'settled'): void;
+	/** Whether a stylesheet is Specimen's own, which a saved copy never takes. */
+	managed(sheet: CSSStyleSheet): boolean;
 }
 
 // Violet's motion tokens (violet-elements' token interface 4 names them `--violet-duration-*`),
@@ -159,6 +161,7 @@ export function installInstrumentation(): CaptureInstrumentation {
 	return {
 		closedHosts,
 		limitations,
+		managed: (sheet) => managedSheets.has(sheet),
 		setMotionMode(next) {
 			mode = next;
 			discoverOpenShadowRoots(document);

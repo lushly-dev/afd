@@ -10,6 +10,7 @@ import {
 import { guidePatternRegExp, type LoadedGuides } from './guides.js';
 import { canonicalJson, packDigest } from './pack.js';
 import { PACK_PATTERNS } from './pack-schema.js';
+import type { LoadedCopy } from './pattern-copies.js';
 import type { ImplementationContexts, PatternFile, PatternSetupBinding } from './pattern-types.js';
 import { type StoryPatternBinding, sameFile } from './stories.js';
 import type {
@@ -41,7 +42,9 @@ export type PatternProblemCode =
 	| 'PATTERN_TEXT_TOO_LONG'
 	| 'PATTERN_TEXT_INVALID'
 	| 'PATTERN_JSON_INVALID'
-	| 'PATTERN_UNREADABLE';
+	| 'PATTERN_UNREADABLE'
+	| 'COPY_ORIGIN_UNKNOWN'
+	| 'COPY_REVISION_STALE';
 
 export interface PatternProblem {
 	severity: 'error' | 'warning' | 'deferred';
@@ -79,6 +82,8 @@ export interface LoadedPatterns {
 		string,
 		{ patternSetup?: PatternSetupBinding; contexts?: ImplementationContexts }
 	>;
+	/** Committed saved copies beside local pattern files, with valid records and markup. */
+	copies?: LoadedCopy[];
 	problems: PatternProblem[];
 }
 
@@ -105,6 +110,10 @@ const SUGGESTIONS: Record<PatternProblemCode, string> = {
 	PATTERN_TEXT_INVALID: 'Remove control characters, line breaks, and bidirectional overrides.',
 	PATTERN_JSON_INVALID: 'Fix JSON syntax in the pattern file.',
 	PATTERN_UNREADABLE: 'Check the path and file permissions in specimen.config.json.',
+	COPY_ORIGIN_UNKNOWN:
+		'Capture the copy again from a current specimen with specimen-pattern-save (id + target, replace: true), or edit its origin.id.',
+	COPY_REVISION_STALE:
+		'Run specimen-pattern-save with { pattern, name, replace: true } to verify the edit.',
 };
 
 const UNSUPPORTED_GLOB = /[[\]()!]/;

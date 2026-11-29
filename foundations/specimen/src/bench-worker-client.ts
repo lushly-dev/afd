@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { SpecimenBench } from './bench.js';
 import type { LoadedConfig } from './config.js';
 import { hostLogLines, jsonSafeDetails, type SpecimenHostError } from './host.js';
+import type { CopyRenderRequest, CopyRenderResult } from './pattern-save-types.js';
 import type {
 	A11yRequest,
 	A11yRun,
@@ -76,6 +77,7 @@ type WorkerOperation =
 	| { operation: 'noteAdd'; request: NoteAddRequest }
 	| { operation: 'noteCheck'; request: NoteCheckRequest }
 	| { operation: 'noteMove'; request: NoteMoveRequest }
+	| { operation: 'copyRender'; request: CopyRenderRequest }
 	| { operation: 'build'; outDir: string }
 	| { operation: 'close' }
 	| { operation: 'abort' };
@@ -387,6 +389,14 @@ export class BenchWorkerClient {
 			{ operation: 'inspect', request },
 			(request.timeoutMs ?? this.defaultTimeoutMs) + 15_000
 		)) as InspectResult;
+	}
+	async copyRender(request: CopyRenderRequest): Promise<CopyRenderResult> {
+		await this.ready;
+		// Up to three renders run per save; each is bounded by the story deadline in the runtime.
+		return (await this.request(
+			{ operation: 'copyRender', request },
+			15_000 + 15_000
+		)) as CopyRenderResult;
 	}
 	async point(request: PointRequest): Promise<PointResult> {
 		await this.ready;
