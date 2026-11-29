@@ -14,6 +14,7 @@ node scripts/findings.mjs snapshot          # before each reviewer starts; print
 node scripts/findings.mjs add --report review.txt --reviewer "Claude Opus 5.5" --effort high \
   --dispositions valid,declined,noise --reason 2="the port follows in #1234"
 node scripts/findings.mjs amend --finding 1 --decision check-added --tests scripts/a.test.mjs
+node scripts/findings.mjs prove             # the check added fails on the reviewed state
 node scripts/findings.mjs render            # the block, for the Review section
 node scripts/findings.mjs check-body --body-file body.md
 ```
@@ -34,12 +35,16 @@ node scripts/findings.mjs check-body --body-file body.md
   `--withdraw <why>` or restores a withdrawn one with `--restore <why>`. Each amendment is a newer
   line for the same finding. A class change that would take away a decision other than `open` is
   refused; amend the decision first.
+- **`prove`** shows each check added (and each `covered` reason) failing on the reviewed state, in
+  a worktree of its own, and writes the result into the finding's `proof` slot:
+  [findings-proof.md](findings-proof.md).
 - **`render`** prints the block. **`check-body`** refuses a body whose Review section has no block,
   or a block that does not parse, and prints the form. A body with no Review section passes.
 - **`show`** prints the record's state as JSON.
 
 Exit codes: 0 done, 3 refused (a line, word, body or state the script will not take), 2 a usage
-error, anything else the script's own failure.
+error, anything else the script's own failure. `prove` adds 4: its proofs ran and were recorded,
+and at least one is not `failed-as-expected`.
 
 ## A finding's line in a report
 
@@ -132,8 +137,9 @@ The rest depend on the finding's state, and a finding carries those keys and no 
 | `reason: covered` | `covered_by`: the check that covers it; `proof` |
 | `decision: deferred` | `issue`: the number of the issue it was filed as |
 
-`proof` is `null` until the proof (lushly-dev/afd#3181) runs, then
-`{"result": "<proof result>", "run": "<id of the proof's line in the machine's record>"}`. A proof
+`proof` is `null` until `prove` runs, then
+`{"result": "<proof result>", "run": "<id of the proof's line in the machine's record>"}`; the
+record and its lines are in [findings-proof.md](findings-proof.md). A proof
 the block claims and no machine's record holds is `claimed`, apart from `recorded`; that is the
 collector's to tell. The block holds no finding's prose: the Review section's text says what each
 finding was.
@@ -158,4 +164,5 @@ rewritten, under a lock file beside it. Each line is a JSON object with `"v":1` 
   with its reason once withdrawn, and `restored` with its reason once restored. The line with the
   highest `rev` for an id is the finding; a withdrawn one is left out of the block.
 
-The proof reads this record for the reviewed tree and writes its result into the `proof` slot.
+`prove` reads this record for each finding's reviewed tree and writes its result into the `proof`
+slot as a newer line of the finding, unless the finding changed while it was proven.

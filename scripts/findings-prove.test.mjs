@@ -1,0 +1,1177 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readState, recordPath, run } from './findings.mjs';
+import { checkFor, pytestRuns, stepKind } from './findings-checks.mjs';
+import {
+	belongsTo,
+	botcoreFrom,
+	cargoCasesRun,
+	caseTitle,
+	classifyFailure,
+	commandPaths,
+	LEFT,
+	loadFailure,
+	missingObjects,
+	NOT_PROVEN,
+	namesFile,
+	PROOF_VERSION,
+	proofRecordPath,
+	proofStateDir,
+	prove,
+	pytestErrors,
+	readProofs,
+	repositoryOf,
+	rustCases,
+	rustOwn,
+	wasThere,
+	writeInside,
+} from './findings-prove.mjs';
+import {
+	blank,
+	declaresTestFile,
+	fileCases,
+	modulePath,
+	parentFiles,
+	spliceTests,
+	testModule,
+} from './findings-rust.mjs';
+
+const repository = join(dirname(fileURLToPath(import.meta.url)), '..');
+const hasUv = spawnSync('uv', ['--version'], { stdio: 'ignore' }).status === 0;
+const hasCargo = spawnSync('cargo', ['--version'], { stdio: 'ignore' }).status === 0;
+const temporary = [];
+after(() => {
+	for (const directory of temporary) rmSync(directory, { recursive: true, force: true });
+});
+
+/** The environment for fixtures: none of the hook's GIT_ variables, and not this runner's context. */
+const environment = Object.fromEntries(
+	Object.entries(process.env).filter(
+		([name]) => !name.startsWith('GIT_') && name !== 'NODE_TEST_CONTEXT'
+	)
+);
+const gitIn =
+	(cwd) =>
+	(args, { env, input } = {}) =>
+		execFileSync('git', args, {
+			cwd,
+			encoding: 'utf8',
+			env: { ...environment, ...env },
+			input,
+			stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+		});
+
+// ---------------------------------------------------------------------------------------------
+// Tests inside a Rust source file.
+
+const REVIEWED = `use std::fmt;
+
+pub fn add(a: i32, b: i32) -> i32 {
+    a - b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_zero() {
+        assert_eq!(add(0, 0), 0);
+    }
+}
+`;
+const FIXED = `use std::fmt;
+
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b // was a - b: "}" in a comment
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_zero() {
+        assert_eq!(add(0, 0), 0);
+    }
+
+    #[test]
+    fn adds_two() {
+        let brace = '{';
+        let text = r#"a } b"#;
+        assert_eq!(add(1, 2), 3, "{brace}{text}");
+    }
+}
+`;
+
+describe('tests inside a Rust source file', () => {
+	it('blanks comments, strings and character literals but keeps offsets', () => {
+		const source = `let a = "}"; // {\nlet b = '{'; let c = r#"}"#; /* { /* } */ */ x`;
+		const code = blank(source);
+		assert.equal(code.length, source.length);
+		assert.ok(!/[{}]/.test(code), code);
+		assert.match(code, /\n/);
+		assert.equal(blank("fn f<'a>(x: &'a str) {}"), "fn f<'a>(x: &'a str) {}");
+	});
+
+	it('applies the current module to the reviewed file apart from the fix', () => {
+		const spliced = spliceTests(REVIEWED, FIXED);
+		assert.deepEqual(spliced.cases, ['adds_two']);
+		assert.equal(spliced.module, 'tests');
+		assert.match(spliced.source, /a - b\n/, 'the reviewed code stays');
+		assert.doesNotMatch(spliced.source, /a \+ b/, 'the fix does not come along');
+		assert.match(spliced.source, /fn adds_two/);
+		assert.equal(spliced.source.match(/#\[cfg\(test\)\]/g).length, 1);
+	});
+
+	it('adds the module to a reviewed file that had none', () => {
+		const bare = REVIEWED.slice(0, REVIEWED.indexOf('#[cfg(test)]'));
+		const spliced = spliceTests(bare, FIXED);
+		assert.deepEqual(spliced.cases, ['keeps_zero', 'adds_two']);
+		assert.match(spliced.source, /a - b\n\}\n\n#\[cfg\(test\)\]/);
+	});
+
+	it('counts a changed case and skips a nested module', () => {
+		const changed = FIXED.replace('add(0, 0), 0', 'add(0, 1), 1').replace(
+			'    #[test]\n    fn adds_two',
+			'    mod inner {\n        #[test]\n        fn hidden() {}\n    }\n\n    #[test]\n    fn adds_two'
+		);
+		assert.deepEqual(spliceTests(REVIEWED, changed).cases, ['keeps_zero', 'adds_two']);
+	});
+
+	it('says why the cases cannot be told from the fix', () => {
+		assert.match(spliceTests(null, FIXED).reason, /file is new/);
+		assert.match(spliceTests(REVIEWED, REVIEWED).reason, /adds or changes no case/);
+		assert.match(
+			spliceTests(REVIEWED, `${FIXED}\n#[cfg(test)]\nfn helper() {}\n`).reason,
+			/2 #\[cfg\(test\)\] items/
+		);
+		assert.match(
+			spliceTests(REVIEWED, `${FIXED}\n#[test]\nfn stray() {}\n`).reason,
+			/a test outside its test module/
+		);
+		assert.match(spliceTests(REVIEWED, 'pub fn x() {}\n').reason, /no #\[cfg\(test\)\] module/);
+		assert.match(testModule('#[cfg(test)]\nuse x;\n').reason, /not an inline module/);
+	});
+
+	it('ends a case at its function, so an item after it is not part of it', () => {
+		const helper = FIXED.replace(
+			'    #[test]\n    fn adds_two',
+			'    fn helper() -> i32 {\n        1\n    }\n\n    #[test]\n    fn adds_two'
+		);
+		const edited = helper.replace('        1\n', '        2\n');
+		// Only the helper changed: keeps_zero is the same case, adds_two is new.
+		assert.deepEqual(spliceTests(REVIEWED, edited).cases, ['adds_two']);
+	});
+
+	it('takes a test module kept in a file of its own whole', () => {
+		assert.deepEqual(parentFiles('src/a/tests.rs'), ['src/a.rs', 'src/a/mod.rs']);
+		assert.deepEqual(parentFiles('src/tests.rs'), ['src/lib.rs', 'src/main.rs']);
+		assert.ok(declaresTestFile('pub fn a() {}\n#[cfg(test)]\nmod tests;\n', 'tests'));
+		assert.ok(!declaresTestFile('// #[cfg(test)] mod tests;\n', 'tests'));
+		assert.ok(!declaresTestFile('#[cfg(test)]\nmod tests {\n}\n', 'tests'));
+		const before = 'use super::*;\n\n#[test]\nfn old() {\n    assert!(true);\n}\n';
+		const after = `${before}\n#[test]\nfn new_case() {\n    assert!(false);\n}\n`;
+		assert.deepEqual(fileCases(before, after), { cases: ['new_case'] });
+		assert.match(fileCases(before, before).reason, /adds or changes no case/);
+		const found = rustCases({
+			path: 'src/a/tests.rs',
+			rust: { crate: '.', integration: false, module: 'a::tests' },
+			reviewed: before,
+			current: Buffer.from(after),
+			covered: false,
+			parent: '#[cfg(test)]\nmod tests;\n',
+		});
+		assert.equal(found.prefix, 'a::tests::');
+		assert.deepEqual(found.cases, ['a::tests::new_case']);
+		// A covered reason's cases are the reviewed module's own.
+		const covered = rustCases({
+			path: 'src/add.rs',
+			rust: { crate: '.', integration: false, module: 'add' },
+			reviewed: REVIEWED,
+			current: null,
+			covered: true,
+			parent: null,
+		});
+		assert.deepEqual(covered, {
+			source: null,
+			prefix: 'add::tests::',
+			cases: ['add::tests::keeps_zero'],
+		});
+	});
+
+	it('names the module path a file has in its crate', () => {
+		assert.equal(modulePath('src/lib.rs'), '');
+		assert.equal(modulePath('src/main.rs'), '');
+		assert.equal(modulePath('src/bin/tool.rs'), '');
+		assert.equal(modulePath('src/approval/admission.rs'), 'approval::admission');
+		assert.equal(modulePath('src/approval/mod.rs'), 'approval');
+		assert.equal(modulePath('tests/vectors.rs'), null);
+		assert.equal(modulePath('src/bad-name.rs'), null);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------
+// Which check a file belongs to, as pnpm verify plans it here.
+
+describe('the check a test file belongs to', () => {
+	it('reads each kind of step', () => {
+		assert.equal(stepKind('cargo test --locked --no-fail-fast'), 'test');
+		assert.equal(stepKind('cargo clippy --locked --all-targets -- -D warnings'), null);
+		assert.equal(stepKind('cargo fmt --check'), null);
+		assert.equal(stepKind('uv sync --frozen --all-extras'), 'setup');
+		assert.equal(stepKind('uv run --locked pytest tests/ -q'), 'test');
+		assert.equal(stepKind('uv run --locked ruff check .'), null);
+		assert.equal(stepKind('pnpm -F @lushly-dev/loam-web test:mounted'), 'test');
+		assert.equal(stepKind('pnpm -F "@lushly-dev/loam-web..." build'), 'build');
+		assert.equal(stepKind('pnpm -F @lushly-dev/violet-elements typecheck'), null);
+		assert.equal(stepKind('uv run --frozen python scripts/package_tests.py'), 'test');
+		assert.equal(stepKind('uv run --frozen python scripts/package_smoke.py'), null);
+		assert.equal(stepKind('cmake --preset dev'), 'build');
+		assert.equal(stepKind('ctest --preset dev'), 'test');
+	});
+
+	it('reads which files a pytest command collects', () => {
+		const run = 'uv run --frozen pytest tests/ --ignore=tests/integration -q';
+		assert.ok(pytestRuns(run, 'tests/test_a.py'));
+		assert.ok(!pytestRuns(run, 'tests/integration/test_b.py'));
+		assert.ok(!pytestRuns(run, 'packages/x/tests/test_c.py'));
+		assert.ok(pytestRuns('uv run pytest -q', 'tests/test_a.py'));
+		assert.ok(pytestRuns('uv run pytest -m "not live" -q', 'tests/test_a.py'));
+		assert.ok(!pytestRuns('uv run python scripts/package_tests.py', 'tests/test_a.py'));
+	});
+
+	it('maps this repository’s files to the steps pnpm verify runs for them', () => {
+		const tooling = checkFor(repository, 'scripts/findings.test.mjs');
+		assert.equal(tooling.id, 'ci.yml (tooling tests)');
+		const core = checkFor(repository, 'packages/core/src/actor.test.ts');
+		assert.equal(core.id, 'ci.yml (@lushly-dev/afd-core)');
+		assert.deepEqual(
+			core.steps.map((step) => step.kind),
+			['build', 'test']
+		);
+		assert.ok(core.steps[0].args.includes('@lushly-dev/afd-core...'));
+		const rust = checkFor(repository, 'packages/rust/src/approval/admission.rs');
+		assert.equal(rust.id, 'rust.yml (packages/rust)');
+		assert.ok(rust.steps.every((step) => step.shell.startsWith('cargo test')));
+		assert.deepEqual(rust.rust, {
+			binaries: ['afd'],
+			crate: 'packages/rust',
+			integration: false,
+			module: 'approval::admission',
+		});
+		assert.equal(
+			checkFor(repository, 'packages/rust/tests/app_calls_vectors.rs').rust.integration,
+			true
+		);
+		const python = checkFor(repository, 'python/tests/test_server.py');
+		assert.deepEqual(
+			python.steps.map((step) => step.kind),
+			['setup', 'test']
+		);
+		assert.match(checkFor(repository, 'README.md').reason, /not a test file/);
+		// The build a scenario needs is kept, and a file core pytest skips goes to its driver.
+		const botcore = checkFor(repository, 'endpoints/botcore/tests/test_gate_outcome_scenarios.py');
+		assert.ok(
+			botcore.steps.some((step) => step.kind === 'build' && /afd-testing/.test(step.label))
+		);
+		assert.ok(botcore.steps.some((step) => /pytest tests\//.test(step.label)));
+		// A file only the sibling packages' driver runs cannot be told apart in its output.
+		assert.match(
+			checkFor(repository, 'endpoints/botcore/tests/integration/test_x.py').reason,
+			/only a test driver runs/
+		);
+		assert.deepEqual(checkFor(repository, 'packages/rust/src/builtin_names.rs').rust.binaries, [
+			'afd',
+		]);
+		assert.match(checkFor(repository, 'packages/cpp/tests/command_test.cpp').reason, /#3249/);
+		// The tooling gate runs only the files it lists.
+		assert.match(
+			checkFor(repository, 'scripts/unlisted.test.mjs', { tooling: ['scripts/a.test.mjs'] }).reason,
+			/not in scripts\/run-tooling-tests\.mjs/
+		);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------
+// Telling a job's failures apart.
+
+describe("telling a finding's failures apart", () => {
+	const job = { rels: ['scripts/a.test.mjs'] };
+	const reader = (tests, reasons = []) => ({ tests, reasons });
+
+	it('reads the names the failing-test reader gives', () => {
+		assert.ok(belongsTo('scripts/a.test.mjs:3:1: adds', ['scripts/a.test.mjs']));
+		assert.ok(belongsTo('packages/core/src/a.test.ts > adds', ['src/a.test.ts']));
+		assert.ok(belongsTo('tests/test_a.py::test_adds', ['tests/test_a.py']));
+		assert.ok(!belongsTo('scripts/aa.test.mjs:3:1: adds', ['a.test.mjs']));
+		assert.ok(loadFailure('scripts/a.test.mjs:1:1: scripts/a.test.mjs', 'scripts/a.test.mjs'));
+		assert.ok(loadFailure('src/a.test.ts (the file failed to run)', 'src/a.test.ts'));
+		assert.ok(loadFailure('tests/test_a.py', 'tests/test_a.py'));
+		assert.ok(!loadFailure('scripts/a.test.mjs:3:1: adds', 'scripts/a.test.mjs'));
+	});
+
+	it('gives each result', () => {
+		assert.deepEqual(classifyFailure(job, reader(['scripts/a.test.mjs:3:1: adds'])), {
+			result: 'failed-as-expected',
+			cases: ['scripts/a.test.mjs:3:1: adds'],
+		});
+		assert.equal(
+			classifyFailure(job, reader(['scripts/a.test.mjs:1:1: scripts/a.test.mjs'])).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			classifyFailure(job, reader([], ['the run exited 1 and named no failing test'])).result,
+			'failed-otherwise'
+		);
+		assert.deepEqual(classifyFailure(job, reader([], ['the disk is full: ENOSPC'])), {
+			result: 'failed-otherwise',
+			why: 'the disk is full',
+		});
+		assert.equal(
+			classifyFailure(job, reader(['scripts/b.test.mjs:3:1: other'])).result,
+			'passed-without-the-change'
+		);
+		const rust = { prefixes: ['approval::tests::'], cases: ['approval::tests::adds_two'] };
+		assert.equal(
+			classifyFailure(rust, reader(['afd src/lib.rs: approval::tests::adds_two'])).result,
+			'failed-as-expected'
+		);
+		// A case that was there before failing is not the added case failing.
+		assert.equal(
+			classifyFailure(rust, reader(['afd src/lib.rs: approval::tests::keeps_zero'])).result,
+			'passed-without-the-change'
+		);
+	});
+
+	it('keeps a setup error, a file that would not load and a case already there apart', () => {
+		assert.ok(loadFailure('src/a.test.ts (the file failed to run) [unit]', 'src/a.test.ts'));
+		const errors = pytestErrors(
+			'FAILED tests/test_a.py::test_x - assert 1\nERROR tests/test_a.py::test_y - fixture missing\n'
+		);
+		assert.deepEqual([...errors], ['tests/test_a.py::test_y']);
+		// A parameter id with a space is still one row.
+		assert.deepEqual(
+			[...pytestErrors("ERROR tests/test_a.py::test_x[a b] - fixture 'db' not found\n")],
+			['tests/test_a.py::test_x[a b]']
+		);
+		assert.ok(namesFile('✓ src/data.test.ts (3 tests)', ['src/data.test.ts']));
+		assert.ok(!namesFile('✓ src/data.test.ts (3 tests)', ['a.test.ts']));
+		assert.ok(namesFile('PASSED tests/test_a.py::test_x', ['tests/test_a.py']));
+		const py = { rels: ['tests/test_a.py'], tests: ['tests/test_a.py'] };
+		assert.equal(
+			classifyFailure(py, reader(['tests/test_a.py::test_y']), { errors }).result,
+			'failed-otherwise'
+		);
+		assert.equal(caseTitle('scripts/a.test.mjs:5:1: adds two', 'scripts/a.test.mjs'), 'adds two');
+		assert.equal(
+			caseTitle('packages/c/src/a.test.ts suite > adds [unit]', 'src/a.test.ts'),
+			'adds'
+		);
+		assert.equal(caseTitle('tests/test_a.py::Case::test_x[1]', 'tests/test_a.py'), 'test_x[1]');
+		assert.ok(wasThere('adds two', "test('adds two', () => {});"));
+		assert.ok(wasThere('test_x[1]', 'def test_x(value):'));
+		assert.ok(!wasThere('adds three', "test('adds two', () => {});"));
+		// Only a case the reviewed file held failed: the added case passed.
+		const job = {
+			rels: ['scripts/a.test.mjs'],
+			tests: ['scripts/a.test.mjs'],
+			pairs: [{ path: 'scripts/a.test.mjs', rels: ['scripts/a.test.mjs'] }],
+			reviewed: new Map([['scripts/a.test.mjs', "test('old', () => {});"]]),
+		};
+		assert.equal(
+			classifyFailure(job, reader(['scripts/a.test.mjs:3:1: old'])).result,
+			'passed-without-the-change'
+		);
+		// The same, once the check changed the file: the old case may be stricter now.
+		const changed = {
+			...job,
+			files: new Map([['scripts/a.test.mjs', Buffer.from("test('old', () => { strict(); });")]]),
+		};
+		assert.equal(
+			classifyFailure(changed, reader(['scripts/a.test.mjs:3:1: old'])).result,
+			'could-not-replay'
+		);
+		assert.equal(
+			classifyFailure({ ...job, covered: true }, reader(['scripts/a.test.mjs:3:1: old'])).result,
+			'failed-as-expected'
+		);
+	});
+
+	it('reads the cargo cases a run ran', () => {
+		const seen = cargoCasesRun(
+			'     Running unittests src/lib.rs (target/debug/deps/afd-0123abcd)\nrunning 2 tests\ntest a::tests::x ... ok\ntest a::tests::y ... ignored\n   Doc-tests afd\ntest src/lib.rs - x (line 3) ... ok\n'
+		);
+		// An ignored case did not run, and a doc-test is not a unit case.
+		assert.deepEqual([...seen], ['afd src/lib.rs: a::tests::x']);
+		// A same-named case of another crate's binary is not this job's.
+		const job = { cases: ['tests::round_trip'], binaries: ['afd'] };
+		assert.ok(rustOwn('afd src/lib.rs: tests::round_trip', job));
+		assert.ok(!rustOwn('umbel_store src/lib.rs: tests::round_trip', job));
+	});
+
+	it('names the paths a command runs', () => {
+		assert.deepEqual(commandPaths('node scripts/gate.mjs --strict'), ['scripts/gate.mjs']);
+		assert.deepEqual(commandPaths("bash './scripts/a b.sh'"), []);
+		assert.deepEqual(commandPaths('pnpm check:order'), []);
+		assert.deepEqual(commandPaths('node ../outside/x.mjs'), []);
+	});
+
+	it('writes only inside the worktree', () => {
+		const worktree = realpathSync(mkdtempSync(join(tmpdir(), 'afd-prove-inside-')));
+		const outside = realpathSync(mkdtempSync(join(tmpdir(), 'afd-prove-outside-')));
+		temporary.push(worktree, outside);
+		symlinkSync(outside, join(worktree, 'linked'));
+		writeFileSync(join(outside, 'target.txt'), 'kept\n');
+		symlinkSync(join(outside, 'target.txt'), join(worktree, 'file.txt'));
+		assert.match(writeInside(worktree, 'linked/a.test.mjs', 'x'), /link or a file/);
+		assert.match(writeInside(worktree, 'file.txt', 'x'), /link or a folder/);
+		assert.equal(readFileSync(join(outside, 'target.txt'), 'utf8'), 'kept\n');
+		assert.equal(existsSync(join(outside, 'a.test.mjs')), false);
+		assert.equal(writeInside(worktree, 'new/dir/a.test.mjs', 'x'), null);
+		assert.ok(lstatSync(join(worktree, 'new/dir/a.test.mjs')).isFile());
+	});
+
+	it('names the record by repository', () => {
+		assert.equal(repositoryOf('https://github.com/Lushly-Dev/afd.git'), 'lushly-dev/afd');
+		assert.equal(repositoryOf('git@github.com:lushly-dev/afd.git'), 'lushly-dev/afd');
+		assert.equal(repositoryOf('https://example.com/a/b'), null);
+		assert.equal(
+			proofStateDir({ XDG_STATE_HOME: '/state' }, 'linux', 'unused-home'),
+			join('/state', 'botcore', 'proofs')
+		);
+		assert.equal(proofStateDir({ BOTCORE_PROOF_STATE: '/p' }), '/p');
+		assert.equal(
+			proofRecordPath('/p', 'lushly-dev/afd'),
+			join('/p', 'lushly-dev', 'afd', 'proofs.jsonl')
+		);
+	});
+});
+
+// ---------------------------------------------------------------------------------------------
+// Whole proofs in fixture repositories, with Botcore stood in for: its failing-test reader reads
+// node:test's list of failing tests as Botcore's does, and its proof removal removes the worktree.
+
+/** Botcore's two commands as the proof calls them, recording each call. */
+function fakeBotcore(root, calls, { onRemove, keep = false } = {}) {
+	return async (args) => {
+		calls.push(args);
+		if (args[0] === 'disk-remove-proof') {
+			if (args[1] === '--repo')
+				return {
+					code: 0,
+					stdout: JSON.stringify({ success: true, data: { removed: [], kept: [] } }),
+				};
+			onRemove?.();
+			if (keep)
+				return {
+					code: 1,
+					stdout: JSON.stringify({ success: false, error: { code: 'DISK_PROOF_RUNNING' } }),
+				};
+			gitIn(root)(['worktree', 'remove', '--force', '--force', args[1]]);
+			return {
+				code: 0,
+				stdout: JSON.stringify({ success: true, data: { removed: [{ path: args[1] }] } }),
+			};
+		}
+		if (args[0] === 'failing-tests-read') {
+			const log = readFileSync(args[2], 'utf8').split('\n');
+			const tests = [];
+			let summary = false;
+			let location = null;
+			for (const line of log) {
+				if (line === '✖ failing tests:') summary = true;
+				else if (summary && line.startsWith('test at ')) location = line.slice(8);
+				else if (summary && location && line.startsWith('✖ ')) {
+					tests.push(`${location}: ${line.slice(2).replace(/ \([\d.]+m?s\)$/, '')}`);
+					location = null;
+				}
+			}
+			const code = Number(args[4]);
+			const reasons =
+				tests.length || code === 0 ? [] : [`the run exited ${code} and named no failing test`];
+			return {
+				code: 0,
+				stdout: JSON.stringify({
+					success: true,
+					data: { tests, other_failure: reasons.length > 0, reasons, exit_code: code },
+				}),
+			};
+		}
+		throw new Error(`unexpected Botcore call ${args.join(' ')}`);
+	};
+}
+
+const CANARY = 'CANARY-7f3a';
+
+function fixture() {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'afd-prove-')));
+	temporary.push(root);
+	const git = gitIn(root);
+	git(['init', '--quiet', '--initial-branch', 'work']);
+	git(['config', 'user.name', 'Fixture']);
+	git(['config', 'user.email', 'fixture@example.invalid']);
+	git(['config', 'commit.gpgsign', 'false']);
+	git(['remote', 'add', 'origin', 'https://github.com/fixture/repo.git']);
+	mkdirSync(join(root, 'scripts'));
+	// The defect: add subtracts.
+	writeFileSync(join(root, 'scripts/add.mjs'), 'export const add = (a, b) => a - b;\n');
+	writeFileSync(
+		join(root, 'scripts/old.test.mjs'),
+		"import test from 'node:test';\ntest('old', () => {});\n"
+	);
+	git(['add', '.']);
+	git(['commit', '--quiet', '-m', 'start']);
+	const cli = (argv, input) =>
+		run(argv, { git, root, readInput: () => input, now: Date.parse('2030-01-02T00:00:00Z') });
+	return { root, git, cli };
+}
+
+/** Every file git sees in the working tree (tracked, changed, untracked), hashed. */
+function treeHash(root) {
+	const git = gitIn(root);
+	const files = git(['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+		.split('\0')
+		.filter(Boolean)
+		.sort();
+	const hash = createHash('sha256');
+	for (const file of files) {
+		hash.update(file);
+		hash.update(existsSync(join(root, file)) ? readFileSync(join(root, file)) : 'gone');
+	}
+	hash.update(git(['status', '--porcelain=v1', '-z']));
+	return hash.digest('hex');
+}
+
+const test = (name, body) => `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { add } from './add.mjs';
+// ${CANARY} in the file's contents
+test('${name}', () => {
+	console.log('${CANARY} in the output');
+	${body}
+});
+`;
+
+/** Records findings on the reviewed (defective) state, then fixes it and writes tests for them. */
+function reviewed(fx, findings) {
+	const tree = fx.cli(['snapshot']).out;
+	const report = findings
+		.map(
+			(_, n) =>
+				`BLOCKER scripts/add.mjs:1 — finding ${n + 1}. Evidence: read. Fix: plus. Class: logic`
+		)
+		.join('\n');
+	const added = fx.cli(
+		[
+			'add',
+			'--report',
+			'-',
+			'--reviewer',
+			'Claude Opus 5.5',
+			'--effort',
+			'high',
+			'--dispositions',
+			findings.map(() => 'valid').join(','),
+		],
+		report
+	);
+	assert.equal(added.code, 0, added.out);
+	// The fix is made before its tests are written.
+	writeFileSync(join(fx.root, 'scripts/add.mjs'), 'export const add = (a, b) => a + b;\n');
+	for (const [n, finding] of findings.entries()) {
+		for (const [path, content] of Object.entries(finding.files ?? {}))
+			writeFileSync(join(fx.root, path), content);
+		const amended = fx.cli(['amend', '--finding', String(n + 1), ...finding.amend]);
+		assert.equal(amended.code, 0, amended.out);
+	}
+	return tree;
+}
+
+async function proveIn(fx, argv, options = {}) {
+	const calls = [];
+	const state = join(fx.root, '..', `${fx.root.split('/').pop()}-state`);
+	temporary.push(state);
+	const before = treeHash(fx.root);
+	const result = await prove(argv, {
+		root: fx.root,
+		botcore: fakeBotcore(fx.root, calls, options),
+		stateDir: state,
+		proofRoot: join(fx.root, '..', `${fx.root.split('/').pop()}-proofs`),
+		err: () => {},
+	});
+	temporary.push(join(fx.root, '..', `${fx.root.split('/').pop()}-proofs`));
+	const record = proofRecordPath(state, 'fixture/repo');
+	return {
+		result,
+		calls,
+		untouched: before === treeHash(fx.root),
+		lines: readProofs(record),
+		raw: existsSync(record) ? readFileSync(record, 'utf8') : '',
+		findings: readState(recordPath(fx.git, fx.root, 'work')).findings,
+	};
+}
+
+describe('prove', () => {
+	it('proves two findings of one check in one run, outside the working tree', async () => {
+		const fx = fixture();
+		const tree = reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds two', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+			{
+				files: { 'scripts/sum.test.mjs': test('sums', 'assert.equal(add(2, 2), 4);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/sum.test.mjs'],
+			},
+		]);
+		const { result, calls, untouched, lines, raw, findings } = await proveIn(fx, []);
+		assert.equal(result.code, 0, result.out);
+		assert.ok(untouched, 'the working tree is not touched');
+		assert.equal(lines.length, 1, 'one run for the check');
+		const [line] = lines;
+		assert.equal(line.v, PROOF_VERSION);
+		assert.equal(line.tree, tree);
+		assert.equal(line.check, 'ci.yml (tooling tests)');
+		assert.equal(line.source, 'review');
+		assert.deepEqual(
+			line.items.map((item) => [item.finding, item.result]),
+			[
+				['1', 'failed-as-expected'],
+				['2', 'failed-as-expected'],
+			]
+		);
+		assert.deepEqual(line.items[0].cases, ['scripts/add.test.mjs:5:1: adds two']);
+		for (const id of ['1', '2'])
+			assert.deepEqual(findings.get(id).proof, { result: 'failed-as-expected', run: line.run });
+		// The lines hold no output and no file contents.
+		assert.ok(!raw.includes(CANARY), raw);
+		assert.ok(!JSON.stringify([...findings.values()]).includes(CANARY));
+		// Botcore sweeps cut-off proofs first, then removes this one's worktree.
+		assert.deepEqual(calls[0], ['disk-remove-proof', '--repo', fx.root, '--json']);
+		const removal = calls.find((args) => args[0] === 'disk-remove-proof' && args[1] !== '--repo');
+		assert.ok(removal, 'the worktree is removed through Botcore');
+		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+		// A finding with its proof is not proven again unless named.
+		assert.match((await proveIn(fx, [])).result.out, /no finding waits for a proof/);
+	});
+
+	it('marks the worktree for Botcore as it makes it', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		let mark = null;
+		await proveIn(fx, [], {
+			onRemove: () => {
+				mark = fx.git(['worktree', 'list', '--porcelain']);
+			},
+		});
+		const started = Math.round(Date.now() / 1000 - process.uptime());
+		const reason = /locked botcore-proof pid=(\d+) started=(\d+)/.exec(mark);
+		assert.ok(reason, mark);
+		assert.equal(Number(reason[1]), process.pid);
+		assert.ok(Math.abs(Number(reason[2]) - started) <= 1);
+		assert.match(mark, /\ndetached\n/);
+	});
+
+	it('tells a test that cannot fail, a missing name and gone objects apart', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/always.test.mjs': test('always', 'assert.ok(true);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/always.test.mjs'],
+			},
+			{
+				files: {
+					'scripts/missing.test.mjs': `import test from 'node:test';\nimport { subtract } from './add.mjs';\ntest('subtracts', () => subtract(1, 1));\n`,
+				},
+				amend: ['--decision', 'check-added', '--tests', 'scripts/missing.test.mjs'],
+			},
+		]);
+		const { result, lines, findings } = await proveIn(fx, []);
+		assert.equal(result.code, NOT_PROVEN, result.out);
+		assert.deepEqual(
+			lines[0].items.map((item) => item.result),
+			['passed-without-the-change', 'failed-otherwise']
+		);
+		assert.equal(findings.get('1').proof.result, 'passed-without-the-change');
+
+		// A snapshot whose objects are gone: the tree object itself is deleted.
+		const gone = fixture();
+		// A change before the snapshot, so its tree is not the commit's, which must stay.
+		writeFileSync(join(gone.root, 'notes.txt'), 'reviewed\n');
+		const tree = reviewed(gone, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		rmSync(join(gone.root, '.git/objects', tree.slice(0, 2), tree.slice(2)));
+		const lost = await proveIn(gone, []);
+		assert.equal(lost.lines[0].items[0].result, 'could-not-replay');
+		assert.match(lost.lines[0].items[0].why, /objects are gone|not a tree/);
+		assert.equal(lost.lines[0].check, null);
+		assert.ok(lost.untouched);
+	});
+
+	it('proves a covered reason, a command and an example on a named commit', async () => {
+		const fx = fixture();
+		// The check that covers the finding is already in the reviewed tree.
+		writeFileSync(
+			join(fx.root, 'scripts/cover.test.mjs'),
+			test('covers', 'assert.equal(add(2, 1), 3);')
+		);
+		reviewed(fx, [
+			{
+				amend: [
+					'--decision',
+					'no-check',
+					'--reason',
+					'covered',
+					'--covered-by',
+					'scripts/cover.test.mjs',
+				],
+			},
+			{
+				files: {
+					'scripts/gate.mjs':
+						"import { add } from './add.mjs';\nprocess.exit(add(1, 1) === 2 ? 0 : 1);\n",
+				},
+				amend: ['--decision', 'check-added', '--command', 'node scripts/gate.mjs'],
+			},
+		]);
+		const { result, lines, findings } = await proveIn(fx, ['--with', 'scripts/gate.mjs']);
+		assert.equal(result.code, 0, result.out);
+		const items = lines.flatMap((line) => line.items);
+		assert.deepEqual(
+			items.map((item) => [item.finding, item.kind, item.result]),
+			[
+				['1', 'tests', 'failed-as-expected'],
+				['2', 'command', 'failed-as-expected'],
+			]
+		);
+		assert.equal(items[0].covered, true);
+		assert.deepEqual(items[1].with, ['scripts/gate.mjs']);
+		assert.equal(findings.get('2').proof.result, 'failed-as-expected');
+
+		// An escape's fix and its parent: the check is proven on the commit before the fix.
+		fx.git(['add', 'scripts/add.mjs']);
+		const parent = fx.git(['rev-parse', 'HEAD']).trim();
+		fx.git(['commit', '--quiet', '-m', 'fix: add adds']);
+		writeFileSync(
+			join(fx.root, 'scripts/class.test.mjs'),
+			test('class', 'assert.equal(add(3, 4), 7);')
+		);
+		const example = await proveIn(fx, [
+			'--commit',
+			'HEAD~1',
+			'--tests',
+			'scripts/class.test.mjs',
+			'--json',
+		]);
+		assert.equal(example.result.code, 0, example.result.out);
+		const line = example.lines.at(-1);
+		assert.equal(line.source, 'example');
+		assert.equal(line.commit, parent);
+		assert.equal(line.items[0].finding, null);
+		assert.equal(line.items[0].result, 'failed-as-expected');
+		assert.equal(JSON.parse(example.result.out).runs[0].run, line.run);
+		assert.ok(example.untouched);
+	});
+
+	it('finds a blob of the reviewed state that git no longer has', () => {
+		const fx = fixture();
+		writeFileSync(join(fx.root, 'notes.txt'), 'only in the reviewed state\n');
+		const tree = fx.cli(['snapshot']).out;
+		assert.equal(missingObjects(fx.git, tree), null);
+		const blob = fx.git(['rev-parse', `${tree}:notes.txt`]).trim();
+		rmSync(join(fx.root, '.git/objects', blob.slice(0, 2), blob.slice(2)));
+		assert.equal(missingObjects(fx.git, tree), '1 of its objects are gone');
+	});
+
+	it('leaves a finding that changed while it was proven', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		const { result, findings, lines } = await proveIn(fx, [], {
+			onRemove: () => fx.cli(['amend', '--finding', '1', '--lines', '1-2']),
+		});
+		assert.match(result.out, /finding 1 changed while it was proven/);
+		assert.equal(findings.get('1').proof, null);
+		assert.equal(lines.length, 1, 'the run is still recorded');
+	});
+
+	it('refuses what it cannot prove before anything runs', async () => {
+		const fx = fixture();
+		reviewed(fx, [{ amend: ['--decision', 'check-added', '--tests', 'scripts/nowhere.test.mjs'] }]);
+		const { result, calls } = await proveIn(fx, []);
+		assert.equal(result.code, 3);
+		assert.match(result.out, /nowhere\.test\.mjs is not in the working tree/);
+		assert.equal(calls.length, 0);
+		assert.equal((await proveIn(fx, ['--finding', '9'])).result.code, 3);
+		assert.equal((await proveIn(fx, ['--tests', 'a.test.mjs'])).result.code, 2);
+		assert.equal((await proveIn(fx, ['--commit', 'HEAD'])).result.code, 2);
+		assert.equal((await proveIn(fx, ['--commit', 'nope', '--command', 'true'])).result.code, 3);
+	});
+
+	it('keeps findings that share a test file apart, and an old case from proving a new one', async () => {
+		const fx = fixture();
+		// A case already in the reviewed file fails there too.
+		writeFileSync(
+			join(fx.root, 'scripts/pre.test.mjs'),
+			test('was there', 'assert.equal(add(1, 1), 2);')
+		);
+		reviewed(fx, [
+			{
+				files: { 'scripts/both.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/both.test.mjs'],
+			},
+			{ amend: ['--decision', 'check-added', '--tests', 'scripts/both.test.mjs'] },
+			{
+				files: {
+					'scripts/pre.test.mjs': `${test('was there', 'assert.equal(add(1, 1), 2);')}\ntest('new and passing', () => {});\n`,
+				},
+				amend: ['--decision', 'check-added', '--tests', 'scripts/pre.test.mjs'],
+			},
+		]);
+		const { result, lines } = await proveIn(fx, []);
+		assert.equal(result.code, NOT_PROVEN, result.out);
+		const items = Object.fromEntries(
+			lines.flatMap((line) => line.items).map((item) => [item.finding, item])
+		);
+		assert.equal(items['1'].result, 'could-not-replay');
+		assert.match(items['1'].why, /also finding 2's/);
+		assert.equal(items['2'].result, 'could-not-replay');
+		// The file changed and only its old case failed: a strengthened case cannot be told apart.
+		assert.equal(items['3'].result, 'could-not-replay');
+		assert.match(items['3'].why, /strengthened case/);
+	});
+
+	it('writes the proof into the branch it was started on', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		const { result, findings } = await proveIn(fx, [], {
+			onRemove: () => fx.git(['switch', '--quiet', '-c', 'elsewhere']),
+		});
+		assert.equal(result.code, 0, result.out);
+		assert.equal(findings.get('1').proof.result, 'failed-as-expected');
+		assert.equal(existsSync(recordPath(fx.git, fx.root, 'elsewhere')), false);
+	});
+
+	it('refuses a link in the reviewed state, a file in .git and a test given as a helper', async () => {
+		const fx = fixture();
+		const outside = realpathSync(mkdtempSync(join(tmpdir(), 'afd-prove-away-')));
+		temporary.push(outside);
+		symlinkSync(outside, join(fx.root, 'away'));
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		// The reviewed state holds the link; the working tree has a real folder there now.
+		rmSync(join(fx.root, 'away'));
+		mkdirSync(join(fx.root, 'away'));
+		writeFileSync(join(fx.root, 'away/helper.mjs'), 'export {};\n');
+		const linked = await proveIn(fx, ['--with', 'away/helper.mjs']);
+		assert.equal(linked.lines[0].items[0].result, 'could-not-replay');
+		assert.match(linked.lines[0].items[0].why, /link or a file in the reviewed state/);
+		assert.deepEqual(readdirSync(outside), []);
+		assert.equal((await proveIn(fx, ['--finding', '1', '--with', '.git/config'])).result.code, 2);
+		assert.equal(
+			(await proveIn(fx, ['--finding', '1', '--with', 'scripts/add.test.mjs'])).result.code,
+			2
+		);
+		assert.equal((await proveIn(fx, ['--commit', 'HEAD', '--tests', ','])).result.code, 2);
+	});
+
+	it('runs only the tooling tests the gate lists, and reads a command that cannot run', async () => {
+		const fx = fixture();
+		writeFileSync(
+			join(fx.root, 'scripts/run-tooling-tests.mjs'),
+			"export const testFiles = ['scripts/listed.test.mjs'];\n"
+		);
+		reviewed(fx, [
+			{
+				files: { 'scripts/unlisted.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/unlisted.test.mjs'],
+			},
+			{ amend: ['--decision', 'check-added', '--command', 'node scripts/new-gate.mjs'] },
+			{
+				amend: [
+					'--decision',
+					'no-check',
+					'--reason',
+					'covered',
+					'--covered-by',
+					'the `pnpm test` run in ci',
+				],
+			},
+		]);
+		writeFileSync(join(fx.root, 'scripts/new-gate.mjs'), 'process.exit(1);\n');
+		const { lines, calls } = await proveIn(fx, []);
+		const items = Object.fromEntries(
+			lines.flatMap((line) => line.items).map((item) => [item.finding, item])
+		);
+		assert.equal(items['1'].result, 'could-not-replay');
+		assert.match(items['1'].why, /not in scripts\/run-tooling-tests\.mjs/);
+		assert.equal(items['2'].result, 'could-not-replay');
+		assert.match(items['2'].why, /names scripts\/new-gate\.mjs, which the reviewed state lacks/);
+		assert.equal(items['3'].result, 'could-not-replay');
+		assert.match(items['3'].why, /a command is never run from its text/);
+		assert.ok(!calls.some((args) => args[0] === 'failing-tests-read'), 'nothing was run');
+	});
+
+	it('reports a worktree Botcore did not remove', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		const kept = await proveIn(fx, ['--json'], { keep: true });
+		assert.equal(kept.result.code, LEFT, kept.result.out);
+		const out = JSON.parse(kept.result.out);
+		assert.equal(out.left.length, 1);
+		assert.equal(out.left[0].why, 'DISK_PROOF_RUNNING');
+		// The fixture's stand-in leaves it locked; git removes it for the test.
+		gitIn(fx.root)(['worktree', 'remove', '--force', '--force', out.left[0].path]);
+	});
+
+	it('stops on a signal and still removes its worktree', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				amend: ['--decision', 'check-added', '--command', `node -e "setTimeout(() => {}, 60000)"`],
+			},
+		]);
+		const calls = join(fx.root, '..', `${fx.root.split('/').pop()}-calls.jsonl`);
+		temporary.push(calls, `${fx.root}-signal-state`, `${fx.root}-signal-proofs`);
+		const harness = join(fx.root, '..', `${fx.root.split('/').pop()}-harness.mjs`);
+		temporary.push(harness);
+		writeFileSync(
+			harness,
+			`import { appendFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { prove } from ${JSON.stringify(join(repository, 'scripts/findings-prove.mjs'))};
+const root = ${JSON.stringify(fx.root)};
+const botcore = async (args) => {
+	appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+	if (args[1] !== '--repo' && args[0] === 'disk-remove-proof')
+		execFileSync('git', ['worktree', 'remove', '--force', '--force', args[1]], { cwd: root });
+	return { code: 0, stdout: JSON.stringify({ success: true, data: { removed: [] } }) };
+};
+const result = await prove([], { root, botcore, stateDir: root + '-signal-state', proofRoot: root + '-signal-proofs', err: (line) => console.error(line) });
+console.log(result.out);
+process.exitCode = result.code;
+`
+		);
+		const child = spawn(process.execPath, [harness], {
+			env: environment,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		let stderr = '';
+		const ended = new Promise((done) => child.on('close', (code) => done(code)));
+		await new Promise((started) =>
+			child.stderr.on('data', (chunk) => {
+				stderr += chunk;
+				if (stderr.includes('finding(s) in one run')) started();
+			})
+		);
+		child.kill('SIGINT');
+		assert.equal(await ended, 130);
+		const made = readFileSync(calls, 'utf8')
+			.trim()
+			.split('\n')
+			.map((line) => JSON.parse(line));
+		assert.ok(made.some((args) => args[0] === 'disk-remove-proof' && args[1] !== '--repo'));
+		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+	});
+
+	it('reads the names Botcore core’s failing-test reader gives', {
+		skip: !hasUv && 'needs uv',
+	}, () => {
+		const read = (log, code = 1) => {
+			const file = join(tmpdir(), `afd-prove-reader-${process.pid}-${Math.random()}.log`);
+			temporary.push(file);
+			writeFileSync(file, log);
+			const out = execFileSync(
+				'uv',
+				[
+					'run',
+					'--frozen',
+					'--quiet',
+					'--project',
+					join(repository, 'endpoints/botcore'),
+					'botcore',
+					'failing-tests-read',
+					'--file',
+					file,
+					'--exit-code',
+					String(code),
+					'--json',
+				],
+				{
+					encoding: 'utf8',
+					env: {
+						...environment,
+						UV_PROJECT_ENVIRONMENT: join(tmpdir(), `afd-prove-reader-env-${process.pid}`),
+					},
+				}
+			);
+			return JSON.parse(out).data;
+		};
+		temporary.push(join(tmpdir(), `afd-prove-reader-env-${process.pid}`));
+		const fx = fixture();
+		writeFileSync(join(fx.root, 'scripts/a.test.mjs'), test('adds', 'assert.equal(add(1, 2), 3);'));
+		writeFileSync(
+			join(fx.root, 'scripts/b.test.mjs'),
+			"import { nope } from './add.mjs';\nnope();\n"
+		);
+		const ran = spawnSync(
+			process.execPath,
+			['--test', 'scripts/a.test.mjs', 'scripts/b.test.mjs'],
+			{ cwd: fx.root, encoding: 'utf8', env: environment }
+		);
+		const node = read(`${ran.stdout}${ran.stderr}`);
+		const job = (path) => ({ rels: [path], tests: [path] });
+		assert.equal(classifyFailure(job('scripts/a.test.mjs'), node).result, 'failed-as-expected');
+		assert.equal(classifyFailure(job('scripts/b.test.mjs'), node).result, 'failed-otherwise');
+		const cargo = read(
+			'     Running unittests src/lib.rs (target/debug/deps/afd-0123abcd)\ntest builtin_names::tests::x ... FAILED\n',
+			101
+		);
+		assert.equal(
+			classifyFailure({ cases: ['builtin_names::tests::x'] }, cargo).result,
+			'failed-as-expected'
+		);
+		const vitest = read('packages/core test:  FAIL  src/a.test.ts > adds\n');
+		assert.equal(classifyFailure(job('src/a.test.ts'), vitest).result, 'failed-as-expected');
+		// A vitest project's file that would not run, and a pytest setup error, are not cases.
+		const project = read(' FAIL  |unit| src/a.test.ts [ src/a.test.ts ]\n');
+		assert.equal(classifyFailure(job('src/a.test.ts'), project).result, 'failed-otherwise');
+		const log =
+			"FAILED tests/test_a.py::test_x - assert 1\nERROR tests/test_b.py::test_y[a b] - fixture 'db' not found\n";
+		const pytest = read(log);
+		const errors = pytestErrors(log);
+		assert.equal(
+			classifyFailure(job('tests/test_b.py'), pytest, { errors }).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			classifyFailure(job('tests/test_a.py'), pytest, { errors }).result,
+			'failed-as-expected'
+		);
+	});
+
+	it('proves a case added to a Rust test module, apart from the fix', {
+		skip: !(hasUv && hasCargo) && 'needs uv and cargo',
+	}, async () => {
+		const fx = fixture();
+		// A crate, and the suite pnpm verify would plan for it, as this repository's own tables say.
+		mkdirSync(join(fx.root, 'crate/src'), { recursive: true });
+		mkdirSync(join(fx.root, '.github/workflows'), { recursive: true });
+		mkdirSync(join(fx.root, 'scripts/affected'), { recursive: true });
+		writeFileSync(
+			join(fx.root, 'crate/Cargo.toml'),
+			'[package]\nname = "proof-fixture"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n'
+		);
+		writeFileSync(join(fx.root, 'crate/src/lib.rs'), REVIEWED);
+		writeFileSync(join(fx.root, 'pnpm-workspace.yaml'), 'packages:\n  - "none/*"\n');
+		writeFileSync(
+			join(fx.root, '.github/workflows/rust.yml'),
+			"name: rust\non:\n  pull_request:\n    paths:\n      - 'crate/**'\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo test --no-fail-fast\n        working-directory: crate\n"
+		);
+		writeFileSync(
+			join(fx.root, 'scripts/affected/suites.generated.mjs'),
+			"export const SUITES = [{ workflow: 'rust.yml', tools: ['cargo'], steps: [{ cwd: 'crate', run: 'cargo test --no-fail-fast' }] }];\n"
+		);
+		fx.git(['add', '.']);
+		fx.git(['commit', '--quiet', '-m', 'a crate']);
+		const tree = fx.cli(['snapshot']).out;
+		const added = fx.cli(
+			[
+				'add',
+				'--report',
+				'-',
+				'--reviewer',
+				'Claude Opus 5.5',
+				'--effort',
+				'high',
+				'--dispositions',
+				'valid',
+			],
+			'BLOCKER crate/src/lib.rs:4 — add subtracts. Evidence: read. Fix: plus. Class: logic'
+		);
+		assert.equal(added.code, 0, added.out);
+		// The fix first, then the case, in the same file.
+		writeFileSync(join(fx.root, 'crate/src/lib.rs'), FIXED);
+		fx.cli(['amend', '--finding', '1', '--decision', 'check-added', '--tests', 'crate/src/lib.rs']);
+		const before = treeHash(fx.root);
+		const calls = [];
+		const real = botcoreFrom(repository, join(tmpdir(), `afd-prove-reader-env-${process.pid}`));
+		const fake = fakeBotcore(fx.root, calls);
+		const state = `${fx.root}-rust-state`;
+		temporary.push(
+			state,
+			`${fx.root}-rust-proofs`,
+			join(tmpdir(), `afd-prove-reader-env-${process.pid}`)
+		);
+		const result = await prove([], {
+			root: fx.root,
+			botcore: (args) => (args[0] === 'failing-tests-read' ? real(args) : fake(args)),
+			stateDir: state,
+			proofRoot: `${fx.root}-rust-proofs`,
+			err: () => {},
+		});
+		assert.equal(result.code, 0, result.out);
+		const [line] = readProofs(proofRecordPath(state, 'fixture/repo'));
+		assert.equal(line.tree, tree);
+		assert.equal(line.check, 'rust.yml (crate)');
+		assert.deepEqual(line.steps, ['cargo test --no-fail-fast -- tests::']);
+		assert.deepEqual(line.items[0].cases, ['proof_fixture src/lib.rs: tests::adds_two']);
+		assert.equal(before, treeHash(fx.root));
+		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+	});
+
+	it('runs from the command line', () => {
+		const ran = spawnSync(
+			process.execPath,
+			[join(repository, 'scripts/findings.mjs'), 'prove', '--bogus', 'x'],
+			{ encoding: 'utf8', env: environment }
+		);
+		assert.equal(ran.status, 2, ran.stderr);
+		assert.match(ran.stderr, /prove takes no --bogus/);
+	});
+});

@@ -1,0 +1,190 @@
+# The proof of a check, and its record
+
+A check added for a review finding counts only once it is shown failing on the state the reviewer
+read. `node scripts/findings.mjs prove` shows it, without touching the session's working tree, and
+writes the result in two places: the finding's `proof` slot in the branch's findings record (from
+which the Review block is rendered, [findings-block.md](findings-block.md)) and a line in the
+proof's own record on the machine, which Botcore's collector reads (lushly-dev/afd#3188). This page
+covers both the command and that record. The plan behind it is
+[the test-effectiveness proposal](../features/active/test-effectiveness/test-effectiveness.proposal.md),
+"The proof".
+
+## Running it
+
+```bash
+node scripts/findings.mjs prove                         # every finding that waits for a proof
+node scripts/findings.mjs prove --finding 2,3           # these findings, also proven again
+node scripts/findings.mjs prove --finding 4 --with scripts/check-order.mjs,biome.json
+node scripts/findings.mjs prove --commit <fix>~1 --tests packages/a/src/a.test.ts --json
+node scripts/findings.mjs prove --tree <tree id> --command "pnpm check:order"
+```
+
+- **A finding waits for a proof** when it is `valid` and its decision is `check-added` (with
+  `--tests` or `--command`, `findings.mjs amend`) or `no-check` with reason `covered`, and its
+  `proof` is `null`. Its reviewed state is the tree its pass recorded (`snapshot`).
+- **The check added** is the finding's test files as they are in the working tree when `prove`
+  starts (later edits do not reach it), or its command, which must exit non-zero on the reviewed
+  state. `--with` names further files to copy in as they are now: a helper the tests import, or the
+  gate script and configuration a command needs.
+- **`covered`** is proven by the named check failing on the reviewed state as it was: `covered_by`
+  is a comma-separated list of test files in the reviewed tree, run as they were there. It is free
+  text, so a command is never run from it: anything else is `could-not-replay`, and the covering
+  check is named by its test files.
+- **An example** for a check proposed for a class (a `check-added` decision, lushly-dev/afd#3186)
+  is a named commit (`--commit`, such as the parent of an escape's fix) or tree (`--tree`, a
+  finding's reviewed state while git keeps it) with `--tests` or `--command`. No finding is written;
+  the decision cites the run's id, which `--json` prints as `runs[].run`.
+- It needs `uv`: Botcore is called from the checkout's own copy (`uv run --frozen --project
+  endpoints/botcore botcore ...`), never an installed release, for its failing-test reader and for
+  removing the proof's worktree. Its Python environment is the proof's own
+  (`UV_PROJECT_ENVIRONMENT`, in `botcore-env-<hash>` beside the proofs' worktrees), so the session's
+  `endpoints/botcore/.venv` is never synced.
+- Paths are refused before anything runs when they are not plain repository paths, lie inside
+  `.git` (in any case, since a volume may not tell `.GIT` apart), are links in the working tree, or when a `--with` file is also a test file of the check.
+
+Exit codes: 0 every proof `failed-as-expected`, 4 every proof ran and was recorded but at least
+one result is another, 5 every proof `failed-as-expected` but Botcore left a proof's worktree
+(listed in the output and in `--json`'s `left`, each with Botcore's code), 3 refused (nothing waits for a proof, a finding with no check, a test file
+missing from the working tree), 2 a usage error, 130 stopped by a signal, anything else the
+script's own failure.
+
+## What it does
+
+1. `botcore disk-remove-proof --repo <checkout> --json` removes the worktrees of proofs that were
+   cut off. A Botcore that does not answer stops the proof here, before anything is made.
+2. For each reviewed tree it checks that git still has every object of the tree (else
+   `could-not-replay`), writes a commit object for the tree (no ref) and adds a worktree of it:
+   `git worktree add --detach --lock --reason "botcore-proof pid=<pid> started=<seconds>"`, in
+   `$AFD_PROOF_ROOT`, by default `.afd-proofs/` beside the checkout. `botcore docs disk` has the
+   mark's rules.
+3. It finds the check each test file belongs to with `pnpm verify`'s own planner
+   (`scripts/affected.mjs`, the worktree's generated suite table):
+
+   | File | Check | Steps |
+   | --- | --- | --- |
+   | `scripts/**/*.test.mjs`, `tests/consumers/**/*.test.mjs` listed in the working tree's `scripts/run-tooling-tests.mjs` | `ci.yml (tooling tests)` | `node --test <files>` |
+   | A workspace package's file | `ci.yml (<package>)` | the check's build (the package and its dependencies), then the package's `test` script |
+   | A lane package's file | the workflow whose steps name it | its setup and build steps, then the test steps that name the package |
+   | A Python test | the suite whose step folder holds it | its setup and build steps (a build in another folder too), then the `pytest` step that collects the file (its paths and `--ignore`s read) |
+   | A Rust file | the suite whose step folder holds it | its setup and build steps, then its `cargo test` steps |
+
+   Lints, format checks and type checks are not run: they would fail for other reasons than the
+   defect. A file no planned step runs is `could-not-replay`, with why: a tooling test the gate's
+   list leaves out, which no gate would run; a Python test only a driver runs
+   (`python scripts/package_tests.py` runs each package's pytest from its own folder, so its output
+   names a case by a path that cannot be told from another package's); and a C++ test, whose CTest names cannot be told apart
+   by file yet (lushly-dev/afd#3249).
+4. All of a tree's findings whose tests belong to one check are proven in one run. A finding
+   whose tests belong to two checks is `failed-otherwise`: prove each as its own finding.
+5. In the worktree it installs the dependencies (`pnpm install --frozen-lockfile --prefer-offline
+   --ignore-scripts`, which leaves out only the root's `lefthook install`, so the checkout's hooks
+   are not rewritten), runs the check's build on the reviewed state, then adds the check and runs
+   it. Only the failure is run: that the cases pass after the fix is read from `pnpm verify` on the
+   final tree. The worktree's checkouts run with no hooks (`core.hooksPath` pointing nowhere), and
+   the steps without a hook's `GIT_` variables or the session's `VIRTUAL_ENV` and
+   `UV_PROJECT_ENVIRONMENT`. A file is written only where no folder on its way, nor the file itself,
+   is a link in the reviewed state; otherwise the finding is `could-not-replay`.
+6. The steps run in order. A finding is answered at the first step where its own case fails, its
+   file fails to load, or the step fails naming no test; a finding whose cases that step did not run
+   goes on to the next. A case counts as run only when the output shows it: cargo's `test <name> ...
+   ok|FAILED` row under the `Running` line of one of the crate's own test binaries, the test file named in a vitest or pytest step's output (`-rA` is added to
+   `pytest` so it lists the cases that passed), or the file given to `node --test`. A finding whose
+   cases no step showed running is `failed-otherwise`.
+7. Botcore's failing-test reader (`botcore failing-tests-read --file <log> --exit-code <n>
+   --json`) names the failing tests in the output of the step that failed.
+8. `botcore disk-remove-proof <worktree> --json` removes the worktree, its build output included,
+   whatever the result and when the run is stopped by a signal. A run killed outright leaves it for
+   the next `prove` or the hourly disk job.
+
+The checks' output stays in a folder under the system's temporary folder, printed at the end, and
+never in either record.
+
+### Tests inside a Rust source file
+
+A test module (`#[cfg(test)] mod tests { ... }`) is applied to the reviewed file by itself: the
+reviewed file, read from the reviewed commit, keeps everything outside the module, and its own
+module, if any, is replaced by the current one. The added cases are the module's top-level cases
+that are new or changed, each from its test attribute to its function's closing brace. A test
+module kept in a file of its own (`#[cfg(test)] mod tests;` in the reviewed parent, with
+`src/a/tests.rs`) is copied whole, and its added cases are read the same way. `cargo test` runs
+with the module as its filter, so its other cases run beside them; the steps run in order until
+every added case has failed or run. The result is `failed-as-expected` only when an added case
+fails. The cases cannot be told from the fix, and the result is `could-not-replay` with why, when
+the file is new since the reviewed state, holds more than one `#[cfg(test)]` item or a test outside
+the module, or the module adds no case. A file outside `src/` that is not an integration test
+(`tests/`, `benches/`, `examples/`) is also `could-not-replay`. An integration test file is copied
+whole and runs every `cargo test` step. A `covered` reason naming a module file looks for the
+reviewed module's own cases.
+
+Cargo's output is kept inside the worktree (`CARGO_TARGET_DIR=target`, relative to each step's
+folder, and `CARGO_BUILD_BUILD_DIR={workspace-root}/target`), so a machine whose Cargo
+configuration or environment puts it elsewhere neither keeps a cold build for every proof nor
+writes the reviewed state's binaries over a shared folder.
+
+## The results
+
+| Result | When |
+| --- | --- |
+| `failed-as-expected` | A case of the finding's test files fails that the reviewed file did not hold (a Rust module's added case; for a `covered` reason, any of its cases), or the command exits non-zero |
+| `passed-without-the-change` | The check passes on the reviewed state with the finding's cases shown running, or only cases that are not the finding's fail (or that the reviewed file held, when the check left the file as it was) |
+| `failed-otherwise` | The finding's test file does not load or set up (a name it imports is missing there; pytest's `ERROR` rows), the check fails naming no test (a build error inside the test step, a missing name), the disk is full, the dependencies or a setup step fail, the command is not found (126, 127) or fails for want of a module or file (`Cannot find module`, `ENOENT`), or no step shows the finding's cases running |
+| `could-not-replay` | The reviewed state's objects are gone, it does not build, no check runs the file, a Rust module's cases cannot be told from the fix, another finding in the run names the same test file, only cases the reviewed file held failed in a file the check changed, a write would follow a link in the reviewed state, a command names a file the reviewed state lacks (add it with `--with`), or `covered_by` names no test files of the reviewed tree |
+
+Outside Rust, the cases are told apart by file and title: a failure in the finding's test file is its
+own unless the reviewed file already held a case of that title (quoted in a `test`, `it` or `describe`
+call, or a pytest `def`). Such a case failing is not the added case: when the check changed the file
+it may be that case made stricter, which cannot be told from one that failed before, so the result
+is `could-not-replay` (give the added check a case of its own). A Rust case counts only in one of
+its crate's own test binaries, so a same-named case of another workspace member is not taken for it.
+Two findings naming one test file cannot be told apart, so both are `could-not-replay`: give each
+finding its own test file.
+
+## The record
+
+One file for each repository on each machine, appended to under a lock beside it (`.lock`), never
+rewritten, and written by nothing but `prove`:
+
+```text
+<state>/<owner>/<name>/proofs.jsonl
+```
+
+`<state>` is `$BOTCORE_PROOF_STATE` when set, else Botcore's state folder's `proofs`:
+`$XDG_STATE_HOME/botcore/proofs` (default `~/.local/state/botcore/proofs`) or, on Windows,
+`%LOCALAPPDATA%\botcore\proofs`. `<owner>/<name>` is origin's GitHub repository in lower case. It
+sits beside the gate-outcome folder, not in it: the gate-outcome record is replaced by its fold under
+its own lock, and a proof never writes to it.
+
+Each line is one run of one check, as a JSON object:
+
+| Key | Value |
+| --- | --- |
+| `v` | `1`, the version of the line. A reader refuses a version it does not know |
+| `type` | `"proof"` |
+| `run` | The run's id (a UUID); a finding's `proof.run` names it |
+| `at` | When the tree's proof started, ISO 8601 in UTC |
+| `repository` | `owner/name` |
+| `tree` | The tree proven: a finding's reviewed state, or the named commit's tree |
+| `commit` | The named commit of an example, else `null` |
+| `source` | `review` for findings, `example` for a class's example |
+| `check` | The check run (`ci.yml (tooling tests)`, `rust.yml (packages/rust)`, `command: <command>`), or `null` when nothing ran (the tree could not be rebuilt, or no check runs the files) |
+| `steps` | The commands run, in order, without the install |
+| `seconds` | How long the run took |
+| `items` | One for each finding or example in the run |
+
+An item:
+
+| Key | Value |
+| --- | --- |
+| `finding` | The finding's id in the branch's record, or `null` for an example |
+| `kind` | `tests` or `command` |
+| `tests` / `command` | The test files, or the command |
+| `with` | The `--with` files, when given |
+| `covered` | `true` for a `covered` reason |
+| `cases` | The failing cases the reader named that are the finding's (a Rust module's added cases when they passed), at most 50 names of at most 200 characters |
+| `result` | From the proof results |
+| `why` | For any result but `failed-as-expected`: the proof's own sentence, naming only the commands it ran and the files the finding named |
+
+A line holds no command output and no file contents beyond the names of the cases. The block's
+`proof` is `{"result": ..., "run": ...}`; the collector tells a proof the block claims and a line
+holds (`recorded`) from one only the block claims (`claimed`), and counts `check-added` only with a
+`recorded` `failed-as-expected`.

@@ -233,7 +233,12 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   [findings-block.md](../../../operations/findings-block.md); the proof's slot stays `null` until
   #3181, and `prepare-pr` runs the script once #3187 lands.
 
-- The proof, in a worktree of the reviewed state (#3181): not started.
+- The proof, in a worktree of the reviewed state (#3181): `node scripts/findings.mjs prove`, with
+  its record and results in [findings-proof.md](../../../operations/findings-proof.md). On a planted
+  branch whose two fixes came before their tests, a case added to `scripts/findings.test.mjs` and
+  one added to the test module of `packages/rust/src/builtin_names.rs` were both
+  `failed-as-expected`, and the working tree's hash was the same before and after; the same check
+  on the fix's parent commit, as a class's example, was `failed-as-expected` too.
 
 - The failing-test reader in Botcore's core (#3182): merged in #3238. `botcore.failures` holds
   the reader the factory imports, and `botcore failing-tests-read` gives the proof a log's
