@@ -20,8 +20,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Actor, CommandContext } from '@lushly-dev/afd-core';
-import { failure } from '@lushly-dev/afd-core';
+import type { Actor, CommandContext, ServerContract } from '@lushly-dev/afd-core';
+import {
+	AFD_CONTRACT_META_KEY,
+	buildServerContract,
+	failure,
+	TS_SUPPORTED_PROFILES,
+} from '@lushly-dev/afd-core';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import {
 	CLIENT_CAPABILITIES_META_KEY,
@@ -151,6 +156,14 @@ export interface ModernMcpDeps {
 	tasks?: TaskRuntime;
 	/** Whether MCP authorization is configured on this server (R3/R4 `cacheScope` on HTTP and stdio). */
 	authConfigured?: boolean;
+	/** Whether an approval middleware is installed on this server (`approvals` profile). */
+	hasApprovals?: boolean;
+	/** Whether confirmations (`confirmPrompt`) are enforced on this server (`confirmations` profile). */
+	hasConfirmations?: boolean;
+	/** Whether an idempotency step is installed on this server (`idempotency` profile). */
+	hasIdempotency?: boolean;
+	/** Whether a journal middleware is installed on this server (`journal` profile). */
+	hasJournal?: boolean;
 	devMode: boolean;
 	/** Receives unexpected errors from tool handlers and `createContext`. */
 	onError?: (error: Error) => void;
@@ -279,6 +292,81 @@ export function refuseApprovalKeyBeforeParsing(
 				})
 				.catch(report);
 		};
+	};
+}
+
+/**
+ * Compute the `_meta["dev.afd/contract"]` advertisement for a server lane
+ * (`spec/tool-strategies.md#contract-advertisement`, #1927).
+ */
+export function serverContractFor(
+	deps: Pick<
+		ModernMcpDeps,
+		| 'authConfigured'
+		| 'contexts'
+		| 'hasApprovals'
+		| 'hasConfirmations'
+		| 'hasIdempotency'
+		| 'hasJournal'
+		| 'resources'
+		| 'tasks'
+	>,
+	isHttp: boolean,
+	authActive = false
+): ServerContract {
+	const active: Record<string, string> = {};
+	const add = (id: string) => {
+		const ver = TS_SUPPORTED_PROFILES[id];
+		if (ver) active[id] = ver;
+	};
+	// Always-on profiles supported in full by TypeScript.
+	add('app-calls');
+	add('output-budgets');
+	add('streaming');
+	// Opt-in profiles active on this server instance.
+	if (deps.hasApprovals) add('approvals');
+	if (isHttp && (deps.authConfigured || authActive)) add('authorization');
+	if (deps.hasConfirmations) add('confirmations');
+	if (deps.contexts?.length) add('contexts');
+	if (isHttp) add('http');
+	if (deps.hasIdempotency) add('idempotency');
+	if (deps.hasJournal) add('journal');
+	if (deps.resources) add('resources-and-skills');
+	if (deps.tasks?.declaresTasksTo(isHttp) === true) add('tasks');
+	return buildServerContract(active);
+}
+
+/**
+ * Wrap the SDK's private `server._ondiscover()` and `server._oninitialize()` so both
+ * `server/discover` (2026-07-28) and `InitializeResult` (2025) carry
+ * `_meta["dev.afd/contract"]` (`spec/tool-strategies.md#contract-advertisement`, #1927).
+ */
+export function wrapServerContract(server: Server, contract: ServerContract): void {
+	const sdk = server as unknown as {
+		_ondiscover?: () => Record<string, unknown>;
+		_oninitialize?: (request: unknown) => Promise<Record<string, unknown>>;
+	};
+	if (typeof sdk._ondiscover !== 'function') {
+		throw new Error(
+			'@modelcontextprotocol/server Server._ondiscover is missing; contract advertisement requires it (#1927)'
+		);
+	}
+	if (typeof sdk._oninitialize !== 'function') {
+		throw new Error(
+			'@modelcontextprotocol/server Server._oninitialize is missing; contract advertisement requires it (#1927)'
+		);
+	}
+	const discover = sdk._ondiscover.bind(server);
+	sdk._ondiscover = () => {
+		const result = discover();
+		const meta = result._meta && typeof result._meta === 'object' ? result._meta : {};
+		return { ...result, _meta: { ...meta, [AFD_CONTRACT_META_KEY]: contract } };
+	};
+	const initialize = sdk._oninitialize.bind(server);
+	sdk._oninitialize = async (request: unknown) => {
+		const result = await initialize(request);
+		const meta = result._meta && typeof result._meta === 'object' ? result._meta : {};
+		return { ...result, _meta: { ...meta, [AFD_CONTRACT_META_KEY]: contract } };
 	};
 }
 
@@ -671,6 +759,7 @@ function createServerFactory(deps: ModernMcpDeps, options: FactoryOptions) {
 		});
 		refuseApprovalKeyBeforeParsing(server, era === 'modern', report);
 
+		wrapServerContract(server, serverContractFor(deps, isHttp, authConfigured));
 		if (deps.contextFields?.length) {
 			described ??= describeContextFields(deps.contextFields);
 			wrapServerDiscover(server, described);

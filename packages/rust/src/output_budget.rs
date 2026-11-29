@@ -188,6 +188,7 @@ fn ask_failure() -> Box<CommandError> {
             "Send _meta[\"{AFD_OUTPUT_BUDGET_META_KEY}\"] = {{ \"maxBytes\": <positive integer> }}, or leave it out"
         ))
         .with_retryable(false)
+        .with_recovery(crate::errors::Recovery::external())
         .with_details(HashMap::from([
             ("field".to_owned(), json!("outputBudget")),
             ("meta".to_owned(), json!(AFD_OUTPUT_BUDGET_META_KEY)),
@@ -293,6 +294,7 @@ fn over_budget_error(limit: u64, actual: u64, max: u64) -> CommandError {
     )
     .with_suggestion(suggestion)
     .with_retryable(false)
+    .with_recovery(crate::errors::Recovery::external())
     .with_details(HashMap::from([
         ("limitBytes".to_owned(), json!(limit)),
         ("actualBytes".to_owned(), json!(actual)),

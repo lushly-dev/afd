@@ -407,6 +407,10 @@
 			"label": "Bootstrap: `afd-help`, `afd-docs`, `afd-schema`"
 		},
 		{
+			"id": "mcp.contract-advertisement",
+			"label": "Contract advertisement (`_meta[\"dev.afd/contract\"]` = `{ version, profiles }`) on `server/discover` and `initialize` ([`spec/tool-strategies.md`](../spec/tool-strategies.md#contract-advertisement), #1927)"
+		},
+		{
 			"id": "mcp.context-tools",
 			"label": "Context tools: `afd-context-list`, `-enter`, `-exit`"
 		},
@@ -453,6 +457,10 @@
 		{
 			"id": "tooling.mcp-client",
 			"label": "MCP client: call, batch, pipe, stream"
+		},
+		{
+			"id": "tooling.client-contract",
+			"label": "Client reads `_meta[\"dev.afd/contract\"]` leniently (`getServerContract()` / `server_contract`, #1927)"
 		},
 		{
 			"id": "tooling.browser-transport",
@@ -817,6 +825,9 @@
 					"capability": "mcp.bootstrap"
 				},
 				{
+					"capability": "mcp.contract-advertisement"
+				},
+				{
 					"capability": "mcp.context-tools"
 				},
 				{
@@ -834,6 +845,9 @@
 			"rows": [
 				{
 					"capability": "tooling.mcp-client"
+				},
+				{
+					"capability": "tooling.client-contract"
 				},
 				{
 					"capability": "tooling.browser-transport"

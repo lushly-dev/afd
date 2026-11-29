@@ -98,6 +98,7 @@ function invalidAskFailure(): CommandResult {
 		message: 'The output budget ask is not valid',
 		suggestion: `Send _meta["${AFD_OUTPUT_BUDGET_META_KEY}"] = { "maxBytes": <positive integer> }, or leave it out`,
 		retryable: false,
+		recovery: { kind: 'external' },
 		details: { field: 'outputBudget', meta: AFD_OUTPUT_BUDGET_META_KEY },
 	});
 }
@@ -194,6 +195,7 @@ export function checkOutputBudgetResult(
 			message: `The result is ${usedBytes} bytes, over this call's output budget of ${limitBytes} bytes`,
 			suggestion,
 			retryable: false,
+			recovery: { kind: 'external' },
 			details: { limitBytes, actualBytes: usedBytes, maxBytes },
 		});
 	}

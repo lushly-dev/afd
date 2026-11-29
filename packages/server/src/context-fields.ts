@@ -211,6 +211,7 @@ function fieldFailure(
 		code: 'VALIDATION_ERROR',
 		message,
 		suggestion: `Send '${field.name}' in _meta["${field.meta}"] as its schema describes (server/discover lists it under _meta["dev.afd/context-fields"])${field.required ? '; it is required' : ', or leave it out'}`,
+		recovery: { kind: 'external' },
 		details: { field: field.name, meta: field.meta, errors },
 	});
 }

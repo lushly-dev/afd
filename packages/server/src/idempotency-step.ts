@@ -558,6 +558,7 @@ export function unidentifiedCallersError(): CommandError {
 		suggestion:
 			"Nothing ran. Call again without the idempotency key, or the server's operator configures authorization, or declares that the server's context hook identifies every caller (idempotency.callersIdentifiedByHook).",
 		retryable: false,
+		recovery: { kind: 'external' },
 	};
 }
 

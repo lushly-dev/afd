@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from afd.transports.base import HttpStatusError, ToolInfo, TransportError, _TaskSeed
-from afd.transports.sse import SseTransport, _EndOfStreamSignal
+from afd.transports.sse import SseTransport, _EndOfStreamSignal, _extract_handshake_meta
 
 ProtocolMode = Literal["auto", "legacy", "modern"]
 """How the transport negotiates the MCP revision.
@@ -317,8 +317,15 @@ class StreamableHttpTransport(SseTransport):
         url, headers, timeout = self._url, self._headers, self._timeout
 
         self._session_id = None
+        self._handshake_meta = None
         self._clear_http_error()
         open_seq = self._http_auth_seq
+
+        def _capture_meta(item: Any) -> None:
+            if self._handshake_meta is None:
+                found = _extract_handshake_meta(item)
+                if found is not None:
+                    self._handshake_meta = found
 
         async def note_session(response: Any) -> None:
             if not self._allow_redirects and 300 <= response.status_code < 400:
@@ -367,7 +374,7 @@ class StreamableHttpTransport(SseTransport):
             async with http, streamable_http_client(url, http_client=http) as opened:
                 rest: list[Any]
                 read, write, *rest = opened
-                yield (_EndOfStreamSignal(read, stop.set), write, *rest)
+                yield (_EndOfStreamSignal(read, stop.set, on_message=_capture_meta), write, *rest)
 
         # A pinned version skips server/discover (and with it the server's identity),
         # so "modern" negotiates like "auto" and then insists on 2026-07-28.

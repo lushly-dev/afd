@@ -107,6 +107,7 @@ fn disagreement(tool: &str, key: &str) -> CommandError {
     .with_suggestion(format!(
         "Send {key} in _meta or in the meta argument, or the same value in both"
     ))
+    .with_recovery(crate::errors::Recovery::external())
     .with_details(HashMap::from([("meta".to_owned(), json!(key))]))
 }
 

@@ -14,6 +14,7 @@ add_executable(
     context_fields_test.cpp
     context_test.cpp
     contexts_test.cpp
+    contract_advertisement_vectors_test.cpp
     direct_client_test.cpp
     dispatch_vectors_test.cpp
     execution_controls_vectors_test.cpp
@@ -44,6 +45,7 @@ add_executable(
     similarity_test.cpp
     smoke_test.cpp
     stream_test.cpp
+    streaming_vectors_test.cpp
     tool_meta_test.cpp
     vectors_test.cpp
     wire_fixtures_test.cpp)
@@ -77,6 +79,11 @@ target_compile_definitions(afd_tests PRIVATE AFD_VECTORS_DIR="${afd_vectors_dir}
 # The AFD contract version that afd::contract_version must match.
 cmake_path(SET afd_spec_version_file NORMALIZE "${PROJECT_SOURCE_DIR}/../../spec/VERSION")
 target_compile_definitions(afd_tests PRIVATE AFD_SPEC_VERSION_FILE="${afd_spec_version_file}")
+# The contract registry and capabilities manifest checked against afd::cpp_supported_profiles.
+cmake_path(SET afd_spec_registry_file NORMALIZE "${PROJECT_SOURCE_DIR}/../../spec/registry.json")
+target_compile_definitions(afd_tests PRIVATE AFD_SPEC_REGISTRY_FILE="${afd_spec_registry_file}")
+cmake_path(SET afd_spec_cpp_caps_file NORMALIZE "${PROJECT_SOURCE_DIR}/../../spec/capabilities/cpp.json")
+target_compile_definitions(afd_tests PRIVATE AFD_SPEC_CPP_CAPS_FILE="${afd_spec_cpp_caps_file}")
 # The meta-tool definitions the MCP server lists, field for field.
 cmake_path(SET afd_meta_tools_file NORMALIZE "${PROJECT_SOURCE_DIR}/../../spec/meta-tools.json")
 target_compile_definitions(afd_tests PRIVATE AFD_META_TOOLS_FILE="${afd_meta_tools_file}")

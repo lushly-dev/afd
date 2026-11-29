@@ -2,6 +2,7 @@
  * @fileoverview Input validation utilities
  */
 
+import type { Recovery } from '@lushly-dev/afd-core';
 import type { ZodType, z } from 'zod';
 import {
 	type $ZodDefault,
@@ -243,6 +244,49 @@ function isRequiredField(schema: $ZodType): boolean {
 	return true;
 }
 
+function topLevelField(path: string): string | undefined {
+	if (!path || path === '(root)') return undefined;
+	const dot = path.indexOf('.');
+	const bracket = path.indexOf('[');
+	let cut = path.length;
+	if (dot >= 0 && dot < cut) cut = dot;
+	if (bracket >= 0 && bracket < cut) cut = bracket;
+	const segment = path.slice(0, cut);
+	return segment.length > 0 ? segment : undefined;
+}
+
+/**
+ * Structured recovery for a schema input `VALIDATION_ERROR` (`spec/recovery.md`).
+ *
+ * Returns `{ kind: 'external' }` when `unexpectedFields` is non-empty (since `fix-input` cannot
+ * remove keys) or when no top-level field can be named (e.g. root-only error). Otherwise returns
+ * `{ kind: 'fix-input', needs }` with distinct top-level field names in first-seen order.
+ */
+export function validationRecovery(input: {
+	errors?: readonly Pick<ValidationError, 'path' | 'code'>[];
+	missingFields?: readonly string[];
+	unexpectedFields?: readonly string[];
+}): Recovery {
+	if (
+		(input.unexpectedFields && input.unexpectedFields.length > 0) ||
+		input.errors?.some((err) => err.code === 'unrecognized_keys')
+	) {
+		return { kind: 'external' };
+	}
+	const seen = new Set<string>();
+	const needs: string[] = [];
+	const add = (raw: string) => {
+		const field = topLevelField(raw);
+		if (field && !seen.has(field)) {
+			seen.add(field);
+			needs.push(field);
+		}
+	};
+	for (const missing of input.missingFields ?? []) add(missing);
+	for (const err of input.errors ?? []) add(err.path);
+	return needs.length > 0 ? { kind: 'fix-input', needs } : { kind: 'external' };
+}
+
 export class ValidationException extends Error {
 	readonly errors: ValidationError[];
 	readonly code = 'VALIDATION_ERROR';
@@ -256,6 +300,7 @@ export class ValidationException extends Error {
 			code: this.code,
 			message: 'Input validation failed',
 			suggestion: this.message,
+			recovery: validationRecovery({ errors: this.errors }),
 			details: { errors: this.errors },
 		};
 	}

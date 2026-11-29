@@ -105,7 +105,7 @@ inline std::optional<CommandError> approval_key_in_input(const Json& input) {
                                   "client the server names an approver sends it, in _meta, on the "
                                   "retry a person approved.",
                     .retryable = false,
-                    .recovery = std::nullopt,
+                    .recovery = Recovery{.kind = RecoveryKind::external},
                     .details = std::nullopt,
                     .cause = nullptr,
                 };

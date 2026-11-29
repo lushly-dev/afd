@@ -92,6 +92,20 @@ export class ScenarioExecutor {
 		stepId: string,
 		signal: AbortSignal
 	): Promise<ExecutedStepResult> {
+		if (step.actor !== undefined || step.scope !== undefined) {
+			return {
+				stepId,
+				command: step.command,
+				outcome: 'error',
+				durationMs: 0,
+				error: {
+					type: 'command_failed',
+					message:
+						'ScenarioExecutor (subprocess CLI) cannot apply step-level actor or scope overrides; use InProcessExecutor instead',
+				},
+				assertions: [],
+			};
+		}
 		const executeResult = await this.cli.execute(step.command, step.input, { signal });
 
 		if (!executeResult.success) {

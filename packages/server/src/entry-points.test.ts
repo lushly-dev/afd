@@ -376,6 +376,11 @@ const HOST_IMPORTS =
  *   75,819 / 100,044 / 138,033 after, with esbuild 0.28.2; raised to 59,300, 76,100, 100,300 and
  *   138,300. With #3101 merged (`main` at `a19b708e1`) every-export measures 138,314; raised to
  *   138,600.
+ *   Structured recoveries for remaining engine errors (#2612) and contract helpers (#1927), under
+ *   D115: schema `VALIDATION_ERROR`, `OUTPUT_BUDGET_EXCEEDED`, timeout/stream/scope/task-token
+ *   refusals carry structured `recovery` values (`spec/recovery.md`) and `afd-core` exports the
+ *   contract advertisement helpers. Measured on `main` at `ef6d0b0b7` 59,919 / 76,698 / 100,951 /
+ *   139,312 bytes with esbuild 0.28.2; raised to 60,300, 77,100, 101,400 and 139,800.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -388,19 +393,19 @@ const DIRECT_BUDGETS = [
 	{
 		what: 'a host that imports the registry, the journal and defineCommand',
 		imports: HOST_IMPORTS,
-		bytes: 59_300,
+		bytes: 60_300,
 	},
 	{
 		what: 'the same host with the approval middleware',
 		imports: `${HOST_IMPORTS}, createApprovalMiddleware`,
-		bytes: 76_100,
+		bytes: 77_100,
 	},
 	{
 		what: 'a host with the tool surface',
 		imports: `${HOST_IMPORTS}, createDirectToolSurface`,
-		bytes: 100_300,
+		bytes: 101_400,
 	},
-	{ what: 'every export', imports: undefined, bytes: 138_600 },
+	{ what: 'every export', imports: undefined, bytes: 139_800 },
 ];
 
 /** The modules only the tool surface needs. */

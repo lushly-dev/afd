@@ -481,7 +481,8 @@ steps:
         assert mixed.error == (
             "Step 1: Invalid assertion at error.recovery.command: 'contains' is a matcher key but "
             "'matchs' is not. Use only matcher keys (equals, contains, matches, exists, notExists, "
-            "length, includes, gte, lte, between), or nest field assertions in their own object. "
+            "length, minLength, maxLength, includes, containsMatch, containsAll, notContainsMatch, "
+            "every, gte, lte, between), or nest field assertions in their own object. "
             "To compare against a literal object, use { equals: ... }."
         )
         # As in TypeScript, the top of the recovery holds fields, never a matcher.

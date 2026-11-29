@@ -11,7 +11,13 @@
  * locally from what negotiation learned: there is no handshake on the modern protocol.
  */
 
-import type { McpInitializeResult, McpRequest, McpResponse } from '@lushly-dev/afd-core';
+import type {
+	McpInitializeResult,
+	McpRequest,
+	McpResponse,
+	ServerContract,
+	ServerContractProfile,
+} from '@lushly-dev/afd-core';
 import {
 	Client,
 	ProtocolError,
@@ -35,6 +41,32 @@ const NO_SDK_TIMEOUT = 2_147_483_647;
 
 const TASKS_EXTENSION_ID = 'io.modelcontextprotocol/tasks';
 const TASK_SENTINEL = '__afd_mcp_task__';
+const AFD_CONTRACT_META_KEY = 'dev.afd/contract';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Browser-safe parser for `_meta["dev.afd/contract"]` (`spec/tool-strategies.md#contract-advertisement`,
+ * rules 3 and 4). Kept inline so `@lushly-dev/afd-client/streamable-http` adds no runtime dependency
+ * on `@lushly-dev/afd-core`.
+ */
+function parseContractFromMeta(meta: unknown): ServerContract | undefined {
+	if (!isPlainRecord(meta)) return undefined;
+	const raw = meta[AFD_CONTRACT_META_KEY];
+	if (!isPlainRecord(raw)) return undefined;
+	if (typeof raw.version !== 'string' || raw.version.length === 0) return undefined;
+	if (!isPlainRecord(raw.profiles)) return undefined;
+	const entries: Array<[string, ServerContractProfile]> = [];
+	for (const id of Object.keys(raw.profiles).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+		const entry = raw.profiles[id];
+		if (!isPlainRecord(entry)) continue;
+		if (typeof entry.version !== 'string' || entry.version.length === 0) continue;
+		entries.push([id, { version: entry.version }]);
+	}
+	return { version: raw.version, profiles: Object.fromEntries(entries) };
+}
 const PASS_THROUGH_SCHEMA = {
 	'~standard': {
 		version: 1,
@@ -90,6 +122,8 @@ export class StreamableHttpTransport implements Transport {
 	private errorHandler: ((error: Error) => void) | null = null;
 	private closeHandler: (() => void) | null = null;
 	private readonly pendingTasks = new Map<string, Record<string, unknown>>();
+	private handshakeMeta: Record<string, unknown> | undefined;
+	private serverContract: ServerContract | undefined;
 
 	constructor(
 		readonly url: string,
@@ -126,12 +160,45 @@ export class StreamableHttpTransport implements Transport {
 			...(this.options.headers && { requestInit: { headers: this.options.headers } }),
 			...(this.options.fetch && { fetch: this.options.fetch }),
 		});
+		// Capture handshake `_meta` on the wire before the SDK processes it: `@modelcontextprotocol/client`
+		// v2.4.0 discards `InitializeResult._meta` during legacy negotiation (#1927).
+		let capturedHandshakeMeta: Record<string, unknown> | undefined;
+		let sdkOnMessage = transport.onmessage;
+		Object.defineProperty(transport, 'onmessage', {
+			configurable: true,
+			enumerable: true,
+			get: () => sdkOnMessage,
+			set: (handler: typeof sdkOnMessage) => {
+				if (!handler) {
+					sdkOnMessage = handler;
+					return;
+				}
+				sdkOnMessage = (message) => {
+					const msg = message as { result?: Record<string, unknown> };
+					if (
+						!capturedHandshakeMeta &&
+						msg &&
+						typeof msg === 'object' &&
+						'result' in msg &&
+						isPlainRecord(msg.result) &&
+						isPlainRecord(msg.result._meta) &&
+						('supportedVersions' in msg.result ||
+							('protocolVersion' in msg.result && 'serverInfo' in msg.result))
+					) {
+						capturedHandshakeMeta = msg.result._meta;
+					}
+					handler(message);
+				};
+			},
+		});
 		client.onerror = (error) => {
 			if (this.client === client) this.errorHandler?.(error);
 		};
 		client.onclose = () => {
 			if (this.client !== client || !this.connected) return;
 			this.connected = false;
+			this.handshakeMeta = undefined;
+			this.serverContract = undefined;
 			this.closeHandler?.();
 		};
 		this.client = client;
@@ -188,6 +255,13 @@ export class StreamableHttpTransport implements Transport {
 				deliver?.(message);
 			};
 		}
+		const discoverMeta = (
+			client.getDiscoverResult?.() as { _meta?: Record<string, unknown> } | undefined
+		)?._meta;
+		const resolvedHandshakeMeta =
+			capturedHandshakeMeta ?? (isPlainRecord(discoverMeta) ? discoverMeta : undefined);
+		this.handshakeMeta = resolvedHandshakeMeta;
+		this.serverContract = parseContractFromMeta(resolvedHandshakeMeta);
 		this.connected = true;
 	}
 
@@ -196,9 +270,19 @@ export class StreamableHttpTransport implements Transport {
 		const wasConnected = this.connected;
 		this.client = null;
 		this.connected = false;
+		this.handshakeMeta = undefined;
+		this.serverContract = undefined;
 		this.pendingTasks.clear();
 		client?.close().catch(() => {});
 		if (wasConnected) this.closeHandler?.();
+	}
+
+	/**
+	 * The AFD contract advertised by the server in `_meta["dev.afd/contract"]` on
+	 * `server/discover` or `initialize` (`spec/tool-strategies.md#contract-advertisement`, #1927).
+	 */
+	getServerContract(): ServerContract | undefined {
+		return this.connected ? this.serverContract : undefined;
 	}
 
 	/** The negotiated protocol revision, such as `2026-07-28` or `2025-11-25`. */
@@ -309,6 +393,7 @@ export class StreamableHttpTransport implements Transport {
 				version: client.getServerVersion()?.version ?? '',
 			},
 			...(instructions && { instructions }),
+			...(this.handshakeMeta && { _meta: this.handshakeMeta }),
 		};
 	}
 }

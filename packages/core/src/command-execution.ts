@@ -237,6 +237,7 @@ export async function executeBatch(
 		message: `Batch timeout exceeded (${batchOptions.timeout}ms)`,
 		suggestion: 'Increase timeout or reduce the number of batch commands',
 		retryable: true,
+		recovery: { kind: 'external' },
 	};
 	const cancelledError: CommandError = {
 		code: 'COMMAND_CANCELLED',
@@ -391,6 +392,7 @@ function timeoutChunk(timeoutMs: number, chunksEmitted: number, resumeFrom?: num
 			message: `Stream timed out after ${timeoutMs}ms`,
 			suggestion: 'Increase the stream timeout, or request less data, and retry',
 			retryable: true,
+			recovery: { kind: 'external' },
 		},
 		chunksEmitted,
 		true,
@@ -520,6 +522,7 @@ async function* streamResult<TOutput>(
 						: 'Stream execution failed',
 				suggestion: 'Retry the stream; contact support if this persists',
 				retryable: true,
+				recovery: { kind: 'external' },
 			},
 			0,
 			true
@@ -545,16 +548,19 @@ async function* streamResult<TOutput>(
 		return;
 	}
 
-	const items: unknown[] = Array.isArray(result.data) ? result.data : [result.data];
+	const items: unknown[] = Array.isArray(result.data)
+		? result.data
+		: [result.data === undefined ? null : result.data];
 	let chunksEmitted = 0;
 	for (let index = 0; index < items.length; index++) {
 		if (signal?.aborted) {
 			yield stopped('data', chunksEmitted);
 			return;
 		}
+		const payload = items[index] === undefined ? null : items[index];
 		yield {
 			type: 'data',
-			data: items[index] as TOutput,
+			data: payload as TOutput,
 			index,
 			isLast: index === items.length - 1,
 		};

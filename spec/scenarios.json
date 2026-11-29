@@ -1,0 +1,353 @@
+{
+	"description": "Shared vectors for scenario partial list matching (F1) and step-level actor/scope (F10) (spec/scenarios.md, #2096). Loaded by TypeScript and Python.",
+	"matchers": [
+		{
+			"id": "containsMatch-partial-object-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [
+						{ "id": "a", "name": "Alpha", "count": 1, "extra": true },
+						{ "id": "b", "name": "Beta", "count": 5, "extra": false }
+					]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"items": { "containsMatch": { "id": "b", "count": { "gte": 3 } } }
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "containsMatch-partial-object-fail",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "id": "a", "count": 1 }, { "id": "b", "count": 2 }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"items": { "containsMatch": { "id": "b", "count": { "gte": 5 } } }
+				}
+			},
+			"passed": false
+		},
+		{
+			"id": "containsMatch-non-array-fail",
+			"actual": { "success": true, "data": { "items": { "id": "a" } } },
+			"expect": {
+				"success": true,
+				"data": { "items": { "containsMatch": { "id": "a" } } }
+			},
+			"passed": false
+		},
+		{
+			"id": "containsAll-unordered-extra-elements-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"settings": [
+						{ "key": "font", "value": "mono", "source": "default" },
+						{ "key": "theme", "value": "dark", "source": "user" },
+						{ "key": "locale", "value": "en-US", "source": "system" }
+					]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"settings": {
+						"containsAll": [
+							{ "key": "locale", "value": { "contains": "en" } },
+							{ "key": "theme", "value": "dark" }
+						]
+					}
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "containsAll-distinct-elements-fail",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "kind": "warn", "code": "W1" }, { "kind": "info", "code": "I1" }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"items": {
+						"containsAll": [{ "kind": "warn" }, { "kind": "warn" }]
+					}
+				}
+			},
+			"passed": false
+		},
+		{
+			"id": "containsAll-bipartite-assignment-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "a": 1, "b": 2 }, { "a": 1 }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"items": {
+						"containsAll": [{ "a": 1 }, { "a": 1, "b": 2 }]
+					}
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "containsAll-empty-pass",
+			"actual": { "success": true, "data": { "items": [] } },
+			"expect": {
+				"success": true,
+				"data": { "items": { "containsAll": [] } }
+			},
+			"passed": true
+		},
+		{
+			"id": "notContainsMatch-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "id": "1", "deleted": false }, { "id": "2", "deleted": false }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": { "items": { "notContainsMatch": { "deleted": true } } }
+			},
+			"passed": true
+		},
+		{
+			"id": "notContainsMatch-fail",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "id": "1", "deleted": false }, { "id": "2", "deleted": true }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": { "items": { "notContainsMatch": { "deleted": true } } }
+			},
+			"passed": false
+		},
+		{
+			"id": "every-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [
+						{ "id": "1", "status": "active", "score": 10 },
+						{ "id": "2", "status": "active", "score": 25 }
+					]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"items": {
+						"minLength": 1,
+						"every": { "status": "active", "score": { "gte": 10 } }
+					}
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "every-fail",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "status": "active" }, { "status": "archived" }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": { "items": { "every": { "status": "active" } } }
+			},
+			"passed": false
+		},
+		{
+			"id": "every-empty-vacuous-pass",
+			"actual": { "success": true, "data": { "items": [] } },
+			"expect": {
+				"success": true,
+				"data": { "items": { "every": { "status": "active" } } }
+			},
+			"passed": true
+		},
+		{
+			"id": "minLength-maxLength-composed-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"tags": ["alpha", "beta", "gamma"],
+					"label": "hello"
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"tags": {
+						"minLength": 2,
+						"maxLength": 4,
+						"containsMatch": { "matches": "^bet" }
+					},
+					"label": { "minLength": 3, "maxLength": 5 }
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "minLength-fail",
+			"actual": { "success": true, "data": { "items": [1] } },
+			"expect": {
+				"success": true,
+				"data": { "items": { "minLength": 2 } }
+			},
+			"passed": false
+		},
+		{
+			"id": "maxLength-fail",
+			"actual": { "success": true, "data": { "items": [1, 2, 3] } },
+			"expect": {
+				"success": true,
+				"data": { "items": { "maxLength": 2 } }
+			},
+			"passed": false
+		},
+		{
+			"id": "unified-path-bracket-and-dot-pass",
+			"actual": {
+				"success": true,
+				"data": {
+					"items": [{ "name": "first" }, { "name": "second" }],
+					"line-items": [{ "name": "alpha" }, { "name": "beta" }]
+				}
+			},
+			"expect": {
+				"success": true,
+				"data": {
+					"items[0].name": "first",
+					"items.1.name": "second",
+					"line-items[0].name": "alpha",
+					"line-items.1.name": "beta"
+				}
+			},
+			"passed": true
+		},
+		{
+			"id": "unicode-codepoint-length-pass",
+			"actual": {
+				"success": true,
+				"data": { "glyph": "🌱" }
+			},
+			"expect": {
+				"success": true,
+				"data": { "glyph": { "minLength": 1, "maxLength": 1, "length": 1 } }
+			},
+			"passed": true
+		}
+	],
+	"invalidMatchers": [
+		{
+			"id": "containsAll-not-array",
+			"expect": {
+				"success": true,
+				"data": { "items": { "containsAll": { "id": "1" } } }
+			}
+		},
+		{
+			"id": "minLength-negative",
+			"expect": {
+				"success": true,
+				"data": { "items": { "minLength": -1 } }
+			}
+		},
+		{
+			"id": "maxLength-boolean",
+			"expect": {
+				"success": true,
+				"data": { "items": { "maxLength": true } }
+			}
+		},
+		{
+			"id": "minLength-float",
+			"expect": {
+				"success": true,
+				"data": { "items": { "minLength": 1.5 } }
+			}
+		},
+		{
+			"id": "nested-invalid-matcher-in-containsMatch",
+			"expect": {
+				"success": true,
+				"data": {
+					"items": {
+						"containsMatch": { "id": { "gte": "not-a-number" } }
+					}
+				}
+			}
+		},
+		{
+			"id": "mixed-matcher-and-field-in-containsAll",
+			"expect": {
+				"success": true,
+				"data": {
+					"items": {
+						"containsAll": [{ "contains": "a", "bogus": 1 }]
+					}
+				}
+			}
+		}
+	],
+	"invalidSteps": [
+		{
+			"id": "invalid-actor-kind-string",
+			"yaml": "name: bad\ndescription: bad\njob: bad-actor\nsteps:\n  - command: ping\n    actor: robot\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-actor-object-unknown-key",
+			"yaml": "name: bad\ndescription: bad\njob: bad-actor\nsteps:\n  - command: ping\n    actor: { kind: human, role: admin }\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-actor-object-missing-kind",
+			"yaml": "name: bad\ndescription: bad\njob: bad-actor\nsteps:\n  - command: ping\n    actor: { id: u1 }\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-actor-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-actor\nsteps:\n  - command: ping\n    actor: null\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-actor-id-null",
+			"yaml": "name: bad\ndescription: bad\njob: bad-actor\nsteps:\n  - command: ping\n    actor: { kind: human, id: null }\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-scope-empty-string",
+			"yaml": "name: bad\ndescription: bad\njob: bad-scope\nsteps:\n  - command: ping\n    scope: \"   \"\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-scope-array",
+			"yaml": "name: bad\ndescription: bad\njob: bad-scope\nsteps:\n  - command: ping\n    scope: [a, b]\n    expect: { success: true }\n"
+		},
+		{
+			"id": "invalid-scope-number",
+			"yaml": "name: bad\ndescription: bad\njob: bad-scope\nsteps:\n  - command: ping\n    scope: 42\n    expect: { success: true }\n"
+		}
+	],
+	"stepContext": {
+		"yaml": "name: step-actor-and-scope\ndescription: Verify step-level actor and scope override, isolation, references, and recovery inheritance\njob: step-actor-scope\nsteps:\n  - command: echo-context\n    expect:\n      success: true\n      data:\n        actor: { kind: test }\n        scope: { notExists: true }\n  - command: echo-context\n    actor: human\n    scope: workspace:personal\n    expect:\n      success: true\n      data:\n        actor: { kind: human }\n        scope: workspace:personal\n  - command: echo-context\n    actor:\n      kind: agent\n      id: agent-1\n      label: Planner\n      onBehalfOf: user-alice\n    scope:\n      workspace: team-a\n      inheritedFrom: \"${{ steps[1].data.scope }}\"\n    expect:\n      success: true\n      data:\n        actor: { kind: agent, id: agent-1, label: Planner, onBehalfOf: user-alice }\n        scope: { workspace: team-a, inheritedFrom: workspace:personal }\n  - command: echo-context\n    expect:\n      success: true\n      data:\n        actor: { kind: test }\n        scope: { notExists: true }\n  - command: gated-action\n    actor: { kind: service, id: svc-1 }\n    scope: { workspace: prod }\n    expect:\n      success: false\n      error: { code: NEEDS_PREP }\n    follow:\n      expect:\n        success: true\n        data:\n          actor: { kind: service, id: svc-1 }\n          scope: { workspace: prod }\n      retry:\n        success: true\n        data:\n          actor: { kind: service, id: svc-1 }\n          scope: { workspace: prod }\n"
+	}
+}

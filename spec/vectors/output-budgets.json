@@ -412,6 +412,9 @@
 					"message": "The result is 65 bytes, over this call's output budget of 64 bytes",
 					"suggestion": "Narrow the request (fewer results, a smaller window or a filter), or ask for up to 128 bytes with _meta[\"dev.afd/outputBudget\"] = { \"maxBytes\": 128 }.",
 					"retryable": false,
+					"recovery": {
+						"kind": "external"
+					},
 					"details": {
 						"limitBytes": 64,
 						"actualBytes": 65,
@@ -474,6 +477,9 @@
 					"message": "The result is 129 bytes, over this call's output budget of 128 bytes",
 					"suggestion": "Narrow the request (fewer results, a smaller window or a filter); 128 bytes is this command's largest output budget.",
 					"retryable": false,
+					"recovery": {
+						"kind": "external"
+					},
 					"details": {
 						"limitBytes": 128,
 						"actualBytes": 129,
@@ -506,6 +512,9 @@
 					"message": "The result is 40 bytes, over this call's output budget of 32 bytes",
 					"suggestion": "Narrow the request (fewer results, a smaller window or a filter), or ask for up to 128 bytes with _meta[\"dev.afd/outputBudget\"] = { \"maxBytes\": 128 }.",
 					"retryable": false,
+					"recovery": {
+						"kind": "external"
+					},
 					"details": {
 						"limitBytes": 32,
 						"actualBytes": 40,
@@ -769,6 +778,9 @@
 						"message": "The result is 150 bytes, over this call's output budget of 96 bytes",
 						"suggestion": "Narrow the request (fewer results, a smaller window or a filter), or ask for up to 200 bytes with _meta[\"dev.afd/outputBudget\"] = { \"maxBytes\": 200 }.",
 						"retryable": false,
+						"recovery": {
+							"kind": "external"
+						},
 						"details": {
 							"limitBytes": 96,
 							"actualBytes": 150,

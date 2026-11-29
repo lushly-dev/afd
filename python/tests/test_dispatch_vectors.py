@@ -60,7 +60,12 @@ def _pydantic_schema_for(schema: dict[str, Any]) -> Any:
     return Any
 
 
-def _build_server(case: dict[str, Any], hooks: list[str]):
+def _build_server(
+    case: dict[str, Any],
+    hooks: list[str],
+    on_command_calls: list[tuple[str, Any, Any]],
+    on_error_calls: list[Exception],
+):
     middleware = []
     if case.get("middleware") == "throw":
 
@@ -103,6 +108,14 @@ def _build_server(case: dict[str, Any], hooks: list[str]):
         else None
     )
 
+    def on_command(name: str, raw_input: Any, result: Any) -> None:
+        on_command_calls.append((name, raw_input, result))
+        if case.get("onCommandThrows"):
+            raise RuntimeError("onCommand observer boom")
+
+    def on_error(exc: Exception) -> None:
+        on_error_calls.append(exc)
+
     server = create_server(
         "dispatch-vectors",
         contexts=[ContextConfig(name=name) for name in VECTORS["setup"]["contexts"]],
@@ -110,6 +123,8 @@ def _build_server(case: dict[str, Any], hooks: list[str]):
         middleware=middleware,
         confirmations="enforce" if case["surface"] == "mcp" else "off",
         dev_mode=case.get("devMode", False),
+        on_command=on_command,
+        on_error=on_error,
     )
 
     for cmd in VECTORS["setup"]["commands"]:
@@ -139,8 +154,8 @@ def _build_server(case: dict[str, Any], hooks: list[str]):
     return server
 
 
-def test_python_gaps_are_documented():
-    assert "hooks" in GAPS
+def test_python_has_no_dispatch_gaps():
+    assert GAPS == {}
 
 
 async def _run_registry(server: Any, name: str, input: Any, context: CommandContext) -> Any:
@@ -155,7 +170,7 @@ async def test_registry_surface_registers_the_context_commands_as_plain_commands
     # afd-context-list is callable there and afd-help is not (afd-discover is a meta-tool, which
     # this surface does not route).
     assert VECTORS["setup"]["contextCommands"] == "plain"
-    server = _build_server({"surface": "registry"}, [])
+    server = _build_server({"surface": "registry"}, [], [], [])
     names = {command.name for command in server.list_commands(include_bootstrap=True)}
     assert {"afd-context-list", "afd-context-enter", "afd-context-exit"} <= names
     assert names.isdisjoint({"afd-help", "afd-docs", "afd-schema", "afd-discover"})
@@ -180,7 +195,9 @@ async def test_dispatch_vector(case: dict[str, Any]):
         pytest.skip(f"dispatch {gap}: documented Python gap, {GAPS[gap]}")
 
     hooks: list[str] = []
-    server = _build_server(case, hooks)
+    on_command_calls: list[tuple[str, Any, Any]] = []
+    on_error_calls: list[Exception] = []
+    server = _build_server(case, hooks, on_command_calls, on_error_calls)
     call = case["call"]
 
     if case["surface"] == "mcp":
@@ -220,6 +237,23 @@ async def test_dispatch_vector(case: dict[str, Any]):
     if "data" in expected:
         assert result.data == expected["data"]
     assert hooks == expected["hooks"]
+
+    if "onCommand" in expected:
+        if expected["onCommand"]:
+            assert len(on_command_calls) == 1
+            seen_name, seen_input, seen_result = on_command_calls[0]
+            assert seen_name == call["command"]
+            assert seen_result == result
+            if expected.get("onCommandSeesRawInput"):
+                assert seen_input == call["input"]
+        else:
+            assert on_command_calls == []
+
+    if "onError" in expected:
+        if expected["onError"]:
+            assert len(on_error_calls) == 1
+        else:
+            assert on_error_calls == []
 
     if "stamped" in expected:
         meta = wire.get("metadata", {})

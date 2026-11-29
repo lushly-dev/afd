@@ -159,9 +159,11 @@ export async function validateScenario(
 			}
 		}
 
-		// Check for invalid step references across input, expect and follow blocks
+		// Check for invalid step references across input, actor, scope, expect and follow blocks
 		const serialized = JSON.stringify([
 			step.input,
+			step.actor,
+			step.scope,
 			step.expect,
 			step.follow?.input,
 			step.follow?.expect,

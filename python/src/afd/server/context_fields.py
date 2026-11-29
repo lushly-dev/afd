@@ -32,7 +32,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,6 +41,7 @@ from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
 from afd.core.result import CommandResult, error
+from afd.core.single_executor import report_error_sync
 
 __all__ = [
     "AFD_CONTEXT_FIELDS_META_KEY",
@@ -301,6 +302,7 @@ def apply_context_fields(
     command_name: str | None = None,
     *,
     dev_mode: bool = False,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> CommandResult[Any] | None:
     """Validate a call's declared fields on ``context``.
 
@@ -352,6 +354,7 @@ def apply_context_fields(
             # A validator that raises something other than ValueError or AssertionError. Its
             # text reaches the caller only in dev mode; the log always has it (#2141).
             logger.error("Validating context field '%s' raised", declared.name, exc_info=exc)
+            report_error_sync(on_error, exc)
             message = (str(exc) or type(exc).__name__) if dev_mode else _VALIDATOR_RAISED
             return _field_failure(
                 declared,
@@ -372,6 +375,8 @@ def apply_context_fields(
 def _field_failure(
     declared: ContextField, message: str, errors: list[dict[str, Any]]
 ) -> CommandResult[Any]:
+    from afd.core.errors import Recovery
+
     tail = "; it is required" if declared.required else ", or leave it out"
     return error(
         "VALIDATION_ERROR",
@@ -380,5 +385,6 @@ def _field_failure(
             f"Send '{declared.name}' in _meta[\"{declared.meta}\"] as its schema describes "
             f'(server/discover lists it under _meta["dev.afd/context-fields"]){tail}'
         ),
+        recovery=Recovery(kind="external"),
         details={"field": declared.name, "meta": declared.meta, "errors": errors},
     )

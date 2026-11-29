@@ -69,7 +69,11 @@ import {
 } from './output-budget.js';
 import type { ZodCommandDefinition } from './schema.js';
 import type { EnhancedValidationResult } from './validation.js';
-import { formatEnhancedValidationError, validateInputEnhanced } from './validation.js';
+import {
+	formatEnhancedValidationError,
+	validateInputEnhanced,
+	validationRecovery,
+} from './validation.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -297,6 +301,11 @@ export function createExecutionEngine(deps: ExecutionDeps) {
 					missingFields: validation.missingFields,
 					truncated: validation.truncated,
 					limit: validation.limit,
+				}),
+				recovery: validationRecovery({
+					errors: validation.errors,
+					missingFields: validation.missingFields,
+					unexpectedFields: validation.unexpectedFields,
 				}),
 				details: {
 					errors: validation.errors,

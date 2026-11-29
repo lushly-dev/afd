@@ -13,6 +13,7 @@ import {
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import {
 	ConformanceRunner,
+	HANDSHAKE_META,
 	selectCases,
 	TOOL_LIST,
 	toolListView,
@@ -342,6 +343,8 @@ const PASS_THROUGH_SCHEMA = {
 
 interface Session {
 	client: Client;
+	/** The `_meta` object captured from `server/discover` (modern) or `initialize` (legacy). */
+	handshakeMeta?: Record<string, unknown>;
 	interceptedTasks: Map<string, Record<string, unknown>>;
 	/** When each intercepted task answer arrived (`performance.now()`), by the same token. */
 	taskAnsweredAt: Map<string, number>;
@@ -394,6 +397,37 @@ async function connect(
 			};
 		});
 	}
+	let handshakeMeta: Record<string, unknown> | undefined;
+	let sdkOnMessage = transport.onmessage;
+	Object.defineProperty(transport, 'onmessage', {
+		configurable: true,
+		enumerable: true,
+		get: () => sdkOnMessage,
+		set: (handler: typeof sdkOnMessage) => {
+			if (!handler) {
+				sdkOnMessage = handler;
+				return;
+			}
+			sdkOnMessage = (message) => {
+				const msg = message as { result?: Record<string, unknown> };
+				if (
+					!handshakeMeta &&
+					msg &&
+					typeof msg === 'object' &&
+					'result' in msg &&
+					msg.result &&
+					typeof msg.result === 'object' &&
+					msg.result._meta &&
+					typeof msg.result._meta === 'object' &&
+					('supportedVersions' in msg.result ||
+						('protocolVersion' in msg.result && 'serverInfo' in msg.result))
+				) {
+					handshakeMeta = msg.result._meta as Record<string, unknown>;
+				}
+				handler(message);
+			};
+		},
+	});
 	try {
 		await client.connect(transport);
 	} catch (error) {
@@ -445,11 +479,18 @@ async function connect(
 			deliver?.(message);
 		};
 	}
+	const discoverMeta = (
+		client.getDiscoverResult?.() as { _meta?: Record<string, unknown> } | undefined
+	)?._meta;
+	if (!handshakeMeta && discoverMeta && typeof discoverMeta === 'object') {
+		handshakeMeta = discoverMeta;
+	}
 	console.log(
 		`Connected: ${client.getProtocolEra()} era, protocol ${client.getNegotiatedProtocolVersion()}.`
 	);
 	return {
 		client,
+		handshakeMeta,
 		interceptedTasks,
 		taskAnsweredAt,
 		taskGets,
@@ -468,6 +509,14 @@ function toolCaller(
 ) {
 	const { client, interceptedTasks, taskAnsweredAt, taskGets, taskFirstGets } = session;
 	return async (name: string, args: unknown, meta?: Record<string, unknown>) => {
+		if (name === HANDSHAKE_META) {
+			return {
+				success: true,
+				data: {
+					contract: session.handshakeMeta?.['dev.afd/contract'] ?? null,
+				},
+			};
+		}
 		if (name === TOOL_LIST) {
 			console.log('Listing tools');
 			const listed = await client.listTools();

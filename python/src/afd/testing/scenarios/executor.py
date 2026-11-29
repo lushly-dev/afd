@@ -32,6 +32,7 @@ from afd.testing.scenarios.types import (
     ScenarioOutcome,
     ScenarioResult,
     Step,
+    StepActor,
     StepError,
     StepOutcome,
     StepResult,
@@ -249,28 +250,42 @@ class InProcessExecutor:
                     self._on_step_complete(step, dry_run_result)
                 continue
 
-            # Resolve step references in input
-            resolved_input = resolve_step_references(step.input, step_outputs)
-
-            # Execute the step
-            step_result = await self._execute_step(
-                Step(
+            # Resolve step references in input, actor, and scope
+            try:
+                resolved_input = resolve_step_references(step.input, step_outputs)
+                resolved_actor = _resolve_step_actor(step.actor, step_outputs)
+                resolved_scope = _resolve_step_scope(step.scope, step_outputs)
+            except ValueError as exc:
+                step_result = StepResult(
+                    step_id=f"step-{step_num}",
                     command=step.command,
-                    expect=step.expect,
-                    input=resolved_input,
-                    description=step.description,
-                    continue_on_failure=step.continue_on_failure,
-                    follow=(
-                        dataclasses.replace(
-                            step.follow,
-                            input=resolve_step_references(step.follow.input, step_outputs),
-                        )
-                        if step.follow is not None and step.follow.input is not None
-                        else step.follow
+                    outcome="error",
+                    duration_ms=0,
+                    assertions=[],
+                    error=create_step_error("command_failed", str(exc), cause=exc),
+                )
+            else:
+                # Execute the step
+                step_result = await self._execute_step(
+                    Step(
+                        command=step.command,
+                        expect=step.expect,
+                        input=resolved_input,
+                        description=step.description,
+                        continue_on_failure=step.continue_on_failure,
+                        follow=(
+                            dataclasses.replace(
+                                step.follow,
+                                input=resolve_step_references(step.follow.input, step_outputs),
+                            )
+                            if step.follow is not None and step.follow.input is not None
+                            else step.follow
+                        ),
+                        actor=resolved_actor,
+                        scope=resolved_scope,
                     ),
-                ),
-                step_num,
-            )
+                    step_num,
+                )
             step_results.append(step_result)
             step_outputs.append(
                 step_result.command_result
@@ -314,14 +329,23 @@ class InProcessExecutor:
 
         return result
 
-    def _step_context(self, step_id: str) -> CommandContext:
-        """A fresh context for one step: the configured context, with a ``test`` actor by default."""
+    def _step_context(self, step_id: str, step: Step) -> CommandContext:
+        """A fresh context for one step: the configured context, overridden by step actor/scope."""
         base = self._context or CommandContext()
+        extra = dict(base.extra)
+        if step.scope is not None:
+            extra["scope"] = (
+                copy.deepcopy(step.scope) if isinstance(step.scope, dict) else step.scope
+            )
+        elif isinstance(extra.get("scope"), dict):
+            extra["scope"] = copy.deepcopy(extra["scope"])
+        raw_actor = step.actor if step.actor is not None else (base.actor or _TEST_ACTOR)
+        actor = Actor(kind=raw_actor) if isinstance(raw_actor, str) else copy.copy(raw_actor)
         return dataclasses.replace(
             base,
             trace_id=base.trace_id or step_id,
-            extra=dict(base.extra),
-            actor=copy.copy(base.actor or _TEST_ACTOR),
+            extra=extra,
+            actor=actor,
         )
 
     async def _execute_step(self, step: Step, step_num: int) -> StepResult:
@@ -341,7 +365,7 @@ class InProcessExecutor:
         try:
             if self._pass_context:
                 command_result = await self._handler(
-                    step.command, step.input, context=self._step_context(step_id)
+                    step.command, step.input, context=self._step_context(step_id, step)
                 )
             else:
                 command_result = await self._handler(step.command, step.input)
@@ -494,11 +518,19 @@ async def follow_recovery(
                 command=recovery["command"],
                 input={**recovery_input, **supplied},
                 expect=follow.expect or _SUCCEEDS,
+                actor=step.actor,
+                scope=step.scope,
             )
         )
         if then_retry:
             calls.append(
-                Step(command=step.command, input=step.input, expect=follow.retry or _SUCCEEDS)
+                Step(
+                    command=step.command,
+                    input=step.input,
+                    expect=follow.retry or _SUCCEEDS,
+                    actor=step.actor,
+                    scope=step.scope,
+                )
             )
     elif kind == "fix-input":
         calls.append(
@@ -506,11 +538,19 @@ async def follow_recovery(
                 command=step.command,
                 input={**(step.input or {}), **recovery_input, **supplied},
                 expect=follow.expect or _SUCCEEDS,
+                actor=step.actor,
+                scope=step.scope,
             )
         )
     else:
         calls.append(
-            Step(command=step.command, input=step.input, expect=follow.expect or _SUCCEEDS)
+            Step(
+                command=step.command,
+                input=step.input,
+                expect=follow.expect or _SUCCEEDS,
+                actor=step.actor,
+                scope=step.scope,
+            )
         )
 
     made: list[StepResult] = []
@@ -533,6 +573,54 @@ async def follow_recovery(
 
 _EXACT_REF_PATTERN = re.compile(r"^\$\{\{\s*steps\[(\d+)\]\.(.+?)\s*\}\}$")
 _EMBEDDED_REF_PATTERN = re.compile(r"\$\{\{\s*steps\[(\d+)\]\.(.+?)\s*\}\}")
+
+
+def _resolve_step_actor(
+    actor: StepActor | None,
+    step_outputs: list[dict[str, Any]],
+) -> Actor | None:
+    """Normalize a step's actor and resolve ``${{ steps[...] }}`` references in its string fields."""
+    if actor is None:
+        return None
+    if isinstance(actor, str):
+        return Actor(kind=actor)
+
+    def _resolve_opt(field_name: str, field_val: str | None) -> str | None:
+        if field_val is None:
+            return None
+        resolved = _resolve_string_references(field_val, step_outputs)
+        if not isinstance(resolved, str):
+            raise ValueError(
+                f"Resolved step actor.{field_name} must be a string (got {type(resolved).__name__})"
+            )
+        return resolved
+
+    return Actor(
+        kind=actor.kind,
+        id=_resolve_opt("id", actor.id),
+        label=_resolve_opt("label", actor.label),
+        on_behalf_of=_resolve_opt("onBehalfOf", actor.on_behalf_of),
+    )
+
+
+def _resolve_step_scope(
+    scope: Any,
+    step_outputs: list[dict[str, Any]],
+) -> Any:
+    """Resolve ``${{ steps[...] }}`` references in a step's scope and validate the result."""
+    if scope is None:
+        return None
+    resolved = _resolve_value(scope, step_outputs)
+    if isinstance(resolved, str):
+        if not resolved.strip():
+            raise ValueError("Resolved step scope must be a non-empty string or plain object")
+        return resolved
+    if isinstance(resolved, dict):
+        return resolved
+    raise ValueError(
+        f"Resolved step scope must be a non-empty string or plain object "
+        f"(got {type(resolved).__name__})"
+    )
 
 
 def resolve_step_references(
@@ -648,12 +736,15 @@ def validate_scenario(
                 f"Step {step_num} 'follow' needs a refusal to follow: set 'expect.success' to false"
             )
 
-        # Check for forward references, in the input and in what a follow supplies
+        # Check for forward references, in input, actor, scope, and follow.input
         follow_input = step.follow.input if step.follow is not None else None
-        if step.input or follow_input:
+        if step.input or step.actor is not None or step.scope is not None or follow_input:
             import json
 
-            input_str = json.dumps([step.input, follow_input])
+            actor_data = (
+                dataclasses.asdict(step.actor) if isinstance(step.actor, Actor) else step.actor
+            )
+            input_str = json.dumps([step.input, actor_data, step.scope, follow_input])
             refs = re.findall(r"\$\{\{\s*steps\[(\d+)\]", input_str)
             for ref_idx_str in refs:
                 ref_index = int(ref_idx_str)

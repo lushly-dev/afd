@@ -332,7 +332,8 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
             (batch_options.timeout ? detail::format_number(*batch_options.timeout) : "undefined") +
             "ms)",
         {.suggestion = "Increase timeout or reduce the number of batch commands",
-         .retryable = true});
+         .retryable = true,
+         .recovery = Recovery{.kind = RecoveryKind::external}});
     const CommandError skipped_error =
         create_error(error_codes::COMMAND_SKIPPED,
                      "Command skipped because batch execution stopped after a failure",

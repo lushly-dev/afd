@@ -210,6 +210,7 @@ pub async fn execute_pipeline_with_cancellation(
             "Increase timeoutMs or reduce the number of pipeline steps",
             true,
         )
+        .with_recovery(crate::errors::Recovery::external())
     };
 
     let mut pipeline_context = PipelineContext::new(request.input.clone());

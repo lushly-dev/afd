@@ -184,6 +184,8 @@ def approval_key_in_input(input: Any) -> CommandError | None:
                 continue
             seen.add(marker)
             if AFD_APPROVAL_META_KEY in value:
+                from afd.core.errors import Recovery
+
                 return CommandError(
                     code=ErrorCodes.VALIDATION_ERROR,
                     message=f'Input may not hold the key "{AFD_APPROVAL_META_KEY}"',
@@ -193,6 +195,7 @@ def approval_key_in_input(input: Any) -> CommandError | None:
                         "_meta, on the retry a person approved."
                     ),
                     retryable=False,
+                    recovery=Recovery(kind="external"),
                 )
             for item in value.values():
                 pending.append(item)

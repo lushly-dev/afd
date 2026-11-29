@@ -237,8 +237,28 @@ def _evaluate_matcher_assertions(
     if "length" in matcher:
         results.append(_evaluate_assertion(path, actual, matcher["length"], "length"))
 
+    if "minLength" in matcher:
+        results.append(_evaluate_assertion(path, actual, matcher["minLength"], "minLength"))
+
+    if "maxLength" in matcher:
+        results.append(_evaluate_assertion(path, actual, matcher["maxLength"], "maxLength"))
+
     if "includes" in matcher:
         results.append(_evaluate_assertion(path, actual, matcher["includes"], "includes"))
+
+    if "containsMatch" in matcher:
+        results.append(_evaluate_assertion(path, actual, matcher["containsMatch"], "containsMatch"))
+
+    if "containsAll" in matcher:
+        results.append(_evaluate_assertion(path, actual, matcher["containsAll"], "containsAll"))
+
+    if "notContainsMatch" in matcher:
+        results.append(
+            _evaluate_assertion(path, actual, matcher["notContainsMatch"], "notContainsMatch")
+        )
+
+    if "every" in matcher:
+        results.append(_evaluate_assertion(path, actual, matcher["every"], "every"))
 
     if "gte" in matcher:
         results.append(_evaluate_assertion(path, actual, matcher["gte"], "gte"))
@@ -332,9 +352,39 @@ def _run_matcher(actual: Any, expected: Any, matcher: str) -> bool:
             return len(actual) == expected
         return False
 
+    elif matcher == "minLength":
+        if isinstance(actual, (list, str)):
+            return len(actual) >= expected
+        return False
+
+    elif matcher == "maxLength":
+        if isinstance(actual, (list, str)):
+            return len(actual) <= expected
+        return False
+
     elif matcher == "includes":
         if isinstance(actual, list):
             return any(_deep_equal(item, expected) for item in actual)
+        return False
+
+    elif matcher == "containsMatch":
+        if isinstance(actual, list):
+            return any(_matches_sub_expectation(item, expected) for item in actual)
+        return False
+
+    elif matcher == "containsAll":
+        if isinstance(actual, list) and isinstance(expected, list):
+            return _matches_all_distinct(actual, expected)
+        return False
+
+    elif matcher == "notContainsMatch":
+        if isinstance(actual, list):
+            return all(not _matches_sub_expectation(item, expected) for item in actual)
+        return False
+
+    elif matcher == "every":
+        if isinstance(actual, list):
+            return all(_matches_sub_expectation(item, expected) for item in actual)
         return False
 
     elif matcher == "gte":
@@ -385,8 +435,24 @@ def describe_assertion(path: str, actual: Any, expected: Any, matcher: str, pass
     elif matcher == "length":
         actual_len = len(actual) if isinstance(actual, (list, str)) else type(actual).__name__
         return f"{status} {path}.length equals {expected} (got {actual_len})"
+    elif matcher == "minLength":
+        actual_len = len(actual) if isinstance(actual, (list, str)) else type(actual).__name__
+        return f"{status} {path}.length >= {expected} (got {actual_len})"
+    elif matcher == "maxLength":
+        actual_len = len(actual) if isinstance(actual, (list, str)) else type(actual).__name__
+        return f"{status} {path}.length <= {expected} (got {actual_len})"
     elif matcher == "includes":
         return f"{status} {path} includes {expected_str} (got {actual_str})"
+    elif matcher == "containsMatch":
+        return f"{status} {path} contains element matching {expected_str} (got {actual_str})"
+    elif matcher == "containsAll":
+        return (
+            f"{status} {path} contains distinct elements matching {expected_str} (got {actual_str})"
+        )
+    elif matcher == "notContainsMatch":
+        return f"{status} {path} contains no element matching {expected_str} (got {actual_str})"
+    elif matcher == "every":
+        return f"{status} every element of {path} matches {expected_str} (got {actual_str})"
     elif matcher == "gte":
         return f"{status} {path} >= {expected} (got {actual_str})"
     elif matcher == "lte":
@@ -404,15 +470,49 @@ def describe_assertion(path: str, actual: Any, expected: Any, matcher: str, pass
 # ============================================================================
 
 
+def _matches_sub_expectation(actual_item: Any, sub_expected: Any) -> bool:
+    """Whether one array element satisfies a recursive sub-expectation."""
+    return all(result.passed for result in _evaluate_value("$", actual_item, sub_expected))
+
+
+def _matches_all_distinct(actual: list[Any], expected: list[Any]) -> bool:
+    """Whether ``actual`` contains distinct elements matching each sub-expectation in ``expected``
+    (order-independent maximum bipartite matching)."""
+    if len(expected) == 0:
+        return True
+    if len(actual) < len(expected):
+        return False
+
+    adjacency: list[list[int]] = []
+    for sub_expected in expected:
+        candidates = [
+            idx for idx, item in enumerate(actual) if _matches_sub_expectation(item, sub_expected)
+        ]
+        if not candidates:
+            return False
+        adjacency.append(candidates)
+
+    matched_item_to_req: dict[int, int] = {}
+
+    def try_assign(req_idx: int, visited: set[int]) -> bool:
+        for item_idx in adjacency[req_idx]:
+            if item_idx in visited:
+                continue
+            visited.add(item_idx)
+            owner = matched_item_to_req.get(item_idx)
+            if owner is None or try_assign(owner, visited):
+                matched_item_to_req[item_idx] = req_idx
+                return True
+        return False
+
+    return all(try_assign(req_idx, set()) for req_idx in range(len(expected)))
+
+
 def get_value_at_path(obj: Any, path: str) -> Any:
     """Get a value at a dot-notation path.
 
-    Supports array index syntax like 'items[0]'.
-
-    Note: This is a Python enhancement over the TS evaluator which does NOT
-    support array indexing. The TS executor has array index support only in
-    its private getValueAtPath. Assertions using array paths will work in
-    Python but not in TS.
+    Supports both bracket array index syntax (``items[0].name``) and numeric
+    dot segments (``items.0.name``), matching TypeScript's ``getValueAtPath``.
     """
     if obj is None:
         return None
@@ -423,14 +523,29 @@ def get_value_at_path(obj: Any, path: str) -> Any:
     for part in parts:
         if current is None:
             return None
+        if isinstance(current, list):
+            if re.fullmatch(r"\d+", part):
+                index = int(part)
+                if index < len(current):
+                    current = current[index]
+                    continue
+            bracket_only = re.match(r"^\[(\d+)\]$", part)
+            if bracket_only:
+                index = int(bracket_only.group(1))
+                if index < len(current):
+                    current = current[index]
+                    continue
+            return None
         if not isinstance(current, dict):
             return None
 
-        # Handle array index access like "items[0]"
-        array_match = re.match(r"^(\w+)\[(\d+)\]$", part)
+        # Handle array index access like "items[0]" or "line-items[0]"
+        array_match = re.match(r"^([^[\]]*)\[(\d+)\]$", part)
         if array_match:
             prop_name = array_match.group(1)
             index = int(array_match.group(2))
+            if not prop_name:
+                return None
             current = current.get(prop_name)
             if isinstance(current, list) and index < len(current):
                 current = current[index]

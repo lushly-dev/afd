@@ -16,6 +16,7 @@ import type {
 	PipelineRequest,
 	PipelineResult,
 	PipelineStep,
+	ServerContract,
 	StreamCallbacks,
 	StreamChunk,
 	StreamOptions,
@@ -28,6 +29,7 @@ import {
 	isDataChunk,
 	isErrorChunk,
 	isProgressChunk,
+	parseServerContract,
 	success,
 } from '@lushly-dev/afd-core';
 import { InsufficientScopeError, SdkHttpError } from '@modelcontextprotocol/client';
@@ -151,6 +153,7 @@ export class McpClient extends McpClientEventEmitter {
 	private state: ConnectionState = 'disconnected';
 	private serverInfo: McpInitializeResult['serverInfo'] | null = null;
 	private capabilities: McpInitializeResult['capabilities'] | null = null;
+	private serverContract: ServerContract | undefined = undefined;
 	private tools: McpTool[] = [];
 	private connectedAt: Date | null = null;
 	private reconnectAttempts = 0;
@@ -265,8 +268,19 @@ export class McpClient extends McpClientEventEmitter {
 
 		this.serverInfo = null;
 		this.capabilities = null;
+		this.serverContract = undefined;
 		this.connectedAt = null;
 		this.tools = [];
+	}
+
+	/**
+	 * The AFD contract advertised by the connected server in `_meta["dev.afd/contract"]` on
+	 * `server/discover` or `initialize` (`spec/tool-strategies.md#contract-advertisement`, #1927).
+	 * Returns `undefined` when disconnected, when the server omitted the key, or when the
+	 * advertisement was malformed.
+	 */
+	getServerContract(): ServerContract | undefined {
+		return this.state === 'connected' ? this.serverContract : undefined;
 	}
 
 	/**
@@ -1057,6 +1071,7 @@ export class McpClient extends McpClientEventEmitter {
 
 			this.serverInfo = initResult.serverInfo;
 			this.capabilities = initResult.capabilities;
+			this.serverContract = parseServerContract(initResult._meta);
 			this.connectedAt = new Date();
 			this.tools = [];
 			try {
@@ -1151,6 +1166,7 @@ export class McpClient extends McpClientEventEmitter {
 	private handleClose(generation: number, transport: Transport): void {
 		if (generation !== this.connectionGeneration || transport !== this.transport) return;
 
+		this.serverContract = undefined;
 		if (!this.intentionalDisconnect && this.state === 'connected' && this.config.autoReconnect) {
 			void this.attemptReconnect(generation);
 		} else {

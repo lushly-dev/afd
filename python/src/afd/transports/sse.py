@@ -15,7 +15,7 @@ Example:
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, suppress
 from typing import Any
 
@@ -28,12 +28,33 @@ from afd.transports.base import (
 )
 
 
+def _extract_handshake_meta(item: Any) -> dict[str, Any] | None:
+    """Extract ``_meta`` from a ``server/discover`` or ``initialize`` JSON-RPC response."""
+    msg = getattr(item, "message", item)
+    root = getattr(msg, "root", msg)
+    result = getattr(root, "result", None)
+    if not isinstance(result, Mapping):
+        return None
+    meta = result.get("_meta")
+    if not isinstance(meta, Mapping):
+        return None
+    if "supportedVersions" in result or ("protocolVersion" in result and "serverInfo" in result):
+        return dict(meta)
+    return None
+
+
 class _EndOfStreamSignal:
     """A read stream that calls ``on_end`` once when the stream ends or closes."""
 
-    def __init__(self, stream: Any, on_end: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        stream: Any,
+        on_end: Callable[[], None],
+        on_message: Callable[[Any], None] | None = None,
+    ) -> None:
         self._stream = stream
         self._on_end = on_end
+        self._on_message = on_message
 
     def _ended(self) -> None:
         on_end, self._on_end = self._on_end, (lambda: None)
@@ -43,10 +64,13 @@ class _EndOfStreamSignal:
         import anyio
 
         try:
-            return await self._stream.receive()
+            item = await self._stream.receive()
         except (anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError):
             self._ended()
             raise
+        if self._on_message is not None:
+            self._on_message(item)
+        return item
 
     def __aiter__(self) -> _EndOfStreamSignal:
         return self
@@ -226,14 +250,26 @@ class SseTransport(_HttpBasedTransport):
         )
         # The SDK session's dispatcher ends when the SSE stream does; seeing
         # end-of-stream on the read side is how the connection loss is noticed.
+        self._handshake_meta = None
+
+        def _capture_meta(item: Any) -> None:
+            if self._handshake_meta is None:
+                found = _extract_handshake_meta(item)
+                if found is not None:
+                    self._handshake_meta = found
+
         session = await stack.enter_async_context(
             ClientSession(
-                _EndOfStreamSignal(read, stop.set),
+                _EndOfStreamSignal(read, stop.set, on_message=_capture_meta),
                 write,
                 read_timeout_seconds=float(self._timeout),
             )
         )
         init_result = await session.initialize()
+        if self._handshake_meta is None:
+            init_meta = getattr(init_result, "meta", None)
+            if isinstance(init_meta, Mapping):
+                self._handshake_meta = dict(init_meta)
         return (
             session,
             getattr(init_result, "server_info", None),
@@ -245,6 +281,7 @@ class SseTransport(_HttpBasedTransport):
         ready = self._ready
         await self._cleanup(ready)
         if self._ready is ready:
+            self._handshake_meta = None
             self._state = TransportState.DISCONNECTED
             self._report_close()
 

@@ -250,6 +250,7 @@ export class DirectClient {
 					message: 'The output budget ask is not valid',
 					suggestion: `Send _meta["${AFD_OUTPUT_BUDGET_META_KEY}"] = { "maxBytes": <positive integer> }, or leave it out`,
 					retryable: false,
+					recovery: { kind: 'external' },
 					details: { field: 'outputBudget', meta: AFD_OUTPUT_BUDGET_META_KEY },
 				});
 			}

@@ -87,6 +87,7 @@ export function approvalKeyInInput(input: unknown): CommandError | undefined {
 				message: `Input may not hold the key "${AFD_APPROVAL_META_KEY}"`,
 				suggestion: `Remove "${AFD_APPROVAL_META_KEY}" from the input: approval evidence is never input. Only a client the server names an approver sends it, in _meta, on the retry a person approved.`,
 				retryable: false,
+				recovery: { kind: 'external' },
 			};
 		}
 		for (const item of Object.values(value)) pending.push(item);

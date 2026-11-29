@@ -214,6 +214,95 @@ def _default_active_context(context: CommandContext) -> str | None:
     return active if isinstance(active, str) and active else None
 
 
+async def _swallow_awaitable(awaitable: Awaitable[Any]) -> None:
+    with suppress(Exception, asyncio.CancelledError):
+        await awaitable
+
+
+def _snapshot_for_observer(value: Any) -> Any:
+    """Return an isolated copy so an observer cannot mutate caller inputs or results."""
+    model_copy = getattr(value, "model_copy", None)
+    if callable(model_copy):
+        try:
+            return model_copy(deep=True)
+        except Exception:
+            pass
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        try:
+            return copy.copy(value)
+        except Exception:
+            return value
+
+
+async def _report_error(
+    on_error: Callable[[Exception], Any] | None,
+    exc: Exception,
+) -> None:
+    """Report ``exc`` to ``on_error``; a failing ``on_error`` is swallowed."""
+    if on_error is None:
+        return
+    try:
+        returned = on_error(exc)
+        if inspect.isawaitable(returned):
+            await returned
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+    except Exception:
+        pass
+
+
+def report_error_sync(
+    on_error: Callable[[Exception], Any] | None,
+    exc: Exception,
+) -> None:
+    """Synchronous variant of :func:`_report_error` for sync validation callbacks."""
+    if on_error is None:
+        return
+    try:
+        returned = on_error(exc)
+        if inspect.isawaitable(returned):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                if inspect.iscoroutine(returned):
+                    returned.close()
+                return
+            task = loop.create_task(_swallow_awaitable(returned))
+            task.add_done_callback(_consume_task_exception)
+    except Exception:
+        pass
+
+
+async def _run_on_command(
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None,
+    on_error: Callable[[Exception], Any] | None,
+    name: str,
+    raw_input: Any,
+    result: CommandResult[Any],
+) -> None:
+    """Invoke ``on_command`` with isolated snapshots without altering ``result``; errors go to ``on_error``."""
+    if on_command is None:
+        return
+    try:
+        returned = on_command(
+            name,
+            _snapshot_for_observer(raw_input),
+            _snapshot_for_observer(result),
+        )
+        if inspect.isawaitable(returned):
+            await returned
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+    except Exception as exc:
+        await _report_error(on_error, exc)
+
+
 def _default_validate_input(
     command: CommandDefinition,
     input: Any,
@@ -221,6 +310,7 @@ def _default_validate_input(
     *,
     dev_mode: bool,
     logger: logging.Logger,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> tuple[bool, Any]:
     decorated_validator = getattr(command.handler, "__afd_validate_input__", None)
     if decorated_validator is None and command.input_schema is None:
@@ -240,6 +330,7 @@ def _default_validate_input(
         return False, schema_validation_failure(exc)
     except Exception as exc:
         logger.error("Input validation for '%s' raised", command.name, exc_info=exc)
+        report_error_sync(on_error, exc)
         return False, failure(
             CommandError(
                 code="VALIDATION_ERROR",
@@ -292,6 +383,8 @@ class CommandExecutionConfig:
     after_execute: Callable[[str, Any], None] | None = None
     # The idempotency step (afd.server.idempotency_step.IdempotencyStep), or None.
     idempotency: Any = None
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None
+    on_error: Callable[[Exception], Any] | None = None
 
 
 def _internal_error(
@@ -313,12 +406,12 @@ async def _run_chain_with_deadline(
     dev_mode: bool,
     logger: logging.Logger,
     step_reserved: Callable[[], bool] = lambda: False,
-) -> Any:
+) -> tuple[Any, Exception | None]:
     if effective_timeout is None:
         try:
-            return await next_fn()
+            return await next_fn(), None
         except Exception as exc:
-            return _internal_error(logger, name, exc, dev_mode)
+            return _internal_error(logger, name, exc, dev_mode), exc
 
     caller_signal = getattr(context, "signal", None)
     caller_cancel = getattr(context, "cancel", None)
@@ -382,13 +475,13 @@ async def _run_chain_with_deadline(
         done, _ = await asyncio.wait({task}, timeout=timeout_seconds)
         if task in done:
             if task.cancelled():
-                return _cancelled_during_execution(name)
+                return _cancelled_during_execution(name), None
             task_exc = task.exception()
             if task_exc is not None:
                 if not isinstance(task_exc, Exception):
                     raise task_exc
-                return _internal_error(logger, name, task_exc, dev_mode)
-            return task.result()
+                return _internal_error(logger, name, task_exc, dev_mode), task_exc
+            return task.result(), None
 
         deadline_event.set()
         task.cancel()
@@ -397,22 +490,25 @@ async def _run_chain_with_deadline(
         # Where the idempotency step holds the call's key, a repeat with that key is answered
         # from its store, so it is safe (spec/idempotency.md, R3); anywhere else it is not.
         keyed = step_reserved()
-        return failure(
-            CommandError(
-                code="TIMEOUT",
-                message=f"Command '{truncate_name(name)}' timed out after {effective_timeout}ms",
-                suggestion=(
-                    "Repeat the call with the same idempotency key and input: this server "
-                    "answers it from its store, with the first call's result or "
-                    "OUTCOME_UNKNOWN, so the change is not applied twice."
-                    if keyed
-                    else "Retry with a larger timeout. The command was signalled to abort "
-                    "but may have completed, so check its effect before retrying a mutation."
-                ),
-                retryable=True,
-                recovery=Recovery(kind="retry") if keyed else None,
-                details={"command": name, "timeoutMs": effective_timeout},
-            )
+        return (
+            failure(
+                CommandError(
+                    code="TIMEOUT",
+                    message=f"Command '{truncate_name(name)}' timed out after {effective_timeout}ms",
+                    suggestion=(
+                        "Repeat the call with the same idempotency key and input: this server "
+                        "answers it from its store, with the first call's result or "
+                        "OUTCOME_UNKNOWN, so the change is not applied twice."
+                        if keyed
+                        else "Retry with a larger timeout. The command was signalled to abort "
+                        "but may have completed, so check its effect before retrying a mutation."
+                    ),
+                    retryable=True,
+                    recovery=Recovery(kind="retry") if keyed else Recovery(kind="external"),
+                    details={"command": name, "timeoutMs": effective_timeout},
+                )
+            ),
+            None,
         )
     except asyncio.CancelledError:
         deadline_event.set()
@@ -683,6 +779,7 @@ async def _execute_command_inner(
             exec_context,
             dev_mode=config.dev_mode,
             logger=config.logger,
+            on_error=config.on_error,
         )
     if not valid:
         return data_or_failure
@@ -729,7 +826,9 @@ async def _execute_command_inner(
         )
 
     if _is_aborted():
-        return _cancelled_before_start(name)
+        cancelled = _cancelled_before_start(name)
+        await _run_on_command(config.on_command, config.on_error, name, input, cancelled)
+        return cancelled
 
     # 11-12. Admission, middleware chain, idempotency step, handler, B5 budget, metadata
     # stamp, deadline.
@@ -827,7 +926,7 @@ async def _execute_command_inner(
         # When the call's chain and its deadline start, on the step's clock (S7's lease).
         chain_started = step.clock.now() if step is not None else 0
         try:
-            result = await _run_chain_with_deadline(
+            raw_result, raised_exc = await _run_chain_with_deadline(
                 name,
                 exec_context,
                 next_fn,
@@ -839,6 +938,15 @@ async def _execute_command_inner(
         finally:
             running.open = False
 
+    result = _as_command_result(raw_result, name, config.logger)
     if config.after_execute is not None:
         config.after_execute(name, result)
+    # Observer hooks run outside the execution try (spec/dispatch.md, rule 12):
+    # a raised exception goes to on_error (not on_command); a normal result
+    # (including TIMEOUT and middleware short-circuits) goes to on_command with
+    # the raw input as originally sent.
+    if raised_exc is not None:
+        await _report_error(config.on_error, raised_exc)
+    else:
+        await _run_on_command(config.on_command, config.on_error, name, input, result)
     return result

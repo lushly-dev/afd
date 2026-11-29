@@ -580,38 +580,39 @@ async def consume_stream(
         >>> import asyncio
         >>> # See test_streaming.py for async usage examples
     """
-    last_chunk: CompleteChunk[Any] | ErrorChunk | None = None
+    from afd.core.errors import Recovery
+
+    data_chunks_seen = 0
 
     async for chunk in stream:
         if isinstance(chunk, ProgressChunk):
             if callbacks.on_progress:
                 callbacks.on_progress(chunk)
         elif isinstance(chunk, DataChunk):
+            data_chunks_seen += 1
             if callbacks.on_data:
                 callbacks.on_data(chunk)
         elif isinstance(chunk, CompleteChunk):
             if callbacks.on_complete:
                 callbacks.on_complete(chunk)
-            last_chunk = chunk
+            return chunk
         elif isinstance(chunk, ErrorChunk):
             if callbacks.on_error:
                 callbacks.on_error(chunk)
-            last_chunk = chunk
+            return chunk
 
-    if last_chunk is None:
-        # Stream ended without complete or error — create synthetic error
-        last_chunk = create_error_chunk(
-            CommandError(
-                code="STREAM_ENDED_UNEXPECTEDLY",
-                message="Stream ended without completion or error signal",
-                suggestion="This may indicate a connection issue. Try again.",
-                retryable=True,
-            ),
-            0,
-            True,
-        )
-
-    return last_chunk
+    # Stream ended without complete or error — create synthetic error
+    return create_error_chunk(
+        CommandError(
+            code="STREAM_ENDED_UNEXPECTEDLY",
+            message="Stream ended without completion or error signal",
+            suggestion="This may indicate a connection issue. Try again.",
+            retryable=True,
+            recovery=Recovery(kind="external"),
+        ),
+        data_chunks_seen,
+        True,
+    )
 
 
 async def collect_stream_data(stream: AsyncIterator[StreamChunk]) -> list[Any]:

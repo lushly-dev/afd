@@ -276,6 +276,7 @@ function unidentifiedCallersError(command: string): CommandError {
 		suggestion:
 			"Nothing ran. The server's operator must configure authorization, or declare that the server's context hook identifies every caller; calling again will not help until then.",
 		retryable: false,
+		recovery: { kind: 'external' },
 	};
 }
 
@@ -331,6 +332,7 @@ export function taskRunTimeoutError(stage: StopStage, mutation: boolean): Comman
 			suggestion:
 				'Nothing ran. Increase the task run budget or simplify the request and start it again.',
 			retryable: true,
+			recovery: { kind: 'retry' },
 		};
 	}
 	return {
@@ -340,6 +342,7 @@ export function taskRunTimeoutError(stage: StopStage, mutation: boolean): Comman
 			? 'The command may have made part of its change before it stopped: check its effect before starting it again.'
 			: 'Simplify or narrow the request, or increase the task run budget, and start it again.',
 		retryable: !mutation,
+		recovery: { kind: 'external' },
 	};
 }
 
@@ -367,6 +370,7 @@ export function tokenExpiredError(stage: StopStage, mutation: boolean): CommandE
 		message,
 		suggestion,
 		retryable: stage === 'not-started' || !mutation,
+		recovery: { kind: 'external' },
 	};
 }
 

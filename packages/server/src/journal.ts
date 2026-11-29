@@ -95,6 +95,20 @@ export function journalContextFields(
  */
 export const JOURNAL_REPLAY: unique symbol = Symbol.for('@lushly-dev/afd-server/journal-replay');
 
+const JOURNAL_MIDDLEWARE_MARK = Symbol.for('dev.afd/journal-middleware');
+
+/** Whether `middleware` is (or composes) an AFD journal middleware. */
+export function isJournalMiddleware(middleware: unknown): boolean {
+	return typeof middleware === 'function' && Object.hasOwn(middleware, JOURNAL_MIDDLEWARE_MARK);
+}
+
+/** Propagate the journal middleware marker onto a composed middleware function. */
+export function carryJournalMiddlewareMark(composed: object, parts: readonly unknown[]): void {
+	if (parts.some(isJournalMiddleware)) {
+		Object.defineProperty(composed, JOURNAL_MIDDLEWARE_MARK, { value: true });
+	}
+}
+
 /** A marker that does nothing: what nested calls and inner journal middleware see. */
 const SPENT_REPLAY: JournalReplayMarker = { rewind() {}, end() {} };
 
@@ -470,5 +484,6 @@ export function createJournalMiddleware(
 		if (thrown) throw thrown.error;
 		return recorded;
 	}
+	Object.defineProperty(middleware, JOURNAL_MIDDLEWARE_MARK, { value: true });
 	return middleware;
 }

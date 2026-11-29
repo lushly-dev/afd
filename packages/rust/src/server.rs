@@ -752,6 +752,48 @@ impl McpServer {
     }
 
     /// The listed tools with no active context (see [`McpServer::with_tool_strategy`]).
+    /// Compute `_meta["dev.afd/contract"]` for `context`
+    /// (`spec/tool-strategies.md#contract-advertisement`, #1927).
+    fn server_contract(&self, context: &RequestContext<RoleServer>) -> crate::ServerContract {
+        let mut active: Vec<(&str, &str)> = Vec::new();
+        let mut add = |id: &'static str| {
+            if let Some(ver) = crate::contract::supported_profile_version(id) {
+                active.push((id, ver));
+            }
+        };
+        add("app-calls");
+        add("output-budgets");
+        add("streaming");
+        if self.inner.registry.approval_process_state().installed {
+            add("approvals");
+        }
+        if self.inner.serves_http && authz::is_configured(self) {
+            add("authorization");
+        }
+        if self.inner.confirmations.mode != ConfirmationMode::Off
+            || self.inner.human_relay.is_some()
+        {
+            add("confirmations");
+        }
+        if self.inner.contexts.as_ref().is_some_and(|c| !c.is_empty()) {
+            add("contexts");
+        }
+        if self.inner.serves_http {
+            add("http");
+        }
+        if self.inner.registry.idempotency_step().is_some() {
+            add("idempotency");
+        }
+        if self.inner.resources.is_some() || self.inner.skills.is_some() {
+            add("resources-and-skills");
+        }
+        if self.declares_tasks_to(context) {
+            add("tasks");
+        }
+        crate::build_server_contract(active, crate::CONTRACT_VERSION)
+    }
+
+    /// MCP tool definitions (`tools/list`) for this server's exposed commands under its strategy.
     pub fn tools(&self) -> Vec<Value> {
         self.tools_in(None, None)
     }
@@ -1166,6 +1208,11 @@ impl ServerHandler for McpServer {
         if !self.declares_tasks_to(&context) {
             tasks::without_tasks(&mut result.capabilities);
         }
+        let contract = serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
+        result
+            .meta
+            .get_or_insert_with(MetaObject::new)
+            .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
         Ok(result)
     }
 
@@ -1184,6 +1231,11 @@ impl ServerHandler for McpServer {
             DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), info)
                 .with_ttl_ms(self.tools_list_ttl_ms())
                 .with_cache_scope(CacheScope::Public);
+        let contract = serde_json::to_value(self.server_contract(&context)).map_err(internal)?;
+        result
+            .meta
+            .get_or_insert_with(MetaObject::new)
+            .insert(crate::CONTRACT_META_KEY.to_owned(), contract);
         // The declared context fields (`spec/context-fields.md`, "Discovery"), next to the
         // `serverInfo` that `from_server_info` puts in `_meta`. Not in `initialize`, as in
         // TypeScript.

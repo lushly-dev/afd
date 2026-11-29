@@ -730,6 +730,15 @@
 			"note": ", opt-in",
 			"evidence": ["packages/server/src/bootstrap-option.test.ts"]
 		},
+		"mcp.contract-advertisement": {
+			"status": "yes",
+			"note": "`server/discover`, `initialize` and `/message` advertise `_meta[\"dev.afd/contract\"]` with sorted active profile versions; checked against `spec/vectors/contract-advertisement.json`",
+			"evidence": [
+				"packages/core/src/contract.ts",
+				"packages/server/src/mcp-modern.ts",
+				"packages/server/src/contract-advertisement-vectors.test.ts"
+			]
+		},
 		"mcp.context-tools": {
 			"status": "yes",
 			"evidence": ["packages/server/src/context-scope.ts"]
@@ -794,6 +803,15 @@
 			"evidence": [
 				"packages/client/src/client.ts",
 				"packages/client/src/streamable-http-transport.ts"
+			]
+		},
+		"tooling.client-contract": {
+			"status": "yes",
+			"note": "`McpClient.getServerContract()` and browser-safe `StreamableHttpTransport.getServerContract()`",
+			"evidence": [
+				"packages/client/src/client.ts",
+				"packages/client/src/streamable-http-transport.ts",
+				"packages/client/src/contract-advertisement.test.ts"
 			]
 		},
 		"tooling.browser-transport": {

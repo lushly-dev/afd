@@ -114,6 +114,7 @@ pub fn invalid_idempotency_key_error() -> CommandError {
             "Send _meta[\"{AFD_IDEMPOTENCY_KEY_META_KEY}\"] as a string of 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ -, or leave it out"
         ))
         .with_retryable(false)
+        .with_recovery(Recovery::external())
         .with_details(details)
 }
 
@@ -176,6 +177,7 @@ pub(crate) fn unidentified_callers_error() -> CommandError {
         "Nothing ran. Call again without the idempotency key, or the server's operator configures authorization, or declares that the server's context hook identifies every caller (IdempotencyOptions::with_callers_identified_by_hook).",
     )
     .with_retryable(false)
+    .with_recovery(Recovery::external())
 }
 
 /// M8's internal error, whose message names no one (S3).

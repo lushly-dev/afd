@@ -154,7 +154,15 @@ from afd.core.commands import (
     serialize_command_examples,
     validate_command_name,
 )
-from afd.core.contract import CONTRACT_VERSION
+from afd.core.contract import (
+    CONTRACT_META_KEY,
+    CONTRACT_VERSION,
+    PYTHON_SUPPORTED_PROFILES,
+    ServerContract,
+    ServerContractProfile,
+    build_server_contract,
+    parse_server_contract,
+)
 from afd.core.errors import (
     ERROR_CODE_CATALOG,
     HOST_ERROR_CODE_PREFIX,
@@ -595,7 +603,13 @@ __all__ = [
     "serialize_journal_entry",
     # Version
     "__version__",
+    "CONTRACT_META_KEY",
     "CONTRACT_VERSION",
+    "PYTHON_SUPPORTED_PROFILES",
+    "ServerContract",
+    "ServerContractProfile",
+    "build_server_contract",
+    "parse_server_contract",
     # Result types
     "CommandResult",
     "ResultMetadata",

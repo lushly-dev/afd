@@ -492,6 +492,7 @@ fn unauthenticated(auth: &Authorization) -> CommandError {
         auth.metadata.metadata_url()
     ))
     .with_retryable(false)
+    .with_recovery(crate::errors::Recovery::external())
 }
 
 /// The `INSUFFICIENT_SCOPE` failure for `missing` (`spec/authorization.md`, M6). `missing` may
@@ -502,6 +503,7 @@ pub(crate) fn insufficient_scope(auth: &Authorization, missing: &[String]) -> Co
         "The access token lacks a scope this call needs",
     )
     .with_suggestion(auth.metadata.insufficient_scope_suggestion(missing))
+    .with_recovery(crate::errors::Recovery::external())
     .with_details(std::collections::HashMap::from([(
         "scopes".to_owned(),
         json!(missing),

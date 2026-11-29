@@ -297,7 +297,8 @@ inline Json examples_json(const std::vector<CommandExample>& examples) {
 
 /// Shared late-finish `TIMEOUT` result (`spec/execution-controls.md`, #1766). `keyed` when the
 /// idempotency step reserved the call's key: a repeat with that key is answered from its store, so
-/// the error carries a `retry` recovery (spec/idempotency.md, R3); anywhere else it carries none.
+/// the error carries a `retry` recovery (spec/idempotency.md, R3); otherwise it carries `external`
+/// (spec/recovery.md, "Engine errors").
 inline CommandResult command_timed_out(std::string_view name, double timeout_ms,
                                        bool keyed = false) {
     return failure(create_error(
@@ -309,8 +310,8 @@ inline CommandResult command_timed_out(std::string_view name, double timeout_ms,
                    : "Retry with a larger timeout. The command was signalled to abort but may have "
                      "completed, so check its effect before retrying a mutation.",
          .retryable = true,
-         .recovery =
-             keyed ? std::optional<Recovery>(Recovery{.kind = RecoveryKind::retry}) : std::nullopt,
+         .recovery = keyed ? Recovery{.kind = RecoveryKind::retry}
+                           : Recovery{.kind = RecoveryKind::external},
          .details =
              Json{{"command", std::string(name)}, {"timeoutMs", wire::number(timeout_ms)}}}));
 }

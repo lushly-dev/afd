@@ -1107,8 +1107,59 @@ CommandError validation_failure_error(const ValidationFailure& failure) {
             details["totalErrors"] = *failure.total_errors;
         }
     }
+    Recovery recovery;
+    bool has_unrecognized = !failure.unexpected_fields.empty();
+    for (const auto& issue : failure.errors) {
+        if (issue.code == "unrecognized_keys") {
+            has_unrecognized = true;
+            break;
+        }
+    }
+    if (has_unrecognized) {
+        recovery.kind = RecoveryKind::external;
+    } else {
+        std::vector<std::string> needs;
+        const auto add_field = [&](std::string_view raw) {
+            if (raw.empty() || raw == "(root)") {
+                return;
+            }
+            std::size_t cut = raw.size();
+            const std::size_t dot = raw.find('.');
+            if (dot != std::string_view::npos && dot < cut) {
+                cut = dot;
+            }
+            const std::size_t bracket = raw.find('[');
+            if (bracket != std::string_view::npos && bracket < cut) {
+                cut = bracket;
+            }
+            const std::string_view segment = raw.substr(0, cut);
+            if (segment.empty()) {
+                return;
+            }
+            for (const auto& existing : needs) {
+                if (existing == segment) {
+                    return;
+                }
+            }
+            needs.emplace_back(segment);
+        };
+        for (const auto& field : failure.missing_fields) {
+            add_field(field);
+        }
+        for (const auto& issue : failure.errors) {
+            add_field(issue.path);
+        }
+        if (needs.empty()) {
+            recovery.kind = RecoveryKind::external;
+        } else {
+            recovery.kind = RecoveryKind::fix_input;
+            recovery.needs = std::move(needs);
+        }
+    }
     return create_error(error_codes::VALIDATION_ERROR, "Input validation failed",
-                        {.suggestion = join(parts, ". "), .details = std::move(details)});
+                        {.suggestion = join(parts, ". "),
+                         .recovery = std::move(recovery),
+                         .details = std::move(details)});
 }
 
 } // namespace afd

@@ -82,7 +82,7 @@ inline CommandError invalid_idempotency_key_error() {
                           "\"] as a string of 1 to 200 characters, each one of A-Z a-z 0-9 . _ ~ "
                           "-, or leave it out",
             .retryable = false,
-            .recovery = std::nullopt,
+            .recovery = Recovery{.kind = RecoveryKind::external},
             .details = Json{{"field", "idempotencyKey"},
                             {"meta", std::string(afd_idempotency_key_meta_key)}},
         });

@@ -33,6 +33,7 @@ import type {
 	Scenario,
 	Step,
 	StepActor,
+	StepScope,
 } from '../types/scenario.js';
 import { UNSUPPORTED_SCENARIO_FIELDS } from '../types/scenario.js';
 import { evaluateResult } from './evaluator.js';
@@ -86,10 +87,12 @@ export interface ScenarioHooks {
 	onScenarioComplete?: (result: ScenarioResult) => void;
 }
 
-/** Per-step execution context (actor and clock) resolved by `runScenario`. */
+/** Per-step execution context (actor, scope, and clock) resolved by `runScenario`. */
 export interface StepExecutionContext {
 	/** Resolved actor for this step (from `step.actor` or `RunConfig.actor`). */
 	actor?: Actor;
+	/** Resolved scope for this step (from `step.scope` or `RunConfig.scope`). */
+	scope?: unknown;
 	/** Scenario clock (seeded from `scenario.clock`, `RunConfig.clock`, or `step.advanceClockMs`). */
 	clock?: Clock;
 }
@@ -111,8 +114,10 @@ export interface RunConfig extends ScenarioHooks {
 	clock?: Clock;
 	/** Optional default actor when a step does not specify `step.actor`. */
 	actor?: Actor;
+	/** Optional default scope when a step does not specify `step.scope`. */
+	scope?: unknown;
 	/**
-	 * Whether this executor can honour `scenario.clock`, `step.actor` and
+	 * Whether this executor can honour `scenario.clock`, `step.actor`, `step.scope`, and
 	 * `step.advanceClockMs` (default: `true`). Remote/subprocess transports set
 	 * this to `false` so scenarios declaring them fail closed before dispatch.
 	 */
@@ -197,6 +202,13 @@ function isValidStepActor(actor: unknown): actor is StepActor {
 		}
 	}
 	return true;
+}
+
+function isValidStepScope(scope: unknown): scope is StepScope {
+	if (typeof scope === 'string') {
+		return scope.trim() !== '';
+	}
+	return typeof scope === 'object' && scope !== null && !Array.isArray(scope);
 }
 
 // ============================================================================
@@ -404,36 +416,39 @@ async function followRecovery(
 		);
 	}
 
-	const followActor = step.actor !== undefined ? { actor: step.actor } : {};
+	const inheritedContext = {
+		...(step.actor !== undefined ? { actor: step.actor } : {}),
+		...(step.scope !== undefined ? { scope: step.scope } : {}),
+	};
 	const calls: Step[] = [];
 	if (recovery.kind === 'call') {
 		calls.push({
 			command: recovery.command,
 			input: { ...recoveryInput, ...follow.input },
+			...inheritedContext,
 			expect: follow.expect ?? SUCCEEDS,
-			...followActor,
 		});
 		if (recovery.thenRetry) {
 			calls.push({
 				command: step.command,
 				input: step.input,
+				...inheritedContext,
 				expect: follow.retry ?? SUCCEEDS,
-				...followActor,
 			});
 		}
 	} else if (recovery.kind === 'fix-input') {
 		calls.push({
 			command: step.command,
 			input: { ...step.input, ...recoveryInput, ...follow.input },
+			...inheritedContext,
 			expect: follow.expect ?? SUCCEEDS,
-			...followActor,
 		});
 	} else {
 		calls.push({
 			command: step.command,
 			input: step.input,
+			...inheritedContext,
 			expect: follow.expect ?? SUCCEEDS,
-			...followActor,
 		});
 	}
 
@@ -624,6 +639,18 @@ function configurationError(
 				message: `Step ${stepNum} declares 'actor', which this transport cannot apply; run with an in-process executor instead`,
 			};
 		}
+		if (step.scope !== undefined && !isValidStepScope(step.scope)) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} 'scope' must be a non-empty string or object`,
+			};
+		}
+		if (options.supportsActorAndClock === false && step.scope !== undefined) {
+			return {
+				type: 'unsupported',
+				message: `Step ${stepNum} declares 'scope', which this transport cannot apply; run with an in-process executor instead`,
+			};
+		}
 		if (
 			step.advanceClockMs !== undefined &&
 			!(
@@ -687,6 +714,8 @@ async function executeStep(
 	let input: Record<string, unknown> | undefined;
 	let expect: Expectation;
 	let follow: FollowExpectation | undefined;
+	let resolvedActor = step.actor;
+	let resolvedScope = step.scope;
 	try {
 		input = resolveStepReferences(step.input, stepOutputs);
 		expect = resolveExpectationReferences(step.expect, stepOutputs);
@@ -705,6 +734,37 @@ async function executeStep(
 				...(followRetry !== undefined ? { retry: followRetry } : {}),
 			};
 		}
+		if (step.actor && typeof step.actor === 'object') {
+			const resolved = resolveStepReferences(
+				step.actor as unknown as Record<string, unknown>,
+				stepOutputs
+			);
+			if (resolved) {
+				for (const field of ['id', 'label', 'onBehalfOf'] as const) {
+					if (field in resolved && typeof resolved[field] !== 'string') {
+						throw new StepReferenceError(
+							`Resolved step actor.${field} must be a string (got ${resolved[field] === null ? 'null' : typeof resolved[field]})`
+						);
+					}
+				}
+			}
+			resolvedActor = resolved as unknown as Step['actor'];
+		}
+		if (typeof step.scope === 'string') {
+			const wrapped = resolveStepReferences({ __scope: step.scope }, stepOutputs);
+			const candidate = wrapped?.__scope;
+			const isValidString = typeof candidate === 'string' && candidate.trim() !== '';
+			const isPlainObject =
+				typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate);
+			if (!isValidString && !isPlainObject) {
+				throw new StepReferenceError(
+					`Resolved step scope must be a non-empty string or plain object (got ${candidate === null ? 'null' : Array.isArray(candidate) ? 'array' : typeof candidate})`
+				);
+			}
+			resolvedScope = candidate as Step['scope'];
+		} else if (step.scope && typeof step.scope === 'object') {
+			resolvedScope = resolveStepReferences(step.scope, stepOutputs);
+		}
 	} catch (err) {
 		const type = err instanceof StepReferenceError ? 'reference_error' : 'unknown';
 		return errorStep(step, stepId, startTime, type, messageOf(err));
@@ -714,9 +774,33 @@ async function executeStep(
 	const resolvedStep: Step = {
 		...step,
 		...(input !== undefined ? { input } : {}),
+		...(resolvedActor !== undefined ? { actor: resolvedActor } : {}),
+		...(resolvedScope !== undefined ? { scope: resolvedScope } : {}),
 		expect,
 		...(follow !== undefined ? { follow } : {}),
 	};
+
+	const effectiveActor =
+		resolvedActor !== undefined
+			? normalizeStepActor(resolvedActor)
+			: stepContext?.actor !== undefined
+				? { ...stepContext.actor }
+				: undefined;
+	const rawEffectiveScope = resolvedScope !== undefined ? resolvedScope : stepContext?.scope;
+	const effectiveScope =
+		rawEffectiveScope !== undefined &&
+		typeof rawEffectiveScope === 'object' &&
+		rawEffectiveScope !== null
+			? structuredClone(rawEffectiveScope)
+			: rawEffectiveScope;
+	const effectiveStepContext: StepExecutionContext | undefined =
+		effectiveActor !== undefined || effectiveScope !== undefined || stepContext?.clock !== undefined
+			? {
+					...(effectiveActor !== undefined ? { actor: effectiveActor } : {}),
+					...(effectiveScope !== undefined ? { scope: effectiveScope } : {}),
+					...(stepContext?.clock !== undefined ? { clock: stepContext.clock } : {}),
+				}
+			: undefined;
 
 	const abortOrError = (
 		err: unknown,
@@ -753,7 +837,7 @@ async function executeStep(
 	let result: StepResult;
 	try {
 		result = await runWithAbort(
-			() => config.runStep(resolvedStep, stepId, signal, stepContext),
+			() => config.runStep(resolvedStep, stepId, signal, effectiveStepContext),
 			signal
 		);
 	} catch (err) {
@@ -778,7 +862,7 @@ async function executeStep(
 				result,
 				signal,
 				config,
-				stepContext
+				effectiveStepContext
 			);
 		} catch (err) {
 			return abortOrError(err, result);
@@ -876,10 +960,17 @@ export async function runScenario(scenario: Scenario, config: RunConfig): Promis
 						: config.actor !== undefined
 							? { ...config.actor }
 							: undefined;
+				const stepScope =
+					step.scope !== undefined
+						? step.scope
+						: config.scope !== undefined
+							? config.scope
+							: undefined;
 				const stepContext: StepExecutionContext | undefined =
-					stepActor !== undefined || clockState.clock !== undefined
+					stepActor !== undefined || stepScope !== undefined || clockState.clock !== undefined
 						? {
 								...(stepActor !== undefined ? { actor: stepActor } : {}),
+								...(stepScope !== undefined ? { scope: stepScope } : {}),
 								...(clockState.clock !== undefined ? { clock: clockState.clock } : {}),
 							}
 						: undefined;

@@ -99,8 +99,15 @@ export {
 	isMcpExposed,
 	validateCommandName,
 } from './commands.js';
-// The AFD contract version this package implements (spec/VERSION)
-export { AFD_CONTRACT_VERSION } from './contract.js';
+// The AFD contract version this package implements (spec/VERSION) and contract advertisement (#1927)
+export type { ServerContract, ServerContractProfile } from './contract.js';
+export {
+	AFD_CONTRACT_META_KEY,
+	AFD_CONTRACT_VERSION,
+	buildServerContract,
+	parseServerContract,
+	TS_SUPPORTED_PROFILES,
+} from './contract.js';
 // Error types
 export type { ErrorCodeInfo } from './error-catalog.js';
 export { ERROR_CODE_CATALOG, HOST_ERROR_CODE_PREFIX } from './error-catalog.js';

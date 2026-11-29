@@ -85,6 +85,9 @@ export interface CaseFilter {
 /** The pseudo-command a case names to check the tool list instead of calling a tool. */
 export const TOOL_LIST = 'tools/list';
 
+/** The pseudo-command a case names to inspect the handshake `_meta` (`server/discover` or `initialize`). */
+export const HANDSHAKE_META = 'mcp/handshake';
+
 interface ListedTool {
 	name: string;
 	annotations?: { destructiveHint?: boolean };

@@ -493,6 +493,7 @@ pub fn create_approval_middleware(
         );
     }
     let process_state = crate::middleware::process_state::ApprovalProcessState {
+        installed: true,
         relay: options.relay == ApprovalRelay::McpElicitation,
         per_process_nonces: options.replay == ApprovalReplay::SingleUse
             && options.nonce_store.is_none(),

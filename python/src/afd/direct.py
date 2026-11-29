@@ -217,6 +217,10 @@ class DirectClientOptions:
     """Permit only names for which this predicate returns True; exceptions deny."""
     middleware: list[Callable] = field(default_factory=list)
     """Client middleware wraps each registry attempt, in list order."""
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None
+    """Observer called after each direct call with isolated snapshots of input and result."""
+    on_error: Callable[[Exception], Any] | None = None
+    """Observer called when client middleware or an observer raises an unhandled exception."""
 
 
 @dataclass
@@ -442,6 +446,8 @@ class SimpleRegistry:
         max_batch_size: int = DEFAULT_MAX_BATCH_SIZE,
         max_batch_parallelism: int = DEFAULT_MAX_BATCH_PARALLELISM,
         idempotency: Any = None,
+        on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
+        on_error: Callable[[Exception], Any] | None = None,
     ):
         """
         Args:
@@ -453,9 +459,15 @@ class SimpleRegistry:
             max_batch_parallelism: Maximum batch parallelism (default: 16).
             idempotency: The idempotency step (``afd.server.create_idempotency_step``), for
                 commands registered with ``idempotency="keyed"`` (``spec/idempotency.md``).
+            on_command: Observer called after the middleware chain returns a result.
+            on_error: Observer called when middleware, a handler, or ``on_command`` raises.
         """
         from afd.core.commands import _checked_step
 
+        if on_command is not None and not callable(on_command):
+            raise TypeError("on_command must be callable")
+        if on_error is not None and not callable(on_error):
+            raise TypeError("on_error must be callable")
         self._idempotency = _checked_step(idempotency)
         self._commands: dict[str, RegisteredCommand] = {}
         self._definitions: dict[str, _CoreCommandDefinition] = {}
@@ -468,6 +480,8 @@ class SimpleRegistry:
         self._max_batch_parallelism = resolve_batch_limit(
             max_batch_parallelism, DEFAULT_MAX_BATCH_PARALLELISM, "max_batch_parallelism"
         )
+        self._on_command = on_command
+        self._on_error = on_error
 
     def _build_definition(self, registered: RegisteredCommand) -> _CoreCommandDefinition:
         handler = registered.handler
@@ -607,6 +621,8 @@ class SimpleRegistry:
             not_found_builder=lambda n, _: failure(not_found_error("Command", n)),
             validate_input=self._validate_kwargs,
             idempotency=self._idempotency,
+            on_command=self._on_command,
+            on_error=self._on_error,
         )
         return await execute_command(
             name,
@@ -724,11 +740,20 @@ class DirectClient:
     ):
         self.registry = registry
         self.options = options or DirectClientOptions()
+        if self.options.on_command is not None and not callable(self.options.on_command):
+            raise TypeError("on_command must be callable")
+        if self.options.on_error is not None and not callable(self.options.on_error):
+            raise TypeError("on_error must be callable")
 
     def _is_allowed(self, name: str) -> bool:
         return self.options.allow is None or _direct_allows(self.options.allow, name)
 
-    async def _execute(self, name: str, args: Any, context: DirectContext) -> CommandResult:
+    async def _execute_with_error(
+        self,
+        name: str,
+        args: Any,
+        context: DirectContext,
+    ) -> tuple[CommandResult, Exception | None]:
         # A fresh context per attempt keeps a middleware's mutations out of a retry.
         context = copy.copy(context)
         context.extra = dict(context.extra)
@@ -744,10 +769,19 @@ class DirectClient:
                 lambda mw, nxt: lambda: mw(name, args if args is not None else {}, context, nxt)
             )(middleware, next_fn)
         try:
-            return await next_fn()
+            return await next_fn(), None
         except Exception as exc:
             logger.error("Command '%s' raised an unhandled exception", name, exc_info=exc)
-            return execution_failure(exc)
+            return execution_failure(exc), exc
+
+    async def _execute(
+        self,
+        name: str,
+        args: Any,
+        context: DirectContext,
+    ) -> CommandResult:
+        result, _ = await self._execute_with_error(name, args, context)
+        return result
 
     async def call(
         self,
@@ -859,6 +893,8 @@ class DirectClient:
             return deadline is not None and loop.time() >= deadline
 
         def timed_out():
+            from afd.core.errors import Recovery
+
             return failure(
                 CommandError(
                     code="TIMEOUT",
@@ -868,18 +904,21 @@ class DirectClient:
                         "but may have completed, so check its effect before retrying a mutation."
                     ),
                     retryable=True,
+                    recovery=Recovery(kind="external"),
                     details={"command": name, "timeoutMs": timeout},
                 )
             )
 
-        async def run():
-            result = _public_result(await self._execute(name, args, cmd_context), name)
+        async def run() -> tuple[CommandResult, Exception | None]:
+            raw_result, raised_exc = await self._execute_with_error(name, args, cmd_context)
+            result = _public_result(raw_result, name)
             if expired():
-                return timed_out()
+                return timed_out(), None
             pending = exchange.pending()
             hook = self.options.on_approval_needed
             if (
-                not result.success
+                raised_exc is None
+                and not result.success
                 and result.error is not None
                 and result.error.code == "APPROVAL_REQUIRED"
                 and pending
@@ -895,23 +934,27 @@ class DirectClient:
                     answer = None
                 # A blocking hook may prevent the event-loop timer from firing on time.
                 if expired():
-                    return timed_out()
+                    return timed_out(), None
                 if answer is True and exchange.approve():
-                    result = _public_result(await self._execute(name, args, cmd_context), name)
+                    raw_result, raised_exc = await self._execute_with_error(name, args, cmd_context)
+                    result = _public_result(raw_result, name)
                 elif answer is False:
                     result = _declined_by_hook(result)
-            return timed_out() if expired() else result
+            if expired():
+                return timed_out(), None
+            return result, raised_exc
 
         # Shield the worker so caller cancellation disposes authority immediately, even
         # when trusted middleware or a hook catches CancelledError and finishes later.
         execution = asyncio.create_task(run())
+        raised_exc: Exception | None = None
         try:
             if seconds is None:
-                result = await asyncio.shield(execution)
+                result, raised_exc = await asyncio.shield(execution)
             else:
                 done, _ = await asyncio.wait({execution}, timeout=seconds)
                 if execution in done:
-                    result = execution.result()
+                    result, raised_exc = execution.result()
                 else:
                     exchange.dispose()
                     execution.cancel()
@@ -932,6 +975,21 @@ class DirectClient:
                 {
                     "success": result.success,
                 },
+            )
+
+        if raised_exc is not None:
+            from afd.core.single_executor import _report_error
+
+            await _report_error(self.options.on_error, raised_exc)
+        elif self.options.on_command is not None:
+            from afd.core.single_executor import _run_on_command
+
+            await _run_on_command(
+                self.options.on_command,
+                self.options.on_error,
+                name,
+                args,
+                result,
             )
 
         return result
@@ -1162,6 +1220,8 @@ def create_direct_client(
     on_approval_needed: Callable[[DirectApprovalRequest], Any] | None = None,
     allow: Callable[[str], bool] | None = None,
     middleware: list[Callable] | None = None,
+    on_command: Callable[[str, Any, CommandResult[Any]], Any] | None = None,
+    on_error: Callable[[Exception], Any] | None = None,
 ) -> DirectClient:
     """Create a DirectClient for zero-overhead command execution.
 
@@ -1187,6 +1247,8 @@ def create_direct_client(
             on_approval_needed=on_approval_needed,
             allow=allow,
             middleware=list(middleware or []),
+            on_command=on_command,
+            on_error=on_error,
         ),
     )
 

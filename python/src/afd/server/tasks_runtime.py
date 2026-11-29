@@ -218,6 +218,8 @@ def composite_task_error(tool: Literal["afd-batch", "afd-pipe"], command_name: s
 
 
 def unidentified_callers_error(command_name: str) -> CommandError:
+    from afd.core.errors import Recovery
+
     shown = truncate_name(command_name)
     return CommandError(
         code=ErrorCodes.UNAUTHORIZED,
@@ -231,6 +233,7 @@ def unidentified_callers_error(command_name: str) -> CommandError:
             "until then."
         ),
         retryable=False,
+        recovery=Recovery(kind="external"),
     )
 
 
@@ -252,6 +255,8 @@ def due_task_stop(
 
 def task_run_timeout_error(stage: StopStage, mutation: bool) -> CommandError:
     """Build ``TIMEOUT`` for a task whose run budget elapsed, retryable unless a mutation may have run."""
+    from afd.core.errors import Recovery
+
     if stage == "not-started":
         return CommandError(
             code=ErrorCodes.TIMEOUT,
@@ -260,6 +265,7 @@ def task_run_timeout_error(stage: StopStage, mutation: bool) -> CommandError:
                 "Nothing ran. Increase the task run budget or simplify the request and start it again."
             ),
             retryable=True,
+            recovery=Recovery(kind="retry"),
         )
     return CommandError(
         code=ErrorCodes.TIMEOUT,
@@ -271,11 +277,14 @@ def task_run_timeout_error(stage: StopStage, mutation: bool) -> CommandError:
             else "Simplify or narrow the request, or increase the task run budget, and start it again."
         ),
         retryable=not mutation,
+        recovery=Recovery(kind="external"),
     )
 
 
 def token_expired_error(stage: StopStage, mutation: bool) -> CommandError:
     """Build ``TASK_TOKEN_EXPIRED``, retryable unless a mutation may have started."""
+    from afd.core.errors import Recovery
+
     if stage == "not-started":
         message = "The task did not start: the access token that started it had expired"
         suggestion = "Nothing ran. Obtain a new access token and start the task again."
@@ -303,6 +312,7 @@ def token_expired_error(stage: StopStage, mutation: bool) -> CommandError:
         message=message,
         suggestion=suggestion,
         retryable=stage == "not-started" or not mutation,
+        recovery=Recovery(kind="external"),
     )
 
 

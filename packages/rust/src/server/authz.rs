@@ -20,6 +20,18 @@ pub(crate) type AuthConfig = Option<Arc<super::auth::Authorization>>;
 #[derive(Clone, Default)]
 pub(crate) struct AuthConfig;
 
+/// Whether authorization (a bearer token verifier) is configured on `server`.
+#[cfg(feature = "server-auth")]
+pub(crate) fn is_configured(server: &McpServer) -> bool {
+    server.inner.auth.is_some()
+}
+
+/// Authorization is never configured without the `server-auth` feature.
+#[cfg(not(feature = "server-auth"))]
+pub(crate) fn is_configured(_server: &McpServer) -> bool {
+    false
+}
+
 /// The verified credentials of a tool call's request, or the `UNAUTHORIZED` refusal of an HTTP
 /// request the bearer layer did not verify (M1: fail closed, before anything runs).
 #[cfg(feature = "server-auth")]

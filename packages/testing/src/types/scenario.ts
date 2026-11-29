@@ -119,6 +119,9 @@ export interface FixtureConfig {
  */
 export type StepActor = ActorKind | Actor;
 
+/** Step-level scope override: non-empty string or plain JSON object. */
+export type StepScope = string | Record<string, unknown>;
+
 /**
  * A single step in a scenario.
  *
@@ -134,17 +137,23 @@ export interface Step {
 	/** Optional description explaining this step */
 	description?: string;
 
+	/**
+	 * Optional step-level actor override (`spec/scenarios.md`, #2096). Overrides the
+	 * executor's default actor for this step and any `follow` recovery calls.
+	 */
+	actor?: StepActor;
+
+	/**
+	 * Optional step-level scope override (`spec/scenarios.md`, #2096). Overrides the
+	 * executor's default scope for this step and any `follow` recovery calls.
+	 */
+	scope?: StepScope;
+
 	/** Expected results */
 	expect: Expectation;
 
 	/** Continue scenario even if this step fails (default: false) */
 	continueOnFailure?: boolean;
-
-	/**
-	 * Principal executing this step: an `ActorKind` shorthand or an `Actor` object.
-	 * Propagated into `CommandContext.actor` by the scenario runner.
-	 */
-	actor?: StepActor;
 
 	/**
 	 * Advance the scenario's test clock by this many milliseconds before executing
@@ -335,8 +344,26 @@ export interface AssertionMatcher {
 	/** Array length equals */
 	length?: number;
 
-	/** Array includes value */
+	/** Array or string has length >= minLength */
+	minLength?: number;
+
+	/** Array or string has length <= maxLength */
+	maxLength?: number;
+
+	/** Array includes value (deep equality) */
 	includes?: unknown;
+
+	/** Array contains at least one element matching this partial object / matcher / value */
+	containsMatch?: unknown;
+
+	/** Array contains distinct elements matching every item in this array (order-independent) */
+	containsAll?: unknown[];
+
+	/** Array contains no element matching this partial object / matcher / value */
+	notContainsMatch?: unknown;
+
+	/** Every element of the array matches this partial object / matcher / value */
+	every?: unknown;
 
 	/** Greater than or equal */
 	gte?: number;

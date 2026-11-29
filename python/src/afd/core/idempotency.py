@@ -42,6 +42,8 @@ def derive_idempotency_key(base: str, kind: Literal["batch", "pipeline"], index:
 
 def invalid_idempotency_key_error() -> CommandError:
     """The ``VALIDATION_ERROR`` for a key that is not of K2's form."""
+    from afd.core.errors import Recovery
+
     return create_error(
         ErrorCodes.VALIDATION_ERROR,
         "The idempotency key is not valid",
@@ -50,5 +52,6 @@ def invalid_idempotency_key_error() -> CommandError:
             "each one of A-Z a-z 0-9 . _ ~ -, or leave it out"
         ),
         retryable=False,
+        recovery=Recovery(kind="external"),
         details={"field": "idempotencyKey", "meta": AFD_IDEMPOTENCY_KEY_META_KEY},
     )

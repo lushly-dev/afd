@@ -31,7 +31,8 @@ ErrorChunk timeout_chunk(double timeout_ms, std::int64_t chunks_emitted,
         create_error(error_codes::STREAM_TIMEOUT,
                      "Stream timed out after " + detail::format_number(timeout_ms) + "ms",
                      {.suggestion = "Increase the stream timeout, or request less data, and retry",
-                      .retryable = true}),
+                      .retryable = true,
+                      .recovery = Recovery{.kind = RecoveryKind::external}}),
         chunks_emitted, true, resume_from);
 }
 
@@ -141,13 +142,15 @@ std::vector<StreamChunk> execute_stream(std::string_view name, const Json& input
             create_error(error_codes::STREAM_ERROR,
                          options.dev_mode ? error.what() : "Stream execution failed",
                          {.suggestion = "Retry the stream; contact support if this persists",
-                          .retryable = true}),
+                          .retryable = true,
+                          .recovery = Recovery{.kind = RecoveryKind::external}}),
             0, true)};
     } catch (...) {
         return {create_error_chunk(
             create_error(error_codes::STREAM_ERROR, "Stream execution failed",
                          {.suggestion = "Retry the stream; contact support if this persists",
-                          .retryable = true}),
+                          .retryable = true,
+                          .recovery = Recovery{.kind = RecoveryKind::external}}),
             0, true)};
     }
 #else
@@ -194,13 +197,14 @@ std::vector<StreamChunk> execute_stream(std::string_view name, const Json& input
 
 std::variant<CompleteChunk, ErrorChunk> consume_stream(const std::vector<StreamChunk>& chunks,
                                                        const StreamCallbacks& callbacks) {
-    std::optional<std::variant<CompleteChunk, ErrorChunk>> last;
+    std::int64_t data_chunks_seen = 0;
     for (const auto& chunk : chunks) {
         if (const auto* progress = std::get_if<ProgressChunk>(&chunk)) {
             if (callbacks.on_progress) {
                 callbacks.on_progress(*progress);
             }
         } else if (const auto* data = std::get_if<DataChunk>(&chunk)) {
+            ++data_chunks_seen;
             if (callbacks.on_data) {
                 callbacks.on_data(*data);
             }
@@ -208,23 +212,21 @@ std::variant<CompleteChunk, ErrorChunk> consume_stream(const std::vector<StreamC
             if (callbacks.on_complete) {
                 callbacks.on_complete(*complete);
             }
-            last = *complete;
+            return *complete;
         } else if (const auto* error = std::get_if<ErrorChunk>(&chunk)) {
             if (callbacks.on_error) {
                 callbacks.on_error(*error);
             }
-            last = *error;
+            return *error;
         }
     }
-    if (last) {
-        return *last;
-    }
     return create_error_chunk(
-        create_error(
-            error_codes::STREAM_ENDED_UNEXPECTEDLY,
-            "Stream ended without completion or error signal",
-            {.suggestion = "This may indicate a connection issue. Try again.", .retryable = true}),
-        0, true);
+        create_error(error_codes::STREAM_ENDED_UNEXPECTEDLY,
+                     "Stream ended without completion or error signal",
+                     {.suggestion = "This may indicate a connection issue. Try again.",
+                      .retryable = true,
+                      .recovery = Recovery{.kind = RecoveryKind::external}}),
+        data_chunks_seen, true);
 }
 
 Expected<std::vector<Json>, CommandError>

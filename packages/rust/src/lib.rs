@@ -87,6 +87,7 @@ pub mod commands;
 pub mod connectors;
 pub mod context_fields;
 pub mod contexts;
+pub mod contract;
 pub mod credentials;
 pub mod errors;
 #[cfg(feature = "frontmatter")]
@@ -391,6 +392,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// everything it covers. It reads `1.0-rc` until every language loads every vector file. `afd-help`
 /// reports it as `contractVersion`.
 pub const CONTRACT_VERSION: &str = "1.0-rc";
+pub use contract::{
+    build_server_contract, parse_server_contract, ServerContract, ServerContractProfile,
+    CONTRACT_META_KEY, RUST_SUPPORTED_PROFILES,
+};
 
 /// Check if the crate was compiled with native (tokio) support.
 pub const fn is_native() -> bool {

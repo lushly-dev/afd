@@ -24,6 +24,8 @@ type MiddlewareDyn = dyn Fn(
 /// `requestState`), and whether its nonce store lives only in this process's memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct ApprovalProcessState {
+    /// At least one approval middleware is installed (regardless of relay or nonce store).
+    pub(crate) installed: bool,
     /// `relay == ApprovalRelay::McpElicitation`.
     pub(crate) relay: bool,
     /// `replay == ApprovalReplay::SingleUse` with no shared `nonce_store`.
@@ -36,6 +38,7 @@ pub(crate) struct ApprovalProcessState {
 impl ApprovalProcessState {
     /// Combine another middleware's per-process state into this aggregated summary.
     pub(crate) fn merge(&mut self, other: Self) {
+        self.installed |= other.installed;
         self.relay |= other.relay;
         self.per_process_nonces |= other.per_process_nonces;
         self.per_process_relay_nonces |= other.per_process_relay_nonces;

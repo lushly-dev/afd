@@ -713,6 +713,7 @@ std::optional<CommandResult> lift_meta_argument(Json& params, Json& meta) {
                 "_meta[\"" + key + "\"] and the meta argument of " + tool + " disagree",
                 {.suggestion =
                      "Send " + key + " in _meta or in the meta argument, or the same value in both",
+                 .recovery = Recovery{.kind = RecoveryKind::external},
                  .details = Json{{"meta", key}}}));
         }
         meta[key] = *value;

@@ -1294,11 +1294,14 @@ async def execute_pipeline(
                         executor, step.command, resolved_input, context, dev_mode, index=i
                     )
             except TimeoutError:
+                from afd.core.errors import Recovery
+
                 timeout_error = CommandError(
                     code="PIPELINE_TIMEOUT",
                     message=f"Pipeline timeout exceeded ({options.timeout_ms if options else 0}ms)",
                     suggestion="Increase timeout_ms or reduce the number of pipeline steps",
                     retryable=True,
+                    recovery=Recovery(kind="external"),
                 )
                 step_results.append(
                     StepResult(

@@ -214,7 +214,10 @@ impl DirectClient {
             if let Some(signal) = &deadline_signal {
                 signal.cancel();
             }
-            failure(CommandError::timeout(name, timeout.unwrap_or_default()))
+            failure(
+                CommandError::timeout(name, timeout.unwrap_or_default())
+                    .with_recovery(crate::errors::Recovery::external()),
+            )
         };
         let run = async {
             let result = public_result(

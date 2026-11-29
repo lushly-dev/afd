@@ -732,6 +732,15 @@
 				"packages/cpp/tests/bootstrap_test.cpp"
 			]
 		},
+		"mcp.contract-advertisement": {
+			"status": "yes",
+			"note": "`afd::mcp_stdio` advertises `_meta[\"dev.afd/contract\"]` on `server/discover` and `initialize`; checked against `spec/vectors/contract-advertisement.json`",
+			"evidence": [
+				"packages/cpp/include/afd/contract.hpp",
+				"packages/cpp/src/mcp_stdio/server.cpp",
+				"packages/cpp/tests/contract_advertisement_vectors_test.cpp"
+			]
+		},
 		"mcp.context-tools": {
 			"status": "yes",
 			"note": "(`register_context_commands` in `afd/contexts.hpp`; `afd::mcp_stdio` serves them through `StdioServerOptions::contexts`, #1425)",
@@ -789,6 +798,11 @@
 			"evidence": []
 		},
 		"tooling.mcp-client": {
+			"status": "na",
+			"note": "no remote client (D6)",
+			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]
+		},
+		"tooling.client-contract": {
 			"status": "na",
 			"note": "no remote client (D6)",
 			"evidence": ["docs/features/complete/parity-closure/parity-closure.plan.md"]

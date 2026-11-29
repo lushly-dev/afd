@@ -179,6 +179,7 @@ export type {
 	Scenario,
 	Step,
 	StepActor,
+	StepScope,
 	Verification,
 } from './types/scenario.js';
 export { isScenario, UNSUPPORTED_SCENARIO_FIELDS } from './types/scenario.js';

@@ -153,6 +153,7 @@ export class InProcessExecutor {
 			signal: options.signal,
 			clock: this.config.context?.clock,
 			actor: this.config.context?.actor ?? { kind: 'test' },
+			scope: this.config.context?.scope,
 			supportsActorAndClock: this.config.supportsActorAndClock,
 			beforeStep: this.config.beforeStep,
 			afterStep: this.config.afterStep,
@@ -175,10 +176,31 @@ export class InProcessExecutor {
 	): Promise<ExecutedStepResult> {
 		const startTime = Date.now();
 		let commandResult: CommandResult<unknown>;
+		const baseActor = this.config.context?.actor;
+		const stepActor =
+			stepContext?.actor !== undefined
+				? { ...stepContext.actor }
+				: typeof step.actor === 'string'
+					? { kind: step.actor }
+					: step.actor !== undefined
+						? { ...step.actor }
+						: baseActor !== undefined
+							? { ...baseActor }
+							: { kind: 'test' as const };
+		const rawScope =
+			stepContext?.scope !== undefined
+				? stepContext.scope
+				: step.scope !== undefined
+					? step.scope
+					: this.config.context?.scope;
+		const stepScope =
+			rawScope !== undefined && typeof rawScope === 'object' && rawScope !== null
+				? structuredClone(rawScope)
+				: rawScope;
 		const context: CommandContext = {
-			actor: { kind: 'test' },
 			...this.config.context,
-			...(stepContext?.actor !== undefined ? { actor: stepContext.actor } : {}),
+			actor: stepActor,
+			...(stepScope !== undefined ? { scope: stepScope } : {}),
 			...(stepContext?.clock !== undefined ? { clock: stepContext.clock } : {}),
 			signal,
 		};

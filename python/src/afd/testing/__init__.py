@@ -115,7 +115,9 @@ from afd.testing.scenarios import (
     Scenario,
     ScenarioResult,
     Step,
+    StepActor,
     StepResult,
+    StepScope,
     TerminalReporter,
     TestSummary,
     evaluate_result,
@@ -170,6 +172,8 @@ __all__ = [
     # Scenarios
     "Scenario",
     "Step",
+    "StepActor",
+    "StepScope",
     "Expectation",
     "FollowExpectation",
     "AssertionMatcher",

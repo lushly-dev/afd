@@ -500,6 +500,7 @@ export async function consumeStream<T>(
 	callbacks: StreamCallbacks<T>
 ): Promise<CompleteChunk<T> | ErrorChunk> {
 	let lastChunk: CompleteChunk<T> | ErrorChunk | undefined;
+	let dataChunksSeen = 0;
 
 	for await (const chunk of stream) {
 		switch (chunk.type) {
@@ -507,16 +508,15 @@ export async function consumeStream<T>(
 				callbacks.onProgress?.(chunk);
 				break;
 			case 'data':
+				dataChunksSeen++;
 				callbacks.onData?.(chunk);
 				break;
 			case 'complete':
 				callbacks.onComplete?.(chunk);
-				lastChunk = chunk;
-				break;
+				return chunk;
 			case 'error':
 				callbacks.onError?.(chunk);
-				lastChunk = chunk;
-				break;
+				return chunk;
 		}
 	}
 
@@ -528,8 +528,9 @@ export async function consumeStream<T>(
 				message: 'Stream ended without completion or error signal',
 				suggestion: 'This may indicate a connection issue. Try again.',
 				retryable: true,
+				recovery: { kind: 'external' },
 			},
-			0,
+			dataChunksSeen,
 			true
 		);
 	}
