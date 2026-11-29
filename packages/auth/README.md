@@ -198,9 +198,13 @@ const adapter = useConvexAuthAdapter({
   `PROVIDER_ERROR`, with the wait in its suggestion. An `OTHER_ERROR` is mapped
   from its `cause`, so a failed fetch is `NETWORK_ERROR`.
 
-The 2.x support is checked against the types of `@convex-dev/auth` 2.1.0 and
-by unit tests. The hosted Convex fixture still runs 0.0.96; a hosted 2.x run
-is tracked in #3006.
+The 2.x support is checked against the types of `@convex-dev/auth` 2.1.0, by
+unit tests, and by the hosted Convex fixture, which runs on 2.x. A credentialed
+hosted run is tracked in #3006.
+
+2.x email and password sign-up sends a link that must be opened before the first
+sign-in, so a test without an inbox needs a stand-in for the Resend component's
+`sendEmail`; the hosted fixture's `convex/mail.ts` is one.
 
 **0.0.x**, through `useAuthActions().signIn`:
 

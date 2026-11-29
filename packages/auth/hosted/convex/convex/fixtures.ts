@@ -6,6 +6,7 @@ import {
 } from 'convex/server';
 import type { GenericId } from 'convex/values';
 import { v } from 'convex/values';
+import { components } from './components.js';
 import {
 	hasForeignRunRecords,
 	loadAuthIdentityConfig,
@@ -61,14 +62,14 @@ export const preflight = queryGeneric({
 		capabilities: v.array(v.string()),
 	}),
 	async handler(ctx: GenericQueryCtx<DataModel>, { runId, expectedIdentity }) {
-		const { userId, principalKind, identity, user, accounts } = await requirePrincipal(ctx, runId);
+		const { userId, principalKind, identity, user } = await requirePrincipal(ctx, runId);
 		if (
 			!preflightIdentityMatches(
 				{
 					expected: expectedIdentity,
 					actualEmail: user?.email,
 					actualPrincipalKind: principalKind,
-					accounts,
+					githubAccountId: user?.githubAccountId,
 				},
 				identity
 			)
@@ -143,33 +144,16 @@ export const updateProfile = mutationGeneric({
 	},
 });
 
-async function removeSessionRelations(
-	ctx: GenericMutationCtx<DataModel>,
-	sessionId: GenericId<'authSessions'>
-) {
-	const refreshTokens = await ctx.db
-		.query('authRefreshTokens')
-		.withIndex('sessionId', (query) => query.eq('sessionId', sessionId))
-		.collect();
-	for (const token of refreshTokens) await ctx.db.delete('authRefreshTokens', token._id);
-	const verifiers = await ctx.db
-		.query('authVerifiers')
-		.filter((query) => query.eq(query.field('sessionId'), sessionId))
-		.collect();
-	for (const verifier of verifiers) await ctx.db.delete('authVerifiers', verifier._id);
-}
-
-async function removeAccountRelations(
-	ctx: GenericMutationCtx<DataModel>,
-	accountId: GenericId<'authAccounts'>
-) {
-	const codes = await ctx.db
-		.query('authVerificationCodes')
-		.withIndex('accountId', (query) => query.eq('accountId', accountId))
-		.collect();
-	for (const code of codes) await ctx.db.delete('authVerificationCodes', code._id);
-}
-
+/**
+ * Remove the current scoped principal and everything Convex Auth holds for it, then record
+ * what was removed and whether a readback finds none of it.
+ *
+ * @convex-dev/auth 2.1.0 has no public deletion for three things, which stay until the
+ * deployment is deleted: the user's password hash (password component), the core's record that
+ * it created the user (`createdUserIds`), and any user an abandoned or repeated sign-up created
+ * before its address was confirmed. None can sign in once the verified address is gone. The core
+ * deletes a revoked session's refresh tokens in a scheduled job, after this mutation.
+ */
 export const cleanup = mutationGeneric({
 	args: { runId: v.string(), proof: v.string(), expectedEmail: v.string() },
 	returns: v.null(),
@@ -182,61 +166,63 @@ export const cleanup = mutationGeneric({
 		) {
 			throw new Error('Cleanup principal does not match the exact expected identity');
 		}
-		const records = await ctx.db
-			.query('harnessRecords')
-			.filter((query) => query.eq(query.field('ownerId'), userId))
-			.collect();
+		const records = await recordsOf(ctx, userId);
 		if (hasForeignRunRecords(records, runId)) {
 			throw new Error('Cleanup refuses records outside the authenticated run scope');
 		}
 		for (const record of records) await ctx.db.delete('harnessRecords', record._id);
 
-		const sessions = await ctx.db
-			.query('authSessions')
-			.withIndex('userId', (query) => query.eq('userId', userId))
-			.collect();
-		for (const session of sessions) {
-			await removeSessionRelations(ctx, session._id);
-			await ctx.db.delete('authSessions', session._id);
-		}
+		const sessions = await ctx.runQuery(components.auth.public.listSessions, { userId });
+		await ctx.runMutation(components.auth.public.revokeSessions, {
+			sessionIds: sessions.map((session) => session.sessionId),
+		});
 
-		const accounts = await ctx.db
-			.query('authAccounts')
-			.filter((query) => query.eq(query.field('userId'), userId))
+		const emails = await ctx.runQuery(components.authEmail.verifiedEmails.getEmails, { userId });
+		await ctx.runMutation(components.authEmail.verifiedEmails.deleteUser, { userId });
+		const github = await ctx.runMutation(components.authGithub.provider.deleteUser, { userId });
+		const mail = await ctx.db
+			.query('fixtureMail')
+			.withIndex('run_to', (query) => query.eq('runId', runId).eq('to', user.email ?? ''))
 			.collect();
-		for (const account of accounts) {
-			await removeAccountRelations(ctx, account._id);
-			await ctx.db.delete('authAccounts', account._id);
-		}
+		for (const message of mail) await ctx.db.delete('fixtureMail', message._id);
 		await ctx.db.delete('users', userId);
-		const remainingRecords = await ctx.db
-			.query('harnessRecords')
-			.filter((query) => query.eq(query.field('ownerId'), userId))
-			.collect();
-		const remainingSessions = await ctx.db
-			.query('authSessions')
-			.withIndex('userId', (query) => query.eq('userId', userId))
-			.collect();
-		const remainingAccounts = await ctx.db
-			.query('authAccounts')
-			.filter((query) => query.eq(query.field('userId'), userId))
+
+		const remainingAccount =
+			typeof user.githubAccountId === 'string'
+				? await ctx.runQuery(components.authGithub.provider.getUserIdByAccount, {
+						providerAccountId: user.githubAccountId,
+					})
+				: null;
+		const remainingMail = await ctx.db
+			.query('fixtureMail')
+			.withIndex('run_to', (query) => query.eq('runId', runId).eq('to', user.email ?? ''))
 			.collect();
 		const verified =
-			remainingRecords.length === 0 &&
-			remainingSessions.length === 0 &&
-			remainingAccounts.length === 0 &&
+			remainingMail.length === 0 &&
+			(await recordsOf(ctx, userId)).length === 0 &&
+			(await ctx.runQuery(components.auth.public.listSessions, { userId })).length === 0 &&
+			(await ctx.runQuery(components.authEmail.verifiedEmails.getEmails, { userId })).length ===
+				0 &&
+			remainingAccount === null &&
 			(await ctx.db.get('users', userId)) === null;
 		await ctx.db.insert('cleanupReceipts', {
 			runId,
 			proof,
 			records: records.length,
 			sessions: sessions.length,
-			accounts: accounts.length,
+			accounts: emails.length + github.deleted,
 			verified,
 		});
 		return null;
 	},
 });
+
+async function recordsOf(ctx: GenericMutationCtx<DataModel>, userId: GenericId<'users'>) {
+	return await ctx.db
+		.query('harnessRecords')
+		.filter((query) => query.eq(query.field('ownerId'), userId))
+		.collect();
+}
 
 export const cleanupReadback = mutationGeneric({
 	args: { runId: v.string(), proof: v.string() },

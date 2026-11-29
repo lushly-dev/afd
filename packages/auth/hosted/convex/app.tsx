@@ -1,4 +1,10 @@
-import { ConvexAuthProvider, useAuthActions } from '@convex-dev/auth/react';
+import {
+	useCompleteSignUpWithEmailPassword,
+	useSignInWithEmailPassword,
+	useSignUpWithEmailPassword,
+} from '@convex-dev/auth/methods/email-password/react';
+import { useSignInWithGithub } from '@convex-dev/auth/methods/github/react';
+import { type ConvexAuthApi, ConvexAuthProvider, useAuthActions } from '@convex-dev/auth/react';
 import {
 	ConvexProvider,
 	ConvexReactClient,
@@ -8,7 +14,7 @@ import {
 	useQuery,
 } from 'convex/react';
 import { makeFunctionReference } from 'convex/server';
-import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createAuthHooks, useConvexAuthAdapter } from '../../src/react.js';
 import type { AuthAdapter, AuthSessionState, SignInOutcome, User } from '../../src/types.js';
@@ -41,6 +47,31 @@ type PreflightResult = {
 	capabilities: string[];
 };
 
+// The fixture has no generated `api`, so it names the backend's functions itself, typed by
+// what each Convex Auth hook takes.
+type AuthApi = ConvexAuthApi &
+	Parameters<typeof useSignUpWithEmailPassword>[0] &
+	Parameters<typeof useCompleteSignUpWithEmailPassword>[0] &
+	Parameters<typeof useSignInWithEmailPassword>[0] &
+	Parameters<typeof useSignInWithGithub>[0];
+const authFunctionNames = [
+	'refreshSession',
+	'signOut',
+	'isAuthenticated',
+	'signUpWithEmailPassword',
+	'completeSignUpWithEmailPassword',
+	'signInWithEmailPassword',
+	'startSignInWithGithub',
+	'completeSignInWithGithub',
+] as const satisfies ReadonlyArray<keyof AuthApi>;
+const authApi = Object.fromEntries(
+	authFunctionNames.map((name) => [name, makeFunctionReference(`auth:${name}`)])
+) as unknown as AuthApi;
+const latestMailLinkQuery = makeFunctionReference<
+	'query',
+	RunArgs & { email: string },
+	string | null
+>('mail:latestLink');
 const meQuery = makeFunctionReference<'query', EmptyArgs, User | null>('users:me');
 const preflightQuery = makeFunctionReference<
 	'query',
@@ -85,7 +116,7 @@ interface Snapshot {
 
 interface BrowserHarness {
 	snapshot(): Snapshot;
-	register(credentials: { email: string; password: string; name: string }): Promise<void>;
+	register(credentials: { runId: string; email: string; password: string }): Promise<void>;
 	signIn(credentials: { email: string; password: string }): Promise<string>;
 	signOut(): Promise<void>;
 	startOAuth(provider: string, redirectTo: string): Promise<void>;
@@ -118,11 +149,34 @@ function outcomeKind(outcome: SignInOutcome | void): SignInOutcome['kind'] {
 	}
 }
 
+type SignUpCompletion = { emailCode: string; settle(outcome: Error | null): void };
+
+/**
+ * Opens the emailed sign-up link in place: Convex Auth's hook presents the link's code with
+ * the secret `signUp` stored in this browser, and adopts the session it mints.
+ */
+function CompleteSignUp({ completion }: { completion: SignUpCompletion }) {
+	const state = useCompleteSignUpWithEmailPassword(authApi, { emailCode: completion.emailCode });
+	useEffect(() => {
+		if (state.status === 'complete') completion.settle(null);
+		if (state.status === 'error') {
+			completion.settle(new Error(`sign-up completion failed: ${state.userError.error}`));
+		}
+	}, [completion, state]);
+	return null;
+}
+
 function Harness() {
-	const actions = useAuthActions();
+	const { signOut } = useAuthActions();
+	const { signUp } = useSignUpWithEmailPassword(authApi);
+	const { signIn: signInWithPassword } = useSignInWithEmailPassword(authApi);
+	const { signIn: signInWithGithub } = useSignInWithGithub(authApi);
+	const [completion, setCompletion] = useState<SignUpCompletion | null>(null);
 	const me = useQuery(meQuery);
 	const adapter = useConvexAuthAdapter({
-		useAuthActions,
+		signOut,
+		signInWithPassword,
+		oauth: { github: signInWithGithub },
 		useConvexAuth,
 		meQuery: () => me,
 	});
@@ -172,8 +226,21 @@ function Harness() {
 					connectionCount: connection.connectionCount,
 				};
 			},
-			async register({ email, password, name }) {
-				await actions.signIn('password', { email, password, name, flow: 'signUp' });
+			async register({ runId, email, password }) {
+				const started = await signUp({ email, password });
+				if (!started.success) throw new Error(`sign-up failed: ${started.userError.error}`);
+				const link = await client.query(latestMailLinkQuery, { runId, email });
+				const emailCode = link === null ? null : new URL(link).searchParams.get('code');
+				if (!emailCode) throw new Error('sign-up link was not sent');
+				await new Promise<void>((resolve, reject) => {
+					setCompletion({
+						emailCode,
+						settle(outcome) {
+							setCompletion(null);
+							outcome === null ? resolve() : reject(outcome);
+						},
+					});
+				});
 			},
 			async signIn({ email, password }) {
 				try {
@@ -211,7 +278,7 @@ function Harness() {
 				return await cleanupReadback({ runId, proof });
 			},
 		}),
-		[actions, adapter, cleanup, cleanupReadback, connection, createRecord, updateProfile]
+		[adapter, cleanup, cleanupReadback, connection, createRecord, signUp, updateProfile]
 	);
 
 	useEffect(() => {
@@ -227,6 +294,7 @@ function Harness() {
 			<output id="session" data-status={state.status}>
 				{state.status === 'authenticated' ? state.user.email : state.status}
 			</output>
+			{completion === null ? null : <CompleteSignUp completion={completion} />}
 		</main>
 	);
 }
@@ -238,7 +306,9 @@ const client = new ConvexReactClient(config.deploymentUrl);
 function Providers({ children }: { children: ReactNode }) {
 	return (
 		<ConvexProvider client={client}>
-			<ConvexAuthProvider client={client}>{children}</ConvexAuthProvider>
+			<ConvexAuthProvider client={client} api={authApi}>
+				{children}
+			</ConvexAuthProvider>
 		</ConvexProvider>
 	);
 }
