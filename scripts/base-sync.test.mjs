@@ -327,10 +327,45 @@ describe('base:sync', () => {
 		assert.match(reason, /resolved and staged, but its commit failed/);
 		assert.match(reason, /hook says no/);
 		assert.ok(reason.includes(PROVENANCE_TESTS[BOTCORE]), reason);
+		const mergedIdx = reason.indexOf('merged the provenance records');
+		const fixIdx = reason.indexOf('fix that, then run pnpm base:sync again to conclude');
+		const afterIdx = reason.indexOf('after it concludes, also:');
+		assert.ok(
+			mergedIdx >= 0 && mergedIdx < fixIdx && fixIdx < afterIdx,
+			`expected merged records < fix that < after it concludes:\n${reason}`
+		);
 		assert.ok(mergeHead(s.git));
 		s.hook('pre-commit', 'exit 0');
 		const done = s.sync().join('\n');
 		assert.ok(done.includes(PROVENANCE_TESTS[BOTCORE]), 'still named on the next run');
+		assertConcluded(s);
+	});
+
+	it('separates commit hook failures from provenance and lockfile follow-up notes (#3228)', (t) => {
+		const s = recordConflict(t);
+		s.commit({ 'scripts/a.mjs': 'branch\n' }, 'branch edits script');
+		s.main(
+			{ 'scripts/a.mjs': 'main\n', 'pnpm-lock.yaml': 'lock: 2\n' },
+			'main edits script and lockfile'
+		);
+		stop(s.sync);
+		s.write({ 'scripts/a.mjs': 'both\n' });
+		s.git(['add', 'scripts/a.mjs']);
+		s.hook('pre-commit', 'echo typecheck failed on unbuilt dist; exit 1');
+		const reason = stop(s.sync);
+		const hookIdx = reason.indexOf('typecheck failed on unbuilt dist');
+		const fixIdx = reason.indexOf('fix that, then run pnpm base:sync again to conclude');
+		const afterIdx = reason.indexOf('after it concludes, also:');
+		const provIdx = reason.indexOf(PROVENANCE_TESTS[BOTCORE]);
+		const lockIdx = reason.indexOf('pnpm-lock.yaml changed: run pnpm install --frozen-lockfile');
+		assert.ok(hookIdx >= 0 && fixIdx > hookIdx, reason);
+		assert.ok(afterIdx > fixIdx, reason);
+		assert.ok(provIdx > afterIdx && lockIdx > afterIdx, reason);
+		assert.ok(mergeHead(s.git));
+		s.hook('pre-commit', 'exit 0');
+		const done = s.sync().join('\n');
+		assert.ok(done.includes(PROVENANCE_TESTS[BOTCORE]), done);
+		assert.ok(done.includes('pnpm-lock.yaml changed: run pnpm install --frozen-lockfile'), done);
 		assertConcluded(s);
 	});
 

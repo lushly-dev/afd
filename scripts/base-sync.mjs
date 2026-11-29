@@ -296,12 +296,17 @@ export function baseSync(git, root) {
 		try {
 			git(['commit', '--no-edit']);
 		} catch (error) {
+			const mergedRecordsLine = written.length ? report.slice(1, 2) : [];
+			const followUps = report.slice(written.length ? 2 : 1);
 			throw new SyncStop([
 				...lines,
 				`the merge of ${short(mergeHead)} is resolved and staged, but its commit failed`,
-				...tail(error),
-				...report.slice(1),
+				...tail(error, 16),
+				...mergedRecordsLine,
 				`fix that, ${AGAIN} to conclude`,
+				...(followUps.length
+					? ['after it concludes, also:', ...followUps.map((line) => `  ${line}`)]
+					: []),
 			]);
 		}
 		settled(mergeHead, lines);

@@ -78,7 +78,7 @@ const INLINE_EVAL_FLAGS = new Map([
 	['cmd', new Set(['/c', '/k'])],
 ]);
 const RUNNER_NON_EXEC_RE =
-	/(?:^Could not find ['"][^'"]+['"]\s*$|^\s*Error \[ERR_MODULE_NOT_FOUND\]|^\s*ERROR collecting\b|\b(?:ImportError while importing test module|errors? during collection|file or directory not found|collected 0 items|no tests ran|no test files found)\b)/im;
+	/(?:^Could not find ['"][^'"]+['"]\s*$|^\s*(?:#\s*)?Error \[ERR_MODULE_NOT_FOUND\]|^\s*ERROR collecting\b|\b(?:ImportError while importing test module|errors? during collection|file or directory not found|collected 0 items|no tests ran|no test files found)\b)/im;
 const GENERIC_MISSING_RE =
 	/\b(?:Could not find|ENOENT|No such file or directory|Cannot find module|ERR_MODULE_NOT_FOUND|ModuleNotFoundError|ImportError)\b/i;
 const canonicalPath =

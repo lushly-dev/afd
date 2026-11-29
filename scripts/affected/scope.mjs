@@ -313,7 +313,14 @@ const inside = (path, dir) => path === dir || path.startsWith(`${dir}/`);
  */
 const TRACK_STUBS = new Set(Object.values(TRACKS).map((track) => track.package));
 
-export function resolveScope({ root, all = false, bases = DEFAULT_BASES, files, git } = {}) {
+export function resolveScope({
+	root,
+	all = false,
+	bases = DEFAULT_BASES,
+	files,
+	filesBase = 'HEAD',
+	git,
+} = {}) {
 	const packages = readWorkspace(root);
 	const everything = packages.map((pkg) => pkg.name);
 	const lanes = readLanes(root);
@@ -336,7 +343,7 @@ export function resolveScope({ root, all = false, bases = DEFAULT_BASES, files, 
 	if (all) return whole('the whole workspace was requested');
 
 	const run = git ?? defaultGit(root);
-	let base = 'HEAD';
+	let base = filesBase;
 	let changedFiles = files;
 	if (!changedFiles) {
 		base = mergeBase(run, bases);
@@ -415,7 +422,7 @@ export function resolveScope({ root, all = false, bases = DEFAULT_BASES, files, 
 	].sort();
 	return {
 		mode: 'affected',
-		reason: `${changedFiles.length} changed file(s) since ${base === 'HEAD' ? 'HEAD' : base.slice(0, 12)}`,
+		reason: `${changedFiles.length} changed file(s) since ${base === 'HEAD' || base === 'MERGE_HEAD' ? base : base.slice(0, 12)}`,
 		base,
 		files: changedFiles,
 		changed,

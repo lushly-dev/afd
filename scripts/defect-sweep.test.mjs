@@ -253,27 +253,31 @@ describe('defect-sweep', () => {
 			(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
 		);
 
-		// Broken top-level module import (ERR_MODULE_NOT_FOUND) must be refused.
+		// Broken top-level module import (ERR_MODULE_NOT_FOUND) must be refused under both
+		// spec and TAP reporters (Node 22 defaults to TAP when stdout is piped, prefixing child
+		// stderr lines with `# `).
 		const brokenImportTest = join(dir, 'broken-import.test.mjs');
 		writeFileSync(
 			brokenImportTest,
 			"import './missing-dep-xyz.mjs';\nimport { test } from 'node:test';\ntest('broken-import.test.mjs', () => {});\n",
 			'utf8'
 		);
-		assert.throws(
-			() =>
-				fileDefect(
-					{
-						title: 'bug: broken import',
-						summary: 'fails before tests run',
-						testName: 'broken-import.test.mjs',
-						testFile: 'broken-import.test.mjs',
-						testCommand: [process.execPath, '--test', brokenImportTest],
-					},
-					{ root: dir, exec }
-				),
-			(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
-		);
+		for (const reporterArgs of [[], ['--test-reporter=tap']]) {
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: broken import',
+							summary: 'fails before tests run',
+							testName: 'broken-import.test.mjs',
+							testFile: 'broken-import.test.mjs',
+							testCommand: [process.execPath, '--test', ...reporterArgs, brokenImportTest],
+						},
+						{ root: dir, exec }
+					),
+				(err) => err instanceof DefectFilingError && /missing file\/module/.test(err.message)
+			);
+		}
 
 		// Failing test whose output does not identify the named test must be refused.
 		const otherFailingTest = join(dir, 'other-failing.test.mjs');
