@@ -40,6 +40,7 @@ import {
 	withLock,
 } from './findings.mjs';
 import { checkFor, suitesOf } from './findings-checks.mjs';
+import { overlayCppJob, runCppGroup } from './findings-cpp.mjs';
 import {
 	declaresTestFile,
 	fileCases,
@@ -535,7 +536,11 @@ async function proveTree({ tree, commit, jobs }, context) {
 			}
 			const checks = job.tests.map((path) => ({
 				path,
-				check: checkFor(worktree, path, { suites, tooling: context.tooling }),
+				check: checkFor(worktree, path, {
+					suites,
+					tooling: context.tooling,
+					overrides: job.files,
+				}),
 			}));
 			const none = checks.find(({ check }) => check.reason);
 			if (none) {
@@ -558,10 +563,13 @@ async function proveTree({ tree, commit, jobs }, context) {
 				});
 				continue;
 			}
-			const key = `${ids[0]}\0${job.overlay}`;
+			const cppTargets = [
+				...new Set(checks.flatMap(({ check }) => check.cpp?.targets ?? [])),
+			].sort();
+			const key = `${ids[0]}\0${job.overlay}${cppTargets.length ? `\0${cppTargets.join(',')}` : ''}`;
 			if (!groups.has(key)) groups.set(key, { ...checks[0].check, jobs: [] });
 			const group = groups.get(key);
-			job.checks = checks.map(({ path, check }) => ({ path, rust: check.rust }));
+			job.checks = checks.map(({ path, check }) => ({ path, rust: check.rust, cpp: check.cpp }));
 			group.jobs.push(job);
 		}
 		if (answered.length)
@@ -732,7 +740,20 @@ function overlay(jobs, { worktree, wtGit, base }) {
 		const writes = [];
 		const why = (() => {
 			for (const path of job.tests) {
-				const rust = job.checks?.find((check) => check.path === path)?.rust;
+				const entry = job.checks?.find((check) => check.path === path);
+				const rust = entry?.rust;
+				const cpp = entry?.cpp;
+				if (cpp) {
+					const refusal = overlayCppJob(job, {
+						path,
+						cpp,
+						reviewed: blobAt(wtGit, base, path),
+						current: job.files.get(path) ?? null,
+						writes,
+					});
+					if (refusal) return refusal;
+					continue;
+				}
 				if (!rust || rust.integration) {
 					if (job.overlay) writes.push([path, job.files.get(path)]);
 					continue;
@@ -876,6 +897,13 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 				rels: [...new Set([path, posix.relative(group.cwd || '.', path)])],
 			}));
 			job.rels = job.pairs.flatMap((pair) => pair.rels);
+		}
+		if (jobs.some((job) => job.cpp)) {
+			await runCppGroup(
+				{ builds, rest, jobs, written, worktree, groupCwd: group.cwd, env, log, steps },
+				{ runStep, readFailures, botcore, interrupted: () => state.interrupted, settle, notRun }
+			);
+			return { items, steps };
 		}
 		const rustModules = jobs.every((job) => job.cases);
 		const filters = rustModules ? [...new Set(jobs.flatMap((job) => job.prefixes))] : [];

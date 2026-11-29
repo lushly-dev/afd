@@ -83,6 +83,7 @@ export const testFiles = [
 	'scripts/review-record.test.mjs',
 	'scripts/findings.test.mjs',
 	'scripts/findings-lists.test.mjs',
+	'scripts/findings-cpp.test.mjs',
 	'scripts/findings-prove.test.mjs',
 	'scripts/gate-decisions.test.mjs',
 	'scripts/provenance-merge.test.mjs',
