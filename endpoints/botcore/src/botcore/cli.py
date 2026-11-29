@@ -920,6 +920,28 @@ def disk_restore_cmd(ctx: click.Context, path: str, **_kw: Any) -> None:
     _format_result(_run_async(disk_restore(path=path)), _is_json(ctx))
 
 
+@cli.command("disk-remove-proof")
+@click.argument("path", required=False)
+@click.option(
+    "--repo",
+    default=None,
+    help="The repository: without PATH, remove its cut-off proofs' worktrees",
+)
+@_json_option
+@click.pass_context
+def disk_remove_proof_cmd(
+    ctx: click.Context,
+    path: str | None,
+    repo: str | None,
+    **_kw: Any,
+) -> None:
+    """Remove a worktree the test-effectiveness proof made, or every cut-off one."""
+    from botcore.commands.disk import disk_remove_proof
+
+    result = _run_async(disk_remove_proof(path=path, repo=repo))
+    _format_result(result, _is_json(ctx))
+
+
 @cli.command("disk-status")
 @_json_option
 @click.pass_context

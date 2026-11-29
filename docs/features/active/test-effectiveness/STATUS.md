@@ -237,7 +237,11 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 - The failing-test reader in Botcore's core (#3182): in progress.
 
-- The disk commands removing a proof's worktree (#3183): in progress.
+- The disk commands removing a proof's worktree (#3183): merged in #3229. The proof marks its
+  worktree as it creates it (`git worktree add --lock --reason "botcore-proof pid=<pid>
+  started=<seconds>"`) and calls `uv run --project endpoints/botcore botcore disk-remove-proof
+  <path> --json` when it ends and `... disk-remove-proof --repo . --json` before it starts;
+  `botcore docs disk` has the rules.
 
 - `pnpm verify` recording its plan, results and the hook group's summary, and each local step's
   origin (#3184): in progress.

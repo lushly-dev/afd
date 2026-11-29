@@ -4,6 +4,9 @@ Read-only. The tiers are the proposal's (docs/features/active/disk-hygiene/): 0 
 aged cache folders, 1 build output in an idle worktree, 2 a finished worktree no other tool
 manages, 3 report only (everything else).
 
+A worktree the test-effectiveness proof marked (`disk/proof.py`) is `managed_by: "proof"`, never
+tier 2, and carries `proof` with its process and whether that still runs.
+
 Protection comes first: a row is eligible for tier 1 only when its folder is the checkout git
 records, it is not the main checkout, locked, busy or on an unverified volume, its process list
 and pattern walk were complete, and git's record of its activity was found. Only then can a
@@ -37,6 +40,7 @@ from botcore.commands.disk.git import (
     tracked_under,
     verify_checkout,
 )
+from botcore.commands.disk.proof import read_mark, running
 from botcore.commands.disk.scan import (
     DAY,
     Candidate,
@@ -73,6 +77,7 @@ FACTORY_SLOTS_SUFFIX = ".factory-slots"
 MANAGERS = {
     "t3-code": "T3 Code removes this worktree (its storage cleanup)",
     "factory": "Botcore Factory's lane reuses this slot and removes it itself",
+    "proof": "the test-effectiveness proof made it and removes it (disk-remove-proof)",
 }
 
 
@@ -287,7 +292,11 @@ def _threshold(cand: Candidate, ctx: Context) -> float:
 
 
 def _base_row(wt: Worktree, ctx: Context, common: Path) -> dict[str, Any]:
-    return {
+    mark = None if wt.is_main else read_mark(wt.locked)
+    owner = (
+        "proof" if mark else manager(wt.path, ctx.t3_roots, repository_of(common), ctx.t3_worktrees)
+    )
+    row: dict[str, Any] = {
         "path": str(wt.path),
         "branch": wt.branch,
         "head": wt.head,
@@ -296,9 +305,7 @@ def _base_row(wt: Worktree, ctx: Context, common: Path) -> dict[str, Any]:
         "exists": False,
         "locked": wt.locked,
         "prunable": wt.prunable,
-        "managed_by": None
-        if wt.is_main
-        else manager(wt.path, ctx.t3_roots, repository_of(common), ctx.t3_worktrees),
+        "managed_by": None if wt.is_main else owner,
         "tier": 3,
         "can_strip": False,
         "complete": False,
@@ -307,6 +314,15 @@ def _base_row(wt: Worktree, ctx: Context, common: Path) -> dict[str, Any]:
         "refused": [],
         "strip_ready_bytes": 0,
     }
+    if mark:
+        live = running(mark)
+        row["proof"] = {"pid": mark.pid, "started": mark.started, "running": live}
+        if not live:
+            row["reasons"].append(
+                f"its proof's run was cut off (process {mark.pid} is gone): disk-reclaim "
+                "or disk-remove-proof removes it"
+            )
+    return row
 
 
 def _protections(row: dict[str, Any], wt: Worktree, ctx: Context) -> bool:

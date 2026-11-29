@@ -5,7 +5,7 @@ description: >
   full, a build fails for space, or a worktree, cache or build folder needs removing.
 metadata:
   source: botcore
-  version: 1.3.1
+  version: 1.4.0
   portable: true
 ---
 
@@ -16,7 +16,8 @@ metadata:
 Development machines fill up with worktrees, Rust `target/` folders, `node_modules` and
 caches. An hourly job (`botcore disk-run`) keeps them in check; when space is short anyway,
 use the same commands it uses. `disk-report` and `disk-status` only read; `disk-keep`, `disk-unkeep` and `disk-restore`
-change one worktree each. `disk-reclaim`
+change one worktree each, and `disk-remove-proof` one proof's worktree, or without a path every proof's
+worktree whose run was cut off. `disk-reclaim`
 without `--apply` deletes nothing but writes a receipt. `disk-reclaim --apply`, `disk-run`
 (which applies a reclaim when one is due) and `disk-setup` make changes.
 
@@ -55,6 +56,11 @@ without `--apply` deletes nothing but writes a receipt. `disk-reclaim --apply`, 
   removes it once it has landed; while T3 Code's threads cannot be read or none names a worktree
   (`t3_code_threads_read: false`), everything under the folder counts as T3 Code's. Botcore
   Factory's lane slots are `managed_by: "factory"`, and Factory removes those itself.
+- A worktree the test-effectiveness proof made is `managed_by: "proof"`: the proof creates it
+  locked with the reason `botcore-proof pid=<pid> started=<seconds>`. The proof removes its own
+  with `botcore disk-remove-proof <path>`; `botcore disk-remove-proof` with no path, and every
+  reclaim, remove one whose run was cut off. Everything in a marked worktree is
+  deleted, so never mark one yourself, and never unlock or remove one by hand.
 - `disk-status` `warnings` (also in `disk-report`) name a repository with more idle worktrees
   than the machine's `idle_worktree_limit`. Tell the owner: the fix is T3 Code's storage
   cleanup rules, or tier 2 for the rest, never removing them by hand.
