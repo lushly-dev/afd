@@ -8,6 +8,7 @@
  *   node scripts/findings.mjs add --report <file> --reviewer <model> --effort <effort> \
  *     --dispositions valid,noise,declined --reason 3="<why it was skipped>"
  *   node scripts/findings.mjs amend --finding 2 --decision deferred --issue 1234
+ *   node scripts/findings.mjs prove                          a check added fails on the reviewed state
  *   node scripts/findings.mjs render                         the fenced block for the Review section
  *   node scripts/findings.mjs check-body --body-file <file>  before the body is sent
  *
@@ -685,6 +686,9 @@ export const USAGE = `Usage:
       [--tests <path,path>] [--command <command>] [--covered-by <check>] [--issue <n>]
   node scripts/findings.mjs amend --finding <id> --withdraw <why>
   node scripts/findings.mjs amend --finding <id> --restore <why>
+  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--json]
+  node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
+      [--with <path,path>] [--json]
   node scripts/findings.mjs render
   node scripts/findings.mjs check-body --body-file <file|->
   node scripts/findings.mjs show
@@ -1067,20 +1071,42 @@ if (process.argv[1] && isEntry()) {
 			});
 	const readInput = (name) =>
 		name === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(process.cwd(), name), 'utf8');
-	try {
-		// The checkout the script was started from: its own, or the one the caller stands in.
-		try {
-			root = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim() || root;
-		} catch {}
-		const { code, out } = run(process.argv.slice(2), { git: gitIn(root), root, readInput });
+	const report = ({ code, out }) => {
 		(code === 0 ? console.log : console.error)(out);
 		process.exitCode = code;
-	} catch (error) {
+	};
+	const fail = (error) => {
 		const first = String(error.stderr || error.message)
 			.trim()
 			.split('\n')[0];
 		console.error(`findings: ${first}`);
 		process.exitCode = 1;
+	};
+	try {
+		// The checkout the script was started from: its own, or the one the caller stands in.
+		const argv = process.argv.slice(2);
+		try {
+			// prove never takes a hook's GIT_ variables, which could name another repository.
+			const clean = Object.fromEntries(
+				Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
+			);
+			root =
+				execFileSync('git', ['rev-parse', '--show-toplevel'], {
+					cwd: process.cwd(),
+					encoding: 'utf8',
+					env: argv[0] === 'prove' ? clean : process.env,
+					stdio: ['ignore', 'pipe', 'pipe'],
+				}).trim() || root;
+		} catch {}
+		// prove runs for minutes and waits on its checks, so it lives in its own module, which
+		// imports this one: it is loaded once this module has finished, never awaited here.
+		if (argv[0] === 'prove')
+			import('./findings-prove.mjs')
+				.then((module) => module.prove(argv.slice(1), { root }))
+				.then(report, fail);
+		else report(run(argv, { git: gitIn(root), root, readInput }));
+	} catch (error) {
+		fail(error);
 	}
 } else if (process.argv[1]?.endsWith('findings.mjs')) {
 	// Started as this script, yet not recognised as it: refuse rather than exit 0 silently.
