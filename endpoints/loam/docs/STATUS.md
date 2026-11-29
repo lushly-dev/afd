@@ -266,11 +266,11 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 10, M4's documents: not started. Held by D164 until the hosted lane reopens at phase 5's milestone B (D173).
 
-  - 11c, AFD's read-only `SqliteAdapter` ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): not started. Waits for the coordinator's approval of 10.5's amendment of 2026-11-27.
+  - 11c, AFD's read-only `SqliteAdapter` ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): not started. 10.5's amendment was approved on 2026-11-28 ([its state](phases/6-hosts/spec.md#status)).
 
-  - 11d, the desktop's store file (10.5, #1928): not started. Waits for the same approval.
+  - 11d, the desktop's store file (10.5, #1928): not started.
 
-  - 11e, the move from IndexedDB (10.5, #1928): not started. Waits for the same approval.
+  - 11e, the move from IndexedDB (10.5, #1928): not started.
 
   - 13, the exit: not started.
 - **Follow-ups:** in the [specification](phases/6-hosts/spec.md#follow-ups).
