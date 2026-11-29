@@ -24,6 +24,7 @@ import {
 	DESKTOP_TARGETS,
 	dedupePackages,
 	findPackage,
+	moduleRecordMismatches,
 	npmPackages,
 	readModuleRecord,
 	renderNotices,
@@ -39,7 +40,10 @@ export const NOTICES_FILE = 'THIRD_PARTY_NOTICES.txt';
 export const STD_NOTICES_FILE = 'RUST_STANDARD_LIBRARY_NOTICES.html';
 export const TAURI_CONFIG = join(NOTICES_DIR, 'tauri.notices.json');
 
-/** Each build's module record, and a file its build always holds, so an empty or broken record is refused. */
+/**
+ * Each build's module record, and a file its build always holds, so an empty or broken record is refused; a record
+ * whose built files are gone or changed since it was written is refused too (#3064).
+ */
 const RECORDS = [
 	{
 		file: join(PACKAGE, '../web/build-record/modules.json'),
@@ -78,6 +82,12 @@ export function buildNotices() {
 		if (!record.modules?.some((id) => id.toLowerCase() === want)) {
 			throw new Error(
 				`${file} does not hold ${entry}, which every ${build} build does: rebuild it, or fix its module record (#2808)`
+			);
+		}
+		const mismatches = moduleRecordMismatches(record);
+		if (mismatches.length > 0) {
+			throw new Error(
+				`${file} does not describe the build beside it (${mismatches.join('; ')}): rebuild ${build} (pnpm -F "${build}..." build) (#3064)`
 			);
 		}
 		return record;

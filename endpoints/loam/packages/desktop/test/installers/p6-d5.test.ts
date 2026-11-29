@@ -252,9 +252,34 @@ function filesNamed(dir: string, name: string): string[] {
 }
 
 /**
+ * 7-Zip, which reads an NSIS installer's files without running it (#3064): `7z` on `PATH`, or where its Windows
+ * installer puts it. GitHub's Windows runners carry it; null where neither is found.
+ */
+function findSevenZip(): string | null {
+	const candidates = [
+		...(process.platform === 'win32' && process.env.ProgramFiles
+			? [join(process.env.ProgramFiles, '7-Zip', '7z.exe')]
+			: []),
+		'7z',
+	];
+	for (const candidate of candidates) {
+		if (candidate !== '7z' && !existsSync(candidate)) continue;
+		const probe = spawnSync(candidate, ['i'], { encoding: 'utf8', shell: false });
+		if (probe.status === 0 && /\bNsis\b/i.test(probe.stdout ?? '')) return candidate;
+	}
+	return null;
+}
+
+/**
+ * An NSIS installer. `build-installers` stages only the `.msi` today, but `bundle.targets` is `all`, so a build
+ * that also stages the NSIS `-setup.exe` is accepted, and 7-Zip unpacks it to check its notices.
+ */
+const isNsis = (name: string) => name.endsWith('.exe');
+
+/**
  * Unpacks an installer's files into a fresh directory, without installing it: `dpkg-deb -x`, the AppImage's own
- * `--appimage-extract`, `tar`, a read-only `hdiutil` mount, or an MSI administrative install (`msiexec /a`).
- * Returns the directory to search and a cleanup for a mount.
+ * `--appimage-extract`, `tar`, a read-only `hdiutil` mount, an MSI administrative install (`msiexec /a`), or 7-Zip
+ * for an NSIS `.exe` (#3064). Returns the directory to search and a cleanup for a mount.
  */
 function unpackInstaller(name: string): { dir: string; done: () => void } {
 	const installer = join(OUT, name);
@@ -286,10 +311,45 @@ function unpackInstaller(name: string): { dir: string; done: () => void } {
 		return { dir: mount, done: () => runChecked('hdiutil', ['detach', mount, '-force']) };
 	} else if (name.endsWith('.msi')) {
 		runChecked('msiexec', ['/a', installer, '/qn', `TARGETDIR=${dir}`]);
+	} else if (isNsis(name)) {
+		// Loam's exit tests may not skip (`scripts/repository-contract.test.mjs`), so a missing 7-Zip fails, by name.
+		const sevenZip = findSevenZip();
+		if (!sevenZip) {
+			throw new Error(
+				`${name} is an NSIS installer, which this suite unpacks with 7-Zip: install it (7z on PATH, or its Windows installer), or stage only the .msi (#3064)`
+			);
+		}
+		runChecked(sevenZip, ['x', '-y', `-o${dir}`, installer]);
 	} else {
 		throw new Error(`No way to unpack ${name}`);
 	}
 	return { dir, done: () => {} };
+}
+
+/** The notice files `build:installers` wrote, which every installer must carry byte for byte. */
+function expectedNotices(): { file: string; bytes: Buffer }[] {
+	return NOTICE_FILES.map((file) => {
+		const path = join(NOTICES, file);
+		expect(existsSync(path), `${path} missing; build:installers writes it`).toBe(true);
+		return { file, bytes: readFileSync(path) };
+	});
+}
+
+function carriesNotices(name: string, expected: { file: string; bytes: Buffer }[]): void {
+	const { dir, done } = unpackInstaller(name);
+	try {
+		for (const { file, bytes } of expected) {
+			const found = filesNamed(dir, file);
+			expect(found, `${name} must carry ${file} once`).toHaveLength(1);
+			const [path = ''] = found;
+			expect(readFileSync(path).equals(bytes), `${name}: ${file} differs from ${NOTICES}`).toBe(
+				true
+			);
+			process.stderr.write(`#2808 ${name}: ${path.slice(dir.length + 1)}\n`);
+		}
+	} finally {
+		done();
+	}
 }
 
 function generateMinisignKeypair(dir: string, name: string): { keyPath: string; pubkey: string } {
@@ -356,6 +416,9 @@ describe('P6-D5: installers and updates', () => {
 		if (!required) {
 			throw new Error(`Unsupported platform: ${process.platform}`);
 		}
+		// #3064: `build-installers` stages only the `.msi`, but `bundle.targets` is `all`, so a Windows build that
+		// also stages its NSIS installer is not refused here; the NSIS test below checks that one's notices.
+		const optional = process.platform === 'win32' ? ['-setup.exe'] : [];
 
 		const tauriConf = JSON.parse(readFileSync(join(SRC_TAURI, 'tauri.conf.json'), 'utf8')) as {
 			version: string;
@@ -363,10 +426,21 @@ describe('P6-D5: installers and updates', () => {
 		const files = readdirSync(OUT)
 			.filter((name) => name !== 'SHA256SUMS.txt')
 			.sort();
+		const extra = files.filter(
+			(name) =>
+				!name.includes(tauriConf.version) ||
+				![...required, ...optional].some((suffix) => name.endsWith(suffix))
+		);
 		expect(
-			files.length,
-			`expected exactly ${required.length} installer(s) for ${process.platform}, found: ${files.join(', ')}`
-		).toBe(required.length);
+			extra,
+			`expected only ${[...required, ...optional].join(', ')} installers for ${process.platform}, found: ${files.join(', ')}`
+		).toEqual([]);
+		for (const suffix of optional) {
+			expect(
+				files.filter((name) => name.endsWith(suffix)).length,
+				`expected at most 1 ${suffix} installer in ${OUT}, found: ${files.join(', ')}`
+			).toBeLessThanOrEqual(1);
+		}
 		for (const suffix of required) {
 			const matches = files.filter(
 				(name) => name.endsWith(suffix) && name.includes(tauriConf.version)
@@ -413,11 +487,7 @@ describe('P6-D5: installers and updates', () => {
 	});
 
 	it('#2808: every installer carries the third-party notices beside the app', () => {
-		const expected = NOTICE_FILES.map((file) => {
-			const path = join(NOTICES, file);
-			expect(existsSync(path), `${path} missing; build:installers writes it`).toBe(true);
-			return { file, bytes: readFileSync(path) };
-		});
+		const expected = expectedNotices();
 		// The polyfill the binary embeds, and entries only the builds' module records give: a crate, a bundled npm
 		// package, FAST-AF's Microsoft notice and the fonts' OFL.
 		const notices = expected[0]?.bytes.toString('utf8') ?? '';
@@ -431,22 +501,7 @@ describe('P6-D5: installers and updates', () => {
 			expect(notices).toMatch(entry);
 		const installers = readdirSync(OUT).filter((name) => name !== 'SHA256SUMS.txt');
 		expect(installers.length).toBeGreaterThan(0);
-		for (const name of installers) {
-			const { dir, done } = unpackInstaller(name);
-			try {
-				for (const { file, bytes } of expected) {
-					const found = filesNamed(dir, file);
-					expect(found, `${name} must carry ${file} once`).toHaveLength(1);
-					const [path = ''] = found;
-					expect(readFileSync(path).equals(bytes), `${name}: ${file} differs from ${NOTICES}`).toBe(
-						true
-					);
-					process.stderr.write(`#2808 ${name}: ${path.slice(dir.length + 1)}\n`);
-				}
-			} finally {
-				done();
-			}
-		}
+		for (const name of installers) carriesNotices(name, expected);
 	});
 
 	it('P6-D5: without a key, no update request is made', async () => {
