@@ -78,6 +78,7 @@ export const testFiles = [
 	'scripts/scheduled-failure-issue.test.mjs',
 	'scripts/sync-ci.test.mjs',
 	'scripts/verify-record.test.mjs',
+	'scripts/verify-steps.test.mjs',
 	'scripts/verify-runs.test.mjs',
 	'scripts/review-record.test.mjs',
 	'scripts/findings.test.mjs',

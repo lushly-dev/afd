@@ -21,6 +21,7 @@ NUMBERS = (
     "baseAdvances",
     "rerunLimitAdvances",
     "provenanceRerecorded",
+    "flakyValidations",
     "ejections",
     "excusedEjections",
 )
@@ -57,6 +58,8 @@ def summarize(
             1 for r in mine if r.get("kind") == "base-advanced" and r.get("reason") == "rerun-limit"
         ),
         "provenanceRerecorded": sum(1 for r in mine if r.get("kind") == "provenance-rerecorded"),
+        # Validations with a suite that passed only on its single retry (the record's flaky).
+        "flakyValidations": sum(1 for r in mine if r.get("kind") == "validated" and r.get("flaky")),
         "ejections": sum(1 for r in mine if r.get("kind") == "ejected"),
         # Ejections that were not the branch's own failure: by cause (a conflict, the push or PR
         # plumbing) or excused by the foreman (ejection-excuse); none counts toward
@@ -97,6 +100,7 @@ def numbers(summary: dict[str, Any]) -> dict[str, Any]:
         "baseAdvances": summary.get("baseAdvances", 0),
         "rerunLimitAdvances": summary.get("rerunLimitAdvances", 0),
         "provenanceRerecorded": summary.get("provenanceRerecorded", 0),
+        "flakyValidations": summary.get("flakyValidations", 0),
         "ejections": summary.get("ejections", 0),
         "excusedEjections": summary.get("excusedEjections", 0),
         "foreman": {"wakes": wakes, "wakesPerMerge": _ratio(wakes, merged)},

@@ -36,7 +36,10 @@ kind                    required fields                                     writ
                         base, tree, command, minutes: the lane's own record
                         of a validation, for every repository; optional
                         checksRun, testsRun (when the adapter reports
-                        them), flaky, logPath, testChanges (authoritative,
+                        them), flaky (the suites that passed only on
+                        their single retry, from the validate command's
+                        ``botcore-factory-flaky:`` lines), logPath,
+                        testChanges (authoritative,
                         run from the base's clean checkout on the folded
                         commit, lushly-dev/afd#1387)
 ``rerun``               branch, attempt, reason (main-moved | restart |     the lane loop
@@ -262,13 +265,16 @@ def _fold(row: dict[str, Any], kind: str, record: dict[str, Any]) -> None:
             "checksRun",
             "testsRun",
             "minutes",
-            "flaky",
             "logPath",
             "tree",
             "base",
         ):
             if name in record:
                 row[name] = record[name]
+        # The latest validation's flakes alone: a clean one after a flaky one has none.
+        row.pop("flaky", None)
+        if record.get("flaky"):
+            row["flaky"] = record["flaky"]
         if record.get("testChanges") is not None:
             row["testChanges"] = record["testChanges"]
         row["validation"] = record["outcome"]

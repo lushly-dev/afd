@@ -299,6 +299,19 @@
       }
     },
     {
+      "path": "endpoints/violet-cli/vitest.config.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "fa66c661080ccfabb3c7d8a1d17dabc3fb3c665fffb321353b666dc262355178",
+      "classification": "afd-authored",
+      "reason": "Sizes every hook in cli.test.ts, including the nested beforeEach hooks, for a loaded lane host: 60 s instead of Vitest's 10 s default (lushly-dev/afd#2866, #2997)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "endpoints/violet-server/CHANGELOG.md",
       "upstream_path": "packages/server/CHANGELOG.md",
       "upstream_sha256": "f5afbde86c347e83b423e6948ed60ac2b42f069831f6c9347072b620871ea5c0",

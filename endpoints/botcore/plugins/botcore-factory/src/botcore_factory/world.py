@@ -220,6 +220,9 @@ class Completed:
     #: A failed job's line saying the disk is full, read from its whole log
     #: (``failures.disk_full``); None when it says nothing of the kind.
     disk_full: str | None = None
+    #: The suites that passed only on their single retry, read from the job's whole log
+    #: (``job.flaky``), so a long run cannot push them out of the tail (lushly-dev/afd#2997).
+    flaky: tuple[str, ...] = ()
 
 
 @runtime_checkable
@@ -262,6 +265,10 @@ class GitHub(Protocol):
 
     def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
         """Open a PR from ``branch`` to ``base``, or return an open one's number on that base."""
+        ...
+
+    def comment_pr(self, pr: int, body: str) -> None:
+        """Comment ``body`` on the pull request."""
         ...
 
     def check_status(self, pr: int, name: str, head: str) -> str:

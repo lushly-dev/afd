@@ -209,6 +209,9 @@ class GhGitHub:
                     checks.add(check.get("context", ""))
         return sorted(name for name in checks if name)
 
+    def comment_pr(self, pr: int, body: str) -> None:
+        self.run(["gh", "pr", "comment", str(pr), "--body-file", "-"], body)
+
     def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
         found = parse_json(
             self.run(

@@ -179,6 +179,8 @@ class Step(Merging, Coverage):
                 self.eject(entry, "entry-invalid", output, entry.get("logPath"))
                 continue
             passed = done.returncode == 0
+            # Suites that passed only on their single retry: recorded, never a silent pass (#2997).
+            flaky = list(done.flaky)
             self.record(
                 "validated",
                 branch=entry["branch"],
@@ -190,6 +192,7 @@ class Step(Merging, Coverage):
                 command=list(self.config.validate_command or []),
                 minutes=self.minutes(entry.get("startedAt")),
                 logPath=entry.get("logPath"),
+                **({"flaky": flaky} if flaky else {}),
                 **(
                     {"testChanges": entry["testChanges"]}
                     if entry.get("testChanges") is not None
@@ -199,6 +202,10 @@ class Step(Merging, Coverage):
             if passed:
                 entry.pop("run", None)
                 entry["state"] = "validated"
+                if flaky:
+                    entry["flaky"] = flaky
+                else:
+                    entry.pop("flaky", None)
                 if entry.get("slot"):
                     self.release_host_hold(f"slot:{entry['slot']}")
                 self.actions.append(f"validated {entry['branch']}")

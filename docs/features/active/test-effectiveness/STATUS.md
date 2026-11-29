@@ -259,6 +259,10 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   local step built from a workflow step names it as `origin: { job, leg, step }`; `leg` is null
   for a matrix job, whose leg a collector reads from the plan's `runtime`.
 
+- `pnpm verify --retry-failed` (#2997, the software-factory lane's `validate`): a failed step's one
+  retry is recorded on a `retry` line after its `step` line, with the same fields, and the plan's
+  `options` gain `retry_failed`; a step whose `retry` line passed passed, as a flake. For #3188.
+
 - The `Found-by:` line in the fold, then in `ci-ok` (#3185): the fold merged in #3243 (`pnpm
   branch:squash` and the lane's fold refuse a landing fix without a line the inventory reads, by
   git's `%s` and `%B`); `ci-ok` merged in #3254, from the base, in the pull request and the merge
