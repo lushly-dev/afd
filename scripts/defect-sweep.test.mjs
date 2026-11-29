@@ -534,35 +534,50 @@ describe('defect-sweep', () => {
 				!err.message.includes('\0')
 		);
 
-		// POSIX symlink/.. traversal must not be collapsed lexically before realpath.
-		assert.throws(
-			() =>
-				fileDefect(
-					{
-						title: 'bug: symlink dotdot containment bypass',
-						summary: 'escape-nested/.. resolves to outsideDir on POSIX',
-						testName: 'outside',
-						testFile: 'subdir/escape-nested/../benign.test.mjs',
-						testCommand: [process.execPath, '--test', 'subdir/escape-nested/../benign.test.mjs'],
-					},
-					{ root: dir, exec }
-				),
-			(err) => err instanceof DefectFilingError && /must be inside the repository/.test(err.message)
-		);
-		assert.throws(
-			() =>
-				fileDefect(
-					{
-						title: 'bug: symlink dotdot command bypass',
-						summary: 'command passes escape-nested/../benign.test.mjs pointing outside repo',
-						testName: 'outside',
-						testFile: 'subdir/benign.test.mjs',
-						testCommand: [process.execPath, '--test', 'subdir/escape-nested/../benign.test.mjs'],
-					},
-					{ root: dir, exec }
-				),
-			(err) => err instanceof DefectFilingError && /must reference --test-file/.test(err.message)
-		);
+		// POSIX symlink/.. traversal must not be collapsed lexically before realpath. On Windows,
+		// Win32 path normalization collapses `..` before following a reparse point, so for a
+		// Win32-native runner such as `node` subdir/escape-nested/../benign.test.mjs is
+		// subdir/benign.test.mjs, inside the root, and neither call throws there. A runner with
+		// POSIX path handling on Windows (MSYS bash or sh; likely WSL) still escapes, which the command
+		// check does not catch yet (#3159); these inputs use `node`.
+		if (process.platform === 'win32') {
+			// The premise of skipping them: this path names the file inside the root on Windows. The
+			// raw string, not join(), so the `..` reaches the runtime's own path handling.
+			assert.equal(
+				realpathSync.native(`${dir}\\subdir\\escape-nested\\..\\benign.test.mjs`),
+				realpathSync.native(join(dir, 'subdir', 'benign.test.mjs'))
+			);
+		} else {
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: symlink dotdot containment bypass',
+							summary: 'escape-nested/.. resolves to outsideDir on POSIX',
+							testName: 'outside',
+							testFile: 'subdir/escape-nested/../benign.test.mjs',
+							testCommand: [process.execPath, '--test', 'subdir/escape-nested/../benign.test.mjs'],
+						},
+						{ root: dir, exec }
+					),
+				(err) =>
+					err instanceof DefectFilingError && /must be inside the repository/.test(err.message)
+			);
+			assert.throws(
+				() =>
+					fileDefect(
+						{
+							title: 'bug: symlink dotdot command bypass',
+							summary: 'command passes escape-nested/../benign.test.mjs pointing outside repo',
+							testName: 'outside',
+							testFile: 'subdir/benign.test.mjs',
+							testCommand: [process.execPath, '--test', 'subdir/escape-nested/../benign.test.mjs'],
+						},
+						{ root: dir, exec }
+					),
+				(err) => err instanceof DefectFilingError && /must reference --test-file/.test(err.message)
+			);
+		}
 
 		// Absolute path outside repo root.
 		assert.throws(
