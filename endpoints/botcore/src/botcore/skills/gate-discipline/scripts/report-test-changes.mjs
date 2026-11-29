@@ -14,7 +14,9 @@
  * - JavaScript matchers loosened: exact matchers (`toBe`, `toEqual`...) fewer while loose
  *   ones (`toBeDefined`, `toBeTruthy`...) more;
  * - a snapshot that lost lines, a test runner config (Vitest, Vite, Playwright, Jest, pytest,
- *   a tests CMakeLists.txt) or the quarantine or discovery policy register changed or added.
+ *   a tests CMakeLists.txt) or the quarantine or discovery policy register changed or added;
+ * - a coverage floor lowered or dropped in the ratchets config (`check-coverage-ratchets.mjs`), a
+ *   group or unit removed from it, or a unit's include or exclude changed: floors only rise.
  *
  * It is a report, not a gate: it exits 0 whatever it finds, because a deleted test is often
  * right (the code it tested went too). What it removes is the chance that nobody noticed.
@@ -30,7 +32,7 @@
  * still counts.
  *
  * Needs only Node and git. Usage:
- *   node report-test-changes.mjs [--root <dir>] [--base <ref>] [--head <ref>] [--register <path>] [--discovery-register <path>] [--target <id>] [--measures-out <file>] [--json]
+ *   node report-test-changes.mjs [--root <dir>] [--base <ref>] [--head <ref>] [--register <path>] [--discovery-register <path>] [--ratchets <path>] [--target <id>] [--measures-out <file>] [--json]
  * The base defaults to origin/main and is compared from its merge base with the head. With
  * no head, the working tree is compared, so uncommitted edits are included.
  */
@@ -38,6 +40,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+	DEFAULT_CONFIG as DEFAULT_RATCHETS,
+	loosenedRatchets,
+} from './check-coverage-ratchets.mjs';
 import { CONFIG } from './check-test-configs.mjs';
 import { DEFAULT_REGISTER as DEFAULT_DISCOVERY_REGISTER } from './check-test-discovery.mjs';
 import {
@@ -376,6 +382,7 @@ export function reportTestChanges({
 	head,
 	register = DEFAULT_REGISTER,
 	discoveryRegister = DEFAULT_DISCOVERY_REGISTER,
+	ratchets = DEFAULT_RATCHETS,
 } = {}) {
 	const git = gitRunner(root);
 	let mergeBase;
@@ -421,7 +428,10 @@ export function reportTestChanges({
 		);
 		const kind = /(^|\/)__snapshots__\/|\.snap$/.test(to)
 			? 'snapshot-changed'
-			: CONFIG.test(to) || RUNNER_CONFIG.test(to) || to === register || to === discoveryRegister
+			: CONFIG.test(to) ||
+					RUNNER_CONFIG.test(to) ||
+					[register, discoveryRegister, ratchets].includes(to) ||
+					from === ratchets
 				? 'config-changed'
 				: undefined;
 		if (candidates.length === 0 && !kind) continue;
@@ -465,6 +475,22 @@ export function reportTestChanges({
 		const diff = after === undefined ? undefined : diffLines(git, mergeBase, head, change);
 		// A snapshot that only gained entries lost nothing.
 		if (kind === 'snapshot-changed' && diff && diff.removed.length === 0) continue;
+		// Floors only rise: name each one the change lowered, beside the config's own entry.
+		if (to === ratchets || from === ratchets) {
+			const json = (text) => {
+				try {
+					return text === undefined ? undefined : JSON.parse(text);
+				} catch {
+					return undefined;
+				}
+			};
+			for (const item of loosenedRatchets(json(before), json(after)))
+				findings.push({
+					file: to,
+					kind: 'ratchet-loosened',
+					detail: `${item.unit}${item.group ? `:${item.group}` : ''}: ${item.detail}`,
+				});
+		}
 		findings.push({
 			file: to,
 			kind: after === undefined ? 'deleted-file' : kind,
@@ -493,6 +519,7 @@ const KIND_LABELS = {
 	'matchers-loosened': 'Matchers loosened',
 	'snapshot-changed': 'Snapshot changed',
 	'config-changed': 'Test config changed',
+	'ratchet-loosened': 'Coverage floor loosened',
 };
 
 /** The report as Markdown, for a pull request body or a reviewer's brief. */
@@ -621,6 +648,7 @@ function parseArguments(argv) {
 		else if (arg === '--register') options.register = requireValue(argv, i++, arg);
 		else if (arg === '--discovery-register')
 			options.discoveryRegister = requireValue(argv, i++, arg);
+		else if (arg === '--ratchets') options.ratchets = requireValue(argv, i++, arg);
 		else if (arg === '--target') options.target = requireValue(argv, i++, arg);
 		else if (arg === '--measures-out') options.measuresOut = resolve(requireValue(argv, i++, arg));
 		else if (arg === '--json') options.json = true;

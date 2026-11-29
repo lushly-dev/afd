@@ -105,8 +105,8 @@ every probe "fail" for the wrong reason.
 
 ## The scripts
 
-All seven need only Node and git and print each finding with its file (and line where
-applicable). Wire the four checks into the gate CI runs; they read what `git ls-files`
+All eight need only Node and git and print each finding with its file (and line where
+applicable). Wire the five checks into the gate CI runs; they read what `git ls-files`
 lists, so ignored directories stay out. The three report scripts (`report-test-changes.mjs`,
 `report-test-counts.mjs` and `report-coverage-measures.mjs`) are for review and Health
 `schema_version = "1.0"` trend measures (`--measures-out <file>`, optional `--target <id>`),
@@ -197,7 +197,10 @@ changed test file at the merge base with the branch (`--base`, default `origin/m
 - an assertion line changed (an expected value, a matcher), and exact matchers traded for
   loose ones (`toEqual` for `toBeDefined`);
 - a snapshot that lost lines, and a runner config (Vitest, Vite, Playwright, Jest, pytest,
-  a tests `CMakeLists.txt`) or the quarantine/discovery policy register changed or added.
+  a tests `CMakeLists.txt`) or the quarantine/discovery policy register changed or added;
+- a coverage floor lowered or dropped in the ratchets config, a group or unit removed from it,
+  or a unit's `include`, `exclude` or `report` or a group's `paths` changed (`--ratchets <path>`
+  for another config).
 
 It quotes the lines involved. A rename is compared with its old self; in the working
 tree, stage a move (`git mv`), or the untracked new file is unseen and the old one reads
@@ -220,7 +223,49 @@ Rust, C++ and `*.scenario.yaml`, plus quarantined files and test-discovery exemp
 Istanbul `coverage-summary.json`, Istanbul/Vitest `coverage-final.json`, Python `coverage.py`
 JSON and LCOV (`lcov.info`) via `--input [<unit>=]<path>` or `--scan`, failing on an empty
 input set unless `--allow-empty` is passed, and writes weighted totals plus per-unit coverage
-percentages with `--measures-out <file>`.
+percentages with `--measures-out <file>`. Its parsers are exported, and `parseCoverageFiles`
+gives the same artifacts file by file: read coverage through them rather than writing another.
+
+**`scripts/check-coverage-ratchets.mjs`: a floor per group of files, only rising.** One
+threshold per package lets a new untested module hide behind the tested rest, and a threshold
+in each runner's config is one more place to lower it. The floors live in one config instead,
+`scripts/policy/coverage-ratchets.json` by default (`--config <path>` for another):
+
+```json
+{
+  "units": [
+    {
+      "path": "packages/core",
+      "report": "coverage/coverage-final.json",
+      "include": ["src/**/*.ts"],
+      "exclude": ["src/**/*.test.ts"],
+      "groups": [
+        { "name": "parser", "paths": ["src/parser/**"], "floors": { "branches": 90, "lines": 95 } },
+        { "name": "rest", "paths": ["src/*.ts"], "floors": { "statements": 80, "lines": 80 } }
+      ]
+    }
+  ]
+}
+```
+
+A unit is a directory whose tests write one coverage artifact (`report`, else the first of
+the four formats found in it or its `coverage/`); `include` and `exclude` name its sources
+among the files git lists, and globs are relative to the unit. Every source must be in
+exactly one group: one in none or in two fails, and so does a group matching nothing, so a new
+module gets a floor the day it lands. `--membership` checks only that, needing no coverage, so
+a hook can run it. Grading also fails a group below a floor (`statements`, `branches`,
+`functions`, `lines`, in percent above 0), a floor on a metric the format does not record (LCOV
+has no statements, coverage.py no functions) or that a file's Istanbul or coverage.py record
+carries no counters for (LCOV omits a metric a file has none of, so there it counts as zero),
+a file listed twice (merge LCOV tracefiles first), a missing report and one older than a file
+under its unit. It reconciles the report with the sources both ways, so a runner's own coverage
+`exclude` cannot shrink what a floor covers. Floors only rise: `report-test-changes.mjs` lists
+a lowered one, which needs its reason in the pull request. Move a runner's thresholds here
+rather than keeping both, and run grading in the same job as the coverage, after it; paths
+after the options limit grading to the units at or under them, for a gate that tests only the
+affected units, and a path that does not exist fails. A gate that tests only what a change
+affects must count the config and these scripts as inputs of the units' tests, or a change to a
+floor alone is never graded.
 
 **`scripts/check-portability.mjs`: no machine-specific paths, no shim spawns.** Fails on
 Windows drive and user-home paths and on a package manager started by bare name without a
@@ -232,5 +277,5 @@ scanned, the localhost allowlist, the helper its spawn finding names) lives in
 file fails; a hook can pass its staged files.
 
 If a software factory or another agent loop may repair a failing branch, list the
-scripts and the register among the paths a repair may not edit, or the repair can pass
+scripts, the registers and the ratchets config among the paths a repair may not edit, or the repair can pass
 by registering a skip.

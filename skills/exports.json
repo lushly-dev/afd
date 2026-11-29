@@ -2,6 +2,12 @@
 	"version": 1,
 	"canonicalScripts": [
 		{
+			"source": "scripts/check-coverage-ratchets.mjs",
+			"targets": [
+				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/check-coverage-ratchets.mjs"
+			]
+		},
+		{
 			"source": "scripts/check-portability.mjs",
 			"targets": [
 				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/check-portability.mjs"
@@ -29,6 +35,12 @@
 			"source": "scripts/discovery-parsers.mjs",
 			"targets": [
 				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/discovery-parsers.mjs"
+			]
+		},
+		{
+			"source": "scripts/report-coverage-measures.mjs",
+			"targets": [
+				"endpoints/botcore/src/botcore/skills/gate-discipline/scripts/report-coverage-measures.mjs"
 			]
 		},
 		{

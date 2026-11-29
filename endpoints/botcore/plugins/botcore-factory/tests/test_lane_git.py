@@ -790,10 +790,12 @@ def test_a_branch_that_rewrites_report_test_changes_still_gets_base_s_findings(
     (repo / scripts_dir).mkdir(parents=True)
     for name in (
         "report-test-changes.mjs",
+        "check-coverage-ratchets.mjs",
         "check-test-configs.mjs",
         "check-test-discovery.mjs",
         "check-test-quarantine.mjs",
         "discovery-parsers.mjs",
+        "report-coverage-measures.mjs",
     ):
         (repo / scripts_dir / name).write_bytes((ROOT / scripts_dir / name).read_bytes())
     (repo / "src").mkdir()

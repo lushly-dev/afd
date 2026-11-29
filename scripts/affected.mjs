@@ -5,7 +5,8 @@
  *   node scripts/affected.mjs list [--json]           describe the scope
  *   node scripts/affected.mjs run <script> [--no-bail] [-- args]
  *                                                     run a package script over the scope; `build`
- *                                                     also builds the dependencies of the scope
+ *                                                     also builds the dependencies of the scope;
+ *                                                     `test -- --coverage` then runs `ratchets`
  *   node scripts/affected.mjs gate [--package <name>...] [--path <prefix>...] [--except <prefix>...]
  *                                  [--lane <name>...]
  *                                                     CI: write run=true|false to $GITHUB_OUTPUT;
@@ -15,6 +16,9 @@
  *   node scripts/affected.mjs trigger <workflow.yml>   CI, on a merge group: write run=true|false to
  *                                                     $GITHUB_OUTPUT, true when a changed file
  *                                                     matches the workflow's own pull_request.paths
+ *   node scripts/affected.mjs ratchets                grade the coverage `run test -- --coverage`
+ *                                                     wrote against the floors of the units of
+ *                                                     scripts/policy/coverage-ratchets.json in scope
  *   node scripts/affected.mjs check [--all]           run the lefthook `check` gate over the scope
  *   node scripts/affected.mjs verify [--list] [--skip-check] [--keep-going]
  *                                                     run `check`, then the local equivalent of every
@@ -32,6 +36,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_BASES, resolveScope } from './affected/scope.mjs';
 import { matchesFilters, readSuiteTrigger, SUITES } from './affected/suites.mjs';
+import { readWorkspace } from './affected/workspace.mjs';
 import {
 	checkRustDiskFloor,
 	formatRustDiskFloorError,
@@ -142,6 +147,21 @@ export function pnpmArgs(scope, script, { noBail = false, passthrough = [] } = {
 		script,
 		...passthrough,
 	];
+}
+
+/**
+ * The directories `check-coverage-ratchets.mjs` grades after `run test`: those of the packages that
+ * step tested, or none (every configured unit) for the whole workspace. Null when it tested nothing.
+ */
+export function ratchetPaths(scope, packages) {
+	if (scope.mode === 'all') return [];
+	const lane = leftToLanes(scope);
+	const tested = new Set(scope.affected.filter((name) => !lane.has(name)));
+	if (tested.size === 0) return null;
+	return packages
+		.filter((pkg) => tested.has(pkg.name))
+		.map((pkg) => pkg.dir)
+		.sort();
 }
 
 /** A gate's packages and paths with each `--lane`'s packages, paths and inputs added; a lane architecture.json lacks fails. */
@@ -479,6 +499,20 @@ function verify(scope, options) {
 	} else console.error(`[verify] no record for pre-push: ${reason}`);
 }
 
+/** Grade the coverage the scope's test run wrote (scripts/check-coverage-ratchets.mjs). */
+function runRatchets(scope) {
+	const paths = ratchetPaths(scope, readWorkspace(root));
+	if (!paths) {
+		console.error('[affected] ratchets: no packages tested, so no coverage to grade');
+		return;
+	}
+	console.error(`[affected] ratchets: ${paths.length === 0 ? 'every unit' : paths.join(', ')}`);
+	execFileSync(process.execPath, [join(root, 'scripts/check-coverage-ratchets.mjs'), ...paths], {
+		cwd: root,
+		stdio: 'inherit',
+	});
+}
+
 function main(argv) {
 	const options = parseArgs(argv);
 	// The lefthook steps diff the branch themselves; a narrower --files scope would disagree.
@@ -516,8 +550,14 @@ function main(argv) {
 			console.error(`[affected] ${script}: ${describeRun(scope, selected)}`);
 			if (!args) return;
 			execFileSync('pnpm', args, { cwd: root, stdio: 'inherit', shell: windows });
+			// The coverage floors live in the ratchets config, not in Vitest's thresholds, so the
+			// run that wrote the reports grades them, over the same scope (#2831).
+			if (script === 'test' && options.passthrough.includes('--coverage')) runRatchets(scope);
 			return;
 		}
+		case 'ratchets':
+			runRatchets(scope);
+			return;
 		case 'gate': {
 			if (options.packages.length + options.paths.length + options.lanes.length === 0)
 				throw new Error('gate needs a --package, a --path or a --lane');
@@ -548,7 +588,7 @@ function main(argv) {
 			verify(scope, options);
 			return;
 		default:
-			throw new Error('expected list, run, gate, trigger, check or verify');
+			throw new Error('expected list, run, ratchets, gate, trigger, check or verify');
 	}
 }
 

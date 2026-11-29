@@ -61,7 +61,11 @@ test('release documentation and workflow agree with root scripts', () => {
 
 	assert.equal(typeof manifest.scripts.changeset, 'string');
 	assert.equal(typeof manifest.scripts['version-packages'], 'string');
-	assert.equal(manifest.scripts['test:coverage'], 'pnpm -r --no-bail test --coverage');
+	// The floors live in the coverage ratchets, so a whole-workspace coverage run grades them.
+	assert.equal(
+		manifest.scripts['test:coverage'],
+		'pnpm -r --no-bail test --coverage && node scripts/check-coverage-ratchets.mjs'
+	);
 	for (const text of [agents, ship]) {
 		assert.doesNotMatch(text, /pnpm release patch|scripts\/release\.mjs|push origin main --tags/);
 	}
@@ -969,7 +973,10 @@ test('every published package type-checks its tests', () => {
 	}
 });
 
-test('every published package enforces coverage thresholds', () => {
+test('every published package enforces coverage floors, in one place', () => {
+	// A floor lives either in the package's Vitest thresholds or in a coverage-ratchets group
+	// (scripts/check-coverage-ratchets.mjs), never both: two places for one floor drift apart.
+	const ratchets = JSON.parse(read('scripts/policy/coverage-ratchets.json'));
 	for (const directory of publishedPackageDirectories()) {
 		const configPath = `${directory}/vitest.config.ts`;
 		assert.ok(existsSync(join(repoRoot, configPath)), `${directory} needs a vitest.config.ts`);
@@ -978,10 +985,24 @@ test('every published package enforces coverage thresholds', () => {
 		assert.doesNotMatch(config, /globals:\s*true/, `${configPath} must use explicit imports`);
 		assert.match(config, /include:\s*\[\s*'src\/\*\*\/\*\.ts'\s*\]/, `${configPath} coverage`);
 		const thresholds = config.match(/thresholds:\s*\{([^}]*)\}/)?.[1];
-		assert.ok(thresholds, `${configPath} needs coverage thresholds`);
+		const unit = ratchets.units.find((candidate) => candidate.path === directory);
+		assert.ok(
+			Boolean(thresholds) !== Boolean(unit),
+			`${directory} needs coverage floors in exactly one of ${configPath} (thresholds) and scripts/policy/coverage-ratchets.json`
+		);
 		for (const metric of ['statements', 'branches', 'functions', 'lines']) {
-			assert.match(thresholds, new RegExp(`${metric}:\\s*[1-9]\\d*`), `${configPath} ${metric}`);
+			if (thresholds)
+				assert.match(thresholds, new RegExp(`${metric}:\\s*[1-9]\\d*`), `${configPath} ${metric}`);
+			else
+				for (const group of unit.groups)
+					assert.ok(
+						group.floors[metric] >= 1,
+						`${directory}:${group.name} needs a ${metric} floor`
+					);
 		}
+		// The ratchet reads Vitest's `json` reporter (coverage-final.json).
+		if (unit)
+			assert.match(config, /reporter:\s*\[[^\]]*'json'/, `${configPath} needs the json reporter`);
 	}
 });
 

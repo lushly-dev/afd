@@ -209,10 +209,11 @@ The gate-discipline scripts are canonical in `scripts/` and mirrored into Botcor
 
 | Script | What it checks |
 |--------|---------------|
+| `check-coverage-ratchets.mjs` | The coverage floors in `scripts/policy/coverage-ratchets.json`, a floor per group of files in place of Vitest thresholds: every source file of a listed package is in exactly one group (`--membership`, run by the tooling tests in pre-push), and `pnpm check`'s coverage run grades the affected packages' fresh reports against each group's floors. A missing or stale report fails |
 | `check-test-configs.mjs` | No Vitest or Vite config sets `passWithNoTests`, and no `package.json` script, workflow, `lefthook.yml` or `scripts/affected` module passes `--passWithNoTests`: a runner that finds no test file must fail, not pass. A new package adds its first test with its config |
 | `check-test-discovery.mjs` | Every tracked JS/TS, Python, C++ and Rust test file is claimed by an active test runner reachable from CI, `lefthook.yml` or workspace scripts (or explicitly registered in `scripts/policy/test-discovery.json` with owner, reason and tracking issue), and every active runner matches at least one test file; stale or recovered exemptions fail |
 | `check-test-quarantine.mjs` | No `.only` in any JavaScript or TypeScript test, and each unconditional `.skip`, `.todo` or Playwright `.fixme` registered with an owner, reason and issue in `scripts/policy/test-quarantine.json`; an entry whose test recovered fails. Conditional skips (`skipIf`, `runIf`, Playwright's `test.skip(condition, reason)`) need no entry |
-| `report-test-changes.mjs` | Not a gate: lists the tests, assertions, snapshots and runner configs a branch deleted, skipped, changed or loosened against its merge base with `origin/main`, for the reviewer and the pull request (`prepare-pr`). Always exits 0 |
+| `report-test-changes.mjs` | Not a gate: lists the tests, assertions, snapshots, runner configs and coverage floors a branch deleted, skipped, changed or loosened against its merge base with `origin/main`, for the reviewer and the pull request (`prepare-pr`). Always exits 0 |
 
 Skip hooks: `git commit --no-verify` / `git push --no-verify`
 

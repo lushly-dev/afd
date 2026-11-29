@@ -22,11 +22,13 @@ import { compareTestFile, LANGUAGES } from './report-test-changes.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const GATE_SCRIPTS = [
+	'check-coverage-ratchets.mjs',
 	'check-portability.mjs',
 	'check-test-configs.mjs',
 	'check-test-discovery.mjs',
 	'check-test-quarantine.mjs',
 	'discovery-parsers.mjs',
+	'report-coverage-measures.mjs',
 	'report-test-changes.mjs',
 ];
 const roots = [];
@@ -110,6 +112,15 @@ test('all check scripts run their check when started through a symlinked folder'
 	const root = fixture({
 		'scripts/policy/test-quarantine.json': register([]),
 		'scripts/policy/test-discovery.json': JSON.stringify({ unrun: [] }),
+		'scripts/policy/coverage-ratchets.json': JSON.stringify({
+			units: [
+				{
+					path: 'src',
+					include: ['*.ts'],
+					groups: [{ name: 'g', paths: ['none/**'], floors: { lines: 1 } }],
+				},
+			],
+		}),
 		'src/a.test.ts': "it.only('a', () => {});\n",
 		'vitest.config.ts': config("\t\tpassWithNoTests: true,\n\t\tinclude: ['other/**/*.test.ts'],"),
 		'src/home.ts': `export const home = '${['C:', 'Users', 'dev'].join(String.fromCharCode(92))}';\n`,
@@ -120,6 +131,7 @@ test('all check scripts run their check when started through a symlinked folder'
 	const link = join(root, 'linked-scripts');
 	symlinkSync(copy, link, 'junction');
 	for (const script of [
+		'check-coverage-ratchets.mjs',
 		'check-portability.mjs',
 		'check-test-quarantine.mjs',
 		'check-test-configs.mjs',

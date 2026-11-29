@@ -1,0 +1,56 @@
+{
+	"units": [
+		{
+			"path": "packages/core",
+			"report": "coverage/coverage-final.json",
+			"include": ["src/**/*.ts"],
+			"exclude": ["src/**/*.test.ts", "src/index.ts"],
+			"groups": [
+				{
+					"name": "core",
+					"paths": ["src/**"],
+					"floors": { "statements": 80, "branches": 75, "functions": 80, "lines": 80 }
+				}
+			]
+		},
+		{
+			"path": "packages/client",
+			"report": "coverage/coverage-final.json",
+			"include": ["src/**/*.ts"],
+			"exclude": ["src/**/*.test.ts", "src/index.ts"],
+			"groups": [
+				{
+					"name": "client",
+					"paths": ["src/**"],
+					"floors": { "statements": 80, "branches": 75, "functions": 80, "lines": 80 }
+				}
+			]
+		},
+		{
+			"path": "packages/server",
+			"report": "coverage/coverage-final.json",
+			"include": ["src/**/*.ts"],
+			"exclude": ["src/**/*.test.ts", "src/index.ts"],
+			"groups": [
+				{
+					"name": "server",
+					"paths": ["src/**"],
+					"floors": { "statements": 89, "branches": 82, "functions": 92, "lines": 90 }
+				}
+			]
+		},
+		{
+			"path": "packages/cli",
+			"report": "coverage/coverage-final.json",
+			"include": ["src/**/*.ts"],
+			"exclude": ["src/**/*.test.ts", "src/index.ts", "src/bin.ts"],
+			"groups": [
+				{
+					"name": "cli",
+					"paths": ["src/**"],
+					"floors": { "statements": 80, "branches": 75, "functions": 80, "lines": 80 }
+				}
+			]
+		}
+	]
+}
