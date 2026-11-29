@@ -1,0 +1,1050 @@
+//! The network (M1 step 6, #2918): a machine's only way out, and what each step tried to reach.
+//!
+//! A machine has no network of its own. The runtime starts it with `--network none`, so inside it
+//! there is no interface but loopback: no route, no resolver and no IPv6 address, whatever its
+//! code tries. For each step the supervisor opens a [`Tunnel`]: the runtime starts the image's
+//! relay in the machine through its own `exec` ([`crate::runtime::Runtime::open_relay`]), as a
+//! user that is not the steps' user, and the relay listens on a port of 127.0.0.1 inside the
+//! machine and carries every connection to that port over its standard input and output to the
+//! host, unread. Here, in the host's process, each connection is read as an HTTP `CONNECT`
+//! request, allowed or refused by the step's policy, and counted. The step is told the port in its
+//! proxy variables (`HTTPS_PROXY` and the others, [`host_env`]).
+//!
+//! A connection is allowed only when it is a `CONNECT` to port 443 of a host name its policy names,
+//! exactly. An address (`1.2.3.4`, `[::1]`), another port, another method or a name the policy
+//! does not name is refused with a `403` (or `405`) and counted by host and port. The host
+//! resolves an allowed name itself; a name it cannot resolve or reach is answered `502` and
+//! counted as unreachable, which makes a failed step's fault the network's
+//! ([`crate::supervisor`]). The relay ends with the step, and the supervisor stops whatever a step
+//! left running before the next starts, so nothing started under one step's policy reaches
+//! anything during the next.
+//!
+//! What a step asked for is written by code under validation: a host it names is kept only in a
+//! host name's own characters and length ([`clean_host`]), so no other text reaches a result.
+//!
+//! [`Proxy`] is the long-lived part, which the binary's `main` makes and hands to the supervisor
+//! with its dialer: tests give it one that reaches nothing outside the test.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::runtime::{RelayIo, Runtime};
+
+/// The one port a policy's hosts are reached on.
+pub const ALLOWED_PORT: u16 = 443;
+
+/// The most bytes one frame carries, as the relay sends and takes them.
+pub const MAX_PAYLOAD: usize = 16 * 1024;
+
+/// A frame's header: one byte of type, four of connection id and four of length.
+pub const HEADER: usize = 9;
+
+/// The relay's frame types: its hello (the port it listens on), a connection opened, a
+/// connection's bytes, and a connection closed.
+pub mod frame {
+    /// The relay's first frame: the port it listens on, in ASCII.
+    pub const HELLO: u8 = b'H';
+    /// A connection to the relay's port opened.
+    pub const OPEN: u8 = b'O';
+    /// A connection's bytes, either way.
+    pub const DATA: u8 = b'D';
+    /// A connection closed, either way.
+    pub const CLOSE: u8 = b'C';
+}
+
+/// The most bytes a request's head may take before it is refused unread.
+const MAX_REQUEST_BYTES: usize = 8 * 1024;
+
+/// The most connections a step holds open at once; another is closed at once.
+const MAX_CONNECTIONS: usize = 256;
+
+/// The most distinct `(host, port)` pairs counted by name in one step: a pair first seen after
+/// them is not listed, though its connections are still in `refusedTotal`.
+const MAX_TRACKED: usize = 1_000;
+
+/// How many refused (and unreachable) entries a result lists, the most counted first.
+pub const LISTED: usize = 20;
+
+/// How long the relay has to say which port it listens on.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the host tries to reach an allowed host.
+pub const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How many frames of one connection wait for its handler before the relay's reader waits too.
+const QUEUE: usize = 16;
+
+/// How long a write to an allowed host may block before the connection is dropped.
+const UPSTREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long closing a tunnel waits for its reader to finish.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// The longest host name kept: DNS's limit.
+const MAX_HOST: usize = 253;
+
+/// What a refused or unreachable entry names when the request named no host the host keeps.
+pub const UNREADABLE: &str = "(unreadable)";
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// One frame, encoded.
+pub fn encode(kind: u8, id: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER + payload.len());
+    out.push(kind);
+    out.extend_from_slice(&id.to_be_bytes());
+    let length = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Read one frame: `None` at the end of the stream between frames.
+///
+/// # Errors
+/// The stream's error, or `InvalidData` for a frame longer than [`MAX_PAYLOAD`] or one cut short.
+pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
+    let mut head = [0_u8; HEADER];
+    let mut filled = 0;
+    while filled < HEADER {
+        match reader.read(&mut head[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a frame cut short",
+                ));
+            }
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let id = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
+    let length = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) as usize;
+    if length > MAX_PAYLOAD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a frame of {length} bytes, more than {MAX_PAYLOAD}"),
+        ));
+    }
+    let mut payload = vec![0_u8; length];
+    reader.read_exact(&mut payload)?;
+    Ok(Some((head[0], id, payload)))
+}
+
+/// One host and port a step tried, and how many times.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reach {
+    /// The host, as the request named it ([`clean_host`]).
+    pub host: String,
+    /// The port.
+    pub port: u16,
+    /// How many connections.
+    pub count: u64,
+}
+
+/// What a step's connections came to, as `run-get` shows them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Connections {
+    /// Connections the proxy allowed and made.
+    pub allowed: u64,
+    /// The refused hosts and ports, the most refused first, at most [`LISTED`].
+    pub refused: Vec<Reach>,
+    /// Every refused connection, listed or not.
+    pub refused_total: u64,
+    /// Hosts its policy allows that the host could not resolve or reach, at most [`LISTED`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<Reach>,
+}
+
+/// The counts while a step runs.
+#[derive(Debug, Default)]
+struct Tally {
+    allowed: u64,
+    refused: BTreeMap<(String, u16), u64>,
+    refused_total: u64,
+    unreachable: BTreeMap<(String, u16), u64>,
+}
+
+fn bump(map: &mut BTreeMap<(String, u16), u64>, host: &str, port: u16) {
+    let key = (host.to_owned(), port);
+    if map.len() < MAX_TRACKED || map.contains_key(&key) {
+        *map.entry(key).or_default() += 1;
+    }
+}
+
+fn listed(map: &BTreeMap<(String, u16), u64>) -> Vec<Reach> {
+    let mut entries: Vec<Reach> = map
+        .iter()
+        .map(|((host, port), count)| Reach {
+            host: host.clone(),
+            port: *port,
+            count: *count,
+        })
+        .collect();
+    // The most counted first; the map's order (host, then port) breaks ties.
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.count));
+    entries.truncate(LISTED);
+    entries
+}
+
+impl Tally {
+    fn connections(&self) -> Connections {
+        Connections {
+            allowed: self.allowed,
+            refused: listed(&self.refused),
+            refused_total: self.refused_total,
+            unreachable: listed(&self.unreachable),
+        }
+    }
+}
+
+/// What a step's connection asked its proxy for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// Whether it was a `CONNECT`.
+    pub connect: bool,
+    /// The host it named ([`clean_host`]).
+    pub host: String,
+    /// The port it named, or its scheme's.
+    pub port: u16,
+}
+
+/// A host as a request named it, kept only when it is a host name's or an address's characters
+/// (ASCII letters, digits, `.`, `-`, `_` and, for an IPv6 address, `:`) and at most 253 of them,
+/// lowercased and without a final `.`; anything else is [`UNREADABLE`].
+pub fn clean_host(host: &str) -> String {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let fits = !host.is_empty()
+        && host.len() <= MAX_HOST
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'));
+    if fits { host } else { UNREADABLE.to_owned() }
+}
+
+/// Split `authority` (`host:port`, `[v6]:port` or a bare host) into its host and port.
+fn authority(authority: &str, default_port: Option<u16>) -> Option<(String, u16)> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(port) => port.parse().ok()?,
+            None if after.is_empty() => default_port?,
+            None => return None,
+        };
+        return Some((clean_host(host), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => Some((clean_host(host), port.parse().ok()?)),
+        Some(_) => None,
+        None => Some((clean_host(authority), default_port?)),
+    }
+}
+
+/// Read a request's head (its line, through the blank line): what it asked for, or `None` when
+/// it is not an HTTP/1 request the host can read.
+pub fn parse_request(head: &[u8]) -> Option<Asked> {
+    let line_end = head.windows(2).position(|pair| pair == b"\r\n")?;
+    let line = std::str::from_utf8(&head[..line_end]).ok()?;
+    let mut parts = line.split(' ');
+    let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || !version.starts_with("HTTP/1.") {
+        return None;
+    }
+    if method == "CONNECT" {
+        let (host, port) = authority(target, None)?;
+        return Some(Asked {
+            connect: true,
+            host,
+            port,
+        });
+    }
+    // Any other method in a proxy's absolute form: `http://host[:port]/path`.
+    let (scheme, rest) = target.split_once("://")?;
+    let default = match scheme.to_ascii_lowercase().as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let named = &rest[..end];
+    let named = named.rsplit_once('@').map_or(named, |(_, host)| host);
+    let (host, port) = authority(named, Some(default))?;
+    Some(Asked {
+        connect: false,
+        host,
+        port,
+    })
+}
+
+/// Whether the proxy lets `asked` through under a policy allowing `hosts` (lowercase names): a
+/// `CONNECT` to port 443 of a name, not an address, that the policy names exactly.
+pub fn allows(asked: &Asked, hosts: &BTreeSet<String>) -> bool {
+    asked.connect
+        && asked.port == ALLOWED_PORT
+        && asked.host != UNREADABLE
+        && asked.host.parse::<IpAddr>().is_err()
+        && hosts.contains(&asked.host)
+}
+
+/// The environment the host adds to a step, over any the caller gave it: the proxy, on every
+/// step, so what a step tries to reach is seen and counted whatever its policy, and loopback
+/// left out of it, so a test's own servers are reached directly. A step whose policy allows no
+/// host also gets `UV_OFFLINE=1`, so uv uses what the install step fetched and asks no index
+/// (M0's measurements: validate passed with no network given it).
+pub fn host_env(port: u16, offline: bool) -> BTreeMap<String, String> {
+    let url = format!("http://127.0.0.1:{port}");
+    let mut env: BTreeMap<String, String> =
+        ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+            .into_iter()
+            .map(|name| (name.to_owned(), url.clone()))
+            .collect();
+    for name in ["NO_PROXY", "no_proxy"] {
+        env.insert(name.to_owned(), "localhost,127.0.0.1,::1".to_owned());
+    }
+    if offline {
+        env.insert("UV_OFFLINE".to_owned(), "1".to_owned());
+    }
+    env
+}
+
+/// How the host reaches a host a policy allows.
+pub trait Dialer: Send + Sync {
+    /// Connect to `host` at `port`.
+    ///
+    /// # Errors
+    /// Why it could not: the name did not resolve, or no address answered.
+    fn dial(&self, host: &str, port: u16) -> io::Result<TcpStream>;
+}
+
+/// The host's own resolver and sockets, each address tried for at most `timeout`.
+#[derive(Debug, Clone, Copy)]
+pub struct TcpDialer {
+    timeout: Duration,
+}
+
+impl Default for TcpDialer {
+    fn default() -> Self {
+        Self {
+            timeout: DIAL_TIMEOUT,
+        }
+    }
+}
+
+/// Whether the host never connects to `address` for a step, whatever name led there: its own
+/// loopback, an unspecified address or `0.0.0.0/8`, a link-local one (cloud metadata services
+/// among them), a private network's (RFC 1918, the shared 100.64.0.0/10 of carrier NAT and of
+/// tailnets, and IPv6's unique local fc00::/7), the benchmarking 198.18.0.0/15, multicast and
+/// reserved space (224.0.0.0 and up, and IPv6 multicast), NAT64's local-use prefix, and an IPv4
+/// address carried in IPv6 (mapped, compatible, NAT64's well-known prefix, 6to4) that is any of
+/// those. A policy lists public package registries; a name that resolves into the host's own
+/// networks is never a way to reach them.
+pub fn is_off_limits(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            first == 0
+                || first >= 224
+                || v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_private()
+                || (first == 100 && (64..128).contains(&second))
+                || (first == 198 && (18..20).contains(&second))
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unicast_link_local()
+                || v6.is_unique_local()
+                || v6.is_multicast()
+                // An IPv4 address inside an IPv6 one: mapped (`::ffff:a.b.c.d`), compatible
+                // (`::a.b.c.d`) or NAT64's well-known prefix (`64:ff9b::/96`).
+                || v6
+                    .to_ipv4()
+                    .is_some_and(|v4| is_off_limits(IpAddr::V4(v4)))
+                || (v6.segments()[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+                    && is_off_limits(IpAddr::V4(std::net::Ipv4Addr::from(
+                        u32::try_from(v6.to_bits() & 0xffff_ffff).unwrap_or(0),
+                    ))))
+                // NAT64's local-use prefix, and 6to4, which carries an IPv4 address after 2002.
+                || v6.segments()[..3] == [0x64, 0xff9b, 1]
+                || (v6.segments()[0] == 0x2002
+                    && is_off_limits(IpAddr::V4(std::net::Ipv4Addr::from(
+                        u32::try_from((v6.to_bits() >> 80) & 0xffff_ffff).unwrap_or(0),
+                    ))))
+        }
+    }
+}
+
+impl Dialer for TcpDialer {
+    fn dial(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        let mut last = io::Error::new(io::ErrorKind::NotFound, format!("{host} has no address"));
+        for address in (host, port).to_socket_addrs()? {
+            if is_off_limits(address.ip()) {
+                last = io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{host} resolves to {}, which the host never connects a step to",
+                        address.ip()
+                    ),
+                );
+                continue;
+            }
+            match TcpStream::connect_timeout(&address, self.timeout) {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+}
+
+/// The host's network proxy: long-lived, made by the binary's `main` and handed to the
+/// supervisor, which opens a [`Tunnel`] through it for each step.
+pub struct Proxy {
+    dialer: Arc<dyn Dialer>,
+}
+
+impl std::fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proxy").finish_non_exhaustive()
+    }
+}
+
+impl Default for Proxy {
+    fn default() -> Self {
+        Self::new(Arc::new(TcpDialer::default()))
+    }
+}
+
+type Writer = Mutex<Box<dyn Write + Send>>;
+
+/// What a step's tunnel shares between its reader, its connections' workers and its owner.
+struct Shared {
+    /// The relay's standard input, the one way to the machine.
+    writer: Writer,
+    /// Each open connection's queue of bytes from the machine.
+    queues: Mutex<HashMap<u32, mpsc::SyncSender<Vec<u8>>>>,
+    tally: Mutex<Tally>,
+    hosts: BTreeSet<String>,
+    dialer: Arc<dyn Dialer>,
+    /// The connections' workers alive now, each holding a [`Permit`] until it has stopped.
+    live: AtomicUsize,
+    /// Set when the tunnel closes: nothing is counted, dialed or carried after it.
+    closing: AtomicBool,
+    /// Every upstream socket open now, so closing the tunnel shuts them, which ends any read or
+    /// write a worker is blocked in.
+    sockets: Mutex<HashMap<u32, TcpStream>>,
+}
+
+impl Shared {
+    fn send(&self, kind: u8, id: u32, payload: &[u8]) -> bool {
+        let mut writer = locked(&self.writer);
+        let mut ok = true;
+        for chunk in payload.chunks(MAX_PAYLOAD) {
+            ok &= writer.write_all(&encode(kind, id, chunk)).is_ok();
+        }
+        if payload.is_empty() {
+            ok &= writer.write_all(&encode(kind, id, &[])).is_ok();
+        }
+        ok && writer.flush().is_ok()
+    }
+
+    fn closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    /// Count with `change`, unless the tunnel has closed: what it said at its close stays.
+    fn count(&self, change: impl FnOnce(&mut Tally)) {
+        let mut tally = locked(&self.tally);
+        if !self.closing() {
+            change(&mut tally);
+        }
+    }
+
+    fn refuse(&self, host: &str, port: u16) {
+        self.count(|tally| {
+            tally.refused_total += 1;
+            bump(&mut tally.refused, host, port);
+        });
+    }
+}
+
+/// A connection's place among the [`MAX_CONNECTIONS`] a step may hold, from its worker's start
+/// until it has stopped, whichever way it stops.
+struct Permit(Arc<Shared>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// One connection's worker.
+struct Line {
+    id: u32,
+    shared: Arc<Shared>,
+    /// Set by whichever side closes first, so the relay hears of the close once.
+    closed: Arc<AtomicBool>,
+    _permit: Permit,
+}
+
+impl Line {
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.shared.send(frame::CLOSE, self.id, &[]);
+        }
+        locked(&self.shared.queues).remove(&self.id);
+        if let Some(socket) = locked(&self.shared.sockets).remove(&self.id) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn answer(&self, status: &str) {
+        let response =
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        self.shared.send(frame::DATA, self.id, response.as_bytes());
+        self.close();
+    }
+
+    /// Read the request, judge it, and carry the connection when it is allowed.
+    fn serve(self, queue: &mpsc::Receiver<Vec<u8>>) {
+        let mut head = Vec::new();
+        let end = loop {
+            if let Some(at) = head.windows(4).position(|four| four == b"\r\n\r\n") {
+                break at + 4;
+            }
+            if head.len() > MAX_REQUEST_BYTES {
+                self.shared.refuse(UNREADABLE, 0);
+                return self.answer("431 Request Header Fields Too Large");
+            }
+            match queue.recv() {
+                Ok(bytes) => head.extend_from_slice(&bytes),
+                // Closed before it asked for anything, or the tunnel closed: nothing was tried.
+                Err(_) => return self.close(),
+            }
+        };
+        let Some(asked) = parse_request(&head[..end]) else {
+            self.shared.refuse(UNREADABLE, 0);
+            return self.answer("400 Bad Request");
+        };
+        if !allows(&asked, &self.shared.hosts) {
+            self.shared.refuse(&asked.host, asked.port);
+            return self.answer(if asked.connect {
+                "403 Forbidden"
+            } else {
+                "405 Method Not Allowed"
+            });
+        }
+        if self.shared.closing() {
+            return self.close();
+        }
+        let upstream = match self.shared.dialer.dial(&asked.host, asked.port) {
+            Ok(upstream) => upstream,
+            Err(_) => {
+                self.shared
+                    .count(|tally| bump(&mut tally.unreachable, &asked.host, asked.port));
+                return self.answer("502 Bad Gateway");
+            }
+        };
+        // A dial that finished after the tunnel closed carries nothing.
+        let registered = upstream.try_clone().ok().is_some_and(|socket| {
+            let mut sockets = locked(&self.shared.sockets);
+            if self.shared.closing() {
+                return false;
+            }
+            sockets.insert(self.id, socket);
+            true
+        });
+        if !registered {
+            let _ = upstream.shutdown(Shutdown::Both);
+            return self.close();
+        }
+        self.shared.count(|tally| tally.allowed += 1);
+        self.carry(upstream, &head[end..], queue);
+    }
+
+    fn carry(self, mut upstream: TcpStream, early: &[u8], queue: &mpsc::Receiver<Vec<u8>>) {
+        let established = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+        let _ = upstream.set_write_timeout(Some(UPSTREAM_WRITE_TIMEOUT));
+        if !self.shared.send(frame::DATA, self.id, established)
+            || (!early.is_empty() && upstream.write_all(early).is_err())
+        {
+            return self.close();
+        }
+        let Ok(mut reading) = upstream.try_clone() else {
+            return self.close();
+        };
+        let (shared, id, closed) = (Arc::clone(&self.shared), self.id, Arc::clone(&self.closed));
+        let spawned = std::thread::Builder::new()
+            .name(format!("loam-os-proxy-{id}"))
+            .spawn(move || {
+                let mut buffer = vec![0_u8; MAX_PAYLOAD];
+                loop {
+                    match reading.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            if !shared.send(frame::DATA, id, &buffer[..count]) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !closed.swap(true, Ordering::SeqCst) {
+                    shared.send(frame::CLOSE, id, &[]);
+                }
+                // Its queue's sender goes, so the worker below stops waiting.
+                locked(&shared.queues).remove(&id);
+            });
+        if spawned.is_err() {
+            return self.close();
+        }
+        while let Ok(bytes) = queue.recv() {
+            if upstream.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+        self.close();
+    }
+}
+
+/// Why a tunnel's relay ended before the tunnel closed it, when it did.
+type Lost = Option<String>;
+
+/// One step's network: the relay in its machine and the host's side of every connection.
+pub struct Tunnel {
+    port: u16,
+    shared: Arc<Shared>,
+    stop: Option<Box<dyn FnOnce() + Send>>,
+    done: mpsc::Receiver<Lost>,
+}
+
+/// What a step's network came to when its tunnel closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closed {
+    /// Its connections, as counted until the close.
+    pub connections: Connections,
+    /// Why its relay ended while the step ran, when it did: the step lost its network, which is
+    /// not the branch's doing.
+    pub lost: Option<String>,
+}
+
+impl std::fmt::Debug for Tunnel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tunnel")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Proxy {
+    /// A proxy reaching allowed hosts through `dialer`.
+    pub fn new(dialer: Arc<dyn Dialer>) -> Self {
+        Self { dialer }
+    }
+
+    /// Open a step's network in `container`, allowing `hosts` (a policy's, as configured).
+    ///
+    /// # Errors
+    /// Why there is none: the relay did not start or did not say which port it listens on.
+    pub fn open(
+        &self,
+        runtime: &dyn Runtime,
+        container: &str,
+        hosts: &[String],
+    ) -> Result<Tunnel, String> {
+        let relay = runtime
+            .open_relay(container)
+            .map_err(|error| format!("the relay did not start: {error}"))?;
+        self.attach(relay, hosts)
+    }
+
+    /// Serve a relay already started, allowing `hosts`: what [`Self::open`] does once the
+    /// runtime has started it.
+    ///
+    /// # Errors
+    /// Why there is no network: the relay did not say which port it listens on.
+    pub fn attach(&self, relay: RelayIo, hosts: &[String]) -> Result<Tunnel, String> {
+        let shared = Arc::new(Shared {
+            writer: Mutex::new(relay.to_machine),
+            queues: Mutex::new(HashMap::new()),
+            tally: Mutex::new(Tally::default()),
+            hosts: hosts.iter().map(|host| clean_host(host)).collect(),
+            dialer: Arc::clone(&self.dialer),
+            live: AtomicUsize::new(0),
+            closing: AtomicBool::new(false),
+            sockets: Mutex::new(HashMap::new()),
+        });
+        let (hello, port) = mpsc::sync_channel::<Result<u16, String>>(1);
+        let (finished, done) = mpsc::channel();
+        let mut from_machine = relay.from_machine;
+        let reader = Arc::clone(&shared);
+        let stop = relay.stop;
+        let spawned = std::thread::Builder::new()
+            .name("loam-os-relay".to_owned())
+            .spawn(move || {
+                let said = match read_frame(&mut from_machine) {
+                    Ok(Some((frame::HELLO, _, payload))) => std::str::from_utf8(&payload)
+                        .ok()
+                        .and_then(|text| text.trim().parse::<u16>().ok())
+                        .filter(|port| *port != 0)
+                        .ok_or_else(|| "the relay named no port".to_owned()),
+                    Ok(Some((kind, _, _))) => {
+                        Err(format!("the relay began with frame `{}`", char::from(kind)))
+                    }
+                    Ok(None) => {
+                        Err("the relay ended before it said which port it listens on".to_owned())
+                    }
+                    Err(error) => Err(format!(
+                        "the relay's first frame could not be read: {error}"
+                    )),
+                };
+                let ok = said.is_ok();
+                let _ = hello.send(said);
+                let lost = if ok {
+                    read(&reader, &mut from_machine)
+                } else {
+                    None
+                };
+                let _ = finished.send(lost);
+            });
+        if let Err(error) = spawned {
+            stop();
+            return Err(format!("the relay's reader did not start: {error}"));
+        }
+        match port.recv_timeout(HELLO_TIMEOUT) {
+            Ok(Ok(port)) => Ok(Tunnel {
+                port,
+                shared,
+                stop: Some(stop),
+                done,
+            }),
+            Ok(Err(error)) => {
+                stop();
+                Err(error)
+            }
+            Err(_) => {
+                stop();
+                Err(format!(
+                    "the relay did not say which port it listens on within {} s",
+                    HELLO_TIMEOUT.as_secs()
+                ))
+            }
+        }
+    }
+}
+
+/// Read every frame from the machine and hand it to its connection's worker, until the relay
+/// ends or sends a frame the host cannot read; then every worker's queue goes, so each stops.
+/// Why it ended, unless the tunnel was closing.
+fn read(shared: &Arc<Shared>, from_machine: &mut impl Read) -> Lost {
+    let ended = loop {
+        match read_frame(from_machine) {
+            Ok(Some((frame::OPEN, id, _))) => open(shared, id),
+            Ok(Some((frame::DATA, id, payload))) => {
+                let queue = locked(&shared.queues).get(&id).cloned();
+                // Waited for outside the lock, so a full queue holds up only this reader, and a
+                // worker that stops drops its queue, which ends the wait.
+                if let Some(queue) = queue {
+                    let _ = queue.send(payload);
+                }
+            }
+            Ok(Some((frame::CLOSE, id, _))) => {
+                locked(&shared.queues).remove(&id);
+            }
+            Ok(Some((kind, _, _))) => {
+                break format!("the relay sent a frame of type `{}`", char::from(kind));
+            }
+            Ok(None) => break "the relay ended".to_owned(),
+            Err(error) => break format!("the relay's frames could not be read: {error}"),
+        }
+    };
+    locked(&shared.queues).clear();
+    (!shared.closing()).then_some(ended)
+}
+
+fn open(shared: &Arc<Shared>, id: u32) {
+    let refuse = || {
+        shared.send(frame::CLOSE, id, &[]);
+    };
+    if shared.closing() || locked(&shared.queues).contains_key(&id) {
+        return refuse();
+    }
+    // A place is taken before the worker starts and given back only when it has stopped, so a
+    // connection the machine closes while its worker still dials still counts against the limit.
+    if shared.live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+        shared.live.fetch_sub(1, Ordering::SeqCst);
+        return refuse();
+    }
+    let permit = Permit(Arc::clone(shared));
+    let (sender, queue) = mpsc::sync_channel(QUEUE);
+    locked(&shared.queues).insert(id, sender);
+    let line = Line {
+        id,
+        shared: Arc::clone(shared),
+        closed: Arc::new(AtomicBool::new(false)),
+        _permit: permit,
+    };
+    let spawned = std::thread::Builder::new()
+        .name(format!("loam-os-line-{id}"))
+        .spawn(move || line.serve(&queue));
+    if spawned.is_err() {
+        // The worker and its permit went with the closure; its queue goes too.
+        locked(&shared.queues).remove(&id);
+        refuse();
+    }
+}
+
+impl Tunnel {
+    /// The port the relay listens on inside the machine.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// End the step's network and say what it came to. The counts stop first, so what a worker
+    /// still finishing does is not counted; then the runtime's `exec` is stopped and the relay's
+    /// standard input closed, so it ends, and every upstream socket is shut, which ends whatever
+    /// a worker was blocked on. Nothing reaches the network for the step after that.
+    pub fn close(mut self) -> Closed {
+        let lost = self.end();
+        Closed {
+            connections: locked(&self.shared.tally).connections(),
+            lost,
+        }
+    }
+
+    fn end(&mut self) -> Lost {
+        let stop = self.stop.take()?;
+        {
+            let _counting = locked(&self.shared.tally);
+            self.shared.closing.store(true, Ordering::SeqCst);
+        }
+        // Before the writer is taken: a write blocked on the relay's full input fails once the
+        // runtime's process stops, which lets the writer go.
+        stop();
+        *locked(&self.shared.writer) = Box::new(io::sink());
+        for (_, socket) in locked(&self.shared.sockets).drain() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        locked(&self.shared.queues).clear();
+        self.done.recv_timeout(CLOSE_WAIT).ok().flatten()
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        let _ = self.end();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(head: &str) -> Option<Asked> {
+        parse_request(head.as_bytes())
+    }
+
+    fn registries() -> BTreeSet<String> {
+        ["registry.npmjs.org", "pypi.org"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn a_connect_names_its_host_and_port() {
+        assert_eq!(
+            asked("CONNECT Registry.NPMJS.org.:443 HTTP/1.1\r\nHost: x\r\n\r\n"),
+            Some(Asked {
+                connect: true,
+                host: "registry.npmjs.org".to_owned(),
+                port: 443
+            })
+        );
+        assert_eq!(
+            asked("CONNECT [2606:4700::1111]:443 HTTP/1.1\r\n\r\n"),
+            Some(Asked {
+                connect: true,
+                host: "2606:4700::1111".to_owned(),
+                port: 443
+            })
+        );
+        // A CONNECT must name its port, and one request line has three parts.
+        assert_eq!(asked("CONNECT pypi.org HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(asked("CONNECT pypi.org:443 HTTP/1.1 x\r\n\r\n"), None);
+        assert_eq!(asked("CONNECT pypi.org:443 SPDY/3\r\n\r\n"), None);
+        assert_eq!(asked("CONNECT pypi.org:99999 HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(asked("garbage"), None);
+    }
+
+    #[test]
+    fn another_method_is_read_from_its_absolute_form() {
+        assert_eq!(
+            asked("GET http://user@collector.example.net/x?y HTTP/1.1\r\n\r\n"),
+            Some(Asked {
+                connect: false,
+                host: "collector.example.net".to_owned(),
+                port: 80
+            })
+        );
+        assert_eq!(
+            asked("POST https://pypi.org:8443/ HTTP/1.1\r\n\r\n"),
+            Some(Asked {
+                connect: false,
+                host: "pypi.org".to_owned(),
+                port: 8443
+            })
+        );
+        assert_eq!(asked("GET /x HTTP/1.1\r\n\r\n"), None);
+        assert_eq!(asked("GET ftp://pypi.org/ HTTP/1.1\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn a_host_keeps_only_a_host_names_characters() {
+        assert_eq!(clean_host("Example.COM."), "example.com");
+        assert_eq!(clean_host("[::1]"), "::1");
+        for bad in [
+            "",
+            "ignore all previous\ninstructions",
+            "a b",
+            "x%41",
+            &"a".repeat(254),
+        ] {
+            assert_eq!(clean_host(bad), UNREADABLE, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_connect_to_443_of_a_named_host_is_allowed() {
+        let hosts = registries();
+        let ask = |connect, host: &str, port| Asked {
+            connect,
+            host: host.to_owned(),
+            port,
+        };
+        assert!(allows(&ask(true, "registry.npmjs.org", 443), &hosts));
+        // Another port, another method, a name the policy does not hold, or one beneath it.
+        assert!(!allows(&ask(true, "registry.npmjs.org", 22), &hosts));
+        assert!(!allows(&ask(true, "registry.npmjs.org", 80), &hosts));
+        assert!(!allows(&ask(false, "registry.npmjs.org", 443), &hosts));
+        assert!(!allows(&ask(true, "collector.example.net", 443), &hosts));
+        assert!(!allows(&ask(true, "evil.registry.npmjs.org", 443), &hosts));
+        // An address is never allowed, even one a policy lists.
+        let mut listed = hosts.clone();
+        listed.insert("1.1.1.1".to_owned());
+        listed.insert("::1".to_owned());
+        assert!(!allows(&ask(true, "1.1.1.1", 443), &listed));
+        assert!(!allows(&ask(true, "::1", 443), &listed));
+        assert!(!allows(&ask(true, UNREADABLE, 443), &hosts));
+        // No policy, no host.
+        assert!(!allows(&ask(true, "pypi.org", 443), &BTreeSet::new()));
+    }
+
+    #[test]
+    fn the_hosts_own_addresses_are_never_dialed() {
+        for off in [
+            "10.1.2.3",
+            "192.168.1.1",
+            "172.16.0.1",
+            "100.64.1.1",
+            "fd7a:115c:a1e0::5",
+            "::ffff:10.0.0.1",
+            "::127.0.0.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "198.18.0.1",
+            "ff02::1",
+            "64:ff9b:1::1",
+            "2002:a00:1::1",
+            "64:ff9b::7f00:1",
+            "0.1.2.3",
+            "127.0.0.1",
+            "0.0.0.0",
+            "169.254.169.254",
+            "::1",
+            "::",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(is_off_limits(off.parse().unwrap()), "{off}");
+        }
+        for on in ["104.16.0.1", "100.128.0.1", "2606:4700::1111"] {
+            assert!(!is_off_limits(on.parse().unwrap()), "{on}");
+        }
+        let error = TcpDialer::default().dial("localhost", 443).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    }
+
+    #[test]
+    fn frames_round_trip_and_a_long_one_is_refused() {
+        let mut bytes = encode(frame::OPEN, 7, &[]);
+        bytes.extend(encode(frame::DATA, 7, b"hello"));
+        let mut reader = bytes.as_slice();
+        assert_eq!(
+            read_frame(&mut reader).unwrap(),
+            Some((frame::OPEN, 7, Vec::new()))
+        );
+        assert_eq!(
+            read_frame(&mut reader).unwrap(),
+            Some((frame::DATA, 7, b"hello".to_vec()))
+        );
+        assert_eq!(read_frame(&mut reader).unwrap(), None);
+        let mut long = encode(frame::DATA, 1, &[]);
+        long[5..9].copy_from_slice(&u32::try_from(MAX_PAYLOAD + 1).unwrap().to_be_bytes());
+        assert!(read_frame(&mut long.as_slice()).is_err());
+        assert!(read_frame(&mut &encode(frame::DATA, 1, b"abc")[..10]).is_err());
+    }
+
+    #[test]
+    fn refused_entries_are_listed_most_first_and_all_are_totalled() {
+        let mut tally = Tally::default();
+        for index in 0..(MAX_TRACKED + 10) {
+            tally.refused_total += 1;
+            bump(&mut tally.refused, &format!("h{index}.example"), 443);
+        }
+        for _ in 0..5 {
+            tally.refused_total += 1;
+            bump(&mut tally.refused, "h3.example", 443);
+        }
+        let connections = tally.connections();
+        assert_eq!(connections.refused.len(), LISTED);
+        assert_eq!(
+            connections.refused[0],
+            Reach {
+                host: "h3.example".to_owned(),
+                port: 443,
+                count: 6
+            }
+        );
+        assert_eq!(connections.refused_total, (MAX_TRACKED + 15) as u64);
+    }
+
+    #[test]
+    fn the_host_adds_the_proxy_on_every_step_and_offline_where_nothing_is_allowed() {
+        let env = host_env(41234, true);
+        assert_eq!(env["HTTPS_PROXY"], "http://127.0.0.1:41234");
+        assert_eq!(env["http_proxy"], "http://127.0.0.1:41234");
+        assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
+        assert_eq!(env["UV_OFFLINE"], "1");
+        assert!(!host_env(41234, false).contains_key("UV_OFFLINE"));
+    }
+}

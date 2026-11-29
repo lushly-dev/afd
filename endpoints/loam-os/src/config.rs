@@ -370,6 +370,27 @@ impl Problem {
     }
 }
 
+/// Whether `host` is a lowercase DNS name a policy may allow: dot-separated labels of letters,
+/// digits and `-` (not at a label's ends), at most 63 each and 253 in all, whose last label is not
+/// all digits, so no IPv4 address passes, nor `localhost`; no IPv6 address, wildcard or port has
+/// the characters.
+pub fn is_host_name(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    host.len() <= 253
+        && labels.iter().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
+        && labels
+            .last()
+            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()) && *last != "localhost")
+}
+
 /// Escape a name for a JSON pointer (RFC 6901).
 fn pointer(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
@@ -401,7 +422,7 @@ impl Config {
     }
 
     /// Every semantic problem, in a stable order: images, repositories, capacity, time to live,
-    /// mounts, then secret patterns.
+    /// mounts, policies' hosts, then secret patterns.
     pub fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         for (name, image) in &self.images {
@@ -493,6 +514,19 @@ impl Config {
             }
             seen.push(path);
         }
+        for (name, policy) in &self.policies {
+            for (index, host) in policy.hosts.iter().enumerate() {
+                if !is_host_name(host) {
+                    problems.push(Problem::new(
+                        "POLICY_HOST_INVALID",
+                        format!("/policies/{}/hosts/{index}", pointer(name)),
+                        format!(
+                            "policy `{name}` lists `{host}`, which is not a lowercase host name: the proxy allows a host only by its exact name, never an address, a wildcard or a port"
+                        ),
+                    ));
+                }
+            }
+        }
         for (index, pattern) in self.secret_patterns.iter().enumerate() {
             if let Err(error) = regex::Regex::new(pattern) {
                 problems.push(Problem::new(
@@ -509,6 +543,51 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_names_hosts_and_nothing_else() {
+        for good in ["registry.npmjs.org", "pypi.org", "a-b.example"] {
+            assert!(is_host_name(good), "{good}");
+        }
+        for bad in [
+            "1.1.1.1",
+            "::1",
+            "[::1]",
+            "*.npmjs.org",
+            "pypi.org:443",
+            "PyPI.org",
+            "pypi.org.",
+            "-a.example",
+            "",
+            "a..b",
+            "localhost",
+            "x.localhost",
+        ] {
+            assert!(!is_host_name(bad), "{bad}");
+        }
+        let config = Config::from_value(json!({
+            "policies": { "registries": { "hosts": ["pypi.org", "10.0.0.1", "*.crates.io"] } }
+        }))
+        .unwrap();
+        let found: Vec<(&str, String)> = config
+            .problems()
+            .into_iter()
+            .map(|problem| (problem.code, problem.at))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "POLICY_HOST_INVALID",
+                    "/policies/registries/hosts/1".to_owned()
+                ),
+                (
+                    "POLICY_HOST_INVALID",
+                    "/policies/registries/hosts/2".to_owned()
+                ),
+            ]
+        );
+    }
 
     fn image(reference: &str) -> Image {
         Image {

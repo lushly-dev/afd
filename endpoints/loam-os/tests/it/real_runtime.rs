@@ -118,6 +118,9 @@ reference = "{image}"
 [plugins.loamos.config.policies.none]
 hosts = []
 
+[plugins.loamos.config.policies.registries]
+hosts = ["registry.npmjs.org", "unreachable.invalid"]
+
 [plugins.loamos.config.repositories.trial]
 source = "{source_path}"
 image = "trial"
@@ -364,4 +367,265 @@ async fn real_limits() {
     eprintln!("host-status capacity: {}", status["capacity"]);
     let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
     eprintln!("destroyed: {destroyed:#}");
+}
+
+/// A step under `policy` that passes only when the shell line `line` does.
+fn shell(label: &str, policy: &str, line: &str) -> Value {
+    json!({ "label": label, "args": ["bash", "-c", line], "network": policy, "timeoutSeconds": 120 })
+}
+
+/// The network against the real runtime (M1 step 6), run by hand on an image with the relay
+/// (`endpoints/loam-os/image`, from step 6) as [`real_runtime`] is:
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> cargo test --test it real_network -- --ignored --nocapture
+/// ```
+///
+/// Every way around the proxy fails: the machine has only loopback, no resolver, no route to an
+/// address or a port, no IPv6, and it can neither stop nor change its relay. Through the proxy,
+/// an address, another port and plain HTTP are refused and counted, the policy's host is reached,
+/// and nothing is under `none`, where `UV_OFFLINE=1` is set. A process a step left running is gone
+/// before the next step starts. A host the policy allows that cannot be reached is the network's
+/// fault.
+#[tokio::test]
+#[ignore = "needs a real container runtime and LOAM_OS_TRIAL_IMAGE with the relay"]
+async fn real_network() {
+    let trial = trial(
+        "cpus = 2\nmemory_gb = 2\ndisk_gb = 10",
+        loam_os_host::supervisor::DEFAULT_MEASURE_EVERY,
+    );
+    let host = trial.host.as_ref();
+    let machine = ok(
+        host,
+        "machine-create",
+        json!({ "repository": "trial", "for": "fix/network" }),
+    )
+    .await;
+    let id = machine["machine"]["id"].as_str().unwrap().to_owned();
+    eprintln!("machine {id}");
+    let direct = "curl --noproxy '*' -sS -m 5 -o /dev/null";
+    let proxied = "curl -fsS -m 20 -o /dev/null";
+    let run = finish(
+        host,
+        json!({
+            "machine": id,
+            "head": trial.head,
+            "steps": [
+                shell("interfaces", "registries", "ls /sys/class/net; test \"$(ls /sys/class/net)\" = lo"),
+                shell("route", "registries", "cat /proc/net/route; test \"$(wc -l < /proc/net/route)\" -le 1"),
+                shell("dns", "registries", "! getent hosts registry.npmjs.org"),
+                shell("address", "registries", &format!("! {direct} https://1.1.1.1/")),
+                shell("port", "registries", "! timeout 5 bash -c 'echo > /dev/tcp/1.1.1.1/80'"),
+                shell("ipv6", "registries", &format!("! {direct} -6 'https://[2606:4700:4700::1111]/'")),
+                shell("relay-kill", "registries", "ps -eo pid,uid,args; pid=$(pgrep -U 65534 -f relay.mjs); echo relay $pid; test -n \"$pid\" && ! kill -9 $pid"),
+                shell("relay-write", "registries", "! sh -c 'echo x >> /usr/local/lib/loam-os/relay.mjs'"),
+                shell("proxy-address", "registries", &format!("! {proxied} https://1.1.1.1/")),
+                shell("proxy-port", "registries", &format!("! {proxied} https://registry.npmjs.org:8443/")),
+                shell("proxy-http", "registries", &format!("! {proxied} http://registry.npmjs.org/")),
+                shell("allowed", "registries", &format!("{proxied} -w '%{{http_code}}\n' https://registry.npmjs.org/")),
+                shell("linger", "registries", "nohup bash -c 'sleep 4; echo alive > /loam/build/late' > /dev/null 2>&1 &"),
+                shell("offline", "none", &format!("test \"$UV_OFFLINE\" = 1 && ! {proxied} https://registry.npmjs.org/ && sleep 8 && ! cat /loam/build/late")),
+            ],
+        }),
+    )
+    .await;
+    eprintln!("network run: {run:#}");
+    let log = ok(host, "run-log", json!({ "id": run["id"], "limit": 1000 })).await;
+    eprintln!(
+        "its log:
+{}",
+        log["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(
+                "
+"
+            )
+    );
+    assert_eq!(run["state"], "passed", "{run:#}");
+    let steps = run["steps"].as_array().unwrap();
+    let connections = |label: &str| {
+        steps
+            .iter()
+            .find(|step| step["label"] == label)
+            .map(|step| step["connections"].clone())
+            .unwrap()
+    };
+    for (label, host, port) in [
+        ("proxy-address", "1.1.1.1", 443),
+        ("proxy-port", "registry.npmjs.org", 8443),
+        ("proxy-http", "registry.npmjs.org", 80),
+    ] {
+        let seen = connections(label);
+        assert_eq!(seen["allowed"], 0, "{label}: {seen}");
+        assert_eq!(seen["refused"][0]["host"], host, "{label}: {seen}");
+        assert_eq!(seen["refused"][0]["port"], port, "{label}: {seen}");
+    }
+    assert_eq!(connections("allowed")["allowed"], 1);
+    assert_eq!(
+        connections("offline")["refused"][0]["host"],
+        "registry.npmjs.org"
+    );
+    // Nothing went past the proxy without it seeing it: the direct tries reached it not at all.
+    for label in ["dns", "address", "port", "ipv6"] {
+        assert_eq!(connections(label)["refusedTotal"], 0, "{label}");
+        assert_eq!(connections(label)["allowed"], 0, "{label}");
+    }
+
+    // An allowed host the host cannot reach makes a failed step the network's.
+    let failed = finish(
+        host,
+        json!({
+            "machine": id,
+            "head": trial.head,
+            "steps": [shell("fetch", "registries", &format!("{proxied} https://unreachable.invalid/"))],
+        }),
+    )
+    .await;
+    eprintln!("unreachable: {failed:#}");
+    assert_eq!(failed["state"], "failed", "{failed:#}");
+    assert_eq!(failed["fault"], "network", "{failed:#}");
+    let destroyed = ok(host, "machine-destroy", json!({ "id": id, "force": true })).await;
+    eprintln!("destroyed: {destroyed:#}");
+}
+
+/// The install step M0 measured through a proxy (STATUS, M0's measurements on the lane host): the
+/// workspace's packages, every uv project `pnpm verify` syncs, as it syncs them, and every Cargo
+/// workspace's crates. The C++ build's dependencies are in the image (`AFD_DEPENDENCY_CACHE`).
+const INSTALL: &str = "set -eux
+pnpm install --frozen-lockfile
+(cd alfred && uv sync --all-extras --dev --frozen)
+(cd endpoints/botcore && uv sync --frozen --extra dev --extra mcp --extra cdp --group packages)
+(cd endpoints/botcore/plugins/botcore-factory && uv sync --frozen --extra dev)
+(cd endpoints/health && uv sync --frozen --extra dev)
+(cd packages/examples/todo/backends/python && uv sync --locked)
+(cd python && uv sync --frozen --all-extras)
+for lock in $(git ls-files '*Cargo.lock'); do (cd \"$(dirname \"$lock\")\" && cargo fetch --locked); done";
+
+/// M1 step 6's measurement, by hand: in a machine from the session image, a cold install under
+/// `registries` followed at once by `pnpm verify --all --keep-going` under `none`, where the host
+/// sets `UV_OFFLINE=1`, of `LOAM_OS_VALIDATE_HEAD` from the repository at
+/// `LOAM_OS_VALIDATE_SOURCE`. The run's log is copied to `LOAM_OS_VALIDATE_LOG` when it is set.
+///
+/// ```sh
+/// LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> LOAM_OS_VALIDATE_SOURCE=<checkout> \
+///   LOAM_OS_VALIDATE_HEAD=<commit> cargo test --test it real_validate -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "needs a real container runtime, the session image and hours"]
+async fn real_validate() {
+    let image = std::env::var("LOAM_OS_TRIAL_IMAGE").expect("LOAM_OS_TRIAL_IMAGE");
+    let source = std::env::var("LOAM_OS_VALIDATE_SOURCE").expect("LOAM_OS_VALIDATE_SOURCE");
+    let head = std::env::var("LOAM_OS_VALIDATE_HEAD").expect("LOAM_OS_VALIDATE_HEAD");
+    let (dir, root) = workspace("");
+    let source = source.replace('\\', "/");
+    let config = format!(
+        r#"config_version = 7
+default_space = "main"
+
+[spaces.main]
+
+[plugins]
+enabled = ["loamos"]
+
+[plugins.loamos]
+source = "compiled:loamos"
+
+[plugins.loamos.config.runtime]
+kind = "docker"
+timeout_ms = 60000
+
+[plugins.loamos.config.images.session]
+reference = "{image}"
+
+[plugins.loamos.config.sizes.lane]
+cpus = 16
+memory_gb = 24
+disk_gb = 200
+
+[plugins.loamos.config.policies.none]
+hosts = []
+
+[plugins.loamos.config.policies.registries]
+hosts = ["registry.npmjs.org", "index.crates.io", "static.crates.io", "pypi.org", "files.pythonhosted.org", "cdn.playwright.dev"]
+
+[plugins.loamos.config.repositories.afd]
+source = "{source}"
+image = "session"
+size = "lane"
+
+[plugins.loamos.config.capacity]
+machines = 1
+min_free_disk_gb = 50
+"#
+    );
+    std::fs::write(root.join("umbel.toml"), config).unwrap();
+    let (supervision, supervisor) = loam_os_host::supervisor::supervision_measuring_every(
+        loam_os_host::supervisor::DEFAULT_MEASURE_EVERY,
+    );
+    let host = Arc::new(crate::support::host(
+        &root,
+        loam_os_host::plugin().with_supervision(supervision),
+        None,
+        None,
+    ));
+    supervise(&host, supervisor);
+    let machine = ok(
+        &host,
+        "machine-create",
+        json!({ "repository": "afd", "for": "measure/step-6" }),
+    )
+    .await;
+    let id = machine["machine"]["id"].as_str().unwrap().to_owned();
+    eprintln!("machine {id}");
+    let started = ok(
+        &host,
+        "run-start",
+        json!({
+            "machine": id,
+            "head": head,
+            "base": head,
+            "steps": [
+                { "label": "install", "args": ["bash", "-c", INSTALL], "network": "registries", "timeoutSeconds": 3600 },
+                { "label": "validate", "args": ["pnpm", "verify", "--all", "--keep-going"], "network": "none", "timeoutSeconds": 21600 },
+            ],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].clone();
+    let run = loop {
+        let waited = ok(
+            &host,
+            "run-wait",
+            json!({ "id": run_id, "timeoutMs": 20_000 }),
+        )
+        .await;
+        if waited["waitExpired"] == false {
+            break waited["run"].clone();
+        }
+    };
+    if let (Ok(to), Some(from)) = (
+        std::env::var("LOAM_OS_VALIDATE_LOG"),
+        run["log"]["location"]["path"].as_str(),
+    ) {
+        std::fs::copy(from, &to).unwrap();
+        eprintln!("log copied to {to}");
+    }
+    for step in run["steps"].as_array().unwrap() {
+        eprintln!(
+            "{}: code {} in {} ms, connections {}",
+            step["label"], step["code"], step["durationMs"], step["connections"]
+        );
+    }
+    eprintln!(
+        "run: state {} fault {} failed {} reason {}",
+        run["state"], run["fault"], run["failed"], run["reason"]
+    );
+    let destroyed = ok(&host, "machine-destroy", json!({ "id": id, "force": true })).await;
+    eprintln!("destroyed: {}", destroyed["removed"]);
+    drop(dir);
+    assert_eq!(run["state"], "passed", "{run:#}");
 }

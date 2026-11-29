@@ -17,6 +17,7 @@ use loam_os_host::runtime::{CACHE_LABEL, SHARED_MOUNT, container_name, machine_v
 use serde_json::{Map, Value, json};
 
 use super::fakes::{FakeRuntime, FakeSource, FlakyStorage, MemoryRecords, StepScript};
+use super::network::{self, FakeDialer};
 
 /// The feature's scenarios folder.
 pub(crate) fn scenarios_dir() -> PathBuf {
@@ -155,7 +156,10 @@ pub(crate) const PARTS: [(&str, Use); 53] = [
         "/heads/*/steps",
         Use::Applied("how the fake runtime plays each step, by label"),
     ),
-    ("/heads/*/steps/connections", Use::Later("step 6")),
+    (
+        "/heads/*/steps/connections",
+        Use::Applied("what the step tries to reach through the host's proxy"),
+    ),
     (
         "/heads/*/steps/exceeds",
         Use::Applied("a step killed at the memory limit, or one that writes past the disk"),
@@ -362,6 +366,8 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
             duration_ms: None,
             log_start: None,
             log_end: None,
+            host_env: None,
+            connections: None,
         })
         .collect();
     RunRecord {
@@ -389,8 +395,31 @@ fn run_record(machine: &str, run: &Value) -> RunRecord {
     }
 }
 
+/// The requests a fixture step's `connections` say it made: one `CONNECT` to `allowed_host` for
+/// each it was allowed (a host the fixture's policies allow, so the count holds only under one
+/// that does), then each refused host and port as many times as it was refused.
+fn requests(connections: &Value, allowed_host: Option<&str>) -> Vec<String> {
+    let allowed = connections["allowed"].as_u64().unwrap_or(0);
+    let mut requests = Vec::new();
+    if allowed > 0 {
+        let host =
+            allowed_host.expect("a fixture step allowed connections, and no policy allows a host");
+        for _ in 0..allowed {
+            requests.push(network::connect(host, 443));
+        }
+    }
+    for refused in connections["refused"].as_array().into_iter().flatten() {
+        let host = refused["host"].as_str().unwrap();
+        let port = u16::try_from(refused["port"].as_u64().unwrap()).unwrap();
+        for _ in 0..refused["count"].as_u64().unwrap_or(1) {
+            requests.push(network::connect(host, port));
+        }
+    }
+    requests
+}
+
 /// How the fake runtime plays a fixture head's steps, by label.
-fn head_steps(head: &Value) -> BTreeMap<String, StepScript> {
+fn head_steps(head: &Value, allowed_host: Option<&str>) -> BTreeMap<String, StepScript> {
     head["steps"]
         .as_array()
         .into_iter()
@@ -414,6 +443,8 @@ fn head_steps(head: &Value) -> BTreeMap<String, StepScript> {
                 // A terabyte, past any size's disk: the host must stop it.
                 writes: (step["exceeds"] == json!("disk")).then_some(1_000_000_000_000),
                 until_stopped: step["exceeds"] == json!("disk"),
+                requests: requests(&step["connections"], allowed_host),
+                ends_relay: false,
             };
             (text(&step["label"]).unwrap(), script)
         })
@@ -435,6 +466,8 @@ pub(crate) struct Seeded {
     pub(crate) records: Arc<MemoryRecords>,
     /// The storage under the journal policies.
     pub(crate) storage: FlakyStorage,
+    /// What the host's proxy reaches an allowed host through.
+    pub(crate) dialer: Arc<FakeDialer>,
     _dir: tempfile::TempDir,
 }
 
@@ -471,6 +504,11 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         ));
     }
 
+    let allowed_host = fixture["policies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|policy| policy["hosts"].get(0).and_then(Value::as_str));
     for (head, played) in fixture["heads"].as_object().into_iter().flatten() {
         let files = played["files"]
             .as_object()
@@ -478,7 +516,7 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
             .flatten()
             .map(|(path, bytes)| (path.clone(), bytes.as_u64().unwrap()))
             .collect();
-        runtime.head(head, head_steps(played), files);
+        runtime.head(head, head_steps(played, allowed_host), files);
     }
     // The clock cannot move between a scenario's steps, so a run's steps wait until its caller
     // waits for it (the harness releases them at `run-wait`).
@@ -617,8 +655,11 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         .as_str()
         .map(|now| afd::ClockInstant::parse(now).unwrap_or_else(|error| panic!("now: {error}")));
     let (dir, root) = super::workspace(&umbel_toml(fixture));
+    // The host's own proxy, which reaches only the test's listener.
+    let dialer = FakeDialer::new();
+    let proxy = Arc::new(loam_os_host::network::Proxy::new(dialer.clone()));
     let (supervision, supervisor) =
-        loam_os_host::supervisor::supervision_measuring_every(MEASURE_EVERY);
+        loam_os_host::supervisor::supervision_with(MEASURE_EVERY, proxy);
     let plugin = adjust(
         LoamOs::default()
             .with_runtime(runtime.clone())
@@ -635,6 +676,7 @@ pub(crate) fn seed_with(fixture: &Value, adjust: impl FnOnce(LoamOs) -> LoamOs) 
         source,
         records,
         storage,
+        dialer,
         _dir: dir,
     }
 }

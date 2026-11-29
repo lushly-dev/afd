@@ -94,7 +94,7 @@
 		},
 		"policies": {
 			"type": "object",
-			"description": "Network policies by name: the hosts the proxy lets a step reach. A policy with no hosts is no network at all",
+			"description": "Network policies by name: the hosts the proxy lets a step reach, each by its exact lowercase name on port 443 (no wildcard, address or port). A policy with no hosts is no network at all",
 			"propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,62}$" },
 			"additionalProperties": {
 				"type": "object",
@@ -103,7 +103,7 @@
 						"type": "array",
 						"items": {
 							"type": "string",
-							"pattern": "^(\\*\\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+							"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
 						},
 						"uniqueItems": true,
 						"default": []

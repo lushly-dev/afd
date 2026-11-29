@@ -161,6 +161,35 @@ RUN set -eux; \
     rm -rf "$HOME/.npm"; \
     ls "$HOME/.cache/ms-playwright"
 
+# What the host adds for M1 step 6 (#2918), last so the layers above stay cached. Root owns both,
+# so the code under validation, which runs as `agent`, changes neither.
+USER root
+
+# The relay that carries a step's connections to the host's proxy over the runtime's `exec`: a
+# machine has no network of its own (the unit's README, "Network").
+COPY relay.mjs /usr/local/lib/loam-os/relay.mjs
+RUN chmod 0644 /usr/local/lib/loam-os/relay.mjs && /usr/local/bin/node --check /usr/local/lib/loam-os/relay.mjs
+
+# The C++ build's FetchContent dependencies, so no step needs GitHub: the files
+# packages/cpp/cmake/AfdDependencies.cmake pins, under their upstream names, each checked against
+# the hash pinned there (the unit's tests keep these lines in step with that file).
+# AFD_DEPENDENCY_CACHE is the variable that file and CI's .github/actions/cpp-dependencies use.
+ARG AFD_JSON_URL=https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+ARG AFD_JSON_SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+ARG AFD_DOCTEST_URL=https://raw.githubusercontent.com/doctest/doctest/v2.5.3/doctest/doctest.h
+ARG AFD_DOCTEST_SHA256=cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a40021421
+RUN set -eux; \
+    dir=/opt/afd-dependencies; \
+    mkdir -p "$dir"; \
+    curl -fsSL --retry 5 -o "$dir/json.tar.xz" "$AFD_JSON_URL"; \
+    echo "$AFD_JSON_SHA256  $dir/json.tar.xz" | sha256sum -c -; \
+    curl -fsSL --retry 5 -o "$dir/doctest.h" "$AFD_DOCTEST_URL"; \
+    echo "$AFD_DOCTEST_SHA256  $dir/doctest.h" | sha256sum -c -; \
+    chmod 0644 "$dir"/*
+ENV AFD_DEPENDENCY_CACHE=/opt/afd-dependencies
+
+USER agent
+
 LABEL org.opencontainers.image.title="loam-os-session" \
       org.opencontainers.image.description="Loam OS session image: the toolchains lushly-dev/afd main pins" \
       org.opencontainers.image.source="https://github.com/lushly-dev/afd" \

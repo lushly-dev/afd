@@ -31,9 +31,27 @@ says where.
 It does not carry NASM (only `aws-lc-sys`'s Windows build needs it), Rust MSRV 1.97 or nightly,
 `tauri-driver` or Playwright's WebKit, which are remote-only legs of `pnpm verify`.
 
+## What the host adds to it
+
+Two things for M1 step 6 ([#2918](https://github.com/lushly-dev/afd/issues/2918)), in the
+container file's last section, owned by root:
+
+- **The relay**, [`relay.mjs`](relay.mjs) at `/usr/local/lib/loam-os/relay.mjs`. A machine has no
+  network of its own; for each step the host starts this script through the runtime's `exec`, as
+  `nobody`, and it carries the step's connections to the host's proxy over its standard input and
+  output. It uses only Node's own modules. How it works and why a step cannot get around it is in
+  the [unit's README](../README.md#network). The build checks its syntax with the image's Node.
+- **The C++ build's dependencies**, the two files `packages/cpp/cmake/AfdDependencies.cmake` pins
+  (`json.tar.xz` and `doctest.h`), in `/opt/afd-dependencies` with `AFD_DEPENDENCY_CACHE` pointing
+  there, as CI's `.github/actions/cpp-dependencies` does. CMake's `FetchContent` then reads them
+  from there and reaches no GitHub host, so the `registries` policy stays the package registries.
+  A test in the unit (`tests/it/network.rs`) fails when the pins here and in that file differ;
+  change both in one pull request and rebuild the image.
+
 ## What it does not hold
 
-No AFD client, no credentials and no repository checkout. It runs as `agent` (uid 1000) and its
+No AFD client, no credentials and no repository checkout (the relay is a file of this folder,
+not of the repository's code). It runs as `agent` (uid 1000) and its
 `CMD` is a shell. uv is set to use the image's Python 3.12 and never download one (`UV_PYTHON=3.12`,
 `UV_PYTHON_PREFERENCE=only-managed`, `UV_PYTHON_DOWNLOADS=never`).
 
@@ -51,7 +69,9 @@ volume mounted over one of the image's own paths hides what it holds:
 - `~/.local/bin` and `~/.local/share/uv/python` (Python). uv's cache, `~/.cache/uv`, may be a
   volume.
 - `~/.cache/ms-playwright` (the browsers).
-- `/usr/local` (Node and pnpm). pnpm's store, under `~/.local/share/pnpm`, may be a volume.
+- `/usr/local` (Node and pnpm, and the relay in `/usr/local/lib/loam-os`). pnpm's store, under
+  `~/.local/share/pnpm`, may be a volume.
+- `/opt/afd-dependencies` (the C++ build's dependencies).
 
 The host mounts a machine's volumes at `/loam/work`, `/loam/build` and `/loam/downloads` (its
 `machine.mounts` defaults). The image makes those three directories, owned by `agent`: a new
@@ -66,7 +86,8 @@ The base and uv images are pinned by index digest, and Node and rustup by per-ar
 SHA-256 sums. Debian packages come from Ubuntu's signed archive. pnpm and Playwright come from npm
 at exact versions, Rust's components from rustup's channel for 1.100.0, Python from uv's managed
 builds at 3.12.16, and the browsers from Playwright's own download, each over HTTPS without a
-sum pinned here. The built image is then pinned by digest and checked before use, so what the
+sum pinned here. The C++ build's two dependency files are checked against the SHA-256 sums
+`AfdDependencies.cmake` pins. The built image is then pinned by digest and checked before use, so what the
 lane runs does not change after that check.
 
 ## Platforms

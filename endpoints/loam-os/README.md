@@ -20,13 +20,14 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   are read live from Umbel's `JournalHealth` handle. `capacity.usedGb` is the runtime's whole
   data disk as `HOST_FULL` counts it ([Limits](#limits)), `null` with a `DISK_UNMEASURED` warning
   when the measure has not answered within its wait.
-- The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), and the
-  limits the supervisor enforces (M1 step 5), below.
+- The machine commands (M1 step 3), the run commands with their supervisor (M1 step 4), the
+  limits the supervisor enforces (M1 step 5) and each step's network through the host's proxy
+  (M1 step 6), below.
 - Configuration checks in `workspace-doctor` (`plugins.config_checks`). These catch an image not
   pinned by digest, a repository naming an image or size that does not exist, disk too small for
   the most machines of the largest size, a default time to live over its maximum, a mount path
-  that is not absolute or is used twice, a secret pattern that is not a regular expression, and a
-  runtime that does not answer (a warning).
+  that is not absolute or is used twice, a policy host that is not a lowercase host name, a secret
+  pattern that is not a regular expression, and a runtime that does not answer (a warning).
 - Each command's journal policy (`JOURNAL_POLICIES` in `src/lib.rs`): what starts something is
   `required` (`machine-create`, `run-start`), what stops something `buffered` (`machine-destroy`,
   `run-stop`, `run-settle`), and reads `droppable` (`host-status`, `machine-get`, `machine-list`,
@@ -49,7 +50,7 @@ itself as `loam-os` (Umbel D206), and the host is exempt from Umbel's principle 
   `CliRuntime` drives the Docker or Podman command line with each value as an argument of its
   own, never through a shell, and is tested against stand-in scripts. That holds for a program;
   a `runtime.command` that is a Windows batch file runs under `cmd.exe`, which Rust escapes the
-  arguments for. A machine's container gets no network, no capabilities, no new privileges, no
+  arguments for. A machine's container gets no network ([Network](#network)), no capabilities, no new privileges, no
   core files, an init process that reaps orphans and 2 GB of shared memory for Chromium, and is
   never pulled: its image must be on the runtime already. Its idle first process is
   `/usr/bin/sleep` by its path, since a restart (every stop from outside) starts it again and the
@@ -312,6 +313,101 @@ Measured on the Windows machine on 2026-11-29, Docker Desktop 29.9.3, with the m
 memory, with a peak of 1.07 GB; and a step writing 3 GB into `build` was `over-limit` on disk at
 3.15 GB, found by the measure at the step's end, since it wrote in 3.5 s.
 
+## Network
+
+A machine has no network of its own (M1 step 6). Its container is made with `--network none`, so
+inside it there is no interface but loopback: no route, no resolver and no IPv6 address. A step
+reaches the network only through the host's proxy (`src/network.rs`), whatever its code tries:
+
+- **The relay.** For each step the supervisor starts the image's relay
+  (`/usr/local/lib/loam-os/relay.mjs`, from [`image/relay.mjs`](image/relay.mjs)) through the
+  runtime's own `exec`, as `nobody` (65534), with Node by its path in the image, only the image's
+  system directories on `PATH`, no home and no `NODE_OPTIONS`. Root owns both files and the steps
+  run as `agent`, so a step can neither change the relay, stop it nor read its memory. The relay
+  listens on a port the kernel picks on 127.0.0.1 inside the machine, says which in its first
+  frame, and carries each connection to that port over its standard input and output, unread, in
+  frames of one byte of type, four of connection id and four of length, then at most 16 KB. It
+  ends when its standard input closes, which the host does when the step ends, and the runtime's
+  `exec` is stopped too. Before each step after the first the host stops whatever the step before
+  left running, from outside, as `run-stop` does (the container restarts with its volumes), so
+  nothing started under one step's policy goes on under the next one's.
+- **The proxy.** The host reads each connection as an HTTP request. It allows only a `CONNECT`
+  to port 443 of a host name the step's policy lists exactly, which the host resolves and
+  connects to itself: never an address (`1.2.3.4`, `[::1]`), another port, another method or a
+  name beneath a listed one. What it refuses is answered `403` (`405` for another method, `400`
+  for a request it cannot read, `431` for a request head over 8 KB) and counted by host and port.
+  The host never connects a step to its own loopback, an unspecified address, a link-local one
+  (cloud metadata), a private network's (RFC 1918, 100.64.0.0/10, IPv6's fc00::/7), the
+  benchmarking 198.18.0.0/15, `0.0.0.0/8`, multicast or reserved space, or IPv4 inside IPv6, NAT64
+  or 6to4 that is any of those, whatever a name resolves to. An allowed name it cannot resolve or
+  reach is answered `502` and counted as unreachable. A host a request names is kept only in a host name's own characters and at most
+  253 of them, so a step cannot write other text into a result. A step holds at most 256
+  connections at once, each counted until its worker on the host has stopped, even one the
+  machine closed while the host still dialed. When the step ends the host stops counting, then
+  stops the relay and shuts every upstream socket, so no worker carries anything after it. One
+  slow connection can hold up the step's others (the relay and the host each read one stream),
+  which costs the step time and never the host memory.
+  The proxy is `main`'s, long-lived beside the supervisor (`src/serve.rs`);
+  tests give it a dialer that reaches only a listener of their own.
+- **Policies.** Every step names one, with no default, from the operator's
+  `[plugins.loamos.config.policies]`. A caller cannot pass hosts (`network` is a name, and an
+  object there is `VALIDATION_ERROR`), and an unknown name is `POLICY_UNKNOWN`. The doctor fails a
+  policy host that is not a lowercase host name (`POLICY_HOST_INVALID`): an address, a wildcard
+  or a port.
+- **What the host adds.** Every step gets `HTTPS_PROXY`, `HTTP_PROXY` and their lowercase forms
+  pointing at its relay, and `NO_PROXY` for loopback, so a test's own servers are reached
+  directly and whatever a step tries elsewhere is seen and counted, under any policy. A step
+  whose policy lists no host also gets `UV_OFFLINE=1`, so uv uses what the install step fetched.
+  The host's values win over the caller's, and `run-get` shows them as the step's `hostEnv`,
+  apart from the `env` the caller gave.
+- **What a run shows.** Each step that ran has `connections { allowed, refused[] { host, port,
+  count }, refusedTotal, unreachable[]? }`. The refused and unreachable lists hold the 20 most
+  counted among the first 1,000 distinct hosts and ports a step tried, and `refusedTotal` is every
+  refused connection, listed or not. A step that exited non-zero while a host its policy allows
+  could not be reached settles the run with `fault: "network"` and a reason naming up to three
+  of them. A step can fail to reach a host on purpose, so the lane takes that as its own side
+  once (the proposal's How the lane uses it). A step that timed out is not judged this way. A
+  relay that does not start, or that ends while its step runs and the step then fails, is the
+  host's fault; in the first case the step does not run.
+
+What it does not stop: a step can send what it likes to a host its policy allows, such as a
+package registry's publish endpoint with a token of its own, or another site served by the same
+CDN under that name, since the proxy does not read the TLS inside a tunnel. That is why
+`registries` lists the package registries and no GitHub host: the C++ build's dependencies are in
+the image instead (`AFD_DEPENDENCY_CACHE`, the [image's README](image/README.md)). And until M2
+retires the repository's shared `downloads` volume, two of its machines running at once can pass
+bytes through a socket file there, so cooperating code under `none` in one can reach what the
+other's step allows, counted by the other's proxy
+([#3240](https://github.com/lushly-dev/afd/issues/3240)).
+
+The tests: `src/network.rs`'s unit tests (the requests, the decision, the frames, the counts, the
+host's own addresses); `tests/it/network.rs` (each step's policy and counts through the host's
+own proxy, every refused shape, the host's variables over the caller's, `fault: "network"`, a
+step boundary that stops what the step before left, a relay that does not start or ends under its
+step, and the image's `relay.mjs` run by Node, carrying 100 KB each way and a
+refusal); and scenario 03 in the harness. `real_network`, beside `real_runtime`, runs them on a
+real runtime with an image that has the relay. On the Windows machine on 2026-11-29 (Docker Desktop 29.9.3,
+`loam-os-session@sha256:72aac1cc…`, built from this unit's container file) it passed in 69 s:
+
+- the machine had only `lo` and an empty route table, and `getent hosts` found nothing;
+- direct connections to `1.1.1.1:443`, `1.1.1.1:80` and `[2606:4700:4700::1111]:443` failed with
+  "Network is unreachable", and the proxy saw none of them;
+- `kill -9` of the relay was "Operation not permitted", and a write to it "Permission denied";
+- through the proxy, `https://1.1.1.1/` and `https://registry.npmjs.org:8443/` were refused (403)
+  and `http://registry.npmjs.org/` (405), each counted, and `https://registry.npmjs.org/`
+  answered 200 and was counted as allowed;
+- under `none` the same request was refused, with `UV_OFFLINE=1` set, and a process the step
+  before had left to write a file four seconds later never wrote it;
+- a host the policy allows that does not resolve made the failed step's fault `network`.
+
+`real_validate` measures the plan's question, whether the install step alone fetches what
+validation needs. On the Windows machine on 2026-11-29, a cold install under `registries` took 43 s and
+reached no host outside it (no GitHub host), and `pnpm verify --all` under `none` then passed 169
+of 177 steps. The eight that failed fetch from a registry while they run (a pinned pnpm, installs
+into a fresh project, wheel smoke tests), so a validate step runs under `registries`, which still
+refuses every other host, until [#3251](https://github.com/lushly-dev/afd/issues/3251) makes them
+offline (STATUS has the details).
+
 ## One host, many callers
 
 The command line never opens the workspace to run a call (M1 step 10, `src/forward.rs`). The
@@ -435,8 +531,10 @@ mkdir -p ~/loam-os && cp examples/umbel.toml ~/loam-os/   # then edit the image 
 `ps`, `volume ls`), never with a caller's input. `machine-create` and `machine-destroy` call the
 rest of `CliRuntime` (`volume create`, `run`, `rm`, `volume rm`, `system df`), and runs call
 `exec`, `cp`, `restart`, `top`, `container inspect --size` and `stat`, `df` and `cat` through
-`exec`. Those ran against Docker 29.9.3 on the Windows machine on 2026-11-28 in `real_runtime` and on
-2026-11-29 in `real_limits`, on the M0 session image with the mount paths added; the mirror
+`exec`, and each step's relay through `exec --interactive`. Those ran against Docker 29.9.3 on
+the Windows machine on 2026-11-28 in `real_runtime` and on 2026-11-29 in `real_limits`, on the
+M0 session image with the mount paths added, and on 2026-11-29 in `real_network` on step 6's
+image; the mirror
 and the checkout's `git` commands also run against real `git` in every test run. Only Docker has been run so far: 29.9.3 on the Windows machine, and
 29.5.2 in Colima on the lane host, where the launchd service from the image runbook ran
 too (both 2026-11-26). The Podman path is the same command line and has not been tried on a Podman
@@ -456,5 +554,6 @@ cargo test --no-fail-fast --locked
 ```
 
 This unit is its own Cargo workspace with a committed `Cargo.lock`. It builds Umbel's crates by
-path, on the toolchain Umbel pins. CI runs it in `umbel.yml`'s `loam-os` job whenever it, Umbel
-or the afd crate changes.
+path, on the toolchain Umbel pins. CI runs it in `umbel.yml`'s `loam-os` job whenever it (its
+session image's relay and container file among it, which its tests read), Umbel or the afd crate
+changes.

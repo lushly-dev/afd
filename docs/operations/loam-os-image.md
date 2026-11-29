@@ -71,8 +71,8 @@ on 2026-11-26:
 
 ## Build it
 
-Build from `main`, from the image's folder as the context; the container file copies nothing
-from the repository.
+Build from `main`, from the image's folder as the context; the container file copies only the
+relay (`relay.mjs`) from that folder, and nothing else from the repository.
 
 ```sh
 git switch --detach origin/main
@@ -146,8 +146,8 @@ docker run --name loam-os-check --init --shm-size=2g --ulimit core=0 \
 - `--keep-going` runs every suite and prints a summary with each step's time, so one failure
   does not hide the rest.
 - The container needs the network for the clone and the install, and for the first build of
-  Rust, Python and C++ dependencies. What a second run without it needs (`UV_OFFLINE=1`) is in
-  the STATUS's M0 measurements.
+  Rust and Python dependencies; the C++ build's are in the image (`AFD_DEPENDENCY_CACHE`). What a
+  second run without it needs (`UV_OFFLINE=1`) is in the STATUS's M0 measurements.
 - Pass anything else on standard input (`docker run -i … bash -s < script.sh`), not with a bind
   mount: Colima shares only the home folder with its virtual machine, so a path on another
   volume, such as `/Volumes/Dev`, mounts as an empty folder.
@@ -161,6 +161,34 @@ issue under the Loam OS epic ([#2595](https://github.com/lushly-dev/afd/issues/2
 image waits for its fix.
 
 Remove the container afterwards: `docker rm loam-os-check`.
+
+### Check the network through the host
+
+The host gives a machine no network of its own and carries each step's connections through the
+image's relay to its proxy (the unit's README, [Network](../../endpoints/loam-os/README.md#network)).
+An image without the relay, older than M1 step 6, gives every step a host fault ("no network
+through the host's proxy"). Check a new image with the unit's real-runtime tests, from
+`endpoints/loam-os`, naming it by digest:
+
+```sh
+LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> \
+  cargo test --test it real_network -- --ignored --nocapture
+```
+
+It passes in about a minute: every way around the proxy fails (an address, another port, IPv6,
+a name lookup, stopping or changing the relay), the proxy refuses and counts an address, another
+port and plain HTTP, reaches `registry.npmjs.org`, and refuses everything under `none`.
+
+To measure whether the install step alone fetches what validation needs, run `real_validate`
+beside it: a cold install under `registries`, then `pnpm verify --all --keep-going` under `none`
+with `UV_OFFLINE=1`, of a commit from a checkout on this computer. It takes as long as a full
+verify, so start it detached and keep its log:
+
+```sh
+LOAM_OS_TRIAL_IMAGE=loam-os-session@sha256:<hex> LOAM_OS_VALIDATE_SOURCE=<checkout> \
+  LOAM_OS_VALIDATE_HEAD=<commit> LOAM_OS_VALIDATE_LOG=<file> \
+  cargo test --test it real_validate -- --ignored --nocapture
+```
 
 ## Move to a new image
 
