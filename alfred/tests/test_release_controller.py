@@ -12,6 +12,7 @@ from alfred.host import build_alfred_host
 from alfred.release_controller import ApprovedNpmController, approved_root
 
 AFD_ROOT = Path(__file__).resolve().parents[2]
+REPO_PACKAGE_MANAGER = json.loads((AFD_ROOT / "package.json").read_text())["packageManager"]
 
 
 def write(root, path, value):
@@ -35,7 +36,7 @@ def repo(tmp_path):
         {
             "name": "fixture",
             "private": True,
-            "packageManager": "pnpm@10.30.1",
+            "packageManager": REPO_PACKAGE_MANAGER,
             "scripts": {"version-packages": "node scripts/release-control.mjs version"},
         },
     )

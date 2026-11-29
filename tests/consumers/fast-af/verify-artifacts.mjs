@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execTool, spawnTool, tarCommand } from '../../../scripts/release/exec-tool.mjs';
+import { startOfflineRegistry, writeConsumer } from '../pnpm.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const argument = (name, fallback) => {
@@ -149,13 +150,11 @@ passed(
 	`packed manifests: identities, 36 runtime exports, ${packedTags.length * 2} element entries, portable ranges, licenses, no hooks`
 );
 
+const registry = await startOfflineRegistry(repository);
 async function install(name, dependencies, { expected = true } = {}) {
 	const root = join(consumers, name);
 	await mkdir(root, { recursive: true });
-	await writeFile(
-		join(root, 'package.json'),
-		`${JSON.stringify({ name, private: true, type: 'module', dependencies }, null, 2)}\n`
-	);
+	await writeConsumer(root, { name, private: true, type: 'module', dependencies });
 	const result = spawnTool(
 		'pnpm',
 		[
@@ -165,7 +164,7 @@ async function install(name, dependencies, { expected = true } = {}) {
 			'--strict-peer-dependencies',
 			'--config.auto-install-peers=false',
 		],
-		{ cwd: root, encoding: 'utf8' }
+		{ cwd: root, encoding: 'utf8', env: registry.env() }
 	);
 	const log = `${result.stdout}${result.stderr}`;
 	await writeFile(join(root, 'install.log'), log);
@@ -240,6 +239,7 @@ const components = await install('components', {
 	[runtimeName]: `file:${packs[runtimeName]}`,
 	[componentName]: `file:${packs[componentName]}`,
 });
+await registry.close();
 assert.equal(installed(components.root).length, 2, 'only the FAST-AF family is installed');
 assert(!installed(components.root).some((entry) => forbidden.test(entry.replace('+', '/'))));
 await writeFile(

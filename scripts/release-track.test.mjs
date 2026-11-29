@@ -33,6 +33,9 @@ import {
 } from './release-track.mjs';
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)));
+const { packageManager: repoPackageManager } = JSON.parse(
+	readFileSync(join(repository, 'package.json'), 'utf8')
+);
 const shell = (cwd, command, args) =>
 	execTool(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 /** The installed Changesets, as `pnpm version-track` runs it. */
@@ -134,7 +137,7 @@ function fixture(t, { fragments = {} } = {}) {
 		);
 	};
 	const read = (file) => readFileSync(join(root, file), 'utf8');
-	write('package.json', { name: 'fixture', private: true, packageManager: 'pnpm@10.30.1' });
+	write('package.json', { name: 'fixture', private: true, packageManager: repoPackageManager });
 	write(
 		'pnpm-workspace.yaml',
 		'packages:\n  - "packages/*"\n  - "endpoints/*"\n  - "python"\n  - "spec"\n'

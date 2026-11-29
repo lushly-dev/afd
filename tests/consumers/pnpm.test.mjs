@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { assertOverridesApplied } from './pnpm.mjs';
+import { spawnTool, tarCommand } from '../../scripts/release/exec-tool.mjs';
+import { assertOverridesApplied, startOfflineRegistry, writeConsumer } from './pnpm.mjs';
 
 function makeConsumer(t, { entries = [], lockfile = '' }) {
 	const root = mkdtempSync(join(tmpdir(), 'afd-pnpm-overrides-'));
@@ -162,4 +164,195 @@ test('verifies scoped a>b overrides against snapshots when b is truncated and co
 			}),
 		/should resolve to the packed tarball/
 	);
+});
+
+test('startOfflineRegistry serves installed packages and platform stubs and installs offline with a cold pnpm cache', async (t) => {
+	const workspace = mkdtempSync(join(tmpdir(), 'afd-offline-reg-ws-'));
+	const consumer = mkdtempSync(join(tmpdir(), 'afd-offline-reg-consumer-'));
+	const coldPnpm = mkdtempSync(join(tmpdir(), 'afd-offline-reg-pnpm-'));
+	t.after(() => {
+		rmSync(workspace, { recursive: true, force: true });
+		rmSync(consumer, { recursive: true, force: true });
+		rmSync(coldPnpm, { recursive: true, force: true });
+	});
+
+	// Create a fake workspace with one scoped package in node_modules/.pnpm, a >99-byte path and
+	// non-ASCII path (PAX headers), pnpm-generated Windows .bin shims (must be excluded), and a
+	// foreign-OS stub in pnpm-lock.yaml.
+	const pkgDir = join(
+		workspace,
+		'node_modules',
+		'.pnpm',
+		'@fixture+hello@1.2.3',
+		'node_modules',
+		'@fixture',
+		'hello'
+	);
+	const longRel =
+		'deeply/nested/directory/segment-one/segment-two/segment-three/segment-four/long-module-name-over-ninety-nine-bytes.js';
+	const unicodeRel = 'i18n/caf\u00e9.js';
+	mkdirSync(join(pkgDir, 'bin'), { recursive: true });
+	mkdirSync(join(pkgDir, 'node_modules', '.bin'), { recursive: true });
+	mkdirSync(
+		join(pkgDir, 'deeply/nested/directory/segment-one/segment-two/segment-three/segment-four'),
+		{
+			recursive: true,
+		}
+	);
+	mkdirSync(join(pkgDir, 'i18n'), { recursive: true });
+	writeFileSync(
+		join(pkgDir, 'package.json'),
+		JSON.stringify({
+			name: '@fixture/hello',
+			version: '1.2.3',
+			type: 'module',
+			main: './index.js',
+			bin: { 'fixture-hello': './bin/cli.js' },
+			optionalDependencies: { '@fixture/foreign-os': '1.0.0' },
+		})
+	);
+	writeFileSync(
+		join(pkgDir, 'index.js'),
+		`export { longVal } from './${longRel}';\nexport { cafe } from './${unicodeRel}';\nexport const greeting = "hello-offline";\n`
+	);
+	writeFileSync(join(pkgDir, longRel), 'export const longVal = "pax-long-ok";\n');
+	writeFileSync(join(pkgDir, unicodeRel), 'export const cafe = "pax-unicode-ok";\n');
+	writeFileSync(join(pkgDir, 'bin', 'cli.js'), '#!/usr/bin/env node\nconsole.log("hi");\n');
+	writeFileSync(
+		join(pkgDir, 'node_modules', '.bin', 'shim.cmd'),
+		'@echo leaked-workspace-shim\r\n'
+	);
+	writeFileSync(join(pkgDir, 'node_modules', '.bin', 'shim'), '#!/bin/sh\necho leaked\n');
+
+	// Also place a same-version @fixture/override@1.0.0 in .pnpm AND supply a local tarball for it;
+	// caller-supplied tarballs must take precedence over .pnpm.
+	const staleOverrideDir = join(
+		workspace,
+		'node_modules',
+		'.pnpm',
+		'@fixture+override@1.0.0',
+		'node_modules',
+		'@fixture',
+		'override'
+	);
+	mkdirSync(staleOverrideDir, { recursive: true });
+	writeFileSync(
+		join(staleOverrideDir, 'package.json'),
+		JSON.stringify({
+			name: '@fixture/override',
+			version: '1.0.0',
+			type: 'module',
+			main: './index.js',
+		})
+	);
+	writeFileSync(join(staleOverrideDir, 'index.js'), 'export const source = "stale-pnpm";\n');
+	const freshOverrideSrc = join(coldPnpm, 'fresh-override');
+	mkdirSync(join(freshOverrideSrc, 'package'), { recursive: true });
+	writeFileSync(
+		join(freshOverrideSrc, 'package', 'package.json'),
+		JSON.stringify({
+			name: '@fixture/override',
+			version: '1.0.0',
+			type: 'module',
+			main: './index.js',
+		})
+	);
+	writeFileSync(
+		join(freshOverrideSrc, 'package', 'index.js'),
+		'export const source = "fresh-tarball";\n'
+	);
+	const freshOverrideTgz = join(coldPnpm, 'fixture-override-1.0.0.tgz');
+	execFileSync(tarCommand(), ['-czf', freshOverrideTgz, '-C', freshOverrideSrc, 'package']);
+
+	writeFileSync(
+		join(workspace, 'pnpm-lock.yaml'),
+		[
+			"lockfileVersion: '9.0'",
+			'packages:',
+			"  '@fixture/foreign-os@1.0.0':",
+			'    resolution: {integrity: sha512-stub}',
+			'    os: [nonexistent-os]',
+		].join('\n')
+	);
+
+	const registry = await startOfflineRegistry(workspace, {
+		tarballs: { '@fixture/override': freshOverrideTgz },
+	});
+	t.after(() => registry.close());
+
+	// Confirm 404 for unknown packages.
+	const missing = await fetch(`${registry.url}/does-not-exist`);
+	assert.equal(missing.status, 404);
+
+	// Confirm foreign-OS stub advertises os metadata and a valid 64-byte base64 sha512 integrity.
+	const stub = await fetch(`${registry.url}/@fixture%2fforeign-os`);
+	assert.equal(stub.status, 200);
+	const stubDoc = await stub.json();
+	assert.deepEqual(stubDoc.versions['1.0.0'].os, ['nonexistent-os']);
+	assert.match(stubDoc.versions['1.0.0'].dist.integrity, /^sha512-[A-Za-z0-9+/]{86}==$/);
+
+	// Install into a fresh consumer using a cold pnpm store/cache and unreachable proxy.
+	const ambientVersion = spawnTool('pnpm', ['--version'], { cwd: consumer, encoding: 'utf8' });
+	const repoPin = JSON.parse(
+		readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+	).packageManager;
+	await writeConsumer(consumer, {
+		name: 'offline-consumer',
+		private: true,
+		type: 'module',
+		dependencies: { '@fixture/hello': '^1.0.0', '@fixture/override': '^1.0.0' },
+	});
+	// When ambient pnpm matches the pinned version, packageManager is omitted to avoid ERR_PNPM_BAD_CONFIG_DEP.
+	const writtenManifest = JSON.parse(readFileSync(join(consumer, 'package.json'), 'utf8'));
+	if (ambientVersion.status === 0 && `pnpm@${ambientVersion.stdout.trim()}` === repoPin) {
+		assert.equal(writtenManifest.packageManager, undefined);
+	} else {
+		assert.equal(writtenManifest.packageManager, repoPin);
+	}
+
+	const env = registry.env({
+		PNPM_HOME: join(coldPnpm, 'home'),
+		pnpm_config_store_dir: join(coldPnpm, 'store'),
+		pnpm_config_cache_dir: join(coldPnpm, 'cache'),
+		pnpm_config_state_dir: join(coldPnpm, 'state'),
+		HTTP_PROXY: 'http://127.0.0.1:1',
+		HTTPS_PROXY: 'http://127.0.0.1:1',
+		http_proxy: 'http://127.0.0.1:1',
+		https_proxy: 'http://127.0.0.1:1',
+	});
+	const result = spawnTool('pnpm', ['install', '--ignore-scripts', '--prefer-offline'], {
+		cwd: consumer,
+		encoding: 'utf8',
+		env,
+	});
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+	const imported = execFileSync(
+		process.execPath,
+		[
+			'--input-type=module',
+			'-e',
+			'import { greeting, longVal, cafe } from "@fixture/hello"; import { source } from "@fixture/override"; console.log(JSON.stringify({ greeting, longVal, cafe, source }));',
+		],
+		{ cwd: consumer, encoding: 'utf8' }
+	).trim();
+	assert.deepEqual(JSON.parse(imported), {
+		greeting: 'hello-offline',
+		longVal: 'pax-long-ok',
+		cafe: 'pax-unicode-ok',
+		source: 'fresh-tarball',
+	});
+
+	// Confirm the tarball serves executable permissions for bin entries, real PAX paths, and
+	// excludes workspace-generated node_modules/.bin shims.
+	const packument = await (await fetch(`${registry.url}/@fixture%2fhello`)).json();
+	const tgzRes = await fetch(packument.versions['1.2.3'].dist.tarball);
+	assert.equal(tgzRes.status, 200);
+	const tgzFile = join(coldPnpm, 'hello.tgz');
+	writeFileSync(tgzFile, Buffer.from(await tgzRes.arrayBuffer()));
+	const listing = execFileSync(tarCommand(), ['-tvzf', tgzFile], { encoding: 'utf8' });
+	assert.match(listing, /^-rwx.*package\/bin\/cli\.js$/m);
+	assert.ok(!listing.includes('node_modules/.bin/'), `leaked .bin shim:\n${listing}`);
+	const names = execFileSync(tarCommand(), ['-tzf', tgzFile], { encoding: 'utf8' });
+	assert.ok(names.includes(`package/${longRel}`), `missing PAX long path:\n${names}`);
 });

@@ -15,12 +15,15 @@ import {
 	selectRelease,
 	versionSelected,
 } from './release-control.mjs';
-import { registryMiss, registryView } from './release-operations/shared.mjs';
+import { PNPM_NO_INSTALL_ENV, registryMiss, registryView } from './release-operations/shared.mjs';
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)));
+const { packageManager: repoPackageManager } = JSON.parse(
+	readFileSync(join(repository, 'package.json'), 'utf8')
+);
 const changesets = join(repository, 'node_modules/@changesets/cli/bin.js');
-const shell = (cwd, command, args) =>
-	execTool(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const shell = (cwd, command, args, options = {}) =>
+	execTool(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
 const write = (root, file, contents) => {
 	mkdirSync(dirname(join(root, file)), { recursive: true });
 	writeFileSync(
@@ -113,7 +116,11 @@ function fixture(t) {
 	});
 	write(root, '.changeset/preview.md', '---\n"@fixture/p": patch\n"@fixture/d": patch\n---\n\nP\n');
 	write(root, '.changeset/main.md', '---\n"@fixture/m": patch\n---\n\nM\n');
-	write(root, 'package.json', { name: 'fixture', private: true, packageManager: 'pnpm@10.30.1' });
+	write(root, 'package.json', {
+		name: 'fixture',
+		private: true,
+		packageManager: repoPackageManager,
+	});
 	write(root, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
 	shell(root, 'git', ['init', '-b', 'main']);
 	commit(root);
@@ -251,7 +258,9 @@ test('a prerelease plan publishes under its own tag and refuses another', (t) =>
 		registryEvidence: f.evidence,
 		artifactsDirectory: f.artifacts,
 		pack: (directory, destination) =>
-			shell(directory, 'pnpm', ['pack', '--pack-destination', destination]),
+			shell(directory, 'pnpm', ['pack', '--pack-destination', destination], {
+				env: { ...process.env, ...PNPM_NO_INSTALL_ENV },
+			}),
 	};
 	assert.throws(
 		() => createPublishPlan({ ...args, distTag: 'latest' }),

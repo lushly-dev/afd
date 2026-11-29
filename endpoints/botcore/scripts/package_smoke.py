@@ -233,6 +233,40 @@ def main() -> None:
         python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         wheel = next(artifacts.glob("lushly_botcore-*.whl"))
         afd_wheel = next(afd_artifacts.glob("afd-*.whl"))
+        # Export the locked runtime dependency closure (including mcp) so consumer installation
+        # resolves directly from uv's wheel cache without hitting PyPI under UV_OFFLINE=1.
+        pylock = work / "pylock.botcore.toml"
+        run(
+            [
+                "uv",
+                "export",
+                "--frozen",
+                "--no-dev",
+                "--extra",
+                "mcp",
+                "--no-emit-project",
+                "--no-emit-local",
+                "--format",
+                "pylock.toml",
+                "-o",
+                str(pylock),
+            ],
+            ROOT,
+        )
+        run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--preview-features",
+                "pylock",
+                "--python",
+                str(python),
+                "-r",
+                str(pylock),
+            ],
+            consumer,
+        )
         run(
             [
                 "uv",
@@ -240,12 +274,13 @@ def main() -> None:
                 "install",
                 "--python",
                 str(python),
+                "--no-deps",
                 str(wheel),
                 str(afd_wheel),
-                "mcp==2.3.0",
             ],
             consumer,
         )
+        run(["uv", "pip", "check", "--python", str(python)], consumer)
         consumer_result = json.loads(run([str(python), "check.py"], consumer))
         print(json.dumps({"artifacts": rows, "consumer": consumer_result}, indent=2))
 

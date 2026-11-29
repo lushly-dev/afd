@@ -48,6 +48,7 @@ import {
 import { reconcilePublication } from './release-operations/recovery.mjs';
 import {
 	entryHash,
+	PNPM_NO_INSTALL_ENV,
 	registryNames,
 	repositoryEntry,
 	sourceDigest,
@@ -56,10 +57,13 @@ import {
 import { inWorktree, runChangesetVersion } from './release-operations/version.mjs';
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)));
+const { packageManager: repoPackageManager } = JSON.parse(
+	readFileSync(join(repository, 'package.json'), 'utf8')
+);
 // Windows reports a link's target with backslashes.
 const linkTarget = (path) => readlinkSync(path).replaceAll(sep, '/');
-const shell = (cwd, command, args) =>
-	execTool(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const shell = (cwd, command, args, options = {}) =>
+	execTool(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
 const write = (root, file, contents) => {
 	mkdirSync(dirname(join(root, file)), { recursive: true });
 	writeFileSync(
@@ -141,7 +145,11 @@ function fixture(
 	);
 	if (!coordinated)
 		write(root, '.changeset/b.md', '---\n"@fixture/b": patch\n---\n\nHeld B release\n');
-	write(root, 'package.json', { name: 'fixture', private: true, packageManager: 'pnpm@10.30.1' });
+	write(root, 'package.json', {
+		name: 'fixture',
+		private: true,
+		packageManager: repoPackageManager,
+	});
 	write(root, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
 	shell(root, 'git', ['init', '-b', 'main']);
 	shell(root, 'git', ['add', '.']);
@@ -948,7 +956,9 @@ test('tracked skills mirror survives real Changesets versioning and actual pnpm 
 				readFileSync(join(candidate, '.claude/skills/fixture/SKILL.md'), 'utf8'),
 				canonicalBytes
 			);
-			shell(directory, 'pnpm', ['pack', '--pack-destination', destination]);
+			shell(directory, 'pnpm', ['pack', '--pack-destination', destination], {
+				env: { ...process.env, ...PNPM_NO_INSTALL_ENV },
+			});
 		},
 	});
 	assert.equal(plan.artifacts[0].name, '@fixture/a');
@@ -1672,7 +1682,7 @@ test('runChangesetVersion throws an actionable error when @changesets/cli is mis
 	assert.throws(() => runChangesetVersion(dir), /Changesets CLI not installed/);
 });
 
-test('packSelected under pnpm 12 does not rewrite pnpm-lock.yaml or mutate node_modules (#2405)', (t) => {
+test('packSelected under the pinned pnpm does not rewrite pnpm-lock.yaml or mutate node_modules (#2405)', (t) => {
 	const f = fixture(t);
 	const outDir = join(dirname(f.root), 'packed-pnpm12');
 	const probePath = join(outDir, 'prepack-probe.json');
@@ -1681,7 +1691,7 @@ test('packSelected under pnpm 12 does not rewrite pnpm-lock.yaml or mutate node_
 	write(f.root, 'package.json', {
 		name: 'fixture',
 		private: true,
-		packageManager: 'pnpm@12.22.0',
+		packageManager: repoPackageManager,
 	});
 	write(
 		f.root,

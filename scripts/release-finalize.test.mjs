@@ -5,10 +5,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createPublishPlan, saveIntent } from './release-control.mjs';
 import { finalizeRelease } from './release-finalize.mjs';
 import { notes } from './release-operations/publish.mjs';
 
+const repository = dirname(dirname(fileURLToPath(import.meta.url)));
+const { packageManager: repoPackageManager } = JSON.parse(
+	readFileSync(join(repository, 'package.json'), 'utf8')
+);
 const run = (root, command, args) =>
 	execFileSync(command, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 function fixture(t, { twoPackages = false } = {}) {
@@ -20,7 +25,7 @@ function fixture(t, { twoPackages = false } = {}) {
 		mkdirSync(dirname(join(root, file)), { recursive: true });
 		writeFileSync(join(root, file), typeof value === 'string' ? value : JSON.stringify(value));
 	};
-	write('package.json', { name: 'fixture', private: true, packageManager: 'pnpm@10.30.1' });
+	write('package.json', { name: 'fixture', private: true, packageManager: repoPackageManager });
 	write('pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
 	write('packages/a/package.json', { name: '@fixture/a', version: '1.0.0', files: ['index.js'] });
 	write('packages/a/index.js', 'export const a = true;\n');
