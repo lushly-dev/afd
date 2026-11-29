@@ -14,9 +14,11 @@ from alfred.cli import main
 from alfred.measures import (
     MEASURES_SCHEMA_VERSION,
     build_measures_document,
+    measures_from_error_contracts,
     measures_from_lint,
     measures_from_parity,
     measures_from_quality,
+    measures_from_result_guards,
     write_measures_file,
 )
 
@@ -41,10 +43,22 @@ def test_measures_extractors_and_document_contract(tmp_path):
         "issue_count": 1,
         "warning_count": 4,
     }
+    result_guards_data = {
+        "passed": False,
+        "files_checked": 15,
+        "violation_count": 2,
+    }
+    error_contracts_data = {
+        "passed": True,
+        "commands_checked": 19,
+        "violation_count": 0,
+    }
     doc = build_measures_document(
         lint=lint_data,
         parity=parity_data,
         quality=quality_data,
+        result_guards=result_guards_data,
+        error_contracts=error_contracts_data,
         target="afd",
     )
     assert doc["schema_version"] == MEASURES_SCHEMA_VERSION
@@ -63,6 +77,10 @@ def test_measures_extractors_and_document_contract(tmp_path):
     assert by_key["alfred_commands_scanned"]["value"] == 28
     assert by_key["alfred_quality_issues"]["value"] == 1
     assert by_key["alfred_quality_warnings"]["value"] == 4
+    assert by_key["alfred_result_guards_files_checked"]["value"] == 15
+    assert by_key["alfred_result_guards_violations"]["value"] == 2
+    assert by_key["alfred_error_contracts_commands_checked"]["value"] == 19
+    assert by_key["alfred_error_contracts_violations"]["value"] == 0
     assert len(by_key) == len(doc["measures"])
 
     out = write_measures_file(tmp_path / "nested/alfred.measures.json", doc)
@@ -80,6 +98,10 @@ def test_measures_rejects_invalid_identifiers_and_values():
         measures_from_parity({"total_gaps": float("nan")})
     with pytest.raises(ValueError, match="safe IEEE-754"):
         measures_from_quality({"issue_count": 1 << 54})
+    with pytest.raises(ValueError, match="finite number"):
+        measures_from_result_guards({"violation_count": True})
+    with pytest.raises(ValueError, match="finite number"):
+        measures_from_error_contracts({"violation_count": float("inf")})
 
 
 def _make_native_workspace(tmp_path: Path) -> Path:
@@ -132,6 +154,10 @@ def test_cli_measures_external_output_and_workspace_write_guard(tmp_path):
         assert keys["alfred_parity_gaps"] == 4
         assert "alfred_lint_errors" in keys
         assert "alfred_quality_issues" in keys
+        assert "alfred_result_guards_files_checked" in keys
+        assert "alfred_result_guards_violations" in keys
+        assert "alfred_error_contracts_commands_checked" in keys
+        assert "alfred_error_contracts_violations" in keys
 
         # `--only` limits emitted measures to the selected checks.
         res_only = runner.invoke(

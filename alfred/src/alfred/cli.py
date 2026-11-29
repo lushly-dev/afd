@@ -1,4 +1,4 @@
-"""Alfred CLI: one managed catalog plus the three established aliases."""
+"""Alfred CLI: one managed catalog plus the established AFD check aliases."""
 
 import asyncio
 import json
@@ -60,6 +60,8 @@ def _write_cli_measures(host, destination, document):
 
 
 def _alias(name):
+    command_key = name.replace("-", "_")
+
     @click.command(name=name)
     @click.option("--path", default=None, help="AFD area within the selected target")
     @click.option(
@@ -75,14 +77,16 @@ def _alias(name):
     )
     @click.pass_obj
     def alias(host, path, measures_out, measures_target):
-        result = asyncio.run(host.execute(f"alfred_{name}", {"path": path}))
+        result = asyncio.run(host.execute(f"alfred_{command_key}", {"path": path}))
         output = result.model_dump(mode="json", exclude_none=True)
         if measures_out is not None and result.success and isinstance(result.data, dict):
             try:
                 doc = build_measures_document(
-                    lint=result.data if name == "lint" else None,
-                    parity=result.data if name == "parity" else None,
-                    quality=result.data if name == "quality" else None,
+                    lint=result.data if command_key == "lint" else None,
+                    parity=result.data if command_key == "parity" else None,
+                    quality=result.data if command_key == "quality" else None,
+                    result_guards=result.data if command_key == "result_guards" else None,
+                    error_contracts=result.data if command_key == "error_contracts" else None,
                     target=measures_target,
                 )
                 _write_cli_measures(host, measures_out, doc)
@@ -96,7 +100,7 @@ def _alias(name):
     return alias
 
 
-for _name in ("lint", "parity", "quality"):
+for _name in ("lint", "parity", "quality", "result-guards", "error-contracts"):
     main.add_command(_alias(_name))
 
 
@@ -119,25 +123,32 @@ for _name in ("lint", "parity", "quality"):
     "--only",
     "checks",
     multiple=True,
-    type=click.Choice(["lint", "parity", "quality"]),
-    help="Checks to include (repeatable; defaults to lint, parity and quality)",
+    type=click.Choice(["lint", "parity", "quality", "result-guards", "error-contracts"]),
+    help="Checks to include (repeatable; defaults to all five AFD checks)",
 )
 @click.pass_obj
 def measures(host, path, out, measures_target, checks):
     """Run read-only Alfred checks and emit a Health 1.0 measures document."""
-    selected = tuple(checks) if checks else ("lint", "parity", "quality")
+    selected = (
+        tuple(checks)
+        if checks
+        else ("lint", "parity", "quality", "result-guards", "error-contracts")
+    )
     payloads = {}
     for name in selected:
-        result = asyncio.run(host.execute(f"alfred_{name}", {"path": path}))
+        command_key = name.replace("-", "_")
+        result = asyncio.run(host.execute(f"alfred_{command_key}", {"path": path}))
         if not result.success or not isinstance(result.data, dict):
-            detail = result.error.message if result.error else f"alfred_{name} failed"
-            raise click.ClickException(f"alfred_{name} failed: {detail}")
-        payloads[name] = result.data
+            detail = result.error.message if result.error else f"alfred_{command_key} failed"
+            raise click.ClickException(f"alfred_{command_key} failed: {detail}")
+        payloads[command_key] = result.data
     try:
         doc = build_measures_document(
             lint=payloads.get("lint"),
             parity=payloads.get("parity"),
             quality=payloads.get("quality"),
+            result_guards=payloads.get("result_guards"),
+            error_contracts=payloads.get("error_contracts"),
             target=measures_target,
         )
         if out is not None:

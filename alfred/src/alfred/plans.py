@@ -73,15 +73,14 @@ def prepare_plan(host, checks):
                     allowed |= {"javascript", "node"}
                 if language is not None and language not in allowed:
                     raise ValueError("Select a supported native tool language")
+            from alfred.host import AFD_COMMANDS, _native_area
+
             for key in policy.paths:
                 if kwargs.get(key) is not None:
                     resolved = invocation.resolve_path(kwargs[key])
                     if not Path(resolved).exists():
                         raise ValueError(f"Check path does not exist: {kwargs[key]}")
-                    if (
-                        name in {"alfred_lint", "alfred_parity", "alfred_quality"}
-                        and not Path(resolved).is_dir()
-                    ):
+                    if name in AFD_COMMANDS and not Path(resolved).is_dir():
                         raise ValueError("AFD check paths must be directories")
                     kwargs[key] = resolved
             if name == "alfred_lint":
@@ -95,9 +94,7 @@ def prepare_plan(host, checks):
                     }
                 )
             applicable = True
-            if name in {"alfred_lint", "alfred_parity", "alfred_quality"}:
-                from alfred.host import _native_area
-
+            if name in AFD_COMMANDS:
                 applicable = _native_area(
                     invocation.workspace, Path(kwargs.get("path") or invocation.target)
                 )

@@ -8,7 +8,7 @@ AFD's quality bot — deterministic architecture compliance checks so agents can
 
 ## Overview
 
-Alfred is a Python package that validates AFD codebases follow architectural conventions. Its managed host provides one explicit catalog through CLI, MCP and AFD DirectClient, including three AFD-specific checks. The old Botcore plugin remains a trusted compatibility interface. All commands return `CommandResult` and are async.
+Alfred is a Python package that validates AFD codebases follow architectural conventions. Its managed host provides one explicit catalog through CLI, MCP and AFD DirectClient, including five AFD-specific checks (`alfred_lint`, `alfred_parity`, `alfred_quality`, `alfred-result-guards`, `alfred-error-contracts`; underscore aliases `alfred_result_guards` and `alfred_error_contracts` also resolve). The old Botcore plugin remains a trusted compatibility interface. All commands return `CommandResult` and are async.
 
 ---
 
@@ -37,6 +37,8 @@ uv run --locked ruff check .
 uv run alfred --workspace /path/to/worktree lint [--path PATH] [--measures-out FILE]
 uv run alfred --workspace /path/to/worktree parity [--path PATH] [--measures-out FILE]
 uv run alfred --workspace /path/to/worktree quality [--path PATH] [--measures-out FILE]
+uv run alfred --workspace /path/to/worktree result-guards [--path PATH] [--measures-out FILE]
+uv run alfred --workspace /path/to/worktree error-contracts [--path PATH] [--measures-out FILE]
 uv run alfred --workspace /path/to/worktree measures [--out FILE] [--measures-target ID]
 
 # MCP server
@@ -125,6 +127,27 @@ Recognized imperative verbs include: get, list, create, update, delete, validate
 
 **Returns:** `{ commands_scanned, typescript_commands, python_commands, issue_count, warning_count, issues[] }`. Each issue carries a `severity` (`error` or `warning`); `issue_count` counts errors only, so warnings never fail the quality verdict.
 
+### `alfred result-guards` — No Silent Early Returns on `CommandResult` in Tests
+
+Re-derived under MIT from Lushly's `scripts/check-test-result-guards.mjs` (owner decision 2026-11-16, #2833). Scans JavaScript/TypeScript (`*.test.*`, `*.spec.*`) and Python (`test_*.py`, `*_test.py`) test files for bare early returns guarded on `CommandResult` properties (`.success`, `.data`, `.error`, or `error`), which allow a test to pass without asserting when a command fails.
+
+- TypeScript/JavaScript: comment-, string-, template- and regex-aware scanner checks `if (...) return;` and braced `if (...) { ... return; }` blocks that lack an assertion or `throw` (non-empty returns such as `return false`, `return 'ok'`, or `return expect(...)`, and returns inside nested callbacks, are ignored).
+- Python: `ast`-based scanner checks bare `return` and `return None` inside `test_*` functions (and `class Test*` methods), ignoring non-test helpers, nested function definitions, explicit `assert`/`raise`/`fail`, and non-`None` return values.
+- Rule id: `no-result-guard-early-return`.
+
+**Returns:** `{ verdict, passed, files_checked, violation_count, violations[], scan_error_count, scan_errors[] }` plus an actionable `suggestion` (and `CommandResult.suggestions`) when failing or unavailable.
+
+### `alfred error-contracts` — Command Error Contract Verification
+
+Re-derived under MIT from Lushly's `scripts/check-command-error-contracts.mjs` (owner decision 2026-11-16, #2833). Scans non-test TypeScript (`defineCommand`, `defineCommandWithSchema`) and Python (`@server.command`, `define_command`) command definitions that declare an `errors` list and verifies that every error code returned by the handler (including transitively through file-local helper functions, while ignoring `success(...)` payloads) is declared in `errors` or is an AFD framework code.
+
+- Universal framework codes allowed automatically: `VALIDATION_ERROR`, `INTERNAL_ERROR`, `COMMAND_EXECUTION_ERROR`.
+- Option-implied framework codes allowed automatically: `APPROVAL_REQUIRED` / `APPROVAL_UNAVAILABLE` when `approval` is active; `CONFIRMATION_REQUIRED` / `CONFIRMATION_DECLINED` when `confirmationMode`/`confirmPrompt` is set; `OUTPUT_VALIDATION_ERROR` when `output`/`output_schema` is set; `OUTPUT_BUDGET_EXCEEDED` when `outputBudget`/`output_budget` is set; `IDEMPOTENCY_KEY_REUSED` / `IDEMPOTENCY_IN_PROGRESS` / `OUTCOME_UNKNOWN` when `idempotency` is `'keyed'`.
+- Rule id: `undeclared-error-code`.
+- Static-analysis boundaries: follows file-local and repo-local relative imported helpers (within the workspace containment boundary) and resolves string/array/object constants, while ignoring `success(...)` payloads, string literals, and non-AFD calls (such as `logger.error(...)`). Unreadable/unparseable files or empty scans return `verdict: "unavailable"` rather than `"passed"`.
+
+**Returns:** `{ verdict, passed, commands_checked, typescript_commands, python_commands, violation_count, violations[], scan_error_count, scan_errors[] }` plus an actionable `suggestion` (and `CommandResult.suggestions`) when failing or unavailable.
+
 ---
 
 ## MCP Server
@@ -150,7 +173,7 @@ Managed inspection rejects declared writers and subprocesses before execution. R
 alfred = "alfred.plugin:AlfredPlugin"
 ```
 
-Registers 3 legacy commands + inline docs. No custom configuration schema. This plugin is deliberately not admitted to managed inspection (`host_context_safe = False`); managed AFD commands use contextual wrappers.
+Registers 5 legacy commands + inline docs. No custom configuration schema. This plugin is deliberately not admitted to managed inspection (`host_context_safe = False`); managed AFD commands use contextual wrappers.
 
 ---
 
@@ -162,7 +185,7 @@ alfred/
 ├── AGENTS.md
 ├── src/alfred/
 │   ├── __init__.py         # Package init, version
-│   ├── cli.py              # Managed catalog/call CLI plus lint/parity/quality/measures
+│   ├── cli.py              # Managed catalog/call CLI plus lint/parity/quality/result-guards/error-contracts/measures
 │   ├── host.py             # Per-worktree host, targets, scoped AFD checks and plans
 │   ├── measures.py         # Health 1.0 trend measures extractor and writer
 │   ├── release_controller.py # Approved root npm fragment/version binding
@@ -170,15 +193,20 @@ alfred/
 │   ├── plugin.py           # BotCorePlugin (auto-discovered)
 │   ├── mcp_server.py       # MCP server entry point
 │   └── commands/
-│       ├── __init__.py     # Re-exports all commands
-│       ├── lint.py         # alfred_lint — architecture compliance
-│       ├── parity.py       # alfred_parity — cross-language sync
-│       └── quality.py      # alfred_quality — description quality
+│       ├── __init__.py             # Re-exports all commands
+│       ├── _error_contracts_ts.py  # TypeScript/JS parser for alfred_error_contracts
+│       ├── error_contracts.py      # alfred_error_contracts — declared vs returned error codes
+│       ├── lint.py                 # alfred_lint — architecture compliance
+│       ├── parity.py               # alfred_parity — cross-language sync
+│       ├── quality.py              # alfred_quality — description quality
+│       └── result_guards.py        # alfred_result_guards — no silent early returns in tests
 └── tests/
-    ├── test_lint.py        # 6 tests
-    ├── test_measures.py    # Health 1.0 measures & CLI workspace-write guards
-    ├── test_parity.py      # 22 tests
-    └── test_quality.py     # 17 tests
+    ├── test_error_contracts.py # Error contract tests (red/green/control + real repo)
+    ├── test_lint.py            # Lint tests
+    ├── test_measures.py        # Health 1.0 measures & CLI workspace-write guards
+    ├── test_parity.py          # Parity tests
+    ├── test_quality.py         # Description quality tests
+    └── test_result_guards.py   # Result guard tests (red/green/control)
 ```
 
 **Tests:** Run the complete Alfred suite from this repository; full-repository parity and quality checks must run alongside disposable release-controller fixtures. Native Node/pnpm dependencies are required for those fixtures.

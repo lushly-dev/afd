@@ -1,14 +1,17 @@
 # Alfred managed repository host
 
 Alfred presents one explicit command catalog through CLI, MCP and AFD DirectClient.
-The common Botcore commands use native project tools. AFD lint, parity and description
-quality checks apply only to AFD's native packages and integrations. Future foundation
-commands require their own explicitly admitted plugins and policies.
+The common Botcore commands use native project tools. AFD lint, parity, description
+quality, result-guards and error-contracts checks apply only to AFD's native packages
+and integrations. Future foundation commands require their own explicitly admitted
+plugins and policies.
 
 ```sh
 alfred --workspace /path/to/worktree catalog
 alfred --workspace /path/to/worktree --target python --profile trusted-local call dev_lint '{}'
 alfred --workspace /path/to/worktree quality
+alfred --workspace /path/to/worktree result-guards
+alfred --workspace /path/to/worktree error-contracts
 python -m alfred.mcp_server --workspace /path/to/worktree
 ```
 
@@ -77,9 +80,9 @@ so a request for one fragment cannot silently remove the rest.
 
 ## Compatibility and packaging
 
-The `lint`, `parity` and `quality` CLI names and `--path` options remain aliases
-for managed AFD commands. They now require an explicit global `--workspace`;
-existing invocations should add that option. Managed MCP uses `afd-call`;
+The `lint`, `parity`, `quality`, `result-guards` and `error-contracts` CLI names and
+`--path` options are aliases for managed AFD commands. They require an explicit global
+`--workspace`; existing invocations should add that option. Managed MCP uses `afd-call`;
 clients migrate from arbitrary `alfred-run` code to structured command calls.
 The new canonical IDs are `info-targets` and `alfred-check-plan`; their underscore
 spellings remain dispatch aliases for compatibility, and a plugin command using
