@@ -13,6 +13,7 @@ import os
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -20,7 +21,23 @@ from urllib.parse import urlparse
 import click
 from rich.text import Text
 
+from afd.cli.auth_commands import auth_group
+from afd.cli.connection import (
+    ConnectedTransport,
+    connect_with_auth,
+    format_auth_failure_hint,
+    infer_transport,
+    refresh_shell_oauth_if_needed,
+    resolve_connection_auth,
+    run_with_oauth_retry,
+)
+from afd.cli.credentials import (
+    redact_url,
+    strip_oauth_url_credentials,
+    url_has_credentials,
+)
 from afd.cli.elicitation import interactive_elicitation
+from afd.cli.oauth_client import OAuthFlowError
 from afd.cli.output import (
     console,
     plain,
@@ -34,9 +51,18 @@ from afd.cli.output import (
     print_tools,
     print_warning,
 )
-from afd.cli.surface_commands import approval_policy_warnings, collect_surface_commands
+from afd.cli.surface_commands import (
+    approval_policy_warnings,
+)
+from afd.cli.surface_commands import (
+    load_surface_commands as _load_surface_commands,
+)
 from afd.cli.terminal import configure_stdio, terminal_text
-from afd.core.builtin_names import is_afd_builtin_name
+from afd.cli.token_store import (
+    TOKEN_DIR_MODE,
+    TokenStoreError,
+    restrict_state_file,
+)
 from afd.transports import (
     ElicitationHandler,
     HttpTransport,
@@ -46,7 +72,7 @@ from afd.transports import (
     Transport,
 )
 
-# State file for persistent connection info
+# State file for persistent connection info (restricted/verified strictly in _load_state/_save_state)
 STATE_FILE = Path.home() / ".afd" / "state.json"
 
 
@@ -62,8 +88,9 @@ def validate_command_surface(commands: list[Any], options: Any = None) -> Any:
 
 
 def _load_state() -> dict[str, Any]:
-    """Load CLI state from disk."""
+    """Load CLI state from disk after verifying/restricting private permissions."""
     if STATE_FILE.exists():
+        restrict_state_file(STATE_FILE)
         try:
             return json.loads(STATE_FILE.read_text())
         except (json.JSONDecodeError, OSError):
@@ -72,9 +99,37 @@ def _load_state() -> dict[str, Any]:
 
 
 def _save_state(state: dict[str, Any]) -> None:
-    """Save CLI state to disk."""
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2))
+    """Atomically save CLI state to disk with owner-only permissions established before writing."""
+    import contextlib
+    import os
+    import secrets
+
+    from afd.cli.token_store import open_private_exclusive_file
+
+    STATE_FILE.parent.mkdir(mode=TOKEN_DIR_MODE, parents=True, exist_ok=True)
+    restrict_state_file(STATE_FILE)
+    temp_path = STATE_FILE.parent / f".state.{secrets.token_hex(8)}.tmp"
+    fd: int | None = None
+    try:
+        fd = open_private_exclusive_file(temp_path)
+        payload = json.dumps(state, indent=2).encode("utf-8")
+        view = memoryview(payload)
+        written = 0
+        while written < len(payload):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("Short write to CLI state file")
+            written += n
+        os.close(fd)
+        fd = None
+        os.replace(temp_path, STATE_FILE)
+    except Exception:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            temp_path.unlink()
+        raise
 
 
 def _get_transport(
@@ -109,8 +164,8 @@ def _get_transport(
         # Load from state
         state = _load_state()
         server = state.get("server")
-        if not server:
-            raise click.ClickException("No server connected. Use 'afd connect <url>' first.")
+    if not server:
+        raise click.ClickException("No server connected. Use 'afd connect <url>' first.")
 
     # Check for mock transport
     if server == "mock" or server.startswith("mock:"):
@@ -136,8 +191,97 @@ def _get_transport(
 
 
 def _fail(message: str) -> None:
-    """Print an error that may carry server text: escapes stripped, no Rich markup."""
-    click.echo(f"{click.style('✗ Error:', fg='red')} {terminal_text(message)}", err=True)
+    """Print an error that may carry server text: URL credentials redacted, escapes stripped, no Rich markup."""
+    from afd.cli.credentials import redact_urls_in_text
+
+    click.echo(
+        f"{click.style('✗ Error:', fg='red')} {terminal_text(redact_urls_in_text(message))}",
+        err=True,
+    )
+
+
+def _fail_with_hint(exc: Exception, *, url: str | None = None, prefix: str | None = None) -> None:
+    """Print an error and any actionable OAuth suggestion or 401/403 step-up hint."""
+    from afd.cli.credentials import redact_urls_in_text
+
+    if isinstance(exc, (OAuthFlowError, TokenStoreError)):
+        msg = redact_urls_in_text(exc.message)
+        _fail(f"{prefix}: {msg}" if prefix else msg)
+        if exc.suggestion:
+            click.echo(
+                f"{click.style('Suggestion:', dim=True)} {terminal_text(redact_urls_in_text(exc.suggestion))}",
+                err=True,
+            )
+        return
+    redacted_exc = redact_urls_in_text(str(exc))
+    _fail(f"{prefix}: {redacted_exc}" if prefix else redacted_exc)
+    if url:
+        hint = format_auth_failure_hint(url, exc)
+        if hint:
+            click.echo(f"{click.style('ℹ', fg='blue')} {terminal_text(hint)}", err=True)
+
+
+def _is_http_url(server: str | None) -> bool:
+    if not server or server == "mock" or server.startswith("mock:"):
+        return False
+    parsed = urlparse(server)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _resolve_target_url(server: str | None) -> str | None:
+    return server if server is not None else _load_state().get("server")
+
+
+async def _open_connected_transport(
+    server: str | None,
+    *,
+    on_elicitation: ElicitationHandler | None = None,
+    timeout: float | None = None,
+    headers: dict[str, str] | None = None,
+    derived_route: bool = False,
+) -> tuple[ConnectedTransport, Callable[[dict[str, str] | None], Transport]]:
+    """Build and connect a transport, attaching and refreshing stored OAuth tokens for Streamable HTTP."""
+    # Capture the resolved target URL once so concurrent `afd connect` calls cannot redirect
+    # a stored bearer token or explicit headers to a different server during connect, refresh,
+    # or retry. Pass `""` (not `None`) when empty so `_get_transport` never re-reads state.json.
+    target = _resolve_target_url(server)
+    pinned_target = target or ""
+
+    def _factory(resolved_headers: dict[str, str] | None) -> Transport:
+        kwargs: dict[str, Any] = {}
+        if on_elicitation is not None:
+            kwargs["on_elicitation"] = on_elicitation
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        if resolved_headers is not None:
+            kwargs["headers"] = resolved_headers
+        return _get_transport(pinned_target, **kwargs)
+
+    if not _is_http_url(target):
+        transport = _factory(headers)
+        await transport.connect()
+        return (
+            ConnectedTransport(
+                transport=transport,
+                url=target or "",
+                transport_kind=None,
+                explicit_headers=headers,
+                store_path=None,
+                used_oauth=False,
+                has_refresh_token=False,
+            ),
+            _factory,
+        )
+
+    assert target is not None
+    conn = await connect_with_auth(
+        target,
+        _factory,
+        explicit_headers=headers,
+        transport_kind=infer_transport(target),
+        derived_route=derived_route,
+    )
+    return conn, _factory
 
 
 def _headers_option(func: Any) -> Any:
@@ -222,25 +366,40 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
 
     # Rejects a non-URL target before claiming to connect to it.
     request_headers = _resolve_headers(headers)
-    transport = _get_transport(server, timeout=timeout, headers=request_headers)
+    if not _is_http_url(server) and server != "mock" and not server.startswith("mock:"):
+        _get_transport(server, timeout=timeout, headers=request_headers)
 
+    display_url = redact_url(server)
     if not quiet:
-        print_connecting(server)
+        print_connecting(display_url)
 
     async def _connect() -> None:
+        conn, factory = await _open_connected_transport(
+            server, timeout=timeout, headers=request_headers
+        )
         try:
-            await transport.connect()
-
-            # Save connection state
-            _save_state({"server": server})
+            # Strip OAuth query/fragment credentials before saving to state.json (M9.5).
+            sanitized = strip_oauth_url_credentials(server)
+            _save_state({"server": sanitized.url})
 
             if not quiet:
-                print_success(f"Connected to {server}")
+                print_success(f"Connected to {display_url}")
 
                 # List available tools
-                tools = await transport.list_tools()
+                tools, conn = await run_with_oauth_retry(conn, lambda t: t.list_tools(), factory)
                 if tools:
                     print_info(f"Available tools: {len(tools)}")
+                if sanitized.stripped:
+                    print_warning(
+                        "OAuth credentials in the URL were stripped and not saved to state.json. "
+                        'Use "afd auth login <url>" instead.'
+                    )
+                if url_has_credentials(sanitized.url):
+                    print_warning(
+                        f"The URL contains credentials and is saved in {STATE_FILE} "
+                        '(readable only by you). Prefer --header "Authorization: Bearer <token>" '
+                        "or AFD_HEADERS."
+                    )
             if request_headers:
                 click.echo(
                     "Request headers are not saved. Pass --header again or set AFD_HEADERS "
@@ -248,12 +407,14 @@ def connect(ctx: click.Context, server: str, timeout: float, headers: tuple[str,
                     err=True,
                 )
         finally:
-            await transport.disconnect()
+            await conn.transport.disconnect()
 
     try:
         asyncio.run(_connect())
+    except click.ClickException:
+        raise
     except Exception as e:
-        _fail(str(e))
+        _fail_with_hint(e, url=server)
         sys.exit(1)
 
 
@@ -282,7 +443,7 @@ def disconnect(ctx: click.Context) -> None:
     _save_state({})
 
     if not quiet:
-        print_success(f"Disconnected from {server}")
+        print_success(f"Disconnected from {redact_url(server)}")
 
 
 @cli.command()
@@ -309,12 +470,12 @@ def tools(
     """
     json_output = ctx.obj.get("json_output", False)
     request_headers = _resolve_headers(headers)
+    target_url = _resolve_target_url(server)
 
     async def _list_tools() -> None:
-        transport = _get_transport(server, headers=request_headers)
+        conn, factory = await _open_connected_transport(server, headers=request_headers)
         try:
-            await transport.connect()
-            tool_list = await transport.list_tools()
+            tool_list, conn = await run_with_oauth_retry(conn, lambda t: t.list_tools(), factory)
 
             # Filter if pattern provided
             if pattern:
@@ -356,14 +517,14 @@ def tools(
             else:
                 print_tools(tool_list)
         finally:
-            await transport.disconnect()
+            await conn.transport.disconnect()
 
     try:
         asyncio.run(_list_tools())
     except click.ClickException:
         raise
     except Exception as e:
-        _fail(str(e))
+        _fail_with_hint(e, url=target_url)
         sys.exit(1)
 
 
@@ -529,28 +690,36 @@ def call(
             if sys.modules.get(spec.name) is module:
                 del sys.modules[spec.name]
 
+    target_url = _resolve_target_url(server) if module_path is None else None
+
     async def _call_tool() -> None:
-        transport = _get_transport(
-            server, on_elicitation=interactive_elicitation(_terminal_yes), headers=request_headers
+        conn, factory = await _open_connected_transport(
+            server,
+            on_elicitation=interactive_elicitation(_terminal_yes),
+            headers=request_headers,
         )
-        try:
-            await transport.connect()
+
+        async def _invoke(transport: Transport) -> Any:
             if idempotency_key is None:
-                result = await transport.call_tool(tool, parsed_args)
-            else:
-                # Every built-in transport sends `meta` as the request's `_meta` (K1).
-                keyed: Any = transport
-                result = await keyed.call_tool(
-                    tool, parsed_args, meta={AFD_IDEMPOTENCY_KEY_META_KEY: idempotency_key}
-                )
+                return await transport.call_tool(tool, parsed_args)
+            # Every built-in transport sends `meta` as the request's `_meta` (K1).
+            keyed: Any = transport
+            return await keyed.call_tool(
+                tool, parsed_args, meta={AFD_IDEMPOTENCY_KEY_META_KEY: idempotency_key}
+            )
+
+        try:
+            result, conn = await run_with_oauth_retry(conn, _invoke, factory)
             print_result(result, json_output=json_output)
         finally:
-            await transport.disconnect()
+            await conn.transport.disconnect()
 
     try:
         asyncio.run(_call_module() if module_path is not None else _call_tool())
+    except click.ClickException:
+        raise
     except Exception as e:
-        _fail(str(e))
+        _fail_with_hint(e, url=target_url)
         sys.exit(1)
 
 
@@ -632,32 +801,46 @@ def batch(
 
     # The batch deadline runs on the server: wait a margin past it for the answer, and
     # never less than the default request timeout, as TypeScript's client does.
-    transport = _get_transport(
-        server,
-        on_elicitation=interactive_elicitation(_terminal_yes),
-        timeout=max(30.0, timeout / 1000 + SERVER_DEADLINE_MARGIN_S),
-        headers=request_headers,
-    )
+    batch_timeout = max(30.0, timeout / 1000 + SERVER_DEADLINE_MARGIN_S)
+    target_url = _resolve_target_url(server)
 
     async def _batch() -> dict[str, Any]:
-        await transport.connect()
+        conn, factory = await _open_connected_transport(
+            server,
+            on_elicitation=interactive_elicitation(_terminal_yes),
+            timeout=batch_timeout,
+            headers=request_headers,
+        )
         try:
+
+            async def _call_batch_tool(tool_name: str, tool_args: dict[str, Any]) -> Any:
+                nonlocal conn
+                res, conn = await run_with_oauth_retry(
+                    conn,
+                    lambda t: t.call_tool(tool_name, tool_args),
+                    factory,
+                )
+                return res
+
             return await run_batch(
-                transport.call_tool,
+                _call_batch_tool,
                 parsed,
                 {
                     "stopOnError": stop_on_error,
                     "timeout": timeout,
                     "parallelism": parallel,
                 },
+                server_url=conn.url,
             )
         finally:
-            await transport.disconnect()
+            await conn.transport.disconnect()
 
     try:
         result = asyncio.run(_batch())
+    except click.ClickException:
+        raise
     except Exception as e:
-        _fail(f"Batch execution error: {e}")
+        _fail_with_hint(e, url=target_url, prefix="Batch execution error")
         sys.exit(1)
 
     if json_output:
@@ -736,6 +919,46 @@ def stream(
         raise click.ClickException(
             "Streaming needs an HTTP server URL; the mock transport has no stream endpoint."
         )
+    if _is_http_url(url):
+        assert url is not None
+        try:
+            asyncio.run(
+                resolve_connection_auth(
+                    url,
+                    request_headers,
+                    transport=infer_transport(url),
+                    derived_route=True,
+                )
+            )
+        except Exception as e:
+            from afd.cli.credentials import redact_urls_in_text
+
+            if json_output:
+                click.echo(
+                    json.dumps(
+                        stream_error_chunk(
+                            {
+                                "code": e.code
+                                if isinstance(e, OAuthFlowError)
+                                else "STREAM_FAILED",
+                                "message": redact_urls_in_text(str(e)),
+                                "suggestion": (
+                                    redact_urls_in_text(e.suggestion)
+                                    if isinstance(e, (OAuthFlowError, TokenStoreError))
+                                    and e.suggestion
+                                    else "Check the connection and retry the stream"
+                                ),
+                            },
+                            0,
+                            True,
+                        ),
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                )
+            else:
+                _fail_with_hint(e, url=url, prefix="Stream failed")
+            sys.exit(1)
     transport = _get_transport(url, headers=request_headers)
 
     def dump(chunk: dict[str, Any]) -> None:
@@ -774,6 +997,9 @@ def stream(
                 cancel=cancel,
                 idle_timeout=None,  # -t bounds the stream, and -t 0 means no limit, as in TypeScript
             ):
+                from afd.cli.batch_stream import redact_stream_chunk
+
+                chunk = redact_stream_chunk(chunk)
                 if json_output:
                     dump(chunk)
                     failed = failed or chunk.get("type") == "error"
@@ -790,12 +1016,14 @@ def stream(
     except KeyboardInterrupt:
         interrupted = True
     except Exception as e:
+        from afd.cli.credentials import redact_urls_in_text
+
         if json_output:
             dump(
                 stream_error_chunk(
                     {
                         "code": "STREAM_FAILED",
-                        "message": str(e),
+                        "message": redact_urls_in_text(str(e)),
                         "suggestion": "Check the connection and retry the stream",
                     },
                     0,
@@ -827,21 +1055,22 @@ def status(ctx: click.Context) -> None:
 
     state = _load_state()
     server = state.get("server")
+    shown_server = redact_url(server) if isinstance(server, str) else server
 
     if json_output:
         click.echo(
             json.dumps(
                 {
                     "connected": server is not None,
-                    "server": server,
+                    "server": shown_server,
                 },
                 indent=2,
             )
         )
         return
 
-    if server:
-        print_success(f"Connected to: {server}")
+    if shown_server:
+        print_success(f"Connected to: {shown_server}")
     else:
         print_info("Not connected to any server")
         print_info("Use 'afd connect <server>' to connect")
@@ -890,21 +1119,21 @@ def validate(
     """
     json_output = ctx.obj.get("json_output", False)
     request_headers = _resolve_headers(headers)
+    target_url = _resolve_target_url(server)
 
     async def _validate_connection() -> None:
-        transport = _get_transport(server, headers=request_headers)
         results: dict[str, Any] = {
             "connection": False,
             "tools_listed": False,
             "tool_count": 0,
             "errors": [],
         }
-
+        conn: ConnectedTransport | None = None
         try:
-            await transport.connect()
+            conn, factory = await _open_connected_transport(server, headers=request_headers)
             results["connection"] = True
 
-            tools = await transport.list_tools()
+            tools, conn = await run_with_oauth_retry(conn, lambda t: t.list_tools(), factory)
             results["tools_listed"] = True
             results["tool_count"] = len(tools)
             warnings = [
@@ -929,24 +1158,30 @@ def validate(
             if failed:
                 sys.exit(1)
 
+        except click.ClickException:
+            raise
         except Exception as e:
-            results["errors"].append(str(e))
+            from afd.cli.credentials import redact_urls_in_text
+
+            results["errors"].append(redact_urls_in_text(str(e)))
             if json_output:
                 click.echo(json.dumps(results, indent=2))
             else:
-                _fail(f"Validation failed: {e}")
+                _fail_with_hint(e, url=target_url, prefix="Validation failed")
             sys.exit(1)
         finally:
-            await transport.disconnect()
+            if conn is not None:
+                await conn.transport.disconnect()
 
     async def _validate_surface() -> None:
         from afd.cli.surface_skills import check_skill_catalog
         from afd.testing.surface.types import SurfaceValidationOptions
 
-        transport = _get_transport(server, headers=request_headers)
+        conn: ConnectedTransport | None = None
         try:
-            await transport.connect()
-            commands, configured_contexts, source_warnings = await _load_surface_commands(transport)
+            conn, factory = await _open_connected_transport(server, headers=request_headers)
+            loaded, conn = await run_with_oauth_retry(conn, _load_surface_commands, factory)
+            commands, configured_contexts, source_warnings = loaded
             result = validate_command_surface(
                 commands,
                 SurfaceValidationOptions(
@@ -957,7 +1192,9 @@ def validate(
                     configured_contexts=configured_contexts or None,
                 ),
             )
-            skill_check = await check_skill_catalog(transport, suppress)
+            skill_check, conn = await run_with_oauth_retry(
+                conn, lambda t: check_skill_catalog(t, suppress), factory
+            )
             skill_warnings = sum(
                 1 for finding in skill_check.findings if not finding.suppressed
             ) + (1 if skill_check.warning else 0)
@@ -1091,82 +1328,22 @@ def validate(
                 else:
                     print_error("Surface validation failed")
                     sys.exit(1)
+        except click.ClickException:
+            raise
         except Exception as e:
-            _fail(f"Surface validation failed: {e}")
+            _fail_with_hint(e, url=target_url, prefix="Surface validation failed")
             sys.exit(1)
         finally:
-            await transport.disconnect()
+            if conn is not None:
+                await conn.transport.disconnect()
 
     try:
         asyncio.run(_validate_surface() if surface else _validate_connection())
+    except click.ClickException:
+        raise
     except Exception as e:
-        _fail(str(e))
+        _fail_with_hint(e, url=target_url)
         sys.exit(1)
-
-
-async def _load_surface_commands(
-    transport: Transport,
-) -> tuple[list[dict[str, Any]], list[str], list[str]]:
-    """Load the commands to validate, configured contexts, and warnings.
-
-    Uses the bootstrap tools (afd-help, afd-schema) when they are listed, else the
-    tool listing (grouped tools expanded, lazy servers enumerated with
-    afd-discover). AFD's built-in tools are skipped either way.
-    """
-    tools = await transport.list_tools()
-    tool_names = {tool.name for tool in tools}
-    configured_contexts: list[str] = []
-
-    if "afd-context-list" in tool_names:
-        try:
-            context_result = await transport.call_tool("afd-context-list", {})
-            context_payload = (
-                context_result.get("data", context_result)
-                if isinstance(context_result, dict)
-                else {}
-            )
-            configured_contexts = [
-                item["name"]
-                for item in context_payload.get("contexts", [])
-                if isinstance(item, dict) and "name" in item
-            ]
-        except Exception:
-            configured_contexts = []
-
-    if "afd-help" in tool_names and "afd-schema" in tool_names:
-        help_result = await transport.call_tool("afd-help", {"format": "full"})
-        schema_result = await transport.call_tool("afd-schema", {"format": "json"})
-        help_payload = help_result.get("data", help_result) if isinstance(help_result, dict) else {}
-        schema_payload = (
-            schema_result.get("data", schema_result) if isinstance(schema_result, dict) else {}
-        )
-        schema_map = {
-            item["name"]: item
-            for item in schema_payload.get("schemas", [])
-            if isinstance(item, dict) and "name" in item
-        }
-        commands: list[dict[str, Any]] = []
-        for item in help_payload.get("commands", []):
-            if not isinstance(item, dict) or is_afd_builtin_name(str(item.get("name", ""))):
-                continue
-            schema = schema_map.get(item["name"], {})
-            commands.append(
-                {
-                    "name": item["name"],
-                    "description": item.get("description", ""),
-                    "category": item.get("category"),
-                    "jsonSchema": schema.get("input_schema") or schema.get("inputSchema"),
-                    "outputJsonSchema": (schema.get("output_schema") or schema.get("outputSchema")),
-                    "requires": item.get("requires"),
-                    "contexts": item.get("contexts"),
-                    "mutation": item.get("mutation"),
-                    "idempotency": item.get("idempotency"),
-                }
-            )
-        return commands, configured_contexts, []
-
-    commands, warnings = await collect_surface_commands(transport, tools)
-    return commands, configured_contexts, warnings
 
 
 @cli.command()
@@ -1192,12 +1369,13 @@ def shell(ctx: click.Context, headers: tuple[str, ...]) -> None:
         print_error("No server connected. Use 'afd connect <server>' first.")
         sys.exit(1)
 
-    console.print(Text.assemble(("AFD Shell", "bold"), " - Connected to ", plain(server, "cyan")))
+    console.print(
+        Text.assemble(("AFD Shell", "bold"), " - Connected to ", plain(redact_url(server), "cyan"))
+    )
     console.print("[dim]Type 'help' for commands, 'exit' to quit[/dim]\n")
 
     async def _shell() -> None:
-        transport = _get_transport(server, headers=request_headers)
-        await transport.connect()
+        conn, factory = await _open_connected_transport(server, headers=request_headers)
 
         try:
             while True:
@@ -1230,9 +1408,13 @@ def shell(ctx: click.Context, headers: tuple[str, ...]) -> None:
                 # TypeScript's shell; only exit, quit or Ctrl+D end it.
                 if line == "tools":
                     try:
-                        print_tools(await transport.list_tools())
+                        conn, _ = await refresh_shell_oauth_if_needed(conn, factory)
+                        tool_list, conn = await run_with_oauth_retry(
+                            conn, lambda t: t.list_tools(), factory
+                        )
+                        print_tools(tool_list)
                     except Exception as e:
-                        _fail(f"Listing tools failed: {e}")
+                        _fail_with_hint(e, url=server, prefix="Listing tools failed")
                     continue
 
                 if line.split(maxsplit=1)[0] == "call":
@@ -1248,21 +1430,40 @@ def shell(ctx: click.Context, headers: tuple[str, ...]) -> None:
                         continue
 
                     try:
-                        result = await transport.call_tool(tool_name, tool_args)
+                        conn, _ = await refresh_shell_oauth_if_needed(conn, factory)
+
+                        async def _shell_call(
+                            transport: Transport,
+                            _name: str = tool_name,
+                            _args: dict[str, Any] = tool_args,
+                        ) -> Any:
+                            return await transport.call_tool(_name, _args)
+
+                        result, conn = await run_with_oauth_retry(conn, _shell_call, factory)
                         print_result(result)
                     except Exception as e:
-                        _fail(f"Call failed: {e}")
+                        _fail_with_hint(e, url=server, prefix="Call failed")
                     continue
 
                 console.print(plain(f"Unknown command: {line}", "yellow"))
 
         finally:
-            await transport.disconnect()
+            await conn.transport.disconnect()
 
-    with contextlib.suppress(KeyboardInterrupt):
+    try:
         asyncio.run(_shell())
+    except KeyboardInterrupt:
+        pass
+    except click.ClickException:
+        raise
+    except Exception as e:
+        _fail_with_hint(e, url=server)
+        sys.exit(1)
 
     console.print("\n[dim]Goodbye![/dim]")
+
+
+cli.add_command(auth_group)
 
 
 def main() -> None:

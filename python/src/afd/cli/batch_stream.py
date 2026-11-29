@@ -177,7 +177,9 @@ def unknown_outcome_batch(
 ) -> dict[str, Any]:
     """A batch whose answer never arrived: some or all of its commands may have run,
     so no command gets a status and every count but ``total`` is zero."""
-    message = str(cause) or type(cause).__name__
+    from afd.cli.credentials import redact_urls_in_text
+
+    message = redact_urls_in_text(str(cause) or type(cause).__name__)
     error_message = (
         f"No batch result was received ({message}). "
         "The server may have run some or all of its commands."
@@ -259,14 +261,18 @@ _SDK_REFUSALS = {-32600, -32601, -32602, -32001}
 
 def _rpc_error(code: int, message: str, data: Any) -> dict[str, Any] | None:
     """The CommandError for a JSON-RPC error, or ``None`` when the server may have run it."""
+    from afd.cli.credentials import redact_urls_in_text
+
     mapping = JSON_RPC_ERRORS.get(code, {})
     if mapping.get("outcome_unknown"):
         return None
     suggestion = data.get("suggestion") if isinstance(data, dict) else None
     return {
         "code": mapping.get("code", "JSON_RPC_ERROR"),
-        "message": message or "The server returned a JSON-RPC error",
-        "suggestion": suggestion
+        "message": redact_urls_in_text(message)
+        if message
+        else "The server returned a JSON-RPC error",
+        "suggestion": redact_urls_in_text(suggestion)
         if isinstance(suggestion, str) and suggestion
         else (mapping.get("suggestion", "Check the request against the server documentation")),
         "retryable": mapping.get("retryable", False),
@@ -274,40 +280,52 @@ def _rpc_error(code: int, message: str, data: Any) -> dict[str, Any] | None:
     }
 
 
-def refusal(exc: Exception) -> dict[str, Any] | None:
+def refusal(exc: Exception, *, server_url: str | None = None) -> dict[str, Any] | None:
     """The error of a request the server definitely did not run, as TypeScript's
     ``isOutcomeUnknown`` decides; ``None`` when it may have run (a timeout, a lost
     connection, a 5xx or ``-32603``)."""
+    from afd.cli.credentials import redact_urls_in_text
+
     if isinstance(exc, ToolNotFoundError):
         return {
             "code": "COMMAND_NOT_FOUND",
-            "message": str(exc),
+            "message": redact_urls_in_text(str(exc)),
             "suggestion": "Check that the server offers afd-batch: run 'afd tools'",
             "retryable": False,
         }
     if isinstance(exc, JsonRpcError):
-        return _rpc_error(exc.code, exc.rpc_message, exc.data)
+        return _rpc_error(exc.code, redact_urls_in_text(exc.rpc_message), exc.data)
     if isinstance(exc, HttpStatusError):
         if exc.status < 400 or exc.status >= 500:
             return None
+        suggestion = (
+            "The server refused the request; check that the URL points to an AFD MCP "
+            "server endpoint"
+        )
+        if exc.status in (401, 403):
+            from afd.cli.connection import format_auth_failure_hint
+
+            hint = format_auth_failure_hint(server_url or "<url>", exc)
+            if hint is not None:
+                suggestion = hint
+
         return {
             "code": f"HTTP_{exc.status}",
-            "message": str(exc),
-            "suggestion": (
-                "The server refused the request; check that the URL points to an AFD MCP "
-                "server endpoint"
-            ),
+            "message": redact_urls_in_text(str(exc)),
+            "suggestion": suggestion,
             "retryable": exc.status == 429,
         }
     cause = getattr(exc, "cause", None)
     code = getattr(cause, "code", None)
     if type(cause).__name__ == "MCPError" and code in _SDK_REFUSALS:
         return _rpc_error(
-            code, str(getattr(cause, "message", "") or cause), getattr(cause, "data", None)
+            code,
+            redact_urls_in_text(str(getattr(cause, "message", "") or cause)),
+            getattr(cause, "data", None),
         )
     status = _http_status(cause)
     if status is not None:
-        return refusal(HttpStatusError(status, str(exc)))
+        return refusal(HttpStatusError(status, str(exc)), server_url=server_url)
     return None
 
 
@@ -351,6 +369,8 @@ async def run_batch(
     call_tool: Callable[[str, dict[str, Any]], Any],
     commands: list[dict[str, Any]],
     options: dict[str, Any],
+    *,
+    server_url: str | None = None,
 ) -> dict[str, Any]:
     """Send one ``afd-batch`` call and return its BatchResult (wire format).
 
@@ -358,11 +378,13 @@ async def run_batch(
     failed batch that carries its error. A call that raises before an answer arrives
     gets ``OUTCOME_UNKNOWN``, since the server may already have run commands.
     """
+    from afd.cli.credentials import redact_urls_in_text
+
     started_at = _now()
     try:
         result = await call_tool("afd-batch", {"commands": commands, "options": options})
     except ToolExecutionError as exc:
-        message = str(exc) or "Batch execution failed"
+        message = redact_urls_in_text(str(exc) or "Batch execution failed")
         return batch_failure(
             commands,
             started_at,
@@ -374,7 +396,7 @@ async def run_batch(
             f"Batch execution failed: {message}",
         )
     except Exception as exc:  # noqa: BLE001 - classified below
-        error = refusal(exc)
+        error = refusal(exc, server_url=server_url)
         if error is None:
             return unknown_outcome_batch(commands, started_at, exc)
         return batch_failure(
@@ -571,3 +593,29 @@ class StreamPrinter:
                     self._echo(_dim(f"  Resume from: {terminal_text(chunk['resumeFrom'])}"))
             return True
         return False
+
+
+def _redact_nested_urls(value: Any) -> Any:
+    """Recursively redact URL credentials inside strings, dict keys/values, and lists."""
+    from afd.cli.credentials import redact_urls_in_text
+
+    if isinstance(value, str):
+        return redact_urls_in_text(value)
+    if isinstance(value, dict):
+        return {
+            (redact_urls_in_text(k) if isinstance(k, str) else k): _redact_nested_urls(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_nested_urls(v) for v in value]
+    return value
+
+
+def redact_stream_chunk(chunk: Any) -> Any:
+    """Return ``chunk`` with URL credentials redacted from error chunk diagnostics."""
+    if not isinstance(chunk, dict) or chunk.get("type") != "error":
+        return chunk
+    err_obj = chunk.get("error")
+    if not isinstance(err_obj, dict):
+        return chunk
+    return {**chunk, "error": _redact_nested_urls(err_obj)}

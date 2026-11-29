@@ -615,9 +615,17 @@
 			]
 		},
 		"mcp.auth.cli-client": {
-			"status": "planned",
-			"note": "([#2491](https://github.com/lushly-dev/afd/issues/2491)): OAuth 2.1 CLI client (`spec/authorization.md`, M9)",
-			"evidence": ["spec/authorization.md"]
+			"status": "yes",
+			"note": "([#2491](https://github.com/lushly-dev/afd/issues/2491)): `afd auth` (`login`, `status`, `refresh`, `logout`), RFC 9728/8414 discovery, CIMD and pre-registration, PKCE S256 loopback flow, separate `tokens.json` with refresh rotation and URL/header redaction; loads `spec/authorization-client.json`",
+			"evidence": [
+				"python/src/afd/cli/oauth_protocol.py",
+				"python/src/afd/cli/oauth_client.py",
+				"python/src/afd/cli/oauth_callback.py",
+				"python/src/afd/cli/token_store.py",
+				"python/src/afd/cli/auth_commands.py",
+				"python/tests/test_oauth_cases.py",
+				"python/tests/test_oauth_e2e.py"
+			]
 		},
 		"mcp.tool-strategies": {
 			"status": "yes",
