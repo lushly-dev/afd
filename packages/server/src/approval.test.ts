@@ -118,6 +118,16 @@ describe('createApprovalMiddleware', () => {
 		expect(handled).toHaveBeenCalledOnce();
 	});
 
+	it('issues whole-millisecond times from a clock that reads fractions', async () => {
+		const { call, clock } = setup({ ttlMs: 1000 });
+		clock.set(START + 0.75);
+		const { approvalToken = '' } = details(await call('todo-delete', { id: 7 }));
+		const [, payload = ''] = approvalToken.split('.');
+		const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+		expect(decoded).toMatchObject({ iat: START, exp: START + 1000 });
+		expect((await call('todo-delete', { id: 7 }, { approval: approvalToken })).success).toBe(true);
+	});
+
 	it('binds the validated input, so defaults and key order do not matter', async () => {
 		const { call } = setup();
 		const { approvalToken } = details(await call('todo-delete', { id: 7 }));
@@ -551,8 +561,17 @@ describe('createApprovalMiddleware', () => {
 			);
 		});
 
-		it('rejects a ttlMs that is not positive or exceeds 24 hours', () => {
-			for (const ttlMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 86_400_001, 1e300]) {
+		it('rejects a ttlMs that is not a positive whole number or exceeds 24 hours', () => {
+			for (const ttlMs of [
+				0,
+				-1,
+				Number.NaN,
+				Number.POSITIVE_INFINITY,
+				86_400_001,
+				1e300,
+				0.5,
+				500.5,
+			]) {
 				expect(() => createApprovalMiddleware({ secret: SECRET, commands, ttlMs })).toThrow(
 					'ttlMs'
 				);

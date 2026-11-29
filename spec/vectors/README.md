@@ -19,7 +19,7 @@ mechanically generated files are guarded in CI against unflagged drift
 | `approval-tokens.json` | Approval tokens ([`spec/approvals.md`](../approvals.md)): canonical JSON, the keyed input and actor digests, the payload layout, every acceptance and rejection reason, and rule 6 token delivery (`tokenDelivery`) | Format-generated (`generate-approval-tokens.mjs`) |
 | `approver-client.json` | Approval evidence from an approver client and the approval display rules ([`spec/approvals.md`](../approvals.md#approval-evidence-from-an-approver-client)): an approver's token and its principal binding, the `_meta` carrier over MCP, and every display limit and hidden range | Format-generated (`generate-approver-client.mjs`) |
 | `journal-context-cap.json` | The journal's 4096-byte cap on a declared context field's value ([`spec/journal.md`](../journal.md#declared-context-fields)): values just at, under and over it, where number spelling, multibyte UTF-8 and escapes decide kept or omitted | Format-generated (`generate-journal-context-cap.mjs`) |
-| `journal-seams.json` | The dispatch id ([`spec/dispatch.md`](../dispatch.md#the-dispatch-id), I1 to I4) and the approval summary ([`spec/approvals.md`](../approvals.md#the-approval-summary), rules 1 to 5). No language is a documented gap | Specification-authored |
+| `journal-seams.json` | The dispatch id ([`spec/dispatch.md`](../dispatch.md#the-dispatch-id), I1 to I4), the approval summary ([`spec/approvals.md`](../approvals.md#the-approval-summary), rules 1 to 5) and the journal's context digest ([`spec/journal.md`](../journal.md#context-digest-no-secrets)). No language is a documented gap | Specification-authored |
 | `idempotency.json` | Idempotency keys ([`spec/idempotency.md`](../idempotency.md)): what a command declares, the key's form, delivery and derived keys, the engine's step, the retry rule, the `TIMEOUT` recovery and the journal member. | Specification-authored |
 | `streaming.json` | Stream execution and consumption ([`spec/streaming.md`](../streaming.md), S1–S4): executor chunk sequences (arrays, scalars, null, retryable/non-retryable errors, cancellation, timeouts) and consumer callback/early-return/unexpected-end behavior | Specification-authored |
 | `contract-advertisement.json` | Contract advertisement (`_meta["dev.afd/contract"]`, [`spec/tool-strategies.md`](../tool-strategies.md#contract-advertisement), #1927): sorted profile keys, active server profiles across eras/transports, lenient client parsing, and plain MCP client compatibility | Specification-authored |
@@ -204,7 +204,9 @@ then presents `token` to the call it names once per entry in `expected`. The out
 `expected`: `accepted` when the handler ran, else `details.reason` of the `APPROVAL_REQUIRED`
 result. The cases cover single use and reuse within the TTL, the expiry boundary, each mismatch
 and the order they are checked in, key rotation, changed payloads and MACs, a MAC respelled with
-nonzero padding bits, and malformed tokens.
+nonzero padding bits, and malformed tokens, among them signed payloads whose `iat` or `exp` is
+not a whole number within ±(2^53 − 1); times spelled with a zero fraction (`1793016000000.0`)
+are whole numbers and accepted.
 
 ### `approver-client.json`
 
@@ -371,7 +373,8 @@ that case and says so.
 
 ### `journal-seams.json`
 
-Two sections, each with a prose `setup` and `cases` of `{ description, rule, run, expect }`. The
+Three sections, each with a prose `setup` and `cases`; the first two have cases of
+`{ description, rule, run, expect }`. The
 file was written before any implementation, so it fixes what a harness must build and check; a
 language that implements a section may sharpen a case's wording but not its meaning. TypeScript's
 harness runs the token cases on the execution engine, `direct` through a DirectClient, and `relay`
@@ -441,6 +444,15 @@ approved up front. What varies a call:
 - `requestApprovalIdIsSummarys`: the `approvalId` on the held call's request equals the summary's.
 
 A language without a surface a case needs (C++ has no `HumanRelay`) skips that case and says so.
+
+**`contextDigest`** ([`spec/journal.md`](../journal.md#context-digest-no-secrets)). Each case is
+`{ description, rule, extra, journal, canonical, hash }`. The harness builds a context with the
+setup's actor and trace ID and each key of `extra` holding the value its JSON text parses to,
+runs the language's journal function for the declared fields `journal` names, and computes the
+context digest with what it keeps. The digest's `hash` must equal `hash`, and `hash` must be the
+SHA-256 of `canonical`, the text the spec says the hash covers. The cases pin the order of object
+keys and of `keys` (UTF-16 code units: an astral character before a high-BMP one) and number
+spelling.
 
 ### `output-budgets.json`
 

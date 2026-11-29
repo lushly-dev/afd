@@ -37,6 +37,33 @@ constexpr std::int64_t max_ttl_ms = std::int64_t{24} * 60 * 60 * 1000;
 /// Longer evidence is rejected unread, so a caller cannot make the server hash megabytes.
 constexpr std::size_t max_token_length = 1024;
 
+/// `value` as whole epoch milliseconds, when it is a number `Number.isSafeInteger` accepts
+/// (`1.0` is one; `0.5` and anything beyond ±(2^53 − 1) are not), so the approval summary
+/// reports the same times in every language.
+std::optional<std::int64_t> whole_ms(const Json& value) {
+    constexpr std::int64_t max_safe = (std::int64_t{1} << 53) - 1;
+    if (value.is_number_unsigned()) {
+        const auto whole = value.get<std::uint64_t>();
+        return whole <= static_cast<std::uint64_t>(max_safe)
+                   ? std::optional<std::int64_t>(static_cast<std::int64_t>(whole))
+                   : std::nullopt;
+    }
+    if (value.is_number_integer()) {
+        const auto whole = value.get<std::int64_t>();
+        return whole >= -max_safe && whole <= max_safe ? std::optional<std::int64_t>(whole)
+                                                       : std::nullopt;
+    }
+    if (value.is_number_float()) {
+        const double number = value.get<double>();
+        if (!std::isfinite(number) || std::trunc(number) != number ||
+            std::fabs(number) > static_cast<double>(max_safe)) {
+            return std::nullopt;
+        }
+        return static_cast<std::int64_t>(number);
+    }
+    return std::nullopt;
+}
+
 // --- tokens -----------------------------------------------------------------------------------
 
 struct Verdict {
@@ -200,14 +227,16 @@ struct ApprovalState {
                 return reject(ApprovalRejection::malformed);
             }
         }
-        for (const char* field : {"iat", "exp"}) {
+        const auto time = [&payload](const char* field) -> std::optional<std::int64_t> {
             const auto it = payload.find(field);
-            if (it == payload.end() || !it->is_number() || !std::isfinite(it->get<double>())) {
-                return reject(ApprovalRejection::malformed);
-            }
+            return it == payload.end() ? std::nullopt : whole_ms(*it);
+        };
+        const std::optional<std::int64_t> issued = time("iat");
+        const std::optional<std::int64_t> expires = time("exp");
+        if (!issued || !expires) {
+            return reject(ApprovalRejection::malformed);
         }
-        const double expires = payload["exp"].get<double>();
-        if (static_cast<double>(now) >= expires) {
+        if (now >= *expires) {
             return reject(ApprovalRejection::expired);
         }
         if (!detail::constant_time_equal(payload["c"].get_ref<const std::string&>(), command)) {
@@ -222,13 +251,10 @@ struct ApprovalState {
             return reject(who_purpose == "principal" ? ApprovalRejection::credentials_mismatch
                                                      : ApprovalRejection::actor_mismatch);
         }
-        // `expires` is above `now` here; clamp a far-future expiry into range, and the issue time.
-        const double capped = (std::min)(expires, 9.0e18);
-        const double issued = (std::max)(-9.0e18, (std::min)(payload["iat"].get<double>(), 9.0e18));
         return {.rejection = std::nullopt,
                 .nonce = payload["n"].get<std::string>(),
-                .issued_at_ms = static_cast<std::int64_t>(std::floor(issued)),
-                .expires_at_ms = static_cast<std::int64_t>(std::ceil(capped))};
+                .issued_at_ms = *issued,
+                .expires_at_ms = *expires};
     }
 
     /// A signed token, laid out as TypeScript's `JSON.stringify(payload)` writes it.
@@ -986,7 +1012,7 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
     }
     if (options.ttl_ms <= 0 || options.ttl_ms > max_ttl_ms) {
         return unexpected(std::string(
-            "Approval ttl_ms must be a positive number of milliseconds, at most 24 hours"));
+            "Approval ttl_ms must be a positive whole number of milliseconds, at most 24 hours"));
     }
 
     auto state = std::make_shared<ApprovalState>();

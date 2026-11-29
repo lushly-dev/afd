@@ -37,7 +37,6 @@ import inspect
 import json
 import math
 import os
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +44,12 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel
 
+from afd.core._canonical_json import (
+    _js_number,
+    _js_string,
+    _utf16_key,
+    canonical_json_nearest,
+)
 from afd.core.actor import Actor, is_actor_kind
 from afd.core.dispatch_id import DISPATCH_ID_NAMES
 
@@ -367,8 +372,13 @@ def journal_actor(actor: Any) -> Actor | None:
 
 
 def canonical_json(value: Any) -> str:
-    """JSON with object keys sorted at every level and no whitespace, so equal values give equal text."""
-    return _dumps(value, sort_keys=True)
+    """JSON with object keys sorted at every level (in UTF-16 code-unit order, as JavaScript
+    sorts them) and no whitespace, so equal values give equal text.
+
+    The canonical JSON approvals use, lenient where JavaScript is: an integer beyond 2**53 is
+    written as the nearest double and a non-finite number as ``null``.
+    """
+    return canonical_json_nearest(value)
 
 
 def _context_values(context: Any, *, recorded: bool = False) -> dict[str, Any]:
@@ -496,9 +506,13 @@ def _digest_of(
     else:
         idempotency_key = None
     keys = sorted(
-        name
-        for name, value in values.items()
-        if name not in _ALLOWLISTED_ATTRIBUTES and name not in recorded and value is not None
+        (
+            name
+            for name, value in values.items()
+            if name not in _ALLOWLISTED_ATTRIBUTES and name not in recorded and value is not None
+        ),
+        # As JavaScript sorts: by UTF-16 code units, not code points.
+        key=_utf16_key,
     )
     hashed: dict[str, Any] = {
         "actor": _actor_to_dict(actor) if actor is not None else None,
@@ -536,47 +550,7 @@ def _digest_of(
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _js_number(value: int | float) -> str:
-    """``value`` as JavaScript's ``JSON.stringify`` writes it (``1`` for ``1.0``, ``1e+21``)."""
-    # Integers past 2**53 are doubles in JavaScript: write the double, as it would.
-    if isinstance(value, int) and abs(value) <= _MAX_SAFE_INTEGER:
-        return str(value)
-    value = float(value)
-    if not math.isfinite(value):
-        return "null"
-    if value == 0:
-        return "0"
-    sign = "-" if value < 0 else ""
-    # repr() gives the shortest digits that round-trip, as JavaScript does; only the layout differs.
-    mantissa, _, exponent = repr(abs(value)).partition("e")
-    whole, _, fraction = mantissa.partition(".")
-    digits = (whole + fraction).lstrip("0")
-    point = len(whole) + int(exponent or 0) - (len(whole + fraction) - len(digits))
-    digits = digits.rstrip("0") or "0"
-    k = len(digits)
-    if k <= point <= 21:
-        return sign + digits + "0" * (point - k)
-    if 0 < point <= 21:
-        return sign + digits[:point] + "." + digits[point:]
-    if -6 < point <= 0:
-        return sign + "0." + "0" * -point + digits
-    e = point - 1
-    exp = f"e{'+' if e > 0 else '-'}{abs(e)}"
-    return sign + (digits if k == 1 else digits[0] + "." + digits[1:]) + exp
-
-
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
-
-
-def _js_string(text: str) -> str:
-    """A JSON string as ``JSON.stringify`` writes it: non-ASCII kept, lone surrogates escaped."""
-    # A str holds surrogates only unpaired (pairs are one code point), and UTF-8 cannot encode them.
-    return _LONE_SURROGATE.sub(
-        lambda match: f"\\u{ord(match.group()):04x}", json.dumps(text, ensure_ascii=False)
-    )
-
-
-def _dumps(value: Any, *, sort_keys: bool = False) -> str:
+def _dumps(value: Any) -> str:
     """JSON text as JavaScript's ``JSON.stringify`` writes it: compact, non-ASCII kept."""
     if value is None:
         return "null"
@@ -589,16 +563,13 @@ def _dumps(value: Any, *, sort_keys: bool = False) -> str:
     if isinstance(value, str):
         return _js_string(value)
     if isinstance(value, dict):
-        items = sorted(value.items()) if sort_keys else value.items()
         return (
             "{"
-            + ",".join(
-                f"{_js_string(str(key))}:{_dumps(item, sort_keys=sort_keys)}" for key, item in items
-            )
+            + ",".join(f"{_js_string(str(key))}:{_dumps(item)}" for key, item in value.items())
             + "}"
         )
     if isinstance(value, (list, tuple)):
-        return "[" + ",".join(_dumps(item, sort_keys=sort_keys) for item in value) + "]"
+        return "[" + ",".join(_dumps(item) for item in value) + "]"
     raise TypeError(f"Not JSON: {type(value).__name__}")
 
 

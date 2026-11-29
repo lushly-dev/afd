@@ -46,14 +46,13 @@ from typing import (
 
 from pydantic import BaseModel, PlainSerializer, SecretBytes, SecretStr, WrapSerializer
 
-from afd.core._canonical_json import canonical_json
+from afd.core._canonical_json import _js_number, _js_string, canonical_json
 from afd.core.actor import Actor
 from afd.core.approval import ApprovalPolicy
 from afd.core.clock import Clock, system_clock
 from afd.core.commands import CommandContext, CommandDefinition, CommandMiddleware, NextFn
 from afd.core.dispatch_id import dispatch_id_of
 from afd.core.errors import ErrorCodes, Recovery
-from afd.core.journal import _js_number, _js_string
 from afd.core.result import CommandError, CommandResult, failure
 from afd.server.approval_admission import admit_approval, gates, live_command, mark_listed_gate
 from afd.server.approval_relay import (
@@ -300,7 +299,7 @@ def create_approval_middleware(
             command: a call is held when either holds it, so a gate declared only here still
             holds. Outside those engines, where no engine names the command, only this list
             decides, and a command missing from it is not held. Each policy given is validated.
-        ttl_ms: How long a token stays valid, in milliseconds. Default: 300000
+        ttl_ms: How long a token stays valid, in whole milliseconds. Default: 300000
             (5 minutes); at most 24 hours.
         replay: ``"single-use"`` (default): a token runs the command once; a second
             call with it is held again with ``reason: "already-used"``.
@@ -350,7 +349,7 @@ def create_approval_middleware(
         TypeError: When no secret is given, a secret is not a string or bytes, or a
             command declares an approval policy that is not valid.
         ValueError: When a secret is shorter than 32 bytes, or ``ttl_ms`` is not a
-            positive number of milliseconds of at most 24 hours.
+            positive whole number of milliseconds of at most 24 hours.
 
     Example:
         >>> server = create_server(
@@ -361,16 +360,13 @@ def create_approval_middleware(
         ...     server.register(command)
     """
     keys = _to_keys(secret)
-    if (
-        isinstance(ttl_ms, bool)
-        or not isinstance(ttl_ms, (int, float))
-        or not math.isfinite(ttl_ms)
-        or ttl_ms <= 0
-        or ttl_ms > _MAX_TTL_MS
-    ):
+    # Whole milliseconds, so a token's ``exp`` is one and every language reports the same expiry.
+    whole_ttl = _whole_ms(ttl_ms)
+    if whole_ttl is None or whole_ttl <= 0 or whole_ttl > _MAX_TTL_MS:
         raise ValueError(
-            "Approval ttl_ms must be a positive number of milliseconds, at most 24 hours"
+            "Approval ttl_ms must be a positive whole number of milliseconds, at most 24 hours"
         )
+    ttl_ms = whole_ttl
     if replay not in ("single-use", "within-ttl"):
         raise ValueError("Approval replay must be 'single-use' or 'within-ttl'")
     if relay not in ("none", "mcp-elicitation"):
@@ -547,7 +543,8 @@ def create_approval_middleware(
     def question(bindings: Sequence[str], now: float) -> ApprovalQuestion:
         binding = bindings[0]
         nonce = _b64url(secrets.token_bytes(16))
-        expires_at = math.floor(now + ttl_ms)
+        # The token's rule (spec/approvals.md): the clock rounded down, plus the whole TTL.
+        expires_at = math.floor(now) + ttl_ms
         return ApprovalQuestion(
             binding=binding,
             bindings=tuple(bindings),
@@ -1135,13 +1132,23 @@ def _parse_payload(encoded: str) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     strings = all(isinstance(value.get(name), str) for name in ("c", "i", "a", "n"))
-    times = all(
-        isinstance(value.get(name), (int, float))
-        and not isinstance(value.get(name), bool)
-        and math.isfinite(value[name])
-        for name in ("iat", "exp")
-    )
-    return value if strings and times else None
+    # Whole epoch milliseconds, so the approval summary reports the same times in every language.
+    iat, exp = _whole_ms(value.get("iat")), _whole_ms(value.get("exp"))
+    if not strings or iat is None or exp is None:
+        return None
+    return {**value, "iat": iat, "exp": exp}
+
+
+def _whole_ms(value: Any) -> int | None:
+    """``value`` as an integer, when it is a whole number JavaScript holds exactly (as
+    ``Number.isSafeInteger`` decides: ``1.0`` is one), else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        value = int(value)
+    return value if abs(value) <= _MAX_SAFE_INTEGER else None
 
 
 def _iso_timestamp(ms: float) -> str:

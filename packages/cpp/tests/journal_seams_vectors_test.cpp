@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "detail/context_fields.hpp"
 #include "detail/sha256.hpp"
 #include <doctest.h>
 
@@ -743,4 +745,109 @@ TEST_CASE("journal-seams.json: the approval summary cases") {
     }
     // Every case skipped by name is still in the file.
     CHECK(skipped == journal_seams::skipped_summary_cases().size());
+}
+
+TEST_CASE("journal-seams.json: the context digest cases") {
+    const auto vectors = journal_seams::load("journal-seams.json");
+    const auto& cases = vectors.at("contextDigest").at("cases");
+    REQUIRE_FALSE(cases.empty());
+    for (const auto& vector : cases) {
+        const auto description = vector.at("description").get<std::string>();
+        CAPTURE(description);
+        afd::CommandContext context;
+        context.actor = afd::Actor{.kind = afd::ActorKind::agent, .id = "advisor"};
+        context.trace_id = "t1";
+        context.extra = afd::Json::object();
+        for (const auto& [name, text] : vector.at("extra").items()) {
+            // Parsed as a value from a caller would be.
+            auto value = afd::parse_bounded(text.get<std::string>());
+            REQUIRE(value.has_value());
+            context.extra[name] = *value;
+        }
+        // Declared as a host declares them, so the names come in the order the engine keeps.
+        std::vector<afd::ContextField> fields;
+        for (const auto& name : vector.at("journal")) {
+            fields.push_back({.name = name.get<std::string>(),
+                              .meta = "dev.example/f" + std::to_string(fields.size()),
+                              .schema = afd::Json::object(),
+                              .journal = true});
+        }
+        if (!fields.empty()) {
+            auto compiled = afd::detail::compile_context_fields(fields);
+            REQUIRE(compiled.has_value());
+            context.journaled_fields = compiled->journaled;
+        }
+        const afd::detail::JournaledContextValues journaled =
+            afd::detail::journaled_context_values(context);
+        const afd::JournalContextDigest digest =
+            afd::create_context_digest(context, journaled.context, journaled.omitted);
+        CHECK(digest.hash == vector.at("hash").get<std::string>());
+        CHECK_FALSE(digest.surface.has_value());
+        CHECK("sha256:" + afd::detail::sha256_hex(vector.at("canonical").get<std::string>()) ==
+              vector.at("hash").get<std::string>());
+    }
+}
+
+TEST_CASE("journal context values: a non-finite number is kept as null, as TypeScript keeps it") {
+    afd::CommandContext context;
+    context.extra = afd::Json::object();
+    context.extra["scope"] = afd::Json{{"n", std::numeric_limits<double>::infinity()}, {"m", 1}};
+    context.extra["space"] = std::numeric_limits<double>::quiet_NaN();
+    context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
+        afd::detail::JournaledContextFields{.names = {"scope", "space"}});
+    const afd::detail::JournaledContextValues journaled =
+        afd::detail::journaled_context_values(context);
+    REQUIRE(journaled.context.has_value());
+    CHECK(*journaled.context ==
+          afd::Json{{"scope", afd::Json{{"m", 1}, {"n", nullptr}}}, {"space", nullptr}});
+    CHECK_FALSE(journaled.omitted.has_value());
+    // The digest covers what the entry keeps.
+    CHECK(afd::create_context_digest(context, journaled.context, journaled.omitted).hash ==
+          "sha256:" + afd::detail::sha256_hex(
+                          R"({"actor":null,"context":{"scope":{"m":1,"n":null},"space":null},)"
+                          R"("interface":null,"keys":[],"traceId":null})"));
+}
+
+TEST_CASE(
+    "journal context values: the cap measures a value after its non-finite numbers are null") {
+    // As JavaScript writes it, the array is 4 + 1200 * 2 bytes ("null" and "1,"): under the cap.
+    // Spelled `1.0` it would be over it.
+    afd::Json numbers = afd::Json::array();
+    numbers.push_back(std::numeric_limits<double>::infinity());
+    for (int i = 0; i < 1200; ++i) {
+        numbers.push_back(1.0);
+    }
+    afd::CommandContext context;
+    context.extra = afd::Json::object();
+    context.extra["scope"] = numbers;
+    context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
+        afd::detail::JournaledContextFields{.names = {"scope"}});
+    const afd::detail::JournaledContextValues journaled =
+        afd::detail::journaled_context_values(context);
+    REQUIRE(journaled.context.has_value());
+    CHECK(journaled.context->at("scope").at(0).is_null());
+    CHECK_FALSE(journaled.omitted.has_value());
+}
+
+TEST_CASE(
+    "journal context digest: a value nested as deep as a caller may send hashes canonically") {
+    constexpr int depth = 254;
+    afd::Json value = 1.0;
+    for (int i = 0; i < depth; ++i) {
+        afd::Json wrapped = afd::Json::array();
+        wrapped.push_back(std::move(value));
+        value = std::move(wrapped);
+    }
+    afd::CommandContext context;
+    context.extra = afd::Json::object();
+    context.extra["scope"] = value;
+    context.journaled_fields = std::make_shared<const afd::detail::JournaledContextFields>(
+        afd::detail::JournaledContextFields{.names = {"scope"}});
+    const afd::detail::JournaledContextValues journaled =
+        afd::detail::journaled_context_values(context);
+    REQUIRE(journaled.context.has_value());
+    const std::string nested = std::string(depth, '[') + "1" + std::string(depth, ']');
+    CHECK(afd::create_context_digest(context, journaled.context, journaled.omitted).hash ==
+          "sha256:" + afd::detail::sha256_hex(R"({"actor":null,"context":{"scope":)" + nested +
+                                              R"(},"interface":null,"keys":[],"traceId":null})"));
 }

@@ -20,6 +20,7 @@ import {
 	type CommandMiddleware,
 	type CommandResult,
 	createCommandRegistry,
+	createContextDigest,
 	failure,
 	fixedClock,
 	MemoryJournalSink,
@@ -42,7 +43,7 @@ import { checkContextFields } from './context-fields.js';
 import { createDirectRegistry } from './direct-registry.js';
 import { createExecutionEngine } from './execution.js';
 import type { HumanRelay, RelayBeginResult, RelayCall, RelayOutcome } from './human-relay.js';
-import { createJournalMiddleware } from './journal.js';
+import { createJournalMiddleware, journalContextFields } from './journal.js';
 import { composeMiddleware } from './middleware.js';
 import { defineCommand, type ZodCommandDefinition } from './schema.js';
 import { createMcpHandler } from './server.js';
@@ -54,10 +55,19 @@ interface Case {
 	expect: Record<string, unknown>;
 }
 
+interface DigestCase {
+	description: string;
+	extra: Record<string, string>;
+	journal: string[];
+	canonical: string;
+	hash: string;
+}
+
 interface Vectors {
 	gaps: Record<string, string>;
 	dispatchId: { format: { length: number; pattern: string }; cases: Case[] };
 	approvalSummary: { cases: Case[] };
+	contextDigest: { cases: DigestCase[] };
 }
 
 interface Binding {
@@ -328,6 +338,29 @@ describe('dispatchId', () => {
 				}
 			}
 			if (want.handlerDraws !== undefined) expect(harness.draws).toEqual(want.handlerDraws);
+		}
+	);
+});
+
+describe('contextDigest', () => {
+	it.skipIf(GAP !== undefined).each(vectors.contextDigest.cases)(
+		`$description${REASON}`,
+		async (vector) => {
+			const context = {
+				actor: { kind: 'agent', id: 'advisor' },
+				traceId: 't1',
+				...Object.fromEntries(
+					Object.entries(vector.extra).map(([name, json]) => [name, JSON.parse(json) as unknown])
+				),
+			} as CommandContext;
+			const digest = await createContextDigest(
+				context,
+				journalContextFields(context, vector.journal)
+			);
+			expect(digest).toEqual({ hash: vector.hash });
+			expect(`sha256:${createHash('sha256').update(vector.canonical).digest('hex')}`).toBe(
+				vector.hash
+			);
 		}
 	);
 });

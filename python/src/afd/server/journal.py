@@ -26,6 +26,7 @@ from typing import Any, Literal, Protocol, TypeVar, cast
 
 from pydantic_core import to_jsonable_python
 
+from afd.core._canonical_json import _utf16_key
 from afd.core.clock import (
     Clock,
     RandomSource,
@@ -315,7 +316,8 @@ def journal_context_fields(context: Any, names: Sequence[str]) -> JournalContext
     values = extra if isinstance(extra, dict) else {}
     kept: dict[str, Any] = {}
     omitted: list[str] = []
-    for name in sorted(set(names)):
+    # In JavaScript's order (UTF-16 code units), so ``context_omitted`` lists names as TypeScript does.
+    for name in sorted(set(names), key=_utf16_key):
         value = values.get(name)
         if value is None:
             continue

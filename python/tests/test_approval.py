@@ -180,10 +180,16 @@ def test_secret_may_be_bytes():
     create_approval_middleware(secret=bytearray(32), commands=[])
 
 
-@pytest.mark.parametrize("ttl_ms", [0, -1, 24 * 60 * 60_000 + 1, math.nan, math.inf, True, "60000"])
-def test_ttl_must_be_positive_and_at_most_a_day(ttl_ms):
+@pytest.mark.parametrize(
+    "ttl_ms", [0, -1, 24 * 60 * 60_000 + 1, math.nan, math.inf, True, "60000", 0.5, 500.5]
+)
+def test_ttl_must_be_a_positive_whole_number_and_at_most_a_day(ttl_ms):
     with pytest.raises(ValueError, match="ttl_ms"):
         create_approval_middleware(secret=SECRET, commands=[], ttl_ms=ttl_ms)
+
+
+def test_a_whole_ttl_spelled_as_a_float_is_accepted():
+    create_approval_middleware(secret=SECRET, commands=[], ttl_ms=60_000.0)
 
 
 def test_replay_mode_is_checked():

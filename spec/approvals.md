@@ -131,9 +131,14 @@ Rules:
 The token is `afdap1.<payload>.<mac>`, both parts base64url without padding. The payload is the
 JSON `{"c","i","a","iat","exp","n"}` in that order: the command, the base64url HMAC-SHA256 of
 `input\0` and the canonical input JSON, the same for `actor\0` and the actor JSON (`null` without
-an actor), the issue and expiry times in epoch milliseconds, and a 128-bit nonce. The MAC is
+an actor), the issue and expiry times in whole epoch milliseconds, and a 128-bit nonce. The MAC is
 HMAC-SHA256 over `afdap1.<payload>`, compared in its encoded form so a token has one valid
-spelling. [`vectors/approval-tokens.json`](./vectors/approval-tokens.json) pins the format, canonical
+spelling. The times are integers, so the [approval summary](#the-approval-summary) reports the same
+`issuedAt` and `expiresAt` in every language: the middleware issues `iat` as its clock reading
+rounded down and `exp` as `iat` plus the TTL (an elicitation hold's expiry the same way, and a
+hold whose signed expiry is not a whole number is asked again), it refuses a TTL that is not a positive whole number
+of milliseconds when it is created, and a token whose `iat` or `exp` is not a whole number within
+±(2^53 − 1) is `malformed` (`1793016000000.0` is a whole number; `1793016000000.5` is not). [`vectors/approval-tokens.json`](./vectors/approval-tokens.json) pins the format, canonical
 JSON and every rejection reason, and all four languages load it.
 
 ## Private in-process approval exchange

@@ -320,6 +320,10 @@ void append_json_string(std::string& out, std::string_view text) {
     out.push_back('"');
 }
 
+bool utf16_less(std::string_view a, std::string_view b) {
+    return to_utf16(a) < to_utf16(b);
+}
+
 Expected<std::string> canonical_json_as_read(const Json& value) {
     std::string out;
     if (auto failed = encode(value, out, 1, UnsafeIntegers::nearest)) {

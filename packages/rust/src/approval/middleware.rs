@@ -489,7 +489,8 @@ pub fn create_approval_middleware(
     }
     if options.ttl_ms == 0 || options.ttl_ms > MAX_TTL_MS {
         return Err(
-            "Approval ttl_ms must be a positive number of milliseconds, at most 24 hours".into(),
+            "Approval ttl_ms must be a positive whole number of milliseconds, at most 24 hours"
+                .into(),
         );
     }
     let process_state = crate::middleware::process_state::ApprovalProcessState {
@@ -1207,7 +1208,7 @@ impl Gate {
         let key = key.ok_or(ApprovalRejection::InvalidSignature)?;
 
         let payload = parse_payload(encoded_payload).ok_or(ApprovalRejection::Malformed)?;
-        if now as f64 >= payload.exp {
+        if now >= payload.exp {
             return Err(ApprovalRejection::Expired);
         }
         if !safe_equal(payload.c.as_bytes(), name.as_bytes()) {
@@ -1228,8 +1229,8 @@ impl Gate {
         }
         Ok(Accepted {
             nonce: payload.n,
-            expires_at: payload.exp as i64,
-            issued_at: Some(payload.iat as i64),
+            expires_at: payload.exp,
+            issued_at: Some(payload.iat),
         })
     }
 
@@ -1290,8 +1291,8 @@ struct Payload {
     c: String,
     i: String,
     a: String,
-    iat: f64,
-    exp: f64,
+    iat: i64,
+    exp: i64,
     n: String,
 }
 
@@ -1300,16 +1301,36 @@ fn parse_payload(encoded: &str) -> Option<Payload> {
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let object = value.as_object()?;
     let text = |field: &str| object.get(field)?.as_str().map(str::to_owned);
-    // `iat` is checked for shape only, as TypeScript does; the approval summary reports it.
-    let iat = object.get("iat")?.as_f64()?;
+    // Whole epoch milliseconds (`Number.isSafeInteger`), so the approval summary reports the
+    // same times in every language. `iat` is checked for shape only; the summary reports it.
+    let time = |field: &str| whole_ms(object.get(field)?);
     Some(Payload {
         c: text("c")?,
         i: text("i")?,
         a: text("a")?,
-        iat,
-        exp: object.get("exp")?.as_f64()?,
+        iat: time("iat")?,
+        exp: time("exp")?,
         n: text("n")?,
     })
+}
+
+/// `value` as whole milliseconds, when it is a number `Number.isSafeInteger` accepts (`1.0` is
+/// one; `0.5` and anything beyond ±(2^53 − 1) are not).
+fn whole_ms(value: &Value) -> Option<i64> {
+    const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+    let whole = match value.as_i64() {
+        Some(integer) => integer,
+        None => {
+            let float = value.as_f64()?;
+            if float.fract() != 0.0 || float.abs() > MAX_SAFE_INTEGER as f64 {
+                return None;
+            }
+            float as i64
+        }
+    };
+    (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER)
+        .contains(&whole)
+        .then_some(whole)
 }
 
 /// The approval summary of evidence whose single-use key is `key`, for a call to `name` on the

@@ -51,13 +51,16 @@ declared context fields marked `journal: true` (as `context`, below). Auth sessi
 headers, cookies and every other context value are left out.
 
 `contextDigest.hash` is `sha256:` followed by the lowercase hex SHA-256 of the canonical JSON
-(object keys sorted, no whitespace) of:
+(object keys sorted at every depth as JavaScript sorts strings, by UTF-16 code units, no
+whitespace, and numbers as JavaScript's `JSON.stringify` writes them) of:
 
 ```json
 {"actor": <actor or null>, "interface": <string or null>, "keys": [<names>], "traceId": <string or null>}
 ```
 
-`keys` is the sorted list of the names of the other context keys that have a value. Only the
+`keys` is the list of the names of the other context keys that have a value, sorted the same way
+(by UTF-16 code units, so a name with a character beyond U+FFFF sorts before one with a character
+from U+E000 to U+FFFF, unlike in UTF-8 byte or code point order). Only the
 names enter the hash, never the values, so a secret cannot be recovered from the journal even by
 guessing. The engine's own `dispatchId` ([dispatch](./dispatch.md#the-dispatch-id), I4) is not
 one of them: its name never enters `keys` and its value is not recorded, so a call hashes as it

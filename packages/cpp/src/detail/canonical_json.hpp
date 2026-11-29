@@ -15,6 +15,10 @@ namespace afd::detail {
 /// Appends `text` as a JSON string as `JSON.stringify` writes it. `text` must be valid UTF-8.
 void append_json_string(std::string& out, std::string_view text);
 
+/// Whether `a` sorts before `b` as JavaScript's `sort` orders strings: by UTF-16 code units, so a
+/// character beyond U+FFFF (a surrogate pair) sorts before U+E000 to U+FFFF, unlike UTF-8 bytes.
+bool utf16_less(std::string_view a, std::string_view b);
+
 /// `afd::canonical_json`, except that an integer beyond ±(2^53 − 1) is written as the double
 /// JavaScript reads it as (`99999999999999999` is `100000000000000000`) instead of being refused,
 /// so the text is what JavaScript writes after reading `value`. Still fails on a non-finite

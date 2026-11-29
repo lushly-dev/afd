@@ -213,20 +213,38 @@ export function journalActor(actor: unknown): Actor | undefined {
 	};
 }
 
-/** JSON with object keys sorted at every level, so equal values give equal text. */
+/**
+ * JSON with object keys sorted at every level, so equal values give equal text
+ * (`spec/journal.md`, "Context digest"): keys in UTF-16 code-unit order, as `sort` orders
+ * strings, otherwise as `JSON.stringify` writes the value (`toJSON` is honoured, `undefined`
+ * members are dropped, a non-finite number is `null`).
+ *
+ * The text is written member by member, not by stringifying a rebuilt object, which would put
+ * integer-like keys first in numeric order and lose a `__proto__` key.
+ */
 export function canonicalJson(value: unknown): string {
-	return JSON.stringify(sortKeys(value)) ?? 'null';
+	return encodeCanonical(value) ?? 'null';
 }
 
-function sortKeys(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(sortKeys);
-	if (value && typeof value === 'object' && !(value instanceof Date)) {
-		const record = value as Record<string, unknown>;
-		const sorted: Record<string, unknown> = {};
-		for (const key of Object.keys(record).sort()) sorted[key] = sortKeys(record[key]);
-		return sorted;
+function encodeCanonical(raw: unknown): string | undefined {
+	let value = raw;
+	if (value !== null && typeof value === 'object' && 'toJSON' in value) {
+		const toJSON = (value as { toJSON: unknown }).toJSON;
+		if (typeof toJSON === 'function') value = toJSON.call(value);
 	}
-	return value;
+	if (Array.isArray(value)) {
+		return `[${value.map((item) => encodeCanonical(item) ?? 'null').join(',')}]`;
+	}
+	if (value !== null && typeof value === 'object') {
+		const record = value as Record<string, unknown>;
+		const members: string[] = [];
+		for (const key of Object.keys(record).sort()) {
+			const member = encodeCanonical(record[key]);
+			if (member !== undefined) members.push(`${JSON.stringify(key)}:${member}`);
+		}
+		return `{${members.join(',')}}`;
+	}
+	return JSON.stringify(value);
 }
 
 async function sha256Hex(text: string): Promise<string> {

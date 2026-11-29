@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -139,6 +140,18 @@ std::size_t canonical_json_bytes(const Json& value) {
     return wire::serialize(value).size();
 }
 
+/// Makes `value` what TypeScript keeps after its JSON round trip: a non-finite number becomes
+/// `null`, at every depth, so the entry and its context digest hold what they hold in TypeScript.
+void keep_as_javascript(Json& value) {
+    if (value.is_number_float() && !std::isfinite(value.get<double>())) {
+        value = nullptr;
+    } else if (value.is_structured()) {
+        for (auto& item : value) {
+            keep_as_javascript(item);
+        }
+    }
+}
+
 } // namespace
 
 Expected<CompiledContextFields> compile_context_fields(const std::vector<ContextField>& fields) {
@@ -190,7 +203,8 @@ Expected<CompiledContextFields> compile_context_fields(const std::vector<Context
         }
     }
     if (!journaled.empty()) {
-        std::sort(journaled.begin(), journaled.end());
+        // In JavaScript's order, so `contextOmitted` lists names as TypeScript does.
+        std::sort(journaled.begin(), journaled.end(), detail::utf16_less);
         compiled.journaled =
             std::make_shared<const JournaledContextFields>(JournaledContextFields{journaled});
     }
@@ -250,10 +264,13 @@ JournaledContextValues journaled_context_values(const CommandContext& context) {
         if (found == context.extra.end() || found->is_null()) {
             continue;
         }
-        if (canonical_json_bytes(*found) > max_journal_context_bytes) {
+        // Measured as TypeScript keeps it, after a non-finite number becomes `null`.
+        Json value = *found;
+        keep_as_javascript(value);
+        if (canonical_json_bytes(value) > max_journal_context_bytes) {
             omitted.push_back(name);
         } else {
-            kept[name] = *found;
+            kept[name] = std::move(value);
         }
     }
     if (!kept.empty()) {

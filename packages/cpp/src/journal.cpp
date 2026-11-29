@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <utility>
 
+#include "detail/canonical_json.hpp"
 #include "detail/journal_state.hpp"
 #include "detail/json_io.hpp"
 #include "detail/output_budget.hpp"
@@ -377,33 +378,61 @@ JournalContextDigest create_context_digest(const CommandContext& context,
         }
     }
     keys.erase(std::remove_if(keys.begin(), keys.end(), is_recorded), keys.end());
-    std::sort(keys.begin(), keys.end());
+    // Sorted as JavaScript sorts, by UTF-16 code units (spec/journal.md, "Context digest").
+    std::sort(keys.begin(), keys.end(), detail::utf16_less);
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
 
-    // `Json` objects keep their keys sorted, so `serialize` writes canonical JSON.
-    Json canonical = Json::object();
-    canonical["actor"] = context.actor ? Json(*context.actor) : Json(nullptr);
+    // Canonical JSON as TypeScript writes it: keys by UTF-16 code units and numbers as
+    // JavaScript writes them. The object is written member by member, in its (ASCII) key order,
+    // so each value is held to the nesting limit on its own, as when it was read; a value the
+    // encoder refuses (a string that is not valid UTF-8, nesting deeper than 256 levels) is
+    // written as `wire::serialize` writes it.
+    const auto canonical = [](const Json& value) {
+        auto text = detail::canonical_json_as_read(value);
+        return text ? std::move(*text) : wire::serialize(value);
+    };
+    std::string text = "{\"actor\":";
+    text += canonical(context.actor ? Json(*context.actor) : Json(nullptr));
     if (journaled) {
-        canonical["context"] = *journaled;
+        text += ",\"context\":";
+        if (journaled->is_object()) {
+            std::vector<std::string> names;
+            for (auto it = journaled->begin(); it != journaled->end(); ++it) {
+                names.push_back(it.key());
+            }
+            std::sort(names.begin(), names.end(), detail::utf16_less);
+            text += '{';
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                if (i > 0) {
+                    text += ',';
+                }
+                text += canonical(Json(names[i]));
+                text += ':';
+                text += canonical(journaled->at(names[i]));
+            }
+            text += '}';
+        } else {
+            text += canonical(*journaled);
+        }
     }
     if (omitted) {
-        canonical["contextOmitted"] = *omitted;
+        text += ",\"contextOmitted\":" + canonical(Json(*omitted));
     }
     // The call's idempotency key is hashed as a member, never as a name in `keys`
     // (spec/journal.md), so an entry without one hashes as before.
     if (context.idempotency_key) {
-        canonical["idempotencyKey"] = *context.idempotency_key;
+        text += ",\"idempotencyKey\":" + canonical(Json(*context.idempotency_key));
     }
-    canonical["interface"] = surface ? Json(*surface) : Json(nullptr);
-    canonical["keys"] = keys;
+    text += ",\"interface\":" + canonical(surface ? Json(*surface) : Json(nullptr));
+    text += ",\"keys\":" + canonical(Json(keys));
     // Effective output budget (spec/output-budgets.md, B8): only present when the call had one,
     // so entries without a budget hash identically to before.
     if (context.output_budget) {
-        canonical["outputBudget"] = *context.output_budget;
+        text += ",\"outputBudget\":" + canonical(Json(*context.output_budget));
     }
-    canonical["traceId"] = context.trace_id ? Json(*context.trace_id) : Json(nullptr);
-    return {.hash = "sha256:" + detail::sha256_hex(wire::serialize(canonical)),
-            .surface = std::move(surface)};
+    text += ",\"traceId\":" + canonical(context.trace_id ? Json(*context.trace_id) : Json(nullptr));
+    text += '}';
+    return {.hash = "sha256:" + detail::sha256_hex(text), .surface = std::move(surface)};
 }
 
 // --- JSON Lines ---------------------------------------------------------------------------
