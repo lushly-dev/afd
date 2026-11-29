@@ -321,19 +321,51 @@ describe("#2784: the agents tab changes a connected agent's access (9.2, 5.3)", 
 		await dialog.getByRole('button', { name: 'Save access' }).click();
 		await expect.poll(cells).toContain(whole);
 		expect(access()).toEqual({ workspace: true, projects: 'sponsor' });
+		/** The id of the element focus is on, through every open shadow root. */
+		const focusedId = () =>
+			page.evaluate(() => {
+				let element: Element | null = document.activeElement;
+				while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+				return element?.id ?? '';
+			});
+		const agentId = (connected() as { agentId: string }).agentId;
+
+		// Removed by an owner while the dialog is open (the row an owner's removal writes): Save is refused, nothing is
+		// written, the tab reads again (the row has no Change access now), and focus goes to the section's heading.
+		await change.click();
+		await dialog.getByRole('radio', { name: 'Only these projects' }).check();
+		await dialog.getByRole('checkbox', { name: 'Atlas' }).check();
+		const suspend = (state: 'suspended' | 'active') =>
+			host()
+				.db({ writable: true })
+				.prepare('UPDATE loam_connected_agent SET status = ?, suspended = ? WHERE agentId = ?')
+				.run(state, state === 'suspended' ? 'owner' : null, agentId);
+		expect(suspend('suspended').changes).toBe(1);
+		await dialog.getByRole('button', { name: 'Save access' }).click();
+		await expect.poll(() => change.count()).toBe(0);
+		await expect.poll(focusedId).toBe('account-heading');
+		expect(await section.locator('.status').textContent()).toBe(
+			'An owner removed this agent; it stays removed until an owner allows it again. Ask an owner of the workspace to allow it again'
+		);
+		expect(access()).toEqual({ workspace: true, projects: 'sponsor' });
+		expect(suspend('active').changes).toBe(1);
+		await kernelCall(page, 'section-open', { section: 'account', path: 'agents' });
+		await expect.poll(() => change.count()).toBe(1);
 
 		// Disconnected elsewhere while the dialog is open: Save is refused, the tab reads again (the row is gone), and
 		// focus goes to the section's heading rather than to the page.
 		await change.click();
 		await dialog.getByRole('radio', { name: 'Every project you can open' }).check();
 		const gone = (await kernelCall(page, 'account-agent-disconnect', {
-			agent: (connected() as { agentId: string }).agentId,
+			agent: agentId,
 		})) as { success: boolean };
 		expect(gone.success).toBe(true);
 		await dialog.getByRole('button', { name: 'Save access' }).click();
 		await expect.poll(() => change.count()).toBe(0);
-		await expect.poll(async () => (await focused(page)).tag).toBe('h1');
-		expect(await section.locator('.status').textContent()).toMatch(/connected agent/i);
+		await expect.poll(focusedId).toBe('account-heading');
+		expect(await section.locator('.status').textContent()).toBe(
+			'You have no connected agent with this id. List yours with account-agent-list'
+		);
 		expect(await axe(page)).toEqual([]);
 		expect(shell.errors).toEqual([]);
 		expect(shell.violations).toEqual([]);
