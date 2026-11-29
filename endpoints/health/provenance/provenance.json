@@ -364,7 +364,7 @@
     {
       "path": "scripts/package_smoke.py",
       "origin": "authored",
-      "adaptation": "Use POSIX-relative names for portable artifact snapshot comparisons on Windows."
+      "adaptation": "Use POSIX-relative names for portable artifact snapshot comparisons on Windows; export locked runtime dependencies to pylock.toml so isolated consumers install offline from uv's wheel cache and verify the botcore extra's Requires-Dist lines against installed versions (#3251)."
     },
     {
       "path": "scripts/privacy.py",

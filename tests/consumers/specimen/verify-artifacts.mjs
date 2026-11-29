@@ -22,7 +22,12 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { execTool, spawnTool, tarCommand } from '../../../scripts/release/exec-tool.mjs';
-import { assertOverridesApplied, peerIssue, writeConsumer } from '../pnpm.mjs';
+import {
+	assertOverridesApplied,
+	peerIssue,
+	startOfflineRegistry,
+	writeConsumer,
+} from '../pnpm.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const outputIndex = process.argv.indexOf('--output');
@@ -104,6 +109,7 @@ const packedManifest = (name) =>
 		execFileSync(tarCommand(), ['-xzOf', packs[name], 'package/package.json'], { encoding: 'utf8' })
 	);
 
+const registry = await startOfflineRegistry(repository);
 // The other platforms' hosts are not packed here, so their optional dependencies are removed.
 const otherHosts = Object.fromEntries(
 	hostPackages.filter((name) => name !== hostPackage).map((name) => [name, '-'])
@@ -138,7 +144,7 @@ async function install(
 			'--config.auto-install-peers=false',
 			...(optional ? [] : ['--no-optional']),
 		],
-		{ cwd: root, encoding: 'utf8' }
+		{ cwd: root, encoding: 'utf8', env: registry.env() }
 	);
 	const log = `${result.stdout}${result.stderr}`;
 	await writeFile(join(root, 'install.log'), log);
@@ -783,7 +789,7 @@ const receipt = {
 	limitations: [
 		'Local tarballs only; no registry installation or publication authorization',
 		`Only this platform's prebuilt host (${hostSuffix}); the others are checked by specimen.yml's host-packages job`,
-		'Third-party dependencies resolved from the configured registry/store at run time',
+		'Third-party dependencies served offline from the workspace node_modules/.pnpm via a loopback registry',
 		'No hosted CI receipt unless run by specimen.yml',
 		'No visual equivalence, axe, token, event-history or Storybook-removal claim',
 	],
@@ -792,4 +798,5 @@ await writeFile(
 	join(output, 'specimen-artifact-receipt.json'),
 	`${JSON.stringify(receipt, null, 2)}\n`
 );
+await registry.close();
 console.log(`Specimen artifact consumers passed (${checks.length} checks); receipt in ${output}`);

@@ -20,8 +20,8 @@
  *   is compared byte for byte with the upstream binary.
  *
  * Local tarballs only: this is not registry installation evidence. `@lushly-dev/afd-core` is packed
- * from the workspace like the Violet units; third-party packages come from the configured registry
- * or pnpm store.
+ * from the workspace like the Violet units; third-party packages are served offline from the
+ * workspace's installed `node_modules/.pnpm` via a loopback registry.
  *
  * Needs a Node that strips TypeScript types by default (22.18, 23.6 or later; CI uses .nvmrc),
  * because it reads violet-elements' selector source, a .ts file, for the selector parity check.
@@ -41,7 +41,12 @@ import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { execTool, spawnTool, tarCommand } from '../../../scripts/release/exec-tool.mjs';
-import { assertOverridesApplied, peerIssue, writeConsumer } from '../pnpm.mjs';
+import {
+	assertOverridesApplied,
+	peerIssue,
+	startOfflineRegistry,
+	writeConsumer,
+} from '../pnpm.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 // The selector parity check reads violet-elements' TypeScript source, which Node runs only where
@@ -126,6 +131,9 @@ const packedManifest = (name) =>
 const packedFiles = (name) =>
 	execFileSync(tarCommand(), ['-tzf', packs[name]], { encoding: 'utf8' }).trim().split(/\r?\n/);
 
+const registry = await startOfflineRegistry(repository, {
+	tarballs: { [AFD_CORE]: packs[AFD_CORE] },
+});
 async function install(
 	name,
 	dependencies,
@@ -152,7 +160,7 @@ async function install(
 		'--config.auto-install-peers=false',
 		...(optional ? [] : ['--no-optional']),
 	];
-	const result = spawnTool('pnpm', args, { cwd: root, encoding: 'utf8' });
+	const result = spawnTool('pnpm', args, { cwd: root, encoding: 'utf8', env: registry.env() });
 	const log = `${result.stdout}${result.stderr}`;
 	await writeFile(join(root, 'install.log'), log);
 	assert.equal(result.status === 0, expected, `${name} install outcome:\n${log}`);
@@ -955,7 +963,7 @@ const receipt = {
 	baseline: baseline ?? null,
 	limitations: [
 		'Local tarballs only; no registry installation or publication authorization',
-		'@lushly-dev/afd-core packed from the workspace; third-party packages resolved from the configured registry/store at run time',
+		'@lushly-dev/afd-core packed from the workspace; third-party packages served offline from workspace node_modules/.pnpm via a loopback registry',
 		'No hosted CI receipt unless run by violet.yml',
 		'No Postgres or Neon store exercised; SQLite only through violet-mcp --db in the consumer directory',
 	],
@@ -964,4 +972,5 @@ await writeFile(
 	join(output, 'violet-artifact-receipt.json'),
 	`${JSON.stringify(receipt, null, 2)}\n`
 );
+await registry.close();
 console.log(`Violet artifact consumers passed (${checks.length} checks); receipt in ${output}`);

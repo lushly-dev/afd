@@ -25,6 +25,9 @@ import {
 } from './release-version-pr.mjs';
 
 const repository = dirname(dirname(fileURLToPath(import.meta.url)));
+const { packageManager: repoPackageManager } = JSON.parse(
+	readFileSync(join(repository, 'package.json'), 'utf8')
+);
 const changesets = join(repository, 'node_modules/@changesets/cli/bin.js');
 
 const shell = (cwd, command, args) =>
@@ -114,7 +117,11 @@ function fixture(t) {
 	write(root, '.changeset/main.md', '---\n"@fixture/m": patch\n---\n\nMain release\n');
 	write(root, '.changeset/preview.md', '---\n"@fixture/p": patch\n---\n\nPreview release\n');
 	write(root, '.gitignore', 'node_modules/\n');
-	write(root, 'package.json', { name: 'fixture', private: true, packageManager: 'pnpm@12.22.0' });
+	write(root, 'package.json', {
+		name: 'fixture',
+		private: true,
+		packageManager: repoPackageManager,
+	});
 	write(root, 'pnpm-workspace.yaml', 'packages:\n  - packages/*\n');
 
 	shell(root, 'git', ['init', '-b', 'main']);

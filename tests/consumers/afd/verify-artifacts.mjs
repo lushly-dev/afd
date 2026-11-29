@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execTool, spawnTool } from '../../../scripts/release/exec-tool.mjs';
-import { assertOverridesApplied, writeConsumer } from '../pnpm.mjs';
+import { assertOverridesApplied, startOfflineRegistry, writeConsumer } from '../pnpm.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const root = await realpath(await mkdtemp(join(tmpdir(), 'afd-packed-conformance-')));
@@ -147,9 +147,11 @@ async function verifyHttpStreaming(serverScript) {
 	}
 }
 
+let registry;
 try {
 	await mkdir(artifacts, { recursive: true });
 	await mkdir(consumer, { recursive: true });
+	registry = await startOfflineRegistry(repository);
 
 	const sources = ['packages/core', 'packages/server'];
 	const packs = {};
@@ -183,6 +185,7 @@ try {
 	const installed = spawnTool('pnpm', ['install', '--ignore-scripts', '--prefer-offline'], {
 		cwd: consumer,
 		encoding: 'utf8',
+		env: registry.env(),
 	});
 	assert.equal(
 		installed.status,
@@ -322,5 +325,6 @@ await server.start();
 	await verifyHttpStreaming(serverScript);
 	console.log('Packed AFD artifact protocol conformance passed.');
 } finally {
+	await registry?.close();
 	await rm(root, { recursive: true, force: true });
 }

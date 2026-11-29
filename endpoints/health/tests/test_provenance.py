@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "provenance" / "provenance.json"
 # Pinned so a changed claim cannot pass by rehashing the record alone.
-RECORD_SHA256 = "fb94292e88a048f4d04aafa3b5fdd857560290ad33dbefd96713d7f41c3d116c"
+RECORD_SHA256 = "82e824d9b54bc89402a1f79bbf89c042e4fdeb887614f0ebd88fda3b445bedb1"
 SOURCE_REVISION = "35e3cf041f9daff1354c9e8aee05388389397a0d"
 IGNORED = {".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "dist", "build"}
 

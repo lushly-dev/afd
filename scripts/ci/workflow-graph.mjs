@@ -178,6 +178,7 @@ export const WORKFLOW_GRAPH = {
 		groups: ['fastAf', 'pnpmLock', 'pnpmWorkspace', 'playwrightAction'],
 		extra: [
 			'tests/consumers/fast-af/**',
+			'tests/consumers/pnpm.mjs',
 			'scripts/release/exec-tool.mjs',
 			'scripts/codemods/split-define.mjs',
 			// theme:build copies violet-runtime's naming rule; the regenerate-and-diff step checks it.

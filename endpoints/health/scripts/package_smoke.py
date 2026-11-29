@@ -28,6 +28,8 @@ import zipfile
 from pathlib import Path
 
 import jsonschema
+from packaging.requirements import Requirement
+from packaging.version import Version
 from privacy import load_deny_terms, scan_member
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,12 +238,67 @@ asyncio.run(main())
 """
 
 
-def consumer_python(work: Path, name: str, installs: list[str]) -> Path:
+def consumer_python(
+    work: Path,
+    name: str,
+    installs: list[str],
+    *,
+    pylock: Path | None = None,
+    no_deps: bool = False,
+) -> Path:
     environment = work / name
     run(["uv", "venv", "--python", sys.executable, str(environment)], work)
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    run(["uv", "pip", "install", "--python", str(python), *installs], work)
+    if pylock is not None:
+        run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--preview-features",
+                "pylock",
+                "--python",
+                str(python),
+                "-r",
+                str(pylock),
+            ],
+            work,
+        )
+    install_args = ["uv", "pip", "install", "--python", str(python)]
+    if no_deps:
+        install_args.append("--no-deps")
+    else:
+        install_args.append("--no-index")
+    run([*install_args, *installs], work)
+    run(["uv", "pip", "check", "--python", str(python)], work)
     return python
+
+
+def verify_extra_requirements(python: Path, distribution: str, extra: str) -> None:
+    """Verify every `extra == <extra>` Requires-Dist of `distribution` is satisfied."""
+    probe = (
+        "import importlib.metadata as m, json; "
+        f"dist = m.distribution({distribution!r}); "
+        "versions = {d.metadata['Name'].lower().replace('_', '-'): d.version "
+        "for d in m.distributions()}; "
+        "print(json.dumps({'requires': dist.requires or [], 'versions': versions}))"
+    )
+    data = json.loads(run([str(python), "-I", "-c", probe], ROOT).stdout)
+    checked = 0
+    for raw in data["requires"]:
+        req = Requirement(raw)
+        if req.marker is None or not req.marker.evaluate({"extra": extra}):
+            continue
+        if req.marker.evaluate({"extra": ""}):
+            continue
+        target = req.name.lower().replace("_", "-")
+        assert target in data["versions"], f"{distribution}[{extra}] missing {req}"
+        installed = Version(data["versions"][target])
+        assert req.specifier.contains(installed, prereleases=True), (
+            f"{distribution}[{extra}] requires {req}, found {installed}"
+        )
+        checked += 1
+    assert checked > 0, f"{distribution} declares no requirements for extra {extra!r}"
 
 
 def main() -> None:
@@ -383,7 +440,32 @@ def main() -> None:
                     work,
                 )
             platform = [str(path) for path in sorted((work / "platform").glob("*.whl"))]
-            python = consumer_python(work, "botcore-env", [f"{wheel}[botcore]", *platform])
+            pylock = work / "pylock.health.toml"
+            run(
+                [
+                    "uv",
+                    "export",
+                    "--frozen",
+                    "--no-dev",
+                    "--extra",
+                    "botcore",
+                    "--no-emit-project",
+                    "--no-emit-local",
+                    "--format",
+                    "pylock.toml",
+                    "-o",
+                    str(pylock),
+                ],
+                ROOT,
+            )
+            python = consumer_python(
+                work,
+                "botcore-env",
+                [wheel, *platform],
+                pylock=pylock,
+                no_deps=True,
+            )
+            verify_extra_requirements(python, "lushly-health", "botcore")
             botcore_result = json.loads(
                 run([str(python), "-I", "-c", BOTCORE, str(work / "fixtures")], outside).stdout
             )
