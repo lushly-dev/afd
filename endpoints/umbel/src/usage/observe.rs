@@ -385,12 +385,13 @@ impl Watch {
                 if answered.task.is_some() {
                     // A task runs past this request (and may or may not have started by now):
                     // its creation names the command it runs, which AFD made a task only because
-                    // it exists for the caller, and the space the task store records (its input's,
-                    // else the default) when the caller reads it.
+                    // it exists for the caller, and the space the task store admitted it in, as
+                    // the store noted it (its validated input's, else the default); without that
+                    // note, the request's own, else the default, when the caller reads it.
                     command.clone_from(&asked.named);
-                    space = asked
-                        .space
-                        .clone()
+                    space = ran
+                        .flatten()
+                        .or_else(|| asked.space.clone())
                         .or_else(|| Some(config.default_space.as_str().to_owned()))
                         .filter(|space| done.who.reads(config, space));
                 } else if let Some(space_ran) = ran {

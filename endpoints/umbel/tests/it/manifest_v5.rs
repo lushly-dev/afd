@@ -84,7 +84,12 @@ fn refresh(keys: &str) -> String {
 fn pipeline(name: &str, effects: &str, keys: &str, steps: &[&str]) -> String {
     let steps: String = steps
         .iter()
-        .map(|step| format!("[[pipelines.steps]]\ncommand = \"{step}\"\n"))
+        // Each step in the pipeline's own space, as a task pipeline's must (#3011).
+        .map(|step| {
+            format!(
+                "[[pipelines.steps]]\ncommand = \"{step}\"\ninput = {{ space = \"$input.space\" }}\n"
+            )
+        })
         .collect();
     format!(
         "\n[[pipelines]]\nname = \"review-{name}\"\ndescription = \"Run it.\"\neffects = [{effects}]\ninput_schema = {{ type = \"object\" }}\n{keys}\n{steps}"
@@ -606,6 +611,39 @@ fn sealed(body: &str, commands: &'static [&'static str]) -> Result<umbel::Host, 
         + "[plugins.review.grants.records_write]\nallow = [\"main\"]\n";
     let dir = support::workspace(&config);
     seal(dir.path(), |b| b.with_compiled(plugin))
+}
+
+#[test]
+fn at_seal_a_task_pipeline_runs_every_step_in_its_own_space() {
+    // #3011: a task records one space, so each step passes `space` on as `$input.space` and none
+    // names `spaces`.
+    let with_step = |input: &str| {
+        format!(
+            "{}\n[[pipelines]]\nname = \"review-all\"\ndescription = \"Run it.\"\neffects = [\"store-write\"]\ninput_schema = {{ type = \"object\" }}\ntask = \"optional\"\nexpose = {{ mcp = true, agent = false, cli = false }}\n[[pipelines.steps]]\ncommand = \"review-refresh\"\n{input}",
+            refresh("task = \"optional\"")
+        )
+    };
+    for input in [
+        "",
+        "input = { space = \"main\" }\n",
+        "input = { space = \"$input.space\", spaces = [\"main\"] }\n",
+    ] {
+        let error = sealed(&with_step(input), &["review-refresh"])
+            .err()
+            .unwrap();
+        assert_eq!(error.code(), "PLUGIN_MANIFEST_INVALID", "{input}: {error}");
+        assert!(
+            error.message().contains("pipelines[0].task"),
+            "{input}: {error}"
+        );
+        assert!(error.message().contains("$input.space"), "{input}: {error}");
+    }
+    let host = sealed(
+        &with_step("input = { space = \"$input.space\" }\n"),
+        &["review-refresh"],
+    )
+    .unwrap();
+    assert!(host.registry().get("review-all").is_some());
 }
 
 #[test]

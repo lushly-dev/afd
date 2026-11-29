@@ -172,6 +172,12 @@ fn jobs(builder: HostBuilder, gate: &Arc<Gate>) -> HostBuilder {
             schema(),
         )
         .register_with_schema(job("job-echo", Echo, TaskSupport::Optional), schema())
+        // An open schema that declares no space: the command runs in the default space whatever
+        // its input carries (5.4's placement).
+        .register_with_schema(
+            job("job-open", Echo, TaskSupport::Optional),
+            json!({ "type": "object" }),
+        )
         .register_with_schema(job("job-must", Echo, TaskSupport::Required), schema())
         .register_with_schema(
             job("job-hang", Hang(Arc::clone(gate)), TaskSupport::Optional),
@@ -291,8 +297,71 @@ impl Plugin for Tasker {
     }
 }
 
+const PIPER: &str = r#"manifest_version = 5
+protocol = 1
+
+[plugin]
+id = "piper"
+title = "Piper"
+version = "0.1.0"
+description = "Task pipelines whose steps would run elsewhere but for the pipeline's own space."
+kind = "compiled"
+domains = ["piper"]
+
+[[commands]]
+name = "piper-defaulted"
+description = "Answer; its schema defaults its space to bo's."
+effects = ["plugin-state"]
+input_schema = { type = "object", properties = { space = { type = "string", default = "private" } }, additionalProperties = false }
+task = "optional"
+
+[[commands]]
+name = "piper-spaceless"
+description = "Answer; it takes no space."
+effects = ["plugin-state"]
+input_schema = { type = "object" }
+task = "optional"
+
+[[pipelines]]
+name = "piper-pinned"
+description = "Run the defaulted step in the pipeline's space."
+effects = ["plugin-state"]
+task = "optional"
+input_schema = { type = "object", properties = { space = { type = "string" } }, additionalProperties = false }
+steps = [{ command = "piper-defaulted", input = { space = "$input.space" } }]
+
+[[pipelines]]
+name = "piper-open"
+description = "Run the defaulted step; its own schema declares no space."
+effects = ["plugin-state"]
+task = "optional"
+input_schema = { type = "object" }
+steps = [{ command = "piper-defaulted", input = { space = "$input.space" } }]
+
+[[pipelines]]
+name = "piper-loose"
+description = "Run a step that takes no space."
+effects = ["plugin-state"]
+task = "optional"
+input_schema = { type = "object", properties = { space = { type = "string" } }, additionalProperties = false }
+steps = [{ command = "piper-spaceless", input = { space = "$input.space" } }]
+"#;
+
+/// The `piper` plugin: two commands, and the task pipelines over them.
+struct Piper;
+
+impl Plugin for Piper {
+    fn manifest(&self) -> &'static str {
+        PIPER
+    }
+
+    fn handle(&self, _name: &str, input: Value, _cx: &mut Cx) -> Outcome {
+        umbel_sdk::success(json!({ "ran": true, "space": input["space"] }))
+    }
+}
+
 /// The plugin table every tasker workspace enables it with.
-const TASKER_PLUGINS: &str = "[plugins]\nenabled = [\"tasker\"]\n\n[plugins.tasker.grants.index_write]\nallow = [\"main\"]\n";
+const TASKER_PLUGINS: &str = "[plugins]\nenabled = [\"tasker\", \"piper\"]\n\n[plugins.tasker.grants.index_write]\nallow = [\"main\"]\n";
 
 // ─── Two processes on one oauth workspace ────────────────────────────────────────────────────
 
@@ -325,6 +394,7 @@ fn host_on(dir: &std::path::Path, ca_pem: &str, clock: &ManualClock, gate: &Arc<
     .register(support::oauth::whoami())
     .register(support::oauth::touch())
     .with_compiled(umbel::plugins::sdk(Tasker))
+    .with_compiled(umbel::plugins::sdk(Piper))
     .seal()
     .unwrap()
 }
@@ -569,7 +639,7 @@ fn stored(dir: &std::path::Path, id: &str) -> (String, Option<i64>) {
     .unwrap();
     connection
         .query_row(
-            "SELECT status, lease_until_ms FROM tasks WHERE id = ?1",
+            "SELECT status, lease_until_ms FROM tasks2 WHERE id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -686,6 +756,153 @@ async fn a_task_created_on_one_process_is_its_owner_s_alone_on_every_process() {
     }
 }
 
+/// #3011: the task's recorded space is re-checked against its owner as each `tasks/*` request
+/// arrives. A refreshed token of the same owner that no longer reads it finds the task unknown on
+/// every method and process, byte for byte, working or finished, so it cannot cancel it either;
+/// one that kept the space reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_is_unknown_to_its_owner_once_its_space_is_not_readable() {
+    let world = World::start().await;
+    let ada = bearer(&world.token("ada", "app"));
+    let narrowed = bearer(
+        &world
+            .builder("ada", "app")
+            .scopes(["umbel:read:main", "umbel:write:main"])
+            .sign(),
+    );
+    let kept = bearer(
+        &world
+            .builder("ada", "app")
+            .scopes(["umbel:read:alpha", "umbel:write:alpha"])
+            .sign(),
+    );
+    let in_alpha = json!({ "space": "alpha" });
+    // Working: unknown, and its cancel reaches nothing.
+    let waiting = id_of(&call(&world.a.client, &ada, "job-wait", in_alpha.clone(), true).await);
+    eventually(|| world.gate.started.load(Ordering::SeqCst) == 1).await;
+    for process in [&world.a, &world.b] {
+        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+            let reply = task_rpc(&process.client, method, &waiting, &narrowed).await;
+            assert_unknown(&reply, method);
+        }
+    }
+    let body = get(&world.b.client, &waiting, &ada).await;
+    assert_eq!(body["result"]["status"], json!("working"), "{body}");
+    assert_eq!(world.gate.stopped.load(Ordering::SeqCst), 0);
+    world.gate.release.store(true, Ordering::SeqCst);
+    settled(&world.b.client, &waiting, &ada).await;
+    // Finished: unknown; its result is the owner's with the space.
+    let id = id_of(&call(&world.a.client, &ada, "job-echo", in_alpha, true).await);
+    let done = task_result(&settled(&world.b.client, &id, &ada).await);
+    assert_eq!(done["data"]["space"], json!("alpha"), "{done}");
+    for process in [&world.a, &world.b] {
+        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+            let reply = task_rpc(&process.client, method, &id, &narrowed).await;
+            assert_unknown(&reply, method);
+        }
+        let body = get(&process.client, &id, &kept).await;
+        assert_eq!(
+            task_result(&body)["data"]["space"],
+            json!("alpha"),
+            "{body}"
+        );
+    }
+    // A task in a space the narrowed token still reads is its owner's as before.
+    let main = id_of(&call(&world.a.client, &ada, "job-echo", json!({}), true).await);
+    settled(&world.a.client, &main, &ada).await;
+    let body = get(&world.b.client, &main, &narrowed).await;
+    assert_eq!(task_result(&body)["success"], json!(true), "{body}");
+}
+
+/// #3011: a task pipeline runs every step in the one space its task records, its input's or the
+/// default. A step whose own schema defaults its space elsewhere is pinned to the pipeline's, and
+/// a step that takes no space, so cannot say it ran there, stops the pipeline: its result would be
+/// read by whoever reads the task's space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_pipeline_runs_every_step_in_its_task_s_space() {
+    let world = World::start().await;
+    let ada = bearer(&world.token("ada", "app"));
+    // No space: the default, `main`, though the step's own default is bo's `private`.
+    let id = id_of(&call(&world.a.client, &ada, "piper-pinned", json!({}), true).await);
+    let done = task_result(&settled(&world.a.client, &id, &ada).await);
+    assert_eq!(done["success"], json!(true), "{done}");
+    // A pipeline whose own schema declares no space runs in the default space, as its task records
+    // it, whatever its input carries: its step is handed `main`, never the input's `alpha`.
+    let id = id_of(
+        &call(
+            &world.a.client,
+            &ada,
+            "piper-open",
+            json!({ "space": "alpha" }),
+            true,
+        )
+        .await,
+    );
+    let open = task_result(&settled(&world.a.client, &id, &ada).await);
+    assert_eq!(open["success"], json!(true), "{open}");
+    assert_eq!(
+        open["data"]["steps"][0]["data"]["space"],
+        json!("main"),
+        "{open}"
+    );
+    // A step that takes no space, in a space the pipeline names: stopped, keeping nothing. Its
+    // closed schema refuses the space it is handed; a step whose result says it ran elsewhere, or
+    // nowhere, is stopped after it runs, and either way the task keeps no result.
+    let id = id_of(
+        &call(
+            &world.a.client,
+            &ada,
+            "piper-loose",
+            json!({ "space": "alpha" }),
+            true,
+        )
+        .await,
+    );
+    let stopped = task_result(&settled(&world.a.client, &id, &ada).await);
+    assert_eq!(stopped["success"], json!(false), "{stopped}");
+    assert!(stopped["data"].is_null(), "{stopped}");
+}
+
+/// #3011: a task records the space its command runs in by its placement. A command that declares
+/// no space runs in the default space, whatever its input carries, so a `space` its open schema
+/// lets through neither refuses the task nor hides it from an owner who reads the default space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_of_a_command_that_declares_no_space_records_the_default() {
+    let world = World::start().await;
+    let ada = bearer(&world.token("ada", "app"));
+    let id = id_of(
+        &call(
+            &world.a.client,
+            &ada,
+            "job-open",
+            json!({ "space": "private" }),
+            true,
+        )
+        .await,
+    );
+    let done = task_result(&settled(&world.a.client, &id, &ada).await);
+    assert_eq!(done["success"], json!(true), "{done}");
+    let main_only = bearer(
+        &world
+            .builder("ada", "app")
+            .scopes(["umbel:read:main", "umbel:write:main"])
+            .sign(),
+    );
+    let body = get(&world.b.client, &id, &main_only).await;
+    assert_eq!(body["result"]["taskId"], json!(id), "{body}");
+    let connection = rusqlite::Connection::open_with_flags(
+        world.dir.path().join("state/shared/tasks.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let space: String = connection
+        .query_row("SELECT space FROM tasks2 WHERE id = ?1", [&id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(space, "main");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_from_another_process_reaches_the_process_running_the_task() {
     let world = World::start().await;
@@ -796,9 +1013,6 @@ async fn a_task_s_result_is_the_inline_call_s_and_reveals_no_more() {
         json!({ "space": "alpha" }),
         json!({}),
         json!({ "fail": true }),
-        // bo's space and a space nobody declared: section 5.4's one answer, as a task too.
-        json!({ "space": "private" }),
-        json!({ "space": "nowhere" }),
     ] {
         let reply = call(client, &ada, "job-echo", input.clone(), true).await;
         let task = created(&reply);
@@ -845,20 +1059,37 @@ async fn a_task_s_result_is_the_inline_call_s_and_reveals_no_more() {
         }
         assert_eq!(comparable(from_task), comparable(from_inline), "{input}");
     }
-    // The two unreadable spaces' answers are one, byte for byte.
+    // bo's space and a space nobody declared: no task at all (#3011), but the inline call's answer,
+    // section 5.4's one answer, the same byte for byte for both.
     let mut answers = Vec::new();
-    for space in ["private", "nowhere"] {
-        let id = id_of(&call(client, &ada, "job-echo", json!({ "space": space }), true).await);
-        let body = settled(client, &id, &ada).await;
-        let result = comparable(task_result(&body));
+    for space in ["private", "nowhere", "Not A Space!"] {
+        let input = json!({ "space": space });
+        let as_task = call(client, &ada, "job-echo", input.clone(), true).await;
+        let inline_reply = call(client, &ada, "job-echo", input, false).await;
+        assert_eq!(as_task.status, 200, "{}", as_task.text);
+        assert_ne!(
+            as_task.json()["result"]["resultType"],
+            json!("task"),
+            "{}",
+            as_task.text
+        );
+        assert_eq!(
+            as_task.json()["result"],
+            inline_reply.json()["result"],
+            "{space}"
+        );
+        let result = inline(&as_task);
         assert_eq!(
             result["error"]["code"],
             json!("SPACE_NOT_READABLE"),
             "{result}"
         );
-        answers.push(result.to_string());
+        answers.push(comparable(result).to_string());
     }
-    assert_eq!(answers[0], answers[1]);
+    assert!(
+        answers.iter().all(|answer| answer == &answers[0]),
+        "{answers:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1143,7 +1374,7 @@ async fn a_task_another_process_finds_lost_stops_where_it_runs_and_gets_no_more_
         connection.busy_timeout(Duration::from_secs(5)).unwrap();
         connection
             .execute(
-                "UPDATE tasks SET lease_process = 'p-elsewhere', lease_until_ms = 0 WHERE id = ?1",
+                "UPDATE tasks2 SET lease_process = 'p-elsewhere', lease_until_ms = 0 WHERE id = ?1",
                 [&id],
             )
             .unwrap();

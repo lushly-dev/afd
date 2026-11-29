@@ -77,6 +77,19 @@ fn job_echo() -> (CommandDefinition, Value) {
     )
 }
 
+/// `job-alpha`: `job-echo` whose schema defaults its space to `alpha`, not the workspace's.
+fn job_alpha() -> (CommandDefinition, Value) {
+    let (_, mut schema) = job_echo();
+    schema["properties"]["space"]["default"] = json!("alpha");
+    (
+        CommandDefinition::new("job-alpha", "A test job.", vec![], Echo)
+            .with_expose(exposed())
+            .as_mutation()
+            .with_task(TaskSupport::Optional),
+        schema,
+    )
+}
+
 /// `fixture-usage`: the usage slot id the context hook gave the call.
 fn usage_key() -> CommandDefinition {
     support::fixture("fixture-usage", |_, context| {
@@ -145,9 +158,11 @@ fn host_on(
 ) -> Host {
     support::oauth::host_with(dir, kit, Some(clock), None, |builder| {
         let (echo, schema) = job_echo();
+        let (alpha, alpha_schema) = job_alpha();
         configure(
             builder
                 .register_with_schema(echo, schema)
+                .register_with_schema(alpha, alpha_schema)
                 .register(usage_key())
                 .with_compiled(umbel::plugins::sdk(Probe)),
         )
@@ -728,13 +743,12 @@ async fn every_metered_method_and_outcome_is_one_record_of_its_fields_alone() {
     // A failed poll keeps no id: neither another's task nor text the caller chose.
     let _ = unknown;
 
-    // A task in a space ada may not read is created all the same (step 8: creation never depends
-    // on the space), and its record names no space.
+    // A call asking for a task in a space ada may not read gets no task (#3011): the task store
+    // refuses it with the access check's own answer, given inline. Its record names no space and
+    // no task, and no command either: the command neither ran nor became a task, the two ways a
+    // record learns that it exists for the caller.
     let reply = afd_call(a, &ada, "job-echo", json!({ "space": "private" }), true).await;
-    let hidden_task = reply.json()["result"]["taskId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    assert!(reply.json()["result"]["taskId"].is_null(), "{}", reply.text);
     let record = next(&settle(dir, 18).await);
     assert_eq!(
         shape(&record),
@@ -742,10 +756,10 @@ async fn every_metered_method_and_outcome_is_one_record_of_its_fields_alone() {
             ADA,
             "tools/call",
             json!("afd-call"),
-            json!("job-echo"),
             Value::Null,
-            "ok",
-            json!(hidden_task)
+            Value::Null,
+            "SPACE_NOT_READABLE",
+            Value::Null
         )
     );
     // A task created without a space runs in the default space, which ada reads: its record
@@ -758,6 +772,16 @@ async fn every_metered_method_and_outcome_is_one_record_of_its_fields_alone() {
     let record = next(&settle(dir, 19).await);
     assert_eq!(record["space"], "main", "{record}");
     assert_eq!(record["task"], json!(default_task));
+    // A command whose schema defaults its space elsewhere: the space the task store admitted it
+    // in, as AFD validated the input, not the workspace's default guessed from the request.
+    let reply = afd_call(a, &ada, "job-alpha", json!({}), true).await;
+    let alpha_task = reply.json()["result"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let record = next(&settle(dir, 20).await);
+    assert_eq!(record["space"], "alpha", "{record}");
+    assert_eq!(record["task"], json!(alpha_task));
 
     // A body that names a member twice is metered by its method and names nothing: which of the
     // two the server took is its own parser's choice.
@@ -782,7 +806,7 @@ async fn every_metered_method_and_outcome_is_one_record_of_its_fields_alone() {
         ))
         .await;
     assert!(reply.status == 200 || reply.status >= 400, "{}", reply.text);
-    let record = next(&settle(dir, 20).await);
+    let record = next(&settle(dir, 21).await);
     assert_eq!(
         (
             &record["method"],

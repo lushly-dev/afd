@@ -504,7 +504,7 @@ fn oauth_router(
         max_body_bytes: max_body_bytes(workspace),
     };
     // Tasks in the shared store (section 12.2), so any process behind the URL answers for them.
-    let authorized = crate::shared::tasks::serve(server.clone(), workspace, clock)?
+    let authorized = crate::shared::tasks::serve(server.clone(), workspace, policy, clock)?
         .with_authorization(authorization);
     let bearer = authorized
         .bearer_layer()

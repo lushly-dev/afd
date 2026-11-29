@@ -44,6 +44,45 @@ fn context(subject: &str, client: &str, exp: i64) -> CommandContext {
     context
 }
 
+/// As [`context`], for an hour, its token granting `scopes`, as the auth hook records them.
+fn scoped(subject: &str, client: &str, scopes: &[&str]) -> CommandContext {
+    let mut context = context(subject, client, NOW / 1000 + 3_600);
+    let mut principal = Principal::from_context(&context).unwrap();
+    principal.scopes = Some(scopes.iter().map(|scope| (*scope).to_owned()).collect());
+    principal.apply(&mut context);
+    context
+}
+
+/// `alpha` is ada's, `private` is bo's; `main`, the default, is anyone's.
+const SPACES: &str = r#"
+config_version = 5
+default_space = "main"
+[principal]
+local_id = "corp/ada"
+[http]
+public_url = "https://umbel.example.com/mcp"
+allowed_hosts = ["umbel.example.com"]
+[auth]
+mode = "oauth"
+[auth.namespaces.corp]
+[auth.issuers.as]
+issuer = "https://as.example.com"
+namespace = "corp"
+[spaces.main]
+[spaces.alpha]
+readers = ["human:corp/ada"]
+[spaces.private]
+readers = ["human:corp/bo"]
+"#;
+
+fn spaces() -> Arc<crate::Config> {
+    Arc::new(
+        crate::workspace::ConfigFile::parse(SPACES)
+            .and_then(|file| file.into_config(std::path::Path::new("/w")))
+            .expect("a valid configuration"),
+    )
+}
+
 fn owner(context: &CommandContext) -> TaskOwner {
     TaskOwner::from_binding(
         afd::principal_binding(context.actor.as_ref(), context.credentials.as_deref()).unwrap(),
@@ -63,14 +102,21 @@ impl Fixture {
         }
     }
 
-    /// A store, as one process opens it.
+    /// A store, as one process opens it, checking no space.
     fn store(&self) -> SqliteTasks {
+        self.store_with(None)
+    }
+
+    /// A store, as one process opens it, re-checking each `tasks/*` caller against `readers`.
+    fn store_with(&self, readers: Option<Arc<crate::Config>>) -> SqliteTasks {
         SqliteTasks::new(
             &self.dir.path().join("shared").join("tasks.sqlite3"),
             1_000,
             vec![7; 32],
             Arc::new(self.clock.clone()),
             "main".into(),
+            readers,
+            None,
         )
         .unwrap()
     }
@@ -87,8 +133,20 @@ async fn create(
     ttl: u64,
     mutation: bool,
 ) -> Result<String, TaskStoreError> {
+    create_at(store, context, input, ttl, mutation, NOW).await
+}
+
+/// As [`create`], at `at`.
+async fn create_at(
+    store: &SqliteTasks,
+    context: &CommandContext,
+    input: Value,
+    ttl: u64,
+    mutation: bool,
+    at: i64,
+) -> Result<String, TaskStoreError> {
     let id = new_id();
-    let record = TaskRecord::new(id.clone(), owner(context), "job-run", NOW, ttl, 1_000);
+    let record = TaskRecord::new(id.clone(), owner(context), "job-run", at, ttl, 1_000);
     let command = command(mutation);
     store
         .create_for(record, TaskCall::new(&command, &input, context))
@@ -258,6 +316,422 @@ async fn an_owner_holds_at_most_its_limit_and_a_finished_task_makes_room() {
 }
 
 #[tokio::test]
+async fn a_dead_process_s_tasks_hold_no_slot_once_their_lease_ran_out() {
+    let fixture = Fixture::new();
+    let dead = fixture.store();
+    let ada = context("ada", "app", NOW / 1000 + 7_200);
+    let mut ids = Vec::new();
+    for _ in 0..MAX_TASKS_PER_OWNER {
+        ids.push(create(&dead, &ada, json!({}), TTL, true).await.unwrap());
+    }
+    // Within their lease the dead process's tasks are live, and refuse another.
+    let live = fixture.store();
+    fixture.clock.advance(LEASE_MS - 1);
+    assert_eq!(
+        create_at(&live, &ada, json!({}), TTL, true, fixture.clock_now())
+            .await
+            .unwrap_err(),
+        TaskStoreError::OwnerLimit {
+            limit: MAX_TASKS_PER_OWNER as usize
+        }
+    );
+    // Once it ran out, a new task finishes them as lost and takes the oldest one's slot, without
+    // anyone having polled them.
+    fixture.clock.advance(1);
+    create_at(&live, &ada, json!({}), TTL, true, fixture.clock_now())
+        .await
+        .unwrap();
+    let mut gone = 0;
+    for id in &ids {
+        match live.get(id, &owner(&ada)).await.unwrap() {
+            None => gone += 1,
+            Some(record) => {
+                assert_eq!(record.status, TaskState::Completed);
+                assert_eq!(
+                    record.result.unwrap()["structuredContent"]["error"]["code"],
+                    json!(TASK_LOST)
+                );
+            }
+        }
+    }
+    assert_eq!(gone, 1);
+}
+
+/// Run `sql` on `store`'s connection.
+fn sql(store: &SqliteTasks, sql: &'static str, args: Vec<String>) {
+    store
+        .0
+        .with(move |connection| {
+            connection
+                .execute(sql, rusqlite::params_from_iter(args))
+                .map(|_| ())
+                .map_err(|error| sql_error(&error))
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_caller_who_may_no_longer_read_a_task_s_space_finds_nothing() {
+    let fixture = Fixture::new();
+    let store = fixture.store_with(Some(spaces()));
+    let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
+    let in_alpha = || json!({ "space": "alpha" });
+    let working = create(&store, &full, in_alpha(), TTL, true).await.unwrap();
+    let done = create(&store, &full, in_alpha(), TTL, true).await.unwrap();
+    let main = create(&store, &full, json!({}), TTL, true).await.unwrap();
+    let failed = create(&store, &full, in_alpha(), TTL, true).await.unwrap();
+    let refused = create(&store, &full, in_alpha(), TTL, true).await.unwrap();
+    let older = create(&store, &full, in_alpha(), TTL, true).await.unwrap();
+    let cancelled = create(&store, &full, in_alpha(), TTL, true).await.unwrap();
+    let refusal = || afd::server::failure_result(crate::access::space_unavailable()).unwrap();
+    let canary = "canary-own-words";
+    for (id, result) in [
+        (&done, completed(json!({ "documents": ["doc-1"] }))),
+        (&main, completed(json!(1))),
+        (
+            &failed,
+            afd::server::failure_result(CommandError::new("COLLECTION_NOT_FOUND", canary)).unwrap(),
+        ),
+        (&refused, refusal()),
+        (&older, completed(json!(0))),
+    ] {
+        store
+            .update(
+                id,
+                &owner(&full),
+                TaskChange::Completed {
+                    result,
+                    at: NOW,
+                    ttl_ms: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    store
+        .update(
+            &cancelled,
+            &owner(&full),
+            TaskChange::Cancelled {
+                at: NOW,
+                ttl_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    // A row written before #3010 kept a failure in the command's own words.
+    let raw = afd::server::failure_result(
+        CommandError::new("SPACE_NOT_READABLE", canary).with_suggestion(canary),
+    )
+    .unwrap();
+    sql(
+        &store,
+        "UPDATE tasks2 SET result = ?1 WHERE id = ?2",
+        vec![Value::Object(raw).to_string(), older.clone()],
+    );
+    let narrowed = scoped("ada", "app", &["umbel:read:main", "umbel:write:main"]);
+    // A refreshed token is the same owner: only the space tells them apart.
+    assert_eq!(owner(&full), owner(&narrowed));
+    let seen = |store: SqliteTasks, id: String, caller: CommandContext| async move {
+        store.get_for(&id, &owner(&caller), &caller).await.unwrap()
+    };
+    // Whatever state a task of alpha is in, the narrowed token finds nothing, and so can neither
+    // read nor cancel it; its owner with the space finds each.
+    for id in [&working, &done, &failed, &refused, &older, &cancelled] {
+        assert!(
+            seen(store.clone(), id.clone(), narrowed.clone())
+                .await
+                .is_none(),
+            "{id}"
+        );
+        assert!(
+            seen(store.clone(), id.clone(), full.clone())
+                .await
+                .is_some(),
+            "{id}"
+        );
+    }
+    assert!(
+        seen(store.clone(), main.clone(), narrowed.clone())
+            .await
+            .is_some()
+    );
+    // A refresh that keeps the space reads the task again.
+    let kept = scoped("ada", "app", &["umbel:read:alpha"]);
+    let again = seen(store.clone(), done.clone(), kept).await.unwrap();
+    assert_eq!(
+        again.result.unwrap()["structuredContent"]["data"],
+        json!({ "documents": ["doc-1"] })
+    );
+    // Another owner finds nothing, whatever it may read.
+    let bo = scoped("bo", "app", &["umbel:read", "umbel:write"]);
+    assert!(seen(store.clone(), done.clone(), bo).await.is_none());
+    // The runner's own reads check no space, and a store given no configuration checks none.
+    assert!(store.get(&done, &owner(&narrowed)).await.unwrap().is_some());
+    assert!(seen(fixture.store(), done, narrowed).await.is_some());
+}
+
+#[tokio::test]
+async fn a_task_in_a_space_its_caller_cannot_read_is_refused_before_it_exists() {
+    let fixture = Fixture::new();
+    let store = fixture.store_with(Some(spaces()));
+    let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
+    let narrowed = scoped("ada", "app", &["umbel:read:main", "umbel:write:main"]);
+    // bo's space, a space nobody declared, and one the narrowed token no longer reads: the
+    // access check's own answer, section 5.4's one answer, and no row.
+    for (caller, space) in [
+        (&full, "private"),
+        (&full, "nowhere"),
+        (&full, "Not A Space!"),
+        (&narrowed, "alpha"),
+    ] {
+        let error = create(&store, caller, json!({ "space": space }), TTL, true)
+            .await
+            .unwrap_err();
+        let TaskStoreError::Refused(error) = error else {
+            panic!("{space}: {error:?}");
+        };
+        assert_eq!(
+            serde_json::to_value(&*error).unwrap(),
+            serde_json::to_value(crate::access::space_unavailable()).unwrap(),
+            "{space}"
+        );
+    }
+    // Several spaces: a task records one, so none.
+    let error = create(
+        &store,
+        &full,
+        json!({ "spaces": ["main", "alpha"] }),
+        TTL,
+        true,
+    )
+    .await
+    .unwrap_err();
+    let TaskStoreError::Refused(error) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(error.code, TASK_SPACES_UNSUPPORTED);
+    assert_eq!(error.retryable, Some(false));
+    let rows: i64 = store
+        .0
+        .with(|connection| {
+            connection
+                .query_row("SELECT COUNT(*) FROM tasks2", [], |row| row.get(0))
+                .map_err(|error| sql_error(&error))
+        })
+        .unwrap();
+    assert_eq!(rows, 0);
+    // A space it reads is a task as before; a store given no configuration checks none.
+    create(&store, &full, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    create(
+        &fixture.store(),
+        &full,
+        json!({ "space": "private" }),
+        TTL,
+        true,
+    )
+    .await
+    .unwrap();
+}
+
+/// The schema version 1 host's own open, as it ran it.
+const V1_OPEN: &str = "BEGIN IMMEDIATE;
+     CREATE TABLE IF NOT EXISTS tasks (
+         id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL, owner_json TEXT NOT NULL,
+         command TEXT NOT NULL, space TEXT NOT NULL, mutation INTEGER NOT NULL,
+         status TEXT NOT NULL, status_message TEXT, created_ms INTEGER NOT NULL,
+         updated_ms INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+         content_until_ms INTEGER NOT NULL, poll_ms INTEGER NOT NULL,
+         cancel_requested INTEGER NOT NULL DEFAULT 0, lease_process TEXT,
+         lease_until_ms INTEGER, result TEXT, error TEXT
+     ) WITHOUT ROWID;
+     CREATE INDEX IF NOT EXISTS tasks_owner ON tasks (owner_key);
+     CREATE INDEX IF NOT EXISTS tasks_expires ON tasks (expires_ms);
+     COMMIT;";
+
+#[tokio::test]
+async fn a_version_1_store_s_tasks_are_dropped_when_it_is_opened() {
+    // Version 1 recorded a space from the input as sent, which a schema's default could change
+    // before the command ran: none of its rows is trusted with a reader. Its table is dropped,
+    // so a version 1 process still holding a connection finds nothing to read or write.
+    let fixture = Fixture::new();
+    let path = fixture.dir.path().join("shared").join("tasks.sqlite3");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL,
+             space TEXT NOT NULL, result TEXT) WITHOUT ROWID;
+         INSERT INTO tasks VALUES ('old-task', 'k', 'main', '{\"canary\":\"old-result\"}');
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
+    let store = fixture.store_with(Some(spaces()));
+    let kept = create(&store, &full, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    let (version, old_table): (i64, i64) = store
+        .0
+        .with(|connection| {
+            let version = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| sql_error(&error))?;
+            let old_table = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'tasks' AND type = 'table'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| sql_error(&error))?;
+            Ok((version, old_table))
+        })
+        .unwrap();
+    assert_eq!((version, old_table), (SCHEMA_VERSION, 0));
+    // The version 1 connection, held across the migration, reads no task and records none.
+    let seen: i64 = old
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(seen, 0);
+    assert!(
+        old.execute(
+            "INSERT INTO tasks (id, owner_key, space) VALUES ('late', 'k', 'main')",
+            []
+        )
+        .is_err()
+    );
+    drop(old);
+    // A version 1 host opening the store afresh cannot make its table again: its open fails,
+    // and the name stays a view.
+    let fresh = rusqlite::Connection::open(&path).unwrap();
+    assert!(fresh.execute_batch(V1_OPEN).is_err());
+    let _ = fresh.execute_batch("ROLLBACK");
+    let kind: String = fresh
+        .query_row(
+            "SELECT type FROM sqlite_master WHERE name = 'tasks'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind, "view");
+    drop(fresh);
+    // The new task is kept across opens; a store of a later version than this host reads is
+    // refused.
+    let reopened = fixture.store_with(Some(spaces()));
+    assert!(reopened.get(&kept, &owner(&full)).await.unwrap().is_some());
+    sql(&store, "PRAGMA user_version = 99", vec![]);
+    let later = fixture.store_with(Some(spaces()));
+    assert!(later.get(&kept, &owner(&full)).await.is_err());
+}
+
+#[tokio::test]
+async fn a_migrated_store_a_late_version_1_open_marked_again_is_restored_with_its_tasks() {
+    // A version 1 host that read version 0 before this host migrated can still set version 1
+    // after it, over `tasks2` and the view. The next open finds the view, restores version 2
+    // and keeps the tasks.
+    let fixture = Fixture::new();
+    let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
+    let store = fixture.store_with(Some(spaces()));
+    let id = create(&store, &full, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    sql(&store, "PRAGMA user_version = 1", vec![]);
+    drop(store);
+    let store = fixture.store_with(Some(spaces()));
+    assert!(store.get(&id, &owner(&full)).await.unwrap().is_some());
+    let version: i64 = store
+        .0
+        .with(|connection| {
+            connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| sql_error(&error))
+        })
+        .unwrap();
+    assert_eq!(version, SCHEMA_VERSION);
+}
+
+#[tokio::test]
+async fn a_task_hidden_from_its_caller_is_never_decoded_for_them() {
+    // Visibility is decided on the row's space alone, before its result is decoded: a result too
+    // deep for the reader is an error for its owner, and for a caller it is hidden from the one
+    // answer an unknown id gets.
+    let fixture = Fixture::new();
+    let store = fixture.store_with(Some(spaces()));
+    let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
+    let narrowed = scoped("ada", "app", &["umbel:read:main", "umbel:write:main"]);
+    let id = create(&store, &full, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    let deep = format!(
+        "{{\"structuredContent\":{}0{}}}",
+        "[".repeat(300),
+        "]".repeat(300)
+    );
+    sql(
+        &store,
+        "UPDATE tasks2 SET status = 'completed', result = ?1 WHERE id = ?2",
+        vec![deep, id.clone()],
+    );
+    assert!(
+        store
+            .get_for(&id, &owner(&narrowed), &narrowed)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.get_for(&id, &owner(&full), &full).await.is_err());
+}
+
+#[tokio::test]
+async fn a_task_hidden_from_its_caller_is_never_settled_by_their_read() {
+    // A read that finds a task gone purges it, and one that finds its lease run out ends it: a
+    // write, and a lock to wait for. A caller the task is hidden from must answer as for an
+    // unknown id, so their read writes nothing.
+    let fixture = Fixture::new();
+    let store = fixture.store_with(Some(spaces()));
+    let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
+    let narrowed = scoped("ada", "app", &["umbel:read:main", "umbel:write:main"]);
+    let gone = create(&store, &full, json!({ "space": "alpha" }), 1_000, true)
+        .await
+        .unwrap();
+    let lost = create(&store, &full, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    fixture.clock.advance(LEASE_MS);
+    for id in [&gone, &lost] {
+        assert!(
+            store
+                .get_for(id, &owner(&narrowed), &narrowed)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(store.record_v1(&gone).is_some());
+    assert_eq!(store.record_v1(&lost).unwrap()["status"], json!("working"));
+    // Its owner with the space settles both.
+    assert!(
+        store
+            .get_for(&gone, &owner(&full), &full)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.record_v1(&gone).is_none());
+    let found = store
+        .get_for(&lost, &owner(&full), &full)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        found.result.unwrap()["structuredContent"]["error"]["code"],
+        json!(TASK_LOST)
+    );
+}
+
+#[tokio::test]
 async fn the_store_holds_at_most_its_total() {
     let fixture = Fixture::new();
     let store = fixture.store();
@@ -294,6 +768,21 @@ async fn the_store_holds_at_most_its_total() {
         .unwrap();
     create(&store, &late, json!({}), TTL, true).await.unwrap();
     assert!(store.get(&id, &owner(&caller)).await.unwrap().is_none());
+    // Full again, of working tasks only: once their process's leases ran out, they make room for
+    // a new owner without anyone having polled them.
+    let later = context("later", "app", NOW / 1000 + 300);
+    assert_eq!(
+        create(&store, &later, json!({}), TTL, true)
+            .await
+            .unwrap_err(),
+        TaskStoreError::TotalLimit {
+            limit: MAX_TASKS as usize
+        }
+    );
+    fixture.clock.advance(LEASE_MS);
+    create_at(&store, &later, json!({}), TTL, true, fixture.clock_now())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
