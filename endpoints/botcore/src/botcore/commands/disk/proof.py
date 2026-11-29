@@ -321,16 +321,26 @@ def _windows_table() -> Table | None:
     script = (
         "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
         "Get-CimInstance Win32_Process | ForEach-Object "
-        '{ "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.CommandLine)" }'
+        # A command line may hold line breaks (python -c with a multi-line script); one such
+        # process must not make the whole listing unreadable, so they become spaces.
+        '{ "$($_.ProcessId)`t$($_.ParentProcessId)`t'
+        "$($_.CommandLine -replace '[\\r\\n]+', ' ')\" }"
     )
     out = _output(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
     if not out:
         return None
     table: dict[int, tuple[int, str]] = {}
-    for line in out.splitlines():
+    # Only PowerShell's own line ends part the processes: text mode turned \r\n into \n, and
+    # splitlines() would also part a command line at \v, \f, \x1c-\x1e, \x85 or U+2028.
+    for line in out.split("\n"):
+        if not line:
+            continue
         parts = line.split("\t", 2)
-        if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+        # isdigit() alone admits digits such as "²" that int() refuses.
+        if len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts[:2]):
             return None
+        if int(parts[0]) in table:
+            return None  # a pid twice: some line was not one process's own
         table[int(parts[0])] = (int(parts[1]), parts[2])
     # Windows does not expose another process's working directory without native calls; a
     # folder in use as one cannot be deleted there, which leaves the removal incomplete
