@@ -7,7 +7,7 @@ description: >
 argument-hint: "[check | defects] [area:<name>] [budget:<n>]"
 metadata:
   source: botcore
-  version: 1.3.0
+  version: 1.3.1
   portable: true
 ---
 
@@ -174,13 +174,19 @@ This is a sweep mode, not a commit gate requiring a failing test before every fi
      -- <test command...>
    ```
 
-   Pass `--test-branch <branch>` alongside `--test-file <path>` when the failing test is committed
-   on a branch (the script verifies the file on disk matches the committed blob byte-for-byte and
-   records the commit SHA). The script runs the test command and refuses to file if the test
-   passes (exit 0), fails to start, prints a missing-file/zero-test error, does not identify
-   `--test-name`, or misses `--expect-output`. It requires `type:bug` and validates labels with
-   `scripts/issue-labels.mjs check --labels` when present (`triage-issues` rules). Pass `--dry-run`
-   to check the payload before filing.
+   `--test-file` must point to a regular file inside the repository (paths or symlinks outside
+   the repository are refused in both pasted and `--test-branch` modes). The test command after
+   `--` must bind to `--test-file` (by its repo-relative path, absolute path, `--dir`/`--directory`/`-C`
+   relative path such as `pnpm -C <pkg>` or `uv --directory <pkg>`, pytest `path::test`, `:line`,
+   or `cargo test --test <stem>` matching `tests/<stem>.rs`; inline-eval invocations like
+   `node -e`, `sh -c`, and `python -c` are refused; this is a binding guardrail rather than a
+   sandbox proof). Pass `--test-branch <branch>` alongside `--test-file <path>` when the failing
+   test is committed on a branch (the script verifies the file on disk matches the committed blob
+   byte-for-byte and records the commit SHA). The script runs the test command and refuses to
+   file if the test passes (exit 0), fails to start, prints a runner-level missing-file/zero-test
+   or collection error, does not identify `--test-name`, or misses `--expect-output`. It requires
+   `type:bug` and validates labels with `scripts/issue-labels.mjs check --labels` when present
+   (`triage-issues` rules). Pass `--dry-run` to check the payload before filing.
 
 ```markdown
 ## Defect sweep: <area> (<date>)
