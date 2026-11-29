@@ -689,7 +689,7 @@ function checkCatalog(
 				at
 			);
 	});
-	for (const file of files.keys()) {
+	for (const file of [...files.keys()].sort()) {
 		const located = locate(file);
 		if (located?.kind === 'component' && located.library === library && !listed.has(located.tag))
 			checker.add(
@@ -742,7 +742,7 @@ function checkCatalog(
 					at
 				);
 		});
-		for (const file of files.keys()) {
+		for (const file of [...files.keys()].sort()) {
 			const located = locate(file);
 			if (
 				located?.kind === 'pattern' &&
@@ -797,7 +797,7 @@ function checkCatalog(
 					at
 				);
 		});
-		for (const file of files.keys()) {
+		for (const file of [...files.keys()].sort()) {
 			const located = locate(file);
 			if (
 				located?.kind === 'copy' &&

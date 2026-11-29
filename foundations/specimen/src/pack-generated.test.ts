@@ -10,10 +10,12 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
 	type ConformanceCase,
+	conformanceCorpus,
 	conformanceFiles,
 	jsonSchemaOf,
 	kindOf,
@@ -31,6 +33,68 @@ import {
 const schemaRoot = fileURLToPath(new URL('../schema/pack/', import.meta.url));
 const corpusRoot = fileURLToPath(new URL('../fixtures/pack/conformance/', import.meta.url));
 const REGENERATE = 'run `pnpm -F @lushly-dev/specimen pack:generate` and commit the result';
+
+/**
+ * Generating the corpus runs `checkPack` once on each of its 2,000-odd cases, nearly all of this
+ * file's work, and it is done once for the file. With coverage it took 6.5 s alone at a load
+ * average of 55, 19 to 31 s in full suite runs at load averages of 150 to 190, and 55 s in a full
+ * `pnpm check` (#3208), the slowest seen. The same load moved it threefold within minutes, so the
+ * tests that may generate the corpus get three times that slowest run; the others keep the
+ * suite's 30 s.
+ */
+const GENERATE_TIMEOUT = 180_000;
+
+type Corpus = ReturnType<typeof conformanceCorpus>;
+let generation: { corpus: Corpus } | { error: unknown } | undefined;
+
+/** The corpus as the generator builds it, built once for every test that needs it. */
+function generated(): Corpus {
+	if (!generation)
+		try {
+			generation = { corpus: conformanceCorpus() };
+		} catch (error) {
+			generation = { error };
+		}
+	if ('error' in generation) throw generation.error;
+	return generation.corpus;
+}
+
+const caseKey = (base: string, edits: unknown) => `${base}:${JSON.stringify(edits)}`;
+
+/**
+ * The generator's cases, by base and edits, for each base whose bytes are the committed base's,
+ * and none when the generator fails. Where a committed case's edits are strictly equal to one of
+ * these, its recorded verdict is the one `checkPack` gives the committed case: applying edits and
+ * checking a pack keep no state, and `checkPack` answers the same whatever order the files come in
+ * (pack.test.ts holds that), so reading the base from disk in another order changes nothing.
+ */
+function generatedCases(committed: Record<string, Map<string, Uint8Array>>) {
+	const cases = new Map<string, ConformanceCase>();
+	let corpus: Corpus;
+	try {
+		corpus = generated();
+	} catch {
+		return cases;
+	}
+	const sameBase = new Set(
+		Object.entries(corpus.bases)
+			.filter(([base, files]) => {
+				const other = committed[base];
+				return (
+					other !== undefined &&
+					other.size === files.size &&
+					[...files].every(([path, bytes]) => {
+						const theirs = other.get(path);
+						return theirs !== undefined && Buffer.compare(bytes, theirs) === 0;
+					})
+				);
+			})
+			.map(([base]) => base)
+	);
+	for (const entry of corpus.cases)
+		if (sameBase.has(entry.base)) cases.set(caseKey(entry.base, entry.edits), entry);
+	return cases;
+}
 
 async function listFiles(root: string): Promise<string[]> {
 	if (!existsSync(root)) return [];
@@ -54,14 +118,18 @@ describe('files generated from the Zod schemas', () => {
 		);
 	});
 
-	it('commits the conformance corpus as the generator writes it', async () => {
-		const files = conformanceFiles();
-		for (const [path, text] of files)
-			await expect(text, REGENERATE).toMatchFileSnapshot(join(corpusRoot, path));
-		expect(await listFiles(corpusRoot), 'a file the generator no longer writes').toEqual(
-			[...files.keys()].sort()
-		);
-	});
+	it(
+		'commits the conformance corpus as the generator writes it',
+		async () => {
+			const files = conformanceFiles(generated());
+			for (const [path, text] of files)
+				await expect(text, REGENERATE).toMatchFileSnapshot(join(corpusRoot, path));
+			expect(await listFiles(corpusRoot), 'a file the generator no longer writes').toEqual(
+				[...files.keys()].sort()
+			);
+		},
+		GENERATE_TIMEOUT
+	);
 });
 
 describe('the conformance corpus', () => {
@@ -94,15 +162,30 @@ describe('the conformance corpus', () => {
 			expect(checkPack(bases[base], { form: 'exported' }).problems, base).toEqual([]);
 	});
 
-	it('gives each case its recorded verdict from checkPack', () => {
-		expect(manifest.cases.length).toBeGreaterThan(1000);
-		for (const entry of manifest.cases) {
-			const files = applyConformanceEdits(bases[entry.base], entry.edits);
-			expect(bareProblems(checkPack(files, { form: 'exported' }).problems), entry.name).toEqual(
-				entry.problems
-			);
-		}
-	});
+	// checkPack runs here only on a case the generator's own run did not answer; with a fresh corpus
+	// that is none. Run alone, this test generates the corpus first, and when the generator fails or
+	// a committed base differs, it checks those cases itself, so it can cost up to twice the
+	// generating work, inside the limit.
+	it(
+		'gives each case its recorded verdict from checkPack',
+		() => {
+			expect(manifest.cases.length).toBeGreaterThan(1000);
+			const known = generatedCases(bases);
+			for (const entry of manifest.cases) {
+				const generatedCase = known.get(caseKey(entry.base, entry.edits));
+				const problems =
+					generatedCase && isDeepStrictEqual(generatedCase.edits, entry.edits)
+						? generatedCase.problems
+						: bareProblems(
+								checkPack(applyConformanceEdits(bases[entry.base], entry.edits), {
+									form: 'exported',
+								}).problems
+							);
+				expect(problems, entry.name).toEqual(entry.problems);
+			}
+		},
+		GENERATE_TIMEOUT
+	);
 
 	it('gives each one-file shape case a JSON Schema refusal, except where it says why not', async () => {
 		const ajv = new Ajv2020({ strict: false });

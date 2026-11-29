@@ -95,6 +95,40 @@ describe('component pack format', () => {
 		]);
 	});
 
+	it('gives the same problems in the same order whatever order the files come in', async () => {
+		// A reader lists a directory in its filesystem's order, so the verdict may not follow it. The
+		// conformance corpus's format 2 base has components, patterns and copies, one loop each.
+		const base = await readPackFiles(join(root, 'conformance/v2'));
+		const catalog = json(base.get(LIBRARY)) as Record<string, unknown>;
+		const unlisted = new Map(base).set(
+			LIBRARY,
+			new TextEncoder().encode(
+				canonicalJson({ ...catalog, components: [], patterns: [], copies: [] })
+			)
+		);
+		const paths = [...unlisted.keys()].sort();
+		const inOrder = (order: string[]) =>
+			checkPack(new Map(order.map((path) => [path, unlisted.get(path) as Uint8Array])), {
+				form: 'exported',
+			}).problems;
+		const forward = inOrder(paths);
+		expect(
+			forward.filter((problem) => problem.message.endsWith('is not listed')).map((p) => p.message)
+		).toEqual([
+			'example-dropdown has a record but is not listed',
+			'example-field has a record but is not listed',
+			'example-option has a record but is not listed',
+			'example-select has a record but is not listed',
+			'combo has a pattern record but is not listed',
+			'field has a pattern record but is not listed',
+			'picker has a pattern record but is not listed',
+			'select has a pattern record but is not listed',
+			'select/compact has a copy record but is not listed',
+			'select/wide has a copy record but is not listed',
+		]);
+		expect(inOrder([...paths].reverse())).toEqual(forward);
+	});
+
 	it('lists a catalog by tag, where a tag runs on past another with a hyphen', () => {
 		const files = new Map(committed);
 		const dropdown = json(files.get('data/example/components/example-dropdown.json')) as {

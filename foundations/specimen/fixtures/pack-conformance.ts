@@ -15,6 +15,7 @@ import { z } from 'zod';
 import {
 	checkPack,
 	PACK_PATTERNS,
+	type PackFiles,
 	packComponentSchema,
 	packComponentV1Schema,
 	packCopySchema,
@@ -538,10 +539,8 @@ export function conformanceCorpus(): {
 		}
 		return check;
 	};
-	const verdict = (base: Base, edits: ConformanceEdit[]) =>
-		bareProblems(
-			checkPack(applyConformanceEdits(bases[base], edits), { form: 'exported' }).problems
-		);
+	const verdict = (files: PackFiles) =>
+		bareProblems(checkPack(files, { form: 'exported' }).problems);
 
 	for (const base of ['v1', 'v2'] as const) {
 		const files = bases[base];
@@ -576,7 +575,7 @@ export function conformanceCorpus(): {
 					)(JSON.parse(new TextDecoder().decode(edited.get(editedPath)))) as boolean;
 					const first = candidate.edits[0] as { at: string };
 					const name = `${base}:${editedPath}#${first.at} ${candidate.label}`;
-					const problems = verdict(base, candidate.edits);
+					const problems = verdict(edited);
 					if (candidate.intent === 'reject' && fileOk)
 						throw new Error(`${name}: the JSON Schema accepts a change meant to break it`);
 					if (!fileOk && problems.length === 0)
@@ -608,7 +607,7 @@ export function conformanceCorpus(): {
 	}
 
 	for (const hand of HAND_CASES) {
-		const problems = verdict(hand.base, hand.edits);
+		const problems = verdict(applyConformanceEdits(bases[hand.base], hand.edits));
 		if (problems.length === 0 && !hand.readers)
 			throw new Error(`${hand.name}: checkPack accepts it`);
 		for (const [reader, difference] of Object.entries(hand.readers ?? {}))
@@ -639,9 +638,14 @@ export function conformanceCorpus(): {
 	return { bases, cases };
 }
 
-/** The committed files under `fixtures/pack/conformance/`, by their path there. */
-export function conformanceFiles(): Map<string, string> {
-	const { bases, cases } = conformanceCorpus();
+/**
+ * The committed files under `fixtures/pack/conformance/`, by their path there, from a corpus already
+ * built (the test that compares them reuses its verdicts) or a new one.
+ */
+export function conformanceFiles(
+	corpus: ReturnType<typeof conformanceCorpus> = conformanceCorpus()
+): Map<string, string> {
+	const { bases, cases } = corpus;
 	const out = new Map<string, string>();
 	for (const [base, files] of Object.entries(bases))
 		for (const [path, bytes] of files) out.set(`${base}/${path}`, new TextDecoder().decode(bytes));
