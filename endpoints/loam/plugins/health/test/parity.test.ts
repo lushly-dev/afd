@@ -29,7 +29,7 @@ function jsonFiles(dir: string): string[] {
 		.sort();
 }
 
-describe('Health report-1.3 contract parity (P5-B9)', () => {
+describe('P5-B9: Health report-1.3 contract parity', () => {
 	it('matches endpoints/health report-1.3.json byte-for-byte', () => {
 		const bundled = readFileSync(BUNDLED_SCHEMA_PATH);
 		const upstream = readFileSync(HEALTH_SCHEMA_PATH);

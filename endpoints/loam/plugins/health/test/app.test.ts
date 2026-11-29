@@ -48,7 +48,7 @@ async function bootHealth(options: { scope?: { project?: string }; grants?: stri
 	});
 }
 
-describe('Health native Loam app manifest v4 and specialist', () => {
+describe('P5-B9: Health native Loam app manifest v4 and specialist', () => {
 	it('passes loam app check with zero refusals and declares v4 grants, commands, and health/triage specialist', async () => {
 		const report = await appCheck({ dir: ROOT });
 		expect(report.refusals).toEqual([]);
@@ -143,7 +143,7 @@ describe('Health native Loam app manifest v4 and specialist', () => {
 	});
 });
 
-describe('Health native Loam app commands', () => {
+describe('P5-B9: Health native Loam app commands', () => {
 	it('imports, lists, reads, computes verdicts, and removes reports with deterministic replay', async () => {
 		const { kernel, replay } = await bootHealth();
 		try {

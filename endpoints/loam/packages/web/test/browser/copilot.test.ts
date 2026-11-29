@@ -13,10 +13,11 @@
  * is deployed, and writes `'none'` otherwise.
  */
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { writeDeployment } from '@lushly-dev/loam-cli/deployment';
 import { copilotFramePolicy } from '@lushly-dev/loam-cli/frame-policy';
 import { PANEL_EVENT_FIELDS } from '@lushly-dev/loam-kernel/copilot';
 import { type Browser, chromium, type Frame, type Page } from 'playwright';
@@ -25,10 +26,13 @@ import { OUTSIDE_SCRIPT, type ProbeTargets } from '../../../copilot/test/probes'
 import { bundlePage } from './bundle';
 import {
 	type DeploymentSite,
+	DIST,
 	deploymentEntry,
 	deploymentFile,
 	journal,
+	kernelCall,
 	openPage,
+	openShell,
 	packApp,
 	type ShellPage,
 	serveDeployment,
@@ -531,4 +535,206 @@ describe('P5-A2: S2, the frame and its worker are cut off from the shell, under 
 			'refuse A key this port does not define [key]',
 		]);
 	}, 60_000);
+});
+
+/**
+ * Wraps the served site's `copilot` chunk so `createHostTransport` records each routed provider's id and model
+ * onto `window.__p5b6Routed` and directly emits a minimal Anthropic-format SSE response stream containing
+ * `reply:${provider.id}:${provider.model}`, without modifying the built shell or any app.
+ */
+async function wrapSwapTransport(siteOut: string): Promise<void> {
+	const assets = join(siteOut, 'assets');
+	const chunks: string[] = [];
+	for (const name of await readdir(assets)) {
+		if (!/^copilot-[\w-]+\.js$/.test(name)) continue;
+		if (/\bcreateWebCopilot\b/.test(await readFile(join(assets, name), 'utf8'))) chunks.push(name);
+	}
+	if (chunks.length !== 1)
+		throw new Error(`One copilot chunk expected, found ${chunks.join(', ')}`);
+	const chunk = chunks[0] as string;
+	const built = chunk.replace(/\.js$/, '.built.js');
+	await rename(join(assets, chunk), join(assets, built));
+	await writeFile(
+		join(assets, chunk),
+		[
+			`export * from './${built}';`,
+			'const enc = new TextEncoder();',
+			'const sse = (event, data) => enc.encode(`event: ${event}\\ndata: ${JSON.stringify(data)}\\n\\n`);',
+			'let msgSeq = 0;',
+			'export function createHostTransport() {',
+			'\treturn {',
+			'\t\tasync send(provider) {',
+			'\t\t\t(window.__p5b6Routed ??= []).push({ id: provider.id, model: provider.model });',
+			'\t\t\tconst id = `msg_p5b6_${++msgSeq}`;',
+			'\t\t\tconst text = `reply:${provider.id}:${provider.model}`;',
+			'\t\t\tconst frames = [',
+			"\t\t\t\tsse('message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model: provider.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } }),",
+			"\t\t\t\tsse('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),",
+			"\t\t\t\tsse('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }),",
+			"\t\t\t\tsse('content_block_stop', { type: 'content_block_stop', index: 0 }),",
+			"\t\t\t\tsse('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }),",
+			"\t\t\t\tsse('message_stop', { type: 'message_stop' }),",
+			'\t\t\t];',
+			'\t\t\treturn { status: 200, body: (async function* () { for (const frame of frames) yield frame; })() };',
+			'\t\t},',
+			'\t};',
+			'}',
+			'',
+		].join('\n')
+	);
+}
+
+describe('P5-B6: provider swap by configuration, in Chromium (phase 5 specification, 9.5)', () => {
+	it('P5-B6: swapping [copilot].default routes new sessions to the new default provider while keeping pre-existing sessions pinned to their recorded provider id', async () => {
+		const hello = await packApp('hello');
+		const baseApps = deploymentEntry('hello', hello);
+		const configFor = (
+			defaultProvider: string,
+			providers: ReadonlyArray<{ id: string; model: string }>,
+			sandboxOrigin?: string
+		) =>
+			[
+				'deployment_version = 4',
+				'',
+				baseApps,
+				'',
+				'[copilot]',
+				`default = ${JSON.stringify(defaultProvider)}`,
+				'',
+				...providers.flatMap(({ id, model }) => [
+					'[[copilot.providers]]',
+					`id = ${JSON.stringify(id)}`,
+					'kind = "test"',
+					`model = ${JSON.stringify(model)}`,
+					'',
+				]),
+				...(sandboxOrigin ? [`[sandbox]\norigin = ${JSON.stringify(sandboxOrigin)}`, ''] : []),
+			].join('\n');
+
+		const both = [
+			{ id: 'alpha', model: 'alpha-model' },
+			{ id: 'beta', model: 'beta-model' },
+		] as const;
+
+		const swapSite = await serveDeployment({
+			config: configFor('alpha', both),
+			sandbox: true,
+		});
+		const sandboxOrigin = swapSite.sandbox?.origin as string;
+		const configPath = join(dirname(swapSite.out), 'loam.deployment.toml');
+		await wrapSwapTransport(swapSite.out);
+
+		const routedOn = (page: Page) =>
+			page.evaluate(
+				() =>
+					(window as unknown as { __p5b6Routed?: Array<{ id: string; model: string }> })
+						.__p5b6Routed ?? []
+			);
+
+		let first: ShellPage | undefined;
+		try {
+			// Deployment 1: default = "alpha". Session s1 records provider "alpha" and routes to it.
+			first = await openShell(browser, swapSite.origin);
+			const s1Start = (await kernelCall(first.page, 'copilot-session-start', {})) as {
+				success: boolean;
+				data?: { session: { id: string; provider: string } };
+			};
+			expect(s1Start.success).toBe(true);
+			const s1 = s1Start.data?.session as { id: string; provider: string };
+			expect(s1.provider).toBe('alpha');
+
+			const m1 = (await kernelCall(first.page, 'copilot-message-send', {
+				session: s1.id,
+				text: 'script:ping',
+			})) as {
+				success: boolean;
+				data?: { turn: { state: string; reply?: string } };
+			};
+			expect(m1.success).toBe(true);
+			expect(m1.data?.turn).toMatchObject({ state: 'done', reply: 'reply:alpha:alpha-model' });
+			expect(await routedOn(first.page)).toEqual([{ id: 'alpha', model: 'alpha-model' }]);
+
+			// Swap [copilot].default from "alpha" to "beta" via deployment write, keeping the same origin/IndexedDB.
+			await writeFile(configPath, configFor('beta', both, sandboxOrigin));
+			const swapped = await writeDeployment({ config: configPath, dist: DIST, out: swapSite.out });
+			expect(swapped.ok, swapped.ok ? '' : JSON.stringify(swapped.refusals)).toBe(true);
+			await wrapSwapTransport(swapSite.out);
+
+			expect(first.errors).toEqual([]);
+			await first.page.close();
+			const second = await openShell(browser, swapSite.origin, {}, first.context);
+			// New session s2 routes to the new default provider "beta".
+			const s2Start = (await kernelCall(second.page, 'copilot-session-start', {})) as {
+				success: boolean;
+				data?: { session: { id: string; provider: string } };
+			};
+			expect(s2Start.success).toBe(true);
+			const s2 = s2Start.data?.session as { id: string; provider: string };
+			expect(s2.provider).toBe('beta');
+
+			const m2 = (await kernelCall(second.page, 'copilot-message-send', {
+				session: s2.id,
+				text: 'script:ping',
+			})) as {
+				success: boolean;
+				data?: { turn: { state: string; reply?: string } };
+			};
+			expect(m2.success).toBe(true);
+			expect(m2.data?.turn).toMatchObject({ state: 'done', reply: 'reply:beta:beta-model' });
+
+			// Pre-existing session s1 stays pinned to its recorded provider "alpha".
+			const m1Pinned = (await kernelCall(second.page, 'copilot-message-send', {
+				session: s1.id,
+				text: 'script:ping',
+			})) as {
+				success: boolean;
+				data?: { turn: { state: string; reply?: string } };
+			};
+			expect(m1Pinned.success).toBe(true);
+			expect(m1Pinned.data?.turn).toMatchObject({
+				state: 'done',
+				reply: 'reply:alpha:alpha-model',
+			});
+			expect(await routedOn(second.page)).toEqual([
+				{ id: 'beta', model: 'beta-model' },
+				{ id: 'alpha', model: 'alpha-model' },
+			]);
+
+			// Removing "alpha" from configuration returns COPILOT_PROVIDER_UNKNOWN for pinned s1 while s2 still runs.
+			await writeFile(configPath, configFor('beta', [both[1]], sandboxOrigin));
+			const removed = await writeDeployment({ config: configPath, dist: DIST, out: swapSite.out });
+			expect(removed.ok, removed.ok ? '' : JSON.stringify(removed.refusals)).toBe(true);
+			await wrapSwapTransport(swapSite.out);
+
+			expect(second.errors).toEqual([]);
+			await second.page.close();
+			const third = await openShell(browser, swapSite.origin, {}, first.context);
+			const m1Unknown = (await kernelCall(third.page, 'copilot-message-send', {
+				session: s1.id,
+				text: 'script:ping',
+			})) as {
+				success: boolean;
+				error?: { code: string };
+			};
+			expect(m1Unknown.success).toBe(false);
+			expect(m1Unknown.error?.code).toBe('COPILOT_PROVIDER_UNKNOWN');
+
+			const m2StillOk = (await kernelCall(third.page, 'copilot-message-send', {
+				session: s2.id,
+				text: 'script:ping',
+			})) as {
+				success: boolean;
+				data?: { turn: { state: string; reply?: string } };
+			};
+			expect(m2StillOk.success).toBe(true);
+			expect(m2StillOk.data?.turn).toMatchObject({
+				state: 'done',
+				reply: 'reply:beta:beta-model',
+			});
+			expect(third.errors).toEqual([]);
+		} finally {
+			await first?.context.close();
+			await swapSite.close();
+		}
+	}, 90_000);
 });

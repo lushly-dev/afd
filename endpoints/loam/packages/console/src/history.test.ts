@@ -6,7 +6,7 @@ import {
 	summarizeInput,
 } from './history.js';
 
-describe('console call history and scoped activity (P5-B8)', () => {
+describe('P5-B8: console call history and scoped activity', () => {
 	it('summarizes inputs concisely and redacts sensitive keys', () => {
 		expect(summarizeInput({})).toBe('(no input)');
 		expect(summarizeInput({ nodeId: 'root', format: 'css', depth: 2 })).toBe(

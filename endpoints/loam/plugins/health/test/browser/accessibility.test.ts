@@ -111,7 +111,7 @@ async function runAxe(page: Page): Promise<AxeViolation[]> {
 	});
 }
 
-describe('health-dashboard-main browser accessibility and AFD command wiring', () => {
+describe('P5-B9: health-dashboard-main browser accessibility and AFD command wiring', () => {
 	it.each(THEMES)('passes axe with zero violations when empty in %s theme', async (theme) => {
 		const { context, page, errors } = await openTheme(theme);
 		try {

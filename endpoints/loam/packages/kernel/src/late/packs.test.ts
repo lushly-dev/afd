@@ -342,7 +342,7 @@ function assertStrictPackDetailShape(pack: Record<string, unknown>): void {
 	]);
 }
 
-describe('P5-B7 & T42: Agent packs in the kernel', () => {
+describe('P5-B7 (T42): Agent packs in the kernel', () => {
 	it('loads valid packs in stage B, serves typed PackDetailV1 on palette/agent/desktop-inbound, excludes packs from hosted mcpOptions(), and never exposes pack-install/pack-remove', async () => {
 		const { kernel, parts } = await bootPackKernel();
 
