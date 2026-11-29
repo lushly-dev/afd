@@ -686,6 +686,57 @@ TEST_CASE("a store that fails to settle leaves the handler's result standing, an
     const auto repeat = registry.execute("order-place", Json::object(), keyed_context("k1"));
     CHECK(repeat.error->code == afd::error_codes::IDEMPOTENCY_IN_PROGRESS);
 }
+
+TEST_CASE("a store that throws from reserve fails the call before its handler, and reports it") {
+    class ThrowingStore final : public afd::IdempotencyStore {
+    public:
+        afd::InMemoryIdempotencyStore inner;
+        bool fail = true;
+        afd::IdempotencyReserveOutcome reserve(const std::string& scope,
+                                               const afd::IdempotencyReservationRequest& request,
+                                               std::int64_t now) override {
+            if (fail) {
+                fail = false;
+                throw std::runtime_error("store down");
+            }
+            return inner.reserve(scope, request, now);
+        }
+        void complete(const std::string& scope, const std::string& reservation,
+                      const afd::IdempotencySettlement& settlement) override {
+            inner.complete(scope, reservation, settlement);
+        }
+        void release(const std::string& scope, const std::string& reservation) override {
+            inner.release(scope, reservation);
+        }
+        std::optional<afd::IdempotencyRecord> get(const std::string& scope,
+                                                  std::int64_t now) override {
+            return inner.get(scope, now);
+        }
+    };
+    std::vector<std::string> reported;
+    int runs = 0;
+    afd::CommandRegistry registry(
+        {.on_error = [&](std::string_view message) { reported.emplace_back(message); },
+         .idempotency = afd::IdempotencyOptions{.store = std::make_shared<ThrowingStore>()}});
+    REQUIRE_FALSE(registry.register_command({.name = "order-place",
+                                             .description = "Places an order",
+                                             .handler =
+                                                 [&](const Json&, afd::CommandContext&) {
+                                                     ++runs;
+                                                     return afd::success({{"ok", 1}});
+                                                 },
+                                             .idempotency = afd::IdempotencySupport::keyed}));
+    const auto failed = registry.execute("order-place", Json::object(), keyed_context("k1"));
+    REQUIRE(failed.error);
+    CHECK(failed.error->code == afd::error_codes::INTERNAL_ERROR);
+    CHECK(failed.error->retryable == true);
+    CHECK(runs == 0);
+    CHECK(reported == std::vector<std::string>{"store down"});
+    // The key is not held: the repeat with it runs.
+    const auto repeat = registry.execute("order-place", Json::object(), keyed_context("k1"));
+    CHECK(repeat.success);
+    CHECK(runs == 1);
+}
 #endif
 
 // ═══════════════════════════════════════════════════════════════════════════════

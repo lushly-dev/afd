@@ -187,14 +187,18 @@ pub(crate) fn internal_principal_error() -> CommandError {
         .with_retryable(false)
 }
 
-/// The refusal of a keyed call whose reservation the store could not make: nothing ran.
+/// The answer to a keyed call whose key the store could not reserve (S12): nothing ran and the
+/// key is not held.
 pub(crate) fn store_failed_error() -> CommandError {
     CommandError::new(
         error_codes::INTERNAL_ERROR,
         "The idempotency store could not reserve the key",
     )
-    .with_suggestion("Nothing ran. Repeat the call shortly with the same idempotency key.")
+    .with_suggestion(
+        "Nothing ran and the key is not held. Repeat the call shortly with the same idempotency key.",
+    )
     .with_retryable(true)
+    .with_recovery(Recovery::retry(Some(1000)).expect("a delay of 1000 ms is valid"))
     .with_details(meta_details())
 }
 

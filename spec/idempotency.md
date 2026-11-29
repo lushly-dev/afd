@@ -204,6 +204,15 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
   reservation or reports what is held, and returns the reservation's identity; `complete` and
   `release` take that identity and do nothing when the reservation is no longer the scope's;
   `get` reads. Each is atomic. The default keeps everything in memory, for this process only.
+
+  A store that cannot make a reservation (it throws, returns an error or reports a failure, as
+  the language's interface lets it) holds nothing for the call. The call then fails before the
+  handler with `INTERNAL_ERROR`, `retryable: true`, `recovery: { "kind": "retry", "afterMs": 1000 }`
+  and `details.meta` naming the `_meta` key, and its suggestion says that nothing ran and the
+  key is not held, so the call may be repeated with the same key. The store's own error goes to
+  the host's error hook or log, never to the caller. A store that reports the key held without
+  the record that holds it has not failed: something may hold the key, so the call gets
+  `OUTCOME_UNKNOWN`.
 - **S13. The limits of the promise.** A repeat is answered only where it reaches the store that
   holds the first call's key: within `ttlMs`, from the same principal, with the same key, input
   and declared context. A restart forgets the default store's keys, and a repeat that reaches
@@ -220,11 +229,13 @@ The step is an option of the server or registry (`idempotency`, with `store`, `t
 | `IDEMPOTENCY_KEY_REUSED` | The key is held for another call (S5). The suggestion says to use a new key for a different call | No | `{ "kind": "stop" }` |
 | `IDEMPOTENCY_IN_PROGRESS` | An earlier call with this key and digest is still running (S5). The suggestion says to repeat the call shortly | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
 | `OUTCOME_UNKNOWN` | An earlier call with this key and digest started and nobody can say whether it was applied (S6, S7). The suggestion says to check the effect, then use a new key if the call is still wanted | No | `{ "kind": "external" }` |
+| `INTERNAL_ERROR` | The store could not reserve the key (S12). The suggestion says that nothing ran and the key is not held, so the call may be repeated with the same key | Yes | `{ "kind": "retry", "afterMs": 1000 }` |
 
-The first two are new and join the shared catalog, in an `idempotency` profile, with the first
-implementation ([error codes](./error-codes.md#specified-not-yet-in-the-catalog)).
-`OUTCOME_UNKNOWN` exists as a client's code for a lost connection; the step is a second sender of
-it, and it joins the same profile then.
+Each carries `details.meta`, naming the `_meta` key. The first two are new and join the shared
+catalog, in an `idempotency` profile, with the first implementation
+([error codes](./error-codes.md#specified-not-yet-in-the-catalog)). `OUTCOME_UNKNOWN` exists as a
+client's code for a lost connection; the step is a second sender of it, and it joins the same
+profile then. `INTERNAL_ERROR` is the core catalog's: a store's failure adds no code.
 
 ## Retrying
 
@@ -277,7 +288,7 @@ result depends on state outside the journal.
 
 [`vectors/idempotency.json`](./vectors/idempotency.json) pins the rules its sections name. It
 leaves to each language's own tests the surfaces of D3 beyond the tool's `_meta`, D4, D5, K1's
-rule against HTTP headers, the store's interface (S12), S13 and R4. The retry middleware's first half is implemented in all four languages: it does not repeat a
+rule against HTTP headers, the store's interface (S12) apart from a failed reservation, S13 and R4. The retry middleware's first half is implemented in all four languages: it does not repeat a
 command with `mutation: true` without the host's `retryMutations` option
 ([#2673](https://github.com/lushly-dev/afd/issues/2673)). R1's whole order, `natural` and `keyed`
 included, is every language's.

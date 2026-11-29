@@ -264,6 +264,28 @@ async def test_an_async_store_settles_a_result_and_answers_repeats():
     assert replay.metadata.model_extra["idempotentReplay"] is True
 
 
+async def test_a_store_that_reports_a_key_held_without_its_record_gets_outcome_unknown():
+    from afd.server.idempotency_store import IdempotencyReserveOutcome
+
+    class NoRecordStore(AsyncStore):
+        async def reserve(self, scope: str, request: Any, now: float) -> Any:
+            return IdempotencyReserveOutcome(reserved=False)
+
+    runs = 0
+
+    async def place(input: Any, context: Any) -> CommandResult[Any]:
+        nonlocal runs
+        runs += 1
+        return success({"placed": runs})
+
+    server = _keyed_server(NoRecordStore(), place)
+    context = CommandContext(actor=AGENT, idempotency_key="k1")
+    result = await server.execute("order-place", {}, context)
+    # Something may hold the key: not a store failure, which would say it is free.
+    assert result.error is not None and result.error.code == "OUTCOME_UNKNOWN"
+    assert runs == 0
+
+
 async def test_a_handler_that_raises_leaves_the_outcome_unknown():
     async def place(input: Any, context: Any) -> CommandResult[Any]:
         raise RuntimeError("boom")

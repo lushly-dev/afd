@@ -38,6 +38,9 @@ pub const DEFAULT_IDEMPOTENCY_LEASE_MS: u64 = 60_000;
 /// The largest duration the step takes, `2^53 - 1` milliseconds, as JavaScript's safe integers.
 const MAX_DURATION_MS: u64 = 9_007_199_254_740_991;
 
+/// Where the idempotency step reports its store's own errors (S12).
+type IdempotencyErrorHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The idempotency step's options (`spec/idempotency.md`, S1 to S13), given to
 /// [`CommandRegistry::set_idempotency`](crate::CommandRegistry::set_idempotency).
 #[derive(Clone)]
@@ -47,6 +50,7 @@ pub struct IdempotencyOptions {
     lease_ms: u64,
     clock: Option<Arc<dyn Clock>>,
     callers_identified_by_hook: bool,
+    on_error: Option<IdempotencyErrorHook>,
 }
 
 impl std::fmt::Debug for IdempotencyOptions {
@@ -60,6 +64,7 @@ impl std::fmt::Debug for IdempotencyOptions {
                 "callers_identified_by_hook",
                 &self.callers_identified_by_hook,
             )
+            .field("on_error", &self.on_error.as_ref().map(|_| ".."))
             .finish()
     }
 }
@@ -80,6 +85,7 @@ impl IdempotencyOptions {
             lease_ms: DEFAULT_IDEMPOTENCY_LEASE_MS,
             clock: None,
             callers_identified_by_hook: false,
+            on_error: None,
         }
     }
 
@@ -119,6 +125,15 @@ impl IdempotencyOptions {
     /// tasks. Counted only while a context hook is installed.
     pub fn with_callers_identified_by_hook(mut self) -> Self {
         self.callers_identified_by_hook = true;
+        self
+    }
+
+    /// Called with the store's own `Err` text (S12), as TypeScript's `onError` and C++'s
+    /// `on_error` are: a failure to reserve a key, which fails the call with a retryable
+    /// `INTERNAL_ERROR` that names no store detail, and a failure to settle or release one, after
+    /// which the handler's result still stands. Default: nowhere. A hook that panics is ignored.
+    pub fn with_on_error(mut self, on_error: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.on_error = Some(Arc::new(on_error));
         self
     }
 
@@ -188,6 +203,7 @@ pub(crate) struct IdempotencyStep {
     lease_ms: i64,
     clock: Arc<dyn Clock>,
     callers_identified_by_hook: bool,
+    on_error: Option<IdempotencyErrorHook>,
 }
 
 impl IdempotencyStep {
@@ -206,7 +222,16 @@ impl IdempotencyStep {
             lease_ms: i64::try_from(options.lease_ms).unwrap_or(i64::MAX),
             clock: options.clock.unwrap_or_else(|| Arc::new(SYSTEM_CLOCK)),
             callers_identified_by_hook: options.callers_identified_by_hook,
+            on_error: options.on_error,
         })
+    }
+
+    /// Give the store's own error to the host's hook, if any (S12).
+    fn report(&self, outcome: Result<(), String>) {
+        if let (Err(error), Some(on_error)) = (outcome, self.on_error.as_ref()) {
+            // A failing hook has nowhere left to report, and must not change the call's result.
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| on_error(&error)));
+        }
     }
 
     /// See [`IdempotencyOptions::ttl_ms`].
@@ -376,12 +401,16 @@ where
         Ok(IdempotencyReserveOutcome::Held(record)) => {
             return answer_for(&record, &acting.digest, now)
         }
-        Err(_) => return failure(store_failed_error()),
+        Err(error) => {
+            // The store could not reserve the key (S12): nothing ran and the key is not held.
+            step.report(Err(error));
+            return failure(store_failed_error());
+        }
     };
     acting.reserved.store(true, Ordering::SeqCst);
     // The cancellation check again, now the key is held (S5): nothing ran, so nothing is kept.
     if context.is_cancelled() {
-        let _ = step.store.release(&scope, &reservation).await;
+        step.report(step.store.release(&scope, &reservation).await);
         return failure(crate::commands::command_cancelled_error(name));
     }
     let outcome = AssertUnwindSafe(handler(context)).catch_unwind().await;
@@ -389,10 +418,11 @@ where
         Ok(result) => without_replay_marker(result),
         Err(panic) => {
             // A store that fails here leaves the reservation to its lease (S7): unknown then too.
-            let _ = step
-                .store
-                .complete(&scope, &reservation, IdempotencySettlement::Unknown)
-                .await;
+            step.report(
+                step.store
+                    .complete(&scope, &reservation, IdempotencySettlement::Unknown)
+                    .await,
+            );
             std::panic::resume_unwind(panic);
         }
     };
@@ -419,7 +449,7 @@ where
     };
     // The handler's result stands: a store that failed to keep it leaves the reservation to its
     // lease (S7), after which a repeat is told the outcome is unknown.
-    let _ = settled;
+    step.report(settled);
     result
 }
 

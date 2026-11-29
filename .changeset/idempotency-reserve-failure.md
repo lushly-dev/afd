@@ -1,0 +1,5 @@
+---
+"@lushly-dev/afd-server": patch
+---
+
+**A keyed call whose key the idempotency store could not reserve now fails with a retryable `INTERNAL_ERROR`** ([`spec/idempotency.md`](https://github.com/lushly-dev/afd/blob/main/spec/idempotency.md), S12, [#3063](https://github.com/lushly-dev/afd/issues/3063)), with `recovery: { kind: 'retry', afterMs: 1000 }`, `details.meta` naming the `_meta` key and a suggestion that nothing ran and the key is not held, so the call may be repeated with the same key. A store whose `reserve` threw used to fail the call with `COMMAND_EXECUTION_ERROR`, as a throwing handler does. The store's error goes to the server's `onError`, and only a throw from `reserve` itself counts: a store that reports the key held without its record now gets `OUTCOME_UNKNOWN`, since something may hold the key. `IdempotencyStep.begin` no longer throws what `reserve` threw: it answers with the store failure and puts the thrown value in the new `storeFailure` member, for a caller of `begin` to report.

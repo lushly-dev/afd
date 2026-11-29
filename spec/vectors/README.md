@@ -310,8 +310,8 @@ that case and says so.
   `code` are the result's, `handlerRuns` is how many times a handler ran, `handlerSeesKey` and
   `handlerSeesKeys` are what the handlers noted, `nestedHandlerSeesKey` what the nested one did,
   and `detailsMeta` is the error's `details.meta`.
-- **`step`** (S1 to S11, S13): `setup` gives the step's options, a clock the harness sets, the
-  input schema, one declared context field, the commands and two actors. A case makes its `calls`
+- **`step`** (S1 to S13): `setup` gives the step's options, a clock the harness sets, the
+  store, the input schema, one declared context field, the commands and two actors. A case makes its `calls`
   in order against one server and one store; a call without `actor` runs as `agent`, and
   `actor: null` gives it none.
   - A call has `command`, `input` and optionally `key` and `context` (its declared context field
@@ -332,6 +332,10 @@ that case and says so.
     was given (Python's `context.signal`), never by cancelling the call's task: a cancelled task
     never learns its reservation's identity, so it could not release it, and the case's second
     call would fail.
+  - `reserveFails`: the harness's store fails `reserve` for this call alone, with the text
+    `the store is unavailable` and without reserving anything, the way the language's store
+    interface reports a failure: it throws, returns an error, or (C++) returns
+    `IdempotencyReserveOutcome::store_failed` (S12).
   - `asTask` makes the call as an MCP task and reads the task's result.
   - `inputNotCanonical` gives an input the language's canonical JSON refuses.
   - `connection` names which of two connections the call arrives on.
@@ -345,12 +349,13 @@ that case and says so.
   - A case's `engine` says which engine it is for, by what the engine does when a call's deadline
     passes (S7): `continues`, `waits`, `cancels` or `drops`. A language runs the one that names
     its engine and skips the other three.
-  - In a call's `expect`: `success`, `data`, `code`, `retryable` and `recovery` are the result's;
-    `replay` is whether its `metadata.idempotentReplay` is `true` (`false` means the member is
-    absent); `metadata` gives members the result's metadata must also hold; `detailsMeta` and
-    `detailsReason` are `details.meta` and `details.reason`; `internalError` means the call fails
-    as M8's internal error, with a message that names no one; `items` are a batch's item results,
-    in order.
+  - In a call's `expect`: `success`, `data`, `code`, `message`, `suggestion`, `retryable` and
+    `recovery` are the result's; `replay` is whether its `metadata.idempotentReplay` is `true`
+    (`false` means the member is absent); `metadata` gives members the result's metadata must
+    also hold; `detailsMeta` and `detailsReason` are `details.meta` and `details.reason`;
+    `internalError` means the call fails as M8's internal error, with a message that names no
+    one; `items` are a batch's item results, in order; `storeErrorReported` means the store's
+    error text, `the store is unavailable`, reached the host's error hook or log exactly once.
   - A case's `handlerRuns` is how many times any handler started in the whole case.
 - **`step.options`** (S8): a server given these `ttlMs` and `leaseMs`, whose default deadline is
   `defaultTimeoutMs`, is built (`valid: true`) or refuses its configuration.

@@ -84,7 +84,9 @@ class IdempotencyStore(Protocol):
     ) -> IdempotencyReserveOutcome | Awaitable[IdempotencyReserveOutcome]:
         """Reserve the key of ``scope`` for ``request``, unless a record that has not expired at
         ``now`` holds it: then report that record, changing nothing. Of two calls for one scope
-        that find nothing, exactly one reserves. The new reservation's identity is unique."""
+        that find nothing, exactly one reserves. The new reservation's identity is unique.
+        Raising fails the call before its handler runs, with a retryable ``INTERNAL_ERROR`` that
+        says nothing ran and the key is not held (S12)."""
         ...
 
     def complete(

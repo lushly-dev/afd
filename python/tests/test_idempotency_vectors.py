@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -253,11 +254,13 @@ ORDER_SCHEMA = {
 
 
 class HarnessStore:
-    """The default store, with hooks to hold a reservation and to see settles."""
+    """The default store, with hooks to hold a reservation, fail one and see settles."""
 
     def __init__(self) -> None:
         self.inner = InMemoryIdempotencyStore()
         self.hold_reserve: tuple[asyncio.Event, asyncio.Event] | None = None
+        #: Whether the next ``reserve`` raises, as a failing store's does (``reserveFails``, S12).
+        self.fail_reserve = False
         self._watch: asyncio.Event | None = None
         self._watched: dict[str, asyncio.Event] = {}
 
@@ -270,6 +273,9 @@ class HarnessStore:
         return self._reserve(scope, request, now)
 
     def reserve(self, scope: str, request: IdempotencyReservationRequest, now: float) -> Any:
+        if self.fail_reserve:
+            self.fail_reserve = False
+            raise RuntimeError("the store is unavailable")
         hold = self.hold_reserve
         if hold is not None:
             self.hold_reserve = None
@@ -485,6 +491,10 @@ def _check(value: dict[str, Any], expect: dict[str, Any], where: str) -> None:
         assert value.get("data") == expect["data"], said
     if "code" in expect:
         assert value["error"]["code"] == expect["code"], said
+    if "message" in expect:
+        assert value["error"]["message"] == expect["message"], said
+    if "suggestion" in expect:
+        assert value["error"].get("suggestion") == expect["suggestion"], said
     if "retryable" in expect:
         assert value["error"].get("retryable") == expect["retryable"], said
     if "recovery" in expect:
@@ -581,6 +591,18 @@ STEP_CASES = [
 ]
 
 
+class _Captured(logging.Handler):
+    """The exceptions logged with each record (`storeErrorReported`)."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.ERROR)
+        self.errors: list[BaseException] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.exc_info and record.exc_info[1] is not None:
+            self.errors.append(record.exc_info[1])
+
+
 async def _run_step_case(case: dict[str, Any], call: Any, h: Harness) -> None:
     held: tuple[Any, asyncio.Event, asyncio.Event] | None = None
     for index, spec in enumerate(case["calls"]):
@@ -607,6 +629,8 @@ async def _run_step_case(case: dict[str, Any], call: Any, h: Harness) -> None:
 
             held = (asyncio.ensure_future(checked()), release, settled)
             continue
+        if spec.get("reserveFails"):
+            h.store.fail_reserve = True
         if spec.get("cancelledDuringReserve"):
             entered, release = asyncio.Event(), asyncio.Event()
             h.store.hold_reserve = (entered, release)
@@ -624,6 +648,16 @@ async def _run_step_case(case: dict[str, Any], call: Any, h: Harness) -> None:
             finally:
                 outlive, h.outlive = h.outlive, None
                 outlive.set()
+            continue
+        if spec["expect"].get("storeErrorReported"):
+            # The store's error reaches the host's log (the `afd.server` logger), not the caller.
+            logged = _Captured()
+            logging.getLogger("afd.server").addHandler(logged)
+            try:
+                _check(await call(spec), spec["expect"], where)
+            finally:
+                logging.getLogger("afd.server").removeHandler(logged)
+            assert [str(e) for e in logged.errors] == ["the store is unavailable"], where
             continue
         _check(await call(spec), spec["expect"], where)
     if held is not None:

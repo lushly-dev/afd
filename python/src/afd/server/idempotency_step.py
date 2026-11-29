@@ -259,6 +259,22 @@ def outcome_unknown_error() -> CommandError:
     )
 
 
+def store_failed_error() -> CommandError:
+    """The answer to a call whose key the store could not reserve (S12): nothing ran and the
+    key is not held."""
+    return CommandError(
+        code="INTERNAL_ERROR",
+        message="The idempotency store could not reserve the key",
+        suggestion=(
+            "Nothing ran and the key is not held. Repeat the call shortly with the same "
+            "idempotency key."
+        ),
+        retryable=True,
+        recovery=Recovery(kind="retry", after_ms=1000),
+        details={"meta": AFD_IDEMPOTENCY_KEY_META_KEY},
+    )
+
+
 def unidentified_callers_error() -> CommandError:
     """S3's refusal of a caller the server cannot tell apart."""
     return CommandError(
@@ -556,10 +572,17 @@ class IdempotencyStep:
             deadline=None if prepared.timeout_ms is None else started_at + prepared.timeout_ms,
         )
         now = self.clock.now()
-        outcome = await self._reserve(call, now)
+        try:
+            outcome = await self._reserve(call, now)
+        except Exception as store_error:
+            # The store could not reserve the key (S12): nothing ran and the key is not held.
+            logger.error("The idempotency store failed to reserve a key", exc_info=store_error)
+            return failure(store_failed_error())
         if not outcome.reserved:
             if outcome.record is None:
-                raise TypeError("IdempotencyStore.reserve reported a held key without its record")
+                # A store that reports the key held without its record has not failed: something
+                # may hold the key, and nobody can say what (S12).
+                return failure(outcome_unknown_error())
             return _answer_for(outcome.record, call.digest, now)
         if outcome.reservation is None:
             raise TypeError("IdempotencyStore.reserve reserved a key without an identity")

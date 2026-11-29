@@ -340,10 +340,16 @@ describe('idempotency.json', () => {
 		class HarnessStore implements IdempotencyStore {
 			readonly inner = new InMemoryIdempotencyStore();
 			holdReserve: { entered: Deferred; release: Promise<void> } | undefined;
+			/** Whether the next `reserve` throws, as a failing store's does (`reserveFails`, S12). */
+			failReserve = false;
 			/** The watch the next reservation made takes, and each watched reservation's. */
 			private watch: Deferred | undefined;
 			private readonly watched = new Map<string, Deferred>();
 			async reserve(scope: string, request: IdempotencyReservationRequest, now: number) {
+				if (this.failReserve) {
+					this.failReserve = false;
+					throw new Error('the store is unavailable');
+				}
 				const hold = this.holdReserve;
 				if (hold) {
 					this.holdReserve = undefined;
@@ -387,6 +393,8 @@ describe('idempotency.json', () => {
 			/** The barrier a held handler waits on, and the signal that it started. */
 			hold: { started: Deferred; release: Deferred } | undefined;
 			flakyFailed: boolean;
+			/** What reached the server's `onError` (`storeErrorReported`). */
+			reported: string[];
 		}
 
 		function makeHarness(): Harness {
@@ -397,6 +405,7 @@ describe('idempotency.json', () => {
 				approved: false,
 				hold: undefined,
 				flakyFailed: false,
+				reported: [],
 			};
 		}
 
@@ -515,6 +524,7 @@ describe('idempotency.json', () => {
 				contextFields: [{ name: 'project', meta: 'dev.example/project', schema: z.string() }],
 				middleware: [approvalStep(h)],
 				idempotency: { ...(setup.options as IdempotencyOptions), store: h.store },
+				onError: (error) => h.reported.push(error.message),
 				...extra,
 			};
 		}
@@ -560,6 +570,8 @@ describe('idempotency.json', () => {
 			if (e.success !== undefined) expect(value.success, said).toBe(e.success);
 			if (e.data !== undefined) expect(value.data, said).toEqual(e.data);
 			if (e.code !== undefined) expect(value.error?.code, said).toBe(e.code);
+			if (e.message !== undefined) expect(value.error?.message, said).toBe(e.message);
+			if (e.suggestion !== undefined) expect(value.error?.suggestion, said).toBe(e.suggestion);
 			if (e.retryable !== undefined) expect(value.error?.retryable, said).toBe(e.retryable);
 			if (e.recovery !== undefined) expect(value.error?.recovery, said).toEqual(e.recovery);
 			if (e.replay !== undefined) {
@@ -723,6 +735,7 @@ describe('idempotency.json', () => {
 						}
 						continue;
 					}
+					if (spec.reserveFails) h.store.failReserve = true;
 					if (spec.cancelledDuringReserve) {
 						const controller = new AbortController();
 						const entered = deferred();
@@ -736,6 +749,9 @@ describe('idempotency.json', () => {
 						continue;
 					}
 					check(await call(spec), spec.expect, where);
+					if (spec.expect.storeErrorReported) {
+						expect(h.reported.splice(0), where).toEqual(['the store is unavailable']);
+					}
 				}
 				if (held) {
 					held.release.resolve();

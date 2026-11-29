@@ -387,7 +387,8 @@ const HOST_IMPORTS =
  *   floors its clock reading and checks whole-millisecond token and hold times. Before #2612 it
  *   measured 59,303 / 76,178 / 100,307 bytes on `main` at `2b5095244` (raised there to 59,600,
  *   76,500 and 100,600 under D115); with `main` at `ba71b225a` merged every bundle stays within
- *   the ceilings above.
+ *   the ceilings above. The idempotency store's failure to reserve (#3063) brings every-export
+ *   to 140,055 on `main` at `3b43d1784`; raised to 140,400.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -412,7 +413,7 @@ const DIRECT_BUDGETS = [
 		imports: `${HOST_IMPORTS}, createDirectToolSurface`,
 		bytes: 101_400,
 	},
-	{ what: 'every export', imports: undefined, bytes: 139_800 },
+	{ what: 'every export', imports: undefined, bytes: 140_400 },
 ];
 
 /** The modules only the tool surface needs. */
