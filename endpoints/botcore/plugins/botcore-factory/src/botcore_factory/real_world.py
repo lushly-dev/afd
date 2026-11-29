@@ -218,7 +218,7 @@ class GhGitHub:
     def comment_pr(self, pr: int, body: str) -> None:
         self.run(["gh", "pr", "comment", str(pr), "--body-file", "-"], body)
 
-    def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
+    def _open_pr_number(self, branch: str, base: str) -> int | None:
         found = parse_json(
             self.run(
                 [
@@ -239,8 +239,18 @@ class GhGitHub:
         )
         # A fork's branch of the same name is not the lane's.
         own = [pr for pr in found if not pr.get("isCrossRepository")]
-        if own:
-            return int(own[0]["number"])
+        return int(own[0]["number"]) if own else None
+
+    def set_open_pr_body(self, branch: str, body: str, base: str = "main") -> int | None:
+        number = self._open_pr_number(branch, base)
+        if number is not None:
+            self.run(["gh", "pr", "edit", str(number), "--body-file", "-"], body)
+        return number
+
+    def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
+        number = self._open_pr_number(branch, base)
+        if number is not None:
+            return number
         url = self.run(
             [
                 "gh",

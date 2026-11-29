@@ -80,7 +80,9 @@ merge queue, on the commit the queue built for it: `detail` names that commit, a
 that rebases, or one a squashing queue adds for every commit author who is not the pull
 request's), `merge-failed` (GitHub
 refused the merge, or the pull request left the merge queue unmerged for another reason, which
-`detail` gives when GitHub does), `review-unverified`, `node-missing` (the branch's own
+`detail` gives when GitHub does), `review-unverified`, `body-invalid` (the base's
+`body_check` refused the body the lane was about to post; nothing was pushed: correct the body
+file and enqueue again), `node-missing` (the branch's own
 `.nvmrc` names a Node the lane host lacks, or an alias, or the branch deletes or blanks
 `.nvmrc`; `detail` starts `NODE_MISSING`: keep the base's `.nvmrc`, or the owner installs that
 Node on the lane host); with `detail`, `lines`
@@ -258,6 +260,10 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   `DIRTY_WORKTREE` (names the files), `NOT_CONFIGURED` (no `review_evidence`), `REVIEW_MISSING`
   (no review recorded for the exact head; advisory, since it runs the branch's own verifier: the
   lane checks again with the base's before each validation and ejects as `review-unverified`),
+  `BODY_INVALID` (the adapter's `body_check` refused the body file the PR would be opened with,
+  with its first lines; advisory, since it runs the branch's own check: the lane checks the whole
+  body again with the base's before it posts it and ejects as `body-invalid`),
+  `BODY_CHECK_FAILED` (that check could not run, or exited with neither 0 nor 3),
   `GATE_EDIT_IN_REPAIR` (a repair after a failing check edits `gate_paths`; names them; only the
   branch's own changes count, against a base the lane fetches, so main's gate changes a rebase or
   merge brings in do not; no label exempts it, only the live foreman's `gate_allow` for that
@@ -393,7 +399,13 @@ plan, route and execution profile, with incremental branch and run summaries cac
 `{ name, run }`), `review_evidence` (`{head}` stands for the head being enqueued, `{worktree}`
 for the cell's worktree, which the lane's own run needs: it runs from a clean `review` slot at the
 base, so a change to the verifier binds only once it is on the base and the lane restarts; it
-exits 0 to accept and 3 to refuse, and any other exit is the lane's trouble), `test_changes`
+exits 0 to accept and 3 to refuse, and any other exit is the lane's trouble), `body_check`
+(`{body_file}` names a file holding a pull request body; `lane-enqueue` runs it from the cell's
+worktree on the body file, and the lane runs it from the clean `review` slot at the base on the
+whole body it is about to post, before the push; it exits 0 to accept and 3 to refuse, and any
+other exit is the lane's trouble; a repair's open PR is given that body before the push, so the
+run the edit starts is on the older head, and a push that then fails leaves that body, naming a
+head not pushed, until a later attempt reaches the push and writes it again), `test_changes`
 (`{base}`, `{head}` and `{worktree}` substituted; prints `report-test-changes.mjs --json`; the
 lane runs it from the clean `review` slot at the base on the folded commit before validation,
 attaches the report to the cell and attempt records, and holds `area:factory` branches with

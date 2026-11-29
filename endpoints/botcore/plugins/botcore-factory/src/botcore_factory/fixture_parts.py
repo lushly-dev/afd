@@ -143,6 +143,17 @@ class FixtureGitHub:
         found.setdefault("comments", []).append({"body": body})
         self.store.save()
 
+    def set_open_pr_body(self, branch: str, body: str, base: str = "main") -> int | None:
+        _fail(self.store, "prBody", branch)
+        for number, pr in self._prs().items():
+            if pr["branch"] == branch and pr["state"] == "OPEN" and pr.get("base", "main") == base:
+                pr["body"] = body
+                # The head pushed when the body was given: the lane gives it before the push.
+                pr["bodyAtHead"] = self.store.data.get("pushed", {}).get(branch, "")
+                self.store.save()
+                return int(number)
+        return None
+
     def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
         _fail(self.store, "pr", branch)
         for number, pr in self._prs().items():
@@ -766,6 +777,8 @@ class FixtureProcesses:
             return _units_run(self.store, tuple(args))
         if label == "test-changes":
             return _test_changes_run(self.store, tuple(args), cwd)
+        if label == "body-check":
+            return _body_check_run(self.store, tuple(args), cwd)
         if label and label.startswith("regenerate:"):
             # ``outcomes.regenerate[name]``: ``pass`` (the default), ``fail: why`` (exits 1) or
             # ``error: why`` (cannot run).
@@ -967,6 +980,27 @@ def _fail(store: FixtureWorld, kind: str, key: str | None = None) -> None:
     result = _outcome(store, kind, key, "ok")
     if result.startswith("fail"):
         raise WorldError(result.removeprefix("fail").lstrip(": ") or f"{kind} failed")
+
+
+def _body_check_run(store: FixtureWorld, args: tuple[str, ...], cwd: str) -> Completed:
+    """The adapter's ``body_check``: records the body it was given (``bodyChecks``) and answers
+    ``outcomes.bodyCheck``: ``ok`` (the default), ``refuse: why`` (exits 3), ``exit N`` or
+    ``error: why`` (cannot run)."""
+    body = ""
+    for arg in args:
+        if arg.endswith(".md") and os.path.isfile(arg):
+            with open(arg, encoding="utf-8", newline="") as file:
+                body = file.read()
+    store.data.setdefault("bodyChecks", []).append({"cwd": cwd, "body": body})
+    store.save()
+    result = _outcome(store, "bodyCheck", None, "ok")
+    if result.startswith("error"):
+        raise WorldError(result.removeprefix("error").lstrip(": ") or "cannot run")
+    if result.startswith("refuse"):
+        return Completed(args, 3, "", result.removeprefix("refuse").lstrip(": "))
+    if result.startswith("exit "):
+        return Completed(args, int(result.split()[1]), "", result)
+    return Completed(args, 0, "findings: the body has no Review section", "")
 
 
 def _units_run(store: FixtureWorld, args: tuple[str, ...]) -> Completed:

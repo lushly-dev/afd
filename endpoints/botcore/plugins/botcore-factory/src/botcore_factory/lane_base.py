@@ -27,6 +27,9 @@ from botcore_factory.runtime import Factory
 from botcore_factory.world import WorldError
 
 FIRST_LINES = 10
+#: The lane slot the base's own checks run from (the review verifier, the test-change report and
+#: the body check), checked out at the base being merged onto.
+REVIEW_SLOT = "review"
 #: At most this many failing tests go into an ejection event's lines, and at most
 #: ``FAILURES_KEPT`` into its record (``failureCount`` keeps the total), so a broken shared helper
 #: does not write one huge record line.

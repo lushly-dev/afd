@@ -57,15 +57,16 @@ kind                    required fields                                     writ
 ``ejected``             branch, attempt, cause (conflict | entry-invalid |  the lane loop
                         final-failed | push-failed | pr-failed | ci-failed
                         | merge-failed | coverage-failed | pr-closed |
-                        review-unverified | node-missing; a pull request
-                        that left a merge queue unmerged is ci-failed
-                        when the required check failed on the queue's
-                        commit and merge-failed otherwise); optional
-                        head, logPath, counted (false: not the branch's
-                        own failure, so it does not count toward
-                        cells.maxEjections), excuse (why not), failures
-                        and failureCount (every failing test the job's
-                        log names, lushly-dev/afd#1607), testChanges
+                        review-unverified | node-missing | body-invalid;
+                        a pull request that left a merge queue unmerged
+                        is ci-failed when the required check failed on
+                        the queue's commit and merge-failed otherwise);
+                        optional head, logPath, counted (false: not the
+                        branch's own failure, so it does not count
+                        toward cells.maxEjections), excuse (why not),
+                        failures and failureCount (every failing test
+                        the job's log names, lushly-dev/afd#1607),
+                        testChanges
 ``ejection-excused``    branch, attempt, cause, reason: the foreman found   ejection-excuse
                         the latest ejection was not the branch's fault
 ``slot-released``       branch, attempt, slot, path: a validated branch     the lane loop
@@ -152,6 +153,7 @@ EJECT_CAUSES = (
     "pr-closed",
     "review-unverified",
     "node-missing",
+    "body-invalid",
 )
 #: Ejection causes that mean a check failed; a repair after one may not edit a gate.
 FAILING_CHECK_CAUSES = frozenset({"entry-invalid", "final-failed", "ci-failed", "coverage-failed"})

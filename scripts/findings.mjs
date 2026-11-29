@@ -648,6 +648,122 @@ export function checkBody(body) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The body of a pull request on GitHub, as ci-ok checks it.
+
+/**
+ * `ci-ok` refuses a body without its block only on pull requests opened from this time on:
+ * `prepare-pr` and the factory lane write the block from lushly-dev/afd#3187, and a pull request
+ * opened before then was written without it.
+ */
+export const FINDINGS_SINCE = '2026-12-01T00:00:00Z';
+
+/** Where `check-body` reads the body from: a file, or the pull request on GitHub. */
+const BODY_SOURCES = ['body-file', 'pull-request', 'merge-group'];
+
+// A merge group's branch, `gh-readonly-queue/<base>/pr-<n>-<sha>`, as found-by.mjs reads it.
+const QUEUE_REF = /^(?:refs\/heads\/)?gh-readonly-queue\/[^/]+(?:\/[^/]+)*\/pr-(\d+)-[0-9a-f]{40}$/;
+
+const bodyVerdict = (result) =>
+	result.ok
+		? { code: 0, out: `findings: ${result.reason}` }
+		: refuse(`${result.reason}\n\n${FORM}\n\n${LISTS}`);
+
+/**
+ * A pull request's body and when it was opened, from GitHub's REST API. Throws on a failed read,
+ * which is the script's own trouble and never a pass.
+ */
+export async function pullRequestBody({
+	repository,
+	number,
+	token,
+	api = 'https://api.github.com',
+	fetchImpl = fetch,
+}) {
+	const url = `${api.replace(/\/+$/, '')}/repos/${repository}/pulls/${number}`;
+	const response = await fetchImpl(url, {
+		headers: {
+			accept: 'application/vnd.github+json',
+			'x-github-api-version': '2022-11-28',
+			...(token ? { authorization: `Bearer ${token}` } : {}),
+		},
+	});
+	if (!response.ok) throw new Error(`${url}: ${response.status} ${await response.text()}`);
+	const pull = await response.json();
+	if (typeof pull?.created_at !== 'string' || Number.isNaN(Date.parse(pull.created_at)))
+		throw new Error(`pull request #${number} could not be read: it has no created_at`);
+	if (pull.body !== null && pull.body !== undefined && typeof pull.body !== 'string')
+		throw new Error(`pull request #${number} could not be read: its body is not text`);
+	return { body: pull.body ?? '', createdAt: pull.created_at };
+}
+
+/**
+ * `check-body --pull-request <n>` and `check-body --merge-group <branch>`: the body of the pull
+ * request as GitHub holds it now, checked as `--body-file` checks one, on pull requests opened
+ * from `since` on. A merge group is read through the pull request its branch names, never through
+ * a number a commit message gives; the groups queued ahead of it are checked in their own runs.
+ * `env` holds GITHUB_TOKEN, GITHUB_REPOSITORY and, optionally, GITHUB_API_URL.
+ */
+export async function checkPullRequestBody(
+	options,
+	{ env = process.env, fetchImpl = fetch, since = FINDINGS_SINCE } = {}
+) {
+	let number = options['pull-request'];
+	if (options['merge-group'] !== undefined) {
+		number = QUEUE_REF.exec(options['merge-group'])?.[1];
+		if (number === undefined)
+			return usage(
+				`--merge-group is the merge group's branch, gh-readonly-queue/<base>/pr-<n>-<sha>: ${JSON.stringify(options['merge-group'])}`
+			);
+	}
+	if (!/^[1-9]\d*$/.test(number ?? '')) return usage("--pull-request is the pull request's number");
+	const repository = env.GITHUB_REPOSITORY ?? '';
+	if (!/^[\w.-]+\/[\w.-]+$/.test(repository))
+		return usage('GITHUB_REPOSITORY must name the repository, as owner/name');
+	let pull;
+	try {
+		pull = await pullRequestBody({
+			repository,
+			number: Number(number),
+			token: env.GITHUB_TOKEN,
+			api: env.GITHUB_API_URL || 'https://api.github.com',
+			fetchImpl,
+		});
+	} catch (error) {
+		return { code: 1, out: `findings: ${error.message}` };
+	}
+	if (Date.parse(pull.createdAt) < Date.parse(since))
+		return {
+			code: 0,
+			out: `findings: pull request #${number} was opened at ${pull.createdAt}, before the rule (${since}): not asked`,
+		};
+	const verdict = bodyVerdict(checkBody(pull.body));
+	return {
+		code: verdict.code,
+		out: verdict.out.replace(/^findings: /, `findings: pull request #${number}: `),
+	};
+}
+
+/**
+ * The command line, whichever command: `check-body` with `--pull-request` or `--merge-group`
+ * reads GitHub, and everything else (but `prove`, which the entry loads apart) is `run`.
+ */
+export async function main(argv, { git, root, readInput, env, fetchImpl, since } = {}) {
+	const parsed = parseArguments(argv);
+	if (
+		!parsed.reason &&
+		parsed.command === 'check-body' &&
+		parsed.options['body-file'] === undefined &&
+		BODY_SOURCES.some((name) => parsed.options[name] !== undefined)
+	) {
+		const given = BODY_SOURCES.filter((name) => parsed.options[name] !== undefined);
+		if (given.length > 1)
+			return usage(`check-body takes one of ${given.map((n) => `--${n}`).join(', ')}\n${USAGE}`);
+		return checkPullRequestBody(parsed.options, { env, fetchImpl, since });
+	}
+	return run(argv, { git, root, readInput });
+}
+
+// ---------------------------------------------------------------------------------------------
 // The command line.
 
 const COMMANDS = {
@@ -672,7 +788,7 @@ const COMMANDS = {
 		multi: [],
 	},
 	render: { single: [], multi: [] },
-	'check-body': { single: ['body-file'], multi: [] },
+	'check-body': { single: ['body-file', 'pull-request', 'merge-group'], multi: [] },
 	show: { single: [], multi: [] },
 };
 
@@ -691,6 +807,8 @@ export const USAGE = `Usage:
       [--with <path,path>] [--json]
   node scripts/findings.mjs render
   node scripts/findings.mjs check-body --body-file <file|->
+  node scripts/findings.mjs check-body (--pull-request <number> | --merge-group <queue branch>)
+      GITHUB_TOKEN and GITHUB_REPOSITORY set, as ci-ok runs it
   node scripts/findings.mjs show
 
 ${LISTS}`;
@@ -988,11 +1106,14 @@ export function run(argv, { git, root, readInput, now = Date.now() }) {
 	if (parsed.reason) return { code: USAGE_ERROR, out: parsed.reason };
 	const { command, options } = parsed;
 	if (command === 'check-body') {
-		if (options['body-file'] === undefined) return usage(`check-body needs --body-file\n${USAGE}`);
-		const result = checkBody(readInput(options['body-file']));
-		return result.ok
-			? { code: 0, out: `findings: ${result.reason}` }
-			: refuse(`${result.reason}\n\n${FORM}\n\n${LISTS}`);
+		const given = BODY_SOURCES.filter((name) => options[name] !== undefined);
+		if (given.length !== 1)
+			return usage(
+				`check-body needs one of ${BODY_SOURCES.map((n) => `--${n}`).join(', ')}\n${USAGE}`
+			);
+		if (given[0] !== 'body-file')
+			return usage(`check-body --${given[0]} reads GitHub: run it through main()\n${USAGE}`);
+		return bodyVerdict(checkBody(readInput(options['body-file'])));
 	}
 	const branch = currentBranch(git);
 	if (!branch)
@@ -1104,7 +1225,7 @@ if (process.argv[1] && isEntry()) {
 			import('./findings-prove.mjs')
 				.then((module) => module.prove(argv.slice(1), { root }))
 				.then(report, fail);
-		else report(run(argv, { git: gitIn(root), root, readInput }));
+		else main(argv, { git: gitIn(root), root, readInput }).then(report, fail);
 	} catch (error) {
 		fail(error);
 	}

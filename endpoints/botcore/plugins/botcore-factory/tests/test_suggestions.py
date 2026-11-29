@@ -69,6 +69,7 @@ UNRESOLVED_ALLOWED = {
         "_prequeue",
         "fix",
     ): "the same suggestion's own first sentence, scanned on its own",
+    ("queue.py", "_check_body", "body_file"): "the pull request body's path in the worktree",
     ("queue.py", "_check_host", "lane_host"): "a machine id",
     (
         "queue.py",

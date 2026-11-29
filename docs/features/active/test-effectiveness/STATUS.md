@@ -291,7 +291,17 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   check added cites the run `findings.mjs prove` made on each example, or `null`, which reads
   as unproven.
 
-- The findings script in `prepare-pr`, the lane and `ci-ok` (#3187): not started.
+- The findings script in `prepare-pr`, the lane and `ci-ok` (#3187): step one merged in #3333.
+  `prepare-pr` snapshots before each reviewer, adds each report, reads the area's decisions
+  before a test is added, proves each check added and checks the body before `gh pr create`; the
+  block replaces step 2's hand counts. The lane's `body_check` (`botcore.toml`) runs main's
+  `check-body` on the whole body it is about to post, before the push (`body-invalid`), after
+  `lane-enqueue`'s check of the cell's body file (`BODY_INVALID`), once the lane restarts.
+  `check-body --pull-request` and `--merge-group` read the body from GitHub, for pull requests
+  opened from 2026-12-01, from a folder holding only `findings.mjs` and `findings-lists.mjs`.
+  A repair's open pull request is given the checked body. Open: its step in `ci-ok`, seen
+  refusing both bad bodies on a pull request planted after then; `merge-group-contract.test.mjs`
+  follows `findings.mjs`'s lazy import of `findings-prove.mjs`, which that step must settle.
 
 - The collector reading findings, proofs and decisions, and the report by class (#3188): merged
   in #3349; three points left for #3324. `gate-outcome-collect`'s `reviews` and `runs` sources and `gate-outcome-report --by

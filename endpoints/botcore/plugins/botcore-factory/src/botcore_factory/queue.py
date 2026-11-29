@@ -5,7 +5,9 @@ checked before anything is written, in this order: the worktree and its branch, 
 (``NOT_FOUND``), the lane host (``NOT_LANE_HOST``), uncommitted files (``DIRTY_WORKTREE``), the
 review recorded for the exact head (``REVIEW_MISSING``, from the adapter's ``review_evidence``,
 never from the caller; fast feedback only, since it runs the branch's own verifier: the lane's
-check at validation binds, lushly-dev/afd#1308), a repair's gate edits (``GATE_EDIT_IN_REPAIR``,
+check at validation binds, lushly-dev/afd#1308), the pull request body (``BODY_INVALID``, from
+the adapter's ``body_check``, or ``BODY_CHECK_FAILED`` when it cannot run; fast feedback too: the
+lane checks the body it posts), a repair's gate edits (``GATE_EDIT_IN_REPAIR``,
 or ``GATE_CHECK_FAILED`` when they cannot be read) and the cheap checks (``PREQUEUE_FAILED``,
 whose suggestion names the adapter's ``install`` command, since a new worktree fails them all).
 Then the head is pushed to ``refs/factory/queue/<branch>`` on origin, the branch is queued (a
@@ -21,6 +23,7 @@ from typing import Any
 
 from botcore_factory import change_report, dials, records
 from botcore_factory.adapter import matches
+from botcore_factory.body_check import BODY_REFUSED, run_body_check
 from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
@@ -112,6 +115,49 @@ def _check_review(factory: Factory, worktree: str, head: str) -> None:
             "lane-enqueue again",
             recovery=EXTERNAL,
         )
+
+
+def _check_body(factory: Factory, worktree: str, body_file: str | None) -> None:
+    """The adapter's ``body_check`` on the resolved body file, from the cell's own worktree.
+
+    Fast feedback only, since it runs the branch's copy: the lane checks the whole body again
+    with the base's copy before it posts it, and ejects as ``body-invalid``. No body file, or one
+    that is not there, leaves the lane nothing of the cell's to post, so nothing is checked."""
+    command = factory.config.body_check
+    if not command or not body_file:
+        return
+    body = factory.world.git.read_file(worktree, body_file)
+    if not body:
+        return
+    try:
+        done = run_body_check(factory.world.processes, command, body, worktree)
+    except WorldError as exc:  # It could not run, or ran too long.
+        raise Refusal(
+            "BODY_CHECK_FAILED",
+            f"The pull request body {body_file} could not be checked: {str(exc)[:300]}",
+            "Check that the adapter's body_check runs in the worktree, then lane-enqueue again",
+            recovery=EXTERNAL,
+        ) from exc
+    if done.returncode == 0:
+        return
+    lines = _first_lines(done.stderr + "\n" + done.stdout)
+    why = f": {lines[0][:300]}" if lines else ""
+    if done.returncode != BODY_REFUSED:
+        raise Refusal(
+            "BODY_CHECK_FAILED",
+            f"The pull request body {body_file} could not be checked (exit {done.returncode}){why}",
+            "Check that the adapter's body_check runs in the worktree, then lane-enqueue again",
+            recovery=EXTERNAL,
+            lines=lines,
+        )
+    raise Refusal(
+        "BODY_INVALID",
+        f"The pull request body {body_file} was refused{why}",
+        f"Correct {body_file} as the check says (it prints the form it expects), then "
+        "lane-enqueue again, with nothing to commit",
+        recovery=EXTERNAL,
+        lines=lines,
+    )
 
 
 def gate_allowed(cell: dict[str, Any] | None, head: str) -> bool:
@@ -341,6 +387,7 @@ def enqueue(
     _check_host(factory)
     _check_clean(factory, worktree)
     _check_review(factory, worktree, head)
+    _check_body(factory, worktree, body_file or cell.get("bodyFile"))
     _check_gate(factory, worktree, branch, head, cell, factory.store.read())
     stages = _prequeue(factory, worktree)
     issues = [factory.world.github.get_issue(number) for number in cell.get("issues", [])]
