@@ -30,7 +30,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -450,6 +450,8 @@ struct Shared {
     live: AtomicUsize,
     /// Set when the tunnel closes: nothing is counted, dialed or carried after it.
     closing: AtomicBool,
+    /// When the reader saw the relay end, and why, if it did before the tunnel closed.
+    ended: Mutex<Option<(Instant, String)>>,
     /// Every upstream socket open now, so closing the tunnel shuts them, which ends any read or
     /// write a worker is blocked in.
     sockets: Mutex<HashMap<u32, TcpStream>>,
@@ -634,17 +636,17 @@ pub struct Tunnel {
     port: u16,
     shared: Arc<Shared>,
     stop: Option<Box<dyn FnOnce() + Send>>,
+    /// Whether the runtime's process carrying the relay has ended ([`RelayIo::ended`]).
+    ended: Box<dyn Fn() -> Option<String> + Send>,
     done: mpsc::Receiver<Lost>,
 }
 
 /// What a step's network came to when its tunnel closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closed {
-    /// Its connections, as counted until the close.
+    /// Its connections, as counted until the close. Whether the step lost its network is
+    /// [`Tunnel::lost_at_step_end`], asked when the step's end is seen.
     pub connections: Connections,
-    /// Why its relay ended while the step ran, when it did: the step lost its network, which is
-    /// not the branch's doing.
-    pub lost: Option<String>,
 }
 
 impl std::fmt::Debug for Tunnel {
@@ -691,6 +693,7 @@ impl Proxy {
             dialer: Arc::clone(&self.dialer),
             live: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
+            ended: Mutex::new(None),
             sockets: Mutex::new(HashMap::new()),
         });
         let (hello, port) = mpsc::sync_channel::<Result<u16, String>>(1);
@@ -698,6 +701,7 @@ impl Proxy {
         let mut from_machine = relay.from_machine;
         let reader = Arc::clone(&shared);
         let stop = relay.stop;
+        let ended = relay.ended;
         let spawned = std::thread::Builder::new()
             .name("loam-os-relay".to_owned())
             .spawn(move || {
@@ -735,6 +739,7 @@ impl Proxy {
                 port,
                 shared,
                 stop: Some(stop),
+                ended,
                 done,
             }),
             Ok(Err(error)) => {
@@ -777,8 +782,15 @@ fn read(shared: &Arc<Shared>, from_machine: &mut impl Read) -> Lost {
             Err(error) => break format!("the relay's frames could not be read: {error}"),
         }
     };
+    let lost = (!shared.closing()).then_some(ended);
+    if let Some(why) = &lost {
+        // Held from before the time is taken until it is published: a supervisor asking with a
+        // later cutoff waits for this end rather than passing it unpublished.
+        let mut record = locked(&shared.ended);
+        *record = Some((Instant::now(), why.clone()));
+    }
     locked(&shared.queues).clear();
-    (!shared.closing()).then_some(ended)
+    lost
 }
 
 fn open(shared: &Arc<Shared>, id: u32) {
@@ -824,11 +836,33 @@ impl Tunnel {
     /// standard input closed, so it ends, and every upstream socket is shut, which ends whatever
     /// a worker was blocked on. Nothing reaches the network for the step after that.
     pub fn close(mut self) -> Closed {
-        let lost = self.end();
+        let _ = self.end();
         Closed {
             connections: locked(&self.shared.tally).connections(),
-            lost,
         }
+    }
+
+    /// Whether the step lost its network, and why, asked the moment its end is seen and before
+    /// [`Self::close`]: the runtime's process carrying the relay had ended, or the reader had
+    /// seen the relay end. The process is asked first and its answer fixes the cutoff, so an
+    /// exit or an end read after it is not the step's (#3285).
+    ///
+    /// What it cannot see: a relay that ended in the machine while the reader, held up behind a
+    /// connection's full queue, had stopped draining its output, which Docker's and Podman's
+    /// `exec` wait for before they exit; that reads as not lost (#3374).
+    pub fn lost_at_step_end(&self) -> Option<String> {
+        let carrier = (self.ended)();
+        self.lost_with(carrier, Instant::now())
+    }
+
+    /// [`Self::lost_at_step_end`] given what the carrier said and the cutoff it fixed.
+    fn lost_with(&self, carrier: Option<String>, at: Instant) -> Option<String> {
+        if let Some((when, why)) = locked(&self.shared.ended).as_ref()
+            && *when <= at
+        {
+            return Some(why.clone());
+        }
+        carrier
     }
 
     fn end(&mut self) -> Lost {
@@ -1046,5 +1080,101 @@ mod tests {
         assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1");
         assert_eq!(env["UV_OFFLINE"], "1");
         assert!(!host_env(41234, false).contains_key("UV_OFFLINE"));
+    }
+
+    /// A relay that has said hello: its stream to the host, and whether the runtime's process
+    /// carrying it has ended, each set by the test.
+    struct Relay {
+        tunnel: Tunnel,
+        stream: Arc<Mutex<Option<io::PipeWriter>>>,
+        gone: Arc<AtomicBool>,
+    }
+
+    fn relay() -> Relay {
+        let (from_machine, mut to_host) = io::pipe().unwrap();
+        let (_from_host, to_machine) = io::pipe().unwrap();
+        to_host
+            .write_all(&encode(frame::HELLO, 0, b"40000"))
+            .unwrap();
+        let stream = Arc::new(Mutex::new(Some(to_host)));
+        let gone = Arc::new(AtomicBool::new(false));
+        let (stopping, asked) = (Arc::clone(&stream), Arc::clone(&gone));
+        let tunnel = Proxy::default()
+            .attach(
+                RelayIo {
+                    from_machine: Box::new(from_machine),
+                    to_machine: Box::new(to_machine),
+                    stop: Box::new(move || drop(locked(&stopping).take())),
+                    ended: Box::new(move || {
+                        asked
+                            .load(Ordering::SeqCst)
+                            .then(|| "the relay's process ended".to_owned())
+                    }),
+                },
+                &[],
+            )
+            .unwrap();
+        Relay {
+            tunnel,
+            stream,
+            gone,
+        }
+    }
+
+    /// Wait until the reader has seen the relay end.
+    fn read_to_its_end(relay: &Relay) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while locked(&relay.tunnel.shared.ended).is_none() {
+            assert!(Instant::now() < until, "the reader never saw the end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_relay_whose_process_ended_is_lost_though_its_reader_has_not_read_the_end() {
+        // The stream stays open, as when the reader is held up behind a connection's full queue:
+        // only the runtime's process says the relay is gone (#3285).
+        let relay = relay();
+        relay.gone.store(true, Ordering::SeqCst);
+        assert_eq!(
+            relay.tunnel.lost_at_step_end().as_deref(),
+            Some("the relay's process ended")
+        );
+    }
+
+    #[test]
+    fn a_relay_whose_end_the_reader_saw_before_the_step_ended_is_lost() {
+        let relay = relay();
+        // It sends a frame the host cannot read, while its process still runs.
+        locked(&relay.stream)
+            .as_mut()
+            .unwrap()
+            .write_all(&encode(b'?', 1, &[]))
+            .unwrap();
+        read_to_its_end(&relay);
+        let lost = relay.tunnel.lost_at_step_end();
+        assert_eq!(lost.as_deref(), Some("the relay sent a frame of type `?`"));
+    }
+
+    #[test]
+    fn a_relay_that_ends_after_the_step_ended_is_not_the_steps() {
+        let relay = relay();
+        // What the carrier said, and the cutoff it fixed, when the step's end was seen.
+        let carrier = (relay.tunnel.ended)();
+        let at = Instant::now();
+        assert_eq!(relay.tunnel.lost_with(carrier.clone(), at), None);
+        // Then its stream ends and its carrier exits, both after that cutoff.
+        drop(locked(&relay.stream).take());
+        relay.gone.store(true, Ordering::SeqCst);
+        read_to_its_end(&relay);
+        let seen = locked(&relay.tunnel.shared.ended).as_ref().unwrap().0;
+        assert!(seen > at);
+        assert_eq!(relay.tunnel.lost_with(carrier, at), None);
+    }
+
+    #[test]
+    fn a_relay_still_running_when_the_step_ends_is_not_lost() {
+        let relay = relay();
+        assert_eq!(relay.tunnel.lost_at_step_end(), None);
     }
 }

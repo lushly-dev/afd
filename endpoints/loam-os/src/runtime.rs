@@ -13,6 +13,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 mod measure;
@@ -214,6 +215,9 @@ pub struct RelayIo {
     pub to_machine: Box<dyn std::io::Write + Send>,
     /// Stops the runtime's process that carries the relay.
     pub stop: Box<dyn FnOnce() + Send>,
+    /// Whether that process has ended, and how, asked of the runtime's process itself, so it
+    /// answers whatever the host is doing with the relay's frames.
+    pub ended: Box<dyn Fn() -> Option<String> + Send>,
 }
 
 impl std::fmt::Debug for RelayIo {
@@ -1044,14 +1048,31 @@ impl Runtime for CliRuntime {
                 "the relay's standard input and output were not opened",
             ));
         };
+        let child = Arc::new(Mutex::new(child));
+        let asked = Arc::clone(&child);
+        let program = self.program.clone();
         Ok(RelayIo {
             from_machine: Box::new(from_machine),
             to_machine: Box::new(to_machine),
             stop: Box::new(move || {
                 // Killing `exec` leaves the relay running in the machine until its standard
                 // input closes, which this does too; the step's end stops whatever is left.
+                let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
                 let _ = child.kill();
                 let _ = child.wait();
+            }),
+            ended: Box::new(move || {
+                let mut child = asked.lock().unwrap_or_else(PoisonError::into_inner);
+                match child.try_wait() {
+                    Ok(Some(status)) => Some(format!(
+                        "`{program} exec` of the relay exited with {status}"
+                    )),
+                    Ok(None) => None,
+                    // The host cannot tell whether its relay still runs: not the branch's doing.
+                    Err(error) => Some(format!(
+                        "`{program} exec` of the relay could not be asked whether it runs: {error}"
+                    )),
+                }
             }),
         })
     }
