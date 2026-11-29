@@ -378,7 +378,14 @@ remain tracked in [#362](https://github.com/lushly-dev/afd/issues/362).
 
 The additional [Better Auth HTTPS/OAuth fixture](hosted/better-auth/README.md)
 uses a local test OAuth provider and SQLite-backed Better Auth. It exercises the
-callback, Secure cookies and restart persistence without a hosted account. The
+callback, Secure cookies and restart persistence without a hosted account. Its
+child-process lifecycle, scratch-directory cleanup, loopback port allocation,
+SQLite WAL/FK initialization and HTTP/HTTPS server helpers are exported from the
+Node-only `@lushly-dev/afd-auth/testing` subpath (excluded from the browser
+entries; `openTestSqliteDatabase` loads `node:sqlite` lazily for Node 22.13+ /
+24+, while the other helpers run on Node 22.12+) so downstream Better Auth test
+hosts (such as Loam's `@lushly-dev/loam-identity/testing`) share the same host
+machinery. The
 [Convex fixture](hosted/convex/README.md) bundles actual React/provider SDKs and
 deployable backend functions; its local checks do not execute a Convex deployment.
 

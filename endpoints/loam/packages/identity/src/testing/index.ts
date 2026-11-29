@@ -1,21 +1,17 @@
 /**
  * @fileoverview `@lushly-dev/loam-identity/testing`: the test-only auth host (phase 3 specification, 2.4).
- * A real Better Auth 1.7.18 server in a child process, from `createLoamAuthOptions`, standing in for phase
- * 6's hosted lane as D64's relay did for mounts, and named so wherever its result is recorded. It proves
- * nothing of the hosted lane, its database or its server kernel. Copied in shape, not imported, from
- * `packages/auth/hosted/better-auth/local.ts` at `eba33efa` (the child, its port and its scratch cleanup),
- * since that fixture is outside `@lushly-dev/afd-auth`'s `files` and `exports`.
+ * A real Better Auth server in a child process, from `createLoamAuthOptions`, standing in for phase 6's
+ * hosted lane as D64's relay did for mounts, and named so wherever its result is recorded. It proves
+ * nothing of the hosted lane, its database or its server kernel. Built on the shared test-host lifecycle
+ * in `@lushly-dev/afd-auth/testing` (#2776).
  */
 
-import { type ChildProcess, fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { startManagedTestHost } from '@lushly-dev/afd-auth/testing';
 import type { IdentityMethodV1 } from '@lushly-dev/loam-manifest';
 import type { LoamMailV1, LoamOidcProviderV1 } from '../options.js';
 
@@ -98,38 +94,15 @@ export interface HostChildConfig {
 	clients?: readonly { name: string; redirect: string }[];
 }
 
-export type HostReady =
-	| {
-			ready: true;
-			organizationId: string;
-			people: Record<string, string>;
-			clients: Record<string, string>;
-	  }
-	| { ready: false; message: string };
+export interface HostReadyPayload {
+	organizationId: string;
+	people: Record<string, string>;
+	clients: Record<string, string>;
+}
+
+export type HostReady = ({ ready: true } & HostReadyPayload) | { ready: false; message: string };
 
 const STARTUP_MS = 30_000;
-
-async function freePort(): Promise<number> {
-	const socket = createServer();
-	socket.listen(0, '127.0.0.1');
-	await once(socket, 'listening');
-	const address = socket.address();
-	await new Promise<void>((done) => socket.close(() => done()));
-	if (!address || typeof address === 'string') throw new Error('Port allocation failed');
-	return address.port;
-}
-
-async function stopChild(child: ChildProcess): Promise<void> {
-	if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-	const exited = once(child, 'exit');
-	child.kill('SIGTERM');
-	const timer = setTimeout(() => child.kill('SIGKILL'), 1_000);
-	try {
-		await exited;
-	} finally {
-		clearTimeout(timer);
-	}
-}
 
 /**
  * The child's entry: the built module beside this one, or, when this runs from source under a test
@@ -151,84 +124,74 @@ function childEntry(): { path: string; execArgv: string[]; cwd: string } {
  * removes, on success and on failure.
  */
 export async function startTestAuthHost(options: TestAuthHostOptions): Promise<TestAuthHost> {
-	const scratch = await mkdtemp(join(tmpdir(), 'loam-auth-host-'));
-	let child: ChildProcess | undefined;
 	const opened: DatabaseSync[] = [];
-	const close = async () => {
-		for (const database of opened.splice(0)) {
-			try {
-				database.close();
-			} catch {
-				// Already closed by the test.
+	const entry = childEntry();
+	let listening = '';
+	let origin = '';
+	let baseURL = '';
+	let mailPath = '';
+
+	const host = await startManagedTestHost<HostChildConfig, HostReadyPayload>({
+		scratchPrefix: 'loam-auth-host-',
+		entryPath: entry.path,
+		cwd: entry.cwd,
+		execArgv: entry.execArgv,
+		envVar: 'LOAM_AUTH_HOST',
+		timeoutMs: STARTUP_MS,
+		errorPrefix: 'Auth host startup',
+		prepare({ port, scratch, databasePath }) {
+			listening = `http://127.0.0.1:${port}`;
+			origin = options.origin ?? listening;
+			const path = options.path ?? '/api/auth';
+			baseURL = `${origin}${path}`;
+			mailPath = join(scratch, 'mail.jsonl');
+			return {
+				port,
+				baseURL,
+				secret: randomBytes(32).toString('hex'),
+				databasePath,
+				mailPath,
+				workspace: options.workspace ?? 'personal',
+				organization: options.organization,
+				people: options.people,
+				methods: options.methods ?? ['passkey', 'password'],
+				// The shell is served at the path the provider's `api/auth` hangs from.
+				shell: `${origin}${path.replace(/api\/auth\/?$/, '')}`.replace(/([^/])$/, '$1/'),
+				...(options.oidc ? { oidc: options.oidc } : {}),
+				...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
+				...(options.clients ? { clients: options.clients } : {}),
+			};
+		},
+		onClose() {
+			for (const database of opened.splice(0)) {
+				try {
+					database.close();
+				} catch {
+					// Already closed by the test.
+				}
 			}
-		}
-		if (child) await stopChild(child);
-		await rm(scratch, { recursive: true, force: true });
+		},
+	});
+
+	return {
+		listening,
+		baseURL,
+		origin,
+		organizationId: host.ready.organizationId,
+		people: host.ready.people,
+		clients: host.ready.clients,
+		async mail() {
+			const text = await readFile(mailPath, 'utf8').catch(() => '');
+			return text
+				.split('\n')
+				.filter(Boolean)
+				.map((line) => JSON.parse(line) as LoamMailV1);
+		},
+		db({ writable = false } = {}) {
+			const database = new DatabaseSync(host.databasePath, { readOnly: !writable });
+			opened.push(database);
+			return database;
+		},
+		close: host.close,
 	};
-	try {
-		const port = await freePort();
-		const listening = `http://127.0.0.1:${port}`;
-		const origin = options.origin ?? listening;
-		const path = options.path ?? '/api/auth';
-		const config: HostChildConfig = {
-			port,
-			baseURL: `${origin}${path}`,
-			secret: randomBytes(32).toString('hex'),
-			databasePath: join(scratch, 'auth.sqlite'),
-			mailPath: join(scratch, 'mail.jsonl'),
-			workspace: options.workspace ?? 'personal',
-			organization: options.organization,
-			people: options.people,
-			methods: options.methods ?? ['passkey', 'password'],
-			// The shell is served at the path the provider's `api/auth` hangs from.
-			shell: `${origin}${path.replace(/api\/auth\/?$/, '')}`.replace(/([^/])$/, '$1/'),
-			...(options.oidc ? { oidc: options.oidc } : {}),
-			...(options.bootstrapOwner ? { bootstrapOwner: options.bootstrapOwner } : {}),
-			...(options.clients ? { clients: options.clients } : {}),
-		};
-		const entry = childEntry();
-		child = fork(entry.path, [], {
-			cwd: entry.cwd,
-			execArgv: entry.execArgv,
-			env: { ...process.env, LOAM_AUTH_HOST: JSON.stringify(config) },
-			stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-		});
-		const started = child;
-		const ready = await new Promise<HostReady>((resolve, reject) => {
-			const timer = setTimeout(() => reject(new Error('The auth host did not start')), STARTUP_MS);
-			started.once('message', (message) => {
-				clearTimeout(timer);
-				resolve(message as HostReady);
-			});
-			started.once('exit', () => {
-				clearTimeout(timer);
-				reject(new Error('The auth host exited while starting'));
-			});
-		});
-		if (!ready.ready) throw new Error(`The auth host did not start: ${ready.message}`);
-		return {
-			listening,
-			baseURL: config.baseURL,
-			origin,
-			organizationId: ready.organizationId,
-			people: ready.people,
-			clients: ready.clients,
-			async mail() {
-				const text = await readFile(config.mailPath, 'utf8').catch(() => '');
-				return text
-					.split('\n')
-					.filter(Boolean)
-					.map((line) => JSON.parse(line) as LoamMailV1);
-			},
-			db({ writable = false } = {}) {
-				const database = new DatabaseSync(config.databasePath, { readOnly: !writable });
-				opened.push(database);
-				return database;
-			},
-			close,
-		};
-	} catch (cause) {
-		await close();
-		throw cause;
-	}
 }

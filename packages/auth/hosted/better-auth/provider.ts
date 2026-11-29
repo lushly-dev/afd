@@ -1,13 +1,12 @@
 /** Disposable, deployable Better Auth application. Never use a production database. */
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createServer as httpServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createServer as httpsServer } from 'node:https';
-import { DatabaseSync } from 'node:sqlite';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { type BetterAuthOptions, betterAuth } from 'better-auth';
 import { getMigrations } from 'better-auth/db/migration';
 import { toNodeHandler } from 'better-auth/node';
 import { genericOAuth } from 'better-auth/plugins/generic-oauth';
+import { listenTestHttpServer, openTestSqliteDatabase } from '../../src/testing/index.js';
 
 export interface FixtureConfig {
 	origin: string;
@@ -37,8 +36,7 @@ export async function startFixture(config: FixtureConfig) {
 	const providerVersion = JSON.parse(
 		await readFile(new URL('../package.json', import.meta.resolve('better-auth')), 'utf8')
 	).version as string;
-	const database = new DatabaseSync(config.databasePath);
-	database.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+	const database = openTestSqliteDatabase(config.databasePath);
 	const options: BetterAuthOptions = {
 		baseURL: config.origin,
 		secret: config.secret,
@@ -318,19 +316,18 @@ export async function startFixture(config: FixtureConfig) {
 			}
 			response.writeHead(404).end();
 		}
-		const server =
+		const tls =
 			config.certificatePath && config.privateKeyPath
-				? httpsServer(
-						{
-							cert: await readFile(config.certificatePath),
-							key: await readFile(config.privateKeyPath),
-						},
-						handler
-					)
-				: httpServer(handler);
-		await new Promise<void>((resolve, reject) => {
-			server.once('error', reject);
-			server.listen(config.port, config.host, resolve);
+				? {
+						cert: await readFile(config.certificatePath),
+						key: await readFile(config.privateKeyPath),
+					}
+				: undefined;
+		const listening = await listenTestHttpServer({
+			host: config.host,
+			port: config.port,
+			handler,
+			...(tls ? { tls } : {}),
 		});
 		return {
 			instanceId,
@@ -338,8 +335,7 @@ export async function startFixture(config: FixtureConfig) {
 				closing = true;
 				cleanupEpoch++;
 				clearCaptures();
-				server.closeAllConnections();
-				await new Promise<void>((resolve) => server.close(() => resolve()));
+				await listening.close();
 				database.close();
 			},
 		};

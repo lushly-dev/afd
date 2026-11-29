@@ -1074,7 +1074,7 @@ test('auth built package keeps the core entrypoint free of optional peers', () =
 	}
 
 	ensureBuilt('packages/core', ['index.js']);
-	ensureBuilt('packages/auth', ['index.js', 'react.js', 'commands.js']);
+	ensureBuilt('packages/auth', ['index.js', 'react.js', 'commands.js', 'testing/index.js']);
 
 	const consumerRoot = mkdtempSync(join(tmpdir(), 'afd-auth-core-consumer-'));
 	try {
@@ -1091,6 +1091,11 @@ assert.equal(typeof auth.createAuthMiddleware, 'function');
 assert.equal(typeof auth.SessionSync, 'function');
 assert.equal(auth.createAuthCommands, undefined);
 assert.equal(auth.useConvexAuthAdapter, undefined);
+
+const testing = await import('@lushly-dev/afd-auth/testing');
+assert.equal(typeof testing.allocateLoopbackPort, 'function');
+assert.equal(typeof testing.startManagedTestHost, 'function');
+assert.equal(typeof testing.runTestHostChild, 'function');
 `
 		);
 	} finally {

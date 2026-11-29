@@ -16,6 +16,7 @@ description: >
 | `/commands` | `createAuthCommands`, `createAuthSessionGetCommand`, `createAuthMutationCommands` | peers `@lushly-dev/afd-server`, `zod` |
 | `/react` | `createAuthHooks`, `useConvexAuthAdapter` | peer `react` |
 | `/mock-capabilities` | `withMockCapabilities` | afd-core only; kept out of the root so a first paint that builds a Mock leaves it out |
+| `/testing` | `allocateLoopbackPort`, `startTestHostChild`, `stopTestHostChild`, `startManagedTestHost`, `openTestSqliteDatabase`, `listenTestHttpServer`, `runTestHostChild` | Node-only (`openTestSqliteDatabase` loads `node:sqlite` lazily for Node 22.13+ / 24+); shared by `hosted/better-auth` and downstream Better Auth test hosts, excluded from browser builds |
 
 ## Session state and the adapter contract
 
