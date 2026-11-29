@@ -10,6 +10,7 @@ on:
       - '!spec/**/*.md'
       - '.github/workflows/publish-python.yml'
       - 'scripts/python-wheel-smoke.py'
+      - 'packages/testing/src/surface/skill-limits-vectors.json'
       - '.github/workflows/python.yml'
       - '.github/workflows/queue.yml'
   # The merge queue. No path filter applies to it: the `queue` job below does that work.
@@ -22,6 +23,7 @@ on:
       - '!spec/**/*.md'
       - '.github/workflows/publish-python.yml'
       - 'scripts/python-wheel-smoke.py'
+      - 'packages/testing/src/surface/skill-limits-vectors.json'
       - '.github/workflows/python.yml'
       - '.github/workflows/queue.yml'
   schedule:

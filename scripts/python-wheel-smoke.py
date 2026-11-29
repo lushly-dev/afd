@@ -91,7 +91,21 @@ async def check(extra: str) -> None:
         assert "afd-call" in {tool.name for tool in tools}
         grouped = next(tool for tool in tools if tool.name == "smoke")
         assert [action["command"] for action in grouped.meta["actions"]] == ["smoke-ping"]
-    elif extra != "cli":
+    elif extra == "cli":
+        from importlib.util import find_spec
+
+        assert find_spec("pytest") is None
+
+        from afd.cli.main import cli
+        from afd.testing.surface import check_claude_code_skill_limits
+        from click.testing import CliRunner
+
+        assert check_claude_code_skill_limits([]) == []
+        res = await asyncio.to_thread(
+            CliRunner().invoke, cli, ["validate", "--surface", "-s", "mock"]
+        )
+        assert res.exit_code == 0, res.output
+    else:
         raise ValueError(f"Unknown extra: {extra}")
 
     print(f"Installed afd {afd.__version__} [{extra}] smoke passed")
