@@ -233,16 +233,7 @@ fn same_policy(a: &ApprovalPolicy, b: &ApprovalPolicy) -> bool {
 /// The answer for a call the middleware would hold whose input has no canonical JSON (#1886):
 /// no approval can be bound to it, so nobody is asked and nothing runs.
 fn input_not_canonical(name: &str) -> CommandError {
-    CommandError::new(
-        error_codes::APPROVAL_UNAVAILABLE,
-        format!("{name} needs a person's approval, and this input cannot be bound to one"),
-    )
-    .with_suggestion("Do not retry with this input: it has no exact canonical form, so an approval cannot be bound to it. Send the input in a form canonical JSON accepts (for example, an integer a JavaScript number cannot hold exactly, such as 2^53 + 1, as a string).")
-    .with_retryable(false)
-    .with_details(HashMap::from([(
-        "reason".to_owned(),
-        json!("input-not-canonical"),
-    )]))
+    super::relay::input_not_canonical(name)
 }
 
 /// Options for [`create_approval_middleware`].

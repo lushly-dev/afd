@@ -18,21 +18,21 @@ use crate::{BatchRequest, CommandContext, CommandError, PipelineRequest};
 /// The request an up-front approval is bound to.
 pub(super) struct UpFrontCall {
     pub(super) tool: &'static str,
-    /// The request as sent, as canonical JSON.
-    pub(super) call: String,
+    /// The request as sent, as exact canonical JSON, or `None` when it holds an inexact number.
+    pub(super) call: Option<String>,
     /// Whether a step runs only under a condition.
     pub(super) conditional: bool,
 }
 
 impl UpFrontCall {
-    /// `request` of `tool`, with object keys sorted.
+    /// `request` of `tool`, as exact canonical JSON (or `None` when a number is inexact).
     pub(super) fn new(
         tool: &'static str,
         request: &impl serde::Serialize,
         conditional: bool,
     ) -> Self {
         let value = serde_json::to_value(request).unwrap_or(Value::Null);
-        let call = confirmations::canonical(&json!([tool, value]));
+        let call = crate::canonical::exact(&json!([tool, value])).ok();
         Self {
             tool,
             call,
@@ -262,5 +262,31 @@ fn finished<R>(up_front: &UpFrontApproval, result: R) -> UpFrontOutcome<R> {
     match up_front.refusal() {
         Some(error) => UpFrontOutcome::Refused(error),
         None => UpFrontOutcome::Ran(result),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn up_front_call_uses_exact_shared_canonical_json() {
+        let request: Value = serde_json::from_str(
+            r#"{"commands":[{"command":"x","input":{"\uFFFF":2,"\uD83D\uDE00":1,"z":-0.0,"n":1.0,"big":1e21}}]}"#,
+        )
+        .unwrap();
+        let call = UpFrontCall::new("afd-batch", &request, false);
+        assert_eq!(
+            call.call.as_deref(),
+            Some(
+                "[\"afd-batch\",{\"commands\":[{\"command\":\"x\",\"input\":{\"big\":1e+21,\"n\":1,\"z\":0,\"\u{1F600}\":1,\"\u{FFFF}\":2}}]}]"
+            )
+        );
+        let unsafe_req = json!({
+            "commands": [{ "command": "x", "input": { "n": 9_007_199_254_740_993_u64 } }]
+        });
+        assert!(UpFrontCall::new("afd-batch", &unsafe_req, false)
+            .call
+            .is_none());
     }
 }

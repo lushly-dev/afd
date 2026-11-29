@@ -218,10 +218,11 @@ export interface UpFrontStep {
 export interface UpFrontApproval {
 	tool: 'afd-batch' | 'afd-pipe';
 	/**
-	 * The whole request as sent (its steps or commands, inputs, conditions and options), as
+	 * The whole request as sent (its steps or commands, inputs, conditions and options), as exact
 	 * canonical JSON: every approval is bound to it, so it covers this call and no other.
+	 * `undefined` when the request holds a value canonical JSON cannot bind without ambiguity.
 	 */
-	call: string;
+	call: string | undefined;
 	/** Whether a step runs only under a condition (`when`), so one may run while another is skipped. */
 	conditional: boolean;
 	/**

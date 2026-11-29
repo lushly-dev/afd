@@ -1746,7 +1746,7 @@ async fn an_up_front_step_takes_only_an_approval_of_its_own_input_once() {
     };
     let up_front = Arc::new(relay::UpFrontApproval::new(
         "afd-batch",
-        "[]".into(),
+        Some("[]".into()),
         false,
         vec![step],
         Arc::clone(&channel),
@@ -1799,7 +1799,7 @@ async fn the_handler_never_sees_the_up_front_approval() {
     let mut context = CommandContext::new();
     context.server_mut().up_front_approval = Some(Arc::new(relay::UpFrontApproval::new(
         "afd-batch",
-        "[]".into(),
+        Some("[]".into()),
         false,
         Vec::new(),
         Arc::new(relay::ApprovalRelayChannel::never_asks()),
@@ -1832,7 +1832,7 @@ async fn a_single_command_answer_is_never_an_up_front_approval() {
     let mut context = CommandContext::new().with_actor(agent());
     context.server_mut().up_front_approval = Some(Arc::new(relay::UpFrontApproval::new(
         "afd-batch",
-        "[]".into(),
+        Some("[]".into()),
         false,
         vec![step],
         Arc::clone(&channel),

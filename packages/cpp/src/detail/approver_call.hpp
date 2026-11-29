@@ -20,6 +20,8 @@
 #include <vector>
 
 #include "detail/exceptions.hpp"
+#include "detail/hmac.hpp"
+#include "detail/sha256.hpp"
 
 namespace afd::detail {
 
@@ -202,6 +204,41 @@ inline Json state_binding_array(std::string_view version, const CommandContext& 
     }
     parts.push_back(Json::array({std::string(command), input}));
     return parts;
+}
+
+/// Exact canonical JSON of `value`, or `std::nullopt` when it holds an unbindable number (#3170).
+inline std::optional<std::string> canonical_json_optional(const Json& value) {
+    const auto text = canonical_json(value);
+    if (!text) {
+        return std::nullopt;
+    }
+    return *text;
+}
+
+/// Unpadded base64url SHA-256 of `steps` as exact canonical JSON, matching TypeScript, Python and
+/// Rust (#3170), or `std::nullopt` when an input cannot be bound without ambiguity.
+inline std::optional<std::string> confirm_question_steps(const Json& steps) {
+    const auto text = canonical_json_optional(steps);
+    if (!text) {
+        return std::nullopt;
+    }
+    return base64url_encode(sha256(*text));
+}
+
+inline std::optional<std::string> confirm_question(std::string_view command, const Json& input) {
+    return confirm_question_steps(Json::array({Json::array({std::string(command), input})}));
+}
+
+inline CommandError confirmation_not_canonical(const std::vector<std::string>& names) {
+    return CommandError{
+        .code = error_codes::VALIDATION_ERROR,
+        .message = "Confirmation input cannot be encoded as canonical JSON",
+        .suggestion = "Send plain JSON input using only finite numbers representable as exact "
+                      "JSON numbers (within +/-(2^53 - 1) for integers), then repeat the call.",
+        .retryable = false,
+        .details = Json{{"commands", names}, {"reason", "input-not-canonical"}},
+        .cause = nullptr,
+    };
 }
 
 } // namespace afd::detail

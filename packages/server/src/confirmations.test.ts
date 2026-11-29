@@ -156,6 +156,39 @@ describe('confirmation gate', () => {
 		expect(a).not.toBe(c);
 	});
 
+	it('sorts astral and high-BMP keys by UTF-16 and spells numbers canonically (#3170)', () => {
+		const digest = confirmationBinding([
+			{
+				command: 'todo-clear',
+				input: { '\uFFFF': 2, '\u{1F600}': 1, z: -0.0, n: 1.0, big: 1e21 },
+			},
+		]);
+		// Shared cross-language digest of
+		// `[["todo-clear",{"big":1e+21,"n":1,"z":0,"\u{1F600}":1,"\uFFFF":2}]]`.
+		expect(digest).toBe('fflAPGWnkRRLTl0rZHE0snTOjPPgKFXBp1RvN4nwqCI');
+	});
+
+	it('returns VALIDATION_ERROR instead of throwing on unencodable input (#3170)', async () => {
+		const gate = createConfirmationGate('enforce', commands([]));
+		const outcome = await gate.check(
+			[{ command: 'todo-clear', input: { n: Number.POSITIVE_INFINITY } }],
+			undefined,
+			{},
+			'repeat with confirm: true'
+		);
+		expect(outcome).toMatchObject({
+			kind: 'error',
+			error: {
+				code: 'VALIDATION_ERROR',
+				retryable: false,
+				details: { commands: ['todo-clear'], reason: 'input-not-canonical' },
+			},
+		});
+		if (outcome.kind === 'error') {
+			expect(outcome.error.suggestion).toBeTruthy();
+		}
+	});
+
 	it('rejects an unknown mode', () => {
 		expect(() => createConfirmationGate('always' as never, [])).toThrow(/confirmations/);
 	});
@@ -716,5 +749,31 @@ describe('confirmations on the HTTP routes', () => {
 		const stream = await post(`${base}/stream/todo-clear`, {});
 		expect(stream.json).toMatchObject({ type: 'error', error: { code: 'CONFIRMATION_REQUIRED' } });
 		expect(calls).toEqual(['clear:all', 'clear:all']);
+	});
+
+	it('returns VALIDATION_ERROR over /rpc for a non-finite JSON number instead of HTTP 500 (#3170)', async () => {
+		const { base, calls } = await serve();
+		// JSON.parse('{"n":1e309}') produces Infinity; the gate must fail closed with VALIDATION_ERROR.
+		const response = await fetch(`${base}/rpc`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: '{"jsonrpc":"2.0","id":1,"method":"todo-clear","params":{"n":1e309}}',
+		});
+		expect(response.status).toBe(200);
+		const json = (await response.json()) as {
+			result?: {
+				success: boolean;
+				error?: { code: string; suggestion?: string; details?: object };
+			};
+		};
+		expect(json.result).toMatchObject({
+			success: false,
+			error: {
+				code: 'VALIDATION_ERROR',
+				details: { commands: ['todo-clear'], reason: 'input-not-canonical' },
+			},
+		});
+		expect(json.result?.error?.suggestion).toBeTruthy();
+		expect(calls).toEqual([]);
 	});
 });

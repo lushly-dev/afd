@@ -333,9 +333,10 @@ pub(crate) enum UpFrontPlan {
 pub(crate) struct UpFrontApproval {
     /// `afd-batch` or `afd-pipe`.
     pub(crate) tool: &'static str,
-    /// The whole request as sent (its steps or commands, inputs, conditions and options), as
-    /// canonical JSON: every approval is bound to it, so it covers this call and no other.
-    pub(crate) call: String,
+    /// The whole request as sent (its steps or commands, inputs, conditions and options), as exact
+    /// canonical JSON: every approval is bound to it, so it covers this call and no other. `None`
+    /// when any number in the request cannot be encoded unambiguously.
+    pub(crate) call: Option<String>,
     /// Whether a step runs only under a condition (`when`), so one may run while another is
     /// skipped.
     pub(crate) conditional: bool,
@@ -354,7 +355,7 @@ pub(crate) struct UpFrontApproval {
 impl UpFrontApproval {
     pub(crate) fn new(
         tool: &'static str,
-        call: String,
+        call: Option<String>,
         conditional: bool,
         steps: Vec<UpFrontStep>,
         channel: Arc<ApprovalRelayChannel>,
@@ -420,4 +421,19 @@ impl fmt::Debug for ApprovalRelayChannel {
             .field("routed", &self.routed)
             .finish_non_exhaustive()
     }
+}
+
+/// The answer for a call that needs approval whose input has no exact canonical JSON (#1886,
+/// #3170): no approval can be bound to it, so nobody is asked and nothing runs.
+pub(crate) fn input_not_canonical(name: &str) -> CommandError {
+    CommandError::new(
+        crate::errors::error_codes::APPROVAL_UNAVAILABLE,
+        format!("{name} needs a person's approval, and this input cannot be bound to one"),
+    )
+    .with_suggestion("Do not retry with this input: it has no exact canonical form, so an approval cannot be bound to it. Send the input in a form canonical JSON accepts (for example, an integer a JavaScript number cannot hold exactly, such as 2^53 + 1, as a string).")
+    .with_retryable(false)
+    .with_details(std::collections::HashMap::from([(
+        "reason".to_owned(),
+        serde_json::json!("input-not-canonical"),
+    )]))
 }

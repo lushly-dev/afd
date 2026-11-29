@@ -1114,3 +1114,35 @@ def test_an_approved_input_the_schema_does_not_read_back_unchanged_fails():
     assert refused is not None
     assert refused.error.code == "VALIDATION_ERROR"
     assert refused.error.suggestion
+
+
+async def test_up_front_batch_refuses_ungated_step_with_unsafe_integer():
+    """An ungated step holding an integer exact canonical JSON refuses (2^53 + 1) makes the whole
+    request unbindable, so a batch needing up-front approval refuses with input-not-canonical
+    instead of falling back to json.dumps (#3170)."""
+    calls, prompts = [], []
+    server = _server(calls)
+
+    @server.command(
+        name="note-ping",
+        description="Ungated command taking an arbitrary number",
+        input_schema={"type": "object", "properties": {"n": {"type": "number"}}},
+        expose=MCP,
+    )
+    async def ping(input):
+        calls.append(f"ping:{input['n']}")
+        return success({"n": input["n"]})
+
+    request = {
+        "commands": [
+            {"command": "note-ping", "input": {"n": 2**53 + 1}},
+            {"command": "todo-clear", "input": {}},
+        ]
+    }
+    result = await _call(server, "auto", prompts, "accept", tool="afd-batch", arguments=request)
+    assert result["success"] is False, result
+    error = result["error"]
+    assert error["code"] == "APPROVAL_UNAVAILABLE"
+    assert error["details"] == {"reason": "input-not-canonical"}
+    assert prompts == []
+    assert calls == []

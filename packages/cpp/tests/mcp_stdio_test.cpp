@@ -515,6 +515,78 @@ TEST_CASE("2026-07-28: a confirmation is an input_required round trip bound to t
     }
 }
 
+TEST_CASE("2026-07-28: confirmation question digest matches shared canonical JSON and refuses "
+          "unsafe integers (#3170)") {
+    auto runs = std::make_shared<std::atomic<int>>(0);
+    afd::CommandRegistry registry;
+    REQUIRE_FALSE(registry.register_command(
+        {.name = "todo-clear",
+         .description = "Confirm-gated command with arbitrary JSON input",
+         .input_schema = Json{{"type", "object"}, {"additionalProperties", true}},
+         .handler =
+             [runs](const Json&, afd::CommandContext&) {
+                 ++*runs;
+                 return afd::success(Json::object());
+             },
+         .mutation = true,
+         .confirm_prompt = "Clear todo?",
+         .expose = {.mcp = true}}));
+    auto server = make_server(registry, {.confirmations = ConfirmationMode::require_human});
+
+    const Json canonical_input =
+        Json::parse(R"({"big":1e21,"n":1.0,"z":-0.0,"\uFFFF":2,"\uD83D\uDE00":1})");
+    const auto asked = modern_call(*server, "todo-clear", canonical_input, form_elicitation);
+    REQUIRE(asked["resultType"] == "input_required");
+    const std::string state = asked["requestState"].get<std::string>();
+    const auto dot = state.find('.');
+    REQUIRE(dot != std::string::npos);
+
+    // Decode the base64url payload of requestState to verify the exact confirm_question digest.
+    const std::string_view encoded = std::string_view(state).substr(0, dot);
+    std::string decoded;
+    int val = 0;
+    int bits = -8;
+    for (const char ch : encoded) {
+        int digit = -1;
+        if (ch >= 'A' && ch <= 'Z') {
+            digit = ch - 'A';
+        } else if (ch >= 'a' && ch <= 'z') {
+            digit = ch - 'a' + 26;
+        } else if (ch >= '0' && ch <= '9') {
+            digit = ch - '0' + 52;
+        } else if (ch == '-') {
+            digit = 62;
+        } else if (ch == '_') {
+            digit = 63;
+        }
+        REQUIRE(digit >= 0);
+        val = (val << 6) | digit;
+        bits += 6;
+        if (bits >= 0) {
+            decoded.push_back(static_cast<char>((val >> bits) & 0xFF));
+            bits -= 8;
+        }
+    }
+    const Json payload = Json::parse(decoded);
+    REQUIRE(payload["p"].is_array());
+    REQUIRE(payload["p"].size() == 1);
+    // Shared cross-language digest matching TypeScript, Python and Rust.
+    CHECK(payload["p"][0]["q"] == "fflAPGWnkRRLTl0rZHE0snTOjPPgKFXBp1RvN4nwqCI");
+
+    // Distinct unsafe integers (2^53 vs 2^53 + 1) cannot collide: 2^53 + 1 is refused.
+    const auto asked_safe = modern_call(
+        *server, "todo-clear", Json{{"n", std::uint64_t{9007199254740992ULL}}}, form_elicitation);
+    REQUIRE(asked_safe["resultType"] == "input_required");
+    const auto retry_unsafe = modern_call(
+        *server, "todo-clear", Json{{"n", std::uint64_t{9007199254740993ULL}}}, form_elicitation,
+        {{"requestState", asked_safe["requestState"]},
+         {"inputResponses", {{"confirm", accept("confirm")}}}});
+    CHECK(body(retry_unsafe)["error"]["code"] == "VALIDATION_ERROR");
+    CHECK(body(retry_unsafe)["error"]["details"]["reason"] == "input-not-canonical");
+    CHECK_FALSE(body(retry_unsafe)["error"]["suggestion"].get<std::string>().empty());
+    CHECK(*runs == 0);
+}
+
 TEST_CASE("2026-07-28: the state is bound to the caller the context hook names") {
     Notes notes;
     auto server = make_server(

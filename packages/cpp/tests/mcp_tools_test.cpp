@@ -946,6 +946,31 @@ TEST_CASE("an up-front step whose input has no canonical form is refused before 
     CHECK(*fixture.removes == 0);
 }
 
+TEST_CASE("an up-front request with an unsafe integer on an ungated step is refused before any "
+          "step runs (#3170)") {
+    Fixture fixture;
+    auto server = make_server(*fixture.registry);
+    Legacy client;
+    client.connect(*server);
+    const Json big_note = Json::parse(R"({"title": "first", "extra": 9007199254740993})");
+    const Json batch{{"commands",
+                      {{{"command", "note-create"}, {"input", big_note}},
+                       {{"command", "tag-remove"}, {"input", {{"tag", "old"}}}}}}};
+    const Json batched = body(call(*server, "afd-batch", batch, client.requester()));
+    CHECK(batched["error"]["code"] == "APPROVAL_UNAVAILABLE");
+    CHECK(batched["error"]["details"]["reason"] == "input-not-canonical");
+    CHECK(batched["results"].empty());
+
+    const Json pipe{{"steps",
+                     {{{"command", "tag-list"}, {"input", big_note}},
+                      {{"command", "tag-remove"}, {"input", {{"tag", "old"}}}}}}};
+    const Json piped = body(call(*server, "afd-pipe", pipe, client.requester()));
+    CHECK(piped["steps"][0]["error"]["code"] == "APPROVAL_UNAVAILABLE");
+    CHECK(piped["steps"][0]["error"]["details"]["reason"] == "input-not-canonical");
+    CHECK(client.asked.empty());
+    CHECK(*fixture.removes == 0);
+}
+
 TEST_CASE("without the approval middleware, a gated tool is refused before its handler") {
     Fixture fixture(false, false, false);
     auto server = make_server(*fixture.registry);

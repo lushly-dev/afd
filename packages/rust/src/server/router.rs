@@ -575,7 +575,15 @@ impl Call<'_> {
                 return Err(confirmation_internal());
             }
             return match channel.held() {
-                Some(hold) => round.ask_approval(&hold).ok_or_else(confirmation_internal),
+                Some(hold) => {
+                    if round.is_inexact_input() {
+                        command_result(&failure::<Value>(
+                            crate::approval::relay::input_not_canonical(name),
+                        ))
+                    } else {
+                        round.ask_approval(&hold).ok_or_else(confirmation_internal)
+                    }
+                }
                 None => command_result(&result),
             };
         }

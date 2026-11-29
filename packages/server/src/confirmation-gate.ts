@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { ErrorCodes } from '@lushly-dev/afd-core';
+import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
 import {
 	type Acknowledgement,
 	type ConfirmationChannel,
@@ -21,18 +22,6 @@ import {
 } from './confirmations.js';
 import type { ZodCommandDefinition } from './schema.js';
 
-/** JSON with object keys sorted, so equal inputs give equal digests. */
-function canonicalJson(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-	if (value && typeof value === 'object') {
-		const entries = Object.entries(value as Record<string, unknown>)
-			.filter(([, item]) => item !== undefined)
-			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-		return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
-	}
-	return JSON.stringify(value ?? null);
-}
-
 /**
  * The binding of a confirmation: a digest of the gated commands and their input. The lane that
  * mints the `requestState` binds the call's principal to the whole state (`mcp-modern.ts`), so
@@ -40,7 +29,7 @@ function canonicalJson(value: unknown): string {
  */
 export function confirmationBinding(steps: readonly ConfirmationStep[]): string {
 	return createHash('sha256')
-		.update(canonicalJson(steps.map((step) => [step.command, step.input ?? {}])))
+		.update(canonicalJson(steps.map((step) => [step.command, step.input ?? {}])), 'utf8')
 		.digest('base64url');
 }
 
@@ -87,7 +76,22 @@ export function createConfirmationGate(
 			const gatedSteps = gated(steps);
 			if (gatedSteps.length === 0) return { kind: 'proceed' };
 			const names = [...new Set(gatedSteps.map((step) => step.command))];
-			const binding = confirmationBinding(gatedSteps);
+			let binding: string;
+			try {
+				binding = confirmationBinding(gatedSteps);
+			} catch {
+				return {
+					kind: 'error',
+					error: {
+						code: ErrorCodes.VALIDATION_ERROR,
+						message: 'Confirmation input cannot be encoded as canonical JSON',
+						suggestion:
+							'Send plain JSON input using only finite numbers representable as exact JSON numbers, then repeat the call.',
+						retryable: false,
+						details: { commands: names, reason: 'input-not-canonical' },
+					},
+				};
+			}
 			const channel = confirmationChannel(context);
 
 			const response = channel ? await channel.response(binding) : 'missing';

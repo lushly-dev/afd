@@ -1651,6 +1651,60 @@ async def test_a_secret_call_started_on_a_bare_thread_keeps_its_parents_ancestry
     assert random.draws == 1
 
 
+@pytest.mark.parametrize("hop", ["to_thread", "copy_context"])
+async def test_a_secret_call_handed_back_to_its_parents_loop_keeps_ancestry_with_contextvars(
+    hop: str,
+) -> None:
+    # #3171: a hand-back to the parent's own loop via `asyncio.run_coroutine_threadsafe` keeps
+    # the parent's ancestry when the thread hop carries context variables (`asyncio.to_thread` or
+    # `contextvars.copy_context().run`), so a worker the parent started stays off its tape.
+    random = _CountingRandom()
+    sink = MemoryJournalSink()
+    execute = _own_engine(create_journal_middleware(sink))
+    context = CommandContext(random=random)
+
+    async def open_session() -> Any:
+        loop = asyncio.get_running_loop()
+        requests: asyncio.Queue[asyncio.Future[float]] = asyncio.Queue()
+
+        async def worker() -> None:
+            while True:
+                reply = await requests.get()
+                reply.set_result(context.random.next())
+
+        task = asyncio.create_task(worker())
+
+        async def mint() -> Any:
+            reply: asyncio.Future[float] = loop.create_future()
+            await requests.put(reply)
+            return success({"token": f"T-{await reply}"})
+
+        def hand_back() -> Any:
+            return asyncio.run_coroutine_threadsafe(
+                execute("token-mint", {}, context, mint, secret=True), loop
+            ).result()
+
+        try:
+            if hop == "to_thread":
+                minted = await asyncio.to_thread(hand_back)
+            else:
+                ctx = contextvars.copy_context()
+                minted = await loop.run_in_executor(None, ctx.run, hand_back)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        assert minted.data == {"token": "T-0.26"}
+        return success({"opened": True})
+
+    await execute("session-open", {}, context, open_session, secret=False)
+    [entry] = await sink.read()
+    assert entry.command == "session-open"
+    assert entry.tape is not None and entry.tape.random == []
+    assert entry.tape.truncated is True
+    assert random.draws == 1
+
+
 async def test_a_bare_thread_running_a_sibling_still_keeps_a_secret_calls_ancestry() -> None:
     # #3096: the thread the nested secret call starts on already runs an unrelated recorded step,
     # which must not make the call count as that thread's own.
