@@ -16,12 +16,12 @@ use tantivy::{IndexSettings, TantivyDocument};
 use umbel_store::{IndexChunk, StoreError};
 
 /// The schema version, part of the directory name (`index/v2/`) and of every commit payload.
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 2;
 /// The directory of this schema under a space's `index/`.
 pub const SCHEMA_DIR: &str = "v2";
 /// The directories of earlier schemas, removed when this one opens: an index is derived data, and
 /// one left behind would keep the text of documents forgotten since.
-pub(crate) const RETIRED_DIRS: &[&str] = &["v1"];
+pub const RETIRED_DIRS: &[&str] = &["v1"];
 
 /// The tokenizer of the prose fields: lower-cased, split on non-alphanumerics, English stems.
 pub(crate) const STEMMED: &str = "en_stem";

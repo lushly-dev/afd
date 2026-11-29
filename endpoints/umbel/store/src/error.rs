@@ -91,6 +91,46 @@ pub enum StoreError {
         /// Which limit.
         limit: crate::lane::RecordQuotaLimit,
     },
+    /// The backend cannot be reached or lost its connection (`STORE_UNAVAILABLE`, phase 6
+    /// section 3.1); the request fails closed.
+    Unavailable {
+        /// Whether the caller may retry.
+        retryable: bool,
+    },
+    /// The space is frozen for a move (`SPACE_MOVING`, phase 6 sections 3.1 and 6.3); writes,
+    /// forget and erase are refused while reads continue. Retryable.
+    Frozen,
+    /// The space has moved and this store is retired (`SPACE_MOVED`, phase 6 sections 3.1 and
+    /// 6.3); every read and write is refused.
+    Retired {
+        /// Target backend instance id, when known (operator detail only).
+        to: Option<String>,
+    },
+    /// The backend's schema version does not match what this build serves
+    /// (`STORE_SCHEMA_OUTDATED` / `STORE_SCHEMA_TOO_NEW`, phase 6 sections 3.1 and 4.10).
+    SchemaMismatch {
+        /// The schema version found in the backend.
+        found: u32,
+        /// The schema version this build serves.
+        supported: u32,
+    },
+    /// A row's epoch key is destroyed or absent (`KEYRING_EPOCH_MISSING`, phase 6 sections 3.1
+    /// and 4.7).
+    EpochMissing {
+        /// The missing epoch number.
+        epoch: u64,
+    },
+    /// An epoch destruction was refused because rows still reference it (`KEYRING_EPOCH_IN_USE`,
+    /// phase 6 sections 3.1 and 4.7).
+    EpochInUse {
+        /// The epoch that cannot be destroyed yet.
+        epoch: u64,
+        /// How many rows still reference `epoch`.
+        rows: u64,
+    },
+    /// This backend does not support the requested operation (e.g. epoch rotation on the
+    /// embedded backend, phase 6 section 3.1).
+    Unsupported(String),
 }
 
 impl StoreError {
@@ -151,6 +191,29 @@ impl fmt::Display for StoreError {
                 "the writer's records quota's {} is reached for this kind; nothing was written",
                 limit.as_str()
             ),
+            Self::Unavailable { .. } => write!(f, "the store backend is unavailable"),
+            Self::Frozen => write!(f, "the space is frozen for a move; retry after the move"),
+            Self::Retired { to: Some(target) } => {
+                write!(
+                    f,
+                    "the space has moved to `{target}` and this store is retired"
+                )
+            }
+            Self::Retired { to: None } => {
+                write!(f, "the space has moved and this store is retired")
+            }
+            Self::SchemaMismatch { found, supported } => write!(
+                f,
+                "the backend schema is version {found}; this build requires version {supported}"
+            ),
+            Self::EpochMissing { epoch } => {
+                write!(f, "epoch {epoch}'s key is missing or destroyed")
+            }
+            Self::EpochInUse { epoch, rows } => write!(
+                f,
+                "epoch {epoch} cannot be destroyed while {rows} row(s) still reference it"
+            ),
+            Self::Unsupported(reason) => write!(f, "unsupported: {reason}"),
         }
     }
 }

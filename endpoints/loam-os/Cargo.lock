@@ -3382,6 +3382,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
  "unicode-normalization",
 ]
 
@@ -3396,9 +3397,20 @@ dependencies = [
  "serde",
  "serde_json",
  "tantivy",
+ "umbel-process",
+ "umbel-store",
+ "umbel-store-lexical",
+]
+
+[[package]]
+name = "umbel-store-lexical"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tantivy",
  "tantivy-query-grammar",
  "time",
- "umbel-process",
  "umbel-store",
 ]
 

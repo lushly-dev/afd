@@ -1220,6 +1220,7 @@ impl MemoryStore for FakeMemory {
                 .keys()
                 .filter(|id| !state.keys.contains_key(*id))
                 .count() as u64,
+            epochs: None,
         })
     }
 

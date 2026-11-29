@@ -886,7 +886,9 @@ struct GuardedWriter {
 impl IndexWriterSession for GuardedWriter {
     fn applied(&self) -> umbel_store::Result<Rev> {
         self.services.check()?;
-        self.inner.applied()
+        self.inner
+            .applied()
+            .map_err(crate::store::sanitize_store_error)
     }
 
     fn replace(
@@ -895,17 +897,23 @@ impl IndexWriterSession for GuardedWriter {
         chunks: Vec<IndexChunk>,
     ) -> umbel_store::Result<()> {
         self.services.check()?;
-        self.inner.replace(doc, chunks)
+        self.inner
+            .replace(doc, chunks)
+            .map_err(crate::store::sanitize_store_error)
     }
 
     fn clear(&mut self) -> umbel_store::Result<()> {
         self.services.check()?;
-        self.inner.clear()
+        self.inner
+            .clear()
+            .map_err(crate::store::sanitize_store_error)
     }
 
     fn commit(&mut self, applied: Rev) -> umbel_store::Result<()> {
         self.services.check()?;
-        self.inner.commit(applied)
+        self.inner
+            .commit(applied)
+            .map_err(crate::store::sanitize_store_error)
     }
 
     fn abort(&mut self) {
@@ -933,5 +941,68 @@ mod tests {
         assert!(!allows(&spaces, "beta", None));
         assert!(allows(&list(&["*"]), "beta", None));
         assert!(!allows(&[], "main", None));
+    }
+
+    #[test]
+    fn guarded_writer_redacts_operator_details_from_post_open_errors() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use umbel_store::{DocId, IndexChunk, IndexWriterSession, Rev, StoreError};
+
+        struct FailingWriter;
+        impl IndexWriterSession for FailingWriter {
+            fn applied(&self) -> umbel_store::Result<Rev> {
+                Err(StoreError::Retired {
+                    to: Some("pg-secret-prod".into()),
+                })
+            }
+            fn replace(
+                &mut self,
+                _doc: &DocId,
+                _chunks: Vec<IndexChunk>,
+            ) -> umbel_store::Result<()> {
+                Err(StoreError::EpochMissing { epoch: 77 })
+            }
+            fn clear(&mut self) -> umbel_store::Result<()> {
+                Err(StoreError::Unsupported("pg-secret-prod detail".into()))
+            }
+            fn commit(&mut self, _applied: Rev) -> umbel_store::Result<()> {
+                Err(StoreError::Retired {
+                    to: Some("pg-secret-prod".into()),
+                })
+            }
+            fn abort(&mut self) {}
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        crate::workspace::Workspace::init(dir.path(), Some("main")).expect("init");
+        let workspace = Arc::new(crate::workspace::Workspace::open(dir.path()).expect("open"));
+        let mut writer = super::GuardedWriter {
+            inner: Box::new(FailingWriter),
+            services: super::GuardView {
+                workspace,
+                context: afd::CommandContext::default(),
+                spaces: vec![crate::workspace::SpaceId::parse("main").unwrap()],
+                revoked: Arc::new(AtomicBool::new(false)),
+                #[cfg(feature = "testkit")]
+                command: None,
+            },
+        };
+
+        let applied_err = writer.applied().unwrap_err();
+        assert!(matches!(applied_err, StoreError::Retired { to: None }));
+        assert!(!applied_err.to_string().contains("pg-secret-prod"));
+
+        let replace_err = writer
+            .replace(&"notes/a.md".to_owned(), Vec::new())
+            .unwrap_err();
+        assert!(!replace_err.to_string().contains("77"));
+
+        let clear_err = writer.clear().unwrap_err();
+        assert!(!clear_err.to_string().contains("pg-secret-prod"));
+
+        let commit_err = writer.commit(1).unwrap_err();
+        assert!(matches!(commit_err, StoreError::Retired { to: None }));
+        assert!(!commit_err.to_string().contains("pg-secret-prod"));
     }
 }

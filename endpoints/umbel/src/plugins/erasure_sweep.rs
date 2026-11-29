@@ -25,9 +25,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use umbel_sdk::HostTask;
-use umbel_store::outbox::ErasureNotice;
 #[cfg(feature = "store-embedded")]
-use umbel_store::outbox::ErasureOutbox;
+use umbel_store::MemoryStore;
+use umbel_store::outbox::ErasureNotice;
 
 use super::compiled::CompiledPlugin;
 use super::grants::Services;

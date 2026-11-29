@@ -387,4 +387,16 @@ impl MemoryStore for SqliteMemoryStore {
     ) -> Result<bool, StoreError> {
         self.do_erase_dry_run(eraser, target, plan, now, take)
     }
+
+    fn erasures_after(
+        &self,
+        instance: &str,
+        limit: u32,
+    ) -> Result<Vec<umbel_store::ErasureNotice>, StoreError> {
+        self.do_erasures_after(instance, limit)
+    }
+
+    fn erasure_swept(&self, instance: &str, seq: i64) -> Result<(), StoreError> {
+        self.do_erasure_swept(instance, seq)
+    }
 }

@@ -1,0 +1,799 @@
+//! Space archive version 1 items, manifest shapes and digests (phase 6 specification, sections
+//! 2.2 and 6.1; D143).
+//!
+//! Every field matches `schemas/space-archive.v1.json` and `schemas/archive-item.v1.json`.
+//! Two SHA-256 digests are defined over canonical JSON in fixed byte order:
+//! - [`archive_digest`]: over items as stored (including sealed memory fields and `memory-key`
+//!   entries), checked without key material;
+//! - [`content_digest`]: over logical content (memory sealed fields replaced by their plaintext
+//!   content hash computed inside the store, `memory-key` entries omitted), equal across backends
+//!   whatever their seals.
+
+mod validate;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::backend::BackendKind;
+use crate::canonical::{ContentHash, canonical_json};
+use crate::document::Rev;
+use crate::error::{Result, StoreError};
+
+/// The space archive format version (`schemas/space-archive.v1.json`).
+pub const ARCHIVE_VERSION: u32 = 1;
+
+/// The `source` block of `manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchiveSource {
+    /// The backend kind that produced the archive.
+    pub kind: BackendKind,
+    /// The store traits version the source implements.
+    pub store_traits: u32,
+    /// The store's own id (`store_id`).
+    pub store_id: String,
+}
+
+/// The head revisions of the documents and memory stores in a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchiveHeads {
+    /// Document/record/change head revision (0 when empty).
+    pub documents: Rev,
+    /// Memory head revision (0 when empty or unprovisioned).
+    pub memory: Rev,
+}
+
+/// One file listed in `manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchiveFileEntry {
+    /// File name (e.g. `"documents.jsonl"`).
+    pub name: String,
+    /// Number of JSON Lines items in the file.
+    pub items: u64,
+    /// Lowercase hex SHA-256 of the file's bytes.
+    pub sha256: String,
+}
+
+/// Where the archive's memory keys live (never the keys themselves, D82).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ArchiveMemoryKeys {
+    /// Wrapped under keyring epochs (PostgreSQL source).
+    Epochs {
+        /// Epoch numbers referenced by `memory-keys.jsonl`.
+        epochs: Vec<u64>,
+    },
+    /// Stored in an embedded `memory.keys` file.
+    #[serde(rename = "keyfile")]
+    Keyfile {
+        /// The store's own `store_id`.
+        #[serde(rename = "storeId")]
+        store_id: String,
+    },
+}
+
+/// `manifest.json` of a space archive (`schemas/space-archive.v1.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ArchiveManifest {
+    /// Always [`ARCHIVE_VERSION`] (1).
+    pub version: u32,
+    /// The space id.
+    pub space: String,
+    /// UTC timestamp to the millisecond.
+    pub created_at: String,
+    /// The source backend.
+    pub source: ArchiveSource,
+    /// Snapshot head revisions.
+    pub heads: ArchiveHeads,
+    /// The JSON Lines files present in the archive.
+    pub files: Vec<ArchiveFileEntry>,
+    /// Where the memory keys reside.
+    pub memory_keys: ArchiveMemoryKeys,
+    /// Section 6.1's archive digest (`sha256:<hex>`).
+    pub digest: ContentHash,
+    /// Always `"excluded"` in a backup.
+    pub keys: String,
+}
+
+/// Lifecycle state of an archived memory item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryArchiveState {
+    /// A live record version.
+    Live,
+    /// A forgotten/purged tombstone.
+    Tombstone,
+    /// A destroyed key marker.
+    Destroyed,
+}
+
+/// Where one memory record's key lives (`memory-keys.jsonl`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ArchiveMemoryKey {
+    /// Wrapped under an epoch key in the keyring.
+    Wrapped {
+        /// Epoch number.
+        epoch: u64,
+        /// Unpadded base64url of the wrapped record key.
+        wrapped: String,
+    },
+    /// Stored in the embedded key file with this `store_id`.
+    #[serde(rename = "keyfile")]
+    Keyfile {
+        /// The embedded key file's `store_id`.
+        #[serde(rename = "storeId")]
+        store_id: String,
+    },
+}
+
+/// One line of a space archive's JSON Lines files (`schemas/archive-item.v1.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum ArchiveItem {
+    /// A stored document at its current revision (`documents.jsonl`, plaintext).
+    #[serde(rename_all = "camelCase")]
+    Document {
+        /// Document id (`<collection>/<path>`).
+        id: String,
+        /// Current revision.
+        rev: Rev,
+        /// Document bytes, unpadded base64url.
+        bytes: String,
+        /// Document metadata object (`collection`, `path`, `type`, `title`, etc.).
+        metadata: Value,
+        /// Provenance envelope as stored.
+        envelope: Value,
+        /// Sorted access tokens.
+        access: Vec<String>,
+        /// Sensitivity string.
+        sensitivity: String,
+        /// Sorted flags.
+        flags: Vec<String>,
+    },
+    /// A plugin record (`records.jsonl`, plaintext).
+    #[serde(rename_all = "camelCase")]
+    Record {
+        /// Namespace (plugin instance id).
+        ns: String,
+        /// Record kind.
+        record_kind: String,
+        /// Record id.
+        id: String,
+        /// Current revision.
+        rev: Rev,
+        /// Record body object.
+        body: Value,
+        /// Provenance envelope as stored.
+        envelope: Value,
+    },
+    /// One change log entry (`changes.jsonl`, in revision order).
+    #[serde(rename_all = "camelCase")]
+    Change {
+        /// Revision.
+        rev: Rev,
+        /// Change kind (`put`, `delete`, `record`, `standing`).
+        change: String,
+        /// Target id.
+        target: String,
+        /// Content hash, or `None` when forgotten or standing.
+        #[serde(deserialize_with = "validate::deserialize_required_nullable")]
+        content_hash: Option<String>,
+        /// Writing call trace id.
+        #[serde(deserialize_with = "validate::deserialize_required_nullable")]
+        trace_id: Option<String>,
+        /// UTC timestamp to the millisecond.
+        at: String,
+    },
+    /// One origin document's graph contribution (`graph.jsonl`).
+    #[serde(rename_all = "camelCase")]
+    Graph {
+        /// Origin document id.
+        origin: String,
+        /// Applied graph revision.
+        rev: Rev,
+        /// Nodes and edges contributed by `origin`.
+        contribution: Value,
+    },
+    /// One memory record version, tombstone, or destroyed marker (`memory.jsonl`).
+    #[serde(rename_all = "camelCase")]
+    Memory {
+        /// Memory record id.
+        id: String,
+        /// Record version (1 for tombstones/destroyed markers).
+        version: u32,
+        /// Live, tombstone, or destroyed.
+        state: MemoryArchiveState,
+        /// Unsealed metadata object.
+        metadata: Value,
+        /// Sealed fields as stored (unpadded base64url); empty for destroyed markers.
+        sealed: BTreeMap<String, String>,
+        /// Associated-data version used to seal the fields (1 for D82, 2 for extended).
+        aad: u32,
+        /// Whether the capture prefix was erased.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        capture_erased: Option<bool>,
+    },
+    /// Where one memory record's key is (`memory-keys.jsonl`, never the key).
+    #[serde(rename_all = "camelCase")]
+    MemoryKey {
+        /// Memory record id.
+        id: String,
+        /// Key location descriptor.
+        key: ArchiveMemoryKey,
+    },
+    /// One memory change log entry (`memory-changes.jsonl`, in revision order).
+    #[serde(rename_all = "camelCase")]
+    MemoryChange {
+        /// Memory revision.
+        rev: Rev,
+        /// Change kind (`created`, `observed`, `invalidated`, `confirmed`, `erased`, `purged`).
+        change: String,
+        /// Memory record id.
+        id: String,
+        /// Record version after the change.
+        record_version: u32,
+        /// Writing call trace id.
+        #[serde(deserialize_with = "validate::deserialize_required_nullable")]
+        trace_id: Option<String>,
+        /// UTC timestamp to the millisecond.
+        at: String,
+    },
+}
+
+impl ArchiveItem {
+    /// The JSON Lines file name this item belongs to.
+    #[must_use]
+    pub fn file_name(&self) -> &'static str {
+        match self {
+            Self::Document { .. } => "documents.jsonl",
+            Self::Record { .. } => "records.jsonl",
+            Self::Change { .. } => "changes.jsonl",
+            Self::Graph { .. } => "graph.jsonl",
+            Self::Memory { .. } => "memory.jsonl",
+            Self::MemoryKey { .. } => "memory-keys.jsonl",
+            Self::MemoryChange { .. } => "memory-changes.jsonl",
+        }
+    }
+
+    /// Sort key matching section 6.1's canonical order across all item kinds.
+    ///
+    /// Order: documents by `id`, records by `(ns, record_kind, id)`, changes by `rev`,
+    /// graph by `origin`, memory by `(id, version)`, memory keys by `id`, memory changes by `rev`,
+    /// every string compared by UTF-8 bytes.
+    #[must_use]
+    pub fn sort_key(&self) -> (u8, String, String, String, u64) {
+        match self {
+            Self::Document { id, .. } => (0, id.clone(), String::new(), String::new(), 0),
+            Self::Record {
+                ns,
+                record_kind,
+                id,
+                ..
+            } => (1, ns.clone(), record_kind.clone(), id.clone(), 0),
+            Self::Change { rev, .. } => (2, String::new(), String::new(), String::new(), *rev),
+            Self::Graph { origin, .. } => (3, origin.clone(), String::new(), String::new(), 0),
+            Self::Memory { id, version, .. } => (
+                4,
+                id.clone(),
+                String::new(),
+                String::new(),
+                u64::from(*version),
+            ),
+            Self::MemoryKey { id, .. } => (5, id.clone(), String::new(), String::new(), 0),
+            Self::MemoryChange { rev, .. } => {
+                (6, String::new(), String::new(), String::new(), *rev)
+            }
+        }
+    }
+
+    /// Serialize to canonical JSON (`umbel_store::canonical_json`).
+    ///
+    /// # Errors
+    /// [`StoreError::Corrupt`] if serialization fails.
+    pub fn to_canonical_json(&self) -> Result<String> {
+        let value = serde_json::to_value(self)
+            .map_err(|e| StoreError::Corrupt(format!("archive item json: {e}")))?;
+        Ok(canonical_json(&value))
+    }
+}
+
+/// Both space digests of section 6.1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceDigests {
+    /// Archive digest: includes memory sealed blobs and `memory-keys.jsonl`.
+    pub archive: ContentHash,
+    /// Content digest: replaces memory sealed blobs with their plaintext content hashes and omits
+    /// `memory-keys.jsonl`, equal across backends whatever their seals.
+    pub content: ContentHash,
+}
+
+/// Compute section 6.1's archive digest over `items` (sorted into canonical order first).
+///
+/// # Errors
+/// [`StoreError::Corrupt`] if an item cannot be serialized.
+pub fn archive_digest(items: &[ArchiveItem]) -> Result<ContentHash> {
+    let mut ordered: Vec<&ArchiveItem> = items.iter().collect();
+    ordered.sort_by_key(|item| item.sort_key());
+    let mut hasher = Sha256::new();
+    for item in ordered {
+        hasher.update(item.to_canonical_json()?.as_bytes());
+        hasher.update(b"\n");
+    }
+    Ok(hash_from_sha256(hasher))
+}
+
+/// Compute section 6.1's content digest over `items`, replacing each [`ArchiveItem::Memory`]'s
+/// `sealed` fields with the plaintext content hash supplied by `memory_plaintext_hash(id, version)`
+/// and omitting [`ArchiveItem::MemoryKey`] items.
+///
+/// # Errors
+/// Propagates any error from `memory_plaintext_hash` or serialization.
+pub fn content_digest<F>(items: &[ArchiveItem], mut memory_plaintext_hash: F) -> Result<ContentHash>
+where
+    F: FnMut(&str, u32) -> Result<Option<ContentHash>>,
+{
+    let mut ordered: Vec<&ArchiveItem> = items
+        .iter()
+        .filter(|item| !matches!(item, ArchiveItem::MemoryKey { .. }))
+        .collect();
+    ordered.sort_by_key(|item| item.sort_key());
+    let mut hasher = Sha256::new();
+    for item in ordered {
+        let line = match item {
+            ArchiveItem::Memory {
+                id,
+                version,
+                state,
+                metadata,
+                sealed: raw_sealed,
+                capture_erased,
+                ..
+            } => {
+                let needs_hash = *state == MemoryArchiveState::Live || !raw_sealed.is_empty();
+                let mut sealed = BTreeMap::new();
+                match memory_plaintext_hash(id, *version)? {
+                    Some(hash) => {
+                        sealed.insert("plaintextHash".to_owned(), hash.as_str().to_owned());
+                    }
+                    None if needs_hash => {
+                        return Err(StoreError::Corrupt(format!(
+                            "content digest requires a plaintext hash for sealed memory record `{id}` version {version}"
+                        )));
+                    }
+                    None => {}
+                }
+                let normalized = ArchiveItem::Memory {
+                    id: id.clone(),
+                    version: *version,
+                    state: *state,
+                    metadata: metadata.clone(),
+                    sealed,
+                    aad: 1,
+                    capture_erased: capture_erased.filter(|&erased| erased),
+                };
+                normalized.to_canonical_json()?
+            }
+            other => other.to_canonical_json()?,
+        };
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    Ok(hash_from_sha256(hasher))
+}
+
+/// Lowercase 64-character hex SHA-256 of `bytes` (for `ArchiveFileEntry::sha256`).
+#[must_use]
+pub fn file_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn hash_from_sha256(hasher: Sha256) -> ContentHash {
+    let digest = hasher.finalize();
+    let mut text = String::with_capacity(7 + 64);
+    text.push_str("sha256:");
+    for byte in digest {
+        text.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+        text.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
+    }
+    ContentHash::parse(&text).unwrap_or_else(|_| ContentHash::of(&[]))
+}
+
+const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Unpadded base64url encoding (RFC 4648 section 5), as `archive-item.v1.json` requires.
+#[must_use]
+pub fn base64url_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for shift in [18, 12, 6, 0].iter().take(chunk.len() + 1) {
+            out.push(char::from(URL_ALPHABET[((n >> shift) & 63) as usize]));
+        }
+    }
+    out
+}
+
+/// Decode unpadded base64url (RFC 4648 section 5).
+///
+/// # Errors
+/// [`StoreError::Invalid`] on an invalid character or illegal trailing length (`len % 4 == 1`).
+pub fn base64url_decode(text: &str) -> Result<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 == 1 {
+        return Err(StoreError::invalid("base64url text has an invalid length"));
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
+    for chunk in bytes.chunks(4) {
+        let mut n = 0u32;
+        for &c in chunk {
+            let value = URL_ALPHABET.iter().position(|&a| a == c).ok_or_else(|| {
+                StoreError::invalid("base64url text has a character outside the alphabet")
+            })?;
+            n = (n << 6) | value as u32;
+        }
+        let missing = 4 - chunk.len();
+        if missing > 0 {
+            let extra_bits = 2 * missing as u32;
+            if (n & ((1u32 << extra_bits) - 1)) != 0 {
+                return Err(StoreError::invalid(
+                    "base64url text has non-zero trailing bits",
+                ));
+            }
+        }
+        n <<= 6 * missing as u32;
+        let produced = 3 - missing;
+        for shift in [16, 8, 0].iter().take(produced) {
+            out.push(((n >> shift) & 255) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn base64url_round_trips() {
+        for len in 0..40usize {
+            let data: Vec<u8> = (0..len).map(|i| (i * 53 + 7) as u8).collect();
+            let encoded = base64url_encode(&data);
+            assert!(!encoded.contains('='), "unpadded: {encoded}");
+            assert!(!encoded.contains('+'));
+            assert!(!encoded.contains('/'));
+            assert_eq!(base64url_decode(&encoded).unwrap(), data);
+        }
+        assert!(base64url_decode("a").is_err());
+        assert!(base64url_decode("ab+c").is_err());
+        assert!(base64url_decode("AB").is_err()); // non-zero trailing 4 bits
+        assert!(base64url_decode("AAA").is_ok()); // zero trailing 2 bits
+        assert!(base64url_decode("AAB").is_err()); // non-zero trailing 2 bits
+    }
+
+    #[test]
+    fn archive_items_and_manifest_match_schema_field_names() {
+        let items = [
+            ArchiveItem::Document {
+                id: "notes/a.md".into(),
+                rev: 1,
+                bytes: base64url_encode(b"hi"),
+                metadata: json!({"collection": "notes", "path": "a.md"}),
+                envelope: json!({"version": 3}),
+                access: vec!["space".into()],
+                sensitivity: "internal".into(),
+                flags: vec![],
+            },
+            ArchiveItem::Record {
+                ns: "p1".into(),
+                record_kind: "task".into(),
+                id: "r1".into(),
+                rev: 2,
+                body: json!({"ok": true}),
+                envelope: json!({"version": 3}),
+            },
+            ArchiveItem::Change {
+                rev: 1,
+                change: "put".into(),
+                target: "notes/a.md".into(),
+                content_hash: Some(ContentHash::of(b"hi").as_str().into()),
+                trace_id: None,
+                at: "2026-11-29T12:00:00.000Z".into(),
+            },
+            ArchiveItem::Graph {
+                origin: "notes/a.md".into(),
+                rev: 1,
+                contribution: json!({"nodes": [], "edges": []}),
+            },
+            ArchiveItem::Memory {
+                id: "mem-000000000000000000000001".into(),
+                version: 1,
+                state: MemoryArchiveState::Live,
+                metadata: json!({}),
+                sealed: BTreeMap::from([("text".into(), base64url_encode(b"ct"))]),
+                aad: 1,
+                capture_erased: Some(false),
+            },
+            ArchiveItem::MemoryKey {
+                id: "mem-000000000000000000000001".into(),
+                key: ArchiveMemoryKey::Keyfile {
+                    store_id: "store-1".into(),
+                },
+            },
+            ArchiveItem::MemoryChange {
+                rev: 1,
+                change: "created".into(),
+                id: "mem-000000000000000000000001".into(),
+                record_version: 1,
+                trace_id: None,
+                at: "2026-11-29T12:00:00.000Z".into(),
+            },
+        ];
+        let kinds: Vec<&str> = items
+            .iter()
+            .map(|i| {
+                let v = serde_json::to_value(i).unwrap();
+                let round: ArchiveItem = serde_json::from_value(v.clone()).unwrap();
+                assert_eq!(&round, i);
+                match i {
+                    ArchiveItem::Record { .. } => assert!(v.get("recordKind").is_some()),
+                    ArchiveItem::Change { .. } => {
+                        assert!(v.get("contentHash").is_some());
+                        assert!(v.get("traceId").is_some());
+                    }
+                    ArchiveItem::Memory { .. } => assert!(v.get("captureErased").is_some()),
+                    ArchiveItem::MemoryKey { .. } => {
+                        assert_eq!(v["key"]["kind"], "keyfile");
+                        assert_eq!(v["key"]["storeId"], "store-1");
+                    }
+                    ArchiveItem::MemoryChange { .. } => assert!(v.get("recordVersion").is_some()),
+                    _ => {}
+                }
+                i.file_name()
+            })
+            .collect();
+        assert_eq!(kinds.len(), 7);
+    }
+
+    #[test]
+    fn digests_are_order_independent_and_content_digest_ignores_seals() {
+        let doc = ArchiveItem::Document {
+            id: "notes/a.md".into(),
+            rev: 1,
+            bytes: base64url_encode(b"hello"),
+            metadata: json!({"collection": "notes", "path": "a.md"}),
+            envelope: json!({"version": 3}),
+            access: vec!["space".into()],
+            sensitivity: "internal".into(),
+            flags: vec![],
+        };
+        let mem1 = ArchiveItem::Memory {
+            id: "mem-000000000000000000000001".into(),
+            version: 1,
+            state: MemoryArchiveState::Live,
+            metadata: json!({"class": "semantic"}),
+            sealed: BTreeMap::from([("text".into(), base64url_encode(b"cipher-A"))]),
+            aad: 1,
+            capture_erased: None,
+        };
+        let mem2 = ArchiveItem::Memory {
+            id: "mem-000000000000000000000001".into(),
+            version: 1,
+            state: MemoryArchiveState::Live,
+            metadata: json!({"class": "semantic"}),
+            sealed: BTreeMap::from([("text".into(), base64url_encode(b"cipher-B"))]),
+            aad: 2,
+            capture_erased: None,
+        };
+        let key1 = ArchiveItem::MemoryKey {
+            id: "mem-000000000000000000000001".into(),
+            key: ArchiveMemoryKey::Keyfile {
+                store_id: "store-a".into(),
+            },
+        };
+        let key2 = ArchiveItem::MemoryKey {
+            id: "mem-000000000000000000000001".into(),
+            key: ArchiveMemoryKey::Wrapped {
+                epoch: 7,
+                wrapped: base64url_encode(b"wrapped-key"),
+            },
+        };
+
+        let a1 = archive_digest(&[doc.clone(), mem1.clone(), key1.clone()]).unwrap();
+        let a1_reordered = archive_digest(&[key1.clone(), doc.clone(), mem1.clone()]).unwrap();
+        assert_eq!(a1, a1_reordered);
+
+        let a2 = archive_digest(&[doc.clone(), mem2.clone(), key2.clone()]).unwrap();
+        assert_ne!(
+            a1, a2,
+            "different seals and keys give different archive digests"
+        );
+
+        let plain = ContentHash::of(b"plaintext");
+        let c1 = content_digest(&[doc.clone(), mem1.clone(), key1], |_, _| {
+            Ok(Some(plain.clone()))
+        })
+        .unwrap();
+        let c2 =
+            content_digest(&[doc.clone(), mem2, key2], |_, _| Ok(Some(plain.clone()))).unwrap();
+        assert_eq!(
+            c1, c2,
+            "identical logical content gives identical content digests across backends"
+        );
+
+        // `capture_erased: Some(false)` and `None` represent identical logical state.
+        let mut mem_false = mem1.clone();
+        if let ArchiveItem::Memory { capture_erased, .. } = &mut mem_false {
+            *capture_erased = Some(false);
+        }
+        let c_false =
+            content_digest(&[doc.clone(), mem_false], |_, _| Ok(Some(plain.clone()))).unwrap();
+        assert_eq!(c1, c_false);
+
+        // A live/sealed memory item with no plaintext hash must fail closed, never hash empty.
+        let missing = content_digest(&[doc, mem1], |_, _| Ok(None));
+        assert!(matches!(missing, Err(StoreError::Corrupt(_))));
+    }
+
+    #[test]
+    fn archive_decoding_rejects_v1_schema_violations() {
+        let valid_hash = ContentHash::of(b"ok").as_str().to_owned();
+        let hex64 = "a".repeat(64);
+        let manifest_ok = json!({
+            "version": 1,
+            "space": "alpha",
+            "createdAt": "2026-11-29T12:00:00.000Z",
+            "source": { "kind": "embedded", "storeTraits": 4, "storeId": "emb-1" },
+            "heads": { "documents": 2, "memory": 1 },
+            "files": [{ "name": "documents.jsonl", "items": 1, "sha256": hex64 }],
+            "memoryKeys": { "kind": "keyfile", "storeId": "emb-1" },
+            "digest": valid_hash,
+            "keys": "excluded"
+        });
+        assert!(ArchiveManifest::from_value(manifest_ok.clone()).is_ok());
+
+        let mut bad_manifests = Vec::new();
+        let tweak = |mut v: Value, f: &dyn Fn(&mut Value)| {
+            f(&mut v);
+            v
+        };
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| v["version"] = json!(2)));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["keys"] = json!("included")
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["files"][0]["name"] = json!("index.jsonl")
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["files"] = json!([
+                { "name": "documents.jsonl", "items": 1, "sha256": hex64 },
+                { "name": "documents.jsonl", "items": 1, "sha256": hex64 }
+            ])
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| v["files"] = json!([])));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["files"][0]["sha256"] = json!("sha256:00")
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["source"]["storeTraits"] = json!(2)
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["createdAt"] = json!("2026-11-29")
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| v["space"] = json!("Alpha")));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| {
+            v["memoryKeys"] = json!({ "kind": "epochs", "epochs": [1] })
+        }));
+        bad_manifests.push(tweak(manifest_ok.clone(), &|v| v["extra"] = json!(true)));
+        for bad in bad_manifests {
+            assert!(
+                ArchiveManifest::from_value(bad.clone()).is_err(),
+                "manifest should have been rejected: {bad}"
+            );
+        }
+
+        let doc_ok = json!({
+            "kind": "document",
+            "id": "notes/a.md",
+            "rev": 1,
+            "bytes": base64url_encode(b"hi"),
+            "metadata": { "collection": "notes" },
+            "envelope": { "version": 2 },
+            "access": ["space"],
+            "sensitivity": "internal",
+            "flags": []
+        });
+        assert!(ArchiveItem::from_value(doc_ok.clone()).is_ok());
+
+        let change_ok = json!({
+            "kind": "change",
+            "rev": 1,
+            "change": "put",
+            "target": "notes/a.md",
+            "contentHash": null,
+            "traceId": null,
+            "at": "2026-11-29T12:00:00.000Z"
+        });
+        assert!(ArchiveItem::from_value(change_ok.clone()).is_ok());
+
+        let mem_ok = json!({
+            "kind": "memory",
+            "id": "mem-000000000000000000000001",
+            "version": 1,
+            "state": "live",
+            "metadata": {},
+            "sealed": { "text": base64url_encode(b"ct") },
+            "aad": 1
+        });
+        assert!(ArchiveItem::from_value(mem_ok.clone()).is_ok());
+
+        let bad_items = vec![
+            // Unknown field rejected on every variant.
+            tweak(doc_ok.clone(), &|v| v["recordKind"] = json!("proposal")),
+            tweak(change_ok.clone(), &|v| v["bytes"] = json!("AAAA")),
+            // Revision 0 refused.
+            tweak(doc_ok.clone(), &|v| v["rev"] = json!(0)),
+            tweak(change_ok.clone(), &|v| v["rev"] = json!(0)),
+            // Invalid document fields.
+            tweak(doc_ok.clone(), &|v| v["bytes"] = json!("not base64url!")),
+            tweak(doc_ok.clone(), &|v| v["sensitivity"] = json!("secret")),
+            tweak(doc_ok.clone(), &|v| v["access"] = json!(["everyone"])),
+            tweak(doc_ok.clone(), &|v| v["flags"] = json!(["shiny"])),
+            // Missing required nullable fields on change and memory-change.
+            tweak(change_ok.clone(), &|v| {
+                v.as_object_mut().unwrap().remove("traceId");
+            }),
+            tweak(change_ok.clone(), &|v| {
+                v.as_object_mut().unwrap().remove("contentHash");
+            }),
+            tweak(change_ok.clone(), &|v| v["change"] = json!("rename")),
+            tweak(change_ok, &|v| v["contentHash"] = json!("md5:00")),
+            // Memory constraints.
+            tweak(mem_ok.clone(), &|v| v["aad"] = json!(0)),
+            tweak(mem_ok.clone(), &|v| v["version"] = json!(0)),
+            tweak(mem_ok, &|v| v["sealed"] = json!({ "text": "plain text!" })),
+            json!({
+                "kind": "memory-change",
+                "rev": 1,
+                "change": "put",
+                "id": "mem-01",
+                "recordVersion": 1,
+                "traceId": null,
+                "at": "2026-11-29T12:00:00.000Z"
+            }),
+            json!({
+                "kind": "memory-change",
+                "rev": 1,
+                "change": "created",
+                "id": "mem-01",
+                "recordVersion": 1,
+                "at": "2026-11-29T12:00:00.000Z"
+            }),
+        ];
+        for bad in bad_items {
+            assert!(
+                ArchiveItem::from_value(bad.clone()).is_err(),
+                "archive item should have been rejected: {bad}"
+            );
+        }
+    }
+}

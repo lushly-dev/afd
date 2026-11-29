@@ -49,6 +49,9 @@ pub use memory::{
     write_memories,
 };
 
+/// The conformance suite version (`certification.v1.json`'s `suite.suiteVersion`).
+pub const SUITE_VERSION: u32 = 4;
+
 /// The space every suite store serves.
 pub const SPACE: &str = "main";
 

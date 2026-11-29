@@ -411,6 +411,13 @@ suite's own count, never typed by hand. `mac` is as in 2.3; a report whose `mac`
 
 ## 3. Store traits, version 3 (D133, D134)
 
+> **Amended 2026-11-29 (step 2, [#3284](https://github.com/lushly-dev/afd/issues/3284)).** Under D170 the
+> store traits and conformance suite are **version 4** (`STORE_TRAITS_VERSION = 4`, `SUITE_VERSION = 4`),
+> because the records lane (step B1) took `STORE_TRAITS_VERSION = 3` first. Phase 5's `ErasureOutbox`
+> folds directly onto `MemoryStore`, `StoreError` adds `Unsupported(String)`, and the suite holds 38 groups
+> (adding step B1's four records-lane groups to the 34 counted below). The text below is kept as approved;
+> [amendments from step 2](#amendments-from-step-2) record what step 2 settled.
+
 ### 3.1 The boundary
 
 **What exists today.** `umbel-store` has `DocumentStore`, `SearchIndex`, `IndexWriterSession`, `GraphStore` and
@@ -1534,3 +1541,18 @@ parsing and rules. Nothing acts on the new keys: every space is still served fro
 | 2.2 | The item lines' fields named in a table | `archive-item.v1.json`: one closed shape per `kind` (`document`, `record`, `change`, `graph`, `memory`, `memory-key`, `memory-change`); field names follow `umbel-store`'s `Record` and `Change`: a namespace is `ns`, a version `rev`, a hash `contentHash`, a change's kind `change` (`put`, `delete`, `record`, `standing`), and a record's own kind `recordKind`; a memory line's `state` is `live`, `tombstone` or `destroyed`; a memory change is `{ rev, change, id, recordVersion, traceId, at }` with `MemoryChangeKind`'s six kinds; a document's `access` and `flags` are `document.v1.json`'s; bytes, sealed fields and wrapped keys are base64url. The manifest's `files` names each of the seven files at most once, and `memoryKeys` is `{ kind: "epochs", epochs }` for a PostgreSQL source or `{ kind: "keyfile", storeId }` for an embedded one | `kind` is the discriminator; step 6, which writes them, may amend a field before anything is written |
 | 2.3, 2.4 | Times as `"…"`; `outcome` and `server` not ruled on | Times are UTC to the millisecond; a move id is `mv-` and 1 to 64 of `[A-Za-z0-9_-]`; `outcome` is `passed` or `failed`, and `failed` needs a failure or a skip; `server` is null for a backend with none (embedded); a failure or skip is `{ group, case, message }`; a move's `copiedAt`, `switchedAt` and `retiredAt` are set exactly from the state that passes them (an abort comes before the switch, so an aborted move has no `switchedAt` or `retiredAt` and keeps its `copiedAt` if it was verified first), and its `digest` is 6.1's content digest; a `postgres` report names its server | The schema can then hold 2.4's rule |
 | 2 | Constants | `ARCHIVE_VERSION`, `MOVE_VERSION` and `CERTIFICATION_VERSION` (each 1) in `src/versions.rs`, in `SCHEMA_SURFACES` and `architecture.json` (`space-archive-1`, `archive-item-1`, `store-move-1`, `certification-1`, `workspace-config-9`), and in `workspace-show`'s `versions` as `archive`, `move` and `certification` | D213's one index of shapes |
+
+## Amendments from step 2
+
+Step 2 ([#3284](https://github.com/lushly-dev/afd/issues/3284), 2026-11-29) lands in three pull requests:
+(1) `umbel-store-lexical` extraction and store traits version 4; (2) embedded backend v4 and host wiring;
+(3) conformance suite version 4 and embedded certification.
+
+| Section | Was | Now | Why |
+| --- | --- | --- | --- |
+| 3, 3.1, 3.3 | Store traits version 3, suite version 3 | `STORE_TRAITS_VERSION = 4` and `SUITE_VERSION = 4` (D133 amended); `store-traits-1` in `architecture.json` stays untouched for #1931 (D200, D213) | D170: the records host lane (B1) already took version 3 |
+| 3.1 | `StoreError` adds `Unavailable`, `Frozen`, `Retired`, `SchemaMismatch`, `EpochMissing`, `EpochInUse`; `KeyAdmin` answers `Unsupported` | `StoreError::Unsupported(String)` is added explicitly alongside those six variants | Gives `StoreAdmin::keys` on backends without epochs a typed variant |
+| 3.1 | Phase 5's erasure outbox (`store/src/outbox.rs`) | `ErasureOutbox`'s `erasures_after` and `erasure_swept` fold into `MemoryStore`; `outbox.rs` retains `ErasureNotice` and `MAX_NOTICE_IDS` | Closes phase 5 step 11's 2026-11-29 hand-off |
+| 3.1, 4.8 | Tantivy index inside `umbel-store-embedded` | Extracted into `endpoints/umbel/store-lexical` (`umbel-store-lexical`, `sublayer: "base"` in `architecture.json`), generic over tantivy `Directory` + `MetaLock`; `TantivyIndex` wraps `LexicalIndex` over `MmapDirectory` | D139: embedded and PostgreSQL share one exact indexing, query and scoring implementation |
+| 3.1, 5.3 | Eight host-state traits under `umbel_store::state` | `NonceStore`, `LimitStore`, `PersonStore`, `EventLog`, `CursorStore`, `TaskStore`, `UsageStore` and `KeyStore` defined in `umbel_store::state` with `StateError` / `StateResult`; `TaskStore` uses `umbel_store`-owned types so `umbel-store` stays free of `afd` and builds for `wasm32-wasip2` | Preserves `umbel-store`'s `wasm32-wasip2` build and boundary layering |
+| 3.3 | 34 conformance groups | 38 conformance groups once PR 3 lands (13 existing knowledge/records groups + 9 existing memory groups + 16 new phase 6 groups) | Records host lane (B1) added four groups (`lane`, `standing`, `matching`, `quota`) after the phase 6 spec was written |

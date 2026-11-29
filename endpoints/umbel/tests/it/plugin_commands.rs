@@ -134,8 +134,8 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
     );
     assert_eq!(shown["versions"]["manifest"], json!([1, 2, 3, 4, 5, 6, 7]));
     assert_eq!(shown["versions"]["provenance"], 3);
-    // The records host specification, section 12.4: store traits version 3.
-    assert_eq!(shown["versions"]["store"], 3);
+    // Phase 6 step 2 (D170): store traits version 4.
+    assert_eq!(shown["versions"]["store"], 4);
     for (shape, versions) in [
         ("principal", json!([0, 1])),
         // The Ideas host-review specification, section 6.4: envelope version 4.

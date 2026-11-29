@@ -357,6 +357,12 @@
 			"publicSurfaces": ["rust-library", "store-traits-1"]
 		},
 		{
+			"manifest": "endpoints/umbel/store-lexical/Cargo.toml",
+			"family": "umbel",
+			"layer": "endpoint",
+			"publicSurfaces": ["rust-library"]
+		},
+		{
 			"manifest": "endpoints/umbel/store-embedded/Cargo.toml",
 			"family": "umbel",
 			"layer": "endpoint",
@@ -493,6 +499,7 @@
 				{ "prefix": "umbel-fixture-", "sublayer": "fixture" },
 				{ "prefix": "umbel-plugin-", "sublayer": "plugin" },
 				{ "match": "umbel-store", "sublayer": "base" },
+				{ "match": "umbel-store-lexical", "sublayer": "base" },
 				{ "match": "umbel-store-embedded", "sublayer": "base" },
 				{ "match": "umbel-scan", "sublayer": "base" },
 				{ "match": "umbel-okf", "sublayer": "base" },

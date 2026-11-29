@@ -186,12 +186,23 @@ impl Bm25StatisticsProvider for Statistics<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
-    use crate::StoreOptions;
-    use crate::index::TantivyIndex;
+    use crate::{LexicalIndex, NoopMetaLock};
     use serde_json::json;
+    use tantivy::directory::RamDirectory;
     use umbel_store::conformance::samples;
     use umbel_store::{IndexChunk, SearchIndex};
+
+    fn open_ram() -> LexicalIndex {
+        LexicalIndex::open(
+            RamDirectory::create(),
+            Duration::from_secs(5),
+            Arc::new(NoopMetaLock),
+        )
+        .unwrap()
+    }
 
     fn varied(doc: &str, access: &[&str], n: usize) -> IndexChunk {
         let mut chunk = samples::chunk(
@@ -239,8 +250,7 @@ mod tests {
 
     #[test]
     fn exact_counts_equal_tantivys_own_for_every_scored_field() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).unwrap();
+        let index = open_ram();
         let mut writer = index.writer().unwrap();
         for n in 0..24 {
             let doc = format!("a/doc-{n}");
@@ -267,8 +277,7 @@ mod tests {
 
     #[test]
     fn deleted_and_unreadable_chunks_count_nowhere() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).unwrap();
+        let index = open_ram();
         let mut writer = index.writer().unwrap();
         for n in 0..10 {
             let doc = format!("a/doc-{n}");
@@ -296,8 +305,7 @@ mod tests {
         );
         assert_eq!(derived.doc_freq(&searcher, &rollout).unwrap(), 6);
         // The counts are the fresh index's of the same live, readable chunks.
-        let fresh_dir = tempfile::tempdir().unwrap();
-        let fresh = TantivyIndex::open(fresh_dir.path(), "main", StoreOptions::default()).unwrap();
+        let fresh = open_ram();
         let mut writer = fresh.writer().unwrap();
         for n in [2, 3] {
             let doc = format!("a/doc-{n}");
@@ -319,8 +327,7 @@ mod tests {
 
     #[test]
     fn the_cache_keys_on_the_segment_set_and_the_filter() {
-        let dir = tempfile::tempdir().unwrap();
-        let index = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).unwrap();
+        let index = open_ram();
         let mut writer = index.writer().unwrap();
         writer
             .replace(&"a/one".to_owned(), vec![varied("a/one", &["space"], 1)])

@@ -106,7 +106,7 @@ async fn store_show_reports_the_stores_revisions_and_counts() {
     let data = shown.data.unwrap();
     assert_eq!(data["space"], "main");
     assert_eq!(data["backend"], "embedded");
-    assert_eq!(data["storeVersion"], 3);
+    assert_eq!(data["storeVersion"], 4);
     assert_eq!(data["schemaVersion"], 5);
     assert_eq!(data["head"], 2);
     assert_eq!(data["counts"]["documents"], 2);

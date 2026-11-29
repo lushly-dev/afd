@@ -1345,6 +1345,28 @@
 			]
 		},
 		{
+			"id": "umbel-store-lexical",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "847bd16c6a92f9e82911ea3703347cc65c77e7ea",
+			"authority": "none: new lexical search index crate extracted from umbel-store-embedded in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-store-lexical",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/store-lexical/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
 			"id": "umbel-plugin-hello",
 			"family": "umbel",
 			"protocol": "language-tag-v1",

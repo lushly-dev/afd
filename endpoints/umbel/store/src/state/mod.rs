@@ -1,0 +1,142 @@
+//! Host-state traits (phase 6 specification, sections 3.1, 5.2 and 5.3; D133, D145).
+//!
+//! Eight synchronous, object-safe, `Send + Sync` traits for the state a deployment shares across
+//! processes (single-machine SQLite and files in `umbel-store-embedded`; sealed PostgreSQL tables
+//! and keyring in `umbel-store-postgres`):
+//!
+//! - [`NonceStore`]: single-use nonces, relay evidence, gateway `jti`s and spent decisions;
+//! - [`LimitStore`]: sliding-window request and read-byte rate limits;
+//! - [`PersonStore`]: person decisions, browser logins and rendered preview pages;
+//! - [`EventLog`]: the journal and projected space event streams appended in one unit;
+//! - [`CursorStore`]: per-space, per-principal, per-consumer event cursors;
+//! - [`TaskStore`]: durable MCP task records, leases, owner bindings and expiry;
+//! - [`UsageStore`]: content-free HTTP usage records and drop counters;
+//! - [`KeyStore`]: race-safe host keys and HTTP bearer token.
+
+pub mod cursors;
+pub mod events;
+pub mod keys;
+pub mod limits;
+pub mod nonces;
+pub mod person;
+pub mod tasks;
+pub mod usage;
+
+use std::fmt;
+
+use crate::error::StoreError;
+
+pub use cursors::{CursorActor, CursorRecord, CursorStore};
+pub use events::{
+    EventAppend, EventLog, EventPage, EventRecord, EventTail, JournalAppend, JournalEntryRecord,
+};
+pub use keys::{KEY_BYTES, KeyStore, TOKEN_CHARS};
+pub use limits::{Admission, LimitStore};
+pub use nonces::{MAX_KEEP_MS, MAX_KEY_BYTES, NonceStore};
+pub use person::{
+    DecidedPage, Decision, DecisionStatus, KEEP_AFTER_EXPIRY_MS, LOGIN_START_TTL_MS, Login,
+    LoginStart, LoginStatus, MAX_EXCLUDED, MAX_LIVE_LIST_LOGINS, MAX_LOGINS_PER_DECISION,
+    NewDecision, NewListLogin, NewLogin, PageAction, PageChoice, PersonActorRef, PersonChainEntry,
+    PersonDecisionFor, PersonStore, RenderPage, RenderedPage, SeenPage, VerifiedLogin,
+};
+pub use tasks::{
+    TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord, TaskStatus, TaskStore, TaskUpdate,
+    task_lost_result,
+};
+pub use usage::{DAY_MS, PURGE_BATCH, Readable, UsageCreation, UsagePage, UsageQuery, UsageStore};
+
+/// Why a host-state store call failed. Every failure fails closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StateError {
+    /// Another process held the store past `store.lock_timeout_ms`. Retryable.
+    Timeout {
+        /// The store's name (e.g. `"nonces"`, `"limits"`, `"person"`, `"tasks"`, `"usage"`).
+        store: &'static str,
+    },
+    /// The backing store is unreachable or lost its connection.
+    Unavailable {
+        /// The store's name.
+        store: &'static str,
+        /// Whether the caller may retry.
+        retryable: bool,
+        /// Diagnostic detail for the host log.
+        message: String,
+    },
+    /// The caller passed an invalid key, name or shape.
+    Invalid(String),
+    /// Compare-and-set or expected head check failed due to a concurrent write.
+    Conflict(String),
+    /// Stored state is malformed or failed integrity verification.
+    Corrupt {
+        /// The store's name.
+        store: &'static str,
+        /// Diagnostic detail for the host log.
+        message: String,
+    },
+    /// Any other storage failure (I/O, full disk, unwritable path).
+    Failed {
+        /// The store's name.
+        store: &'static str,
+        /// Diagnostic detail for the host log.
+        message: String,
+    },
+}
+
+impl StateError {
+    /// A [`StateError::Invalid`] from anything printable.
+    pub fn invalid(reason: impl fmt::Display) -> Self {
+        Self::Invalid(reason.to_string())
+    }
+}
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Timeout { store } => {
+                write!(f, "state store `{store}` timed out waiting for a lock")
+            }
+            Self::Unavailable { store, message, .. } => {
+                write!(f, "state store `{store}` is unavailable: {message}")
+            }
+            Self::Invalid(reason) => write!(f, "invalid state request: {reason}"),
+            Self::Conflict(reason) => write!(f, "state store conflict: {reason}"),
+            Self::Corrupt { store, message } => {
+                write!(f, "state store `{store}` is corrupt: {message}")
+            }
+            Self::Failed { store, message } => {
+                write!(f, "state store `{store}` failed: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StateError {}
+
+impl From<StoreError> for StateError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Busy => Self::Timeout { store: "state" },
+            StoreError::Unavailable { retryable } => Self::Unavailable {
+                store: "state",
+                retryable,
+                message: "backend unavailable".to_owned(),
+            },
+            StoreError::Invalid(reason) => Self::Invalid(reason),
+            StoreError::Conflict { current } => Self::Conflict(
+                current.unwrap_or_else(|| "concurrent state modification".to_owned()),
+            ),
+            StoreError::Corrupt(message) => Self::Corrupt {
+                store: "state",
+                message,
+            },
+            other => Self::Failed {
+                store: "state",
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
+/// Result of a host-state store operation.
+pub type StateResult<T> = std::result::Result<T, StateError>;

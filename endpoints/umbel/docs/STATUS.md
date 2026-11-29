@@ -196,7 +196,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 - **Steps** ([plan](phases/6-backends/spec.md#11-implementation-plan); one line each, made before the step starts, so parallel pull requests touch different lines):
   - 1, shapes: merged 2026-11-29 in [#3219](https://github.com/lushly-dev/afd/pull/3219) ([#3197](https://github.com/lushly-dev/afd/issues/3197)).
 
-  - 2, traits version 3 and the embedded backend certified: not started.
+  - 2, traits version 4 and the embedded backend certified: in progress ([#3284](https://github.com/lushly-dev/afd/issues/3284); PR 1 adds traits v4 and `umbel-store-lexical`; embedded implementation and conformance certification follow in PRs 2 and 3).
 
   - 3, test clusters: not started.
 

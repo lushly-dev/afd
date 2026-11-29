@@ -6,7 +6,7 @@
 //! **Written with the removal.** Every transaction that removes erased rows (a forget's or an
 //! erase's step 3, a roll-forward's, a reindex's) appends their ids before it commits. A crash
 //! after the key file's commit and before the rows go leaves the rows and their markers, and the
-//! roll-forward that removes them appends the entry: [`ErasureOutbox::erasures_after`] runs that
+//! roll-forward that removes them appends the entry: [`umbel_store::MemoryStore::erasures_after`] runs that
 //! roll-forward first, so a reader of the log never misses an erasure whose keys are destroyed.
 //! The rebuild of a restored copy appends every tombstone, so the instances sweep again whatever
 //! the copy's documents hold. A purge appends nothing.
@@ -16,7 +16,7 @@
 //! only grows. Entries are ids and a time, never text, as the tombstones are; they are kept as long.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use umbel_store::outbox::{ErasureNotice, ErasureOutbox, MAX_NOTICE_IDS};
+use umbel_store::outbox::{ErasureNotice, MAX_NOTICE_IDS};
 use umbel_store::{Millis, StoreError};
 
 use super::SqliteMemoryStore;
@@ -148,8 +148,12 @@ impl SqliteMemoryStore {
     }
 }
 
-impl ErasureOutbox for SqliteMemoryStore {
-    fn erasures_after(&self, instance: &str, limit: u32) -> Result<Vec<ErasureNotice>, StoreError> {
+impl SqliteMemoryStore {
+    pub(super) fn do_erasures_after(
+        &self,
+        instance: &str,
+        limit: u32,
+    ) -> Result<Vec<ErasureNotice>, StoreError> {
         // With no memory database, nothing was ever erased; the read opens the store, and its key
         // file's identity.
         if !self.pool.path().exists() {
@@ -201,7 +205,7 @@ impl ErasureOutbox for SqliteMemoryStore {
         })
     }
 
-    fn erasure_swept(&self, instance: &str, seq: i64) -> Result<(), StoreError> {
+    pub(super) fn do_erasure_swept(&self, instance: &str, seq: i64) -> Result<(), StoreError> {
         self.pool.write(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(ERASURE_LOG)?;
