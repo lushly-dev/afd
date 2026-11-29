@@ -221,6 +221,15 @@ function applyBatch(tenant, operations) {
 			try {
 				const input = requireObject(operation, 'Batch operation must be an object');
 				const target = parseTarget(new URL(`${apiBase}${input.path}`, 'http://fixture.test'));
+				// Every POST here is create-only already. As in the adapters, createOnly: false is
+				// the same as leaving it out, and true on another method is refused.
+				if (
+					input.createOnly !== undefined &&
+					input.createOnly !== false &&
+					(input.createOnly !== true || input.method !== 'POST')
+				) {
+					throw new ServiceError(400, 'INVALID_OPERATION', 'createOnly needs a POST');
+				}
 				results.push(applyOperation(tenant, input.method, target.table, target.id, input.body));
 			} catch (error) {
 				const failure = serviceError(error);

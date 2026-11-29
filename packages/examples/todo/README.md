@@ -123,11 +123,10 @@ When the default database is new, the stores add the todos in the committed seed
 `data/todos.seed.json`; delete `data/todos.db` (and its `-wal` and `-shm` files) to reset.
 Both list titles in the same order, as JavaScript's `localeCompare` sorts them.
 
-One known limit: the TypeScript store numbers a history entry before the write that records it,
-so when it and another process record a change at the same moment, both can take the same
-number and one entry replaces the other
-([#1317](https://github.com/lushly-dev/afd/issues/1317)). The todos themselves are not affected,
-and two Python servers do not collide, since Python numbers the entry inside its write.
+Two processes that record a change at the same moment never lose a history entry: Python numbers
+the entry inside its write, and TypeScript writes it create-only, so when another process took
+its number first the write fails and it takes the next one
+([#1317](https://github.com/lushly-dev/afd/issues/1317)).
 
 With `TODO_STORE_TYPE=file`, the live todos are in `data/todos.json`, the deleted todos in
 `data/todos.deleted.json` and the change history in `data/todos.history.json` beside it, which

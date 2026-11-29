@@ -12,6 +12,9 @@
  *    database; the Python server opens it and lists the seed.
  * 4. **Both create it at once.** A Python process and the TypeScript store open one new database
  *    at the same moment, several times: the seed is written once, never twice or not at all.
+ * 5. **Both record at once.** Two TypeScript stores and two Python processes record changes into
+ *    one database at the same moment: the history keeps every entry, numbered 1 to n with none
+ *    taken twice (#1317).
  *
  * Run from `packages/examples/todo` with `pnpm test:interop`, which builds the TypeScript backend
  * first; the Python one runs under `uv`.
@@ -52,6 +55,8 @@ interface Backend {
 /** The TypeScript store, loaded from the build so this file typechecks without it. */
 interface TsSqliteStore {
 	check(): Promise<void>;
+	record(change: Record<string, unknown>): Promise<{ seq: number }>;
+	history(): Promise<Array<{ seq: number; ids: string[] }>>;
 	close(): void;
 }
 type TsStoreModule = {
@@ -129,18 +134,20 @@ SqliteStore(sys.argv[1], seed_path=sys.argv[2]).close()
 print("done", flush=True)
 `;
 
-function spawnPythonOpen(file: string): {
+const spawnPythonOpen = (file: string) => spawnPython(PYTHON_OPEN, [file, SEED_PATH]);
+
+/** Run a Python script that prints `ready`, waits for a line on stdin, then prints `done`. */
+function spawnPython(
+	script: string,
+	args: string[]
+): {
 	child: ChildProcess;
 	ready: Promise<void>;
 	done: Promise<void>;
 } {
-	const child = spawn(
-		'uv',
-		['run', '--project', PYTHON, 'python', '-c', PYTHON_OPEN, file, SEED_PATH],
-		{
-			stdio: ['pipe', 'pipe', 'inherit'],
-		}
-	);
+	const child = spawn('uv', ['run', '--project', PYTHON, 'python', '-c', script, ...args], {
+		stdio: ['pipe', 'pipe', 'inherit'],
+	});
 	let output = '';
 	const seen = (word: string) =>
 		new Promise<void>((resolve, reject) => {
@@ -151,7 +158,8 @@ function spawnPythonOpen(file: string): {
 				output += String(chunk);
 				look();
 			});
-			child.once('exit', (code) =>
+			// 'close', not 'exit': stdout can still hold the last line when the process exits
+			child.once('close', (code) =>
 				output.includes(word)
 					? resolve()
 					: reject(new Error(`Python exited with ${code}: ${output}`))
@@ -164,6 +172,25 @@ function spawnPythonOpen(file: string): {
 	// `done` also waits for the process to exit, so it no longer holds the database (#1653).
 	return { child, ready: seen('ready'), done: seen('done').then(() => exit) };
 }
+
+/**
+ * A Python process that records `count` changes into `file` once this script says go, each
+ * touching the todo `<name>-<index>`. It prints `ready` after its imports.
+ */
+const PYTHON_RECORD = `
+import sys
+from todo_backend import SqliteStore
+file, name, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
+store = SqliteStore(file)
+print("ready", flush=True)
+if not sys.stdin.readline():
+    sys.exit(0)  # stdin closed without "go": the run failed
+for index in range(count):
+    store.record({"at": "2026-01-01T00:00:00.000Z", "actor": {"kind": "test"},
+                  "command": "todo-create", "ids": [f"{name}-{index}"]})
+store.close()
+print("done", flush=True)
+`;
 
 type Todo = { id: string; title: string; completed: boolean; deletedAt?: string };
 type List = { todos: Todo[]; total: number };
@@ -395,6 +422,59 @@ async function bothCreate(dir: string, store: TsStoreModule, rounds: number): Pr
 	check(`Opened at once ${rounds} times, the seed is written exactly once`, () => {});
 }
 
+/** 5. Two TypeScript stores and two Python processes record at once; no entry is lost. */
+async function bothRecord(file: string, store: TsStoreModule, count: number): Promise<void> {
+	const created = new store.SqliteStore(file);
+	await created.check();
+	created.close();
+	const pythons = ['py0', 'py1'].map((name) =>
+		spawnPython(PYTHON_RECORD, [file, name, String(count)])
+	);
+	// Awaited below; a second failure while the first is reported must not crash the run
+	for (const python of pythons)
+		for (const step of [python.ready, python.done]) step.catch(() => {});
+	const writers: TsSqliteStore[] = [];
+	try {
+		await Promise.all(pythons.map((python) => python.ready));
+		writers.push(new store.SqliteStore(file), new store.SqliteStore(file));
+		for (const python of pythons) python.child.stdin?.end('go\n');
+		await Promise.all([
+			...pythons.map((python) => python.done),
+			...writers.map(async (writer, w) => {
+				for (let index = 0; index < count; index++) {
+					await writer.record({
+						at: '2026-01-01T00:00:00.000Z',
+						actor: { kind: 'test' },
+						command: 'todo-create',
+						ids: [`ts${w}-${index}`],
+					});
+				}
+			}),
+		]);
+		const history = (await writers[0]?.history()) ?? [];
+		const total = 4 * count;
+		check(`Recorded at once by both backends, all ${total} history entries are kept`, () => {
+			strictEqual(history.length, total);
+			deepStrictEqual(
+				history.map((entry) => entry.seq),
+				history.map((_, index) => index + 1)
+			);
+			strictEqual(new Set(history.map((entry) => entry.ids[0])).size, total);
+		});
+	} finally {
+		for (const writer of writers) writer.close();
+		// A failed step must not leave a Python writer holding the file the cleanup removes
+		for (const { child } of pythons) {
+			// An end with no "go" makes a writer still waiting exit; `uv` may not pass a kill on
+			if (child.exitCode === null && child.signalCode === null) {
+				child.stdin?.end();
+				child.kill();
+			}
+			if (!(await exited(child.pid))) console.warn(`Python: process ${child.pid} has not exited`);
+		}
+	}
+}
+
 async function run(): Promise<void> {
 	// A cleanup that fails is logged, so it cannot hide the error of a step (#1653).
 	await withTempDir('todo-interop-', async (dir) => {
@@ -403,6 +483,7 @@ async function run(): Promise<void> {
 		await pythonCreates(path.join(dir, 'python-created.db'));
 		await typescriptCreates(path.join(dir, 'typescript-created.db'), store);
 		await bothCreate(dir, store, 5);
+		await bothRecord(path.join(dir, 'record-race.db'), store, 20);
 		console.log(`\nSummary: ${checks} checks passed; both backends share one database`);
 	});
 }

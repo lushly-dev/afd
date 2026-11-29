@@ -84,10 +84,13 @@ tests written against the memory adapter describe production behavior:
   400 `DataAdapterError` (`code: 'INVALID_NAME'`). `HttpAdapter` sends an unmapped table as one
   percent-encoded path segment, so names like `constructor` or `../admin` stay inside the base
   URL.
-- **`batch()` is all or nothing.** Operations run in order (`PUT` upserts, `PATCH` needs an
-  existing record). If one fails (any status of 400 or more, except a `GET` of a missing record,
-  which reports 404 with `data: null`), no write is applied: the failed operation keeps its
-  status and error, every other operation reports `424`, and the summary counts all of them as
+- **`batch()` is all or nothing.** Operations run in order (`POST` replaces a record with the
+  same ID, `PUT` upserts, `PATCH` needs an existing record). A `POST` with `createOnly: true`
+  fails with a 409 (`CONFLICT`) when the record exists, so a writer that picks the next free ID
+  can retry when another took it; `createOnly: true` on another method is a 400 (`false` is the
+  same as leaving it out). If one fails (any status of 400 or more, except a `GET` of a missing
+  record, which reports 404 with `data: null`), no write is applied: the failed operation keeps
+  its status and error, every other operation reports `424`, and the summary counts all of them as
   failed. `HttpAdapter` sends the batch as one `POST /batch`, so the server must implement the
   same semantics.
 - **Errors** reject with `DataAdapterError` (`status`, `code`: `NOT_FOUND`, `CONFLICT`,
