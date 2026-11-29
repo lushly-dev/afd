@@ -473,12 +473,35 @@ fn the_binding_includes_the_principal() {
     let a = afd::principal_binding(Some(&Actor::new(ActorKind::Agent).with_id("a")), None).unwrap();
     let b = afd::principal_binding(Some(&Actor::new(ActorKind::Agent).with_id("b")), None).unwrap();
     assert_ne!(
-        confirmation_binding("todo-clear", &input, &a),
-        confirmation_binding("todo-clear", &input, &b)
+        confirmation_binding("todo-clear", &input, &a).unwrap(),
+        confirmation_binding("todo-clear", &input, &b).unwrap()
     );
     assert_eq!(
-        confirmation_binding("todo-clear", &input, &a),
-        confirmation_binding("todo-clear", &json!({ "all": true }), &a)
+        confirmation_binding("todo-clear", &input, &a).unwrap(),
+        confirmation_binding("todo-clear", &json!({ "all": true }), &a).unwrap()
+    );
+}
+
+#[test]
+fn confirmation_binding_uses_shared_canonical_json_for_utf16_keys_and_numbers() {
+    use afd::server::confirmations::confirmation_binding;
+    let principal = afd::principal_binding(Some(&Actor::new(ActorKind::Agent)), None).unwrap();
+    let floats: Value =
+        serde_json::from_str(r#"{"\uFFFF":2,"\uD83D\uDE00":1,"z":-0.0,"n":1.0,"big":1e21}"#)
+            .unwrap();
+    let ints = json!({ "\u{1F600}": 1, "\u{FFFF}": 2, "z": 0, "n": 1, "big": 1e21 });
+    let bound = confirmation_binding("x", &floats, &principal).unwrap();
+    assert_eq!(bound, confirmation_binding("x", &ints, &principal).unwrap());
+    let text = String::from_utf8(bound).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "[\"afd.confirm.v3\",{},[[\"x\",{{\"big\":1e+21,\"n\":1,\"z\":0,\"\u{1F600}\":1,\"\u{FFFF}\":2}}]]]",
+            serde_json::to_string(&principal).unwrap()
+        )
+    );
+    assert!(
+        confirmation_binding("x", &json!({ "n": 9_007_199_254_740_993_u64 }), &principal).is_err()
     );
 }
 
@@ -727,7 +750,8 @@ mod approval_relay {
         let codec = rmcp::model::RequestStateCodec::try_new(STATE_KEY.to_vec()).unwrap();
         let principal = afd::principal_binding(Some(&Actor::new(ActorKind::Agent)), None).unwrap();
         let binding =
-            afd::server::confirmations::confirmation_binding("todo-delete", &input, &principal);
+            afd::server::confirmations::confirmation_binding("todo-delete", &input, &principal)
+                .unwrap();
         let opened: Value =
             serde_json::from_slice(&codec.open_with(&state_of(&asked), &binding).unwrap()).unwrap();
         let asked_item = opened["p"][0].clone();
@@ -1135,4 +1159,167 @@ mod with_credentials {
         );
         assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
+}
+
+#[tokio::test]
+async fn distinct_unsafe_integers_cannot_share_a_confirmation() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let registry = CommandRegistry::new();
+    let mut clear = CommandDefinition::new(
+        "todo-clear",
+        "Clear by id",
+        vec![afd::CommandParameter::required_number("id", "Account id")],
+        Clear(Arc::clone(&runs)),
+    )
+    .with_confirm_prompt("Delete this account?");
+    clear.expose.mcp = true;
+    registry.register(clear).unwrap();
+    let server = McpServer::new(Arc::new(registry), "test", "0.1.0")
+        .with_confirmations(ConfirmationMode::RequireHuman);
+
+    let asked = post(
+        &server,
+        call(
+            1,
+            json!({ "id": 9_007_199_254_740_992_u64 }),
+            true,
+            json!({}),
+        ),
+        "todo-clear",
+    )
+    .await;
+    assert_eq!(asked["result"]["resultType"], "input_required", "{asked}");
+    let state = asked["result"]["requestState"].as_str().unwrap().to_owned();
+
+    // 2^53 + 1 rounds to 2^53 in f64; exact canonical JSON refuses it rather than matching the
+    // confirmation issued for 2^53 (#3170).
+    let accept = json!({ "confirm": { "action": "accept", "content": { "confirm": true } } });
+    let retry = post(
+        &server,
+        call(
+            2,
+            json!({ "id": 9_007_199_254_740_993_u64 }),
+            true,
+            json!({ "inputResponses": accept, "requestState": state }),
+        ),
+        "todo-clear",
+    )
+    .await;
+    let err = &body(&retry)["error"];
+    assert_eq!(err["code"], "VALIDATION_ERROR", "{retry}");
+    assert_eq!(err["details"]["reason"], "input-not-canonical", "{retry}");
+    assert!(err["suggestion"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "approval")]
+#[tokio::test]
+async fn up_front_approval_refuses_an_ungated_step_with_an_unsafe_integer() {
+    use afd::{
+        create_approval_middleware, ApprovalMiddlewareOptions, ApprovalPolicy, ApprovalRelay,
+    };
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let registry = CommandRegistry::new();
+    let mut ping = CommandDefinition::new(
+        "todo-ping",
+        "Ungated command",
+        vec![afd::CommandParameter::required_number("id", "Id")],
+        Clear(Arc::clone(&runs)),
+    );
+    let mut delete = CommandDefinition::new(
+        "todo-delete",
+        "Delete",
+        vec![afd::CommandParameter::required_number("id", "Id")],
+        Clear(Arc::clone(&runs)),
+    )
+    .with_approval(ApprovalPolicy::Required);
+    ping.expose.mcp = true;
+    delete.expose.mcp = true;
+    registry.register(ping).unwrap();
+    registry.register(delete).unwrap();
+    let options =
+        ApprovalMiddlewareOptions::new("test-approval-secret-0123456789abcdef", registry.list())
+            .with_include_token(false)
+            .with_relay(ApprovalRelay::McpElicitation);
+    registry.add_middleware(create_approval_middleware(options).unwrap());
+    let server = McpServer::new(Arc::new(registry), "test", "0.1.0");
+
+    let batch = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "afd-batch",
+            "arguments": {
+                "commands": [
+                    { "command": "todo-ping", "input": { "id": 9_007_199_254_740_993_u64 } },
+                    { "command": "todo-delete", "input": { "id": 1 } }
+                ]
+            },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } }
+            }
+        }
+    });
+    let response = post(&server, batch, "afd-batch").await;
+    let err = &body(&response)["error"];
+    assert_eq!(err["code"], "APPROVAL_UNAVAILABLE", "{response}");
+    assert_eq!(
+        err["details"]["reason"], "input-not-canonical",
+        "{response}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[cfg(feature = "approval")]
+#[tokio::test]
+async fn single_command_approval_refuses_stripped_unsafe_integer_instead_of_internal_error() {
+    use afd::{
+        create_approval_middleware, ApprovalMiddlewareOptions, ApprovalPolicy, ApprovalRelay,
+    };
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let registry = CommandRegistry::new();
+    let mut delete = CommandDefinition::new(
+        "todo-delete",
+        "Delete",
+        vec![afd::CommandParameter::required_number("id", "Id")],
+        Clear(Arc::clone(&runs)),
+    )
+    .with_approval(ApprovalPolicy::Required);
+    delete.expose.mcp = true;
+    registry.register(delete).unwrap();
+    let options =
+        ApprovalMiddlewareOptions::new("test-approval-secret-0123456789abcdef", registry.list())
+            .with_include_token(false)
+            .with_relay(ApprovalRelay::McpElicitation);
+    registry.add_middleware(create_approval_middleware(options).unwrap());
+    let server = McpServer::new(Arc::new(registry), "test", "0.1.0");
+
+    // The unknown field `extra` is stripped during validation so the middleware sees canonical
+    // `{ "id": 7 }`, while the outer MCP request state binding cannot bind `2^53 + 1` (#3170).
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "todo-delete",
+            "arguments": { "id": 7, "extra": 9_007_199_254_740_993_u64 },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } }
+            }
+        }
+    });
+    let response = post(&server, req, "todo-delete").await;
+    assert!(response["error"].is_null(), "{response}");
+    let err = &body(&response)["error"];
+    assert_eq!(err["code"], "APPROVAL_UNAVAILABLE", "{response}");
+    assert_eq!(
+        err["details"]["reason"], "input-not-canonical",
+        "{response}"
+    );
+    assert_eq!(runs.load(Ordering::SeqCst), 0);
 }

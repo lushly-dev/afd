@@ -46,15 +46,17 @@ struct Gated {
 
 impl Gate {
     /// The call's tag under each key: a keyed digest of the whole request as sent, computed once.
-    fn call_tags<'u>(&self, up_front: &'u UpFrontApproval) -> &'u [String] {
-        up_front.call_tags.get_or_init(|| {
-            let data = format!("relay-call\0{}", up_front.call);
+    /// `None` when the request holds a value exact canonical JSON cannot bind.
+    fn call_tags<'u>(&self, up_front: &'u UpFrontApproval) -> Option<&'u [String]> {
+        let call = up_front.call.as_deref()?;
+        Some(up_front.call_tags.get_or_init(|| {
+            let data = format!("relay-call\0{call}");
             self.options
                 .secrets
                 .iter()
                 .map(|key| base64url_encode(&hmac_sha256(key, data.as_bytes())))
                 .collect()
-        })
+        }))
     }
 
     /// The bindings of an up-front approval, one per key, the signing key's first: a keyed digest
@@ -66,19 +68,21 @@ impl Gate {
         name: &str,
         input: &str,
         actor: &str,
-    ) -> Vec<String> {
-        self.call_tags(up_front)
-            .iter()
-            .zip(&self.options.secrets)
-            .map(|(tag, key)| {
-                let data = format!(
-                    "relay-step\0{}",
-                    canonical_json(&json!([tag, name, input, actor]))
-                        .expect("strings are canonical")
-                );
-                base64url_encode(&hmac_sha256(key, data.as_bytes()))
-            })
-            .collect()
+    ) -> Option<Vec<String>> {
+        Some(
+            self.call_tags(up_front)?
+                .iter()
+                .zip(&self.options.secrets)
+                .map(|(tag, key)| {
+                    let data = format!(
+                        "relay-step\0{}",
+                        canonical_json(&json!([tag, name, input, actor]))
+                            .expect("strings are canonical")
+                    );
+                    base64url_encode(&hmac_sha256(key, data.as_bytes()))
+                })
+                .collect(),
+        )
     }
 
     /// Run one step of an up-front call: nothing runs until the plan is to run, and then a gated
@@ -116,13 +120,12 @@ impl Gate {
         let Ok(input) = canonical_json(&input) else {
             return failure(input_not_canonical(&name));
         };
+        let Some(bindings) =
+            self.up_front_bindings(up_front, &name, &input, &actor_json(context.actor.as_ref()))
+        else {
+            return failure(input_not_canonical(&name));
+        };
         let taken = {
-            let bindings = self.up_front_bindings(
-                up_front,
-                &name,
-                &input,
-                &actor_json(context.actor.as_ref()),
-            );
             let mut approved = approved.lock().unwrap_or_else(PoisonError::into_inner);
             approved
                 .iter_mut()
@@ -169,11 +172,16 @@ impl Gate {
             let Ok(canonical) = canonical_json(input) else {
                 return UpFrontPlan::Refuse(input_not_canonical(&step.command));
             };
+            let Some(bindings) =
+                self.up_front_bindings(up_front, &step.command, &canonical, &actor)
+            else {
+                return UpFrontPlan::Refuse(input_not_canonical(&step.command));
+            };
             gated.push(Gated {
                 index: step.index,
                 command: step.command.clone(),
                 summary: self.summary(&step.command, input, context),
-                bindings: self.up_front_bindings(up_front, &step.command, &canonical, &actor),
+                bindings,
                 input: canonical,
             });
             if gated.len() > MAX_UP_FRONT_APPROVALS {

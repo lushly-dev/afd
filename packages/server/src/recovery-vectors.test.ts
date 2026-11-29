@@ -50,6 +50,18 @@ function recoveries(error: CommandError): unknown[] {
 }
 
 describe('spec/vectors/recovery.json', () => {
+	// Build the command and registry once rather than per vector so the first case does not pay
+	// cold Zod JSON Schema compilation inside its test timeout (#3124).
+	let currentError: CommandError | undefined;
+	const registry = createDirectRegistry([
+		defineCommand({
+			name: 'vector-fail',
+			description: 'Returns the vector error',
+			input: z.object({}),
+			handler: async () => failure(structuredClone(currentError as CommandError)),
+		}),
+	]);
+
 	it('has cases of both kinds', () => {
 		expect(vectors.valid.length).toBeGreaterThan(0);
 		expect(vectors.invalid.length).toBeGreaterThan(0);
@@ -60,14 +72,7 @@ describe('spec/vectors/recovery.json', () => {
 			const outcome = validate(error);
 			expect(outcome.valid, outcome.valid ? '' : outcome.errorMessage).toBe(true);
 			if (error.recovery) expect(isCommandRecovery(error.recovery)).toBe(true);
-			const registry = createDirectRegistry([
-				defineCommand({
-					name: 'vector-fail',
-					description: 'Returns the vector error',
-					input: z.object({}),
-					handler: async () => failure(structuredClone(error)),
-				}),
-			]);
+			currentError = error;
 			const result = await registry.execute('vector-fail', {});
 			expect(JSON.parse(JSON.stringify(result.error))).toEqual(error);
 		});

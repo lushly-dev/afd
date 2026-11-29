@@ -375,7 +375,7 @@ struct ApprovalState {
                                                              std::string_view actor) const {
         std::string call = "relay-call";
         call.push_back('\0');
-        call += up.call();
+        call += *up.call();
         std::vector<std::string> bindings;
         bindings.reserve(keys.size());
         for (const auto& key : keys) {
@@ -683,7 +683,7 @@ detail::UpFrontApproval::Plan decide(ApprovalState& state, detail::UpFrontApprov
             continue;
         }
         const auto canonical = canonical_json(*step.input);
-        if (!canonical) {
+        if (!canonical || !up.call()) {
             return Plan{.refusal = input_not_canonical(step.command), .approved = {}};
         }
         gated.push_back(
@@ -803,7 +803,7 @@ CommandResult run_up_front(ApprovalState& state, detail::UpFrontApproval& up, st
         return next();
     }
     const auto canonical = canonical_json(input);
-    if (!canonical) {
+    if (!canonical || !up.call()) {
         return failure(input_not_canonical(name));
     }
     const auto actor = actor_binding(context.actor);

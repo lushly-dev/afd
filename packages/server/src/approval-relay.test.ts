@@ -878,6 +878,43 @@ describe('a held call on an input with no canonical form', () => {
 		expect(prompts).toEqual([]);
 		expect(calls).toEqual([]);
 	});
+
+	it('refuses an afd-batch when an ungated step holds a non-finite JSON number (#3170)', async () => {
+		const { url, calls } = await serve();
+		const response = await fetch(url, {
+			method: 'POST',
+			headers: {
+				'Content-Type': 'application/json',
+				Accept: 'application/json, text/event-stream',
+				'MCP-Protocol-Version': MODERN,
+				'Mcp-Method': 'tools/call',
+				'Mcp-Name': 'afd-batch',
+			},
+			body: JSON.stringify({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: {
+					name: 'afd-batch',
+					arguments: {
+						commands: [
+							{ command: 'todo-list', input: { n: 0 } },
+							{ command: 'todo-delete', input: { id: 1 } },
+						],
+					},
+					_meta: {
+						'io.modelcontextprotocol/protocolVersion': MODERN,
+						'io.modelcontextprotocol/clientCapabilities': { elicitation: {} },
+					},
+				},
+			}).replace('"n":0', '"n":1e309'),
+		});
+		const text = await response.text();
+		const data = /^data: (.*)$/m.exec(text)?.[1];
+		const envelope = JSON.parse(data ?? text) as { result?: unknown };
+		expectNotCanonical(refusal(envelope.result));
+		expect(calls).toEqual([]);
+	});
 });
 
 describe('an up-front step whose policy changes its input', () => {

@@ -1512,7 +1512,7 @@ async fn a_step_approved_up_front_runs_on_the_input_validated_then() {
     let mut context = CommandContext::new();
     context.server_mut().up_front_approval = Some(Arc::new(UpFrontApproval::new(
         "afd-batch",
-        "[]".into(),
+        Some("[]".into()),
         false,
         vec![
             step(0, "first"),
@@ -1797,7 +1797,7 @@ fn server_context() -> CommandContext {
     server.remote = true;
     server.up_front_approval = Some(Arc::new(UpFrontApproval::new(
         "afd-batch",
-        "[]".into(),
+        Some("[]".into()),
         false,
         vec![],
         Arc::new(ApprovalRelayChannel::never_asks()),

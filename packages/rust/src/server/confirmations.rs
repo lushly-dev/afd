@@ -113,26 +113,6 @@ pub fn confirm_property() -> Value {
     })
 }
 
-/// JSON with object keys sorted, so equal inputs bind equally whatever the key order.
-pub(crate) fn canonical(value: &Value) -> String {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let fields: Vec<String> = keys
-                .into_iter()
-                .map(|key| format!("{}:{}", Value::String(key.clone()), canonical(&map[key])))
-                .collect();
-            format!("{{{}}}", fields.join(","))
-        }
-        Value::Array(items) => {
-            let items: Vec<String> = items.iter().map(canonical).collect();
-            format!("[{}]", items.join(","))
-        }
-        other => other.to_string(),
-    }
-}
-
 /// Labels the associated data's layout, so a state minted under an earlier layout (the command
 /// and input alone, before #532; the gated commands alone with a bare payload, before the
 /// approval relay shared the state) never verifies.
@@ -141,29 +121,50 @@ const BINDING_VERSION: &str = "afd.confirm.v3";
 /// The associated data of the `requestState` of a call to one command: the command, its input as
 /// sent and the call's principal binding ([`principal_binding`](crate::principal_binding)),
 /// canonically. Confirmation and approval-relay answers of that call are both bound to it.
-pub fn confirmation_binding(command: &str, input: &Value, principal: &str) -> Vec<u8> {
-    steps_binding(&[Step::new(command, input.clone())], principal)
+///
+/// # Errors
+/// The input holds a number that cannot be encoded unambiguously as canonical JSON (for example,
+/// an integer beyond ±2^53 that a 64-bit float cannot hold exactly).
+pub fn confirmation_binding(
+    command: &str,
+    input: &Value,
+    principal: &str,
+) -> Result<Vec<u8>, String> {
+    steps_binding(&[Step::new(command, input.clone())], principal).map_err(
+        |inexact| match inexact {
+            crate::canonical::Inexact::BeyondSixtyFourBits => {
+                "Cannot bind a confirmation to a number beyond 64 bits".to_owned()
+            }
+            crate::canonical::Inexact::UnsafeInteger => {
+                "Cannot bind a confirmation to an integer that a 64-bit float cannot hold exactly"
+                    .to_owned()
+            }
+        },
+    )
 }
 
 /// The associated data of a call's `requestState`: the layout's version, the call's principal
 /// binding (as a JSON string, so it can never be read as part of the steps) and every command the
 /// call runs with its input as sent, canonically.
-fn steps_binding(steps: &[Step], principal: &str) -> Vec<u8> {
+fn steps_binding(steps: &[Step], principal: &str) -> Result<Vec<u8>, crate::canonical::Inexact> {
     let steps: Vec<Value> = steps
         .iter()
         .map(|step| json!([step.command, step.input]))
         .collect();
-    canonical(&json!([BINDING_VERSION, principal, steps])).into_bytes()
+    crate::canonical::exact(&json!([BINDING_VERSION, principal, steps])).map(String::into_bytes)
 }
 
 /// The binding of a confirmation question: the unpadded base64url SHA-256 of the gated commands
 /// and their input, canonically. The state's associated data binds the caller.
-fn confirm_question(steps: &[Step]) -> String {
+fn confirm_question(steps: &[Step]) -> Result<String, crate::canonical::Inexact> {
     let steps: Vec<Value> = steps
         .iter()
         .map(|step| json!([step.command, step.input]))
         .collect();
-    crate::canonical::base64url_encode(&Sha256::digest(canonical(&json!(steps)).as_bytes()))
+    let canonical = crate::canonical::exact(&json!(steps))?;
+    Ok(crate::canonical::base64url_encode(&Sha256::digest(
+        canonical.as_bytes(),
+    )))
 }
 
 /// The signed `requestState`: the questions just asked (`p`) and those accepted in earlier rounds
@@ -182,13 +183,21 @@ fn now_ms() -> i64 {
         })
 }
 
+enum RoundBinding {
+    Ready(Vec<u8>),
+    /// The call's credentials cannot be bound (`IncompleteCredentials`, M8): fail closed with an
+    /// internal error.
+    IncompletePrincipal,
+    /// A step's input holds a number exact canonical JSON refuses: never verify or mint a state.
+    InexactInput,
+}
+
 /// The elicitations of one `tools/call`: the answers its retry carries, read once, and the
 /// `input_required` result for the next question. Only a modern request carries a state.
 pub(crate) struct Round {
     gate: Arc<Gate>,
     modern: bool,
-    /// The state's associated data; `None` when the call's credentials cannot be bound.
-    binding: Option<Vec<u8>>,
+    binding: RoundBinding,
     state: Option<String>,
     responses: Value,
     answers: OnceLock<Option<Arc<RoundAnswers>>>,
@@ -197,12 +206,17 @@ pub(crate) struct Round {
 impl Round {
     /// The round of a call that runs `steps` (every command, with its input as sent).
     pub(crate) fn new(gate: Arc<Gate>, channel: &Channel<'_>, steps: &[Step]) -> Self {
+        let binding = match channel.principal {
+            None => RoundBinding::IncompletePrincipal,
+            Some(principal) => match steps_binding(steps, principal) {
+                Ok(bytes) => RoundBinding::Ready(bytes),
+                Err(_) => RoundBinding::InexactInput,
+            },
+        };
         Self {
             gate,
             modern: is_modern(channel.context),
-            binding: channel
-                .principal
-                .map(|principal| steps_binding(steps, principal)),
+            binding,
             state: channel.request.request_state.clone(),
             responses: channel
                 .request
@@ -212,6 +226,10 @@ impl Round {
                 .unwrap_or(Value::Null),
             answers: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn is_inexact_input(&self) -> bool {
+        matches!(self.binding, RoundBinding::InexactInput)
     }
 
     /// The answers this request carries: none without a state that verifies for this call and
@@ -226,7 +244,11 @@ impl Round {
         let Some(state) = self.state.as_deref().filter(|_| self.modern) else {
             return none;
         };
-        let binding = self.binding.as_ref()?;
+        let binding = match &self.binding {
+            RoundBinding::Ready(bytes) => bytes,
+            RoundBinding::IncompletePrincipal => return None,
+            RoundBinding::InexactInput => return none,
+        };
         let Ok(payload) = self.gate.codec.open_with(state, binding) else {
             return none;
         };
@@ -270,7 +292,9 @@ impl Round {
         requested_schema: Value,
         replaces: &[String],
     ) -> Option<CallToolResponse> {
-        let binding = self.binding.as_ref()?;
+        let RoundBinding::Ready(binding) = &self.binding else {
+            return None;
+        };
         let answers = self.answers()?;
         let key = questions.first()?.k.clone();
         let kept: Vec<Asked> = answers
@@ -454,6 +478,21 @@ pub(crate) fn declined(names: &[String]) -> CommandError {
     .with_details(HashMap::from([("commands".to_owned(), json!(names))]))
 }
 
+fn input_not_canonical(names: &[String]) -> CommandError {
+    CommandError::new(
+        error_codes::VALIDATION_ERROR,
+        "Confirmation input cannot be encoded as canonical JSON",
+    )
+    .with_suggestion(
+        "Send plain JSON input using only finite numbers representable as exact JSON numbers (within ±(2^53 - 1) for integers), then repeat the call.",
+    )
+    .with_retryable(false)
+    .with_details(HashMap::from([
+        ("commands".to_owned(), json!(names)),
+        ("reason".to_owned(), json!("input-not-canonical")),
+    ]))
+}
+
 /// The elicitation message: the prompt of a single command, or every gated command's.
 fn elicitation_message(steps: &[(Step, String)]) -> String {
     match steps {
@@ -512,7 +551,6 @@ pub(crate) async fn check(
         }
     }
     let gated_steps: Vec<Step> = gated.iter().map(|(step, _)| step.clone()).collect();
-    let question = confirm_question(&gated_steps);
     let modern = is_modern(context);
 
     // The retry of an earlier elicitation, if its state verifies for this call and this
@@ -522,6 +560,12 @@ pub(crate) async fn check(
     let Some(answers) = round.answers() else {
         return Decision::Internal;
     };
+    let Ok(question) = confirm_question(&gated_steps) else {
+        return Decision::Refuse(input_not_canonical(&names));
+    };
+    if round.is_inexact_input() {
+        return Decision::Refuse(input_not_canonical(&names));
+    }
     let asks = |item: &Asked| item.k == CONFIRM_INPUT_KEY && item.b == question;
     if answers.declined.iter().any(asks) {
         return Decision::Refuse(declined(&names));
@@ -601,4 +645,32 @@ pub(crate) async fn check(
             .with_recovery(Recovery::external())
             .with_details(HashMap::from([("commands".to_owned(), json!(names))])),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirm_question_uses_shared_canonical_json() {
+        // Astral U+1F600 sorts before BMP U+FFFF by UTF-16 code units, and 1.0 / -0.0 / 1e21 spell
+        // as JavaScript writes them (#3170): matches TypeScript, Python and C++ byte for byte.
+        let input: Value =
+            serde_json::from_str(r#"{"\uFFFF":2,"\uD83D\uDE00":1,"z":-0.0,"n":1.0,"big":1e21}"#)
+                .unwrap();
+        assert_eq!(
+            confirm_question(&[Step::new("todo-clear", input)]).unwrap(),
+            "fflAPGWnkRRLTl0rZHE0snTOjPPgKFXBp1RvN4nwqCI"
+        );
+    }
+
+    #[test]
+    fn confirm_question_refuses_unsafe_integers_that_would_collide() {
+        assert!(
+            confirm_question(&[Step::new("x", json!({ "n": 9_007_199_254_740_992_u64 }))]).is_ok()
+        );
+        assert!(
+            confirm_question(&[Step::new("x", json!({ "n": 9_007_199_254_740_993_u64 }))]).is_err()
+        );
+    }
 }

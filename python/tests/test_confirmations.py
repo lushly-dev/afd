@@ -83,6 +83,51 @@ def test_binding_ignores_key_order_but_not_values():
     assert a == b and a != c
 
 
+def test_binding_uses_shared_canonical_json_for_utf16_keys_and_numbers():
+    # Astral U+1F600 sorts before BMP U+FFFF by UTF-16 code units, and 1.0 / -0.0 / 1e21 spell as
+    # JavaScript writes them (#3170): matches TypeScript, Rust and C++ byte for byte.
+    digest = confirmation_binding(
+        [
+            ConfirmationStep(
+                "todo-clear", {"\uffff": 2, "\U0001f600": 1, "z": -0.0, "n": 1.0, "big": 1e21}
+            )
+        ]
+    )
+    assert digest == "fflAPGWnkRRLTl0rZHE0snTOjPPgKFXBp1RvN4nwqCI"
+    # Python ints and floats with the same JS spelling bind identically.
+    same = confirmation_binding(
+        [
+            ConfirmationStep(
+                "todo-clear", {"\U0001f600": 1, "\uffff": 2, "z": 0, "n": 1, "big": 10**21}
+            )
+        ]
+    )
+    assert digest == same
+    # Distinct unsafe integers (2^53 vs 2^53 + 1) and non-finite floats are refused rather than
+    # rounded into a colliding binding.
+    assert confirmation_binding([ConfirmationStep("x", {"n": 2**53})])
+    with pytest.raises(TypeError):
+        confirmation_binding([ConfirmationStep("x", {"n": 2**53 + 1})])
+    with pytest.raises(TypeError):
+        confirmation_binding([ConfirmationStep("x", {"n": float("inf")})])
+
+
+@pytest.mark.parametrize("bad_input", [{"n": 2**53 + 1}, {"n": float("inf")}])
+async def test_gate_returns_validation_error_for_non_canonical_input(bad_input):
+    gate = ConfirmationGate("enforce", _server([]).list_commands())
+    outcome = await gate.check(
+        [ConfirmationStep("todo-clear", bad_input)],
+        acknowledged=True,
+        how_to_acknowledge="repeat with confirm: true",
+    )
+    assert outcome.kind == "error"
+    assert outcome.error is not None
+    assert outcome.error.code == "VALIDATION_ERROR"
+    assert outcome.error.retryable is False
+    assert outcome.error.details == {"commands": ["todo-clear"], "reason": "input-not-canonical"}
+    assert outcome.error.suggestion
+
+
 def test_unknown_mode_is_rejected():
     with pytest.raises(ValueError, match="confirmations"):
         ConfirmationGate("always", [])

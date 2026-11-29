@@ -22,8 +22,9 @@ a thread names no parent, so it counts as a sibling, but it may as well run insi
 running on another thread: a secret call kept off tape there counts as nested in each of those, so
 a read in their dispatches while it runs reaches no tape and marks their recordings ``truncated``
 (#3096). A step on its own thread is not counted, so concurrent calls on one loop keep their own
-tapes; a secret call that a bare thread hands back to its parent's own loop, with no context
-variables, is not told apart from such a sibling. A secret call kept off tape always counts as
+tapes; a secret call that a bare thread hands back to its parent's own loop with no context
+variables is an accepted exception (#3171, indistinguishable from a sibling there; use
+``asyncio.to_thread`` or ``contextvars.copy_context().run`` to preserve ancestry). A secret call kept off tape always counts as
 a step, so beside it, as beside any sibling, the read cannot be told apart from a sibling's. It then
 reads the context's own source, never another call's, and the tape of every recording running on
 the context is marked ``truncated``, so their replays say they cannot restore every value.

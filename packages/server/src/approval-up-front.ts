@@ -97,7 +97,7 @@ export function createUpFrontApproval(
 		const approved = new Map<number, string>();
 		try {
 			const kept = (await relay.answers()).accepted.flatMap((answer) => answer.step ?? []);
-			if (kept.length === 0) return approved;
+			if (kept.length === 0 || upFront.call === undefined) return approved;
 			const call = await callDigest(upFront.call);
 			for (const step of kept) {
 				if (step.call === call) approved.set(step.index, step.input);
@@ -154,12 +154,12 @@ export function createUpFrontApproval(
 	return upFront;
 }
 
-/** The request an up-front approval is bound to, as canonical JSON (the wire sends plain JSON). */
-function requestJson(tool: string, request: BatchRequest | PipelineRequest): string {
+/** The request an up-front approval is bound to, as exact canonical JSON, or `undefined`. */
+function requestJson(tool: string, request: BatchRequest | PipelineRequest): string | undefined {
 	try {
 		return canonicalJson([tool, request]);
 	} catch {
-		return JSON.stringify([tool, request]);
+		return undefined;
 	}
 }
 
@@ -190,10 +190,10 @@ function createUpFrontGate(deps: UpFrontDeps): Gate {
 	const tags = new WeakMap<UpFrontApproval, Promise<string[]>>();
 
 	/** Approvals are bound to the call, so one given for this request covers no other. */
-	function callTags(upFront: UpFrontApproval): Promise<string[]> {
+	function callTags(upFront: UpFrontApproval, call: string): Promise<string[]> {
 		let tagged = tags.get(upFront);
 		if (!tagged) {
-			tagged = deps.callTags(upFront.call);
+			tagged = deps.callTags(call);
 			tags.set(upFront, tagged);
 		}
 		return tagged;
@@ -221,9 +221,11 @@ function createUpFrontGate(deps: UpFrontDeps): Gate {
 			if (!(await deps.requiresApproval(step.command, step.input, context))) continue;
 			// No approval can bind it, so nothing runs and nobody is asked.
 			const input = canonicalOrUndefined(step.input);
-			if (input === undefined) return { kind: 'refuse', error: inputNotCanonical(step.command) };
+			if (input === undefined || upFront.call === undefined) {
+				return { kind: 'refuse', error: inputNotCanonical(step.command) };
+			}
 			if (input !== before) return { kind: 'refuse', error: inputChanged(step.command) };
-			scope ??= await callTags(upFront);
+			scope ??= await callTags(upFront, upFront.call);
 			gated.push({
 				index: step.index,
 				command: step.command,
@@ -289,6 +291,9 @@ function createUpFrontGate(deps: UpFrontDeps): Gate {
 		// Ask once for every gated step, saying why when earlier approvals did not hold.
 		// Each question keeps its step's input, so the request that brings the answer runs it.
 		// In step order, while they fit: a step past the limit is validated again by the retry.
+		if (upFront.call === undefined) {
+			return { kind: 'refuse', error: inputNotCanonical(gated[0]?.command ?? upFront.tool) };
+		}
 		const call = await callDigest(upFront.call);
 		let room = MAX_KEPT_INPUT;
 		const kept = gated.map((step) => {
@@ -358,10 +363,12 @@ function createUpFrontGate(deps: UpFrontDeps): Gate {
 		// The handler, and any command it runs, never sees the up-front approval.
 		releaseUpFrontApproval(context);
 		if (!(await deps.requiresApproval(commandName, input, context))) return next(decidedOn);
-		if (decidedOn === undefined) return failure(inputNotCanonical(commandName));
+		if (decidedOn === undefined || upFront.call === undefined) {
+			return failure(inputNotCanonical(commandName));
+		}
 		const inputBinding = decidedOn;
 		const bindings = await deps.bindings(
-			await callTags(upFront),
+			await callTags(upFront, upFront.call),
 			commandName,
 			inputBinding,
 			actorJson(context.actor)

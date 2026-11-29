@@ -25,13 +25,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from afd.core._canonical_json import canonical_json
 from afd.core.commands import CommandDefinition
 from afd.core.errors import ErrorCodes, Recovery
 from afd.core.result import CommandError
@@ -112,12 +112,8 @@ PROCEED = ConfirmationOutcome("proceed")
 
 def confirmation_binding(steps: Sequence[ConfirmationStep]) -> str:
     """A digest of the gated commands and their input, independent of key order."""
-    canonical = json.dumps(
-        [[step.command, {} if step.input is None else step.input] for step in steps],
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        default=str,
+    canonical = canonical_json(
+        [[step.command, {} if step.input is None else step.input] for step in steps]
     )
     digest = hashlib.sha256(canonical.encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
@@ -229,7 +225,22 @@ class ConfirmationGate:
         if not gated:
             return PROCEED
         names = _names(gated)
-        binding = confirmation_binding(gated)
+        try:
+            binding = confirmation_binding(gated)
+        except (TypeError, ValueError, RecursionError):
+            return ConfirmationOutcome(
+                "error",
+                CommandError(
+                    code=ErrorCodes.VALIDATION_ERROR,
+                    message="Confirmation input cannot be encoded as canonical JSON",
+                    suggestion=(
+                        "Send plain JSON input using only finite numbers representable as exact "
+                        "JSON numbers (within ±(2^53 - 1) for integers), then repeat the call."
+                    ),
+                    retryable=False,
+                    details={"commands": names, "reason": "input-not-canonical"},
+                ),
+            )
         channel = current_confirmation_channel()
 
         response = await channel.response(binding) if channel else "missing"

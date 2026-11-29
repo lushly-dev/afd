@@ -395,6 +395,8 @@ class UpFrontApproval:
     async def _approved_inputs(self) -> dict[int, str]:
         """The inputs the human approved for this request's steps in an earlier round; the
         latest answer wins. None when the answers cannot be read: the middleware reports that."""
+        if self.call is None:
+            return {}
         try:
             answers = await self.relay.answers()
         except Exception:
@@ -432,10 +434,10 @@ class UpFrontApproval:
                 return (step.input,)
         return None
 
-    def _call_tags(self, deps: UpFrontDeps) -> list[str]:
+    def _call_tags(self, deps: UpFrontDeps, call: str) -> list[str]:
         tags = self._tags.get(id(deps))
         if tags is None:
-            tags = self._tags[id(deps)] = deps.call_tags(self.call)
+            tags = self._tags[id(deps)] = deps.call_tags(call)
         return tags
 
     async def run(
@@ -460,12 +462,14 @@ class UpFrontApproval:
             return failure(decided.error)
         if not await deps.requires_approval(command, input, context):
             return await _released(next_fn)
+        if self.call is None:
+            return failure(not_canonical_error(command))
         try:
             verified = deps.binding_input(input)
         except _UNBINDABLE:
             return failure(not_canonical_error(command))
         bindings = deps.bindings(
-            self._call_tags(deps), command, verified, deps.actor_binding(context)
+            self._call_tags(deps, self.call), command, verified, deps.actor_binding(context)
         )
         # No await between finding and taking it, so concurrent steps cannot take the same one.
         # Its expiry was checked when the call started, as a single command's is.
@@ -493,7 +497,7 @@ class UpFrontApproval:
         )
         if late is not None:
             return _Plan("refuse", error=_split_error(self.tool, late.index, late.command))
-        scope = self._call_tags(deps)
+        scope: list[str] | None = None
 
         now = deps.now()
         actor = deps.actor_binding(context)
@@ -509,12 +513,16 @@ class UpFrontApproval:
             )
             if not await deps.requires_approval(step.command, step.input, context):
                 continue
+            if self.call is None:
+                return _Plan("refuse", error=not_canonical_error(step.command))
             try:
                 input = deps.binding_input(step.input)
             except _UNBINDABLE:
                 return _Plan("refuse", error=not_canonical_error(step.command))
             if input != before:
                 return _Plan("refuse", error=input_changed_error(step.command))
+            if scope is None:
+                scope = self._call_tags(deps, self.call)
             gated.append(
                 _GatedStep(
                     index=step.index,
@@ -570,6 +578,7 @@ class UpFrontApproval:
 
         # Ask once for every gated step, saying why when earlier approvals did not hold.
         # Each question keeps its step's input, so the attempt that brings the answer runs it.
+        assert self.call is not None
         call = _call_digest(self.call)
         room = MAX_KEPT_INPUT
         kept: list[ApprovalQuestion] = []
@@ -624,14 +633,14 @@ async def _released(next_fn: Callable[[], Awaitable[CommandResult[Any]]]) -> Com
         _UP_FRONT.reset(token)
 
 
-def _request_json(tool: str, request: Any) -> str:
-    """The request an up-front approval is bound to, as canonical JSON (the wire sends JSON)."""
+def _request_json(tool: str, request: Any) -> str | None:
+    """The request an up-front approval is bound to, as exact canonical JSON, or ``None``."""
     from afd.server.approval import _canonical_json
 
     try:
         return _canonical_json([tool, request])
-    except TypeError:
-        return json.dumps([tool, request], sort_keys=True, separators=(",", ":"), default=repr)
+    except _UNBINDABLE:
+        return None
 
 
 def reads_step_data(value: Any, depth: int = 0) -> bool:

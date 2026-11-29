@@ -160,20 +160,6 @@ bool advertises_confirm_input(const CommandDefinition& command) {
     return properties.contains("confirm");
 }
 
-std::string canonical(const Json& value) {
-    const auto text = detail::canonical_json_as_read(value);
-    return text ? *text : wire::serialize(value);
-}
-
-/// The actor fields the state is bound to (`kind`, `id`, `onBehalfOf`), as approval tokens bind
-/// them, or `null`.
-/// The binding of a confirmation question: the unpadded base64url SHA-256 of the command and its
-/// input, canonically, as TypeScript's `confirmationBinding` writes it.
-std::string confirm_question(std::string_view command, const Json& input) {
-    const Json steps = Json::array({Json::array({std::string(command), input})});
-    return detail::base64url_encode(detail::sha256(canonical(steps)));
-}
-
 /// `'a', 'b'`.
 std::string quoted(const std::vector<std::string>& names) {
     std::string out;
@@ -667,10 +653,11 @@ struct StdioServer::State {
 
     // --- requestState -------------------------------------------------------------------------
 
-    /// The state's associated data: the layout, the caller and the call, canonically.
-    static std::string state_binding(const CommandContext& context, std::string_view command,
-                                     const Json& input) {
-        return canonical(
+    /// The state's associated data: the layout, the caller and the call, as exact canonical JSON,
+    /// or `std::nullopt` when the call holds an unbindable number.
+    static std::optional<std::string> state_binding(const CommandContext& context,
+                                                    std::string_view command, const Json& input) {
+        return detail::canonical_json_optional(
             detail::state_binding_array(state_binding_version, context, command, input));
     }
 
@@ -712,16 +699,17 @@ struct StdioServer::State {
     }
 
     /// The round a modern retry carries: its state's questions, and the client's responses.
-    [[nodiscard]] Round modern_round(const Json& params, std::string_view binding) const {
+    [[nodiscard]] Round modern_round(const Json& params,
+                                     const std::optional<std::string>& binding) const {
         Round round;
-        if (!params.is_object()) {
+        if (!params.is_object() || !binding) {
             return round;
         }
         const auto state = params.find("requestState");
         if (state == params.end() || !state->is_string()) {
             return round;
         }
-        const auto payload = open(state->get_ref<const std::string&>(), binding);
+        const auto payload = open(state->get_ref<const std::string&>(), *binding);
         if (!payload) {
             return round;
         }
@@ -826,22 +814,27 @@ struct StdioServer::State {
     /// `bound` is the validated input when the arguments are valid, the arguments otherwise.
     Attempt attempt(const std::string& name, const Json& arguments, const Json& bound, bool valid,
                     const CommandContext& base, const RegisteredCommand* command, bool gated,
-                    bool acknowledged, bool can_elicit, Round& round, std::string_view binding,
-                    std::string_view how) {
+                    bool acknowledged, bool can_elicit, Round& round,
+                    const std::optional<std::string>& binding, std::string_view how) {
         const std::int64_t at = now();
         // Invalid input is never confirmed: the registry answers VALIDATION_ERROR instead.
         if (gated && !acknowledged && valid) {
-            const std::string question = confirm_question(name, bound);
+            const auto question = detail::confirm_question(name, bound);
+            if (!question || !binding) {
+                return {.complete =
+                            tool_result(failure(detail::confirmation_not_canonical({name}))),
+                        .input_required = std::nullopt};
+            }
             bool confirmed = false;
             for (const auto& entry : round.accepted) {
                 confirmed = confirmed ||
-                            (live(entry, "confirm", at) && string_member(entry, "q") == question);
+                            (live(entry, "confirm", at) && string_member(entry, "q") == *question);
             }
             if (!confirmed) {
                 bool asked = false;
                 for (const auto& entry : round.pending) {
                     asked = asked ||
-                            (live(entry, "confirm", at) && string_member(entry, "q") == question);
+                            (live(entry, "confirm", at) && string_member(entry, "q") == *question);
                 }
                 const Response answer =
                     asked ? response_to(round, confirm_input_key, "confirm") : Response::missing;
@@ -850,13 +843,13 @@ struct StdioServer::State {
                             .input_required = std::nullopt};
                 }
                 if (answer == Response::accept) {
-                    round.accepted.push_back(Json{{"k", "confirm"}, {"q", question}, {"t", at}});
+                    round.accepted.push_back(Json{{"k", "confirm"}, {"q", *question}, {"t", at}});
                 } else if (can_elicit) {
                     return {.complete = std::nullopt,
                             .input_required = input_required(
                                 confirm_input_key, *command->definition.confirm_prompt,
-                                confirm_schema(), Json{{"k", "confirm"}, {"q", question}},
-                                round.accepted, binding)};
+                                confirm_schema(), Json{{"k", "confirm"}, {"q", *question}},
+                                round.accepted, *binding)};
                 } else {
                     return {
                         .complete = tool_result(confirmation_required(
@@ -904,7 +897,7 @@ struct StdioServer::State {
         }
 
         const CommandResult result = registry.execute(name, arguments, std::move(context));
-        if (relay) {
+        if (relay && binding) {
             if (auto hold = relay->take_hold()) {
                 return {.complete = std::nullopt,
                         .input_required = input_required(
@@ -914,7 +907,7 @@ struct StdioServer::State {
                                  {"n", hold->nonce},
                                  {"e", hold->expires_at_ms},
                                  {"m", hold->mac}},
-                            round.accepted, binding)};
+                            round.accepted, *binding)};
             }
         }
         return {.complete = tool_result(result), .input_required = std::nullopt};
@@ -940,7 +933,7 @@ struct StdioServer::State {
                 valid = true;
             }
         }
-        const std::string binding = state_binding(context, name, bound);
+        const auto binding = state_binding(context, name, bound);
         const bool can_elicit = declares_form_elicitation(info.client_capabilities) &&
                                 (info.modern || static_cast<bool>(ask));
         Round round = info.modern ? modern_round(params, binding) : Round{};
@@ -1186,8 +1179,8 @@ struct StdioServer::State {
     /// listing them all. `acknowledged` holds the `confirm` names.
     StepsDecision confirm_steps(const std::vector<std::pair<std::string, Json>>& steps,
                                 const std::set<std::string>& acknowledged, std::string_view how,
-                                Round& round, const std::string& binding, const RequestInfo& info,
-                                const ClientRequester& ask) {
+                                Round& round, const std::optional<std::string>& binding,
+                                const RequestInfo& info, const ClientRequester& ask) {
         using Kind = StepsDecision::Kind;
         if (options.confirmations == ConfirmationMode::off) {
             return {};
@@ -1215,8 +1208,13 @@ struct StdioServer::State {
         for (const auto& [step, prompt] : gated) {
             gated_steps.push_back(Json::array({step->first, step->second}));
         }
-        const std::string question =
-            detail::base64url_encode(detail::sha256(canonical(gated_steps)));
+        const auto question_opt = detail::confirm_question_steps(gated_steps);
+        if (!question_opt || !binding) {
+            return {.kind = Kind::refuse,
+                    .error = detail::confirmation_not_canonical(names),
+                    .response = {}};
+        }
+        const std::string& question = *question_opt;
         const std::int64_t at = now();
         for (const auto& entry : round.accepted) {
             if (live(entry, "confirm", at) && string_member(entry, "q") == question) {
@@ -1257,7 +1255,7 @@ struct StdioServer::State {
             }
             Json asked =
                 input_required(confirm_input_key, message, confirm_schema(),
-                               Json{{"k", "confirm"}, {"q", question}}, round.accepted, binding);
+                               Json{{"k", "confirm"}, {"q", question}}, round.accepted, *binding);
             if (info.modern) {
                 return {.kind = Kind::ask, .error = std::nullopt, .response = std::move(asked)};
             }
@@ -1379,11 +1377,12 @@ struct StdioServer::State {
     /// `refused` is the call's result when nothing ran.
     Json run_up_front(std::string_view tool, const Json& request, bool conditional,
                       std::vector<detail::UpFrontStep> steps, Round& round,
-                      const std::string& binding, const RequestInfo& info,
+                      const std::optional<std::string>& binding, const RequestInfo& info,
                       const ClientRequester& ask, const CommandContext& context,
                       const std::function<Json(const CommandContext&)>& run,
                       const std::function<Json(const CommandError&)>& refused) {
-        const std::string call = canonical(Json::array({std::string(tool), request}));
+        const auto call =
+            detail::canonical_json_optional(Json::array({std::string(tool), request}));
         const auto attempt = [&](detail::UpFrontAnswers answers) {
             auto up_front = std::make_shared<detail::UpFrontApproval>(
                 std::string(tool), call, conditional, steps, std::move(answers));
@@ -1400,7 +1399,7 @@ struct StdioServer::State {
         };
         if (info.modern) {
             auto [up_front, result] = attempt(up_front_answers(round));
-            if (auto hold = up_front->held()) {
+            if (auto hold = up_front->held(); hold && binding) {
                 Json questions = Json::array();
                 for (const auto& question : hold->questions) {
                     questions.push_back(Json{{"k", "approval"},
@@ -1411,7 +1410,7 @@ struct StdioServer::State {
                 }
                 return input_required_all(approval_input_key, std::move(hold->message),
                                           approval_schema(), std::move(questions), round.accepted,
-                                          binding);
+                                          *binding);
             }
             return finished(*up_front, std::move(result));
         }
@@ -1490,7 +1489,7 @@ struct StdioServer::State {
             steps.emplace_back(item.command, item.input.value_or(Json::object()));
         }
         // Confirmations and the approval share one state, bound to the caller and the request.
-        const std::string binding = state_binding(context, "afd-batch", request);
+        const auto binding = state_binding(context, "afd-batch", request);
         Round round = info.modern ? modern_round(params, binding) : Round{};
         auto decision = confirm_steps(steps, *acknowledged,
                                       "repeat the afd-batch with confirm: [the command names]",
@@ -1541,7 +1540,7 @@ struct StdioServer::State {
         for (const auto& step : parsed->steps) {
             steps.emplace_back(step.command, step.input.value_or(Json::object()));
         }
-        const std::string binding = state_binding(context, "afd-pipe", request);
+        const auto binding = state_binding(context, "afd-pipe", request);
         Round round = info.modern ? modern_round(params, binding) : Round{};
         auto decision = confirm_steps(steps, *acknowledged,
                                       "repeat the afd-pipe with confirm: [the command names]",

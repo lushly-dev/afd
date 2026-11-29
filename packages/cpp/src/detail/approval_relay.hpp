@@ -148,15 +148,16 @@ public:
         std::vector<Approved> approved;
     };
 
-    UpFrontApproval(std::string tool, std::string call, bool conditional,
+    UpFrontApproval(std::string tool, std::optional<std::string> call, bool conditional,
                     std::vector<UpFrontStep> steps, UpFrontAnswers answers)
         : tool_(std::move(tool)), call_(std::move(call)), conditional_(conditional),
           steps_(std::move(steps)), answers_(std::move(answers)) {}
 
     /// `afd-batch` or `afd-pipe`.
     [[nodiscard]] const std::string& tool() const noexcept { return tool_; }
-    /// The whole request as sent, as canonical JSON: every approval is bound to it.
-    [[nodiscard]] const std::string& call() const noexcept { return call_; }
+    /// The whole request as sent, as exact canonical JSON: every approval is bound to it. Unset
+    /// when the request holds a number exact canonical JSON cannot encode unambiguously.
+    [[nodiscard]] const std::optional<std::string>& call() const noexcept { return call_; }
     /// Whether a step runs only under a `when` condition.
     [[nodiscard]] bool conditional() const noexcept { return conditional_; }
     [[nodiscard]] const std::vector<UpFrontStep>& steps() const noexcept { return steps_; }
@@ -212,7 +213,7 @@ public:
 
 private:
     std::string tool_;
-    std::string call_;
+    std::optional<std::string> call_;
     bool conditional_ = false;
     std::vector<UpFrontStep> steps_;
     UpFrontAnswers answers_;
