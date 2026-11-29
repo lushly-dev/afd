@@ -412,6 +412,7 @@ fn the_images_relay_carries_a_connection_to_the_proxy_and_back() {
         from_machine: Box::new(child.stdout.take().unwrap()),
         to_machine: Box::new(child.stdin.take().unwrap()),
         stop: Box::new(|| {}),
+        ended: Box::new(|| None),
     };
     // An allowed host the dialer reaches is an echo server, so bytes come back through it.
     let echo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

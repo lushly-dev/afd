@@ -1255,6 +1255,9 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         supervision.set_step(&job.run.id, Some(&step.label));
         supervision.set_step_log(&job.run.id, &step.label, start, None);
         let (exit, polled) = watched(job, supervision, meter, spec, &observed.log);
+        // Whether the step lost its network, as things stood when its end was seen: a relay that
+        // ends after it is not the step's (#3285).
+        let lost = tunnel.lost_at_step_end();
         // The step has ended: until the next one starts (after the container's restart and its
         // relay's start, which can take a while), a look finds the run in no step.
         supervision.set_step(&job.run.id, None);
@@ -1323,12 +1326,12 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
             match job.runtime.usage(&container) {
                 // The relay the host gave the step ended under it: the host's trouble. A stop
                 // from outside ends the relay too, and that run is cancelled, not failed.
-                Ok(_) if closed.lost.is_some() && !stopped(job, supervision) => {
+                Ok(_) if lost.is_some() && !stopped(job, supervision) => {
                     observed.fault = Some("host");
                     observed.reason = Some(format!(
                         "step `{}` lost its network through the host's proxy while it ran: {}",
                         step.label,
-                        closed.lost.unwrap_or_default()
+                        lost.unwrap_or_default()
                     ));
                 }
                 Ok(_) if !connections.unreachable.is_empty() => {

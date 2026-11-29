@@ -44,12 +44,19 @@ pub(crate) fn open() -> Result<(RelayIo, Relay), RuntimeError> {
         next: 1,
     })));
     let stopping = Arc::clone(&relay);
+    let asked = Arc::clone(&relay);
     Ok((
         RelayIo {
             from_machine: Box::new(from_machine),
             to_machine: Box::new(to_machine),
             // The relay ends: the host's reader sees its stream end, and writes to it fail.
             stop: Box::new(move || drop(locked(&stopping).take())),
+            // Ended once it is gone, by a stop or by a step that ends it ([`StepScript`]).
+            ended: Box::new(move || {
+                locked(&asked)
+                    .is_none()
+                    .then(|| "the relay ended".to_owned())
+            }),
         },
         relay,
     ))
