@@ -24,7 +24,13 @@ from typing import Any
 from botcore_factory.adapter import _slot_clean_path
 from botcore_factory.real_run import Run, make_runner, parse_json, resolve_program, run_process
 from botcore_factory.real_system import LocalMachine, OsProcesses, SystemClock, T3Plans
-from botcore_factory.squash import clean_message, fold_message, squash_body, with_sessions
+from botcore_factory.squash import (
+    clean_message,
+    fold_message,
+    found_by_refusal,
+    squash_body,
+    with_sessions,
+)
 from botcore_factory.validation_lock import ValidationLock
 from botcore_factory.world import (
     Comment,
@@ -909,8 +915,15 @@ class CliGit:
             )
         message = with_sessions(message, sessions)
         parents = self.run(["git", "-C", path, "rev-list", "--parents", "-n", "1", "HEAD"]).split()
-        if parents[1:] == [onto] and len(own) == 1 and clean_message(own[0][5]) == message:
-            return FoldOutcome(head=before)  # Already one commit of its own on the base.
+        if (
+            parents[1:] == [onto]
+            and len(own) == 1
+            and clean_message(own[0][5]) == message
+            and self._stored_as(path, before, message)
+        ):
+            # Already one commit of its own on the base, whose message is the one read here.
+            refusal = self._landing_refusal(path, before, message)
+            return FoldOutcome(refused=refusal) if refusal else FoldOutcome(head=before)
         tree = self.tree(path)
         # ``commit-tree`` runs no hook (``git commit --no-verify`` still runs
         # ``prepare-commit-msg``, which could add a co-author), and the identity is set here:
@@ -943,9 +956,29 @@ class CliGit:
             )
         if clean_message(found[6].rstrip("\0")) != message:
             raise WorldError(f"The fold of {before} in {path} did not keep its message")
+        # The commit that lands a fix says how its bug was found; the branch's own are not asked.
+        refusal = self._landing_refusal(path, made, message)
+        if refusal:
+            return FoldOutcome(refused=refusal)
         # Moved only from the head the fold read: the slot's HEAD is detached.
         self.run(["git", "-C", path, "update-ref", "--no-deref", "HEAD", made, before])
         return FoldOutcome(head=made)
+
+    def _stored_as(self, path: str, commit: str, message: str) -> bool:
+        """Whether ``commit`` holds ``message`` byte for byte. Output is read with universal
+        newlines, so a carriage return in a stored message shows as a line break; the commit is
+        made again from its own headers and ``message`` (written as bytes) and compared by id."""
+        raw = self.run(["git", "-C", path, "cat-file", "commit", commit])
+        headers, parted, _ = raw.partition("\n\n")
+        if not parted:
+            return False
+        args = ["git", "-C", path, "hash-object", "-t", "commit", "--stdin"]
+        return self.run(args, f"{headers}\n\n{message}").strip() == commit
+
+    def _landing_refusal(self, path: str, commit: str, message: str) -> str:
+        """Why ``commit``, whose message is ``message``, cannot land: by git's subject of it."""
+        subject = self.run(["git", "-C", path, "log", "-1", "--format=%s", commit])
+        return found_by_refusal(message, subject.rstrip("\n"))
 
     def tree(self, path: str) -> str:
         return self.run(["git", "-C", path, "rev-parse", "HEAD^{tree}"]).strip()

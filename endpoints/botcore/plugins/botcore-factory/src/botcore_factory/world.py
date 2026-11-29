@@ -153,7 +153,8 @@ class FoldOutcome:
 
     head: str = ""
     #: Why the branch cannot be folded, which is its own to fix: it has no commit of its own,
-    #: or its own commits have more than one author.
+    #: its own commits have more than one author, or its message is a fix that does not say how
+    #: its bug was found (``squash.found_by_refusal``).
     refused: str = ""
 
 

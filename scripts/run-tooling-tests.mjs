@@ -84,6 +84,7 @@ export const testFiles = [
 	'scripts/generated-tables-merge.test.mjs',
 	'scripts/base-sync.test.mjs',
 	'scripts/branch-squash.test.mjs',
+	'scripts/found-by.test.mjs',
 	'scripts/components-brief-hook.test.mjs',
 	'scripts/issue-labels.test.mjs',
 	'scripts/issue-claim.test.mjs',

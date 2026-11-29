@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from botcore_factory.cells import threads
-from botcore_factory.squash import fold_message, session_tag, squash_body, with_sessions
+from botcore_factory.squash import (
+    fold_message,
+    found_by_refusal,
+    git_subject,
+    session_tag,
+    squash_body,
+    with_sessions,
+)
 
 
 def commit(message, parents=1):
@@ -91,3 +98,45 @@ def test_a_cells_threads_are_its_list_and_none_for_a_cell_from_before_the_list()
     # Its earlier threads are not known: naming only the latest could make a miss of a load.
     assert threads({"thread": "t1"}) == []
     assert threads({"thread": "t2", "threads": ["t1", "t2", "t1", "", 3]}) == ["t1", "t2"]
+
+
+def test_a_fix_that_lands_says_how_its_bug_was_found_and_nothing_else_is_asked():
+    """lushly-dev/afd#3185: the folded message of a ``fix`` needs a ``Found-by:`` line botcore's
+    fix-commit inventory reads, one per issue, and none it cannot; any other type needs none,
+    nor does a branch's own review fix listed under the subject."""
+    assert found_by_refusal("fix: mend\n\nFound-by: review logic\n") == ""
+    assert found_by_refusal("fix(lane)!: mend\n\nfound-by: Use Contract #12\n") == ""
+    several = "Found-by: use contract #12\nFound-by: check parity #13\n"
+    assert found_by_refusal(f"fix: mend\n\nAssisted-by: Codex\n{several}") == ""
+    for message in ("feat: add\n", 'Revert "fix: mend"\n', "feat: add\n\n- fix: review\n"):
+        assert found_by_refusal(message) == ""
+    missing = found_by_refusal("fix: mend\n\nAssisted-by: Codex\n")
+    assert missing.startswith("FOLD_REFUSED:") and "has no Found-by: line" in missing
+    assert "review, check, daily, use, sweep, unknown" in missing
+    assert "logic, contract, parity, claim, security, concurrency, interface, other" in missing
+    for line in (
+        "Found-by: luck logic",
+        "Found-by: review bug",
+        "Found-by: review",
+        "Found-by: review logic 12",
+        "Found-by: review logic #12 more",
+    ):
+        refused = found_by_refusal(f"fix: mend\n\nFound-by: use contract\n{line}\n")
+        assert f"to replace or remove: `{line}`." in refused, line
+    # A line written as "Found-by :" is no line at all to the inventory, so the fix has none.
+    assert "has no Found-by: line" in found_by_refusal("fix: mend\n\nFound-by : review logic\n")
+
+
+def test_a_fix_is_told_by_gits_subject_of_the_commit():
+    """The inventory reads ``%s``: blank lines at the start skipped and the first paragraph's
+    lines joined, so a fix there is asked however its first line reads."""
+    assert git_subject("\n \t\nfix: leading blank lines\n\nbody\n") == "fix: leading blank lines"
+    assert git_subject("fix(one\ntwo):  wrapped \t\n\nbody\n") == "fix(one two):  wrapped"
+    assert git_subject("") == ""
+    # git's own isspace leaves out vertical tab and form feed, as %s shows
+    assert git_subject("\f\nfix: b\n") == "\f fix: b"
+    assert git_subject("fix(a\n\f\nb): x\n") == "fix(a \f b): x"
+    assert git_subject("fix: a\v\n") == "fix: a\v"
+    for message in ("\nfix: missing\n", "fix(one\ntwo): missing\n"):
+        assert "has no Found-by: line" in found_by_refusal(message), message
+    assert found_by_refusal("fix: m\n", "feat: m") == "", "the subject given decides"

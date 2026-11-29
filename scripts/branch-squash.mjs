@@ -16,7 +16,10 @@
  * later commit's subject listed below it and each distinct trailer once at the end, cleaned as
  * `git commit -F` cleans one (`#` lines are kept: a wrapped issue number starts many). The
  * message must pass commitlint and the credit check main applies (no co-author line), as the
- * commit-msg hook would.
+ * commit-msg hook would. A message whose subject is a `fix` says how its bug was found, with
+ * `Found-by:` lines the fix-commit inventory can read (scripts/found-by.mjs), on every path, a
+ * branch that is already one commit included: only this commit lands, so the branch's own
+ * commits that answer its review need none.
  *
  * Its subject ends with the pull request's number, ` (#n)`, once the branch has an open one. A
  * squash merge wrote that; the rebasing queue lands the commit as it is, so nothing else does, and
@@ -47,6 +50,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mainProblems } from './commit-credit.mjs';
+import { FOUND_BY_HELP, foundByProblems } from './found-by.mjs';
 import { execTool } from './release/exec-tool.mjs';
 import {
 	carryRecord,
@@ -163,23 +167,35 @@ export function numberedMessage(message, number) {
 	return [header, ...body].join('\n');
 }
 
-/** The branch's own commits past `base`, oldest first, merges left out. */
+/**
+ * The branch's own commits past `base`, oldest first, merges left out. Every field and record ends
+ * at a NUL, which no commit message holds, so a message keeps any other character it has.
+ */
 function ownCommits(git, base, head) {
-	const out = git([
+	const fields = git([
 		'log',
+		'-z',
 		'--reverse',
 		'--no-merges',
-		'--format=%H%x00%an%x00%ae%x00%aI%x00%B%x1e',
+		'--format=%H%x00%an%x00%ae%x00%aI%x00%B',
 		`${base}..${head}`,
-	]);
-	return out
-		.split('\x1e')
-		.map((entry) => entry.replace(/^\n/, ''))
-		.filter(Boolean)
-		.map((entry) => {
-			const [sha, name, email, date, message] = entry.split('\x00');
-			return { sha, author: { name, email }, date, message };
-		});
+	]).split('\x00');
+	if (fields.at(-1) === '') fields.pop();
+	if (fields.length % 5 !== 0)
+		throw new Error("git log gave the branch's commits in a form not read here");
+	const commits = [];
+	for (let at = 0; at < fields.length; at += 5) {
+		const [sha, name, email, date, message] = fields.slice(at, at + 5);
+		commits.push({ sha, author: { name, email }, date, message });
+	}
+	return commits;
+}
+
+/** Why the commit `rev` cannot land, read as git and the fix-commit inventory read it. */
+function landingProblems(git, rev) {
+	const out = git(['log', '-1', '--format=%s%x00%B', rev]);
+	const split = out.indexOf('\x00');
+	return foundByProblems(out.slice(split + 1), out.slice(0, split));
 }
 
 /**
@@ -267,12 +283,40 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 		);
 	const numbered = (message) => (number === null ? message : numberedMessage(message, number));
 	const single = range.length === 1 && parents.length === 1 && parents[0] === base;
-	if (!messageFile && single && numbered(own[0].message) === own[0].message)
+	// A branch that is already one commit, with nothing to add to its subject, is left as it is.
+	const kept = !messageFile && single && numbered(own[0].message) === own[0].message;
+	const written = messageFile
+		? cleanMessage(readFileSync(messageFile, 'utf8'))
+		: foldedMessage(own.map((c) => c.message));
+	if (!kept && written.trim() === '')
+		stop(
+			messageFile
+				? `${messageFile} is empty: the commit needs a message.`
+				: "The branch's commits fold to an empty message: give one with --message <file>."
+		);
+	// The commit that lands says how its bug was found; the branch's own commits are not asked.
+	// It is read as git stores it: the kept head, or the folded commit before the branch moves.
+	const refuse = (found) =>
+		stop(
+			`The ${messageFile ? 'message' : 'folded commit'} is a fix that does not say how its bug was found:`,
+			...found.map((problem) => `  ${problem}`),
+			...FOUND_BY_HELP,
+			...(messageFile
+				? [`Write it in ${messageFile}, then run pnpm branch:squash again.`]
+				: [
+						"Write it as a trailer beside the Assisted-by line of the branch's newest commit",
+						'(git commit --amend), or give the whole message with --message <file>.',
+					])
+		);
+	if (kept) {
+		const found = landingProblems(git, head);
+		if (found.length > 0) refuse(found);
 		return [
 			`Already one commit on origin/main (${short(head)}): nothing to fold.`,
 			...notes,
 			pushLine(git, branch),
 		];
+	}
 
 	const authors = new Map(own.map((commit) => [commit.author.email.toLowerCase(), commit.author]));
 	if (authors.size > 1)
@@ -282,10 +326,6 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 			"Make the owner the author of each commit, or land each author's work in its own pull request."
 		);
 	const author = own[0].author;
-	const written = messageFile
-		? cleanMessage(readFileSync(messageFile, 'utf8'))
-		: foldedMessage(own.map((c) => c.message));
-	if (written.trim() === '') stop(`${messageFile} is empty: the commit needs a message.`);
 	const message = numbered(written);
 	if (message !== written)
 		notes.push(`Its subject now ends with the pull request's number, (#${number}).`);
@@ -338,6 +378,8 @@ export function branchSquash({ root, git, lint, messageFile, pullRequest = () =>
 				GIT_AUTHOR_DATE: own.at(-1).date,
 			},
 		}).trim();
+		const found = landingProblems(git, folded);
+		if (found.length > 0) refuse(found);
 		const from = currentIdentity(git);
 		let checkedOut = '';
 		try {

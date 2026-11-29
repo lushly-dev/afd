@@ -111,8 +111,10 @@ each thread `cell_register` or `cell_attach` recorded (none for a cell registere
 were kept), which botcore's `skill_usage_triggers` judges the change by where a queue that
 rebases lands the commit as written (lushly-dev/afd#1887) (a rebase merge lands each of a branch's
 own commits and drops its merges, lushly-dev/afd#1809; a branch with no commit of its own, whose
-own commits have more than one author address, or whose message folds to nothing is ejected as
-`entry-invalid` with a `detail` starting `FOLD_REFUSED`), and validates that commit: it runs the
+own commits have more than one author address, whose message folds to nothing, or whose folded
+message is a `fix` without a `Found-by: <channel> <class> [#issue]` line that botcore's fix-commit
+inventory reads, or with one it cannot, is ejected as `entry-invalid` with a `detail` starting
+`FOLD_REFUSED`), and validates that commit: it runs the
 adapter's `install`, bounded by a timeout, and `validate` in the background, with
 `CARGO_TARGET_DIR` at the slot's own build directory,
 `<host.buildDir>/<slots directory's name>-build/<slot>` or `.build/<slot>` in the slots'

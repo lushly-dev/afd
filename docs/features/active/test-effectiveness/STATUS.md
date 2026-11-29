@@ -248,7 +248,9 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 - `pnpm verify` recording its plan, results and the hook group's summary, and each local step's
   origin (#3184): in progress.
 
-- The `Found-by:` line in the fold, then in `ci-ok` (#3185): in progress (the fold first).
+- The `Found-by:` line in the fold, then in `ci-ok` (#3185): the fold merged in #3243 (`pnpm
+  branch:squash` and the lane's fold refuse a landing fix without a line the inventory reads, by
+  git's `%s` and `%B`); `ci-ok` not started, which also asks a line for each issue closed.
 
 - Decision files for a finding, a `Found-by:` line and a check added for a class (#3186): in
   progress.

@@ -173,10 +173,16 @@ describe("the pull request's number in the subject", () => {
 		// Git's subject is the whole first paragraph: a line right under the first would follow
 		// the number in it, and what that line ends with would be read as the pull request.
 		const s = setup(t);
-		s.commit({ 'b.txt': 'b\n' }, 'fix: keep the fold\nwhy this matters (#7)\n\nMore.');
+		s.commit(
+			{ 'b.txt': 'b\n' },
+			'fix: keep the fold\nwhy this matters (#7)\n\nMore.\n\nFound-by: use logic'
+		);
 		s.squash({ pullRequest: () => 42 });
 		assert.equal(show(s.git, '%s'), 'fix: keep the fold (#42)');
-		assert.equal(show(s.git, '%B'), 'fix: keep the fold (#42)\n\nwhy this matters (#7)\n\nMore.');
+		assert.equal(
+			show(s.git, '%B'),
+			'fix: keep the fold (#42)\n\nwhy this matters (#7)\n\nMore.\n\nFound-by: use logic'
+		);
 		const numbered = show(s.git, '%H');
 		s.squash({ pullRequest: () => 42 });
 		assert.equal(show(s.git, '%H'), numbered, 'and it is then left alone');
@@ -438,6 +444,134 @@ describe('branchSquash', () => {
 		assert.equal(
 			show(s.git, '%B'),
 			'feat: add b, said better\n\nStep 2 of\n#1809.\n\nAssisted-by: Claude Code'
+		);
+	});
+
+	it('refuses a fix that lands without saying how its bug was found, on every path', (t) => {
+		const s = setup(t);
+		// already one commit on origin/main, with no number to add: the early return is no way past
+		const bare = s.commit({ 'b.txt': 'b\n' }, 'fix: mend b\n\nAssisted-by: Claude Code');
+		const missing = stop(() => s.squash());
+		assert.match(missing, /^The folded commit is a fix that does not say how its bug was found:/);
+		assert.match(missing, /has no Found-by line/);
+		assert.match(missing, /channel: review, check, daily, use, sweep, unknown/);
+		assert.match(
+			missing,
+			/class: logic, contract, parity, claim, security, concurrency, interface, other/
+		);
+		assert.match(missing, /git commit --amend/);
+		assert.equal(show(s.git, '%H'), bare, 'nothing moved');
+		assert.match(
+			stop(() => s.squash({ pullRequest: () => 42 })),
+			/has no Found-by line/
+		);
+		assert.equal(show(s.git, '%H'), bare, 'nor with a number to add');
+
+		// a channel or class off the lists is refused by name, beside a line that reads
+		s.git([
+			'commit',
+			'-q',
+			'--amend',
+			'-m',
+			'fix: mend b\n\nFound-by: use logic\nFound-by: luck logic',
+		]);
+		const mistyped = stop(() => s.squash());
+		assert.match(
+			mistyped,
+			/"Found-by: luck logic" is not a line the inventory can read: replace or remove it\./
+		);
+		assert.doesNotMatch(mistyped, /has no Found-by line/);
+
+		// one line for each issue: the commit is left as it is
+		s.git([
+			'commit',
+			'-q',
+			'--amend',
+			'-m',
+			'fix: mend b\n\nAssisted-by: Claude Code\nFound-by: use contract #12\nFound-by: review logic #13',
+		]);
+		const single = show(s.git, '%H');
+		assert.match(s.squash()[0], /^Already one commit on origin\/main/);
+		assert.equal(show(s.git, '%H'), single);
+
+		// --message gives the whole message, so the file is what is asked
+		const file = join(s.root, '..', 'message.txt');
+		writeFileSync(file, 'fix: mend b, said better\n');
+		const given = stop(() => s.squash({ messageFile: file }));
+		assert.match(given, /^The message is a fix that does not say how its bug was found:/);
+		assert.match(given, /Write it in .*message\.txt, then run pnpm branch:squash again\./);
+		writeFileSync(file, 'feat: mend b, as a feature\n');
+		s.squash({ messageFile: file });
+		assert.equal(
+			show(s.git, '%B'),
+			'feat: mend b, as a feature',
+			'a commit of another type needs none'
+		);
+	});
+
+	it('reads the commit that lands as git stores it: its subject by %s, its lines by %B', (t) => {
+		const s = setup(t);
+		const verbatim = (message) =>
+			s.git(['commit', '-q', '--amend', '--cleanup=verbatim', '--allow-empty', '-m', message]);
+		s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
+		// git's subject skips leading blank lines and joins a wrapped first paragraph
+		for (const message of ['\nfix: missing\n', 'fix(one\ntwo): missing\n']) {
+			verbatim(message);
+			assert.match(
+				stop(() => s.squash()),
+				/has no Found-by line/,
+				JSON.stringify(message)
+			);
+		}
+		// a carriage return does not end a line for the inventory, so this line is not one
+		verbatim('fix: mend\n\nBody.\rFound-by: use logic\n');
+		assert.match(
+			stop(() => s.squash()),
+			/has no Found-by line/
+		);
+		// a record separator is a space to the inventory, and the message reaches it whole
+		verbatim('fix: mend\n\nFound-by: use\x1elogic\n');
+		assert.match(s.squash()[0], /^Already one commit on origin\/main/);
+	});
+
+	it('leaves a branch that is one commit with an empty message as it is, as before', (t) => {
+		const s = setup(t);
+		s.commit({ 'b.txt': 'b\n' }, 'feat: add b');
+		s.git(['commit', '-q', '--amend', '--allow-empty-message', '-m', '']);
+		const head = show(s.git, '%H');
+		assert.match(s.squash()[0], /^Already one commit on origin\/main/);
+		assert.equal(show(s.git, '%H'), head);
+	});
+
+	it("asks only the commit that lands, never the branch's own review fixes", (t) => {
+		const s = setup(t);
+		s.commit({ 'b.txt': 'b\n' }, 'feat: add b\n\nAssisted-by: Claude Code');
+		s.commit({ 'b.txt': 'b2\n' }, 'fix: answer the review');
+		s.squash();
+		assert.equal(
+			show(s.git, '%B'),
+			'feat: add b\n\n- fix: answer the review\n\nAssisted-by: Claude Code'
+		);
+
+		// a fix that lands takes its lines from any of its commits' trailers, each that differs once
+		const t2 = setup(t);
+		t2.commit({ 'b.txt': 'b\n' }, 'fix: mend b');
+		t2.commit({ 'b.txt': 'b2\n' }, 'fix: answer the review');
+		assert.match(
+			stop(() => t2.squash()),
+			/has no Found-by line/
+		);
+		t2.git([
+			'commit',
+			'-q',
+			'--amend',
+			'-m',
+			'fix: answer the review\n\nAssisted-by: Claude Code\nFound-by: review logic #12\nFound-by: review logic #12',
+		]);
+		t2.squash();
+		assert.equal(
+			show(t2.git, '%B'),
+			'fix: mend b\n\n- fix: answer the review\n\nAssisted-by: Claude Code\nFound-by: review logic #12'
 		);
 	});
 
