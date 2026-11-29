@@ -769,3 +769,63 @@ describe('Step 4: a `local` deployment serves the shell only (3.3)', () => {
 		}
 	});
 });
+
+describe('Phase 5 step 12: serverPorts pack-manifest serving, traversal refusal, and size bounds', () => {
+	it('serves packs/<id>/pack-manifest.json, refuses path traversal/symlinks/oversize, and keeps pack commands off HOSTED_MCP_COMMANDS', async () => {
+		const { mkdir, symlink, writeFile } = await import('node:fs/promises');
+		const { serverPorts } = await import('./mcp.js');
+		expect(HOSTED_MCP_COMMANDS).not.toContain('pack-list');
+		expect(HOSTED_MCP_COMMANDS).not.toContain('pack-get');
+
+		const root = await temporaryDirectory();
+		const site = join(root, 'site');
+		const packDir = join(site, 'packs', 'reviewer-pack');
+		await mkdir(packDir, { recursive: true });
+		const manifestBody = JSON.stringify({ pack_version: 1, id: 'reviewer-pack' });
+		await writeFile(join(packDir, 'pack-manifest.json'), manifestBody);
+		await writeFile(join(packDir, 'huge.json'), 'x'.repeat(2048));
+		await writeFile(join(root, 'outside-secret.txt'), 'secret');
+		await symlink(join(root, 'outside-secret.txt'), join(packDir, 'escape.json'));
+
+		const baseUrl = 'https://loam.example/acme/';
+		const ports = serverPorts(site, baseUrl);
+
+		// Serves valid pack manifest verbatim
+		expect(await ports.fetchText(`${baseUrl}packs/reviewer-pack/pack-manifest.json`)).toBe(
+			manifestBody
+		);
+		// Refuses traversal and symlink escape
+		for (const badPath of [
+			'packs/../outside-secret.txt',
+			'packs/reviewer-pack/../../outside-secret.txt',
+			'packs/%2e%2e/outside-secret.txt',
+			'packs/reviewer-pack/escape.json',
+		]) {
+			await expect(ports.fetchText(`${baseUrl}${badPath}`)).rejects.toThrow();
+		}
+		// Refuses oversized file via async bounded handle.read when maxBytes is exceeded, accepts exact limit, preserves raw BOM bytes, and honors abort signal
+		await expect(
+			ports.fetchText(`${baseUrl}packs/reviewer-pack/huge.json`, { maxBytes: 1024 })
+		).rejects.toThrow(/exceeds maximum size/);
+		const exactBytes = await ports.fetchBytes?.(`${baseUrl}packs/reviewer-pack/huge.json`, {
+			maxBytes: 2048,
+		});
+		expect(exactBytes?.byteLength).toBe(2048);
+
+		const bomPayload = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(manifestBody)]);
+		await writeFile(join(packDir, 'bom-manifest.json'), bomPayload);
+		const rawBom = await ports.fetchBytes?.(`${baseUrl}packs/reviewer-pack/bom-manifest.json`, {
+			maxBytes: 1024,
+		});
+		expect(Array.from(rawBom?.subarray(0, 3) ?? [])).toEqual([0xef, 0xbb, 0xbf]);
+
+		const aborted = new AbortController();
+		aborted.abort();
+		await expect(
+			ports.fetchBytes?.(`${baseUrl}packs/reviewer-pack/pack-manifest.json`, {
+				signal: aborted.signal,
+				maxBytes: 1024,
+			})
+		).rejects.toThrow(/aborted/);
+	});
+});

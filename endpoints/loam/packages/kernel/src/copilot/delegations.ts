@@ -161,14 +161,51 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		waitingBySession.set(sessionId, list);
 	};
 
-	/** All eligible app specialists for `scope`, sorted deterministically and capped at 24. */
+	function isSpecialistVisibleInScope(specialist: AppSpecialistRuntimeV1, scope: ScopeV1): boolean {
+		if (!specialist.pack) {
+			return deps.canOpenApp?.(specialist.instance, scope.project) !== false;
+		}
+		if (!specialist.pack.enabled) return false;
+		if (scope.project !== undefined) {
+			if (!specialist.pack.scopeLevels.includes('project')) return false;
+			if (specialist.pack.projects !== undefined) {
+				const slug = deps.projectSlugOf?.(scope.project);
+				return (
+					specialist.pack.projects.includes(scope.project) ||
+					(slug !== undefined && specialist.pack.projects.includes(slug))
+				);
+			}
+			return true;
+		}
+		return specialist.pack.scopeLevels.includes('workspace');
+	}
+
+	/** Verify live tool ownership, readiness, and scope pin for a specialist tool (9.5, 9.6, T42). */
+	function isPinnedToolLive(
+		specialist: AppSpecialistRuntimeV1,
+		name: string,
+		scope: ScopeV1
+	): boolean {
+		if (!specialist.pack) {
+			return deps.instanceOf(name) === specialist.instance;
+		}
+		const pin = specialist.pack.pinnedTools.find((entry) => entry.tool === name);
+		if (!pin) return false;
+		const owner = deps.ownerOf?.(name);
+		if (!owner || owner.instance !== pin.instance || owner.app !== pin.app) return false;
+		if (deps.isAppReady?.(pin.instance) === false) return false;
+		if (deps.canOpenApp?.(pin.instance, scope.project) === false) return false;
+		return true;
+	}
+
+	/** All eligible app and pack specialists for `scope`, app before pack, sorted deterministically and capped at 24. */
 	function eligibleAppSpecialists(scope: ScopeV1): AppSpecialistRuntimeV1[] {
 		const raw = deps.specialists?.() ?? [];
-		const open = raw.filter(
-			(specialist) => deps.canOpenApp?.(specialist.instance, scope.project) !== false
-		);
-		open.sort((a, b) =>
-			a.qualifiedId < b.qualifiedId ? -1 : a.qualifiedId > b.qualifiedId ? 1 : 0
+		const open = raw.filter((specialist) => isSpecialistVisibleInScope(specialist, scope));
+		open.sort(
+			(a, b) =>
+				Number(Boolean(a.pack)) - Number(Boolean(b.pack)) ||
+				(a.qualifiedId < b.qualifiedId ? -1 : a.qualifiedId > b.qualifiedId ? 1 : 0)
 		);
 		return open.slice(0, SPECIALISTS_MAX);
 	}
@@ -189,17 +226,20 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		const raw = deps.specialists?.() ?? [];
 		const found = raw.find((item) => item.qualifiedId === qualifiedId);
 		if (!found) return undefined;
-		if (deps.canOpenApp?.(found.instance, scope.project) === false) return undefined;
+		if (!isSpecialistVisibleInScope(found, scope)) return undefined;
 		return found;
 	}
 
-	function specialistToolsFor(specialist: AppSpecialistRuntimeV1): ToolDescriptorV1[] {
+	function specialistToolsFor(
+		specialist: AppSpecialistRuntimeV1,
+		scope: ScopeV1
+	): ToolDescriptorV1[] {
 		const allowed = new Set(specialist.tools);
 		return listTools(
 			deps.agentCommands(),
 			(name) =>
 				!allowed.has(name) ||
-				deps.instanceOf(name) !== specialist.instance ||
+				!isPinnedToolLive(specialist, name, scope) ||
 				deps.internal(name) ||
 				deps.humanOnly(name) ||
 				name.startsWith('auth-') ||
@@ -726,7 +766,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				const agentCommandNames = new Set(deps.agentCommands().map((cmd) => cmd.name));
 				const isAllowed =
 					allowedSet.has(name) &&
-					deps.instanceOf(name) === specialist.instance &&
+					isPinnedToolLive(specialist, name, record.scope) &&
 					agentCommandNames.has(name) &&
 					!deps.internal(name) &&
 					!deps.humanOnly(name) &&
@@ -1101,7 +1141,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				startedAt: now,
 			};
 
-			const tools = specialistToolsFor(specialist);
+			const tools = specialistToolsFor(specialist, targetScope);
 			await taint.writeDelegation(session.id, structuredClone(record));
 			const postWriteFail = postAwaitFailure();
 			if (postWriteFail) {
@@ -1188,7 +1228,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			specialist: held.specialist,
 			input: structuredClone(held.input),
 			...(held.guidance !== undefined ? { guidance: held.guidance } : {}),
-			tools: [...held.tools],
+			tools: specialistToolsFor(held.specialist, record.scope),
 			controller: new AbortController(),
 			revoked: false,
 			settled: false,

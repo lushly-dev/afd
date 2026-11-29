@@ -6013,6 +6013,435 @@ export interface ProjectionV4 {
 	}[];
 }
 
+export interface DeploymentV5 {
+	deployment_version: 5;
+	workspace?: {
+		id?: string;
+		name?: string;
+	};
+	site?: {
+		base_path?: string;
+	};
+	sandbox?: {
+		origin: string;
+	};
+	identity?: {
+		mode?: 'local' | 'provider';
+		provider?: 'better-auth';
+		organization?: string;
+		path?: string;
+		methods?: string[];
+	};
+	host?: {
+		kind?: 'static' | 'hosted' | 'desktop';
+		inbound?: boolean;
+	};
+	copilot?: {
+		default?: string;
+		providers?: {
+			id: string;
+			kind: 'anthropic' | 'openai' | 'openai-compatible' | 'test';
+			model: string;
+			endpoint?: string;
+			key?:
+				| {
+						keychain: string;
+						account: string;
+				  }
+				| {
+						file: string;
+				  };
+		}[];
+	};
+	apps: {
+		[k: string]: {
+			app: string;
+			package: string;
+			order?: number;
+			title?: string;
+			config?: {
+				[k: string]: unknown;
+			};
+			prefix?: string;
+			audience?: 'team' | 'person';
+			transport?: 'http' | 'stdio';
+			url?: string;
+			bearer_file?: string;
+			bearer_env?: string;
+			/**
+			 * @minItems 1
+			 */
+			command?: [string, ...string[]];
+			cwd?: string;
+			projects?: string[];
+			space?: {
+				[k: string]: string;
+			};
+			labels?: 'whole' | 'per-part';
+			approvals?: 'none' | 'shell';
+			views?: boolean;
+			expose?: {
+				agent?: boolean;
+				palette?: boolean;
+				mcp?: false;
+				cli?: false;
+			};
+			commands?: {
+				[k: string]: {
+					expose?: {
+						agent?: boolean;
+						palette?: boolean;
+						mcp?: false;
+						cli?: false;
+						apps?: boolean;
+					};
+					/**
+					 * @minItems 1
+					 */
+					effects?: [
+						'inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write',
+						...('inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write')[]
+					];
+					destructive?: boolean;
+					preview?: {
+						command: string;
+						/**
+						 * @minItems 1
+						 * @maxItems 16
+						 */
+						input:
+							| [string]
+							| [string, string]
+							| [string, string, string]
+							| [string, string, string, string]
+							| [string, string, string, string, string]
+							| [string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string]
+							| [string, string, string, string, string, string, string, string, string, string]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ]
+							| [
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string,
+									string
+							  ];
+					};
+				};
+			};
+		};
+	};
+	packs?: {
+		[k: string]: {
+			path: string;
+			enabled?: boolean;
+			/**
+			 * @minItems 1
+			 */
+			scope_levels?: ['workspace' | 'project', ...('workspace' | 'project')[]];
+			projects?: string[];
+			tools_allow?: {
+				[k: string]: string[];
+			};
+		};
+	};
+}
+
+export interface ProjectionV5 {
+	deployment_version: 2 | 3 | 4 | 5;
+	generation: string;
+	workspace: {
+		id: string;
+		name: string;
+	};
+	sandbox_origin: string | null;
+	identity?: {
+		mode: 'local' | 'provider';
+		organization?: string;
+		path?: string;
+		/**
+		 * @minItems 1
+		 */
+		methods?: [string, ...string[]];
+	};
+	host?: {
+		kind: 'static' | 'hosted' | 'desktop';
+		kernel?: 'api/kernel';
+	};
+	copilot?: {
+		default: string;
+		providers: {
+			id: string;
+			kind: 'anthropic' | 'openai' | 'openai-compatible' | 'test';
+			model: string;
+		}[];
+	};
+	apps: {
+		instance: string;
+		app: string;
+		package: string;
+		order?: number;
+		title?: string;
+		config?: {
+			[k: string]: unknown;
+		};
+		prefix?: string;
+		audience?: 'team' | 'person';
+		transport?: 'http' | 'stdio';
+		route?: string;
+		projects?: string[];
+		space?: {
+			[k: string]: string;
+		};
+		labels?: 'whole' | 'per-part';
+		approvals?: 'none' | 'shell';
+		views?: boolean;
+		expose?: {
+			agent?: boolean;
+			palette?: boolean;
+			mcp?: false;
+			cli?: false;
+		};
+		commands?: {
+			[k: string]: {
+				expose?: {
+					agent?: boolean;
+					palette?: boolean;
+					mcp?: false;
+					cli?: false;
+					apps?: boolean;
+				};
+				/**
+				 * @minItems 1
+				 */
+				effects?: [
+					'inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write',
+					...('inspect' | 'plugin-state' | 'external' | 'store-write' | 'workspace-write')[]
+				];
+				destructive?: boolean;
+				preview?: {
+					command: string;
+					/**
+					 * @minItems 1
+					 * @maxItems 16
+					 */
+					input: [string, ...string[]];
+				};
+			};
+		};
+		boot?: {
+			title: string;
+			kind: 'native' | 'view' | 'mounted';
+			icon: string;
+			order: number;
+			/**
+			 * @minItems 1
+			 */
+			scope_levels: ['workspace' | 'project', ...('workspace' | 'project')[]];
+			rail: boolean;
+			gated?: boolean;
+			parts: ('sidebar' | 'inspector' | 'panel')[];
+			layout: {
+				sidebar?: {
+					open?: boolean;
+					width?: number;
+				};
+				inspector?: {
+					open?: boolean;
+					width?: number;
+				};
+				panel?: {
+					open?: boolean;
+					height?: number;
+				};
+			};
+			refusal: {
+				code: string;
+				message: string;
+				suggestion: string;
+			} | null;
+		};
+	}[];
+	/**
+	 * @maxItems 32
+	 */
+	packs?: {
+		id: string;
+		title: string;
+		version: string;
+		bundleSha256: string;
+		manifestSha256: string;
+		enabled: boolean;
+		/**
+		 * @minItems 1
+		 */
+		scopeLevels: ['workspace' | 'project', ...('workspace' | 'project')[]];
+		projects?: string[];
+		package: string;
+	}[];
+}
+
+export interface PackManifestV1 {
+	pack_version: 1;
+	id: string;
+	title: string;
+	version: string;
+	description: string;
+	bundleSha256: string;
+	/**
+	 * @maxItems 16
+	 */
+	skills: {
+		id: string;
+		title: string;
+		description: string;
+		body: string;
+	}[];
+	/**
+	 * @maxItems 32
+	 */
+	commands: {
+		id: string;
+		title: string;
+		description: string;
+		/**
+		 * @maxItems 16
+		 */
+		parameters?: {
+			name: string;
+			title?: string;
+			description?: string;
+			type?: 'string' | 'number' | 'boolean';
+			required?: boolean;
+			default?: string | number | boolean;
+		}[];
+		template: string;
+	}[];
+	/**
+	 * @maxItems 16
+	 */
+	specialists: {
+		id: string;
+		title: string;
+		description: string;
+		instructions: string;
+		/**
+		 * @maxItems 32
+		 */
+		tools: {
+			tool: string;
+			instance: string;
+			app: string;
+		}[];
+		input_schema?: {
+			[k: string]: unknown;
+		};
+		budget?: {
+			calls?: number;
+			rounds?: number;
+			inputTokens?: number;
+			outputTokens?: number;
+			seconds?: number;
+		};
+	}[];
+	/**
+	 * @maxItems 32
+	 */
+	candidateConnectors: {
+		id: string;
+		transport: 'stdio' | 'http';
+		status: 'candidate' | 'mounted';
+		mountedInstance?: string;
+	}[];
+}
+
 export interface ServerConfigV1 {
 	server_version: 1;
 	origin: string;

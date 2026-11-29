@@ -403,13 +403,24 @@ export function redactWrapped(
 		if (command === 'overlay-list')
 			return {
 				...data,
-				overlays: each(data.overlays, (overlay) =>
-					changed(
-						overlay.kind === 'popover' ? changed(overlay, 'input', items) : overlay,
-						'for',
-						within
-					)
-				),
+				overlays: each(data.overlays, (overlay) => {
+					const forCmd = objectOf(overlay.for)?.command;
+					const cleaned =
+						overlay.kind === 'popover'
+							? changed(overlay, 'input', items)
+							: overlay.kind === 'prompt' &&
+									typeof forCmd === 'string' &&
+									forCmd.startsWith('pack:')
+								? changed(overlay, 'input', (inp) => ({
+										...inp,
+										title: forCmd.slice(0, 80),
+										body: '',
+										schema: { type: 'object', properties: {} },
+										confirmLabel: 'Send to copilot',
+									}))
+								: overlay;
+					return changed(cleaned, 'for', within);
+				}),
 			};
 		// An act's result is its action's, else dropped (fail closed: Opus 4): nested, with no provenance, it is (#1672).
 		if (command === 'notification-act' && depth > 0) {
@@ -459,7 +470,25 @@ export function redactWrapped(
 				)
 					return closedEntry(record, within(input));
 			}
-			if (data) data = forwarded(input.command, data);
+			// Opening a palette prompt (or a pack command's rendered confirmation prompt) returns `palette-run`'s own redaction-safe `OverlayRefV1`, never a target result.
+			const openedPrompt =
+				(input.prompt === undefined || String(input.command ?? '').startsWith('pack:')) && data
+					? objectOf(data.prompt)
+					: undefined;
+			if (openedPrompt && typeof openedPrompt.overlayId === 'string') {
+				const safePrompt: Record<string, unknown> = {
+					overlayId: openedPrompt.overlayId,
+					...(openedPrompt.owner !== undefined ? { owner: openedPrompt.owner } : {}),
+					...(openedPrompt.kind !== undefined ? { kind: openedPrompt.kind } : {}),
+					...(openedPrompt.lifetime !== undefined ? { lifetime: openedPrompt.lifetime } : {}),
+					...(openedPrompt.notification !== undefined
+						? { notification: openedPrompt.notification }
+						: {}),
+				};
+				data = { prompt: safePrompt };
+			} else if (data) {
+				data = forwarded(input.command, data);
+			}
 			input = within(input);
 		} else if (command === 'prompt-settle') {
 			input = changed(changed(input, 'open', within), 'decline', within);

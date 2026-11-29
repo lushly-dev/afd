@@ -118,6 +118,11 @@ export const MODEL_SCRIPTS: Readonly<Record<string, ModelScriptV1>> = Object.fre
 		{ tools: [{ name: 'project-create', input: { name: 'payroll' } }] },
 		{ text: 'Requested project creation after triage.' },
 	],
+	/** Job 16: pack specialist checker runs within budget using only its allow-listed tally-get tool. */
+	'delegate-pack-ok': [
+		{ tools: [{ name: 'tally-get', input: {} }] },
+		{ text: 'Checked the tally count via the reviewer-pack checker.' },
+	],
 });
 
 /** The first part, at any depth, with a sender's name in `from` and a `text`: a unit's message part. */

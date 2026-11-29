@@ -12,6 +12,7 @@ import type {
 	CopilotProviderV1,
 	CopilotRuntimeV1,
 	DirectDelegationRunV1,
+	PackSkillContextV1,
 	PortLike,
 	RuntimePortsV1,
 	SpecialistDescriptorV1,
@@ -26,6 +27,7 @@ interface RunMessage {
 	attachments?: AttachedContentV1[];
 	provider: CopilotProviderV1;
 	specialists?: SpecialistDescriptorV1[];
+	packSkills?: PackSkillContextV1[];
 	nonce?: string;
 	limits?: { iterations?: number; outputTokens?: number; delegations?: number; seconds?: number };
 }
@@ -73,6 +75,9 @@ export function serveRuntime(ports: RuntimePortsV1, runtime: CopilotRuntimeV1): 
 					tools,
 					...(message.specialists && message.specialists.length > 0
 						? { specialists: message.specialists }
+						: {}),
+					...(message.packSkills && message.packSkills.length > 0
+						? { packSkills: message.packSkills }
 						: {}),
 					...(message.nonce !== undefined ? { nonce: message.nonce } : {}),
 					...(message.limits ? { limits: message.limits } : {}),

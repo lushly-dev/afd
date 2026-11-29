@@ -76,3 +76,7 @@ steps:
         delegation:
           specialist: "pack:reviewer-pack/checker"
           state: done
+          calls:
+            '0':
+              command: tally-get
+              outcome: ok

@@ -45,7 +45,14 @@ import { MockAuthAdapter } from '@lushly-dev/afd-auth';
 import { MemoryJournalSink } from '@lushly-dev/afd-core';
 import { createInProcessLauncher } from '@lushly-dev/loam-copilot';
 import type { ModelScriptV1, TestProviderV1 } from '@lushly-dev/loam-copilot/test-provider';
-import type { IdentityV1, ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type {
+	IdentityV1,
+	ManifestV4,
+	PackManifestV1,
+	ProjectionPackV5,
+	ProjectionV4,
+	ProjectionV5,
+} from '@lushly-dev/loam-manifest';
 import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { type CopilotHostV1, createCopilotHost } from '../src/copilot/host.js';
 import type { CopilotOptionsV1, CopilotProviderV1 } from '../src/copilot/types.js';
@@ -76,7 +83,7 @@ export interface SeededKernel {
 	/** `mailfix`, when the seed mounts it: its server and transport, for a test to read what it was sent. */
 	mailfix?: ReturnType<typeof mountedMailfix>;
 	/** The projection and ports the kernel was made with, for a replay of its journal. */
-	deployment?: ProjectionV4;
+	deployment?: ProjectionV4 | ProjectionV5;
 	ports?: KernelPorts;
 	/** `mailfixb`, a second `mailfix` whose entry says `labels = "whole"`, when the seed mounts it. */
 	mailfixb?: ReturnType<typeof mountedMailfix>;
@@ -254,14 +261,20 @@ async function p4Base(
 		extraProjects?: readonly ProjectV1[];
 		/** Seeded agent members written to the store before boot (`p5-base`'s step 11b fixtures). */
 		agentMembers?: readonly AgentMemberV1[];
+		/** Seeded deployer-installed agent packs (`p5-base`'s step 12 fixtures). */
+		packs?: ReadonlyArray<{ projection: ProjectionPackV5; manifest: PackManifestV1 }>;
 	} = {}
 ): Promise<SeededKernel> {
 	const { mailfix, mailfixb } = extra;
+	const packPackages = Object.fromEntries(
+		(extra.packs ?? []).map((pack) => [pack.projection.package, { packManifest: pack.manifest }])
+	);
 	const served = await seedApps(
 		P4_SEED.apps,
 		{
 			...(mailfix ? MAILFIX_PACKAGES : {}),
 			...(mailfixb ? { 'apps/mailfixb/': { manifest: MAILFIX_MANIFEST } } : {}),
+			...packPackages,
 		},
 		extra.overlay
 	);
@@ -296,11 +309,14 @@ async function p4Base(
 	if (summary.failed > 0) throw new Error('p4-base: the store refused the seed');
 	const journal = new MemoryJournalSink();
 	const deployment = {
-		deployment_version: 2,
+		deployment_version: extra.packs && extra.packs.length > 0 ? 5 : 2,
 		generation: 'p4-base',
 		workspace: { id: 'personal', name: 'Personal' },
 		...(extra.sandbox === false ? {} : { sandbox_origin: 'https://sandbox.loam.test' }),
 		...(extra.identity ? { host: { kind: 'desktop' } } : {}),
+		...(extra.packs && extra.packs.length > 0
+			? { packs: extra.packs.map((pack) => pack.projection) }
+			: {}),
 		apps: [
 			...served.apps,
 			...(mailfix
@@ -316,7 +332,7 @@ async function p4Base(
 				: []),
 			...(mailfixb ? [mailfixEntry(920, 'whole', 'mailfixb')] : []),
 		] as never,
-	} as ProjectionV4;
+	} as ProjectionV4 | ProjectionV5;
 	const auth = new MockAuthAdapter();
 	const kernel = await createKernel({
 		store,
@@ -363,8 +379,11 @@ interface OverlayV1 {
 	agents?: NonNullable<ManifestV4['agents']>;
 }
 
-/** Milestone B's overlay file, beside phase 5's scenarios, which names the apps (9.4's second amendment). */
-const P5_OVERLAY_FILE: { apps: Record<string, OverlayV1> } = JSON.parse(
+/** Milestone B's overlay file, beside phase 5's scenarios, which names the apps and packs (9.4's second amendment, 9.6). */
+const P5_OVERLAY_FILE: {
+	apps: Record<string, OverlayV1>;
+	packs?: Array<{ projection: ProjectionPackV5; manifest: PackManifestV1 }>;
+} = JSON.parse(
 	readFileSync(join(LOAM, 'docs/phases/5-copilot/scenarios/p5-base.overlay.json'), 'utf8')
 );
 
@@ -456,6 +475,7 @@ export async function p5Base(options: {
 		...(options.sandbox === false ? { sandbox: false as const } : {}),
 		extraProjects: [P5_RESTRICTED_PROJECT],
 		agentMembers: P5_AGENT_MEMBERS,
+		...(P5_OVERLAY_FILE.packs ? { packs: P5_OVERLAY_FILE.packs } : {}),
 		overlay: Object.fromEntries(
 			[...new Set([...Object.keys(P5_OVERLAY), ...Object.keys(extra)])].map((instance) => [
 				instance,

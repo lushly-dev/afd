@@ -42,6 +42,19 @@ export {
 	type IdentityV1,
 	readBoot,
 } from './read-boot.js';
+export {
+	FORBIDDEN_SPECIALIST_DOMAINS,
+	findReservedInputFields,
+	isForbiddenSpecialistTool,
+	isReservedInstanceId,
+	isReservedPackId,
+	PACK_ID_PATTERN,
+	PACK_LIMITS_V1,
+	PACK_SEMVER_PATTERN,
+	type PackManifestRead,
+	type PackRefusal,
+	readPackManifest,
+} from './read-pack.js';
 // Phase 4's settings (its 3.1): the types, and the check of a value the kernel's `late-settings` chunk shares.
 export {
 	checkSettingValue,
@@ -56,6 +69,7 @@ export {
 } from './settings.js';
 export { saysShellName } from './shell-name.js';
 export {
+	type CandidateConnectorV1,
 	type DeploymentRead,
 	type DeploymentRefusal,
 	type DeploymentRefusalCode,
@@ -63,6 +77,7 @@ export {
 	type DeploymentV2,
 	type DeploymentV3,
 	type DeploymentV4,
+	type DeploymentV5,
 	type DeploymentWorkspaceV2,
 	type HostKindV1,
 	type ManifestRead,
@@ -72,16 +87,26 @@ export {
 	type ManifestV2,
 	type ManifestV3,
 	type ManifestV4,
+	type PackCommandParameterV1,
+	type PackCommandV1,
+	type PackDetailV1,
+	type PackEntryV1,
+	type PackManifestV1,
+	type PackPinnedToolV1,
+	type PackSkillV1,
+	type PackSpecialistV1,
 	type ProjectionAppV1,
 	type ProjectionAppV2,
 	type ProjectionAppV4,
 	type ProjectionBootV2,
 	type ProjectionMountedV1,
+	type ProjectionPackV5,
 	type ProjectionRead,
 	type ProjectionV1,
 	type ProjectionV2,
 	type ProjectionV3,
 	type ProjectionV4,
+	type ProjectionV5,
 	type Refusal,
 	SPECIALIST_BUDGET_DEFAULTS_V1,
 	type SpecialistBudgetV1,

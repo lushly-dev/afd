@@ -88,6 +88,14 @@ export interface AppSpecialistRuntimeV1 {
 	validateInput?(
 		input: unknown
 	): { ok: true; value: Record<string, unknown> } | { ok: false; message: string };
+	/** Present for deployer-installed agent pack specialists (`pack:<packId>/<id>`, 9.6, T42). */
+	pack?: {
+		id: string;
+		enabled: boolean;
+		scopeLevels: ReadonlyArray<'workspace' | 'project'>;
+		projects?: readonly string[];
+		pinnedTools: ReadonlyArray<{ tool: string; instance: string; app: string }>;
+	};
 }
 
 /** What the app commands do, once `apps/` has loaded. */

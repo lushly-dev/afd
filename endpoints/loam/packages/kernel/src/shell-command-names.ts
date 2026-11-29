@@ -163,4 +163,7 @@ export const SHELL_COMMAND_NAMES = [
 	'event-list',
 	// And its 9.3: open a document, an app, a project, a section, a confirmation or a mounted view in main.
 	'shell-open',
+	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.
+	'pack-list',
+	'pack-get',
 ] as const;

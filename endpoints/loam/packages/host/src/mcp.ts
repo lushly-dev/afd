@@ -17,7 +17,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { chmod, writeFile } from 'node:fs/promises';
+import { chmod, open, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { type CommandMiddleware, failure } from '@lushly-dev/afd-core';
@@ -37,7 +37,7 @@ import {
 } from '@lushly-dev/loam-identity';
 import type { KernelEnvironment, KernelPorts } from '@lushly-dev/loam-kernel';
 import type { ProjectV1, WorkspaceAppV1 } from '@lushly-dev/loam-kernel/mounted';
-import type { IdentityV1, ManifestV4, ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { IdentityV1, ManifestV4, ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
@@ -113,16 +113,56 @@ export function serverPorts(site: string, baseUrl: string): KernelPorts {
 			suggestion:
 				"Write the deployment again with `loam deployment write`; an app's files are in the site",
 		});
-	const file = async (url: string): Promise<string> => {
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	const readBytes = async (
+		url: string,
+		options?: { signal?: AbortSignal; maxBytes?: number }
+	): Promise<Uint8Array<ArrayBuffer>> => {
+		if (options?.signal?.aborted) throw missing(url, 'was aborted');
 		if (!url.startsWith(baseUrl)) throw missing(url, "is not under the shell's address");
 		// The raw remainder, never a parsed URL's resolved path, so `serveSite`'s own refusals decide it.
 		const path = url.slice(baseUrl.length).split(/[?#]/)[0] as string;
 		const answer = await read({ method: 'GET', path });
 		if (answer.status !== 200) throw missing(url, 'is not in the written site');
-		return readFileSync(answer.file, 'utf8');
+		if (options?.signal?.aborted) throw missing(url, 'was aborted');
+		const maxBytes = options?.maxBytes;
+		if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes < 0)) {
+			throw missing(url, 'has an invalid maxBytes limit');
+		}
+		const handle = await open(answer.file, 'r');
+		try {
+			if (maxBytes !== undefined) {
+				const cap = maxBytes + 1;
+				const buf = Buffer.allocUnsafe(cap);
+				let offset = 0;
+				while (offset < cap) {
+					if (options?.signal?.aborted) throw missing(url, 'was aborted');
+					const { bytesRead } = await handle.read(buf, offset, cap - offset, offset);
+					if (bytesRead === 0) break;
+					offset += bytesRead;
+				}
+				if (offset > maxBytes) {
+					throw missing(url, `exceeds maximum size of ${maxBytes} bytes`);
+				}
+				const out = new Uint8Array(new ArrayBuffer(offset));
+				out.set(buf.subarray(0, offset));
+				return out;
+			}
+			const raw = await handle.readFile({ signal: options?.signal });
+			const out = new Uint8Array(new ArrayBuffer(raw.byteLength));
+			out.set(raw);
+			return out;
+		} finally {
+			await handle.close().catch(() => {});
+		}
 	};
+	const file = async (
+		url: string,
+		options?: { signal?: AbortSignal; maxBytes?: number }
+	): Promise<string> => decoder.decode(await readBytes(url, options));
 	return {
 		baseUrl,
+		fetchBytes: readBytes,
 		fetchText: file,
 		fetchJson: async (url) => JSON.parse(await file(url)) as unknown,
 		importNative: () => Promise.reject(serverRefusal('module')),
@@ -302,7 +342,7 @@ export async function openHostedMcp(options: {
 	/** The written site's directory, `<data>/public/site`. */
 	site: string;
 	/** What `writeDeployment` wrote into the site. */
-	projection: ProjectionV4;
+	projection: ProjectionV4 | ProjectionV5;
 	identity: Extract<IdentityV1, { mode: 'provider' }>;
 	provider: HostProvider;
 	/** `[limits]`, with every default filled in. */
@@ -478,7 +518,7 @@ function openRelay(options: {
 	origin: string;
 	basePath: string;
 	site: string;
-	projection: ProjectionV4;
+	projection: ProjectionV4 | ProjectionV5;
 	mounts: readonly MountAccess[];
 	limits: ServerLimitsV1;
 	provider: HostProvider;

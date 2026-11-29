@@ -47,6 +47,9 @@ export const UNJOURNALED_COMMANDS: readonly string[] = Object.freeze([
 	'trust-record-snapshot',
 	// Phase 5's 9.2: a read of the bus, as `palette-search` is.
 	'event-list',
+	// Phase 5's 9.6: read-only inspection of deployer-installed agent packs.
+	'pack-list',
+	'pack-get',
 ]);
 
 /** Context fields the per-caller journal filter reads (#2105). */

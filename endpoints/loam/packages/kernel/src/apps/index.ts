@@ -487,6 +487,15 @@ export async function loadApps(input: AppsHostInput): Promise<AppsRuntime> {
 		return true;
 	}
 
+	const packEntries =
+		deployment.deployment_version === 5 && 'packs' in deployment && Array.isArray(deployment.packs)
+			? deployment.packs
+			: [];
+	if (packEntries.length > 0 && ports && host.onPacks) {
+		const { loadPackManifests } = await import('./packs-loader.js');
+		host.onPacks(await loadPackManifests(packEntries, ports));
+	}
+
 	return {
 		...createOperations(records, host),
 		storeQuota: host.storeQuota,

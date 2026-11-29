@@ -157,6 +157,16 @@ export class ShellPalette {
 				});
 				continue;
 			}
+			if (item.kind === 'pack-command') {
+				this.#rows.set(item.name, { input: item.name });
+				rows.push({
+					name: item.name,
+					...(item.title !== undefined ? { title: item.title } : {}),
+					description: item.app ? `${item.app}: ${item.description}` : item.description,
+					disabled: false,
+				});
+				continue;
+			}
 			const summary = commands.get(item.name);
 			// A command that needs input asks for it in the palette's prompt (7.1), never disabled.
 			if (summary?.needsInput === true) this.#rows.set(item.name, { input: item.name });

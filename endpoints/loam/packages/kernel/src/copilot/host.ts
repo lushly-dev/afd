@@ -1028,6 +1028,9 @@ export function createCopilotHost(options: CopilotHostOptionsV1): CopilotHostV1 
 				...(run.specialists && run.specialists.length > 0
 					? { specialists: plain(run.specialists) }
 					: {}),
+				...(run.packSkills && run.packSkills.length > 0
+					? { packSkills: plain(run.packSkills) }
+					: {}),
 				...(run.limits
 					? {
 							limits: {

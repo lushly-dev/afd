@@ -162,6 +162,15 @@ export interface SpecialistDescriptorV1 {
 	budget?: Partial<DelegationBudgetV1>;
 }
 
+/** An active-scope skill from a deployer-installed agent pack (9.6, T42). */
+export interface PackSkillContextV1 {
+	pack: string;
+	id: string;
+	title: string;
+	description: string;
+	body?: string;
+}
+
 /** Host-owned child capability minted on `delegate-begin` and bound to dedicated child ports (9.5). */
 export interface CopilotDelegationCapabilityV1 {
 	readonly id: string;
@@ -383,6 +392,8 @@ export interface CopilotRunV1 {
 	limits?: CopilotTurnLimitsV1;
 	/** Eligible specialists in this turn's scope, capped at 24 (9.5). */
 	specialists?: ReadonlyArray<SpecialistDescriptorV1>;
+	/** Active-scope deployer-installed pack skills (9.6, T42). */
+	packSkills?: ReadonlyArray<PackSkillContextV1>;
 	/** When set, runs a single specialist delegation directly over dedicated child ports (9.5). */
 	directDelegation?: DirectDelegationRunV1;
 }

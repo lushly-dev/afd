@@ -7,7 +7,8 @@
 
 import { deploymentRefusals } from './deployment-refusals.js';
 import { keyOf } from './pointers.js';
-import type { DeploymentRefusal, ProjectionRead, ProjectionV4 } from './types.js';
+import { PACK_ID_PATTERN, PACK_SEMVER_PATTERN } from './read-pack.js';
+import type { DeploymentRefusal, ProjectionRead, ProjectionV5 } from './types.js';
 import { validateProjection } from './validate.generated.js';
 
 /** The bound organization's slug, as the deployment file has it (2.2). */
@@ -87,34 +88,101 @@ function copilotAdmitted(value: unknown): boolean {
 	return typeof chosen === 'string' && ids.has(chosen);
 }
 
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const PROJECT_SLUG = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Whether a version 5 projection's `packs` array matches `projection.v5.json` (phase 5 specification, 9.6):
+ * lightweight index rows only — no local path, env, command, credential or suggestedToml.
+ */
+function packsAdmitted(value: unknown): boolean {
+	if (!Array.isArray(value) || value.length > 32) return false;
+	const seen = new Set<string>();
+	for (const entry of value) {
+		if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return false;
+		const {
+			id,
+			title,
+			version,
+			bundleSha256,
+			manifestSha256,
+			enabled,
+			scopeLevels,
+			projects,
+			package: pkg,
+			...extra
+		} = entry as Record<string, unknown>;
+		if (
+			Object.keys(extra).length > 0 ||
+			typeof id !== 'string' ||
+			!PACK_ID_PATTERN.test(id) ||
+			seen.has(id) ||
+			typeof title !== 'string' ||
+			title.length < 1 ||
+			title.length > 80 ||
+			typeof version !== 'string' ||
+			!PACK_SEMVER_PATTERN.test(version) ||
+			typeof bundleSha256 !== 'string' ||
+			!SHA256_HEX.test(bundleSha256) ||
+			typeof manifestSha256 !== 'string' ||
+			!SHA256_HEX.test(manifestSha256) ||
+			typeof enabled !== 'boolean' ||
+			!Array.isArray(scopeLevels) ||
+			scopeLevels.length === 0 ||
+			new Set(scopeLevels).size !== scopeLevels.length ||
+			!scopeLevels.every((level) => level === 'workspace' || level === 'project') ||
+			typeof pkg !== 'string' ||
+			pkg !== `packs/${id}/`
+		)
+			return false;
+		if (projects !== undefined) {
+			if (
+				!Array.isArray(projects) ||
+				new Set(projects).size !== projects.length ||
+				!projects.every((slug) => typeof slug === 'string' && PROJECT_SLUG.test(slug))
+			)
+				return false;
+		}
+		seen.add(id);
+	}
+	return true;
+}
+
 /** As the validator would report a key `readProjection` checks by hand: `DEPLOYMENT_INVALID`, keyed by it. */
-function refusedAt(key: 'identity' | 'host' | 'copilot'): ProjectionRead {
+function refusedAt(key: 'identity' | 'host' | 'copilot' | 'packs'): ProjectionRead {
 	const error = { instancePath: `/${key}`, keyword: key, message: 'is invalid', params: {} };
 	return { ok: false, refusals: deploymentRefusals([error], 'projection'), warnings: [] };
 }
 
 /**
- * Reads versions 2 to 4. The generated validator is version 2's; a version 3 projection is version 2's
- * fields and `identity`, which `admitted` checks as `projection.v3.json` has it (its test holds the two
- * equal), and a version 4 projection those, `host`, which `hostAdmitted` checks as `projection.v4.json` has it,
- * and `copilot`, which `copilotAdmitted` does as `readBoot`'s `copilotOf` does.
- * Ajv's code for `identity` alone cost the page's `apps` row about 6,700 bytes (phase 3 specification, 13); stage A
- * boots anything but an exact `local` as `provider`, and reads no `host` (phase 6 specification, 14).
+ * Reads versions 2 to 5. The generated validator is version 2's; a version 3 projection adds `identity`,
+ * version 4 adds `host` and `copilot`, and version 5 adds lightweight `packs` index rows (phase 5 specification, 9.6).
  */
 export function readProjection(json: unknown): ProjectionRead {
 	let checked = json;
-	const { identity, host, copilot, ...rest } = (json ?? {}) as Record<string, unknown>;
+	const { identity, host, copilot, packs, ...rest } = (json ?? {}) as Record<string, unknown>;
 	const version = rest.deployment_version;
-	if (version === 3 || version === 4) {
+	if (version === 3 || version === 4 || version === 5) {
 		if (!admitted(identity)) return refusedAt('identity');
-		// Version 4's `host` is checked by hand too, so the page's `apps` row carries no validator for it (14).
 		if (version === 3 ? host !== undefined : !hostAdmitted(host)) return refusedAt('host');
-		// Version 4's `copilot` too, with the same reader stage A uses (phase 5 specification, 4.1).
 		if (copilot !== undefined && (version === 3 || !copilotAdmitted(copilot)))
 			return refusedAt('copilot');
+		if (packs !== undefined && (version !== 5 || !packsAdmitted(packs))) return refusedAt('packs');
+		if (
+			version === 5 &&
+			typeof rest.workspace === 'object' &&
+			rest.workspace !== null &&
+			(rest.workspace as { id?: unknown }).id === 'packs'
+		) {
+			const error = {
+				instancePath: '/workspace/id',
+				keyword: 'not',
+				message: 'must NOT be valid',
+				params: {},
+			};
+			return { ok: false, refusals: deploymentRefusals([error], 'projection'), warnings: [] };
+		}
 		checked = { ...rest, deployment_version: 2 };
-		// The desktop's sandbox scheme on macOS and Linux (phase 6 specification, 10.2), which version 2's pattern
-		// has no place for: admitted by hand for a desktop projection alone, and checked as an origin otherwise.
 		if (
 			rest.sandbox_origin === 'loam-sandbox://localhost' &&
 			(host as { kind?: unknown } | undefined)?.kind === 'desktop'
@@ -128,7 +196,7 @@ export function readProjection(json: unknown): ProjectionRead {
 			warnings: [],
 		};
 	}
-	const projection = json as ProjectionV4;
+	const projection = json as ProjectionV5;
 	const refusals: DeploymentRefusal[] = [];
 	const seen = new Set<string>();
 	projection.apps.forEach((app, index) => {

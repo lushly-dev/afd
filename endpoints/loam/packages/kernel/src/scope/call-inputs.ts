@@ -187,6 +187,9 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'shell-focus-previous': {},
 	'shell-save': {},
 	'shell-project-switcher': {},
+	// Phase 5's step 12 (9.6): read-only inspection of deployer-installed agent packs.
+	'pack-list': {},
+	'pack-get': { pack: 'nonexistent-pack' },
 };
 
 /**

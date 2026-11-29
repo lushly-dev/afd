@@ -54,8 +54,29 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 	});
 	/** The input prompts opened for a suggestion (phase 5's 6.1), by overlay: their fill runs the record, once. */
 	const suggested = new Map<string, Awaited<ReturnType<SuggestionReader['suggestion']>> & {}>();
+	/** Rendered pack command confirmations awaiting explicit human approval before `copilot-message-send` (9.6). */
+	const packConfirm = new Map<string, { text: string; scope: ScopeV1 }>();
 	/** The prompts of suggestions spent or expired (the re-checks' B1, I2): no later fill of one runs anything. */
 	const dead = new Set<string>();
+
+	const EMPTY_SCHEMA = { type: 'object', properties: {} } as const;
+	const openPackPrompt = (
+		command: string,
+		title: string,
+		body: string,
+		schema: PromptInputV1['schema'],
+		confirmLabel: string,
+		scope: ScopeV1
+	) =>
+		overlays.open(
+			{ kind: 'shell', id: 'shell' },
+			'prompt',
+			{ title: title.slice(0, 80), body, schema, confirmLabel } as PromptInputV1,
+			{ for: { command, kind: 'input', scope } }
+		);
+	const prunePackConfirm = () => {
+		for (const id of [...packConfirm.keys()]) if (!overlays.get(id)) packConfirm.delete(id);
+	};
 
 	const notOpen = (prompt: string) =>
 		fail(
@@ -113,8 +134,6 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 				>;
 				return { ...replayed, metadata } as CommandResult;
 			}
-			const listed = deps.paletteCommand(input.command);
-			const definition = listed?.definition;
 			if (input.suggestion !== undefined && input.prompt !== undefined) {
 				return fail(
 					'VALIDATION_ERROR',
@@ -122,6 +141,196 @@ export function createPaletteRun(deps: ConfirmationDeps, shared: PaletteRunShare
 					'Fill the prompt with palette-run { command, prompt }'
 				);
 			}
+			// Phase 5's agent pack palette prompt commands (9.6, T42): parameter entry (if any) -> rendered-text confirmation -> `copilot-message-send`.
+			if (input.command.startsWith('pack:')) {
+				if (input.suggestion !== undefined) {
+					return fail(
+						'VALIDATION_ERROR',
+						'Pack palette commands cannot be run as copilot suggestions',
+						'Run the pack command from the palette directly'
+					);
+				}
+				const currentScope = scopeOf(context);
+				if (input.prompt === undefined) {
+					if (input.input !== undefined) {
+						return fail(
+							'VALIDATION_ERROR',
+							'input fills an open prompt, which prompt names',
+							'Open the prompt with palette-run { command } first'
+						);
+					}
+					// Online & offline replay: open the deterministic redacted shell prompt overlay so subsequent `overlay-list` / `prompt-settle` stay in step.
+					if (deps.replaying() && deps.recordedResult?.(traceId)?.success === true) {
+						if (overlays.modalOpen()) {
+							return fail(
+								'OVERLAY_MODAL_BUSY',
+								'A modal or a prompt is already open',
+								'Answer or close it, then try again',
+								{ retryable: true }
+							);
+						}
+						const prompt = openPackPrompt(
+							input.command,
+							input.command,
+							'',
+							EMPTY_SCHEMA,
+							'Send to copilot',
+							currentScope
+						);
+						return kit.success({ prompt });
+					}
+					const packCmd = deps.packCommand?.(input.command, currentScope);
+					if (!packCmd) {
+						return fail(
+							'COMMAND_NOT_FOUND',
+							`'${input.command}' is not an agent pack command available here`,
+							'Search the palette with palette-search'
+						);
+					}
+					if (overlays.modalOpen()) {
+						return fail(
+							'OVERLAY_MODAL_BUSY',
+							'A modal or a prompt is already open',
+							'Answer or close it, then try again',
+							{ retryable: true }
+						);
+					}
+					if (!packCmd.hasParameters) {
+						const rendered = packCmd.render({});
+						if (!rendered.ok) {
+							return fail(
+								'VALIDATION_ERROR',
+								`The input does not fit '${input.command}': ${rendered.message}`,
+								'Fix the pack command template'
+							);
+						}
+						const prompt = openPackPrompt(
+							input.command,
+							packCmd.title,
+							`${packCmd.description}\n\nSends to copilot:\n${rendered.text}`,
+							EMPTY_SCHEMA,
+							'Send to copilot',
+							currentScope
+						);
+						packConfirm.set(prompt.overlayId, { text: rendered.text, scope: currentScope });
+						prunePackConfirm();
+						return kit.success({ prompt });
+					}
+					const prompt = openPackPrompt(
+						input.command,
+						packCmd.title,
+						`${packCmd.description}\n\nTemplate:\n${packCmd.template}`,
+						packCmd.schema,
+						'Review message',
+						currentScope
+					);
+					packConfirm.delete(prompt.overlayId);
+					prunePackConfirm();
+					return kit.success({ prompt });
+				}
+				const held = overlays.get(input.prompt);
+				const asked = overlays.forOf(input.prompt);
+				const packScope = asked?.scope ?? currentScope;
+				const packCmd = deps.packCommand?.(input.command, packScope);
+				const validShellPrompt =
+					held?.kind === 'prompt' &&
+					overlays.ownerOf(input.prompt)?.kind === 'shell' &&
+					asked?.kind === 'input' &&
+					asked.command === input.command &&
+					!consumed.has(input.prompt) &&
+					!dead.has(input.prompt);
+				const pending = packConfirm.get(input.prompt);
+				// Online & offline replay of step 2 (parameter entry -> rendered-text confirmation overlay):
+				// `within(input)` redacts user prompt input and replay has no live copilot provider, so replay
+				// mirrors the recorded transition deterministically.
+				if (
+					validShellPrompt &&
+					!pending &&
+					deps.replaying() &&
+					deps.recordedResult?.(traceId)?.success === true
+				) {
+					overlays.close(input.prompt, 'confirm', 'replaced');
+					const prompt = openPackPrompt(
+						input.command,
+						input.command,
+						'',
+						EMPTY_SCHEMA,
+						'Send to copilot',
+						packScope
+					);
+					return kit.success({ prompt });
+				}
+				if (!validShellPrompt || !packCmd || !deps.runPackPrompt) {
+					return notOpen(input.prompt);
+				}
+				if (!pending) {
+					// Step 2 for parameterized pack commands: render exact substituted prompt and require explicit human confirmation BEFORE calling copilot-message-send (T42).
+					const rendered = packCmd.render(input.input ?? {});
+					if (!rendered.ok) {
+						(context as { replay?: string }).replay = 'recorded';
+						return fail(
+							'VALIDATION_ERROR',
+							`The input does not fit '${input.command}': ${rendered.message}`,
+							'Correct the input in the prompt, then send it again',
+							{ details: { overlay: input.prompt } }
+						);
+					}
+					const providerMissing = deps.checkPackPromptProvider?.();
+					if (providerMissing) {
+						(context as { replay?: string }).replay = 'recorded';
+						return providerMissing;
+					}
+					overlays.close(input.prompt, 'confirm', 'replaced');
+					const prompt = openPackPrompt(
+						input.command,
+						packCmd.title,
+						`${packCmd.description}\n\nSends to copilot:\n${rendered.text}`,
+						EMPTY_SCHEMA,
+						'Send to copilot',
+						packScope
+					);
+					packConfirm.set(prompt.overlayId, { text: rendered.text, scope: packScope });
+					prunePackConfirm();
+					return kit.success({ prompt });
+				}
+				if (input.input !== undefined && JSON.stringify(input.input) !== '{}') {
+					(context as { replay?: string }).replay = 'recorded';
+					return fail(
+						'VALIDATION_ERROR',
+						'This confirmation sends the rendered message as shown',
+						'Confirm without extra input, or cancel to change parameters'
+					);
+				}
+				const providerMissing = deps.checkPackPromptProvider?.();
+				if (providerMissing) {
+					(context as { replay?: string }).replay = 'recorded';
+					return providerMissing;
+				}
+				const promptId = input.prompt;
+				consumed.add(promptId);
+				packConfirm.delete(promptId);
+				dead.add(promptId);
+				const fields: Record<string | symbol, unknown> = {
+					origin: traceId,
+					...(context.actor !== undefined ? { actor: context.actor } : {}),
+					scope: pending.scope,
+				};
+				let result: CommandResult;
+				try {
+					const closed = await deps.runBoot('prompt-settle', { close: promptId, reason: 'user' });
+					if (!closed.success) return closed;
+					result = await deps.runPackPrompt(pending.text, pending.scope, fields);
+				} finally {
+					consumed.delete(promptId);
+				}
+				const { 'dev.loam/seq': _seq, ...metadata } = (result.metadata ?? {}) as Record<
+					string,
+					unknown
+				>;
+				return { ...result, metadata } as CommandResult;
+			}
+			const listed = deps.paletteCommand(input.command);
+			const definition = listed?.definition;
 			// "Run it" (phase 5's 6.1): the prompt is filled from the kernel's suggestion record, never the runtime's events.
 			let record: Awaited<ReturnType<SuggestionReader['suggestion']>>;
 			if (input.suggestion !== undefined) {

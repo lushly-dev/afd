@@ -1,0 +1,300 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/loam/schemas/pack-manifest.v1.json",
+	"title": "Loam stage-B agent pack manifest, version 1",
+	"description": "Sanitized packs/<id>/pack-manifest.json written by loam deployment write for stage-B lazy loading (phase 5 specification, 9.6, T42). Closed at every depth; never carries local paths, env secrets, .mcp.json commands/credentials or CLI-only suggestedToml.",
+	"type": "object",
+	"properties": {
+		"pack_version": {
+			"const": 1
+		},
+		"id": {
+			"$ref": "#/$defs/packId"
+		},
+		"title": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 80
+		},
+		"version": {
+			"type": "string",
+			"pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+		},
+		"description": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 500
+		},
+		"bundleSha256": {
+			"type": "string",
+			"pattern": "^[0-9a-f]{64}$"
+		},
+		"skills": {
+			"type": "array",
+			"maxItems": 16,
+			"items": {
+				"$ref": "#/$defs/skill"
+			}
+		},
+		"commands": {
+			"type": "array",
+			"maxItems": 32,
+			"items": {
+				"$ref": "#/$defs/command"
+			}
+		},
+		"specialists": {
+			"type": "array",
+			"maxItems": 16,
+			"items": {
+				"$ref": "#/$defs/specialist"
+			}
+		},
+		"candidateConnectors": {
+			"type": "array",
+			"maxItems": 32,
+			"items": {
+				"$ref": "#/$defs/candidateConnector"
+			}
+		}
+	},
+	"required": [
+		"pack_version",
+		"id",
+		"title",
+		"version",
+		"description",
+		"bundleSha256",
+		"skills",
+		"commands",
+		"specialists",
+		"candidateConnectors"
+	],
+	"additionalProperties": false,
+	"$defs": {
+		"packId": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,31}$"
+		},
+		"skill": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"$ref": "#/$defs/packId"
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				},
+				"description": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 500
+				},
+				"body": {
+					"type": "string",
+					"maxLength": 16384
+				}
+			},
+			"required": ["id", "title", "description", "body"],
+			"additionalProperties": false
+		},
+		"commandParameter": {
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string",
+					"pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				},
+				"description": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 300
+				},
+				"type": {
+					"enum": ["string", "number", "boolean"]
+				},
+				"required": {
+					"type": "boolean"
+				},
+				"default": {
+					"oneOf": [{ "type": "string" }, { "type": "number" }, { "type": "boolean" }]
+				}
+			},
+			"required": ["name"],
+			"additionalProperties": false
+		},
+		"command": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"$ref": "#/$defs/packId"
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				},
+				"description": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 500
+				},
+				"parameters": {
+					"type": "array",
+					"maxItems": 16,
+					"items": {
+						"$ref": "#/$defs/commandParameter"
+					}
+				},
+				"template": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 8192
+				}
+			},
+			"required": ["id", "title", "description", "template"],
+			"additionalProperties": false
+		},
+		"pinnedTool": {
+			"type": "object",
+			"description": "Reviewed { instance, app } identity pin for a pack specialist tool (phase 5 specification, 9.6, T42).",
+			"properties": {
+				"tool": {
+					"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/commandName"
+				},
+				"instance": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9]{0,31}$"
+				},
+				"app": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9]{0,31}$"
+				}
+			},
+			"required": ["tool", "instance", "app"],
+			"additionalProperties": false
+		},
+		"specialistBudget": {
+			"type": "object",
+			"properties": {
+				"calls": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 20
+				},
+				"rounds": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 8
+				},
+				"inputTokens": {
+					"type": "integer",
+					"minimum": 1000,
+					"maximum": 250000
+				},
+				"outputTokens": {
+					"type": "integer",
+					"minimum": 256,
+					"maximum": 16384
+				},
+				"seconds": {
+					"type": "integer",
+					"minimum": 5,
+					"maximum": 300
+				}
+			},
+			"additionalProperties": false
+		},
+		"specialist": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9-]{0,31}$",
+					"not": {
+						"enum": ["copilot", "main"]
+					}
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				},
+				"description": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 500
+				},
+				"instructions": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 8192
+				},
+				"tools": {
+					"type": "array",
+					"maxItems": 32,
+					"items": {
+						"$ref": "#/$defs/pinnedTool"
+					}
+				},
+				"input_schema": {
+					"type": "object"
+				},
+				"budget": {
+					"$ref": "#/$defs/specialistBudget"
+				}
+			},
+			"required": ["id", "title", "description", "instructions", "tools"],
+			"additionalProperties": false
+		},
+		"candidateConnector": {
+			"type": "object",
+			"description": "Strictly 4-field sanitized candidate connector from .mcp.json (phase 5 specification, 9.6, T42).",
+			"properties": {
+				"id": {
+					"$ref": "#/$defs/packId"
+				},
+				"transport": {
+					"enum": ["stdio", "http"]
+				},
+				"status": {
+					"enum": ["candidate", "mounted"]
+				},
+				"mountedInstance": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9]{0,31}$",
+					"not": {
+						"enum": ["shell", "loam", "p"]
+					}
+				}
+			},
+			"required": ["id", "transport", "status"],
+			"additionalProperties": false,
+			"if": {
+				"properties": {
+					"status": {
+						"const": "mounted"
+					}
+				}
+			},
+			"then": {
+				"properties": {
+					"mountedInstance": true
+				},
+				"required": ["mountedInstance"]
+			},
+			"else": {
+				"properties": {
+					"mountedInstance": false
+				}
+			}
+		}
+	}
+}

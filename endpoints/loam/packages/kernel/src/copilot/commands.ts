@@ -655,6 +655,10 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				},
 				limits: { ...live.limits },
 				specialists: delegations.descriptorsFor(sessionScope),
+				...(() => {
+					const ps = deps.packSkills?.(sessionScope, held.turn.text);
+					return ps && ps.length > 0 ? { packSkills: ps } : {};
+				})(),
 			});
 		} catch {
 			await finish(session.id, seq, {
@@ -986,14 +990,15 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		};
 	}
 
-	/**
-	 * 4.5's list: the agent interface's commands, less every one the copilot may not reach. A mounted instance's are
-	 * listed as `labels.ts`'s `mountedTool` gives them: a `per-part` server's descriptions as its claims, a `whole`
-	 * server's as the deployer's words alone, with its schema cut to structural keywords.
-	 */
+	/** 4.5's list: agent commands (app/mounted before shell so installed tools stay within TOOLS_MAX = 128). */
 	function toolsFor(specialistCount = 0): ToolDescriptorV1[] {
+		const ordered = [...deps.agentCommands()].sort(
+			(a, b) =>
+				Number(deps.instanceOf(a.name) === undefined) -
+				Number(deps.instanceOf(b.name) === undefined)
+		);
 		return listTools(
-			deps.agentCommands(),
+			ordered,
 			(name) =>
 				deps.internal(name) ||
 				deps.humanOnly(name) ||
@@ -1172,6 +1177,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 			const sessionScope: ScopeV1 = session.scope.project
 				? { workspace: deps.workspace, project: session.scope.project }
 				: { workspace: deps.workspace };
+			const packSkills = deps.packSkills?.(sessionScope, input.text);
 			try {
 				deps.options.runner.start({
 					session,
@@ -1186,6 +1192,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 					signal: live.controller.signal,
 					limits: { ...live.limits },
 					specialists: delegations.descriptorsFor(sessionScope),
+					...(packSkills && packSkills.length > 0 ? { packSkills } : {}),
 				});
 			} catch {
 				await finish(session.id, turn.seq, {

@@ -11,6 +11,7 @@ import {
 	type DeploymentV2,
 	type DeploymentV3,
 	type DeploymentV4,
+	type DeploymentV5,
 	type DeploymentWorkspaceV2,
 	type HostKindV1,
 	type IdentityV1,
@@ -24,6 +25,8 @@ import {
 	readDeployment,
 	readManifest,
 } from '@lushly-dev/loam-manifest/validate';
+import type { ResolvedPackEffect } from './pack-check.js';
+import { resolvePackForDeployment } from './pack-resolve.js';
 import { parseManifestToml } from './toml.js';
 import { isWithin, realish } from './tree.js';
 
@@ -115,8 +118,8 @@ export interface DeploymentAnalysis {
 	/** Warnings of the packages, which fail nothing. */
 	warnings: DeploymentFinding[];
 	notices: DeploymentNotice[];
-	deployment?: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4;
-	/** Version 4's `[host] kind`, or `--host`'s, else `static` (phase 6 specification, 3.3). */
+	deployment?: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5;
+	/** Version 4/5's `[host] kind`, or `--host`'s, else `static` (phase 6 specification, 3.3). */
 	host?: HostKindV1;
 	/** The deployment's workspace, `personal` unless it names one (phase 2 specification, 4.2). */
 	workspace?: DeploymentWorkspaceV2;
@@ -125,6 +128,8 @@ export interface DeploymentAnalysis {
 	/** `site.base_path`, or `/`. */
 	basePath?: string;
 	instances: InstanceEffect[];
+	/** Resolved version 5 agent packs (phase 5 specification, 9.6). */
+	packs: ResolvedPackEffect[];
 	mounts: MountAccess[];
 	/** A desktop deployment's `stdio` instances (10.4); empty for every other kind. */
 	stdioMounts: StdioMountAccess[];
@@ -415,7 +420,7 @@ async function readCredential(
 /** The deployment file and each credential file: what must never be served or replaced. */
 export async function secretPaths(
 	config: string,
-	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4
+	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5
 ): Promise<string[]> {
 	const base = dirname(resolve(config));
 	const bearers = Object.values(deployment.apps).flatMap(({ bearer_file }) =>
@@ -423,7 +428,7 @@ export async function secretPaths(
 	);
 	// A copilot provider's key file (phase 5 specification, 4.1): a credential like a bearer's.
 	const keys =
-		deployment.deployment_version === 4
+		deployment.deployment_version === 4 || deployment.deployment_version === 5
 			? (deployment.copilot?.providers ?? []).flatMap(({ key }) =>
 					key !== undefined && 'file' in key ? [resolve(base, key.file)] : []
 				)
@@ -431,11 +436,12 @@ export async function secretPaths(
 	return Promise.all([config, ...bearers, ...keys].map(realish));
 }
 
-/** A package is served whole, so nothing secret may sit inside one. */
+/** A package or pack source directory must not hold the deployment file or any credential. */
 async function secretsServed(
 	config: string,
-	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4,
-	instances: readonly InstanceEffect[]
+	deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5,
+	instances: readonly InstanceEffect[],
+	packs: readonly ResolvedPackEffect[]
 ): Promise<DeploymentFinding[]> {
 	const secrets = await secretPaths(config, deployment);
 	const found: DeploymentFinding[] = [];
@@ -447,6 +453,17 @@ async function secretsServed(
 				key: appKey(id, '/package'),
 				message: 'This package holds the deployment file or a credential, and it is served whole.',
 				suggestion: 'Keep them outside every package; `loam app pack` writes a package of its own.',
+			});
+		}
+	}
+	for (const { id, directory } of packs) {
+		const root = await realish(directory);
+		if (secrets.some((secret) => isWithin(secret, root))) {
+			found.push({
+				code: 'DEPLOYMENT_PATH_INVALID',
+				key: `packs.${id}.path`,
+				message: 'This agent pack directory holds the deployment file or a credential.',
+				suggestion: 'Keep deployment files and credentials outside every pack directory.',
 			});
 		}
 	}
@@ -480,11 +497,13 @@ function withHost(parsed: unknown, host: HostKindV1 | undefined): DeploymentFind
 	const file = parsed as { deployment_version?: unknown; host?: unknown };
 	const version = file.deployment_version;
 	// A version this reader does not read, or a `[host]` out of shape, is the reader's to refuse.
-	if (version !== 1 && version !== 2 && version !== 3 && version !== 4) return undefined;
+	if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5)
+		return undefined;
 	if (file.host !== undefined && (typeof file.host !== 'object' || file.host === null))
 		return undefined;
 	const table = file.host as { kind?: unknown } | undefined;
-	const declared = version === 4 ? table?.kind : 'static';
+	const isHostVersion = version === 4 || version === 5;
+	const declared = isHostVersion ? table?.kind : 'static';
 	if (declared === undefined) {
 		file.host = { ...table, kind: host };
 		return undefined;
@@ -493,14 +512,12 @@ function withHost(parsed: unknown, host: HostKindV1 | undefined): DeploymentFind
 	return {
 		code: 'DEPLOYMENT_HOST_MISMATCH',
 		key: 'host.kind',
-		message:
-			file.deployment_version === 4
-				? `The deployment file names \`[host] kind = "${String(declared)}"\`, and \`--host\` names \`${host}\`.`
-				: `A file before version 4 is for a static host, and \`--host\` names \`${host}\`.`,
-		suggestion:
-			file.deployment_version === 4
-				? 'Drop `--host`, or name the same kind in both.'
-				: `Use \`deployment_version = 4\` with \`[host] kind = "${host}"\`, or drop \`--host\`.`,
+		message: isHostVersion
+			? `The deployment file names \`[host] kind = "${String(declared)}"\`, and \`--host\` names \`${host}\`.`
+			: `A file before version 4 is for a static host, and \`--host\` names \`${host}\`.`,
+		suggestion: isHostVersion
+			? 'Drop `--host`, or name the same kind in both.'
+			: `Use \`deployment_version = 4\` with \`[host] kind = "${host}"\`, or drop \`--host\`.`,
 	};
 }
 
@@ -514,6 +531,7 @@ export async function analyzeDeployment(
 		warnings: [],
 		notices: [],
 		instances: [],
+		packs: [],
 		mounts: [],
 		stdioMounts: [],
 		models: [],
@@ -650,7 +668,7 @@ export async function analyzeDeployment(
 		}
 	}
 	const models: ModelAccess[] = [];
-	if (desktop && deployment.deployment_version === 4) {
+	if (desktop && (deployment.deployment_version === 4 || deployment.deployment_version === 5)) {
 		for (const { id, kind, model, endpoint, key } of deployment.copilot?.providers ?? []) {
 			if (kind === 'test') continue;
 			models.push({
@@ -668,8 +686,39 @@ export async function analyzeDeployment(
 		}
 	}
 	instanceRefusals.push(...domainFindings(instances));
+	const refusedInstances = new Set<string>();
+	for (const inst of instances) {
+		const key = appKey(inst.id);
+		if (
+			instanceRefusals.some(
+				(finding) =>
+					finding.key === key ||
+					(/^[.:[]/.test(finding.key.slice(key.length)) && finding.key.startsWith(key))
+			)
+		) {
+			refusedInstances.add(inst.id);
+		}
+	}
+	const packs: ResolvedPackEffect[] = [];
+	if (deployment.deployment_version === 5 && deployment.packs) {
+		for (const [packId, packEntry] of Object.entries(deployment.packs)) {
+			const res = await resolvePackForDeployment(
+				packId,
+				packEntry,
+				base,
+				instances,
+				refusedInstances
+			);
+			warnings.push(...res.warnings);
+			if (!res.ok || !res.resolved) {
+				refusals.push(...res.refusals);
+			} else {
+				packs.push(res.resolved);
+			}
+		}
+	}
 	warnings.push(...instances.flatMap(projectWarnings));
-	refusals.push(...(await secretsServed(config, deployment, instances)));
+	refusals.push(...(await secretsServed(config, deployment, instances, packs)));
 	return {
 		refusals,
 		instanceRefusals,
@@ -686,6 +735,7 @@ export async function analyzeDeployment(
 		identity: read.identity,
 		basePath: read.basePath,
 		instances,
+		packs,
 		mounts,
 		stdioMounts,
 		models,
@@ -697,7 +747,7 @@ function desktopFile(parsed: unknown): boolean {
 	if (typeof parsed !== 'object' || parsed === null) return false;
 	const file = parsed as { deployment_version?: unknown; host?: unknown };
 	return (
-		file.deployment_version === 4 &&
+		(file.deployment_version === 4 || file.deployment_version === 5) &&
 		typeof file.host === 'object' &&
 		file.host !== null &&
 		(file.host as { kind?: unknown }).kind === 'desktop'

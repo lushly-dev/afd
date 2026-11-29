@@ -7,7 +7,7 @@
 import type { CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
 import type { ViewStateRegistry } from '@lushly-dev/afd-view-state';
-import type { ProjectionV4 } from '@lushly-dev/loam-manifest';
+import type { ProjectionV4, ProjectionV5 } from '@lushly-dev/loam-manifest';
 import type { DataAdapter } from '@lushly-dev/local-db';
 import type { AppCommandRowV1, CommandOwner } from '../apps-runtime.js';
 import type { KernelCallFields } from '../context-fields.js';
@@ -22,7 +22,7 @@ import type { CallOptions, CommandSummary, KernelPorts } from '../types.js';
 import type { StoreQuota } from './store.js';
 
 export interface AppsHost {
-	deployment: ProjectionV4;
+	deployment: ProjectionV4 | ProjectionV5;
 	/** Absent when the host gave none: each app is then refused, and not the kernel. */
 	ports?: KernelPorts;
 	store: DataAdapter;
@@ -35,6 +35,8 @@ export interface AppsHost {
 	isMutation(name: string): boolean;
 	/** The palette registry's commands of `instance`, which `loadApps` builds from `palette`. */
 	commandRows(instance: string): AppCommandRowV1[];
+	/** Stage-B loaded agent packs callback (phase 5 specification, 9.6). */
+	onPacks?(items: readonly import('./packs-loader.js').LoadedPackData[]): void;
 	/** A discovery changed the apps' commands: build the registries again (7.3). */
 	setCommands(commands: readonly ZodCommandDefinition[]): void;
 	/**

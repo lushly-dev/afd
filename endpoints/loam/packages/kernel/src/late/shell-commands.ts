@@ -60,6 +60,7 @@ import { personOf } from '../scope/access.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { APPS_VIEW_STATE_ID, SCOPE_VIEW_STATE_ID, type ShellState } from '../shell-state.js';
 import type { CommandSummary, KernelEnvironment, KernelOptions, ShellInfo } from '../types.js';
+import type { PackCommandRows } from './packs.js';
 
 export type { SettingRows };
 
@@ -76,7 +77,12 @@ const PICKER_HIDDEN: ReadonlySet<string> = new Set(['event-list', 'shell-open'])
 /** The kinds `palette-search { kind }` filters by (3.10). */
 const PALETTE_KINDS = ['command', 'document', 'setting'] as const;
 /** On a tie of score: a command, then a document, then a setting (documents specification, 8.2), then by name. */
-const KIND_RANK: Readonly<Record<string, number>> = { command: 0, document: 1, setting: 2 };
+const KIND_RANK: Readonly<Record<string, number>> = {
+	command: 0,
+	'pack-command': 0,
+	document: 1,
+	setting: 2,
+};
 
 export interface ShellCommandDeps {
 	viewState: ViewStateRegistry;
@@ -107,6 +113,8 @@ export interface ShellCommandDeps {
 	documentRows?: DocumentRows;
 	/** The palette's setting rows, from `late-settings`, filtered for the call at query time (phase 4 specification, 3.10). */
 	settingRows?(): SettingRows | undefined;
+	/** The palette's agent pack prompt command rows (phase 5 specification, 9.6). */
+	packCommandRows?(): PackCommandRows | undefined;
 	/** An app's title as its owner line shows it (phase 4's 6.6), which a command row names (A-P0-1). */
 	appTitle?(instance: string): string;
 	/**
@@ -416,10 +424,14 @@ export function createShellCommands(deps: ShellCommandDeps): ZodCommandDefinitio
 			if (instance !== undefined)
 				GROUPS.set(row, instance === app ? 0 : instance === owner ? 1 : 2);
 		}
+		const packRows =
+			only === undefined && (kind === undefined || kind === 'command')
+				? (deps.packCommandRows?.()?.search(query, context, limit) ?? [])
+				: [];
 		// By rank group, then score, then a command, a document and a setting on a tie (8.2), then by name, so a result is
 		// deterministic (phase 4 specification, 3.10); the editor owner's document's instance commands first of all (5.4).
 		const first = owner !== null ? deps.instanceCommands?.(owner) : undefined;
-		const items = [...commands, ...documentRows, ...settingRows]
+		const items = [...commands, ...packRows, ...documentRows, ...settingRows]
 			.sort(
 				(a, b) =>
 					Number(first?.has(b.name)) - Number(first?.has(a.name)) ||

@@ -12,6 +12,7 @@ import { appPack } from './app-pack.js';
 import type { AppCheckReport } from './check.js';
 import { type CopilotKeySetDeps, copilotKeySet, systemKeySetDeps } from './copilot-key.js';
 import { analyzeDeployment, type DeploymentFinding, writeDeployment } from './deployment.js';
+import { checkPackDirectory, type PackCheckReport } from './pack-check.js';
 import { type PluginCheckReport, pluginCheck } from './plugin-check.js';
 import { pluginPack } from './plugin-pack.js';
 
@@ -113,10 +114,8 @@ export const deploymentCheckCommand = defineCommand({
 	mutation: false,
 	expose: EXPOSE,
 	async handler({ file }) {
-		const { refusals, instanceRefusals, warnings, notices, instances } = await analyzeDeployment(
-			file,
-			{ desktop: {} }
-		);
+		const { refusals, instanceRefusals, warnings, notices, instances, packs } =
+			await analyzeDeployment(file, { desktop: {} });
 		const all = [...refusals, ...instanceRefusals];
 		if (all.length > 0) return refused(all, { warnings, notices });
 		return success(
@@ -128,10 +127,29 @@ export const deploymentCheckCommand = defineCommand({
 					...(prefix ? { prefix } : {}),
 					...(transport ? { transport } : {}),
 				})),
+				...(packs.length > 0
+					? {
+							packs: packs.map(({ id, projection, manifest }) => ({
+								id,
+								version: projection.version,
+								bundleSha256: projection.bundleSha256,
+								enabled: projection.enabled,
+								skills: manifest.skills.length,
+								commands: manifest.commands.length,
+								specialists: manifest.specialists.length,
+								candidateConnectors: manifest.candidateConnectors,
+							})),
+						}
+					: {}),
 				warnings,
 				notices,
 			},
-			{ reasoning: `${instances.length} instances would load.` }
+			{
+				reasoning:
+					packs.length > 0
+						? `${instances.length} instances and ${packs.length} packs would load.`
+						: `${instances.length} instances would load.`,
+			}
 		);
 	},
 });
@@ -161,10 +179,18 @@ export const deploymentWriteCommand = defineCommand({
 			{
 				out: written.out,
 				instances: written.projection.apps.map((app) => app.instance),
+				...(written.projection.packs && written.projection.packs.length > 0
+					? { packs: written.projection.packs.map((pack) => pack.id) }
+					: {}),
 				warnings: written.warnings,
 				notices: written.notices,
 			},
-			{ reasoning: `Wrote ${written.projection.apps.length} instances.` }
+			{
+				reasoning:
+					written.projection.packs && written.projection.packs.length > 0
+						? `Wrote ${written.projection.apps.length} instances and ${written.projection.packs.length} packs.`
+						: `Wrote ${written.projection.apps.length} instances.`,
+			}
 		);
 	},
 });
@@ -262,6 +288,40 @@ export function createCopilotKeySetCommand(deps: () => CopilotKeySetDeps = syste
 		},
 	});
 }
+
+function packDetails(report: PackCheckReport) {
+	return {
+		...(report.form ? { form: report.form } : {}),
+		...(report.id ? { id: report.id } : {}),
+		...(report.title ? { title: report.title } : {}),
+		...(report.version ? { version: report.version } : {}),
+		...(report.bundleSha256 ? { bundleSha256: report.bundleSha256 } : {}),
+		...(report.files !== undefined ? { files: report.files } : {}),
+		skills: report.skills.map(({ id, title }) => ({ id, title })),
+		commands: report.commands.map(({ id, title }) => ({ id, title })),
+		specialists: report.specialists.map(({ id, title, tools }) => ({ id, title, tools })),
+		candidateConnectors: report.candidateConnectors,
+		suggestedToml: report.suggestedToml,
+		warnings: report.warnings,
+	};
+}
+
+export const packCheckCommand = defineCommand({
+	name: 'pack-check',
+	title: 'Check an agent pack',
+	description:
+		"Validate an agent pack directory's files, bounds, skills, commands, specialists, and candidate .mcp.json connectors without running any pack code.",
+	input: z.object({ dir: z.string().optional() }),
+	mutation: false,
+	expose: EXPOSE,
+	async handler(input) {
+		const report = await checkPackDirectory(input);
+		if (!report.ok) return refused(report.refusals, packDetails(report));
+		return success(packDetails(report), {
+			reasoning: `No refusal; the pack's digest is ${report.bundleSha256}.`,
+		});
+	},
+});
 
 export const copilotKeySetCommand = createCopilotKeySetCommand();
 

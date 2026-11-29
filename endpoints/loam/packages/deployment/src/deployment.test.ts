@@ -412,8 +412,8 @@ package = "broken"
 	});
 
 	it('stops on what makes the file unreadable, leaving the output alone', async () => {
-		// Version 3 is read from phase 3, and version 4 from phase 6 (its 3.3); 5 is not.
-		const paths = await layout('deployment_version = 5\napps = {}\n');
+		// Version 3 is read from phase 3, version 4 from phase 6, and version 5 from phase 5 (agent packs); 6 is not.
+		const paths = await layout('deployment_version = 6\napps = {}\n');
 		const written = await write_(paths);
 		expect(written).toMatchObject({ ok: false });
 		expect(written.ok === false && written.refusals[0]?.code).toBe(

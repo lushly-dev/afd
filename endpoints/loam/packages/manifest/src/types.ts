@@ -8,14 +8,17 @@ import type {
 	DeploymentV2,
 	DeploymentV3,
 	DeploymentV4,
+	DeploymentV5,
 	ManifestV1,
 	ManifestV2,
 	ManifestV3,
 	ManifestV4,
+	PackManifestV1,
 	ProjectionV1,
 	ProjectionV2,
 	ProjectionV3,
 	ProjectionV4,
+	ProjectionV5,
 } from './_generated/types.js';
 import type { IdentityV1 } from './read-boot.js';
 
@@ -24,15 +27,74 @@ export type {
 	DeploymentV2,
 	DeploymentV3,
 	DeploymentV4,
+	DeploymentV5,
 	ManifestV1,
 	ManifestV2,
 	ManifestV3,
 	ManifestV4,
+	PackManifestV1,
 	ProjectionV1,
 	ProjectionV2,
 	ProjectionV3,
 	ProjectionV4,
+	ProjectionV5,
 };
+
+/** One entry of `[packs.<id>]` in a version 5 deployment file (phase 5 specification, 9.6). */
+export type PackEntryV1 = NonNullable<DeploymentV5['packs']>[string];
+
+/** One lightweight pack index row in a version 5 projection (phase 5 specification, 9.6). */
+export type ProjectionPackV5 = NonNullable<ProjectionV5['packs']>[number];
+
+/** One skill inside a stage-B `PackManifestV1` (phase 5 specification, 9.6). */
+export type PackSkillV1 = PackManifestV1['skills'][number];
+
+/** One prompt command parameter inside a stage-B `PackManifestV1` (phase 5 specification, 9.6). */
+export type PackCommandParameterV1 = NonNullable<
+	PackManifestV1['commands'][number]['parameters']
+>[number];
+
+/** One palette prompt command inside a stage-B `PackManifestV1` (phase 5 specification, 9.6). */
+export type PackCommandV1 = PackManifestV1['commands'][number];
+
+/** One pinned tool identity `{ tool, instance, app }` on a pack specialist (phase 5 specification, 9.6, T42). */
+export type PackPinnedToolV1 = PackManifestV1['specialists'][number]['tools'][number];
+
+/** One specialist inside a stage-B `PackManifestV1` (phase 5 specification, 9.6). */
+export type PackSpecialistV1 = PackManifestV1['specialists'][number];
+
+/** Strictly 4-field sanitized candidate connector from `.mcp.json` (phase 5 specification, 9.6, T42). */
+export type CandidateConnectorV1 = PackManifestV1['candidateConnectors'][number];
+
+/** Detailed agent pack shape returned by `pack-get` (phase 5 specification, 9.6). */
+export interface PackDetailV1 {
+	id: string;
+	title: string;
+	version: string;
+	description: string;
+	bundleSha256: string;
+	enabled: boolean;
+	scopeLevels: Array<'workspace' | 'project'>;
+	projects?: string[];
+	skills: Array<{ id: string; title: string; description: string }>;
+	commands: Array<{
+		id: string;
+		qualifiedId: string;
+		title: string;
+		description: string;
+		parameters?: PackCommandParameterV1[];
+	}>;
+	specialists: Array<{
+		id: string;
+		qualifiedId: string;
+		title: string;
+		description: string;
+		tools: string[];
+		budget: Required<SpecialistBudgetV1>;
+		hasInputSchema: boolean;
+	}>;
+	candidateConnectors: CandidateConnectorV1[];
+}
 
 /** Which host serves a deployment (phase 6 specification, 3.3): a file before version 4 reads as `static`. */
 export type HostKindV1 = 'static' | 'hosted' | 'desktop';
@@ -168,7 +230,8 @@ export type DeploymentRefusalCode =
 	| 'DEPLOYMENT_TRANSPORT_KEYS'
 	| 'DEPLOYMENT_URL_INVALID'
 	| 'DEPLOYMENT_VERSION_UNSUPPORTED'
-	| 'DEPLOYMENT_WORKSPACE_INVALID';
+	| 'DEPLOYMENT_WORKSPACE_INVALID'
+	| 'PACK_INVALID';
 
 /** One refusal or warning. It names the key and gives a suggestion (P5). */
 export interface Refusal<Code extends string> {
@@ -195,7 +258,7 @@ export interface DeploymentWorkspaceV2 {
 export type DeploymentRead =
 	| {
 			ok: true;
-			deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4;
+			deployment: DeploymentV1 | DeploymentV2 | DeploymentV3 | DeploymentV4 | DeploymentV5;
 			/** The file's, or `personal` for a version 1 file or one that names none. */
 			workspace: DeploymentWorkspaceV2;
 			/** Version 3's `[identity]` with its defaults, or `local` (phase 3 specification, 2.2). */
@@ -209,5 +272,5 @@ export type DeploymentRead =
 	| { ok: false; refusals: DeploymentRefusal[]; warnings: DeploymentRefusal[] };
 
 export type ProjectionRead =
-	| { ok: true; projection: ProjectionV4; warnings: DeploymentRefusal[] }
+	| { ok: true; projection: ProjectionV5; warnings: DeploymentRefusal[] }
 	| { ok: false; refusals: DeploymentRefusal[]; warnings: DeploymentRefusal[] };

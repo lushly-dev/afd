@@ -64,6 +64,8 @@ export interface BootProjectionV2 {
 	 * loads from (phase 5 specification, 3.2 and 4.1). Anything else reads as no copilot: the panel stays off.
 	 */
 	copilot?: { projection: CopilotProjectionV1; sandboxOrigin: string };
+	/** True when a version 5 projection lists agent packs for stage-B lazy loading (9.6). */
+	hasPacks?: true;
 }
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
@@ -200,16 +202,15 @@ export function readBoot(raw: unknown): BootProjectionV2 | undefined {
 	const workspace = recordOf(projection?.workspace);
 	const id = workspace?.id;
 	const version = projection?.deployment_version;
-	const identity =
-		version === 3 || version === 4
-			? bootIdentity(projection?.identity)
-			: { mode: 'local' as const };
+	const v = version === 2 || version === 3 || version === 4 || version === 5 ? version : 0;
+	const identity = v >= 3 ? bootIdentity(projection?.identity) : { mode: 'local' as const };
 	if (
 		!projection ||
-		(version !== 2 && version !== 3 && version !== 4) ||
+		v === 0 ||
 		!Array.isArray(projection.apps) ||
 		typeof id !== 'string' ||
-		!WORKSPACE_ID.test(id)
+		!WORKSPACE_ID.test(id) ||
+		(v >= 5 && id === 'packs')
 	) {
 		return undefined;
 	}
@@ -221,7 +222,7 @@ export function readBoot(raw: unknown): BootProjectionV2 | undefined {
 		seen.add(app.instance);
 		apps.push(app);
 	}
-	const copilot = version === 4 ? copilotOf(projection.copilot) : undefined;
+	const copilot = v >= 4 ? copilotOf(projection.copilot) : undefined;
 	const sandboxOrigin = projection.sandbox_origin;
 	return {
 		generation: typeof projection.generation === 'string' ? projection.generation : '',
@@ -230,6 +231,9 @@ export function readBoot(raw: unknown): BootProjectionV2 | undefined {
 		identity,
 		...(copilot && typeof sandboxOrigin === 'string' && SANDBOX_ORIGIN.test(sandboxOrigin)
 			? { copilot: { projection: copilot, sandboxOrigin } }
+			: {}),
+		...(v === 5 && Array.isArray(projection.packs) && projection.packs.length > 0
+			? { hasPacks: true as const }
 			: {}),
 	};
 }

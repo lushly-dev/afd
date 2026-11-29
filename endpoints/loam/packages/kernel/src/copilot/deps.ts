@@ -18,6 +18,7 @@ import type {
 	CopilotOptionsV1,
 	CopilotTraceV1,
 	CopilotTurnLimitsV1,
+	PackSkillContextV1,
 } from './types.js';
 
 /** What the copilot chunk needs from the kernel. */
@@ -134,6 +135,14 @@ export interface CopilotDeps {
 	resolveProject?(ref: string): string | undefined;
 	/** Look up an installed Phase 3 `AgentMemberV1` by id from `scope.agents` (9.5, T41). */
 	agentMemberOf?(id: string): AgentMemberV1 | undefined;
+	/** Live `{ instance, app }` owner of `name`, for pack specialist pin verification (9.6, T42). */
+	ownerOf?(name: string): { instance: string; app: string } | undefined;
+	/** Whether an app instance is currently `ready` (9.6, T42). Absent: ready. */
+	isAppReady?(instance: string): boolean;
+	/** Project slug for `projectId`, for pack `projects` scope checks (9.6). */
+	projectSlugOf?(projectId: string): string | undefined;
+	/** Active-scope deployer-installed pack skills for a turn (9.6, T42). */
+	packSkills?(scope: ScopeV1, text: string): PackSkillContextV1[];
 }
 
 export interface CopilotParts {

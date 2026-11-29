@@ -12,6 +12,7 @@ import {
 	copilotKeySetCommand,
 	deploymentCheckCommand,
 	deploymentWriteCommand,
+	packCheckCommand,
 	pluginCheckCommand,
 	pluginPackCommand,
 } from './commands.js';
@@ -79,6 +80,13 @@ const SUBCOMMANDS: Record<string, Subcommand> = {
 		command: pluginPackCommand,
 		usage: 'loam plugin pack [<dir>] --out <dir|name.loam-plugin>',
 		options: { out: 'out' },
+		positionals: ['dir'],
+	},
+	// Phase 5 specification, 9.6: standalone agent-pack static validation (zero code execution).
+	'pack check': {
+		command: packCheckCommand,
+		usage: 'loam pack check [<dir>]',
+		options: {},
 		positionals: ['dir'],
 	},
 	// Phase 5 specification, 4.2: at a terminal, the development path for a model's key.

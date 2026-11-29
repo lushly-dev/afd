@@ -1,0 +1,444 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://afd.dev/loam/schemas/deployment.v5.json",
+	"title": "Loam deployment file, version 5",
+	"description": "The deployer's loam.deployment.toml, read as JSON: version 4 with optional [packs.<id>] agent pack entries (phase 5 specification, 9.6), closed at every depth. Version 5 is needed only for [packs]; versions 1 to 4 stay valid. Only @lushly-dev/loam-deployment, @lushly-dev/loam-cli and @lushly-dev/loam-host read it; the browser gets projection.v5.json (lightweight pack index) and stage-B packs/<id>/pack-manifest.json without local paths, env secrets or suggestedToml.",
+	"type": "object",
+	"properties": {
+		"deployment_version": {
+			"const": 5
+		},
+		"workspace": {
+			"$ref": "#/$defs/workspace"
+		},
+		"site": {
+			"$ref": "#/$defs/site"
+		},
+		"sandbox": {
+			"$ref": "#/$defs/sandbox"
+		},
+		"identity": {
+			"$ref": "#/$defs/identity"
+		},
+		"host": {
+			"$ref": "#/$defs/host"
+		},
+		"copilot": {
+			"$ref": "#/$defs/copilot"
+		},
+		"apps": {
+			"type": "object",
+			"propertyNames": {
+				"type": "string",
+				"pattern": "^[a-z][a-z0-9]{0,31}$"
+			},
+			"additionalProperties": {
+				"$ref": "#/$defs/instance"
+			}
+		},
+		"packs": {
+			"type": "object",
+			"propertyNames": {
+				"type": "string",
+				"pattern": "^[a-z][a-z0-9-]{0,31}$"
+			},
+			"additionalProperties": {
+				"$ref": "#/$defs/pack"
+			}
+		}
+	},
+	"required": ["deployment_version", "apps"],
+	"additionalProperties": false,
+	"$defs": {
+		"workspace": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"type": "string",
+					"pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+					"not": {
+						"enum": [
+							"apps",
+							"assets",
+							"mounts",
+							"packs",
+							"sandbox",
+							"p",
+							"~",
+							"deployment.json",
+							"index.html",
+							"404.html",
+							"api",
+							"mcp",
+							".well-known"
+						]
+					}
+				},
+				"name": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				}
+			},
+			"additionalProperties": false
+		},
+		"site": {
+			"type": "object",
+			"properties": {
+				"base_path": {
+					"type": "string",
+					"pattern": "^/([A-Za-z0-9._~-]+/)*$",
+					"not": {
+						"type": "string",
+						"pattern": "(^|/)\\.{1,2}/"
+					}
+				}
+			},
+			"additionalProperties": false
+		},
+		"sandbox": {
+			"type": "object",
+			"properties": {
+				"origin": {
+					"type": "string",
+					"pattern": "^(https?://[^/?#\\s]+|loam-sandbox://localhost)$"
+				}
+			},
+			"required": ["origin"],
+			"additionalProperties": false
+		},
+		"identity": {
+			"type": "object",
+			"description": "The deployment's identity (phase 3 specification, 2.2). Each value is checked again by readDeployment, which refuses one out of shape as DEPLOYMENT_IDENTITY_INVALID.",
+			"properties": {
+				"mode": {
+					"enum": ["local", "provider"]
+				},
+				"provider": {
+					"const": "better-auth"
+				},
+				"organization": {
+					"type": "string"
+				},
+				"path": {
+					"type": "string"
+				},
+				"methods": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"additionalProperties": false
+		},
+		"host": {
+			"type": "object",
+			"description": "Which host serves the deployment (phase 6 specification, 3.3): static, the hosted server, or the desktop; and, for the desktop, whether its inbound endpoint serves (10.8).",
+			"properties": {
+				"kind": {
+					"enum": ["static", "hosted", "desktop"]
+				},
+				"inbound": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		},
+		"copilot": {
+			"type": "object",
+			"description": "The copilot's model providers (phase 5 specification, 4.1).",
+			"properties": {
+				"default": {
+					"$ref": "#/$defs/providerId"
+				},
+				"providers": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/copilotProvider"
+					}
+				}
+			},
+			"additionalProperties": false
+		},
+		"providerId": {
+			"type": "string",
+			"pattern": "^[a-z][a-z0-9-]{0,31}$"
+		},
+		"copilotProvider": {
+			"type": "object",
+			"properties": {
+				"id": {
+					"$ref": "#/$defs/providerId"
+				},
+				"kind": {
+					"enum": ["anthropic", "openai", "openai-compatible", "test"]
+				},
+				"model": {
+					"type": "string",
+					"pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$"
+				},
+				"endpoint": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 2048
+				},
+				"key": {
+					"$ref": "#/$defs/copilotKey"
+				}
+			},
+			"required": ["id", "kind", "model"],
+			"additionalProperties": false
+		},
+		"copilotKey": {
+			"oneOf": [
+				{
+					"type": "object",
+					"properties": {
+						"keychain": {
+							"$ref": "#/$defs/keychainName"
+						},
+						"account": {
+							"$ref": "#/$defs/keychainName"
+						}
+					},
+					"required": ["keychain", "account"],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"file": {
+							"type": "string",
+							"minLength": 1
+						}
+					},
+					"required": ["file"],
+					"additionalProperties": false
+				}
+			]
+		},
+		"keychainName": {
+			"type": "string",
+			"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+		},
+		"instance": {
+			"type": "object",
+			"properties": {
+				"app": {
+					"type": "string",
+					"pattern": "^[a-z][a-z0-9]{0,31}$"
+				},
+				"package": {
+					"type": "string",
+					"minLength": 1
+				},
+				"order": {
+					"type": "integer"
+				},
+				"title": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 80
+				},
+				"config": {
+					"type": "object"
+				},
+				"prefix": {
+					"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/domain"
+				},
+				"audience": {
+					"enum": ["team", "person"]
+				},
+				"transport": {
+					"enum": ["http", "stdio"]
+				},
+				"url": {
+					"type": "string",
+					"minLength": 1
+				},
+				"bearer_file": {
+					"type": "string",
+					"minLength": 1
+				},
+				"bearer_env": {
+					"type": "string",
+					"pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+				},
+				"command": {
+					"type": "array",
+					"minItems": 1,
+					"items": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"cwd": {
+					"type": "string",
+					"minLength": 1
+				},
+				"projects": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+					},
+					"uniqueItems": true
+				},
+				"space": {
+					"type": "object",
+					"additionalProperties": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"labels": {
+					"enum": ["whole", "per-part"]
+				},
+				"approvals": {
+					"enum": ["none", "shell"]
+				},
+				"views": {
+					"type": "boolean"
+				},
+				"expose": {
+					"$ref": "#/$defs/expose"
+				},
+				"commands": {
+					"type": "object",
+					"propertyNames": {
+						"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/commandName"
+					},
+					"additionalProperties": {
+						"$ref": "#/$defs/commandOverride"
+					}
+				}
+			},
+			"required": ["app", "package"],
+			"additionalProperties": false
+		},
+		"pack": {
+			"type": "object",
+			"description": "A deployer-installed agent pack directory (phase 5 specification, 9.6).",
+			"properties": {
+				"path": {
+					"type": "string",
+					"minLength": 1
+				},
+				"enabled": {
+					"type": "boolean"
+				},
+				"scope_levels": {
+					"type": "array",
+					"minItems": 1,
+					"uniqueItems": true,
+					"items": {
+						"enum": ["workspace", "project"]
+					}
+				},
+				"projects": {
+					"type": "array",
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+					}
+				},
+				"tools_allow": {
+					"type": "object",
+					"propertyNames": {
+						"type": "string",
+						"pattern": "^[a-z][a-z0-9-]{0,31}$"
+					},
+					"additionalProperties": {
+						"type": "array",
+						"uniqueItems": true,
+						"items": {
+							"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/commandName"
+						}
+					}
+				}
+			},
+			"required": ["path"],
+			"additionalProperties": false
+		},
+		"expose": {
+			"type": "object",
+			"properties": {
+				"agent": {
+					"type": "boolean"
+				},
+				"palette": {
+					"type": "boolean"
+				},
+				"mcp": {
+					"const": false
+				},
+				"cli": {
+					"const": false
+				},
+				"apps": false
+			},
+			"additionalProperties": false
+		},
+		"commandExpose": {
+			"type": "object",
+			"properties": {
+				"agent": {
+					"type": "boolean"
+				},
+				"palette": {
+					"type": "boolean"
+				},
+				"mcp": {
+					"const": false
+				},
+				"cli": {
+					"const": false
+				},
+				"apps": {
+					"type": "boolean"
+				}
+			},
+			"additionalProperties": false
+		},
+		"commandOverride": {
+			"type": "object",
+			"properties": {
+				"expose": {
+					"$ref": "#/$defs/commandExpose"
+				},
+				"effects": {
+					"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/effects"
+				},
+				"destructive": {
+					"type": "boolean"
+				},
+				"preview": {
+					"$ref": "#/$defs/preview"
+				}
+			},
+			"additionalProperties": false
+		},
+		"preview": {
+			"type": "object",
+			"properties": {
+				"command": {
+					"$ref": "https://afd.dev/spec/plugin-manifest.core.v1.json#/$defs/commandName"
+				},
+				"input": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 16,
+					"uniqueItems": true,
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+					}
+				}
+			},
+			"required": ["command", "input"],
+			"additionalProperties": false
+		}
+	}
+}
