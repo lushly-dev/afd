@@ -20,19 +20,25 @@ The proposal lists six under "For the owner to decide". Each has its own line he
   changed nothing in the list, so the twelve jobs are built in the order of the phases. He can
   still cut or reorder the later ones.
 
-- Retiring a test (2): open. Needed before phase 4.
+- Retiring a test (2): accepted by the owner on 2026-11-29 as recommended (item 1 of that
+  answer). A test may be removed, with the owner's approval each time, on either proof: the
+  replay shows that every confirmed catch of the test in the record was also failed by another
+  check on the same revision, or the test is shown unable to fail.
 
-- Who approves a narrower trigger or a move to daily (3): open. Needed before phase 4.
+- Who approves a narrower trigger or a move to daily (3): accepted by the owner on 2026-11-29
+  as recommended (item 2). The owner approves each one, on the replay's output.
 
 - What every session does that it does not do today (4): accepted by the owner on 2026-11-28,
   all three as recommended. Every session records each finding through a script, runs the proof
   for a check it adds (one more build of that check), and ends the commit that lands a fix with a
   `Found-by:` line, which the fold refuses to go without.
 
-- Whether the report may point (5): open. Either answer keeps the listing #2482 builds; a rule
-  that names checks to move would be added to it.
+- Whether the report may point (5): accepted by the owner on 2026-11-29 as recommended (item
+  3). The report stays a listing, costliest first with the quiet checks marked and what it could
+  not see, and names no check to move.
 
-- Whether to give reviewers a failing state to test them (6): open. Asked again after phase 3.
+- Whether to give reviewers a failing state to test them (6): accepted by the owner on
+  2026-11-29 as recommended (item 4): not yet. Asked again after phase 3.
 
 ## Findings
 
@@ -297,7 +303,7 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
 
 ## Phase 4. Replay and decisions
 
-- Not broken into pieces yet. Waits on the owner's decisions 2 and 3.
+- Not broken into pieces yet. The owner's decisions 2 and 3 were made on 2026-11-29.
 
 ## Phase 5. Two periods and the models
 
