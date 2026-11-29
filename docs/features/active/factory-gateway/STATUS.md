@@ -28,7 +28,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   will run on: botcore's host changes and G1's command skeleton against a fake GitHub, which need
   no GitHub App. The owner's ranking of the jobs, the six questions in
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
-- **Last verified:** 2026-11-24 (dates in this file are Pacific time): the gateway updated to
+- **Last verified:** 2026-11-28 (dates in this file are Pacific time): the gateway updated to
+  `9488cfc4` and a live `issue-create` and `issue-set` run on two test issues, in the
+  2026-11-28 entry below. 2026-11-24: the gateway updated to
   `c22624e1` by the new `install.sh`, built beside the running code, below; earlier the same
   day to `6819de18` with the `/heartbeat` route. 2026-11-23: the rate-limit replay
   through the deployed gateway, the gateway updated to `3fe08c00`, then to `36aed322` with
@@ -623,7 +625,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     `pr-merge` with `cancel` once it is on the gateway, so its direct `dequeuePullRequest` holds
     only until G1, as its manifest allows.
   - **Checked** with `uv run --frozen pytest -q` in `botcore-factory` against the fake GitHub; no
-    real queue was written to. `random` serves the change after the owner's update.
+    real queue was written to. ~~`random` serves the change after the owner's update.~~
+    Served since 2026-11-28 (`9488cfc4`).
 - 2026-11-27: issue types and parents through the gateway
   ([#2729](https://github.com/lushly-dev/afd/issues/2729), in
   [#2869](https://github.com/lushly-dev/afd/pull/2869)), by the owner's decision on
@@ -654,8 +657,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Carried from #2809's review:** the generic `STILL_QUEUED` keeps GitHub's refusal in its
     details, with a test of that branch.
   - **Checked** against the fake GitHub and a mocked App only: no real issue type or sub-issue
-    has been written. Open: the owner's update of `random` (the runbook step), then a real
-    `issue-set` on a test issue; `triage-issues`' `references/epics.md` moves to these commands
+    has been written. ~~Open: the owner's update of `random` (the runbook step), then a real
+    `issue-set` on a test issue~~ (done, in the 2026-11-28 entry below). Open:
+    `triage-issues`' `references/epics.md` moves to these commands
     when G1's process lands, in both repositories.
 - 2026-11-27: the door check finds `pr-merge`'s own writes
   ([#2848](https://github.com/lushly-dev/afd/issues/2848), in
@@ -690,7 +694,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Checked** with `uv run --frozen pytest -q` in `botcore-factory`, against the fake GitHub
     and a mocked App only. Watched failing: the new test's two cases without a key fail on
     `main`'s code.
-  - **Open:** `random` serves it after the owner's update.
+  - ~~**Open:** `random` serves it after the owner's update.~~ Served since 2026-11-28
+    (`9488cfc4`).
 - 2026-11-27: the unanswered filing's search is safe to paste
   ([#2907](https://github.com/lushly-dev/afd/issues/2907)). The suggestion put the title raw
   inside single quotes, so an apostrophe broke the command and a crafted title could run one;
@@ -708,7 +713,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   - **Checked** with `uv run --frozen pytest -q` in `botcore-factory`; the new test (a plain
     title, one with an apostrophe, a command substitution and double quotes, and one with a
     curly apostrophe) fails on `main`'s code.
-  - **Open:** `random` serves it after the owner's update.
+  - ~~**Open:** `random` serves it after the owner's update.~~ Served since 2026-11-28
+    (`9488cfc4`).
 - 2026-11-27: the door check finds the other ways to write a branch
   ([#2906](https://github.com/lushly-dev/afd/issues/2906)). `scripts/check-process.mjs` now
   refuses GraphQL `updateRefs`, `deleteRef`, `createCommitOnBranch`, `mergeBranch` and
@@ -790,7 +796,31 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   46 tests, each guard and both scripts' ordering mutation-checked. Merged in [#3094](https://github.com/lushly-dev/afd/pull/3094).
   - **Open, the host's step:** write `etc/listen` from the installed plist (the runbook's
     migration block in Update the code), then update the code; until then `install.sh` refuses
-    to run and the running gateway is unchanged.
+    to run and the running gateway is unchanged. Done on `random` on 2026-11-28, next entry.
+- 2026-11-28: `random` serves `9488cfc4` and `issue-set` wrote real issues. The first
+  `install.sh` run refused as above (no `etc/listen`) and left `c22624e1` running. The
+  migration block wrote `100.82.142.64 8787` (root's, `0644`, no access control list), and the
+  second run built beside the running code, switched and answered; the `c22624e1` release is
+  kept to go back to. `gateway-status` lists `issue-set` among the writes. `random` now serves
+  #2729 (types and parents), #2809 and #2857 (`pr-merge`'s `cancel`), #2850 and #2907; the run
+  below exercised #2729's types and parents only, since GitHub answered every call.
+  - **Checked live** on `lushly-dev/afd`, every write through the owner route:
+    - `issue-create` with an unknown type refused `TYPE_UNKNOWN` before writing, naming the
+      organization's Task, Bug, Feature and Epic.
+    - It filed [#3193](https://github.com/lushly-dev/afd/issues/3193) as a Task, and
+      [#3194](https://github.com/lushly-dev/afd/issues/3194) as a Bug under it. The same call
+      with the same `dedupe_key` again answered `created: false` with nothing new.
+    - Four `issue-set` calls on #3194, in this order by their answers: one changed its type
+      (`feature`, matched to `Feature`); one with the same values answered `changed: false`;
+      one detached its parent with `null`; and one set the parent back while clearing the type.
+      The first and third are in the same second on GitHub's timeline.
+    - It refused no type and no parent (`VALIDATION_ERROR`) and an unknown parent
+      (`PARENT_NOT_FOUND`). A cycle (#3193 under #3194) came back `GITHUB_REFUSED` with
+      GitHub's message, and #3193 stayed without a parent.
+    - GitHub's timeline shows `lushly-factory-gateway` as the actor of every type and parent
+      change. Both issues are closed as not planned.
+  - **Open:** `triage-issues`' `references/epics.md` moves to these commands when G1's process
+    lands, in both repositories.
 
 ## Follow-ups not yet issues
 
