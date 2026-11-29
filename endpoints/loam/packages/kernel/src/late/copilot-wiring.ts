@@ -30,7 +30,7 @@ import type { AccessActorV1 } from '../scope/access.js';
 import { personOf } from '../scope/access.js';
 import { canOpen } from '../scope/main-state.js';
 import { sessionActor } from '../scope/middleware.js';
-import { teamListed } from '../scope/owners.js';
+import { isOwner, teamListed } from '../scope/owners.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
 import { slugOf } from '../scope/scope-commands.js';
@@ -295,13 +295,17 @@ export const readerCard =
 		return card;
 	};
 
-/** Which pending rows a turn's end withdraws (3.5): by the session and turn stored on each, or one by id. */
+/** Which pending rows a turn or delegation's end withdraws (3.5, 9.8): by session+turn(+delegation), or one by id. */
 export const withdrawalMatch =
-	(match: { session: string; turn: number } | { id: string }) =>
+	(match: { session: string; turn: number; delegation?: string } | { id: string }) =>
 	(row: { id: string; confirmation: ConfirmationRecordV1 }): boolean =>
 		'id' in match
 			? row.id === match.id
-			: row.confirmation.session === match.session && row.confirmation.trace?.turn === match.turn;
+			: row.confirmation.session === match.session &&
+				row.confirmation.trace?.turn === match.turn &&
+				(match.delegation === undefined ||
+					(row.confirmation.trace as { delegation?: string } | undefined)?.delegation ===
+						match.delegation);
 
 /** A native or view app's `confirm_prompt` (phase 4's 7.2); a mounted tool's is refused. */
 export function confirmPromptFor(
@@ -446,6 +450,7 @@ export interface CopilotWiringRefs {
 		| {
 				refusesAgent(name: string, input: unknown): boolean;
 				copilotTurnLimits(): CopilotTurnLimitsV1;
+				copilotSessionDays?(): number;
 		  }
 		| undefined;
 	autonomy(): Pick<Autonomy, 'resolveFor'>;
@@ -706,6 +711,8 @@ export function copilotPartsOf(
 					} as CommandContext)
 			),
 		turnLimits: () => refs.settings()?.copilotTurnLimits(),
+		runRetentionDays: () => refs.settings()?.copilotSessionDays?.(),
+		knownCommand: (name) => refs.definitionOf(name) !== undefined || deps.apps().owners.has(name),
 		specialists: () => [
 			...(deps.apps().specialists?.() ?? []),
 			...(refs.packs?.().specialists() ?? []),
@@ -713,6 +720,9 @@ export function copilotPartsOf(
 		canOpenApp: (instance, project) =>
 			canOpen(deps.apps(), deps.scope, instance, project) === undefined,
 		resolveProject: (ref) => deps.scope.project(ref)?.id,
+		isProjectActive: (id) => deps.scope.projects.get(id)?.status === 'active',
+		provider: deps.identity?.mode === 'provider',
+		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
 		agentMemberOf: (id) => deps.scope.agents?.get(id),
 		ownerOf: (name) => {
 			const owner = deps.apps().owners.get(name);

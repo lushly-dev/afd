@@ -8,23 +8,35 @@
 import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { AppSpecialistRuntimeV1 } from '../apps-runtime.js';
 import type { AgentMemberV1, ScopeV1 } from '../scope/records.js';
+import { recordStartOrCleanup } from './copilot-aux.js';
 import {
 	AGENT_MEMBER_ID,
+	admitAgentMemberWith,
+	checkAgentLiveWith,
+	checkResumeAccessWith,
 	computeDelegationBudget,
 	DELEGATION_BUDGET_DEFAULTS,
 	DELEGATION_INPUT_MAX_BYTES,
 	DELEGATION_OUTPUT_MAX,
+	descriptorsForWith,
+	findSpecialistWith,
 	frameDelegationOutput,
+	isPinnedToolLiveWith,
 	REVOCATION_MUTATORS,
 	randomHex16,
 	SPECIALISTS_MAX,
 	sanitizeDelegationOutput,
+	stopOneDelegationForRunStop,
+	stopTurnDelegationsForRunStopWith,
 	upsertTurnDelegationSummary,
+	validateSpecialistInput as validateSpecialistInputWith,
 } from './delegation-helpers.js';
 import type { CopilotDeps } from './deps.js';
 import type { DecisionV1 } from './enforce.js';
 import { forRuntime, listTools } from './labels.js';
 import { CHROME_ONLY, type createConfirmationTracker } from './pending.js';
+import { buildDelegationRun, RUN_TABLE, type SettleRunOutcome } from './runs.js';
+import type { RunSanitizeOptions } from './runs-sanitize.js';
 import { COPILOT_DELEGATION_TABLE, type Taint } from './taint.js';
 import type {
 	CopilotCallV1,
@@ -35,7 +47,6 @@ import type {
 	CopilotTurnLimitsV1,
 	CopilotTurnV1,
 	DelegationBudgetV1,
-	SpecialistDescriptorV1,
 	ToolDescriptorV1,
 } from './types.js';
 
@@ -73,6 +84,10 @@ export interface ActiveDelegation {
 	revoked: boolean;
 	settled: boolean;
 	isWaiting: boolean;
+	/** Set synchronously when `run-stop` stops this delegation directly so settle skips duplicate `run-settle`. */
+	stoppedByRunStop?: boolean;
+	/** Parent turn's durable `RunV1.id` when launched inside a `copilot-turn` run (9.8). */
+	parentRun?: string;
 	settlingPromise?: Promise<DelegationSettleResult>;
 	startedMs: number;
 	priorElapsedMs: number;
@@ -99,14 +114,20 @@ export interface WaitingDelegation {
 	elapsedMs: number;
 	pending: Map<string, number>;
 	directTurn: boolean;
+	/** Parent turn's durable `RunV1.id` when launched inside a `copilot-turn` run (9.8). */
+	parentRun?: string;
 	/** Set synchronously when revoked or stopped so an in-flight `'waiting'` write never overwrites `'stopped'`. */
 	stopped?: boolean;
+	/** In-flight `'waiting'` settle promise awaited by `run-stop` before finalizing backing rows. */
+	settling?: Promise<unknown>;
 }
 
 /** Turn-level hooks passed into the delegation manager by `commands.ts`. */
 export interface TurnDelegationHandle {
 	readonly session: CopilotSessionV1;
 	readonly turn: CopilotTurnV1;
+	/** Durable `RunV1.id` of the parent `copilot-turn` run, undefined for direct `copilot-delegate` turns (9.8). */
+	readonly runId?: string;
 	readonly limits: CopilotTurnLimitsV1;
 	readonly spent: {
 		calls: number;
@@ -142,6 +163,24 @@ export interface DelegationManagerDeps {
 		seq: number,
 		stopReason: 'sponsor-access-lost' | 'agent-suspended'
 	): Promise<void>;
+	/** Durable run lifecycle hook (`run-settle`, phase 5 specification, 9.8). */
+	onRunEvent?(
+		event: 'started' | 'updated' | 'stopped',
+		record: CopilotDelegationV1,
+		parentRun: string | undefined
+	): Promise<SettleRunOutcome | undefined>;
+	/** Active run cap admission reservation (`RUN_CAP = 2,000`, 9.8). */
+	reserveRunSlot?(): Promise<(() => void) | undefined>;
+	activeCapFailure?(): CommandResult<never>;
+	/** Track in-flight run startup so `run-stop` awaits initial batch + `run-settle (started)` (9.8). */
+	beginRunStartup?(
+		runId: string,
+		parent?: { parentRun?: string; session: string; turn: number }
+	): { end(): void };
+	hasPendingRunStop?(runId?: string, parentRunId?: string): boolean;
+	isRunStopAuthorized?(runId?: string, parentRunId?: string): boolean;
+	waitRunStop?(runId?: string, parentRunId?: string): Promise<void>;
+	sanitizeOpts?: RunSanitizeOptions;
 }
 
 const traceKey = (trace: CopilotTraceV1) =>
@@ -161,74 +200,14 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		waitingBySession.set(sessionId, list);
 	};
 
-	function isSpecialistVisibleInScope(specialist: AppSpecialistRuntimeV1, scope: ScopeV1): boolean {
-		if (!specialist.pack) {
-			return deps.canOpenApp?.(specialist.instance, scope.project) !== false;
-		}
-		if (!specialist.pack.enabled) return false;
-		if (scope.project !== undefined) {
-			if (!specialist.pack.scopeLevels.includes('project')) return false;
-			if (specialist.pack.projects !== undefined) {
-				const slug = deps.projectSlugOf?.(scope.project);
-				return (
-					specialist.pack.projects.includes(scope.project) ||
-					(slug !== undefined && specialist.pack.projects.includes(slug))
-				);
-			}
-			return true;
-		}
-		return specialist.pack.scopeLevels.includes('workspace');
-	}
+	const isPinnedToolLive = (specialist: AppSpecialistRuntimeV1, name: string, scope: ScopeV1) =>
+		isPinnedToolLiveWith(deps, specialist, name, scope);
 
-	/** Verify live tool ownership, readiness, and scope pin for a specialist tool (9.5, 9.6, T42). */
-	function isPinnedToolLive(
-		specialist: AppSpecialistRuntimeV1,
-		name: string,
-		scope: ScopeV1
-	): boolean {
-		if (!specialist.pack) {
-			return deps.instanceOf(name) === specialist.instance;
-		}
-		const pin = specialist.pack.pinnedTools.find((entry) => entry.tool === name);
-		if (!pin) return false;
-		const owner = deps.ownerOf?.(name);
-		if (!owner || owner.instance !== pin.instance || owner.app !== pin.app) return false;
-		if (deps.isAppReady?.(pin.instance) === false) return false;
-		if (deps.canOpenApp?.(pin.instance, scope.project) === false) return false;
-		return true;
-	}
+	const descriptorsFor = (scope: ScopeV1, maxCount = SPECIALISTS_MAX) =>
+		descriptorsForWith(deps, scope, maxCount);
 
-	/** All eligible app and pack specialists for `scope`, app before pack, sorted deterministically and capped at 24. */
-	function eligibleAppSpecialists(scope: ScopeV1): AppSpecialistRuntimeV1[] {
-		const raw = deps.specialists?.() ?? [];
-		const open = raw.filter((specialist) => isSpecialistVisibleInScope(specialist, scope));
-		open.sort(
-			(a, b) =>
-				Number(Boolean(a.pack)) - Number(Boolean(b.pack)) ||
-				(a.qualifiedId < b.qualifiedId ? -1 : a.qualifiedId > b.qualifiedId ? 1 : 0)
-		);
-		return open.slice(0, SPECIALISTS_MAX);
-	}
-
-	function descriptorsFor(scope: ScopeV1, maxCount = SPECIALISTS_MAX): SpecialistDescriptorV1[] {
-		return eligibleAppSpecialists(scope)
-			.slice(0, Math.min(maxCount, SPECIALISTS_MAX))
-			.map((specialist) => ({
-				qualifiedId: specialist.qualifiedId,
-				title: specialist.title,
-				description: specialist.description,
-				...(specialist.inputSchema !== undefined ? { inputSchema: specialist.inputSchema } : {}),
-				budget: { ...specialist.budget },
-			}));
-	}
-
-	function findSpecialist(qualifiedId: string, scope: ScopeV1): AppSpecialistRuntimeV1 | undefined {
-		const raw = deps.specialists?.() ?? [];
-		const found = raw.find((item) => item.qualifiedId === qualifiedId);
-		if (!found) return undefined;
-		if (!isSpecialistVisibleInScope(found, scope)) return undefined;
-		return found;
-	}
+	const findSpecialist = (qualifiedId: string, scope: ScopeV1) =>
+		findSpecialistWith(deps, qualifiedId, scope);
 
 	function specialistToolsFor(
 		specialist: AppSpecialistRuntimeV1,
@@ -250,132 +229,19 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		);
 	}
 
-	function validateSpecialistInput(
-		specialist: AppSpecialistRuntimeV1,
-		rawInput: unknown
-	): { ok: true; value: Record<string, unknown> } | { ok: false; error: CommandResult<never> } {
-		const value = rawInput === undefined ? {} : rawInput;
-		if (specialist.validateInput) {
-			const checked = specialist.validateInput(value);
-			if (!checked.ok) {
-				return {
-					ok: false,
-					error: fail(
-						'VALIDATION_ERROR',
-						`Input for specialist '${specialist.qualifiedId}' failed validation: ${checked.message}`,
-						'Pass an input object matching the specialist input_schema'
-					),
-				};
-			}
-			return { ok: true, value: checked.value };
-		}
-		const proto =
-			value !== null && typeof value === 'object' && !Array.isArray(value)
-				? Object.getPrototypeOf(value)
-				: undefined;
-		if (proto !== Object.prototype && proto !== null) {
-			return {
-				ok: false,
-				error: fail(
-					'VALIDATION_ERROR',
-					`Input for specialist '${specialist.qualifiedId}' must be an object`,
-					'Pass { "prompt": "..." }'
-				),
-			};
-		}
-		const rec = value as Record<string, unknown>;
-		const keys = Object.keys(rec);
-		const prompt = rec.prompt;
-		if (
-			keys.length !== 1 ||
-			keys[0] !== 'prompt' ||
-			typeof prompt !== 'string' ||
-			prompt.trim().length === 0
-		) {
-			return {
-				ok: false,
-				error: fail(
-					'VALIDATION_ERROR',
-					`Input for untyped specialist '${specialist.qualifiedId}' must be { "prompt": "<non-empty string>" } with no extra keys`,
-					'Pass { "prompt": "..." }'
-				),
-			};
-		}
-		const normalized = { prompt };
-		const encoded = new TextEncoder().encode(JSON.stringify(normalized));
-		if (encoded.length > DELEGATION_INPUT_MAX_BYTES) {
-			return {
-				ok: false,
-				error: fail(
-					'VALIDATION_ERROR',
-					`Input for specialist '${specialist.qualifiedId}' exceeds ${DELEGATION_INPUT_MAX_BYTES} bytes`,
-					'Shorten the delegated prompt or input'
-				),
-			};
-		}
-		return { ok: true, value: normalized };
-	}
+	const validateSpecialistInput = (specialist: AppSpecialistRuntimeV1, rawInput: unknown) =>
+		validateSpecialistInputWith(specialist, rawInput, fail);
 
-	/** Validate Phase 3 agent-member admission rules (9.5, T41, #2772). */
-	function admitAgentMember(
-		agentMemberId: string,
-		person: string,
-		scope: ScopeV1
-	): { ok: true; agent: AgentMemberV1 } | { ok: false; error: CommandResult<never> } {
-		if (!AGENT_MEMBER_ID.test(agentMemberId)) {
-			return {
-				ok: false,
-				error: fail(
-					'AGENT_SPONSOR_MISMATCH',
-					'The agent member is not active or not sponsored by you',
-					'List active agent members you sponsor with agent-member-list'
-				),
-			};
-		}
-		const agent = deps.agentMemberOf?.(agentMemberId);
-		if (agent?.status !== 'active' || agent.sponsor !== person) {
-			return {
-				ok: false,
-				error: fail(
-					'AGENT_SPONSOR_MISMATCH',
-					'The agent member is not active or not sponsored by you',
-					'List active agent members you sponsor with agent-member-list'
-				),
-			};
-		}
-		const actor = { kind: 'agent' as const, id: agent.id, onBehalfOf: agent.sponsor };
-		if (deps.allows?.(actor, scope) === false) {
-			return { ok: false, error: deps.kit.projectNotFound() };
-		}
-		return { ok: true, agent };
-	}
+	const admitAgentMember = (agentMemberId: string, person: string, scope: ScopeV1) =>
+		admitAgentMemberWith(deps, fail, agentMemberId, person, scope);
 
-	function checkAgentLive(
+	const checkAgentLive = (
 		agentMember: string | undefined,
 		sponsor: string | undefined,
 		scope: ScopeV1
-	): 'agent-suspended' | 'sponsor-access-lost' | undefined {
-		if (!agentMember || !sponsor) return undefined;
-		const agent = deps.agentMemberOf?.(agentMember);
-		if (agent?.status !== 'active' || agent.sponsor !== sponsor) return 'agent-suspended';
-		const actor = { kind: 'agent' as const, id: agent.id, onBehalfOf: agent.sponsor };
-		if (deps.allows?.(actor, scope) === false) return 'sponsor-access-lost';
-		return undefined;
-	}
+	) => checkAgentLiveWith(deps, agentMember, sponsor, scope);
 
-	function checkResumeAccess(
-		record: CopilotDelegationV1
-	): 'agent-suspended' | 'sponsor-access-lost' | 'session-changed' | undefined {
-		if (deps.person() !== record.person) return 'session-changed';
-		if (record.agentMember && record.sponsor) {
-			const agentReason = checkAgentLive(record.agentMember, record.sponsor, record.scope);
-			if (agentReason) return agentReason;
-		}
-		if (deps.allows?.({ kind: 'human' as const, id: record.person }, record.scope) === false) {
-			return 'sponsor-access-lost';
-		}
-		return undefined;
-	}
+	const checkResumeAccess = (record: CopilotDelegationV1) => checkResumeAccessWith(deps, record);
 
 	async function withdrawPending(
 		session: CopilotSessionV1,
@@ -432,6 +298,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					elapsedMs,
 					pending: new Map(active.pending),
 					directTurn: extra.directTurn === true,
+					...(active.parentRun !== undefined ? { parentRun: active.parentRun } : {}),
 				}
 			: undefined;
 		if (waitingEntry) addWaiting(active.record.session, waitingEntry);
@@ -475,6 +342,9 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				}
 				waitingEntry.record.taint = [...persisted.taint];
 				waitingEntry.record.tainted = persisted.tainted;
+				if (!active.stoppedByRunStop) {
+					await ctx.onRunEvent?.('updated', structuredClone(active.record), active.parentRun);
+				}
 				upsertTurnDelegationSummary(active.turnHandle.turn, active.record);
 				const waitingMessage = JSON.stringify({
 					success: false,
@@ -507,6 +377,14 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					for (const id of active.pending.keys()) active.turnHandle.pending.delete(id);
 				}
 				active.pending.clear();
+			}
+
+			if (!active.stoppedByRunStop) {
+				await ctx.onRunEvent?.(
+					finalState === 'stopped' ? 'stopped' : 'updated',
+					structuredClone(active.record),
+					active.parentRun
+				);
 			}
 
 			const framed =
@@ -555,6 +433,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			startRun = resolve;
 		});
 		active.settlingPromise = ready.then(run);
+		if (waitingEntry) waitingEntry.settling = active.settlingPromise;
 
 		const abortReason = extra.parentLimitExceeded
 			? 'PARENT_LIMIT_EXCEEDED'
@@ -993,6 +872,8 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		options: {
 			context?: CommandContext;
 			directTurn?: boolean;
+			slotReserved?: boolean;
+			onSlotCommitted?: () => void;
 			onSettled?: ActiveDelegation['onSettled'];
 		} = {}
 	): Promise<
@@ -1002,7 +883,12 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				record: CopilotDelegationV1;
 				validatedInput: Record<string, unknown>;
 		  }
-		| { ok: false; error: CommandResult<never> }
+		| {
+				ok: false;
+				error: CommandResult<never>;
+				stoppedByRunStop?: boolean;
+				record?: CopilotDelegationV1;
+		  }
 	> {
 		const { session, limits } = turnHandle;
 		if (turnHandle.revoked) {
@@ -1093,6 +979,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		startingBySession.add(session.id);
 		turnHandle.delegationsStarted += 1;
 		let committed = false;
+		let publishedActive: ActiveDelegation | undefined;
 		const postAwaitFailure = (): CommandResult<never> | undefined => {
 			if (turnHandle.revoked || deps.person() !== session.person) {
 				return fail(
@@ -1114,10 +1001,40 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			}
 			return undefined;
 		};
+		let releaseSlot: (() => void) | undefined;
+		let startup: { end(): void } | undefined;
 		try {
+			if (!options.slotReserved && ctx.reserveRunSlot) {
+				releaseSlot = await ctx.reserveRunSlot();
+				if (!releaseSlot) {
+					return {
+						ok: false,
+						error:
+							ctx.activeCapFailure?.() ??
+							fail(
+								'QUOTA_EXCEEDED',
+								'Workspace reached the active run limit',
+								'Stop an active run with run-stop or wait for a run to finish',
+								true
+							),
+					};
+				}
+			}
 			const inheritedTaint = await taint.sourcesOf(session.id);
+			const parentRun = options.directTurn ? undefined : turnHandle.runId;
 			const preWriteFail = postAwaitFailure();
-			if (preWriteFail) return { ok: false, error: preWriteFail };
+			if (preWriteFail || ctx.isRunStopAuthorized?.(undefined, parentRun)) {
+				return {
+					ok: false,
+					error:
+						preWriteFail ??
+						fail(
+							'COPILOT_PORT_REFUSED',
+							'The turn ended before delegation could start',
+							'Start a new turn to try again'
+						),
+				};
+			}
 
 			const id = `dlg_${randomHex16(options.context)}`;
 			const runId = `run_${randomHex16(options.context)}`;
@@ -1142,22 +1059,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			};
 
 			const tools = specialistToolsFor(specialist, targetScope);
-			await taint.writeDelegation(session.id, structuredClone(record));
-			const postWriteFail = postAwaitFailure();
-			if (postWriteFail) {
-				const reason = agent ? checkAgentLive(agent.id, agent.sponsor, targetScope) : undefined;
-				const stopReason: CopilotDelegationV1['stopReason'] =
-					reason ?? (deps.person() !== session.person ? 'session-changed' : 'parent-stopped');
-				await taint.writeDelegation(session.id, {
-					...record,
-					state: 'stopped',
-					stopReason,
-					finishedAt: deps.now(),
-				});
-				return { ok: false, error: postWriteFail };
-			}
-			upsertTurnDelegationSummary(turnHandle.turn, record);
-
+			const initialRun = buildDelegationRun(record, parentRun, now, undefined, ctx.sanitizeOpts);
 			const active: ActiveDelegation = {
 				record,
 				specialist,
@@ -1168,20 +1070,95 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				revoked: false,
 				settled: false,
 				isWaiting: false,
+				...(parentRun !== undefined ? { parentRun } : {}),
 				startedMs: now,
 				priorElapsedMs: 0,
 				pending: new Map(),
 				turnHandle,
 				...(options.onSettled ? { onSettled: options.onSettled } : {}),
 			};
+			// Track startup & register cancellable handle BEFORE publishing the run row so `run-stop` awaits
+			// the initial batch + `run-settle (started)` and cancels both child run and delegation row cleanly.
+			startup = ctx.beginRunStartup?.(runId, {
+				...(parentRun !== undefined ? { parentRun } : {}),
+				session: session.id,
+				turn: turnHandle.turn.seq,
+			});
+			publishedActive = active;
 			activeBySession.set(session.id, active);
 			activeById.set(record.id, active);
+
+			await taint.writeDelegation(session.id, structuredClone(record), {
+				table: RUN_TABLE,
+				id: initialRun.id,
+				row: initialRun as unknown as Record<string, unknown>,
+			});
+			releaseSlot?.();
+			options.onSlotCommitted?.();
+			const startedOutcome = await recordStartOrCleanup({
+				recordStarted: () =>
+					ctx.onRunEvent?.('started', structuredClone(record), parentRun) ??
+					Promise.resolve(undefined),
+				store: deps.store,
+				backingTable: COPILOT_DELEGATION_TABLE,
+				backingId: record.id,
+				runTable: RUN_TABLE,
+				runId,
+				now: deps.now,
+			});
+			if (startedOutcome && !startedOutcome.ok) return { ok: false, error: startedOutcome.error };
+			startup?.end();
+			if (ctx.hasPendingRunStop?.(runId, parentRun)) await ctx.waitRunStop?.(runId, parentRun);
+			if (active.stoppedByRunStop || active.revoked || startedOutcome?.stopped) {
+				const stoppedRecord: CopilotDelegationV1 = {
+					...active.record,
+					state: 'stopped',
+					stopReason: active.record.stopReason ?? 'user-stopped',
+					finishedAt: active.record.finishedAt ?? deps.now(),
+				};
+				return {
+					ok: false,
+					stoppedByRunStop: true,
+					record: stoppedRecord,
+					error: fail(
+						'COPILOT_PORT_REFUSED',
+						'The delegation was stopped before starting',
+						'Start a new delegation if needed'
+					),
+				};
+			}
+			const postWriteFail = postAwaitFailure();
+			if (postWriteFail) {
+				const reason = agent ? checkAgentLive(agent.id, agent.sponsor, targetScope) : undefined;
+				const stopReason: CopilotDelegationV1['stopReason'] =
+					reason ?? (deps.person() !== session.person ? 'session-changed' : 'parent-stopped');
+				const stoppedRecord: CopilotDelegationV1 = {
+					...record,
+					state: 'stopped',
+					stopReason,
+					finishedAt: deps.now(),
+				};
+				await taint.writeDelegation(session.id, stoppedRecord);
+				await ctx.onRunEvent?.('stopped', stoppedRecord, parentRun);
+				return { ok: false, error: postWriteFail };
+			}
+			upsertTurnDelegationSummary(turnHandle.turn, record);
 			committed = true;
 			const capability = buildCapability(active, { directTurn: options.directTurn });
 			return { ok: true, capability, record, validatedInput: checkedInput.value };
 		} finally {
+			startup?.end();
+			releaseSlot?.();
 			startingBySession.delete(session.id);
-			if (!committed) turnHandle.delegationsStarted -= 1;
+			if (!committed) {
+				if (publishedActive) {
+					if (activeBySession.get(session.id) === publishedActive) {
+						activeBySession.delete(session.id);
+					}
+					activeById.delete(publishedActive.record.id);
+				}
+				turnHandle.delegationsStarted -= 1;
+			}
 		}
 	}
 
@@ -1215,6 +1192,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 				finishedAt: deps.now(),
 			};
 			await taint.writeDelegation(sessionId, stopped);
+			await ctx.onRunEvent?.('stopped', stopped, held.parentRun);
 			upsertTurnDelegationSummary(turnHandle.turn, stopped);
 			return { status: 'revoked', record: stopped };
 		}
@@ -1233,6 +1211,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 			revoked: false,
 			settled: false,
 			isWaiting: false,
+			...(held.parentRun !== undefined ? { parentRun: held.parentRun } : {}),
 			startedMs: deps.now(),
 			priorElapsedMs: held.elapsedMs,
 			pending: new Map(),
@@ -1241,6 +1220,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		};
 		activeBySession.set(sessionId, active);
 		activeById.set(record.id, active);
+		await ctx.onRunEvent?.('updated', structuredClone(record), held.parentRun);
 		const capability = buildCapability(active, { directTurn: held.directTurn });
 		return { status: 'resumed', capability, waiting: held };
 	}
@@ -1273,6 +1253,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 					finishedAt: deps.now(),
 				};
 				await taint.writeDelegation(sessionId, stopped);
+				await ctx.onRunEvent?.('stopped', stopped, held.parentRun);
 				if (turn) upsertTurnDelegationSummary(turn, stopped);
 				for (const id of held.pending.keys()) collected.add(id);
 				if (shouldWithdraw && held.pending.size > 0) {
@@ -1336,6 +1317,7 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 						finishedAt: deps.now(),
 					};
 					await taint.writeDelegation(sessionId, stopped);
+					await ctx.onRunEvent?.('stopped', stopped, held.parentRun);
 					// Settle/remove any waiting direct-delegation turn BEFORE withdrawing confirmations so
 					// `observe('withdrawn')` cannot trigger `resume()` and spawn an `agent:copilot` chat turn!
 					const settledDirect = await ctx.onWaitingDelegationRevoked?.(sessionId, stopped);
@@ -1409,6 +1391,16 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		}
 	}
 
+	const stopMaps = { activeBySession, activeById, waitingBySession };
+	const stopOneForRunStop = (
+		delegationId: string | undefined,
+		sessionId: string,
+		seq: number,
+		now: number
+	) => stopOneDelegationForRunStop(stopMaps, delegationId, sessionId, seq, now);
+	const stopTurnDelegationsForRunStop = (sessionId: string, seq: number, now: number) =>
+		stopTurnDelegationsForRunStopWith(stopMaps, sessionId, seq, now);
+
 	return {
 		descriptorsFor,
 		findSpecialist,
@@ -1417,6 +1409,8 @@ export function createDelegationManager(ctx: DelegationManagerDeps) {
 		beginDelegation,
 		resumeWaitingDelegation,
 		stopSessionDelegations,
+		stopOneForRunStop,
+		stopTurnDelegationsForRunStop,
 		stopAll,
 		onCommitted,
 		onDelegationTainted,

@@ -4,17 +4,31 @@
  * so `commands.ts` stays well under the file-size ceiling. Lives in the `late-copilot` chunk.
  */
 
-import type { CommandResult } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
+import type { ScopeV1 } from '../scope/records.js';
+import type { DirectTurnOps } from './delegate-command.js';
+import {
+	stoppedDelegationContinuation,
+	upsertTurnDelegationSummary,
+} from './delegation-helpers.js';
+import type { DelegationManager, TurnDelegationHandle } from './delegations.js';
 import type { CopilotDeps } from './deps.js';
-import type { Enforcement } from './enforce.js';
+import { type Enforcement, SUGGESTION_ID, SUGGESTION_TABLE, type SuggestionV1 } from './enforce.js';
 import type { ApprovalHealthV1, Health } from './health.js';
-import { SUGGESTIONS } from './pending.js';
+import { listTools } from './labels.js';
+import { CHROME_ONLY, SUGGESTIONS } from './pending.js';
+import { buildTurnRun, type RunManager, type SettleRunOutcome } from './runs.js';
 import type {
 	CopilotAgentCapabilityV1,
+	CopilotConfirmationCardV1,
+	CopilotDelegationV1,
 	CopilotProviderV1,
 	CopilotSessionV1,
+	CopilotSuggestionCardV1,
+	CopilotTurnLimitsV1,
 	CopilotTurnV1,
+	ToolDescriptorV1,
 } from './types.js';
 
 /** Wrap an agent capability so a direct delegation run can only journal port refusals, never dispatch parent commands (9.5). */
@@ -57,6 +71,630 @@ export const historyOf = (turns: readonly CopilotTurnV1[]) =>
 		...(earlier.reply ? [{ role: 'assistant' as const, text: earlier.reply }] : []),
 	]);
 
+export const newCopilotSessionId = (context: CommandContext): string => {
+	const hex = () =>
+		Math.floor((context.random?.next() ?? Math.random()) * 0x100000000)
+			.toString(16)
+			.padStart(8, '0');
+	return `cps_${hex()}${hex()}`;
+};
+
+export const copilotScopeOf = (context: CommandContext): { project?: string } => {
+	const project = (context as { scope?: ScopeV1 }).scope?.project;
+	return project ? { project } : {};
+};
+
+/** 4.5's list: agent commands (app/mounted before shell so installed tools stay within TOOLS_MAX = 128). */
+export function buildCopilotTools(
+	deps: CopilotDeps,
+	toolsMax: number,
+	specialistCount = 0
+): ToolDescriptorV1[] {
+	const ordered = [...deps.agentCommands()].sort(
+		(a, b) =>
+			Number(deps.instanceOf(a.name) === undefined) - Number(deps.instanceOf(b.name) === undefined)
+	);
+	return listTools(
+		ordered,
+		(name) =>
+			deps.internal(name) ||
+			deps.humanOnly(name) ||
+			name.startsWith('auth-') ||
+			name.startsWith('confirmation-') ||
+			(!deps.provider &&
+				(name === 'member-list' || name === 'agent-member-list' || name === 'agent-member-get')) ||
+			CHROME_ONLY.includes(name),
+		(name) => (deps.isMounted(name) ? (deps.mountOf?.(name) ?? null) : undefined),
+		Math.max(1, toolsMax - 1 - specialistCount)
+	);
+}
+
+/** Live turn counters captured when `run-stop` cancels a running or waiting turn (9.8). */
+export interface StoppedTurnSnapshot {
+	calls: CopilotTurnV1['calls'];
+	usage: CopilotTurnV1['usage'];
+	spent: {
+		calls: number;
+		rounds: number;
+		elapsedMs: number;
+		usage: { inputTokens: number; outputTokens: number };
+	};
+	waitSettling?: Promise<unknown>;
+}
+
+/** Synchronously cancel a live/waiting turn in memory for `run-stop` without side-band `run-settle` (9.8). */
+export function cancelTurnMapsForRunStop<
+	R extends {
+		turn: CopilotTurnV1;
+		controller: AbortController;
+		revoked: boolean;
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		};
+		startedAt: number;
+		stoppedByRunStop?: boolean;
+		directDelegation?: boolean;
+		timer?: ReturnType<typeof setTimeout>;
+		readLiveUsage?(): {
+			rounds: number;
+			usage: { inputTokens: number; outputTokens: number };
+			unitOutput: number;
+		};
+		resolve(turn: CopilotTurnV1): void;
+	},
+	W extends {
+		turn: CopilotTurnV1;
+		pending: Map<string, number>;
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		};
+		settling?: Promise<unknown>;
+		stoppedByRunStop?: boolean;
+		directDelegation?: boolean;
+		timer?: ReturnType<typeof setTimeout>;
+	},
+>(params: {
+	running: Map<string, R>;
+	waiting: Map<string, W>;
+	sessionId: string;
+	seq: number;
+	now: number;
+	onlyDirect?: boolean;
+	endUnits(sessionId: string, seq: number): void;
+}): StoppedTurnSnapshot | undefined {
+	const { running, waiting, sessionId, seq, now, onlyDirect, endUnits } = params;
+	let snapshot: StoppedTurnSnapshot | undefined;
+	const live = running.get(sessionId);
+	if (live && live.turn.seq === seq && (!onlyDirect || live.directDelegation)) {
+		const liveUsage = live.readLiveUsage?.();
+		const rounds = Math.max(live.spent.rounds, liveUsage?.rounds ?? 0);
+		const usage = {
+			inputTokens: Math.max(live.turn.usage.inputTokens, liveUsage?.usage.inputTokens ?? 0),
+			outputTokens: Math.max(live.turn.usage.outputTokens, liveUsage?.usage.outputTokens ?? 0),
+		};
+		live.stoppedByRunStop = true;
+		live.revoked = true;
+		running.delete(sessionId);
+		endUnits(sessionId, seq);
+		if (live.timer) clearTimeout(live.timer);
+		const elapsedMs = live.spent.elapsedMs + Math.max(0, now - live.startedAt);
+		snapshot = {
+			calls: structuredClone(live.turn.calls),
+			usage: structuredClone(usage),
+			spent: {
+				calls: live.spent.calls,
+				rounds,
+				elapsedMs,
+				usage: structuredClone(usage),
+			},
+		};
+		live.controller.abort();
+		live.resolve({ ...live.turn, usage, state: 'stopped', stoppedBy: 'person' });
+	}
+	const held = waiting.get(sessionId);
+	if (held && held.turn.seq === seq && (!onlyDirect || held.directDelegation)) {
+		held.stoppedByRunStop = true;
+		waiting.delete(sessionId);
+		if (held.timer) clearTimeout(held.timer);
+		snapshot ??= {
+			calls: structuredClone(held.turn.calls),
+			usage: structuredClone(held.turn.usage),
+			spent: structuredClone(held.spent),
+			...(held.settling ? { waitSettling: held.settling } : {}),
+		};
+	}
+	return snapshot;
+}
+
+/** Build the `stopTurnForRunStop` and `stopDelegationForRunStop` callbacks for `createRunManager` (9.8). */
+export function buildRunStopCallbacks<
+	R extends {
+		turn: CopilotTurnV1;
+		controller: AbortController;
+		revoked: boolean;
+		pending: Map<string, number>;
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		};
+		startedAt: number;
+		stoppedByRunStop?: boolean;
+		directDelegation?: boolean;
+		timer?: ReturnType<typeof setTimeout>;
+		readLiveUsage?(): {
+			rounds: number;
+			usage: { inputTokens: number; outputTokens: number };
+			unitOutput: number;
+		};
+		resolve(turn: CopilotTurnV1): void;
+	},
+	W extends {
+		turn: CopilotTurnV1;
+		pending: Map<string, number>;
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		};
+		settling?: Promise<unknown>;
+		stoppedByRunStop?: boolean;
+		directDelegation?: boolean;
+		stoppedDelegations?: string[];
+		stoppingChildren?: number;
+		timer?: ReturnType<typeof setTimeout>;
+	},
+>(params: {
+	running: Map<string, R>;
+	waiting: Map<string, W>;
+	delegations: () => DelegationManager;
+	endUnits(sessionId: string, seq: number): void;
+	check(sessionId: string): Promise<void>;
+}) {
+	const { running, waiting, delegations, endUnits, check } = params;
+	return {
+		stopTurnForRunStop(sessionId: string, seq: number, now: number) {
+			const dlgRes = delegations().stopTurnDelegationsForRunStop(sessionId, seq, now);
+			const snapshot = cancelTurnMapsForRunStop({
+				running,
+				waiting,
+				sessionId,
+				seq,
+				now,
+				endUnits,
+			});
+			return {
+				...(snapshot ? { snapshot } : {}),
+				childSnapshots: dlgRes.childSnapshots,
+				waitSettling: [
+					...dlgRes.waitSettling,
+					...(snapshot?.waitSettling ? [snapshot.waitSettling] : []),
+				],
+			};
+		},
+		stopDelegationForRunStop(
+			delegationId: string | undefined,
+			sessionId: string,
+			seq: number,
+			now: number
+		) {
+			const res = delegations().stopOneForRunStop(delegationId, sessionId, seq, now);
+			let turnSnapshot: StoppedTurnSnapshot | undefined;
+			let onStopSuccess: (() => void) | undefined;
+			let onStopError: (() => void) | undefined;
+			if (res.directTurn) {
+				turnSnapshot = cancelTurnMapsForRunStop({
+					running,
+					waiting,
+					sessionId,
+					seq,
+					now,
+					onlyDirect: true,
+					endUnits,
+				});
+			} else {
+				const live = running.get(sessionId);
+				if (live && live.turn.seq === seq) {
+					for (const id of res.pendingIds) live.pending.delete(id);
+					if (res.record) upsertTurnDelegationSummary(live.turn, res.record);
+				}
+				const held = waiting.get(sessionId);
+				if (held && held.turn.seq === seq) {
+					// Keep `held` ineligible for timer/observer resumption until durable stop writes & withdrawals commit.
+					held.stoppingChildren = (held.stoppingChildren ?? 0) + 1;
+					const pendingToClear = [...res.pendingIds];
+					const stoppedRecord = res.record;
+					const stoppedNote =
+						res.specialist || res.record
+							? stoppedDelegationContinuation(
+									res.specialist ?? res.record?.specialist ?? 'specialist'
+								)
+							: undefined;
+					onStopSuccess = () => {
+						if (stoppedRecord) upsertTurnDelegationSummary(held.turn, stoppedRecord);
+						if (stoppedNote !== undefined) {
+							held.stoppedDelegations ??= [];
+							held.stoppedDelegations.push(stoppedNote);
+						}
+						for (const id of pendingToClear) held.pending.delete(id);
+						held.stoppingChildren = Math.max(0, (held.stoppingChildren ?? 1) - 1);
+						if (waiting.get(sessionId) === held && held.stoppingChildren === 0) {
+							void check(sessionId);
+						}
+					};
+					onStopError = () => {
+						// Do NOT clear `held.pending` or resume parent while the durable child run remains `'waiting'`.
+						held.stoppingChildren = Math.max(0, (held.stoppingChildren ?? 1) - 1);
+						if (waiting.get(sessionId) === held && held.stoppingChildren === 0) {
+							void check(sessionId);
+						}
+					};
+				}
+			}
+			if (res.commitWaitingStop || res.rollbackWaitingStop) {
+				const prevSuccess = onStopSuccess;
+				const prevError = onStopError;
+				onStopSuccess = () => {
+					res.commitWaitingStop?.();
+					prevSuccess?.();
+				};
+				onStopError = () => {
+					res.rollbackWaitingStop?.();
+					prevError?.();
+				};
+			}
+			return {
+				directTurn: res.directTurn,
+				...(res.record ? { record: res.record } : {}),
+				...(turnSnapshot ? { turnSnapshot } : {}),
+				...(res.waitSettling ? { waitSettling: res.waitSettling } : {}),
+				...(onStopSuccess ? { onStopSuccess } : {}),
+				...(onStopError ? { onStopError } : {}),
+			};
+		},
+	};
+}
+
+/** Clean up durable turn/delegation & run rows left in `'running'` when `run-settle (started)` fails (9.8). */
+export async function cleanupFailedStartupRows(params: {
+	store: CopilotDeps['store'];
+	backingTable: string;
+	backingId: string;
+	runTable: string;
+	runId: string;
+	now: number;
+}): Promise<void> {
+	const { store, backingTable, backingId, runTable, runId, now } = params;
+	try {
+		const [backing, run] = await Promise.all([
+			store.get<{ state?: string } & Record<string, unknown>>(backingTable, backingId),
+			store.get<{ state?: string } & Record<string, unknown>>(runTable, runId),
+		]);
+		const ops: Array<{ method: 'DELETE'; path: string }> = [];
+		if (backing?.state === 'running') {
+			ops.push({ method: 'DELETE', path: `/${backingTable}/${encodeURIComponent(backingId)}` });
+		}
+		if (run?.state === 'running') {
+			ops.push({ method: 'DELETE', path: `/${runTable}/${encodeURIComponent(runId)}` });
+		}
+		if (ops.length > 0) {
+			let batchFailed = false;
+			try {
+				const { summary } = await store.batch(ops);
+				if (summary.failed === 0) return;
+				batchFailed = true;
+			} catch {
+				batchFailed = true;
+			}
+			if (!batchFailed) return;
+		}
+		if (backing?.state === 'running') {
+			await store
+				.remove(backingTable, backingId)
+				.catch(() =>
+					store.update(backingTable, backingId, {
+						...backing,
+						state: 'failed',
+						...(backingTable === 'copilot-delegation' ? { finishedAt: now } : {}),
+					} as never)
+				)
+				.catch(() => {});
+		}
+		if (run?.state === 'running') {
+			await store
+				.remove(runTable, runId)
+				.catch(() =>
+					store.update(runTable, runId, {
+						...run,
+						state: 'failed',
+						updatedAt: now,
+						finishedAt: now,
+					} as never)
+				)
+				.catch(() => {});
+		}
+	} catch {
+		// Best-effort startup rollback; never mask the original start-settle error.
+	}
+}
+
+/** Run `recordStarted` and roll back durable `'running'` rows on any failure or thrown error (9.8). */
+export async function recordStartOrCleanup(params: {
+	recordStarted(): Promise<SettleRunOutcome | undefined>;
+	store: CopilotDeps['store'];
+	backingTable: string;
+	backingId: string;
+	runTable: string;
+	runId: string;
+	now(): number;
+}): Promise<SettleRunOutcome | undefined> {
+	const rollback = () =>
+		cleanupFailedStartupRows({
+			store: params.store,
+			backingTable: params.backingTable,
+			backingId: params.backingId,
+			runTable: params.runTable,
+			runId: params.runId,
+			now: params.now(),
+		});
+	let outcome: SettleRunOutcome | undefined;
+	try {
+		outcome = await params.recordStarted();
+	} catch (error) {
+		await rollback();
+		throw error;
+	}
+	if (outcome && !outcome.ok) await rollback();
+	return outcome;
+}
+
+/** Persist a turn's durable `RunV1` transition through `runs` and surface any persistence failure (9.8). */
+export async function syncTurnRunWith(params: {
+	runs: RunManager;
+	workspace: string;
+	taintSourcesOf(session: string): Promise<string[]>;
+	now(): number;
+	session: CopilotSessionV1;
+	turn: CopilotTurnV1;
+	runId: string;
+	startedAt: number;
+	limits: CopilotTurnLimitsV1;
+	spent: {
+		calls: number;
+		rounds: number;
+		elapsedMs: number;
+		usage: { inputTokens: number; outputTokens: number };
+	};
+	state: 'running' | 'waiting' | 'done' | 'limit' | 'stopped' | 'failed';
+	stopReason?: 'user-stopped' | 'session-changed' | 'sponsor-access-lost';
+	errorCode?: string;
+}): Promise<void> {
+	const turnRun = buildTurnRun({
+		id: params.runId,
+		workspace: params.workspace,
+		session: params.session,
+		turn: params.turn,
+		state: params.state,
+		limits: params.limits,
+		spent: params.spent,
+		taintSources: await params.taintSourcesOf(params.session.id),
+		startedAt: params.startedAt,
+		now: params.now(),
+		sanitize: params.runs.sanitizeOpts,
+		...(params.stopReason !== undefined ? { stopReason: params.stopReason } : {}),
+		...(params.errorCode !== undefined ? { errorCode: params.errorCode } : {}),
+	});
+	const settled =
+		params.state === 'stopped'
+			? await params.runs.recordStopped(turnRun)
+			: await params.runs.recordUpdated(turnRun);
+	if (!settled.ok && settled.error.error?.code !== 'KERNEL_DISPOSED') {
+		throw Object.assign(
+			new Error(settled.error.error?.message ?? `Failed to persist turn run '${params.runId}'`),
+			{ code: settled.error.error?.code, result: settled.error }
+		);
+	}
+}
+
+/** Bind a `syncTurnRun` helper over a workspace's `RunManager` and taint reader (9.8). */
+export function createTurnRunSync(base: {
+	runs: RunManager;
+	workspace: string;
+	taintSourcesOf(session: string): Promise<string[]>;
+	now(): number;
+}) {
+	return (
+		session: CopilotSessionV1,
+		turn: CopilotTurnV1,
+		runId: string,
+		startedAt: number,
+		limits: CopilotTurnLimitsV1,
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		},
+		state: 'running' | 'waiting' | 'done' | 'limit' | 'stopped' | 'failed',
+		extra: {
+			stopReason?: 'user-stopped' | 'session-changed' | 'sponsor-access-lost';
+			errorCode?: string;
+		} = {}
+	) =>
+		syncTurnRunWith({
+			...base,
+			session,
+			turn,
+			runId,
+			startedAt,
+			limits,
+			spent,
+			state,
+			...extra,
+		});
+}
+
+/** Build a direct-delegation `startLive` handle factory for `createDelegateCommand` (9.5, 9.8). */
+export function makeDirectStartLive<
+	R extends {
+		controller: AbortController;
+		settled: Promise<CopilotTurnV1>;
+		revoked: boolean;
+		stoppedByRunStop?: boolean;
+		directDelegation?: boolean;
+	},
+>(ctx: {
+	running: Map<string, R>;
+	runningFor(
+		session: CopilotSessionV1,
+		turn: CopilotTurnV1,
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		},
+		limits: CopilotTurnLimitsV1
+	): R;
+	turnHandleFor(live: R): TurnDelegationHandle;
+	capabilityFor(live: R): CopilotAgentCapabilityV1;
+	armTimer(live: R): void;
+	finish(
+		session: string,
+		seq: number,
+		outcome: Partial<import('./types.js').CopilotTurnOutcomeV1> & {
+			state: import('./types.js').CopilotTurnOutcomeV1['state'];
+		}
+	): Promise<unknown>;
+}): DirectTurnOps['startLive'] {
+	return (session: CopilotSessionV1, turn: CopilotTurnV1, limits: CopilotTurnLimitsV1) => {
+		const live = ctx.runningFor(
+			session,
+			structuredClone(turn),
+			{ calls: 0, rounds: 0, elapsedMs: 0, usage: { inputTokens: 0, outputTokens: 0 } },
+			limits
+		);
+		live.directDelegation = true;
+		return {
+			handle: ctx.turnHandleFor(live),
+			settled: live.settled,
+			signal: live.controller.signal,
+			agent: ctx.capabilityFor(live),
+			register: () => {
+				ctx.running.set(session.id, live);
+			},
+			unregister: () => {
+				if (ctx.running.get(session.id) === live) ctx.running.delete(session.id);
+			},
+			isStopped: () => live.stoppedByRunStop === true || live.revoked,
+			activate: () => {
+				ctx.running.set(session.id, live);
+				ctx.armTimer(live);
+			},
+			finish: (
+				outcome: Partial<import('./types.js').CopilotTurnOutcomeV1> & {
+					state: import('./types.js').CopilotTurnOutcomeV1['state'];
+				}
+			) => ctx.finish(session.id, turn.seq, outcome),
+		};
+	};
+}
+
+/** Build a fresh in-memory running turn record (4.4). */
+export function createRunningState<S>(
+	session: CopilotSessionV1,
+	turn: CopilotTurnV1,
+	spent: S,
+	limits: CopilotTurnLimitsV1,
+	now: number
+) {
+	let resolve!: (turn: CopilotTurnV1) => void;
+	const settled = new Promise<CopilotTurnV1>((done) => {
+		resolve = done;
+	});
+	return {
+		turn,
+		session,
+		controller: new AbortController(),
+		revoked: false,
+		settled,
+		resolve,
+		spent: structuredClone(spent),
+		limits: { ...limits },
+		startedAt: now,
+		pending: new Map<string, number>(),
+		replyBefore: '',
+		delegationsStarted: 0,
+	};
+}
+
+/** Build a live {@link TurnDelegationHandle} facade over a running turn record (9.5, 9.8). */
+export function buildTurnHandle<
+	L extends {
+		session: CopilotSessionV1;
+		turn: CopilotTurnV1;
+		runId?: string;
+		limits: import('./types.js').CopilotTurnLimitsV1;
+		spent: {
+			calls: number;
+			rounds: number;
+			elapsedMs: number;
+			usage: { inputTokens: number; outputTokens: number };
+		};
+		startedAt: number;
+		pending: Map<string, number>;
+		revoked: boolean;
+		delegationsStarted: number;
+	},
+>(
+	live: L,
+	onParentLimit: () => void,
+	raisedBy: (notification: string) => Promise<boolean>
+): TurnDelegationHandle {
+	return {
+		get session() {
+			return live.session;
+		},
+		get turn() {
+			return live.turn;
+		},
+		get runId() {
+			return live.runId;
+		},
+		get limits() {
+			return live.limits;
+		},
+		get spent() {
+			return live.spent;
+		},
+		get startedAt() {
+			return live.startedAt;
+		},
+		get pending() {
+			return live.pending;
+		},
+		get revoked() {
+			return live.revoked;
+		},
+		get delegationsStarted() {
+			return live.delegationsStarted;
+		},
+		set delegationsStarted(value: number) {
+			live.delegationsStarted = value;
+		},
+		onParentLimit,
+		raisedBy,
+	};
+}
+
 export interface AuxCommandsDeps {
 	deps: CopilotDeps;
 	health: Health;
@@ -68,6 +706,13 @@ export interface AuxCommandsDeps {
 	expose: Readonly<{ palette: true; agent: false; mcp: false; cli: false }>;
 	portRefuseName: string;
 	turnSettleName: string;
+	own(person: string, id: string): Promise<CopilotSessionV1 | undefined>;
+	sessionNotFound(id: string): CommandResult<never>;
+	newSessionId(context: CommandContext): string;
+	scopeOf(context: CommandContext): { project?: string };
+	turnsOf(session: string): Promise<CopilotTurnV1[]>;
+	delegationsOf(session: string, loadedTurns: ReadonlySet<number>): Promise<CopilotDelegationV1[]>;
+	stopTurn(session: string, seq: number): Promise<CopilotTurnV1 | undefined>;
 	fail: (
 		code: Parameters<CopilotDeps['kit']['kernelFailure']>[0],
 		message: string,
@@ -238,8 +883,17 @@ export function createAuxCopilotCommands(ctx: AuxCommandsDeps) {
 			}
 			const turn = input.turn as CopilotTurnV1;
 			const id = ctx.turnId(turn.session, turn.seq);
+			const existing = await store.get<CopilotTurnV1 & { id: string }>(ctx.turnTable, id);
+			// Never let an in-flight `'waiting'`/`'running'` settle overwrite a terminal `'stopped'` turn.
+			if (existing?.state === 'stopped' && turn.state !== 'stopped') {
+				if (ended) {
+					for (const each of ended.ids) await deps.withdraw?.(context, { id: each }, ended.person);
+				}
+				const { id: _id, ...kept } = existing;
+				return kit.success({ turn: kept as CopilotTurnV1 });
+			}
 			const row = { id, ...turn };
-			if (await store.get(ctx.turnTable, id)) await store.update(ctx.turnTable, id, row);
+			if (existing) await store.update(ctx.turnTable, id, row);
 			else await store.create(ctx.turnTable, row);
 			if (ended) {
 				if (turn.state !== 'done') {
@@ -251,8 +905,178 @@ export function createAuxCopilotCommands(ctx: AuxCommandsDeps) {
 		},
 	});
 
+	const stopInput = z.strictObject({
+		session: sessionRef,
+		turn: z.int().check(z.minimum(1)),
+	});
+	const turnStop = kit.define<typeof stopInput, { turn: CopilotTurnV1 }>({
+		name: 'copilot-turn-stop',
+		title: 'Stop the copilot',
+		description: 'Stop a running copilot turn at once, and list every call it had made',
+		category: 'copilot',
+		mutation: true,
+		executionTime: 'fast',
+		input: stopInput,
+		jsonSchema: {
+			type: 'object',
+			properties: {
+				session: SESSION_JSON,
+				turn: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+			},
+			required: ['session', 'turn'],
+			additionalProperties: false,
+		},
+		async handler(input, context) {
+			const session = await ctx.own(kit.personOf(context), input.session);
+			if (!session) return ctx.sessionNotFound(input.session);
+			const stopped = await ctx.stopTurn(session.id, input.turn);
+			if (stopped) return kit.success({ turn: stopped });
+			const found = (await ctx.turnsOf(session.id)).find((turn) => turn.seq === input.turn);
+			if (!found) {
+				return fail(
+					'COPILOT_SESSION_NOT_FOUND',
+					`Session '${session.id}' has no turn ${input.turn}`,
+					SUGGESTIONS.SESSION_NOT_FOUND
+				);
+			}
+			return kit.success({ turn: found });
+		},
+	});
+
+	const TITLE_MAX = 80;
+	const startInput = z.strictObject({
+		title: z.optional(z.string().check(z.minLength(1), z.maxLength(TITLE_MAX))),
+	});
+	const sessionStart = kit.define<typeof startInput, { session: CopilotSessionV1 }>({
+		name: 'copilot-session-start',
+		title: 'Start a copilot session',
+		description: 'Start a copilot conversation in the current scope',
+		category: 'copilot',
+		mutation: true,
+		executionTime: 'fast',
+		input: startInput,
+		jsonSchema: {
+			type: 'object',
+			properties: { title: { type: 'string', minLength: 1, maxLength: TITLE_MAX } },
+			additionalProperties: false,
+		},
+		async handler(input, context) {
+			const person = kit.personOf(context);
+			const configured = providers();
+			const provider = configured.some((entry) => entry.id === deps.options?.default)
+				? (deps.options?.default as string)
+				: (configured[0]?.id ?? '');
+			const session: CopilotSessionV1 = {
+				id: ctx.newSessionId(context),
+				scope: ctx.scopeOf(context),
+				person,
+				provider,
+				title: input.title ?? 'Untitled',
+				taint: [],
+				createdAt: kit.callNow(context),
+			};
+			await store.create(ctx.sessionTable, session);
+			return kit.success({ session });
+		},
+	});
+
+	const getInput = z.strictObject({
+		session: sessionRef,
+		from: z.optional(z.int().check(z.minimum(1))),
+		limit: z.optional(z.int().check(z.minimum(1), z.maximum(20))),
+	});
+	const sessionGet = kit.define<
+		typeof getInput,
+		{
+			session: CopilotSessionV1;
+			turns: CopilotTurnV1[];
+			delegations: CopilotDelegationV1[];
+			confirmations: CopilotConfirmationCardV1[];
+			suggestions: CopilotSuggestionCardV1[];
+		}
+	>({
+		name: 'copilot-session-get',
+		title: 'Show a copilot session',
+		description: 'Show a copilot session with its turns, the calls each made and how each ended',
+		category: 'copilot',
+		mutation: false,
+		executionTime: 'fast',
+		input: getInput,
+		jsonSchema: {
+			type: 'object',
+			properties: {
+				session: SESSION_JSON,
+				from: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+				limit: { type: 'integer', minimum: 1, maximum: 20 },
+			},
+			required: ['session'],
+			additionalProperties: false,
+		},
+		expose: ctx.expose,
+		async handler(input, context) {
+			const session = await ctx.own(kit.personOf(context), input.session);
+			if (!session) return ctx.sessionNotFound(input.session);
+			const from = input.from ?? 1;
+			const turns = (await ctx.turnsOf(session.id))
+				.filter((turn) => turn.seq >= from)
+				.slice(0, input.limit ?? 20);
+			const sessionDelegations = await ctx.delegationsOf(
+				session.id,
+				new Set(turns.map((turn) => turn.seq))
+			);
+			const confirmations: CopilotConfirmationCardV1[] = [];
+			const suggestions: CopilotSuggestionCardV1[] = [];
+			const now = kit.callNow(context);
+			const seen = new Set<string>();
+			const allCalls = [
+				...turns.flatMap((turn) => turn.calls),
+				...sessionDelegations.flatMap((dlg) => dlg.calls),
+			];
+			for (const call of allCalls) {
+				if (call.notification !== undefined && !seen.has(call.notification)) {
+					seen.add(call.notification);
+					const card = await deps.confirmationOf?.(call.notification, session.person, {
+						reader: { actor: context.actor },
+						traceId: context.traceId,
+					});
+					if (card && card.session === session.id) confirmations.push(card);
+				}
+				if (call.suggestion !== undefined && SUGGESTION_ID.test(call.suggestion)) {
+					const row = await store.get<SuggestionV1>(SUGGESTION_TABLE, call.suggestion);
+					if (
+						row &&
+						row.person === session.person &&
+						row.session === session.id &&
+						deps.allows?.(context.actor, row.scope) !== false
+					) {
+						suggestions.push({
+							id: row.id,
+							command: row.command,
+							input: structuredClone(row.input),
+							scope: row.scope,
+							reasons: [...row.reasons],
+							sources: [...row.sources],
+							expiresAt: row.expiresAt,
+							ran: row.ranAt !== undefined || now >= row.expiresAt,
+						});
+					}
+				}
+			}
+			return kit.success({
+				session,
+				turns,
+				delegations: sessionDelegations,
+				confirmations,
+				suggestions,
+			});
+		},
+	});
+
 	return {
+		sessionStart: sessionStart as unknown as ZodCommandDefinition,
+		turnStop: turnStop as unknown as ZodCommandDefinition,
 		sessionList: sessionList as unknown as ZodCommandDefinition,
+		sessionGet: sessionGet as unknown as ZodCommandDefinition,
 		providerList: providerList as unknown as ZodCommandDefinition,
 		approvalHealth: approvalHealth as unknown as ZodCommandDefinition,
 		portRefuse: portRefuse as unknown as ZodCommandDefinition,

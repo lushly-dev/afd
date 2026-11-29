@@ -25,11 +25,15 @@ import type { AppsRuntime } from '../apps-runtime.js';
 import { type CallsV1, grantedInstances } from '../call-grant.js';
 import type { KernelFieldContext } from '../context-fields.js';
 import { kernelFailure } from '../errors.js';
-import { type AccessActorV1, personOf } from '../scope/access.js';
+import { type AccessActorV1, AGENT_MEMBER_PREFIX, personOf } from '../scope/access.js';
 import { canOpen } from '../scope/main-state.js';
 import type { ScopeV1 } from '../scope/records.js';
 import type { ScopeRuntime } from '../scope/runtime.js';
-import type { BusConfirmationV1, BusNotesV1 } from '../settings/confirmation-parts.js';
+import type {
+	BusConfirmationV1,
+	BusNotesV1,
+	BusRunNoteV1,
+} from '../settings/confirmation-parts.js';
 
 export const EVENT_TABLE = 'event';
 export const EVENT_META_TABLE = 'event_meta';
@@ -66,6 +70,10 @@ export interface StoredEventV1 {
 	raiser?: string;
 	raiserAgent?: string;
 	session?: string;
+	/** Durable run id (`run_<16 hex>`), owner, and optional sponsor for live visibility checks on `run-*` events (9.8). */
+	runId?: string;
+	runOwner?: string;
+	runSponsor?: string;
 	/** The `event_app` rows that index it, pruned with it. */
 	indexed?: string[];
 }
@@ -151,6 +159,36 @@ const scopeOf = (value: unknown, workspace: string): ScopeV1 => {
 	return { workspace: str(held?.workspace) ?? workspace, ...(project ? { project } : {}) };
 };
 
+const RUN_EVENT_KINDS: ReadonlySet<EventKindV1> = new Set([
+	'run-started',
+	'run-updated',
+	'run-shared',
+	'run-stopped',
+]);
+
+const isRunEventKind = (kind: EventKindV1): boolean => RUN_EVENT_KINDS.has(kind);
+
+function runSubjectOf(
+	workspace: string,
+	scope: ScopeV1,
+	project?: string,
+	sharedProjects?: readonly string[]
+): { scope: ScopeV1; subject: ResourceLinkV2 } {
+	const targetProject = project ?? scope.project ?? sharedProjects?.[0];
+	if (targetProject !== undefined) {
+		const targetScope: ScopeV1 = { workspace, project: targetProject };
+		return {
+			scope: targetScope,
+			subject: { kind: 'project', project: targetProject, scope: targetScope },
+		};
+	}
+	const wsScope: ScopeV1 = { workspace };
+	return {
+		scope: wsScope,
+		subject: { kind: 'section', section: 'inbox', scope: wsScope },
+	};
+}
+
 /**
  * The events one journal entry projects (9.2's table), from the entry alone and the apps' owners: pure but for those,
  * so a replay projects what the live kernel did. Each holds ids, kinds, scopes and actors, never an input's value.
@@ -200,6 +238,95 @@ export function projectEntry(
 		return out;
 	}
 	if (entry.result.success !== true) return out;
+	if (bus?.runs && bus.runs.length > 0) {
+		for (const note of bus.runs) {
+			const noteScope = note.scope ? scopeOf(note.scope, workspace) : { workspace };
+			const placed = runSubjectOf(workspace, noteScope, note.project, note.sharedProjects);
+			out.push({
+				...base,
+				kind: note.kind,
+				scope: placed.scope,
+				subject: placed.subject,
+				runId: note.run,
+				...(note.person !== undefined ? { runOwner: note.person } : {}),
+				...(note.sponsor !== undefined ? { runSponsor: note.sponsor } : {}),
+			});
+		}
+		return out;
+	}
+	if (command === 'run-settle') {
+		if (data.skipped === true) return out;
+		const run = (input.run ?? data.run) as
+			| {
+					id?: unknown;
+					person?: unknown;
+					sponsor?: unknown;
+					scope?: unknown;
+					sharedProjects?: unknown;
+			  }
+			| undefined;
+		const id = str(run?.id);
+		const runOwner = str(run?.person);
+		if (id && runOwner) {
+			const ev = input.event;
+			const kind: EventKindV1 =
+				ev === 'started' ? 'run-started' : ev === 'stopped' ? 'run-stopped' : 'run-updated';
+			const shared = Array.isArray(run?.sharedProjects)
+				? run.sharedProjects.filter((item): item is string => typeof item === 'string')
+				: undefined;
+			const placed = runSubjectOf(workspace, scopeOf(run?.scope, workspace), undefined, shared);
+			const runSponsor = str(run?.sponsor);
+			out.push({
+				...base,
+				kind,
+				scope: placed.scope,
+				subject: placed.subject,
+				runId: id,
+				runOwner,
+				...(runSponsor !== undefined ? { runSponsor } : {}),
+			});
+		}
+		return out;
+	}
+	if (command === 'run-share') {
+		const id = str(data.run) ?? str(input.run);
+		const shared = Array.isArray(data.sharedProjects)
+			? data.sharedProjects.filter((item): item is string => typeof item === 'string')
+			: undefined;
+		const proj = str(input.project);
+		if (id) {
+			const placed = runSubjectOf(
+				workspace,
+				scope,
+				proj?.startsWith('prj_') ? proj : undefined,
+				shared
+			);
+			out.push({
+				...base,
+				kind: 'run-shared',
+				scope: placed.scope,
+				subject: placed.subject,
+				runId: id,
+			});
+		}
+		return out;
+	}
+	if (command === 'run-stop') {
+		// Omit `runOwner` in the fallback: a workspace owner stopping someone else's shared run is NOT the run owner.
+		// `canSeeEvent` resolves ownership authoritatively from the live `run` row.
+		const id = str(data.run) ?? str(input.run);
+		if (id) {
+			const placed = runSubjectOf(workspace, scope);
+			out.push({
+				...base,
+				kind: 'run-stopped',
+				scope: placed.scope,
+				subject: placed.subject,
+				runId: id,
+			});
+		}
+		return out;
+	}
 	const project = PROJECT_KINDS[command];
 	if (project) {
 		const id = str(data.id);
@@ -310,6 +437,47 @@ export function projectEntry(
  * The one visibility rule (9.2's matrix), for `event-list`, the per-app index and the push alike. Access is decided
  * again by the caller at each read, so a project the person left hides its events at once.
  */
+export interface LiveRunAccessV1 {
+	person: string;
+	sponsor?: string;
+	agentMember?: string;
+	scope?: ScopeV1;
+	sharedProjects: readonly string[];
+}
+
+/**
+ * Whether `viewer` qualifies as the effective owner of `liveRun` for `eventScope` (9.8, T44):
+ * - Human owners (and non-`agt_*` callers acting for the signed-in person) retain ownership of their
+ *   own runs even if they lose access to the originating project, matching `run-get`.
+ * - Scoped `agt_*` agent members NEVER bypass `decideAccess`: they qualify as owner ONLY for their
+ *   own runs (`liveRun.agentMember === actor.id`) when `allows` admits both `liveRun.scope` and
+ *   `eventScope`; otherwise they can only view the event through a share (with actor redaction).
+ */
+function isEffectiveRunOwner(
+	liveRun: LiveRunAccessV1 | undefined,
+	eventScope: ScopeV1,
+	viewer: { person: string; actor?: AccessActorV1 },
+	allows: (scope: ScopeV1) => boolean
+): boolean {
+	if (!liveRun) return false;
+	const isRunOwner =
+		liveRun.person === viewer.person ||
+		(liveRun.sponsor !== undefined && liveRun.sponsor === viewer.person);
+	if (!isRunOwner) return false;
+	const actor = viewer.actor;
+	const scopedAgent =
+		actor?.kind === 'agent' &&
+		typeof actor.id === 'string' &&
+		actor.id.startsWith(AGENT_MEMBER_PREFIX);
+	if (scopedAgent) {
+		const canEnterEventScope = eventScope.project === undefined || allows(eventScope);
+		return (
+			liveRun.agentMember === actor.id && allows(liveRun.scope ?? eventScope) && canEnterEventScope
+		);
+	}
+	return true;
+}
+
 export function canSeeEvent(
 	event: Pick<
 		StoredEventV1,
@@ -322,17 +490,57 @@ export function canSeeEvent(
 		| 'raiserAgent'
 		| 'session'
 		| 'actor'
+		| 'runId'
+		| 'runOwner'
+		| 'runSponsor'
 	>,
 	viewer: EventViewerV1,
-	access: { allows(scope: ScopeV1): boolean; enabled(instance: string, scope: ScopeV1): boolean }
+	access: {
+		allows(scope: ScopeV1): boolean;
+		enabled(instance: string, scope: ScopeV1): boolean;
+		runOf?(id: string): LiveRunAccessV1 | undefined;
+		projectActive?(projectId: string): boolean;
+	}
 ): boolean {
-	if (event.person !== undefined && event.person !== viewer.person) return false;
-	const project = event.scope.project;
-	if (project !== undefined) {
-		if (viewer.project !== undefined && viewer.project !== project) return false;
-		if (viewer.app && !viewer.app.project) return false;
-		if (viewer.app && !access.enabled(viewer.app.instance, event.scope)) return false;
-		if (!access.allows(event.scope)) return false;
+	if (isRunEventKind(event.kind)) {
+		if (viewer.app) return false;
+		const liveRun = event.runId !== undefined ? access.runOf?.(event.runId) : undefined;
+		// Always resolve from the authoritative current run row and fail closed when pruned/missing.
+		if (!liveRun) return false;
+		if (isEffectiveRunOwner(liveRun, event.scope, viewer, access.allows)) {
+			if (
+				viewer.project !== undefined &&
+				event.scope.project !== undefined &&
+				viewer.project !== event.scope.project
+			) {
+				return false;
+			}
+			return true;
+		}
+		const visibleShared = liveRun.sharedProjects.filter(
+			(projectId) =>
+				access.projectActive?.(projectId) !== false &&
+				access.allows({ workspace: event.scope.workspace, project: projectId })
+		);
+		if (visibleShared.length === 0) return false;
+		if (
+			event.kind === 'run-shared' &&
+			event.scope.project !== undefined &&
+			!visibleShared.includes(event.scope.project)
+		) {
+			return false;
+		}
+		if (viewer.project !== undefined && !visibleShared.includes(viewer.project)) return false;
+		return true;
+	} else {
+		if (event.person !== undefined && event.person !== viewer.person) return false;
+		const project = event.scope.project;
+		if (project !== undefined) {
+			if (viewer.project !== undefined && viewer.project !== project) return false;
+			if (viewer.app && !viewer.app.project) return false;
+			if (viewer.app && !access.enabled(viewer.app.instance, event.scope)) return false;
+			if (!access.allows(event.scope)) return false;
+		}
 	}
 	const confirmation =
 		event.kind === 'confirmation-raised' || event.kind === 'confirmation-answered';
@@ -347,6 +555,10 @@ export function canSeeEvent(
 		instance !== undefined && (instance === app.instance || app.granted.has(instance));
 	switch (event.kind) {
 		case 'autonomy-changed':
+		case 'run-started':
+		case 'run-updated':
+		case 'run-shared':
+		case 'run-stopped':
 			return false;
 		case 'setting-changed':
 		case 'experiment-changed':
@@ -413,7 +625,7 @@ interface AppReader {
 	granted: ReadonlySet<string>;
 }
 
-export type { BusConfirmationV1, BusNotesV1 };
+export type { BusConfirmationV1, BusNotesV1, BusRunNoteV1 };
 
 /** `event-list`'s input as JSON Schema, which `literals.test.ts` holds equal to its Zod schema. */
 const EVENT_LIST_JSON: JsonSchema = {
@@ -900,7 +1112,25 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		}
 		const limit = input.limit ?? EVENT_LIST_LIMIT.default;
 		const kinds = input.kinds ? new Set(input.kinds) : undefined;
-		const access = accessFor(viewer);
+		const liveRuns = new Map<string, LiveRunAccessV1 | undefined>();
+		const loadRunsFor = async (rows: ReadonlyArray<{ event: StoredEventV1 | undefined }>) => {
+			if (reader) return;
+			const needed = new Set<string>();
+			for (const row of rows) {
+				const rid = row.event?.runId;
+				if (rid !== undefined && !liveRuns.has(rid)) needed.add(rid);
+			}
+			for (const rid of needed) {
+				const found = await store.get<LiveRunAccessV1>('run', rid);
+				liveRuns.set(rid, found?.scope?.workspace === deps.workspace() ? found : undefined);
+			}
+		};
+		const access = {
+			...accessFor(viewer),
+			runOf: (id: string) => liveRuns.get(id),
+			projectActive: (projectId: string) =>
+				given.scope.projects.get(projectId)?.status === 'active',
+		};
 		const matches = (event: StoredEventV1 | undefined): event is StoredEventV1 =>
 			event !== undefined &&
 			(!kinds || kinds.has(event.kind)) &&
@@ -912,15 +1142,20 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 			// Tail: the most recent, ascending, a page at a time from the head; the cursor is the head, at or past the floor.
 			for (let to = stream.headSeq; to > stream.floorSeq && found.length < limit; to -= READ_PAGE) {
 				const from = Math.max(stream.floorSeq + 1, to - READ_PAGE + 1);
-				const page = (await range(reader, key, stream.floorSeq, from, to)).filter((row) =>
-					matches(row.event)
-				) as Array<{ seq: number; event: StoredEventV1 }>;
+				const rawPage = await range(reader, key, stream.floorSeq, from, to);
+				await loadRunsFor(rawPage);
+				const page = rawPage.filter((row) => matches(row.event)) as Array<{
+					seq: number;
+					event: StoredEventV1;
+				}>;
 				found.unshift(...page.slice(Math.max(0, page.length - (limit - found.length))));
 			}
 		} else {
 			for (let from = since + 1; from <= stream.headSeq && !hasMore; from += READ_PAGE) {
 				const to = Math.min(stream.headSeq, from + READ_PAGE - 1);
-				for (const row of await range(reader, key, stream.floorSeq, from, to)) {
+				const rawPage = await range(reader, key, stream.floorSeq, from, to);
+				await loadRunsFor(rawPage);
+				for (const row of rawPage) {
 					if (!matches(row.event)) continue;
 					if (found.length === limit) {
 						hasMore = true;
@@ -932,7 +1167,26 @@ export function createBus(given: BusDeps, shellPerson: () => string | undefined)
 		}
 		const last = found.at(-1)?.seq;
 		return success({
-			events: found.map(({ seq, event }) => shown(event, seq, reader !== undefined)),
+			events: found.map(({ seq, event }) =>
+				shown(event, seq, reader !== undefined, {
+					provider,
+					viewer: {
+						person: viewer.person,
+						...(viewer.actor !== undefined ? { actor: viewer.actor } : {}),
+					},
+					runOf: (runId: string) => liveRuns.get(runId),
+					allows: (scope: ScopeV1) => access.allows(scope),
+					visibleSharedOf(runId: string) {
+						const liveRun = liveRuns.get(runId);
+						if (!liveRun) return [];
+						return liveRun.sharedProjects.filter(
+							(projectId) =>
+								access.projectActive(projectId) &&
+								access.allows({ workspace: event.scope.workspace, project: projectId })
+						);
+					},
+				})
+			),
 			cursor: cursorOf(hasMore && last !== undefined ? last : stream.headSeq),
 			hasMore,
 		});
@@ -992,8 +1246,53 @@ const invalidCursor = () =>
 		{ retryable: false }
 	);
 
-/** An event as a caller reads it (9.2): an app's at its own positions, a person never named to it. */
-function shown(event: StoredEventV1, seq: number, app: boolean): EventV1 {
+/** An event as a caller reads it (9.2, 9.8): an app's at its own positions, a person never named to it or to non-owner run viewers. */
+function shown(
+	event: StoredEventV1,
+	seq: number,
+	app: boolean,
+	runView?: {
+		provider: boolean;
+		viewer: { person: string; actor?: AccessActorV1 };
+		runOf(runId: string): LiveRunAccessV1 | undefined;
+		allows(scope: ScopeV1): boolean;
+		visibleSharedOf(runId: string): string[];
+	}
+): EventV1 {
+	let scope = event.scope;
+	let subject = event.subject;
+	let redactHuman = app;
+	let redactAgentMember = false;
+	if (!app && isRunEventKind(event.kind) && runView) {
+		const liveRun = event.runId !== undefined ? runView.runOf(event.runId) : undefined;
+		const isOwn = isEffectiveRunOwner(liveRun, event.scope, runView.viewer, runView.allows);
+		const canEnterEventScope = event.scope.project === undefined || runView.allows(event.scope);
+		if (!isOwn) {
+			if (runView.provider) redactHuman = true;
+			redactAgentMember = true;
+			if (event.runId !== undefined) {
+				const visibleShared = runView.visibleSharedOf(event.runId);
+				if (
+					event.scope.project !== undefined &&
+					(!canEnterEventScope || !visibleShared.includes(event.scope.project))
+				) {
+					if (visibleShared[0] !== undefined) {
+						scope = { workspace: event.scope.workspace, project: visibleShared[0] };
+						subject = { kind: 'project', project: visibleShared[0], scope };
+					} else {
+						scope = { workspace: event.scope.workspace };
+						subject = { kind: 'section', section: 'inbox', scope };
+					}
+				}
+			}
+		}
+	}
+	const actor =
+		redactHuman && event.actor.startsWith('human:')
+			? 'human:person'
+			: redactAgentMember && event.actor.startsWith('agent:agt_')
+				? 'agent:member'
+				: event.actor;
 	return {
 		id: `ev_${seq}`,
 		seq,
@@ -1001,10 +1300,10 @@ function shown(event: StoredEventV1, seq: number, app: boolean): EventV1 {
 		at: event.at,
 		kind: event.kind,
 		command: event.command,
-		actor: app && event.actor.startsWith('human:') ? 'human:person' : event.actor,
-		...(!app && event.onBehalfOf ? { onBehalfOf: event.onBehalfOf } : {}),
-		scope: event.scope,
+		actor,
+		...(!redactHuman && event.onBehalfOf ? { onBehalfOf: event.onBehalfOf } : {}),
+		scope,
 		...(event.instance !== undefined ? { instance: event.instance } : {}),
-		subject: event.subject,
+		subject,
 	};
 }

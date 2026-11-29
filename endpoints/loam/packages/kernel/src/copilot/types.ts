@@ -396,6 +396,14 @@ export interface CopilotRunV1 {
 	packSkills?: ReadonlyArray<PackSkillContextV1>;
 	/** When set, runs a single specialist delegation directly over dedicated child ports (9.5). */
 	directDelegation?: DirectDelegationRunV1;
+	/** Registers a synchronous reader for live model round/token counters so `run-stop` captures them before aborting (9.8). */
+	onLiveUsage?(
+		reader: () => {
+			rounds: number;
+			usage: { inputTokens: number; outputTokens: number };
+			unitOutput: number;
+		}
+	): void;
 }
 
 /** The host that runs turns: the web host's frame, or an in-process runtime in tests. */

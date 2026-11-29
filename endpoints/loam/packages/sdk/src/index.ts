@@ -352,7 +352,7 @@ export type ResourceLinkV2 =
 	| { kind: 'mounted-ui'; instance: string; uri: string; scope: ScopeV1 }
 	| { kind: 'confirmation'; notification: string; scope: ScopeV1 };
 
-/** What changed, by kind (phase 5 specification, 9.2's table). `mount-notified` is reserved. */
+/** What changed, by kind (phase 5 specification, 9.2's table and 9.8). `mount-notified` is reserved. */
 export type EventKindV1 =
 	| 'project-created'
 	| 'project-updated'
@@ -372,7 +372,124 @@ export type EventKindV1 =
 	| 'call-refused'
 	| 'app-mutated'
 	| 'mount-mutated'
-	| 'mount-notified';
+	| 'mount-notified'
+	| 'run-started'
+	| 'run-updated'
+	| 'run-shared'
+	| 'run-stopped';
+
+/** Durable run kind (phase 5 specification, 9.8). */
+export type RunKindV1 = 'copilot-turn' | 'delegation';
+
+/** Durable run lifecycle state (phase 5 specification, 9.8; Agent Engine section 13). */
+export type RunStateV1 = 'running' | 'waiting' | 'done' | 'limit' | 'stopped' | 'failed';
+
+/** Call summary recorded on a run (phase 5 specification, 9.8): zero raw inputs, results or content. */
+export interface RunCallSummaryV1 {
+	command: string;
+	mode?: 'act' | 'ask' | 'suggest';
+	reason?: 'policy' | 'taint' | 'unit';
+	outcome: 'ok' | 'error' | 'pending' | 'suggested';
+	code?: string;
+}
+
+/** Stored in the `run` table; returned whole as `RunOwnerViewV1` to `person` or `sponsor` (phase 5 specification, 9.8). */
+export interface RunV1 {
+	/** Durable id (`run_<16 hex>`), minted by the kernel apart from the panel's ephemeral AG-UI `runId`. */
+	id: string;
+	kind: RunKindV1;
+	state: RunStateV1;
+	/** Starting actor: `agent:copilot` or `agent:<agentMemberId>`. */
+	actor: string;
+	/** Person key who initiated/owns the run. */
+	person: string;
+	/** Present for agent-member delegations (`AgentMemberV1.sponsor`). */
+	sponsor?: string;
+	agentMember?: string;
+	/** Present for `kind: 'delegation'`. */
+	specialist?: string;
+	session: string;
+	/** Turn sequence number (matches `CopilotTurnV1.seq`). */
+	turn: number;
+	delegation?: string;
+	/** Parent turn's durable `RunV1.id` when `kind: 'delegation'`. */
+	parentRun?: string;
+	scope: ScopeV1;
+	/** Canonical project ids (`prj_...`) this run has been explicitly shared into via `run-share`. */
+	sharedProjects: string[];
+	budget: {
+		calls: number;
+		rounds: number;
+		inputTokens: number;
+		outputTokens: number;
+		seconds: number;
+	};
+	spent: {
+		calls: number;
+		rounds: number;
+		inputTokens: number;
+		outputTokens: number;
+		seconds: number;
+	};
+	calls: RunCallSummaryV1[];
+	/** Source ids that tainted this run (e.g. `['mailfix']`), never content bodies. */
+	taintSources: string[];
+	startedAt: number;
+	updatedAt: number;
+	finishedAt?: number;
+	stopReason?:
+		| 'user-stopped'
+		| 'session-changed'
+		| 'sponsor-access-lost'
+		| 'agent-suspended'
+		| 'parent-stopped';
+	errorCode?: string;
+}
+
+/** Full run view returned by `run-get` to `person` or `sponsor` (phase 5 specification, 9.8). */
+export type RunOwnerViewV1 = RunV1;
+
+/** Redacted view returned by `run-get` to a shared-project viewer who is neither `person` nor `sponsor` (9.8, T44). */
+export interface RunViewerViewV1 {
+	id: string;
+	kind: RunKindV1;
+	state: RunStateV1;
+	/** `'agent:copilot'`, or redacted to `'agent:member'` when started by a scoped `agt_*` agent member. */
+	actor: string;
+	/** Redacted to `'human:person'` in `provider` mode; `'local'` in `local` mode. */
+	person: string;
+	specialist?: string;
+	/** Filtered strictly to canonical project ids in `sharedProjects` that `decideAccess` admits this viewer to. */
+	sharedProjects: string[];
+	/** Included only when `parentRun` is itself readable by this viewer. */
+	parentRun?: string;
+	budget: RunV1['budget'];
+	spent: RunV1['spent'];
+	calls: RunCallSummaryV1[];
+	taintSources: string[];
+	startedAt: number;
+	updatedAt: number;
+	finishedAt?: number;
+	stopReason?: RunV1['stopReason'];
+	errorCode?: string;
+}
+
+/** Summary row returned by `run-list` (with owner vs viewer filtering on `sharedProjects`, `scope` and `actor`, 9.8). */
+export interface RunSummaryV1 {
+	id: string;
+	kind: RunKindV1;
+	state: RunStateV1;
+	/** For non-owner viewers, `agent:<agentMemberId>` is redacted to `'agent:member'`. */
+	actor: string;
+	specialist?: string;
+	/** Present for owner/sponsor only; omitted for shared-project viewers. */
+	scope?: ScopeV1;
+	sharedProjects: string[];
+	startedAt: number;
+	updatedAt: number;
+	finishedAt?: number;
+	stopReason?: RunV1['stopReason'];
+}
 
 /**
  * One event (phase 5 specification, 9.2; Umbel D10's `id` and `seq`): what changed, who changed it and where, never an

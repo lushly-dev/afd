@@ -39,6 +39,8 @@ import {
 	writerOf,
 } from './setting-rules.js';
 import {
+	COPILOT_SESSIONS_DAYS_DEFAULT,
+	COPILOT_SESSIONS_SECTION_ID,
 	COPILOT_TURN_KEY_ORDER,
 	COPILOT_TURN_SECTION_DEFAULTS,
 	COPILOT_TURN_SECTION_ID,
@@ -570,17 +572,24 @@ export function createSettings(deps: SettingsDeps): Settings {
 	let copilotLimitsReading = 0;
 	let lastCopilotLimits: string | undefined;
 	let copilotLimits: CopilotTurnLimitsSettingV1 = { ...COPILOT_TURN_SECTION_DEFAULTS };
+	let copilotSessionDaysValue = COPILOT_SESSIONS_DAYS_DEFAULT;
 
-	/** The workspace's `copilot.turn`, resolved into the limits enforced on new copilot turns (4.4 / 9.5). */
+	/** The workspace's `copilot.turn` and `copilot.sessions`, resolved into enforced limits & retention (4.4 / 9.5 / 9.8). */
 	async function readCopilotLimits(): Promise<boolean> {
 		if (stopped) return false;
 		const generation = ++copilotLimitsReading;
 		const known = SHELL_SECTIONS.find(
 			(entry) => entry.fullId === COPILOT_TURN_SECTION_ID
 		) as KnownSectionV1;
-		const row = deps.hosted()
-			? undefined
-			: await readRow(rowId(COPILOT_TURN_SECTION_ID, 'workspace'));
+		const sessionsKnown = SHELL_SECTIONS.find(
+			(entry) => entry.fullId === COPILOT_SESSIONS_SECTION_ID
+		) as KnownSectionV1;
+		const [row, sessionsRow] = deps.hosted()
+			? [undefined, undefined]
+			: await Promise.all([
+					readRow(rowId(COPILOT_TURN_SECTION_ID, 'workspace')),
+					readRow(rowId(COPILOT_SESSIONS_SECTION_ID, 'workspace')),
+				]);
 		if (stopped || generation !== copilotLimitsReading) return false;
 		const resolved: CopilotTurnLimitsSettingV1 = { ...COPILOT_TURN_SECTION_DEFAULTS };
 		for (const key of COPILOT_TURN_KEY_ORDER) {
@@ -593,10 +602,19 @@ export function createSettings(deps: SettingsDeps): Settings {
 				'workspace'
 			).value as number;
 		}
-		const serialized = JSON.stringify(resolved);
+		const storedDays = storedOf(sessionsRow?.values.days);
+		const resolvedDays = resolveFrom(
+			sessionsKnown,
+			'days',
+			storedDays ? { workspace: storedDays } : {},
+			false,
+			'workspace'
+		).value as number;
+		const serialized = JSON.stringify({ ...resolved, days: resolvedDays });
 		const changed = lastCopilotLimits !== undefined && lastCopilotLimits !== serialized;
 		lastCopilotLimits = serialized;
 		copilotLimits = resolved;
+		copilotSessionDaysValue = resolvedDays;
 		return changed;
 	}
 
@@ -636,7 +654,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 			await readLimits();
 			deps.onTabWrite?.('limits');
 		}
-		if (known.fullId === COPILOT_TURN_SECTION_ID) {
+		if (known.fullId === COPILOT_TURN_SECTION_ID || known.fullId === COPILOT_SESSIONS_SECTION_ID) {
 			await readCopilotLimits();
 			deps.onTabWrite?.('limits');
 		}
@@ -1365,6 +1383,7 @@ export function createSettings(deps: SettingsDeps): Settings {
 		readOverrides,
 		readCopilotLimits,
 		copilotTurnLimits: () => ({ ...copilotLimits }),
+		copilotSessionDays: () => copilotSessionDaysValue,
 		stop: () => {
 			stopped = true;
 			overrides.stop();

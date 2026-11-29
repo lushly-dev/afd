@@ -139,6 +139,11 @@ export const SHELL_INPUTS: Readonly<Record<string, unknown>> = {
 	'copilot-session-start': {},
 	'copilot-message-send': { session: 'cps_0000000000000000', text: 'Hello' },
 	'copilot-delegate': { specialist: 'dual/none' },
+	// Phase 5's step 14 (9.8): durable runs.
+	'run-list': { project: PROJECT },
+	'run-get': { run: 'run_0000000000000000' },
+	'run-share': { run: 'run_0000000000000000', project: PROJECT },
+	'run-stop': { run: 'run_0000000000000000' },
 	'copilot-turn-stop': { session: 'cps_0000000000000000', turn: 1 },
 	'copilot-session-list': {},
 	'copilot-session-get': { session: 'cps_0000000000000000' },

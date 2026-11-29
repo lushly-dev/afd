@@ -118,6 +118,10 @@ export type LoamKernelErrorCode =
 	// Phase 5's step 12 (9.6, T42): agent packs.
 	| 'PACK_NOT_FOUND'
 	| 'PACK_INVALID'
+	// Phase 5's step 14 (9.8, T44, D181): durable runs.
+	| 'RUN_NOT_FOUND'
+	| 'RUN_NOT_ACTIVE'
+	| 'RUN_STOP_FORBIDDEN'
 	| 'NOTIFICATION_ACTION_FOREIGN'
 	| 'NOTIFICATION_ACTION_UNAVAILABLE'
 	| 'QUOTA_EXCEEDED'

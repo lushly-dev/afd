@@ -674,13 +674,13 @@ export async function createLateParts(
 		kit: DOCUMENT_KIT,
 	});
 	const limitCommands = createLimitCommands({
+		store: deps.store,
 		scope: deps.scope,
 		apps: deps.apps,
 		...(deps.limits ? { limits: deps.limits } : {}),
 		isOwner: (person, call) => isOwner(deps.scope.membershipOf(call), person),
 		provider,
-		// The owners' notice (section 11), through step 5's inbox, as the orphan notice is: in `local` mode to the one
-		// person the shell is for, every person an owner; in `provider` mode none, until the owner roster is a server record.
+		// The owners' notice (section 11), through step 5's inbox: in `local` mode to the one person; in `provider` none.
 		async notice(context, { instance, limit }) {
 			if (deps.scope.membership.mode !== 'local') return 0;
 			await notifications.shellNotice(

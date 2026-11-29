@@ -114,10 +114,10 @@ export interface CopilotDeps {
 		person: string,
 		traceId?: string
 	): Promise<Array<{ command: string; scope: ScopeV1; reason: HealthReasonV1; createdAt: number }>>;
-	/** Withdraw the person's pending confirmations a turn raised, by session+turn or id (3.5). */
+	/** Withdraw the person's pending confirmations a turn or delegation raised, by session+turn(+delegation) or id (3.5, 9.8). */
 	withdraw?(
 		context: CommandContext | undefined,
-		match: { session: string; turn: number } | { id: string },
+		match: { session: string; turn: number; delegation?: string } | { id: string },
 		person: string
 	): Promise<number>;
 	/** Read one attached resource link as the calling person under `decideAccess` (3.5, 5.1). */
@@ -133,6 +133,16 @@ export interface CopilotDeps {
 	canOpenApp?(instance: string, project?: string): boolean;
 	/** Resolve a project reference (id or slug) to its project id, or undefined if missing (9.5). */
 	resolveProject?(ref: string): string | undefined;
+	/** Whether a project id exists and is active (not archived) for shared-run visibility (9.8, T44). Absent: active. */
+	isProjectActive?(id: string): boolean;
+	/** Whether the deployment runs in `provider` identity mode (redacts `RunViewerViewV1.person` to `'human:person'`, 9.8). */
+	provider?: boolean;
+	/** Whether `person` is a workspace owner on the membership `call` reads (9.8, D181 `run-stop`). Absent: false in provider mode, true in local. */
+	isOwner?(person: string | undefined, call: { actor?: unknown }): boolean;
+	/** Whether `name` is a registered shell, app, or mounted command (9.8 zero-payload sanitization). */
+	knownCommand?(name: string): boolean;
+	/** Retention window in days for runs (`copilot.sessions.days`, default 30, 9.8). */
+	runRetentionDays?(): number | undefined;
 	/** Look up an installed Phase 3 `AgentMemberV1` by id from `scope.agents` (9.5, T41). */
 	agentMemberOf?(id: string): AgentMemberV1 | undefined;
 	/** Live `{ instance, app }` owner of `name`, for pack specialist pin verification (9.6, T42). */

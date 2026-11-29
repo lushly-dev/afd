@@ -50,6 +50,9 @@ export const UNJOURNALED_COMMANDS: readonly string[] = Object.freeze([
 	// Phase 5's 9.6: read-only inspection of deployer-installed agent packs.
 	'pack-list',
 	'pack-get',
+	// Phase 5's 9.8: unjournaled reads of durable runs.
+	'run-list',
+	'run-get',
 ]);
 
 /** Context fields the per-caller journal filter reads (#2105). */
@@ -146,6 +149,8 @@ function authorizeBase(url: string): string {
  * error caught by the journal (`threw === true`) lossy so a replay stops there instead of diverging (#2300). A handler
  * that explicitly returns a `COMMAND_EXECUTION_ERROR` failure without throwing stays replayable.
  */
+const LOSSY = { unreplayable: true, lossy: true } as const;
+
 export function redactJournalRecord(
 	record: JournalRecord,
 	threw = false,
@@ -158,8 +163,7 @@ export function redactJournalRecord(
 			...record,
 			input: {},
 			result: { success: record.result.success },
-			unreplayable: true,
-			lossy: true,
+			...LOSSY,
 		} as unknown as JournalRecord;
 	}
 	if (unitSubmit(record)) {
@@ -172,16 +176,14 @@ export function redactJournalRecord(
 				success: result.success,
 				...(result.success ? {} : { error: { code: 'UNIT_SUBMIT_FAILED', message: '' } }),
 			},
-			unreplayable: true,
-			lossy: true,
+			...LOSSY,
 		} as unknown as JournalRecord;
 	}
 	if (unitResult(record)) {
 		return {
 			...record,
 			result: { success: record.result.success, data: { 'dev.loam/unit': 'withheld' } },
-			unreplayable: true,
-			lossy: true,
+			...LOSSY,
 		} as unknown as JournalRecord;
 	}
 	let clean = record;
@@ -200,12 +202,12 @@ export function redactJournalRecord(
 		clean.result?.success === false &&
 		clean.result.error?.code === 'COMMAND_EXECUTION_ERROR'
 	) {
-		return { ...clean, unreplayable: true, lossy: true } as unknown as JournalRecord;
+		return { ...clean, ...LOSSY } as unknown as JournalRecord;
 	}
 	// A taint list over the journal's 4 KB context limit is omitted into `contextOmitted`; replay cannot reconstruct the
 	// gate's taint decision without it, so mark the entry unreplayable (#2325).
 	if (clean.contextOmitted?.includes('taint')) {
-		return { ...clean, unreplayable: true, lossy: true } as unknown as JournalRecord;
+		return { ...clean, ...LOSSY } as unknown as JournalRecord;
 	}
 	return clean;
 }

@@ -73,8 +73,8 @@ export interface Taint {
 	/** The sources a session is tainted from, in the order they entered. */
 	sourcesOf(session: string): Promise<string[]>;
 	/**
-	 * Atomically commit a new turn row and any attachment taint sources on the session row,
-	 * serialized on the session's taint queue (3.5, 5.1, 5.3).
+	 * Atomically commit a new turn row, optional initial run row, and any attachment taint sources on the session row,
+	 * serialized on the session's taint queue (3.5, 5.1, 5.3, 9.8).
 	 */
 	commitTurn(
 		session: string,
@@ -82,10 +82,15 @@ export interface Taint {
 		at: number,
 		turnTable: string,
 		turnId: string,
-		turnRow: Record<string, unknown>
+		turnRow: Record<string, unknown>,
+		runWrite?: { table: string; id: string; row: Record<string, unknown> }
 	): Promise<CopilotSessionV1 | undefined>;
-	/** Atomically persist a delegation record serialized on the session's taint queue so taint writes never race (9.5). */
-	writeDelegation(session: string, delegation: CopilotDelegationV1): Promise<CopilotDelegationV1>;
+	/** Atomically persist a delegation record (and optional initial run row) serialized on the session's taint queue (9.5, 9.8). */
+	writeDelegation(
+		session: string,
+		delegation: CopilotDelegationV1,
+		runWrite?: { table: string; id: string; row: Record<string, unknown> }
+	): Promise<CopilotDelegationV1>;
 	/** The labels of a top-level traced call, once, for the agent port's half (3.4). */
 	take(trace: CopilotTraceV1): ResultLabelsV1 | undefined;
 }
@@ -190,18 +195,40 @@ export function createTaint(deps: TaintDeps): Taint {
 
 	function writeDelegation(
 		session: string,
-		delegation: CopilotDelegationV1
+		delegation: CopilotDelegationV1,
+		runWrite?: { table: string; id: string; row: Record<string, unknown> }
 	): Promise<CopilotDelegationV1> {
 		const before = writing.get(session) ?? Promise.resolve();
 		const dlgTable = deps.delegationTable ?? COPILOT_DELEGATION_TABLE;
 		const mine = before.then(async () => {
 			const existing = await store.get<CopilotDelegationV1>(dlgTable, delegation.id);
+			// Never let a stale in-flight `'waiting'`/`'running'` write overwrite a terminal `'stopped'` delegation.
+			if (existing?.state === 'stopped' && delegation.state !== 'stopped') {
+				return existing;
+			}
 			const mergedTaint = [...new Set([...(existing?.taint ?? []), ...delegation.taint])];
 			const next: CopilotDelegationV1 = {
 				...delegation,
 				taint: mergedTaint,
 				tainted: delegation.inheritedTaint.length > 0 || mergedTaint.length > 0,
 			};
+			if (runWrite && !existing) {
+				const { summary } = await store.batch([
+					{
+						method: 'PUT' as const,
+						path: `/${dlgTable}/${encodeURIComponent(delegation.id)}`,
+						body: next,
+					},
+					{
+						method: 'PUT' as const,
+						path: `/${runWrite.table}/${encodeURIComponent(runWrite.id)}`,
+						body: runWrite.row,
+					},
+				]);
+				if (summary.failed > 0)
+					throw new Error(`The store could not write delegation '${delegation.id}'`);
+				return next;
+			}
 			if (existing) await store.update(dlgTable, delegation.id, next as never);
 			else await store.create(dlgTable, next as never);
 			return next;
@@ -403,7 +430,8 @@ export function createTaint(deps: TaintDeps): Taint {
 		at: number,
 		turnTable: string,
 		turnId: string,
-		turnRow: Record<string, unknown>
+		turnRow: Record<string, unknown>,
+		runWrite?: { table: string; id: string; row: Record<string, unknown> }
 	): Promise<CopilotSessionV1 | undefined> {
 		const before = writing.get(session) ?? Promise.resolve();
 		const mine = before.then(async () => {
@@ -411,26 +439,38 @@ export function createTaint(deps: TaintDeps): Taint {
 			if (!row) return undefined;
 			const known = new Set(row.taint.map((each) => each.source));
 			const added = [...new Set(sources.filter((source) => !known.has(source)))];
-			if (added.length === 0) {
+			const updated: CopilotSessionV1 =
+				added.length > 0
+					? {
+							...row,
+							taint: [...row.taint, ...added.map((source) => ({ source, at }))],
+						}
+					: row;
+			if (added.length === 0 && !runWrite) {
 				await store.create(turnTable, turnRow);
 				return row;
 			}
-			const updated: CopilotSessionV1 = {
-				...row,
-				taint: [...row.taint, ...added.map((source) => ({ source, at }))],
-			};
-			const { summary } = await store.batch([
-				{
-					method: 'PUT' as const,
+			const ops: Array<{ method: 'PUT'; path: string; body: unknown }> = [];
+			if (added.length > 0) {
+				ops.push({
+					method: 'PUT',
 					path: `/${deps.sessionTable}/${encodeURIComponent(session)}`,
 					body: updated,
-				},
-				{
-					method: 'PUT' as const,
-					path: `/${turnTable}/${encodeURIComponent(turnId)}`,
-					body: turnRow,
-				},
-			]);
+				});
+			}
+			ops.push({
+				method: 'PUT',
+				path: `/${turnTable}/${encodeURIComponent(turnId)}`,
+				body: turnRow,
+			});
+			if (runWrite) {
+				ops.push({
+					method: 'PUT',
+					path: `/${runWrite.table}/${encodeURIComponent(runWrite.id)}`,
+					body: runWrite.row,
+				});
+			}
+			const { summary } = await store.batch(ops);
 			if (summary.failed > 0) throw new Error(`The store could not write turn '${turnId}'`);
 			return updated;
 		});

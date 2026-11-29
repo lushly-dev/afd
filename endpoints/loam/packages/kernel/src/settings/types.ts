@@ -138,6 +138,8 @@ export interface Settings {
 	readCopilotLimits(): Promise<boolean>;
 	/** Current enforced workspace `copilot.turn` limits (4.4 / 9.5). */
 	copilotTurnLimits(): CopilotTurnLimitsSettingV1;
+	/** Current effective workspace `copilot.sessions.days` retention window in days (9.8). */
+	copilotSessionDays(): number;
 	/** Read the person's `loam.keybindings.overrides` into the kernel's keybindings (8.3, #2108). */
 	readOverrides(): Promise<boolean>;
 	/** The kernel is disposed: the overrides' retry and any read in flight end (the third round's improvement). */
