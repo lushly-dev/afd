@@ -153,11 +153,53 @@ def measures_from_quality(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def measures_from_result_guards(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Extract Health 1.0 measures from an ``alfred_result_guards`` result payload."""
+    return [
+        _measure(
+            "alfred_result_guards_files_checked",
+            "Alfred result-guard test files checked",
+            data.get("files_checked", 0),
+            "files",
+            "neutral",
+        ),
+        _measure(
+            "alfred_result_guards_violations",
+            "Alfred result-guard violations",
+            data.get("violation_count", 0),
+            "violations",
+            "lower_is_better",
+        ),
+    ]
+
+
+def measures_from_error_contracts(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Extract Health 1.0 measures from an ``alfred_error_contracts`` result payload."""
+    return [
+        _measure(
+            "alfred_error_contracts_commands_checked",
+            "Alfred error-contract commands checked",
+            data.get("commands_checked", 0),
+            "commands",
+            "neutral",
+        ),
+        _measure(
+            "alfred_error_contracts_violations",
+            "Alfred error-contract violations",
+            data.get("violation_count", 0),
+            "violations",
+            "lower_is_better",
+        ),
+    ]
+
+
 def build_measures_document(
     *,
     lint: Mapping[str, Any] | None = None,
     parity: Mapping[str, Any] | None = None,
     quality: Mapping[str, Any] | None = None,
+    result_guards: Mapping[str, Any] | None = None,
+    error_contracts: Mapping[str, Any] | None = None,
     source: str = DEFAULT_SOURCE,
     target: str | None = None,
 ) -> dict[str, Any]:
@@ -172,6 +214,10 @@ def build_measures_document(
         measures.extend(measures_from_parity(parity))
     if quality is not None:
         measures.extend(measures_from_quality(quality))
+    if result_guards is not None:
+        measures.extend(measures_from_result_guards(result_guards))
+    if error_contracts is not None:
+        measures.extend(measures_from_error_contracts(error_contracts))
     document: dict[str, Any] = {
         "schema_version": MEASURES_SCHEMA_VERSION,
         "source": source,

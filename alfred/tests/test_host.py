@@ -37,9 +37,17 @@ async def test_discovery_all_surfaces_and_no_heavy_tool_dependency(tmp_path):
     host = build_alfred_host(tmp_path)
     with patch("shutil.which", return_value=None):
         rows = host.catalog()
-        assert len(rows) == 25  # 23 commands, and info_catalog and info_docs
+        assert len(rows) == 27  # 25 commands, and info_catalog and info_docs
         assert (
             next(row for row in rows if row["name"] == "alfred_lint")["applicability"]
+            == "not-applicable"
+        )
+        assert (
+            next(row for row in rows if row["name"] == "alfred-result-guards")["applicability"]
+            == "not-applicable"
+        )
+        assert (
+            next(row for row in rows if row["name"] == "alfred-error-contracts")["applicability"]
             == "not-applicable"
         )
         assert (

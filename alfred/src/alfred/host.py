@@ -18,9 +18,19 @@ from botcore.host import (
     CommandPolicy,
 )
 
+from alfred.commands.error_contracts import (
+    alfred_error_contracts,
+    compute_error_contracts_verdict,
+    error_contracts_suggestion,
+)
 from alfred.commands.lint import alfred_lint
 from alfred.commands.parity import alfred_parity
 from alfred.commands.quality import alfred_quality
+from alfred.commands.result_guards import (
+    alfred_result_guards,
+    compute_result_guards_verdict,
+    result_guards_suggestion,
+)
 
 AFD_AREAS = (
     "packages/core",
@@ -43,9 +53,16 @@ AFD_COMMANDS = {
     "alfred_lint": "passed",
     "alfred_parity": "total_gaps",
     "alfred_quality": "issue_count",
+    "alfred-result-guards": "verdict",
+    "alfred-error-contracts": "verdict",
 }
 COMMON = tuple(name for name in CORE_POLICIES if not name.startswith("changeset_"))
-ALIASES = {"info_targets": "info-targets", "alfred_check_plan": "alfred-check-plan"}
+ALIASES = {
+    "info_targets": "info-targets",
+    "alfred_check_plan": "alfred-check-plan",
+    "alfred_result_guards": "alfred-result-guards",
+    "alfred_error_contracts": "alfred-error-contracts",
+}
 _explicit_selection = ContextVar("alfred_explicit_selection", default=False)
 
 
@@ -122,6 +139,8 @@ async def _native(command: str, path: str | None = None, **options):
         "alfred_lint": alfred_lint,
         "alfred_parity": alfred_parity,
         "alfred_quality": alfred_quality,
+        "alfred-result-guards": alfred_result_guards,
+        "alfred-error-contracts": alfred_error_contracts,
     }[command]
     if command == "alfred_parity":
         return await handler(str(root))
@@ -130,12 +149,20 @@ async def _native(command: str, path: str | None = None, **options):
         if target == root
         else [target]
     )
-    results = [await handler(str(area), **options) for area in targets]
+    call_options = dict(options)
+    if command in {"alfred-result-guards", "alfred-error-contracts"}:
+        call_options["boundary"] = root
+    results = [await handler(str(area), **call_options) for area in targets]
     for result in results:
         if not result.success:
             return result
     data: dict[str, Any] = {}
+    suggestions: list[str] = []
     for result in results:
+        if result.suggestions:
+            for item in result.suggestions:
+                if item not in suggestions:
+                    suggestions.append(item)
         if not isinstance(result.data, dict):
             continue
         for key, value in result.data.items():
@@ -145,13 +172,51 @@ async def _native(command: str, path: str | None = None, **options):
                 data[key] = data.get(key, 0) + value
             elif isinstance(value, list):
                 data.setdefault(key, []).extend(value)
+            elif key == "suggestion" and isinstance(value, str) and value:
+                data.setdefault(key, value)
             elif key == "suppressed":
                 combined = data.setdefault(key, {"total": 0, "by_rule": {}, "by_reason": {}})
                 combined["total"] += value["total"]
                 for group in ("by_rule", "by_reason"):
                     for name, count in value[group].items():
                         combined[group][name] = combined[group].get(name, 0) + count
-    return success(data, reasoning=f"Checked {len(targets)} AFD native areas")
+    if command == "alfred-result-guards":
+        scan_error_count = int(data.get("scan_error_count", 0))
+        verdict = compute_result_guards_verdict(
+            files_checked=int(data.get("files_checked", 0)),
+            violation_count=int(data.get("violation_count", 0)),
+            scan_error_count=scan_error_count,
+        )
+        data["verdict"] = verdict
+        data["passed"] = verdict == "passed"
+        agg_suggestion = result_guards_suggestion(verdict, scan_error_count)
+        if agg_suggestion is None:
+            data.pop("suggestion", None)
+            suggestions = []
+        else:
+            data["suggestion"] = agg_suggestion
+            suggestions = [agg_suggestion]
+    elif command == "alfred-error-contracts":
+        scan_error_count = int(data.get("scan_error_count", 0))
+        verdict = compute_error_contracts_verdict(
+            commands_checked=int(data.get("commands_checked", 0)),
+            violation_count=int(data.get("violation_count", 0)),
+            scan_error_count=scan_error_count,
+        )
+        data["verdict"] = verdict
+        data["passed"] = verdict == "passed"
+        agg_suggestion = error_contracts_suggestion(verdict, scan_error_count)
+        if agg_suggestion is None:
+            data.pop("suggestion", None)
+            suggestions = []
+        else:
+            data["suggestion"] = agg_suggestion
+            suggestions = [agg_suggestion]
+    return success(
+        data,
+        reasoning=f"Checked {len(targets)} AFD native areas",
+        suggestions=suggestions or None,
+    )
 
 
 async def _lint(
@@ -175,6 +240,16 @@ async def _parity(path: str | None = None):
 
 async def _quality(path: str | None = None):
     return await _native("alfred_quality", path)
+
+
+async def _result_guards(path: str | None = None):
+    """Detect silent early returns guarded on CommandResult properties in test files."""
+    return await _native("alfred-result-guards", path)
+
+
+async def _error_contracts(path: str | None = None):
+    """Verify command handlers only return error codes declared in their errors contract."""
+    return await _native("alfred-error-contracts", path)
 
 
 async def _info_env():
@@ -466,6 +541,8 @@ def build_alfred_host(
         ("alfred_lint", _lint),
         ("alfred_parity", _parity),
         ("alfred_quality", _quality),
+        ("alfred-result-guards", _result_guards),
+        ("alfred-error-contracts", _error_contracts),
     ):
         host.register(name, handler, CommandPolicy(paths=("path",), quality=AFD_COMMANDS[name]))
     from botcore.commands.docs import docs_lint
