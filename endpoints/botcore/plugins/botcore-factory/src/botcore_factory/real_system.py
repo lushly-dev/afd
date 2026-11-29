@@ -19,7 +19,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from botcore_factory.claims import format_time, parse_time
+from botcore_factory.claims import (
+    ALIAS_VARIABLE,
+    alias_file,
+    format_time,
+    machine_alias,
+    parse_time,
+)
 from botcore_factory.real_run import Run, make_runner, path_env, resolve_program, run_process
 from botcore_factory.world import TAIL_LINES, Clock, Completed, Plan, WorldError, nvmrc_version
 
@@ -71,6 +77,9 @@ class LocalMachine:
         if sys.platform == "darwin":
             return self.run(["scutil", "--get", "LocalHostName"]).strip()
         return socket.gethostname().split(".")[0]
+
+    def alias(self) -> str:
+        return machine_alias(os.environ.get(ALIAS_VARIABLE), alias_file())
 
     def cores(self) -> int:
         return os.cpu_count() or 1

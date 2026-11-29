@@ -170,6 +170,7 @@ def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
                 "issues": [],
                 "state": "working",
                 "ejections": 0,
+                # From the public claim, so the machine's alias, not its name as cells.py keeps.
                 "machine": claim.machine,
                 "leaseUntil": claim.lease_until,
                 "recovered": True,

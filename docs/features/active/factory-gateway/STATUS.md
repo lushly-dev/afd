@@ -833,7 +833,23 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   refuses an address in the tailnet's ranges in any tracked file. The values went to the private
   operations repository ([lushly-ops#72](https://github.com/lushly-dev/lushly-ops/pull/72)).
   - **Open:** the claim comments' machine name and session (item 5, the third pull request);
-    `FACTORY_GATEWAY_URL` set on each calling machine.
+    `FACTORY_GATEWAY_URL` set on each calling machine. Superseded: both done 2026-11-29 (next
+    entry), except the variable on the Windows machine.
+- 2026-11-29: claim comments stop naming the machine and the session
+  ([#2472](https://github.com/lushly-dev/afd/issues/2472), item 5; [#3299](https://github.com/lushly-dev/afd/pull/3299)). `scripts/issue-claim.mjs` and
+  `cell-register` publish the machine as `FACTORY_MACHINE_ALIAS` when the operator set it, else
+  as a random `host-` alias the first claim writes to `~/.config/factory/machine-alias`, which
+  both writers read (a hash of the host name was rejected in review: the names are guessable,
+  and the old comments list them); the session script publishes `s-` and 12 hex digits of
+  the SHA-256 of the session id, and still reads a claim written with the raw id as its
+  session's. A cell's own record keeps the machine's name. The gateway publishes the
+  `holder.machine` its caller passes; its guide now says to pass the alias. Comments already on
+  issues stay as written, by the owner's decision. `FACTORY_GATEWAY_URL` is set in `~/.zshenv`
+  on the always-on Mac and the laptop; `gateway-status` answered through it on the always-on
+  Mac.
+  - **Open:** `FACTORY_GATEWAY_URL` on the Windows machine; the old values stay in public git
+    history; the factory's host readiness refs on origin are still named after each machine
+    ([#3288](https://github.com/lushly-dev/afd/issues/3288)).
 
 ## Follow-ups not yet issues
 

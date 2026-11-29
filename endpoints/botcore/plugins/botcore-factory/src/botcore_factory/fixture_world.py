@@ -43,6 +43,7 @@ WORLD_KEYS = frozenset(
         "requiredCheckOnMain",
         "now",
         "thisMachine",
+        "machineAlias",  # FACTORY_MACHINE_ALIAS on this machine, for its claim comments.
         "host",
         "machines",
         "plans",

@@ -454,7 +454,7 @@ def register(
         world = factory.world
         now = world.clock.now()
         hours = dials.value(state["dials"], "claims.leaseHours")
-        claim = Claim(branch, world.machine.id(), format_time(now + timedelta(hours=hours)))
+        claim = Claim(branch, world.machine.alias(), format_time(now + timedelta(hours=hours)))
         _claim(factory, issues, claim)
         cell = {
             "branch": branch,
@@ -471,7 +471,8 @@ def register(
             "ejections": 0,
             "registeredAt": format_time(now),
             "leaseUntil": claim.lease_until,
-            "machine": claim.machine,
+            # The cell's own record keeps the machine's name; only the public claim uses the alias.
+            "machine": world.machine.id(),
         }
         package = {"relatedBecause": (related_because or "").strip()} if len(issues) > 1 else {}
         cell.update(package)

@@ -193,9 +193,9 @@ command exits, as Lushly's foreman does with `merge-lane wait`.
   `FACTORY_LANE_HOST`, so every machine reads the same answer and two lanes cannot both
   believe they are the host. `lane-host-set` writes it.
 - **Claims are on GitHub**: `status:in-progress` plus one claim comment naming the branch,
-  machine and lease expiry, renewed while the cell's branch is active. `issue-check` lists
-  expired leases in `staleClaims`. A crashed foreman or a sleeping machine never holds an
-  issue for good.
+  the machine's alias (never its host name) and lease expiry, renewed while the cell's branch
+  is active. `issue-check` lists expired leases in `staleClaims`. A crashed foreman or a
+  sleeping machine never holds an issue for good.
 - **Everything else lives on the lane host** (queue, held branches, cells, events, run
   history, attempt logs), in the per-user application data directory (`platformdirs`
   `user_data_dir`, not a cache that the OS may purge), keyed by repository. Writes go

@@ -1,9 +1,11 @@
 """Claims live on GitHub: ``status:in-progress`` plus one claim comment per claim.
 
 The comment names the branch, the machine and the lease expiry in a marker a person can read
-past and the plugin parses back. The earliest standing live claimant holds the issue. A release
-ends the claims of its branch (or every claim, naming none) and leaves other branches standing;
-the label stays while another branch's live claim stands, because it is that holder's.
+past and the plugin parses back. The repository is public, so the machine goes by an alias
+(``machine_alias``), never its host name. The earliest standing live claimant holds the issue.
+A release ends the claims of its branch (or every claim, naming none) and leaves other branches
+standing; the label stays while another branch's live claim stands, because it is that
+holder's.
 scripts/issue-claim.mjs writes and reads the same comments for agent sessions; change both, and
 their shared histories in the software factory's scenarios/fixtures/claim-histories.json. The
 factory gateway (gateway/claims.py) reads the same markers by its own rule: only the comments
@@ -14,13 +16,18 @@ kept in local state.
 from __future__ import annotations
 
 import json
+import os
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from botcore_factory.world import Comment
+from botcore_factory.world import Comment, WorldError
 
+ALIAS_VARIABLE = "FACTORY_MACHINE_ALIAS"
+_ALIAS = re.compile(r"^[\w.:@/+-]{1,64}$", re.ASCII)
 _MARKER = re.compile(r"<!--\s*botcore-factory:(claim|release)\s+(\{.*?\})\s*-->", re.DOTALL)
 
 
@@ -37,6 +44,58 @@ class Claim:
 
     def describe(self) -> dict[str, Any]:
         return {"branch": self.branch, "machine": self.machine, "leaseUntil": self.lease_until}
+
+
+def alias_file() -> Path:
+    """Where this user's machine alias is kept: ``~/.config/factory/machine-alias``."""
+    return Path.home() / ".config" / "factory" / "machine-alias"
+
+
+def machine_alias(chosen: str | None, path: Path) -> str:
+    """The name a claim comment gives this machine, never derived from its host name.
+
+    The operator's choice (``FACTORY_MACHINE_ALIAS``) when it is a plain ASCII name; else the
+    alias in ``path``; else a new random one (``host-`` and 8 hex digits) written there first.
+    scripts/issue-claim.mjs reads and writes the same file, so a session's claims and a cell's
+    name a machine alike, and its operator can tell which machine holds a lease by reading it.
+    """
+    for value in (chosen, _read(path)):
+        if value and _ALIAS.match(value.strip()):
+            return value.strip()
+    try:
+        return _store(path, f"host-{secrets.token_hex(4)}")
+    except OSError as error:
+        raise WorldError(
+            f"Could not keep this machine's claim alias in {path} ({error}). Set "
+            f"{ALIAS_VARIABLE} to the name its claim comments should use"
+        ) from error
+
+
+def _store(path: Path, alias: str) -> str:
+    """Publish ``alias`` as the file whole, so no reader sees it half-written, and return what
+    the file holds after: a writer that got there first keeps its alias."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    draft.write_text(alias + "\n", encoding="utf-8")
+    try:
+        try:
+            os.link(draft, path)
+        except FileExistsError:
+            existing = _read(path)
+            if existing and _ALIAS.match(existing.strip()):
+                return existing.strip()
+            os.replace(draft, path)  # Not a plain name: replaced whole.
+    finally:
+        draft.unlink(missing_ok=True)
+    held = _read(path)
+    return held.strip() if held and _ALIAS.match(held.strip()) else alias
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
 
 
 def parse_time(value: str) -> datetime:

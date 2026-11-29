@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import os
+import re
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from botcore_factory.claims import (
+    ALIAS_VARIABLE,
     Claim,
     claim_body,
     current_claim,
     format_time,
     live_claim_beside,
+    machine_alias,
     parse_time,
     release_body,
 )
-from botcore_factory.world import Comment
+from botcore_factory.real_system import LocalMachine
+from botcore_factory.world import Comment, WorldError
 
 CLAIM = Claim("fix/x", "workstation", "2030-01-04T00:00:00Z")
 
@@ -26,6 +34,56 @@ def test_a_claim_comment_reads_back_and_reads_well():
     body = claim_body(CLAIM)
     assert read_claim("hello", body) == CLAIM
     assert "branch `fix/x` on `workstation`" in body and "2030-01-04T00:00:00Z" in body
+
+
+def test_a_machine_goes_by_the_operator_s_alias_else_a_random_one_kept_in_its_file(tmp_path):
+    path = tmp_path / "factory" / "machine-alias"
+    assert machine_alias(" always-on ", path) == "always-on" and not path.exists()
+    made = machine_alias(None, path)
+    assert re.fullmatch(r"host-[0-9a-f]{8}", made) and path.read_text() == made + "\n"
+    # Kept: the next writer, this plugin or scripts/issue-claim.mjs, reads the same one.
+    assert machine_alias(None, path) == made
+    path.write_text("chosen-by-hand\n")
+    assert machine_alias(None, path) == "chosen-by-hand"
+    # A value that is not a plain ASCII name never reaches a comment.
+    for bad in ("", "  ", "has space", "a" * 65, "<!--", "café", "\uff11"):
+        assert machine_alias(bad, path) == "chosen-by-hand", bad
+    path.write_text("not plain!\n")
+    replaced = machine_alias(None, path)
+    assert re.fullmatch(r"host-[0-9a-f]{8}", replaced) and path.read_text() == replaced + "\n"
+    path.write_bytes(b"\xff\xfe\n")  # Not UTF-8: replaced, not a crash.
+    assert re.fullmatch(r"host-[0-9a-f]{8}", machine_alias(None, path))
+    assert sorted(p.name for p in path.parent.iterdir()) == ["machine-alias"]  # no drafts left
+
+
+def test_a_writer_that_lost_the_race_takes_the_alias_already_kept(tmp_path, monkeypatch):
+    path = tmp_path / "machine-alias"
+    real_link = os.link
+
+    def beaten(source, target):
+        Path(target).write_text("host-first00\n")  # another writer lands in between
+        real_link(source, target)
+
+    monkeypatch.setattr(os, "link", beaten)
+    assert machine_alias(None, path) == "host-first00"
+    assert path.read_text() == "host-first00\n"
+
+
+def test_an_unwritable_home_names_the_variable_to_set(tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    with pytest.raises(WorldError, match="FACTORY_MACHINE_ALIAS"):
+        machine_alias(None, blocker / "factory" / "machine-alias")
+
+
+def test_this_machine_reads_the_variable_else_its_file_under_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv(ALIAS_VARIABLE, "always-on")
+    assert LocalMachine().alias() == "always-on"
+    monkeypatch.delenv(ALIAS_VARIABLE)
+    made = LocalMachine().alias()
+    assert (tmp_path / ".config" / "factory" / "machine-alias").read_text() == made + "\n"
 
 
 def test_earliest_live_claim_wins_and_the_latest_expired_claim_remains_reportable():
