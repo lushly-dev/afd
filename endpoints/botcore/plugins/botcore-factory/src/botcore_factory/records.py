@@ -41,7 +41,9 @@ kind                    required fields                                     writ
                         ``botcore-factory-flaky:`` lines), logPath,
                         testChanges (authoritative,
                         run from the base's clean checkout on the folded
-                        commit, lushly-dev/afd#1387)
+                        commit, lushly-dev/afd#1387), peakMemoryGb and
+                        peakCpuCores (a validation measured alone,
+                        ``lane_measure``, lushly-dev/afd#3498)
 ``rerun``               branch, attempt, reason (main-moved | restart |     the lane loop
                         slot-needed | disk-full); optional detail (why
                         main's move needs a new validation)

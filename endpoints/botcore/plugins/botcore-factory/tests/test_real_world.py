@@ -225,6 +225,10 @@ def test_this_machine_reports_itself():
     assert machine.cores() >= 1
     assert machine.memory_gb() > 0 and 0 < machine.free_memory_gb() <= machine.memory_gb()
     assert machine.free_disk_gb(".") > 0
+    # Windows reads GetSystemTimes (twice: the first reading spans a window of its own),
+    # elsewhere the load average; both in cores' worth.
+    assert 0 <= machine.cpu_busy_cores() <= machine.cores()
+    assert 0 <= machine.cpu_busy_cores() <= machine.cores()
 
 
 def test_processes_are_alive_until_they_exit():

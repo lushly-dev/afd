@@ -260,7 +260,8 @@ class FixtureWorld:
         )
         for name in names:
             for record in self.data.get("machines", []):
-                if record.get("id") == name:
+                # A record that is not an object stands for a malformed one on origin.
+                if isinstance(record, dict) and record.get("id") == name:
                     return cast("dict[str, Any]", record)
         return {"id": machine_id}
 

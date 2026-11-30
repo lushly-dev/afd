@@ -27,7 +27,7 @@ from botcore_factory.intake import Backlog, dispatchable, read_backlog
 from botcore_factory.labels import NEEDS_OWNER
 from botcore_factory.lane_base import counted_ejections
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
-from botcore_factory.world import LANE_HOST_VARIABLE, Plan, WorldError
+from botcore_factory.world import LANE_HOST_VARIABLE, HostRecord, Plan, WorldError
 
 CELL_FIELDS = (
     "branch",
@@ -173,6 +173,7 @@ def lane_status(factory: Factory, limit: int | None, cursor: str | None) -> dict
                 for entry in state["queue"]
                 if entry.get("state") in ("validating", "validated") and entry.get("slot")
             ),
+            "capacity": _capacity(factory, lane, lane_host),
         },
         **paginate(lists, limit, cursor),
         "waitingOnOwner": waiting_on_owner(state, backlog),
@@ -226,19 +227,69 @@ def find_dial(key: str) -> dials.Dial:
     )
 
 
-def slots_ceiling(factory: Factory) -> tuple[int, str]:
-    """The most validation slots the lane host can carry: its record's suggestedSlots."""
+def lane_host_record(
+    factory: Factory, lane_host: str | None = None
+) -> tuple[HostRecord | None, str]:
+    """The lane host's readiness record (None before it published one) and its id;
+    ``lane_host`` is ``FACTORY_LANE_HOST`` when the caller has read it already."""
     world = factory.world
-    host = world.github.get_variable(LANE_HOST_VARIABLE) or world.machine.alias()
+    if lane_host is None:
+        lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
+    host = lane_host or world.machine.alias()
     # This machine's record may still be under its name until its next lane-host-probe.
     same = world.machine.names() if host in world.machine.names() else frozenset({host})
+    try:
+        found = world.git.host_records()
+    except (ValueError, TypeError, AttributeError) as exc:  # A malformed record.
+        raise Refusal(
+            "READ_FAILED",
+            f"A host record on origin cannot be read: {type(exc).__name__}: {exc}",
+            "Run lane-host-probe on the machine whose record it is, which publishes it again; "
+            "retrying reads the same record",
+            recovery=EXTERNAL,
+        ) from exc
     records = sorted(
-        (record for record in world.git.host_records() if record.id in same),
+        (record for record in found if record.id in same),
         key=lambda record: record.id != host,
     )
-    if records:
-        return max(1, records[0].suggested_slots), host
+    return (records[0] if records else None), host
+
+
+def slots_ceiling(factory: Factory) -> tuple[int, str]:
+    """The most validation slots the lane host can carry: its record's suggestedSlots."""
+    record, host = lane_host_record(factory)
+    if record is not None:
+        return max(1, record.suggested_slots), host
     return 1, host  # Until a host has been measured, suggestedSlots is 1.
+
+
+def _capacity(factory: Factory, lane: dict[str, Any], lane_host: str | None) -> dict[str, Any]:
+    """What the lane host's record says it can carry, and the measurements behind it."""
+    try:
+        record, host = lane_host_record(factory, lane_host or "")
+    except WorldError as exc:
+        return {"unavailable": str(exc)}
+    except Refusal as refusal:  # A malformed record (lane_host_record).
+        return {"unavailable": refusal.message}
+    shown: dict[str, Any] = {
+        "host": host,
+        "measured": bool(record and record.measured),
+        "suggestedSlots": max(1, record.suggested_slots) if record else 1,
+    }
+    if record is not None and record.measured_at is not None:
+        shown.update(
+            peakMemoryGb=record.peak_memory_gb,
+            peakCpuCores=record.peak_cpu_cores,
+            measuredAt=record.measured_at,
+            measuredValidations=record.measured_validations,
+        )
+    # This machine's own measurements so far, before and after it publishes them.
+    shown["validationsMeasured"] = len(lane.get("hostMeasurements") or [])
+    if lane.get("hostMeasureError"):
+        shown["measureError"] = lane["hostMeasureError"]
+    if lane.get("hostPublishError"):
+        shown["publishError"] = lane["hostPublishError"]
+    return shown
 
 
 def dial_get(factory: Factory, key: str | None) -> dict[str, Any]:

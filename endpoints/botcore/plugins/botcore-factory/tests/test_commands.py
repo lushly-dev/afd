@@ -448,7 +448,17 @@ async def test_status_says_a_cell_may_start_on_which_plan_and_issue(make_run):
     assert data["canStartCell"] is True and data["nextIssue"] == 101
     assert data["plan"]["id"] == "plan-a" and data["plan"]["room"] == 70
     assert data["host"] == {"id": "workstation", "isLaneHost": True, "laneHost": "workstation"}
-    assert data["slots"] == {"total": 1, "busy": 0}
+    assert data["slots"] == {
+        "total": 1,
+        "busy": 0,
+        # The fixture's workstation was measured before; this lane has measured nothing yet.
+        "capacity": {
+            "host": "workstation",
+            "measured": True,
+            "suggestedSlots": 4,
+            "validationsMeasured": 0,
+        },
+    }
     assert data["dials"]["cells.max"] == 3 and data["running"] is False
 
 

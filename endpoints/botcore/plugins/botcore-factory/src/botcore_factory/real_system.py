@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -32,6 +33,8 @@ from botcore_factory.real_run import Run, make_runner, path_env, resolve_program
 from botcore_factory.world import TAIL_LINES, Clock, Completed, Plan, WorldError, nvmrc_version
 
 GIB = 1024**3
+#: Seconds a Windows machine's first CPU reading spans; later ones span the time since the last.
+CPU_FIRST_WINDOW = 0.5
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
 
 
@@ -72,6 +75,8 @@ class LocalMachine:
 
     def __init__(self, run: Run | None = None) -> None:
         self.run = run or make_runner(os.getcwd())
+        #: Windows: the previous GetSystemTimes reading (idle, total), for the next one's delta.
+        self._cpu_times: tuple[int, int] | None = None
 
     def id(self) -> str:
         if sys.platform == "win32" and os.environ.get("COMPUTERNAME"):
@@ -99,6 +104,16 @@ class LocalMachine:
 
     def free_memory_gb(self) -> float:
         return self._memory()[1] / GIB
+
+    def cpu_busy_cores(self) -> float:
+        cores = self.cores()
+        if sys.platform != "win32":
+            return min(float(cores), os.getloadavg()[0])
+        if self._cpu_times is None:  # A first reading: a short window of its own.
+            self._cpu_times = _windows_cpu_times()
+            time.sleep(CPU_FIRST_WINDOW)
+        previous, self._cpu_times = self._cpu_times, _windows_cpu_times()
+        return cpu_busy(previous, self._cpu_times, cores)
 
     def free_disk_gb(self, path: str) -> float:
         """Free space on the volume that holds ``path``, or would: its nearest existing parent
@@ -267,6 +282,25 @@ def _windows_memory() -> tuple[int, int]:
     if not _kernel32().GlobalMemoryStatusEx(ctypes.byref(status)):
         raise WorldError("GlobalMemoryStatusEx failed")
     return status.ullTotalPhys, status.ullAvailPhys
+
+
+def cpu_busy(previous: tuple[int, int], now: tuple[int, int], cores: int) -> float:
+    """Cores' worth busy between two (idle, total) readings of every core's time."""
+    idle, total = now[0] - previous[0], now[1] - previous[1]
+    if total <= 0:
+        return 0.0
+    return round(max(0.0, min(1.0, 1 - idle / total)) * cores, 2)
+
+
+def _windows_cpu_times() -> tuple[int, int]:
+    """Every core's idle and total time so far (100 ns units): GetSystemTimes' kernel time
+    includes its idle time."""
+    import ctypes
+
+    idle, kernel, user = (ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong())
+    if not _kernel32().GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        raise WorldError("GetSystemTimes failed")
+    return idle.value, kernel.value + user.value
 
 
 def _darwin_available(vm_stat: str) -> int:

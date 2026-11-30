@@ -19,6 +19,7 @@ from botcore_factory.lane_base import (
     StepBase,
     first_lines,
 )
+from botcore_factory.lane_measure import spoil_measurements
 from botcore_factory.runtime import Refusal
 from botcore_factory.validation_lock import parse_job_handle
 from botcore_factory.world import LANE_HOST_VARIABLE, WorldError, nvmrc_version
@@ -219,6 +220,7 @@ class Coverage(StepBase):
                 label="coverage",
             )
             started = True
+            spoil_measurements(self.state)  # A validation beside coverage measures nothing.
             self.lane["coverage"] = {
                 "run": handle,
                 "main": base,

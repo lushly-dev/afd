@@ -71,6 +71,7 @@ AT_THE_FRONT = ("merging", MERGE_QUEUED)
 #: The fields a validation adds to a queue entry; cleared when it must be validated again.
 VALIDATION_FIELDS = (
     "run",
+    "measure",
     "slot",
     "base",
     "startedAt",

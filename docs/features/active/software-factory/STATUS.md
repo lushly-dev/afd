@@ -347,6 +347,29 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### A lane host's `suggestedSlots` is measured, 2026-11-30
+
+Pull request [#3524](https://github.com/lushly-dev/afd/pull/3524), for
+[#3498](https://github.com/lushly-dev/afd/issues/3498), which blocked Phase 2's measured run
+([#3457](https://github.com/lushly-dev/afd/issues/3457)):
+
+- **Sampling:** while exactly one validation runs (no other validation, no coverage run), each
+  lane step samples memory in use above the baseline read when it started, and CPU busy in
+  cores' worth (`Machine.cpu_busy_cores`: `GetSystemTimes` on Windows, the one-minute load
+  average elsewhere; `host.cpuBusyCores` in the fixture world). A reading that fails is kept in
+  `lane-status`'s `slots.capacity.measureError` and never fails the step (`lane_measure.py`).
+- **Publishing:** a validation that passed with a sample and no overlap puts `peakMemoryGb` and
+  `peakCpuCores` on its `validated` record; the lane keeps the last 5. From the 3rd, it
+  publishes its host record with `measured: true`, the largest kept peaks, `measuredAt`,
+  `measuredValidations` and `suggestedSlots` =
+  `max(1, min(floor(0.8 * memoryGb / peakMemoryGb), floor(cores / peakCpuCores), 4))`.
+  `lane-host-probe` carries them over; `lane-host-list` and `lane-status` show them.
+- Evidence: `test_lane_measure.py` against the fixture world (an unmeasured host stays at 1,
+  three measured validations publish the computed value, an overlapping validation or one beside
+  coverage, or after a failed sample, is not counted; a failed sample or publish never fails the
+  step; a steady validation writes no state). Not yet measured on
+  the lane host: that takes three validations there after this merges.
+
 #### Shared host validation lock checked across both lanes (Phase C), 2026-11-26
 
 Pull request [#2697](https://github.com/lushly-dev/afd/pull/2697), for
@@ -822,7 +845,7 @@ conflict when two branches change adjacent lines.
 One line per piece, as the [proposal](software-factory.proposal.md#phases) lists them; the
 same rules as Phase 1's lines. Phase 2 starts after Phase 1's measured run (#3279).
 
-- `lane.slots` above 1, up to the lane host's `suggestedSlots`: on `main`, with a validated branch behind the front giving its slot to a front branch that needs one (`slot-released`); evidence `test_lane_slots.py` against the fixture world. Not yet run live above one slot.
+- `lane.slots` above 1, up to the lane host's `suggestedSlots`: on `main`, with a validated branch behind the front giving its slot to a front branch that needs one (`slot-released`); evidence `test_lane_slots.py` against the fixture world. Measuring `suggestedSlots` from one validation's peaks was missing (every host stayed at 1) and landed in [#3524](https://github.com/lushly-dev/afd/pull/3524) for #3498; evidence `test_lane_measure.py`. Not yet measured on the lane host or run live above one slot.
 
 - The shared host lock: on `main` in 7f2d861a4 for #1309 (`validation_lock.py`, one validation at a time across AFD's lane and Lushly's script lane; `lane-status` shows `waitingOnHostLock`). Not yet run live with two AFD slots.
 

@@ -649,6 +649,16 @@ class FixtureMachine:
             raise WorldError("The fixture does not say how much memory is free (host.freeMemoryGb)")
         return float(host["freeMemoryGb"])
 
+    def cpu_busy_cores(self) -> float:
+        """``host.cpuBusyCores``; a string there is a failed reading (its text the error)."""
+        host = self.store.data.get("host", {})
+        if "cpuBusyCores" not in host:
+            raise WorldError("The fixture does not say how busy the CPU is (host.cpuBusyCores)")
+        value = host["cpuBusyCores"]
+        if isinstance(value, str):
+            raise WorldError(value)
+        return float(value)
+
     def is_dir(self, path: str) -> bool:
         """True unless ``host.missingDirs`` lists ``path``."""
         return path not in self.store.data.get("host", {}).get("missingDirs", [])

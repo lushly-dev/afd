@@ -72,6 +72,12 @@ class HostRecord:
     missing: tuple[str, ...] = ()
     measured: bool = False
     suggested_slots: int = 1
+    #: What the lane measured of one validation (``lane_measure``): its peak memory above the
+    #: baseline, its peak CPU busy in cores' worth, when, and over how many validations.
+    peak_memory_gb: float | None = None
+    peak_cpu_cores: float | None = None
+    measured_at: str | None = None
+    measured_validations: int | None = None
     probed_at: str | None = None
     extra: dict[str, Any] = field(default_factory=dict, compare=False)
 
@@ -86,6 +92,16 @@ class HostRecord:
             "missing": list(self.missing),
             "measured": self.measured,
             "suggestedSlots": self.suggested_slots,
+            **(
+                {
+                    "peakMemoryGb": self.peak_memory_gb,
+                    "peakCpuCores": self.peak_cpu_cores,
+                    "measuredAt": self.measured_at,
+                    "measuredValidations": self.measured_validations,
+                }
+                if self.measured_at is not None
+                else {}
+            ),
             "probedAt": self.probed_at,
             **self.extra,
         }
@@ -101,6 +117,10 @@ class HostRecord:
             "missing",
             "measured",
             "suggestedSlots",
+            "peakMemoryGb",
+            "peakCpuCores",
+            "measuredAt",
+            "measuredValidations",
             "probedAt",
             "reachable",
         }
@@ -113,6 +133,10 @@ class HostRecord:
             missing=tuple(raw.get("missing", [])),
             measured=bool(raw.get("measured", False)),
             suggested_slots=int(raw.get("suggestedSlots", 1)),
+            peak_memory_gb=raw.get("peakMemoryGb"),
+            peak_cpu_cores=raw.get("peakCpuCores"),
+            measured_at=raw.get("measuredAt"),
+            measured_validations=raw.get("measuredValidations"),
             probed_at=raw.get("probedAt"),
             extra={key: value for key, value in raw.items() if key not in known},
         )
@@ -522,6 +546,12 @@ class Machine(Protocol):
     def memory_gb(self) -> float: ...
 
     def free_memory_gb(self) -> float: ...
+
+    def cpu_busy_cores(self) -> float:
+        """How busy the CPU is, in cores' worth (0 to ``cores()``): on Windows over the time
+        since this machine's previous reading (``GetSystemTimes``), elsewhere the one-minute
+        load average. The lane samples it while one validation runs (``lane_measure``)."""
+        ...
 
     def free_disk_gb(self, path: str) -> float: ...
 

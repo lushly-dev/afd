@@ -232,7 +232,7 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   waiters[]}`, `foreman {session, since, until}` (on `factory-cell`, `{held, until}` only),
   `foremanHeld` (whether that lease is live), `webhook {enabled, configured, pending, failing[],
   problem?, lastPostedAt?, lastError?, lastErrorAt?}` (the webhook wake; never its URL or
-  secret), `draining`, `slots {total, busy}`, `queue[]`,
+  secret), `draining`, `slots {total, busy, capacity}`, `queue[]`,
   `held[]`,
   `cells[] {branch, issue, issues, relatedBecause?, state, plan, route, ejections, excused,
   countedEjections, lastEjection, testChanges?}`, `openEvents[]`,
@@ -247,6 +247,10 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   cache is out of date, or whose instance T3 Code's settings no longer list or turn off: never
   assigned), `canStartCell` with `plan` (with its `pace`) and
   `nextIssue`, or `reason`. `slots.busy` leaves out a validated branch that gave its slot up.
+  `slots.capacity {host, measured, suggestedSlots, peakMemoryGb?, peakCpuCores?, measuredAt?,
+  measuredValidations?, validationsMeasured, measureError?,
+  publishError?}` is the lane host's record and this
+  machine's measurements so far (`unavailable` when the records cannot be read).
 - `lane_enqueue(worktree, title?, body_file?)` -> `state` (`queued` or `held`), `position`,
   `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held (`queue-full`,
   or `gate-change` with `holdReasons` and `holdDetail` when an `area:factory` branch edits
@@ -341,12 +345,25 @@ The lane never edits code, and nothing is killed unless its pid and start time b
 - `lane_run(steps?)` -> the loop in the foreground, for debugging the lane itself. Refuses as
   `lane_start` does.
 - `lane_host_probe()` -> `record {id, name, cores, memoryGb, freeDiskGb, missing[], measured,
-  suggestedSlots, probedAt}`, published to `refs/factory/hosts/<id>` on origin; `id` is the
+  suggestedSlots, peakMemoryGb?, peakCpuCores?, measuredAt?, measuredValidations?, probedAt}`,
+  published to `refs/factory/hosts/<id>` on origin; `id` is the
   machine's alias (FACTORY_MACHINE_ALIAS, else ~/.config/factory/machine-alias), never its host
   name. `moved {records[], laneHost {from, to}}` when the probe moved a record or
   FACTORY_LANE_HOST off this machine's host name.
 - `lane_host_list()` -> `machines[]` (the records, with `reachable`: probed in the last 24
   hours, and `ready`: reachable and missing nothing).
+
+Until a host has been measured, its `suggestedSlots` is 1. While exactly one validation runs on
+the lane host (no other validation, no coverage run), each lane step samples memory in use above
+the baseline read when it started and CPU busy in cores' worth (Windows `GetSystemTimes`,
+elsewhere the one-minute load average). A validation that passed with a sample and no overlap
+puts `peakMemoryGb` and `peakCpuCores` on its `validated` record. From the 3rd such validation
+(the lane keeps the last 5), the lane publishes its host record with `measured: true`, the
+largest kept peaks, `measuredAt`, `measuredValidations` and `suggestedSlots` =
+`max(1, min(floor(0.8 * memoryGb / peakMemoryGb), floor(cores / peakCpuCores), 4))`
+(`lane_measure`'s `MEMORY_HEADROOM` and `MAX_SUGGESTED_SLOTS`); a probe carries them over. A
+reading that fails is kept in `lane_status`'s `slots.capacity.measureError` until one works, a
+publish that fails in `publishError` until one works, and neither fails a lane step.
 - `lane_host_set(id, drain?, recover?)` -> `host`, `previous`; with `drain`, `draining` and
   `moveTo`; with `recover`, `rebuilt {queue, claims}` from origin's queue refs and GitHub's
   claims (a person confirms recovery). Refuses `NOT_FOUND`, `HOST_NOT_READY`, `LANE_BUSY`.

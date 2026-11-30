@@ -3,8 +3,10 @@
 ``step`` does everything that can be done now and returns: it never waits, so tests drive it with
 a fixture world and a fake clock. Each step, in order:
 
-1. polls running validations, the coverage run and main's checks after a merge that advanced
-   past a moved base without a new validation (``lane_advance``), recording what finished;
+1. samples the host's memory and CPU while exactly one validation runs, to measure its
+   ``suggestedSlots`` (``lane_measure``), then polls running validations, the coverage run and
+   main's checks after a merge that advanced past a moved base without a new validation
+   (``lane_advance``), recording what finished;
 2. queues held branches while the queue has room (``lane.queueMax``);
 3. moves the front of the queue towards a merge (``lane_merge``): serial, in queue order, bound
    to the validated head, after reading the base again (a move main's changes cannot touch
@@ -59,6 +61,7 @@ from botcore_factory.lane_base import (
     log_path,
 )
 from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED, Coverage, NodeUnavailable
+from botcore_factory.lane_measure import Measuring
 from botcore_factory.lane_merge import Merging
 from botcore_factory.runtime import Factory, Refusal
 from botcore_factory.validation_lock import parse_job_handle
@@ -74,10 +77,12 @@ REGENERATE_TIMEOUT = 300
 REVIEW_REFUSED = 3
 
 
-class Step(Merging, Coverage):
+class Step(Measuring, Merging, Coverage):
     def run(self) -> list[str]:
         failed = False
         try:
+            # Before polling, so a validation that finished since the last step gets a last sample.
+            self.sample_host()
             self.poll_validations()
             self.poll_coverage()
             self.poll_unchecked()
@@ -178,6 +183,7 @@ class Step(Merging, Coverage):
                 self.eject(entry, "entry-invalid", output, entry.get("logPath"))
                 continue
             passed = done.returncode == 0
+            peaks = self.finish_measuring(entry, passed)
             # Suites that passed only on their single retry: recorded, never a silent pass (#2997).
             flaky = list(done.flaky)
             self.record(
@@ -192,6 +198,7 @@ class Step(Merging, Coverage):
                 minutes=self.minutes(entry.get("startedAt")),
                 logPath=entry.get("logPath"),
                 **({"flaky": flaky} if flaky else {}),
+                **peaks,
                 **(
                     {"testChanges": entry["testChanges"]}
                     if entry.get("testChanges") is not None
@@ -431,6 +438,7 @@ class Step(Merging, Coverage):
             if steps is None:
                 return False
             tree = self.world.git.tree(path)
+            baseline = self.measure_baseline()
             handle = self.world.processes.start_job(
                 steps, cwd=path, log=self.absolute(log), label="validate"
             )
@@ -448,6 +456,7 @@ class Step(Merging, Coverage):
                 logPath=log,
                 **({"testChanges": report} if report is not None else {}),
             )
+            self.start_measuring(entry, baseline)
             if acquired and lock is not None:
                 job_pid, job_started = parse_job_handle(handle)
                 lock.set_job(

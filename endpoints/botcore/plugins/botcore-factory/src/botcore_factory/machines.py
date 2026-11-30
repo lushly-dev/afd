@@ -75,6 +75,10 @@ def probe(factory: Factory) -> dict[str, Any]:
         # Measurement carries over: a probe reads capacity, the lane measures validations.
         measured=previous.measured if previous else False,
         suggested_slots=previous.suggested_slots if previous else 1,
+        peak_memory_gb=previous.peak_memory_gb if previous else None,
+        peak_cpu_cores=previous.peak_cpu_cores if previous else None,
+        measured_at=previous.measured_at if previous else None,
+        measured_validations=previous.measured_validations if previous else None,
         probed_at=format_time(world.clock.now()),
     )
     world.git.publish_host_record(record)
