@@ -1,0 +1,1478 @@
+"""Tests for Loam OS machine-mode lane orchestration (M1 step 11, lushly-dev/afd#2923).
+
+Covers adapter config validation, step translation, HttpLoamOsHost loopback discovery and
+pre-token challenge, lane-start capacity and toolchain checks, every row of the proposal's
+answer table, repeated checkout-failed guard, restart adoption, coverage-in-machine, and
+real git + scripts/verify-record-check.mjs two-part hook-free push integration tests.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import http.server
+import json
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import example_repository
+
+from botcore_factory import lane_process, loam_os
+from botcore_factory.adapter import MAX_MACHINE_TIMEOUT_SECONDS, FactoryConfig
+from botcore_factory.cells import drop
+from botcore_factory.events import lane_resume
+from botcore_factory.lane import step
+from botcore_factory.real_world import CliGit, OsProcesses, make_runner
+from botcore_factory.runtime import Refusal
+from botcore_factory.world import HostCallResult, WorldError
+
+REPO_ROOT = Path(__file__).resolve().parents[5]
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class FakeLoamOsHost:
+    """In-memory scripted Loam OS host implementing :class:`LoamOsHost`."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.destroyed: list[tuple[str, str | None, bool]] = []
+        self.stopped: list[tuple[str, str | None]] = []
+        self.status_data: dict[str, Any] = {
+            "runtime": {"reachable": True},
+            "capacity": {"machines": {"active": 0, "max": 2}},
+            "repositories": [{"name": "example", "image": "afd-dev"}],
+            "images": [
+                {
+                    "name": "afd-dev",
+                    "toolchain": {"node": "26.1.0", "pnpm": "10.32.1"},
+                }
+            ],
+        }
+        self.status_error: HostCallResult | Exception | None = None
+        self.create_queue: list[HostCallResult | Exception] = []
+        self.destroy_queue: list[HostCallResult | Exception] = []
+        self.start_queue: list[HostCallResult | Exception] = []
+        self.run_outcomes: dict[str, list[HostCallResult | Exception]] = {}
+        self.default_run_state = "passed"
+        self.machines: dict[str, dict[str, Any]] = {}
+        self.runs: dict[str, dict[str, Any]] = {}
+        self.foreign_runs: dict[str, list[str]] = {}
+        self.extra_runs_total: dict[str, int] = {}
+        self.machine_usage: dict[str, dict[str, float]] = {}
+        self.log_lines: dict[str, list[str]] = {}
+        self._mseq = 0
+        self._rseq = 0
+
+    def _record_file(self, run_id: str, head: str, base: str, tree: str) -> tuple[str, str]:
+        rec = self.tmp_path / f"{run_id}-verify-record.json"
+        rec.write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "check": "check (ci.yml)",
+                    "head": head,
+                    "base": base,
+                    "tree": tree,
+                    "results": [{"name": "check (ci.yml)", "ok": True}],
+                    "finishedAt": "2030-01-01T00:00:00Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        return str(rec), _sha256_file(rec)
+
+    def host_status(self) -> HostCallResult:
+        self.calls.append(("host-status", {}))
+        if isinstance(self.status_error, Exception):
+            raise self.status_error
+        if isinstance(self.status_error, HostCallResult):
+            return self.status_error
+        return HostCallResult(success=True, data=dict(self.status_data))
+
+    def machine_create(
+        self,
+        *,
+        repository: str,
+        branch: str,
+        image: str | None = None,
+        size: str | None = None,
+        ttl_minutes: int | None = None,
+    ) -> HostCallResult:
+        self.calls.append(
+            (
+                "machine-create",
+                {
+                    "repository": repository,
+                    "for": branch,
+                    "image": image,
+                    "size": size,
+                    "ttlMinutes": ttl_minutes,
+                },
+            )
+        )
+        if self.create_queue:
+            nxt = self.create_queue.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        self._mseq += 1
+        mid = f"mach-{self._mseq}"
+        self.machines[mid] = {
+            "id": mid,
+            "repository": repository,
+            "for": branch,
+            "state": "ready",
+            "runs": [],
+        }
+        return HostCallResult(success=True, data={"created": True, "machine": {"id": mid}})
+
+    def machine_get(self, machine_id: str) -> HostCallResult:
+        """Matches ``endpoints/loam-os/src/machines.rs:753-777``: runs/runsTotal/usage nested."""
+        self.calls.append(("machine-get", {"id": machine_id}))
+        mach = self.machines.get(machine_id)
+        if mach is None:
+            return HostCallResult(success=False, error_code="NOT_FOUND", error_message="missing")
+        runs = [{"id": r, "state": "passed"} for r in mach["runs"]]
+        for fid in self.foreign_runs.get(machine_id, []):
+            runs.append({"id": fid, "state": "passed"})
+        total = len(runs) + self.extra_runs_total.get(machine_id, 0)
+        machine_view = {
+            **mach,
+            "runs": runs,
+            "runsTotal": total,
+            "usage": self.machine_usage.get(machine_id, {"diskGb": 1.2, "peakMemoryGb": 2.75}),
+        }
+        return HostCallResult(success=True, data={"machine": machine_view})
+
+    def machine_list(
+        self,
+        *,
+        repository: str | None = None,
+        branch: str | None = None,
+        state: str | None = None,
+    ) -> HostCallResult:
+        self.calls.append(
+            ("machine-list", {"repository": repository, "for": branch, "state": state})
+        )
+        items = [
+            dict(m)
+            for m in self.machines.values()
+            if (repository is None or m.get("repository") == repository)
+            and (branch is None or m.get("for") == branch)
+        ]
+        return HostCallResult(success=True, data={"machines": items})
+
+    def machine_destroy(
+        self, machine_id: str, *, reason: str | None = None, force: bool = False
+    ) -> HostCallResult:
+        self.calls.append(("machine-destroy", {"id": machine_id, "reason": reason, "force": force}))
+        if self.destroy_queue:
+            nxt = self.destroy_queue.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        self.destroyed.append((machine_id, reason, force))
+        self.machines.pop(machine_id, None)
+        return HostCallResult(success=True, data={"destroyed": True})
+
+    def run_start(
+        self,
+        *,
+        machine: str,
+        head: str,
+        base: str,
+        steps: Sequence[dict[str, Any]],
+        outputs: Sequence[dict[str, str]] = (),
+    ) -> HostCallResult:
+        self.calls.append(
+            (
+                "run-start",
+                {
+                    "machine": machine,
+                    "head": head,
+                    "base": base,
+                    "steps": list(steps),
+                    "outputs": list(outputs),
+                },
+            )
+        )
+        if self.start_queue:
+            nxt = self.start_queue.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        self._rseq += 1
+        rid = f"run-{self._rseq}"
+        if machine in self.machines:
+            self.machines[machine]["runs"].append(rid)
+        tree = f"tree-{head}"
+        out_entries: list[dict[str, Any]] = []
+        for out in outputs:
+            if out.get("name") == loam_os.VERIFY_RECORD_OUTPUT:
+                loc, digest = self._record_file(rid, head, base, tree)
+                out_entries.append(
+                    {
+                        "name": loam_os.VERIFY_RECORD_OUTPUT,
+                        "path": out.get("path", ".git/afd-verify-record.json"),
+                        "trust": "content",
+                        "location": {"kind": "file", "path": loc},
+                        "sha256": digest,
+                    }
+                )
+        self.runs[rid] = {
+            "id": rid,
+            "machine": machine,
+            "head": head,
+            "base": base,
+            "tree": tree,
+            "state": self.default_run_state,
+            "ended": True,
+            "outputs": out_entries,
+            "log": {
+                "trust": "content",
+                "bytes": 24,
+                "location": {"kind": "file", "path": f"/loam/logs/{rid}.log"},
+                "tail": [f"{rid} log line"],
+            },
+        }
+        return HostCallResult(success=True, data={"run": {"id": rid, "state": "running"}})
+
+    def run_get(self, run_id: str) -> HostCallResult:
+        self.calls.append(("run-get", {"id": run_id}))
+        queued = self.run_outcomes.get(run_id) or self.run_outcomes.get("*")
+        if queued:
+            nxt = queued.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        run = self.runs.get(run_id)
+        if run is None:
+            return HostCallResult(success=False, error_code="NOT_FOUND", error_message="no run")
+        return HostCallResult(success=True, data={"run": dict(run)})
+
+    def run_stop(self, run_id: str, *, reason: str | None = None) -> HostCallResult:
+        self.calls.append(("run-stop", {"id": run_id, "reason": reason}))
+        self.stopped.append((run_id, reason))
+        return HostCallResult(success=True, data={"stopped": True})
+
+    def run_log(
+        self,
+        run_id: str,
+        *,
+        step: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> HostCallResult:
+        self.calls.append(("run-log", {"id": run_id, "step": step}))
+        return HostCallResult(
+            success=True, data={"lines": self.log_lines.get(run_id, [f"{run_id} failed"])}
+        )
+
+
+def _advance_clock(run, seconds: int) -> None:
+    raw = run.world_data().get("now", "2030-01-01T00:00:00Z")
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00")) + timedelta(seconds=seconds)
+    run.change_world(now=dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def _machine_factory(run, host: FakeLoamOsHost, *, target: Path | None = None, **config_overrides):
+    factory = run.factory(target=target)
+    defaults: dict[str, Any] = {
+        "validate_in": "machine",
+        "machine_repository": "example",
+    }
+    defaults.update(config_overrides)
+    factory.config = factory.config.model_copy(update=defaults)
+    factory.world = dataclasses.replace(factory.world, loam_os=host)
+    return factory
+
+
+def _step_machine(run, host: FakeLoamOsHost, *, advance: int = 0, **config_overrides) -> list[str]:
+    if advance:
+        _advance_clock(run, advance)
+    return step(_machine_factory(run, host, **config_overrides))
+
+
+# ---------------------------------------------------------------------------
+# 1. Config & step translation
+# ---------------------------------------------------------------------------
+
+
+def test_factory_config_machine_fields_validate():
+    cfg = FactoryConfig(
+        validate_in="machine",
+        machine_url="http://127.0.0.1:7420/mcp",
+        machine_step_timeouts={"install": 1800, "validate": MAX_MACHINE_TIMEOUT_SECONDS},
+        machine_step_policies={"install": "registries", "validate": "none"},
+    )
+    assert cfg.validate_in == "machine"
+    assert cfg.machine_step_timeouts["validate"] == 21600
+
+    with pytest.raises(ValueError, match="loopback"):
+        FactoryConfig(machine_url="http://192.168.1.10:7420/mcp")
+    with pytest.raises(ValueError, match="21600"):
+        FactoryConfig(machine_step_timeouts={"validate": 21601})
+    with pytest.raises(ValueError, match="relative"):
+        FactoryConfig(machine_verify_record="/etc/passwd")
+    with pytest.raises(ValueError, match="relative"):
+        FactoryConfig(machine_verify_record="../escape.json")
+    with pytest.raises(ValueError, match="machine_verify_record must be set"):
+        FactoryConfig(validate_in="machine", machine_verify_record=None)
+
+
+def test_translate_steps_drops_host_path_and_cargo_dir_and_sets_policies():
+    cfg = FactoryConfig(
+        validate_in="machine",
+        machine_step_policies={"custom": "registries"},
+        machine_step_timeouts={"validate": 14400},
+    )
+    raw = [
+        {
+            "label": "install",
+            "args": ["pnpm", "install"],
+            "timeout": 900,
+            "path": ["/Users/me/.fnm/node-26/bin"],
+            "env": {"CARGO_TARGET_DIR": "/tmp/slot-1", "CI": "1"},
+        },
+        {
+            "label": "validate",
+            "args": ["pnpm", "verify"],
+            "path": ["/Users/me/.fnm/node-26/bin"],
+            "env": {"CARGO_TARGET_DIR": "/tmp/slot-1"},
+        },
+        {"label": "custom", "args": ["echo", "ok"]},
+    ]
+    translated = loam_os.translate_steps(raw, cfg)
+    assert translated == [
+        {
+            "label": "install",
+            "args": ["pnpm", "install"],
+            "network": "registries",
+            "timeoutSeconds": 900,
+            "env": {"CI": "1"},
+        },
+        {
+            "label": "validate",
+            "args": ["pnpm", "verify"],
+            "network": "none",
+            "timeoutSeconds": 14400,
+        },
+        {
+            "label": "custom",
+            "args": ["echo", "ok"],
+            "network": "registries",
+            "timeoutSeconds": MAX_MACHINE_TIMEOUT_SECONDS,
+        },
+    ]
+    with pytest.raises(WorldError, match="No Loam OS network policy"):
+        loam_os.translate_steps([{"label": "unknown-step", "args": ["true"]}], cfg)
+
+
+# ---------------------------------------------------------------------------
+# 2. HttpLoamOsHost loopback discovery & pre-token challenge
+# ---------------------------------------------------------------------------
+
+
+def _acquire_exclusive_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("wb")
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return handle
+
+
+def test_http_loam_os_host_enforces_lock_and_pre_token_challenge(tmp_path: Path):
+    token = "secret-loopback-token-123"
+    ws = tmp_path / "loam-os"
+    (ws / "state" / "keys").mkdir(parents=True)
+    (ws / "state" / "keys" / "http.token").write_text(token, encoding="utf-8")
+    (ws / "state" / "loamos").mkdir(parents=True)
+
+    # Without lock held, discovery refuses.
+    (ws / "state" / "loamos" / "server.json").write_text(
+        json.dumps({"v": 1, "address": "127.0.0.1:9", "path": "/mcp"}), encoding="utf-8"
+    )
+    with pytest.raises(WorldError, match="host.lock"):
+        loam_os.discover_endpoint(ws)
+
+    # Local HTTP server testing 401 enforcement, Connection: close refusal, bad proof,
+    # HTTPException wrapping, and valid proof + JSON / multi-event SSE.
+    state: dict[str, Any] = {
+        "status": 401,
+        "bad_proof": True,
+        "close_after_challenge": False,
+        "bad_http_line": False,
+        "saw_auth": False,
+        "sse": False,
+    }
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if state["bad_http_line"]:
+                self.wfile.write(b"NOT_HTTP\r\n\r\n")
+                self.close_connection = True
+                return
+            nonce = self.headers.get(loam_os.CHALLENGE_HEADER, "")
+            host_ip, host_port = self.server.server_address[:2]
+            proof = (
+                "0" * 64
+                if state["bad_proof"]
+                else loam_os.loopback_challenge_proof(token, nonce, str(host_ip), int(host_port))
+            )
+            body = b'{"error":"unauthorized"}'
+            self.send_response(state["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            if state["close_after_challenge"]:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.send_header(loam_os.CHALLENGE_PROOF_HEADER, proof)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            if self.headers.get("Authorization") == f"Bearer {token}":
+                state["saw_auth"] = True
+            length = int(self.headers.get("Content-Length", "0"))
+            req = json.loads(self.rfile.read(length))
+            assert req["params"]["arguments"]["command"] == "host-status"
+            rpc = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "structuredContent": {
+                        "success": True,
+                        "data": {"capacity": {"machines": {"max": 3}}},
+                    }
+                },
+            }
+            if state["sse"]:
+                # Include a leading notification and trailing ping to verify SSE scanning.
+                notice = {"jsonrpc": "2.0", "method": "notifications/message", "params": {}}
+                payload = (
+                    f"event: message\ndata: {json.dumps(notice)}\n\n"
+                    f"event: message\ndata: {json.dumps(rpc)}\n\n"
+                    f"event: ping\ndata: keepalive\n\n"
+                ).encode()
+                ctype = "text/event-stream"
+            else:
+                payload = json.dumps(rpc).encode()
+                ctype = "application/json"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    lock_handle = _acquire_exclusive_lock(ws / "state" / "loamos" / "host.lock")
+    try:
+        (ws / "state" / "loamos" / "server.json").write_text(
+            json.dumps({"v": 1, "address": f"127.0.0.1:{port}", "path": "/mcp"}),
+            encoding="utf-8",
+        )
+        client = loam_os.HttpLoamOsHost(ws)
+        with pytest.raises(WorldError, match="pre-token loopback challenge"):
+            client.host_status()
+        assert state["saw_auth"] is False  # Token was NEVER sent to an unverified peer!
+
+        # Non-401 challenge status must be refused without sending Authorization.
+        state["bad_proof"] = False
+        state["status"] = 200
+        with pytest.raises(WorldError, match="instead of 401"):
+            client.host_status()
+        assert state["saw_auth"] is False
+
+        # Connection: close after challenge must be refused (no silent TCP reconnect!).
+        state["status"] = 401
+        state["close_after_challenge"] = True
+        with pytest.raises(WorldError, match="closed connection after challenge"):
+            client.host_status()
+        assert state["saw_auth"] is False
+
+        # Malformed HTTP status line (http.client.BadStatusLine) wraps cleanly into WorldError.
+        state["close_after_challenge"] = False
+        state["bad_http_line"] = True
+        with pytest.raises(WorldError, match="could not be reached"):
+            client.host_status()
+        assert state["saw_auth"] is False
+
+        # Valid 401 + HMAC proof over keep-alive socket succeeds.
+        state["bad_http_line"] = False
+        res = client.host_status()
+        assert res.success and res.data["capacity"]["machines"]["max"] == 3
+        assert state["saw_auth"] is True
+
+        # Multi-event SSE stream with trailing non-JSON-RPC line still finds the result.
+        state["sse"] = True
+        res_sse = client.host_status()
+        assert res_sse.success and res_sse.data["capacity"]["machines"]["max"] == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+        lock_handle.close()
+
+
+# ---------------------------------------------------------------------------
+# 3. lane-start capacity & toolchain_mismatches
+# ---------------------------------------------------------------------------
+
+
+def test_lane_start_refuses_low_capacity_and_toolchain_mismatch(make_run, tmp_path: Path):
+    run = make_run("running")
+    # Never mutate the session-scoped example_repo fixture: copy into tmp_path.
+    repo = example_repository(tmp_path / "repo")
+    (repo / ".nvmrc").write_text("26\n", encoding="utf-8")
+    (repo / "package.json").write_text(
+        json.dumps({"packageManager": "pnpm@10.32.1", "engines": {"node": ">=26.0.0"}}),
+        encoding="utf-8",
+    )
+    host = FakeLoamOsHost(tmp_path)
+
+    # lane.slots defaults to 1, so max=1 (< 1+1) must refuse HOST_CAPACITY_TOO_LOW.
+    host.status_data["capacity"]["machines"]["max"] = 1
+    with pytest.raises(Refusal) as exc:
+        lane_process.require_toolchains(
+            _machine_factory(run, host, target=repo), "lane-start again"
+        )
+    assert exc.value.code == "HOST_CAPACITY_TOO_LOW"
+
+    # max=2 passes capacity; now mismatch pnpm version -> TOOLCHAIN_MISMATCH.
+    host.status_data["capacity"]["machines"]["max"] = 2
+    host.status_data["images"][0]["toolchain"]["pnpm"] = "9.0.0"
+    mismatches = lane_process.toolchain_mismatches(_machine_factory(run, host, target=repo))
+    assert any("pnpm ==10.32.1" in m for m in mismatches)
+    with pytest.raises(Refusal) as exc2:
+        lane_process.require_toolchains(
+            _machine_factory(run, host, target=repo), "lane-start again"
+        )
+    assert exc2.value.code == "TOOLCHAIN_MISMATCH"
+
+    # Digit-containing alias like lts/v20 must be flagged as an alias via world.nvmrc_version.
+    alias_problems = loam_os.machine_toolchain_mismatches(
+        host.status_data, "example", nvmrc="lts/v20", package_pins={}
+    )
+    assert any("an alias" in m for m in alias_problems)
+
+    # Fixing toolchain passes cleanly.
+    host.status_data["images"][0]["toolchain"]["pnpm"] = "10.32.1"
+    assert lane_process.toolchain_mismatches(_machine_factory(run, host, target=repo)) == []
+    lane_process.require_toolchains(_machine_factory(run, host, target=repo), "lane-start again")
+
+
+def test_branch_changing_nvmrc_or_package_pins_ejects_in_machine_mode(make_run, tmp_path: Path):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    run.change_world(
+        outcomes={
+            "changed": {"feat/export-csv": [".nvmrc"]},
+            "files": {"feat/export-csv": {".nvmrc": "22\n"}},
+        }
+    )
+    _step_machine(run, host)
+    ev = next(e for e in run.state()["events"] if e["type"] == "ejected")
+    assert ev["reason"] == "node-missing" and ev["branch"] == "feat/export-csv"
+
+
+# ---------------------------------------------------------------------------
+# 4. Full happy path, slower polling beat, hook-free push, destroy on land
+# ---------------------------------------------------------------------------
+
+
+def test_machine_happy_path_polls_on_slower_beat_pushes_hook_free_and_destroys(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    actions = _step_machine(run, host)
+    assert any("validating feat/export-csv" in a and "mach-1" in a for a in actions)
+    entry = run.state()["queue"][0]
+    assert entry["state"] == "validating"
+    assert entry["machineId"] == "mach-1" and entry["machineRun"] == "run-1"
+
+    # Advancing only 5 s (< 15 s slower poll cadence) must not poll run-get yet.
+    _step_machine(run, host, advance=5)
+    assert not any(name == "run-get" for name, _ in host.calls)
+    assert run.state()["queue"][0]["state"] == "validating"
+
+    # Advancing another 10 s (total 15 s) polls run-get -> validated -> hook-free push -> PR.
+    actions2 = _step_machine(run, host, advance=10)
+    assert any("validated feat/export-csv in machine (run-1)" in a for a in actions2)
+    assert any("opened PR 600 for feat/export-csv" in a for a in actions2)
+    assert any(p["branch"] == "feat/export-csv" for p in run.world_data()["pushedNoVerify"])
+    # Machine is destroyed as push frees the slot (never holding 2 machines on 1 slot).
+    assert ("mach-1", "pushed", True) in host.destroyed
+    # Validated record carries clean logPath (from {"kind":"file","path":...}) and peakMemoryGb.
+    validated = next(r for r in run.store.read_records() if r["kind"] == "validated")
+    assert validated["logPath"] == "/loam/logs/run-1.log"
+    assert validated["peakMemoryGb"] == 2.75
+
+    # Next step merges PR 600 cleanly.
+    actions3 = _step_machine(run, host, advance=15)
+    assert any("merged feat/export-csv (PR 600)" in a for a in actions3)
+
+
+# ---------------------------------------------------------------------------
+# 5. Proposal answer table + repeated checkout-failed guard + scenario 17
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("run_patch", "expected_cause"),
+    [
+        ({"state": "failed", "fault": "branch", "failed": "validate"}, "final-failed"),
+        ({"state": "timed-out", "fault": "branch", "failed": "validate"}, "final-failed"),
+        (
+            {"state": "over-limit", "limit": "memory", "fault": "branch", "failed": "validate"},
+            "final-failed",
+        ),
+        (
+            {"state": "over-limit", "limit": "disk", "fault": "branch", "failed": "validate"},
+            "final-failed",
+        ),
+        ({"state": "failed", "fault": "branch", "failed": "install"}, "entry-invalid"),
+    ],
+)
+def test_answer_table_branch_failures_eject_with_run_id_and_destroy_machine(
+    make_run, tmp_path: Path, run_patch: dict[str, Any], expected_cause: str
+):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update(run_patch)
+    _step_machine(run, host, advance=15)
+    ev = next(e for e in run.state()["events"] if e["type"] == "ejected")
+    assert ev["reason"] == expected_cause
+    assert ev["machineRun"] == "run-1"
+    assert ("mach-1", f"ejected:{expected_cause}", True) in host.destroyed
+
+
+def test_answer_table_host_disk_full_and_install_timeout_pause_without_ejection(
+    make_run, tmp_path: Path
+):
+    # over-limit disk with fault: host -> requeue + lane-error, 0 ejections
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update(
+        {"state": "over-limit", "limit": "disk", "fault": "host", "reason": "host-disk-full"}
+    )
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is True
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+    assert run.state()["queue"][0]["state"] == "queued"
+    assert ("mach-1", "host-disk-full", True) in host.destroyed
+
+    # install timed-out -> requeue + lane-error, 0 ejections
+    run2 = make_run("running")
+    host2 = FakeLoamOsHost(tmp_path)
+    _step_machine(run2, host2, install=["pnpm", "install"])
+    host2.runs["run-1"].update(
+        {
+            "state": "timed-out",
+            "fault": "branch",
+            "failed": "install",
+            "steps": [{"label": "install", "timedOut": True}],
+        }
+    )
+    _step_machine(run2, host2, advance=15, install=["pnpm", "install"])
+    assert run2.state()["lane"]["paused"] is True
+    assert not any(e["type"] == "ejected" for e in run2.state()["events"])
+
+
+def test_answer_table_network_fault_pauses_once_then_ejects_on_repeat(make_run, tmp_path: Path):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    host.runs["run-1"].update({"state": "failed", "fault": "network", "reason": "dns-timeout"})
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is True
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+
+    # Resume and hit fault: network a second time on the same attempt -> ejects.
+    lane_resume(_machine_factory(run, host), "connectivity restored")
+    _step_machine(run, host, advance=15)
+    host.runs["run-2"].update({"state": "failed", "fault": "network", "reason": "dns-timeout"})
+    _step_machine(run, host, advance=15)
+    ev = next(e for e in run.state()["events"] if e["type"] == "ejected")
+    assert ev["reason"] == "final-failed" and ev["machineRun"] == "run-2"
+
+
+def test_answer_table_lost_and_repeated_checkout_failed_guard(make_run, tmp_path: Path):
+    """lushly-dev/afd#2923 / #3347: real supervisor.rs checkout failure (state=failed, fault=host)
+    retries once in a new machine, then pauses on repeat EVEN WHEN fold produces a new commit SHA.
+    """
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    # Match endpoints/loam-os/src/supervisor.rs:489-492,1050-1051 real checkout failure shape.
+    host.runs["run-1"].update(
+        {
+            "state": "failed",
+            "fault": "host",
+            "reason": "the checkout's `fetch` exited with 128",
+        }
+    )
+    # Change fold outcome on retry so validatedHead gets a new SHA (like real CliGit.fold).
+    run.change_world(outcomes={"fold": {"feat/export-csv": "folded"}})
+    _step_machine(run, host, advance=15)
+    # 1st host fault: no pause, no ejection, destroyed mach-1, immediately retried in mach-2.
+    assert run.state()["lane"]["paused"] is False
+    assert ("mach-1", "the checkout's `fetch` exited with 128", True) in host.destroyed
+    assert run.state()["queue"][0]["machineId"] == "mach-2"
+    assert run.state()["queue"][0]["machineRun"] == "run-2"
+    assert run.state()["queue"][0]["validatedHead"] == "b2c3d4e+main-0=1"
+
+    # 2nd host fault for the same queued head (despite different folded SHA): pauses!
+    host.runs["run-2"].update(
+        {
+            "state": "failed",
+            "fault": "host",
+            "reason": "the checkout's `fetch` exited with 128",
+        }
+    )
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is True
+    assert "host fault repeated 2 times" in run.state()["lane"]["pauseReason"]
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+
+
+def test_scenario_17_host_full_and_unavailable_hold_then_pause_after_timeout(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    host.create_queue = [
+        HostCallResult(success=False, error_code="HOST_FULL", error_message="2 of 2 machines"),
+        HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE", error_message="colima"),
+        HostCallResult(success=False, error_code="JOURNAL_UNAVAILABLE", error_message="disk full"),
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is False
+    assert run.state()["queue"][0]["state"] == "queued"
+    assert run.state()["queue"][0].get("machineHoldSince")
+
+    # Still within hold limit -> stays held, retries on later pass.
+    _step_machine(run, host, advance=600)
+    assert run.state()["lane"]["paused"] is False
+
+    # Past 30-minute limit -> pauses with lane-error.
+    _step_machine(run, host, advance=2000)
+    assert run.state()["lane"]["paused"] is True
+    assert "unavailable/full" in run.state()["lane"]["pauseReason"]
+
+
+def test_already_exists_and_created_false_replace_stale_cell_machine(make_run, tmp_path: Path):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    host.machines["cell-old"] = {
+        "id": "cell-old",
+        "repository": "example",
+        "for": "feat/export-csv",
+        "state": "ready",
+        "runs": ["cell-run-1"],
+    }
+    host.create_queue = [
+        HostCallResult(
+            success=False,
+            error_code="ALREADY_EXISTS",
+            error_message="exists",
+            error_details={"machineId": "cell-old"},
+        ),
+    ]
+    _step_machine(run, host)
+    assert ("cell-old", "replaced-existing", True) in host.destroyed
+    assert run.state()["queue"][0]["machineId"] == "mach-1"
+
+    # created: false on newly seated branch destroys and remakes.
+    run2 = make_run("running")
+    host2 = FakeLoamOsHost(tmp_path)
+    host2.create_queue = [
+        HostCallResult(success=True, data={"created": False, "machine": {"id": "cell-reused"}})
+    ]
+    _step_machine(run2, host2)
+    assert ("cell-reused", "replaced-cell-machine", True) in host2.destroyed
+    assert run2.state()["queue"][0]["machineId"] == "mach-1"
+
+
+def test_head_not_found_requeues_once_then_pauses_and_config_refusal_pauses(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    with run.store.update("single branch") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    host.start_queue = [
+        HostCallResult(success=False, error_code="HEAD_NOT_FOUND", error_message="no obj"),
+        HostCallResult(success=False, error_code="HEAD_NOT_FOUND", error_message="still no obj"),
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is False
+    assert run.state()["queue"][0]["state"] == "queued"
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is True
+    assert "HEAD_NOT_FOUND twice" in run.state()["lane"]["pauseReason"]
+
+    run2 = make_run("running")
+    host2 = FakeLoamOsHost(tmp_path)
+    host2.create_queue = [
+        HostCallResult(success=False, error_code="IMAGE_UNKNOWN", error_message="bad image")
+    ]
+    _step_machine(run2, host2)
+    assert run2.state()["lane"]["paused"] is True
+    assert "IMAGE_UNKNOWN" in run2.state()["lane"]["pauseReason"]
+
+
+def test_warm_machine_reused_for_lane_rerun_but_replaced_on_foreign_run(make_run, tmp_path: Path):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    assert run.state()["queue"][0]["machineId"] == "mach-1"
+
+    # Complete run-1 while main moves so follow_base requeues feat/export-csv.
+    run.change_world(main={"head": "main-1"}, outcomes={"baseChanged": ["shared.ts"]})
+    _step_machine(run, host, advance=15)
+    # Without foreign runs, feat/export-csv reuses mach-1!
+    entry = next(e for e in run.state()["queue"] if e["branch"] == "feat/export-csv")
+    assert entry["machineId"] == "mach-1" and entry["machineRun"] == "run-2"
+
+    # Now inject a foreign run into mach-1 and move main again -> must destroy and remake mach-2!
+    host.foreign_runs["mach-1"] = ["cell-run-99"]
+    run.change_world(main={"head": "main-2"}, outcomes={"baseChanged": ["shared.ts"]})
+    _step_machine(run, host, advance=15)
+    assert ("mach-1", "foreign-run", True) in host.destroyed
+    entry2 = next(e for e in run.state()["queue"] if e["branch"] == "feat/export-csv")
+    assert entry2["machineId"] == "mach-2"
+
+
+# ---------------------------------------------------------------------------
+# 6. Slot-free destruction, restart adoption, and coverage-in-machine
+# ---------------------------------------------------------------------------
+
+
+def test_drop_and_forced_stop_destroy_machines_and_resume_adopts_in_flight(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    assert run.state()["queue"][0]["machineId"] == "mach-1"
+
+    # Lane restart (resume) adopts active Loam OS run via machine-get without stopping it!
+    actions = lane_process.resume(_machine_factory(run, host))
+    assert any("adopted Loam OS run run-1" in a for a in actions)
+    assert not host.stopped and not host.destroyed
+    assert run.state()["queue"][0]["state"] == "validating"
+
+    # Dropping the branch stops the run and destroys mach-1.
+    drop(_machine_factory(run, host), "feat/export-csv", "no longer needed")
+    assert ("run-1", "dropped") in host.stopped
+    assert ("mach-1", "dropped", True) in host.destroyed
+
+
+def test_coverage_runs_in_machine_and_destroys_machine_on_completion(make_run, tmp_path: Path):
+    run = make_run("running")
+    with run.store.update("owe coverage") as state:
+        state["queue"].clear()
+        state["lane"]["mergedSinceCoverage"] = [101, 102, 103]
+        state["lane"]["gateOwed"] = [101]
+    host = FakeLoamOsHost(tmp_path)
+    actions = _step_machine(run, host, coverage=["pnpm", "check:all"])
+    assert any("coverage on main-0 in machine (run-1)" in a for a in actions)
+    assert run.state()["lane"]["coverage"]["machineId"] == "mach-1"
+
+    # Resume adopts in-flight coverage run without stopping it.
+    resumed = lane_process.resume(_machine_factory(run, host, coverage=["pnpm", "check:all"]))
+    assert any("adopted Loam OS coverage run run-1" in a for a in resumed)
+
+    # Next step polls immediately (resume cleared lastMachinePollAt) -> passes & destroys machine.
+    actions2 = _step_machine(run, host, coverage=["pnpm", "check:all"])
+    assert "coverage passed" in actions2
+    assert ("mach-1", "coverage-passed", True) in host.destroyed
+    assert run.state()["lane"]["mergedSinceCoverage"] == []
+
+
+# ---------------------------------------------------------------------------
+# 7. Real two-part verify-record + hook-free push integration tests
+# ---------------------------------------------------------------------------
+
+
+def _git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+def _node_binary() -> str:
+    node = shutil.which("node")
+    assert node, "node must be on PATH for verify-record-check integration tests"
+    return node
+
+
+def _setup_real_git_repo(tmp_path: Path) -> dict[str, Any]:
+    """Create a real bare origin, a review checkout at base containing main's verify-record
+    scripts, and a slot checkout with one folded commit and a planted failing pre-push hook."""
+    origin = tmp_path / "origin.git"
+    origin.mkdir()
+    _git(origin, "init", "--bare", "-b", "main")
+
+    seed = tmp_path / "seed"
+    _git(tmp_path, "clone", str(origin), str(seed))
+    _git(seed, "config", "user.name", "Test")
+    _git(seed, "config", "user.email", "test@example.com")
+    (seed / "scripts").mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / "scripts/verify-record.mjs", seed / "scripts/verify-record.mjs")
+    shutil.copyfile(
+        REPO_ROOT / "scripts/verify-record-check.mjs", seed / "scripts/verify-record-check.mjs"
+    )
+    shutil.copytree(REPO_ROOT / "scripts/affected", seed / "scripts/affected")
+    (seed / "scripts/release").mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / "scripts/release/tracks.mjs", seed / "scripts/release/tracks.mjs")
+    (seed / "README.md").write_text("base\n", encoding="utf-8")
+    _git(seed, "add", ".")
+    _git(seed, "commit", "-m", "chore: base")
+    _git(seed, "push", "-u", "origin", "main")
+    base = _git(seed, "rev-parse", "HEAD")
+
+    # Clean review checkout at base (main's own verifier lives here).
+    review = tmp_path / "review"
+    _git(tmp_path, "clone", str(origin), str(review))
+
+    # Slot checkout with one folded branch commit on base + a failing pre-push hook!
+    slot = tmp_path / "slot-1"
+    _git(tmp_path, "clone", str(origin), str(slot))
+    _git(slot, "config", "user.name", "Test")
+    _git(slot, "config", "user.email", "test@example.com")
+    _git(slot, "checkout", "-b", "feat/demo")
+    (slot / "feature.txt").write_text("hello\n", encoding="utf-8")
+    _git(slot, "add", "feature.txt")
+    _git(slot, "commit", "-m", "feat: demo")
+    head = _git(slot, "rev-parse", "HEAD")
+    tree = _git(slot, "rev-parse", "HEAD^{tree}")
+
+    hook_marker = tmp_path / "hook-ran.flag"
+    hook = slot / ".git" / "hooks" / "pre-push"
+    hook.write_text(
+        f"#!/bin/sh\ntouch '{hook_marker}'\necho 'hook must not run on lane host' >&2\nexit 99\n",
+        encoding="utf-8",
+    )
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+
+    return {
+        "origin": origin,
+        "review": review,
+        "slot": slot,
+        "base": base,
+        "head": head,
+        "tree": tree,
+        "hook_marker": hook_marker,
+    }
+
+
+def _write_verify_record(path: Path, *, head: str, base: str, tree: str, at: str) -> str:
+    path.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "check": "check (ci.yml)",
+                "head": head,
+                "base": base,
+                "tree": tree,
+                "results": [{"name": "check (ci.yml)", "ok": True}],
+                "finishedAt": at,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return _sha256_file(path)
+
+
+def test_real_verify_record_and_hook_free_push_integration(tmp_path: Path):
+    """M1 step 11 required integration tests: mismatch on each of state, head, tree and base,
+    refusal from main's acceptRecord with otherwise matching host result, and clean hook-free push.
+    """
+    env = _setup_real_git_repo(tmp_path)
+    git = CliGit(make_runner(str(env["slot"])), str(env["slot"]))
+    procs = OsProcesses()
+    config = FactoryConfig(
+        validate_in="machine",
+        machine_verify_record=".git/afd-verify-record.json",
+        verify_record_check=[
+            _node_binary(),
+            "scripts/verify-record-check.mjs",
+            "--record",
+            "{record_file}",
+            "--worktree",
+            "{worktree}",
+            "--updates",
+            "{updates}",
+        ],
+    )
+    now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rec_path = tmp_path / "external-output" / "verify-record.json"
+    rec_path.parent.mkdir(parents=True)
+    digest = _write_verify_record(
+        rec_path, head=env["head"], base=env["base"], tree=env["tree"], at=now_iso
+    )
+
+    host = FakeLoamOsHost(tmp_path)
+
+    def make_target() -> loam_os.PushTarget:
+        return loam_os.PushTarget(
+            run_id="run-int",
+            slot_path=str(env["slot"]),
+            review_checkout=str(env["review"]),
+            branch="feat/demo",
+            expected_head=env["head"],
+            expected_tree=env["tree"],
+            expected_base=env["base"],
+            lease=None,
+        )
+
+    def set_run(**overrides: Any) -> None:
+        base_run: dict[str, Any] = {
+            "id": "run-int",
+            "state": "passed",
+            "head": env["head"],
+            "tree": env["tree"],
+            "base": env["base"],
+            "outputs": [
+                {
+                    "name": loam_os.VERIFY_RECORD_OUTPUT,
+                    "path": ".git/afd-verify-record.json",
+                    "trust": "content",
+                    "location": {"kind": "file", "path": str(rec_path)},
+                    "sha256": digest,
+                }
+            ],
+        }
+        base_run.update(overrides)
+        host.runs["run-int"] = base_run
+
+    # 1. Mismatch on state -> refused, nothing pushed.
+    set_run(state="failed")
+    v_state = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_state.ok and "not 'passed'" in v_state.reason
+
+    # 2. Mismatch on head -> refused, nothing pushed.
+    set_run(head="0" * 40)
+    v_head = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_head.ok and "head" in v_head.reason
+
+    # 3. Mismatch on tree -> refused, nothing pushed.
+    set_run(tree="1" * 40)
+    v_tree = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_tree.ok and "tree" in v_tree.reason
+
+    # 4. Mismatch on base -> refused, nothing pushed.
+    set_run(base="2" * 40)
+    v_base = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_base.ok and "base" in v_base.reason
+
+    # 5. Output sha256 mismatch -> refused, nothing pushed.
+    set_run(
+        outputs=[
+            {
+                "name": loam_os.VERIFY_RECORD_OUTPUT,
+                "location": {"kind": "file", "path": str(rec_path)},
+                "sha256": "f" * 64,
+            }
+        ]
+    )
+    v_sha = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_sha.ok and "sha256" in v_sha.reason
+
+    # 6. Refusal from main's acceptRecord with an otherwise matching host result!
+    bad_rec = tmp_path / "external-output" / "bad-record.json"
+    bad_digest = _write_verify_record(
+        bad_rec,
+        head="deadbeef" * 5,  # Record claims a different head than the slot/update!
+        base=env["base"],
+        tree=env["tree"],
+        at=now_iso,
+    )
+    set_run(
+        outputs=[
+            {
+                "name": loam_os.VERIFY_RECORD_OUTPUT,
+                "location": {"kind": "file", "path": str(bad_rec)},
+                "sha256": bad_digest,
+            }
+        ]
+    )
+    v_refused = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_refused.ok and v_refused.action == "eject"
+    assert "acceptRecord refused" in v_refused.reason
+
+    # 6b. Lane-side refusal (verify record over a day old) requeues without counting an ejection!
+    stale_rec = tmp_path / "external-output" / "stale-record.json"
+    stale_iso = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stale_digest = _write_verify_record(
+        stale_rec, head=env["head"], base=env["base"], tree=env["tree"], at=stale_iso
+    )
+    set_run(
+        outputs=[
+            {
+                "name": loam_os.VERIFY_RECORD_OUTPUT,
+                "location": {"kind": "file", "path": str(stale_rec)},
+                "sha256": stale_digest,
+            }
+        ]
+    )
+    v_stale = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert not v_stale.ok and v_stale.action == "requeue"
+    assert "over a day old" in v_stale.reason
+
+    # Confirm nothing has been pushed to origin yet.
+    assert _git(env["origin"], "branch", "--list", "feat/demo") == ""
+
+    # 7. Clean pass: host result + main's acceptRecord accept, and hook-free push succeeds
+    # WITHOUT triggering the planted failing pre-push hook on the lane host!
+    set_run()
+    v_ok = loam_os.verify_machine_push(host, config, git, procs, make_target())
+    assert v_ok.ok, v_ok.reason
+    git.push_head(str(env["slot"]), "feat/demo", env["head"], None, no_verify=True)
+    assert _git(env["origin"], "rev-parse", "refs/heads/feat/demo") == env["head"]
+    assert not env["hook_marker"].exists()
+    # Confirm normal push WITH hooks WOULD have triggered the hook (proves test isn't vacuous).
+    with pytest.raises(WorldError):
+        git.push_head(str(env["slot"]), "feat/demo-hook-check", env["head"], None, no_verify=False)
+    assert env["hook_marker"].exists()
+
+
+def test_release_slot_destroys_machine_but_keeps_machine_run_for_push_and_forced_stop_cleans_up(
+    make_run, tmp_path: Path
+):
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    # 1. Forced stop cleans up active validation + coverage machines.
+    _step_machine(run, host)
+    with run.store.update("add active coverage") as state:
+        state["lane"]["coverage"] = {
+            "run": "loam-os:run-cov",
+            "machineId": "mach-cov",
+            "machineRun": "run-cov",
+            "main": "main-0",
+            "startedAt": "2026-11-30T10:00:00Z",
+            "logPath": "coverage/main-0.log",
+            "after": [],
+        }
+        state["lane"]["coveragePending"] = {"machineId": "mach-cov-pending"}
+    lane_process.lane_stop(_machine_factory(run, host), force=True)
+    assert ("run-1", "lane-stop") in host.stopped
+    assert ("mach-1", "lane-stop", True) in host.destroyed
+    assert ("run-cov", "lane-stop") in host.stopped
+    assert ("mach-cov", "lane-stop", True) in host.destroyed
+    assert ("mach-cov-pending", "lane-stop", True) in host.destroyed
+
+    # 2. release_slot destroys a behind-the-front validated branch's machine while keeping
+    # its machineRun so it still verifies and pushes hook-free when it reaches the front.
+    run2 = make_run("running")
+    host2 = FakeLoamOsHost(tmp_path)
+    run2.change_world(outcomes={"checks": {"feat/export-csv": "pending"}})
+    _step_machine(run2, host2)  # start feat/export-csv (mach-1, run-1)
+    # Validate & push feat/export-csv; start fix/retry-backoff.
+    _step_machine(run2, host2, advance=15)
+    _step_machine(run2, host2, advance=15)  # fix/retry-backoff validated in mach-2, run-2
+    entry2 = next(e for e in run2.state()["queue"] if e["branch"] == "fix/retry-backoff")
+    assert entry2["state"] == "validated" and entry2["machineId"] == "mach-2"
+    # Calling release_slot on fix/retry-backoff destroys mach-2 and keeps machineRun=run-2.
+    from botcore_factory.lane import Step
+
+    with run2.store.update("release") as state:
+        target_entry = next(e for e in state["queue"] if e["branch"] == "fix/retry-backoff")
+        Step(_machine_factory(run2, host2), state).release_slot(target_entry)
+    assert ("mach-2", "slot-released", True) in host2.destroyed
+    kept_entry = next(e for e in run2.state()["queue"] if e["branch"] == "fix/retry-backoff")
+    assert kept_entry.get("machineId") is None
+    assert kept_entry.get("machineRun") == "run-2"
+
+
+def test_ensure_machine_never_adopts_cell_machine_when_destroy_fails(make_run, tmp_path: Path):
+    """Finding #6: failed machine-destroy on created: false holds or pauses, never validates."""
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    host.create_queue = [
+        HostCallResult(success=True, data={"created": False, "machine": {"id": "cell-m"}}),
+        HostCallResult(success=True, data={"created": False, "machine": {"id": "cell-m"}}),
+    ]
+    host.destroy_queue = [
+        HostCallResult(success=False, error_code="RUNTIME_UNAVAILABLE", error_message="busy"),
+    ]
+    _step_machine(run, host)
+    # Held, never started run in cell-m!
+    assert run.state()["queue"][0]["state"] == "queued"
+    assert run.state()["queue"][0].get("machineHoldSince")
+    assert not any(name == "run-start" for name, _ in host.calls)
+
+    # Even if destroy succeeds once but host still returns created: false on attempt 1 -> pause!
+    run2 = make_run("running")
+    host2 = FakeLoamOsHost(tmp_path)
+    host2.create_queue = [
+        HostCallResult(success=True, data={"created": False, "machine": {"id": "cell-m2"}}),
+        HostCallResult(success=True, data={"created": False, "machine": {"id": "cell-m2"}}),
+    ]
+    _step_machine(run2, host2)
+    assert run2.state()["lane"]["paused"] is True
+    assert "unreplaced machine" in run2.state()["lane"]["pauseReason"]
+    assert not any(name == "run-start" for name, _ in host2.calls)
+
+
+def test_host_config_missing_repo_raises_lane_trouble_not_branch_ejection(make_run, tmp_path: Path):
+    """Finding #8: missing repo/image on host pauses lane even when branch edited package.json."""
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    host.status_data["repositories"] = []
+    run.change_world(outcomes={"changed": {"feat/export-csv": ["package.json"]}})
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is True
+    assert "not configured on the Loam OS host" in run.state()["lane"]["pauseReason"]
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+
+
+def test_push_and_open_refusals_never_push_and_requeue_or_eject(make_run, tmp_path: Path):
+    """Findings #11 & #22: lane-level push_and_open refuses push on verify_machine_push failure."""
+    # 1. Lane-side refusal ("over a day old") -> requeues without pushing or counting ejection!
+    run = make_run("running")
+    with run.store.update("single") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    run.change_world(outcomes={"verifyRecord": "refuse: the verify record is over a day old"})
+    _step_machine(run, host, advance=15)
+    assert not run.world_data().get("pushedNoVerify")
+    assert not run.world_data().get("pushed")
+    assert not any(e["type"] == "ejected" for e in run.state()["events"])
+    assert any(
+        r["kind"] == "rerun" and r["reason"] == "verify-mismatch" for r in run.store.read_records()
+    )
+
+    # 2. Branch-side refusal (record for another commit) -> ejects without pushing!
+    run2 = make_run("running")
+    with run2.store.update("single") as state:
+        state["queue"] = state["queue"][:1]
+    host2 = FakeLoamOsHost(tmp_path)
+    _step_machine(run2, host2)
+    run2.change_world(outcomes={"verifyRecord": "refuse: the verify record is for another commit"})
+    _step_machine(run2, host2, advance=15)
+    assert not run2.world_data().get("pushedNoVerify")
+    assert not run2.world_data().get("pushed")
+    ev = next(e for e in run2.state()["events"] if e["type"] == "ejected")
+    assert ev["reason"] == "final-failed" and ev["machineRun"] == "run-1"
+
+
+def test_requeue_destroys_machine_on_non_main_moved_reasons_and_head_not_found_across_folds(
+    make_run, tmp_path: Path
+):
+    """Findings #3 & #23: HEAD_NOT_FOUND destroys machine on requeue and pauses on repeat even
+    when CliGit.fold produces a different commit SHA on retry."""
+    run = make_run("running")
+    with run.store.update("single") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    host.start_queue = [
+        HostCallResult(success=False, error_code="HEAD_NOT_FOUND", error_message="no obj"),
+        HostCallResult(success=False, error_code="HEAD_NOT_FOUND", error_message="still missing"),
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is False
+    # Non-main-moved requeue destroyed mach-1 immediately so no machine is held without a slot.
+    assert ("mach-1", "head-not-found", True) in host.destroyed
+    assert run.state()["queue"][0].get("machineId") is None
+
+    # Change fold outcome so 2nd attempt produces a different folded SHA; guard still triggers!
+    run.change_world(outcomes={"fold": {"feat/export-csv": "folded"}})
+    _step_machine(run, host, advance=15)
+    assert run.state()["lane"]["paused"] is True
+    assert "HEAD_NOT_FOUND twice" in run.state()["lane"]["pauseReason"]
+
+
+def test_policy_conflict_holds_and_retries_without_pausing(make_run, tmp_path: Path):
+    """Finding #26: POLICY_CONFLICT holds and retries once the overlapping run finishes."""
+    run = make_run("running")
+    with run.store.update("single") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    host.start_queue = [
+        HostCallResult(
+            success=False,
+            error_code="POLICY_CONFLICT",
+            error_message="another run on this repository uses a different network policy",
+            retryable=True,
+        )
+    ]
+    _step_machine(run, host)
+    assert run.state()["lane"]["paused"] is False
+    assert run.state()["queue"][0]["state"] == "queued"
+    assert run.state()["queue"][0].get("machineHoldSince")
+
+    _step_machine(run, host, advance=15)
+    assert run.state()["queue"][0]["state"] == "validating"
+    assert run.state()["queue"][0]["machineRun"] == "run-1"
+
+
+def test_poll_coverage_releases_host_hold_on_non_hold_refusal(make_run, tmp_path: Path):
+    """Finding #27: poll_coverage releases the shared validation_lock hold on NOT_FOUND."""
+    import dataclasses
+
+    from botcore_factory import lane_machine
+    from botcore_factory.lane import Step
+
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    released: list[tuple[str, str, int]] = []
+
+    class _StubLock:
+        def release(self, hold_id: str, repo: str, pid: int) -> None:
+            released.append((hold_id, repo, pid))
+
+    base_factory = _machine_factory(run, host)
+    factory = dataclasses.replace(
+        base_factory,
+        world=dataclasses.replace(base_factory.world, validation_lock=_StubLock()),  # type: ignore[arg-type]
+    )
+    host.run_outcomes["run-cov"] = [
+        HostCallResult(success=False, error_code="NOT_FOUND", error_message="missing")
+    ]
+    with run.store.update("cov") as state:
+        state["lane"]["coverage"] = {
+            "run": "loam-os:run-cov",
+            "machineId": "mach-cov",
+            "machineRun": "run-cov",
+            "main": "main-0",
+            "startedAt": "2030-01-01T00:00:00Z",
+            "logPath": "coverage/main-0.log",
+            "after": [],
+        }
+        lane_machine.poll_coverage(Step(factory, state))
+    assert ("mach-cov", "coverage-lost", True) in host.destroyed
+    assert run.state()["lane"].get("coverage") is None
+    assert [hold_id for hold_id, _, _ in released] == ["coverage"]
+
+
+def test_stop_active_runs_destroys_queued_machine_id(make_run, tmp_path: Path):
+    """Finding #28: forced shutdown destroys machineId held by queued entries."""
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    with run.store.update("queued-machine") as state:
+        state["queue"][0]["state"] = "queued"
+        state["queue"][0]["machineId"] = "mach-queued"
+    lane_process.lane_stop(_machine_factory(run, host), force=True)
+    assert ("mach-queued", "lane-stop", True) in host.destroyed
+
+
+def test_verify_machine_push_requeues_when_record_file_unreadable(
+    make_run, monkeypatch, tmp_path: Path
+):
+    """Finding #29: OSError while hashing the verify-record output returns requeue."""
+    run = make_run("running")
+    host = FakeLoamOsHost(tmp_path)
+    rec = tmp_path / "rec.json"
+    rec.write_text("{}", encoding="utf-8")
+    host.runs["run-oserr"] = {
+        "id": "run-oserr",
+        "state": "passed",
+        "head": "a" * 40,
+        "tree": "b" * 40,
+        "base": "c" * 40,
+        "outputs": [
+            {
+                "name": loam_os.VERIFY_RECORD_OUTPUT,
+                "location": {"kind": "file", "path": str(rec)},
+                "sha256": "0" * 64,
+            }
+        ],
+    }
+
+    def boom(_path: Path) -> str:
+        raise OSError("gone")
+
+    class _StubGit:
+        def head(self, _path: str) -> str:
+            return "a" * 40
+
+        def tree(self, _path: str) -> str:
+            return "b" * 40
+
+    monkeypatch.setattr(loam_os, "_file_sha256", boom)
+    factory = _machine_factory(run, host)
+    target = loam_os.PushTarget(
+        run_id="run-oserr",
+        branch="feat/x",
+        slot_path="slots/1",
+        review_checkout="slots/review",
+        expected_head="a" * 40,
+        expected_tree="b" * 40,
+        expected_base="c" * 40,
+        lease=None,
+    )
+    res = loam_os.verify_machine_push(
+        host,
+        FactoryConfig(validate_in="machine"),
+        _StubGit(),  # type: ignore[arg-type]
+        factory.world.processes,
+        target,
+    )
+    assert not res.ok and res.action == "requeue" and "could not be read" in res.reason
+
+
+def test_passed_run_updates_entry_log_path_to_loam_os_location(make_run, tmp_path: Path):
+    """Finding #30: passed machine run updates entry['logPath'] to run.log.location.path."""
+    run = make_run("running")
+    with run.store.update("single") as state:
+        state["queue"] = state["queue"][:1]
+    host = FakeLoamOsHost(tmp_path)
+    _step_machine(run, host)
+    run.change_world(outcomes={"verifyRecord": "refuse: the verify record is for another commit"})
+    _step_machine(run, host, advance=15)
+    ev = next(e for e in run.state()["events"] if e["type"] == "ejected")
+    assert ev["logPath"] == "/loam/logs/run-1.log"
+
+
+def test_host_config_problem_flags_missing_repo_with_image_override():
+    """Finding #31: host_config_problem catches missing repo even when image_override is set."""
+    status = {
+        "repositories": [],
+        "images": [{"name": "custom-img", "toolchain": {"node": "24.14.1"}}],
+    }
+    err = loam_os.host_config_problem(status, "afd", image_override="custom-img")
+    assert err is not None and "not configured on the Loam OS host" in err
+
+
+def test_machine_url_accepts_any_loopback_ip_consistently():
+    """Finding #32: FactoryConfig.machine_url and loam_os accept any loopback IP."""
+    cfg = FactoryConfig(validate_in="machine", machine_url="http://127.0.0.2:7420/mcp")
+    assert cfg.machine_url == "http://127.0.0.2:7420/mcp"
+    assert loam_os.is_loopback_host("127.0.0.2") is True
+    assert loam_os.is_loopback_host("10.0.0.1") is False

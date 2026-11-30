@@ -60,7 +60,7 @@ class _HostFactory:
             if world is None:
                 from botcore_factory.real_world import real_world
 
-                world = real_world(target)
+                world = real_world(target, config=self._config)
             self._factory = Factory(world, self._config, target, self._state_base)
         return self._factory
 

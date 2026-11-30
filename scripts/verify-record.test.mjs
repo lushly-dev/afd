@@ -17,6 +17,7 @@ import {
 	SCHEMA,
 	writeRecord,
 } from './verify-record.mjs';
+import { checkExternalRecord, REFUSED } from './verify-record-check.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -378,5 +379,55 @@ describe('in a repository', () => {
 		assert.equal(decoy.git(['rev-parse', 'HEAD']).trim(), decoyHeadBefore);
 		assert.equal(decoy.git(['config', '--local', 'user.name']).trim(), 'Original Owner');
 		assert.equal(decoy.git(['config', '--local', 'user.email']).trim(), 'owner@example.invalid');
+	});
+
+	it('verify-record-check accepts a matching external record and refuses mismatches or bad JSON (#2923)', (t) => {
+		const { root, git } = repo();
+		const externalDir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-verify-ext-')));
+		t.after(() => {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(externalDir, { recursive: true, force: true });
+		});
+		const current = currentIdentity(git);
+		const record = buildRecord({
+			before: current,
+			after: current,
+			results: passing,
+			scope: 'affected',
+			defaultBase: true,
+			now: NOW - 1000,
+		}).record;
+		const externalPath = join(externalDir, 'verify-record.json');
+		writeRecord(externalPath, record);
+
+		const ok = checkExternalRecord({
+			recordPath: externalPath,
+			worktree: root,
+			updates: push(current.head),
+			now: NOW,
+		});
+		assert.equal(ok.code, 0);
+		assert.equal(ok.accepted, true);
+
+		const wrongUpdate = checkExternalRecord({
+			recordPath: externalPath,
+			worktree: root,
+			updates: push(OTHER),
+			now: NOW,
+		});
+		assert.equal(wrongUpdate.code, REFUSED);
+		assert.equal(wrongUpdate.accepted, false);
+
+		const badRecordPath = join(externalDir, 'bad.json');
+		writeFileSync(badRecordPath, '{not json');
+		const bad = checkExternalRecord({
+			recordPath: badRecordPath,
+			worktree: root,
+			updates: push(current.head),
+			now: NOW,
+		});
+		assert.equal(bad.code, REFUSED);
+		assert.equal(bad.accepted, false);
+		assert.match(bad.reason, /could not be parsed/);
 	});
 });

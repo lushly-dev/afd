@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from botcore_factory import lane_machine
 from botcore_factory.cells import build_dir, disk_short, seated
 from botcore_factory.events import is_open
 from botcore_factory.lane_base import (
@@ -218,6 +219,10 @@ class Coverage(StepBase):
             acquired = True
         started = False
         try:
+            if lane_machine.is_machine_mode(self.config):
+                lane_machine.start_coverage(self)  # type: ignore[arg-type]
+                started = bool(self.lane.get("coverage"))
+                return
             base = self.base_head(fresh=True)
             path = self.world.git.prepare_slot("coverage", "", base)
             log = f"coverage/{base[:12]}.log"
@@ -256,6 +261,9 @@ class Coverage(StepBase):
     def poll_coverage(self) -> None:
         running = self.lane.get("coverage")
         if not running:
+            return
+        if isinstance(running, dict) and running.get("machineRun"):
+            lane_machine.poll_coverage(self)  # type: ignore[arg-type]
             return
         try:
             done = self.world.processes.poll(running["run"])

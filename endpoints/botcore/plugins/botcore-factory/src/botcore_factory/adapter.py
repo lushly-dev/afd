@@ -16,15 +16,31 @@ are parsed and validated now so the lane's later commands find them checked.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Argv = list[str]
+#: Maximum machine step timeout (6 hours, matching Loam OS steps.max_timeout_seconds).
+MAX_MACHINE_TIMEOUT_SECONDS = 21600
+
+
+def is_loopback_host(host: str | None) -> bool:
+    """Return True when ``host`` is ``localhost`` or a loopback IP address."""
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _required_argv(value: list[str], key: str) -> list[str]:
@@ -221,11 +237,109 @@ class FactoryConfig(BaseModel):
     )
     measure_paths: list[str] = Field(default_factory=list, description="The loop's own measures")
     trend_issue: int | None = Field(default=None, gt=0, description="The trend issue")
+    validate_in: Literal["slot", "machine"] = Field(
+        default="slot",
+        description=(
+            "Where validation and coverage run: 'slot' (local lane slot) or 'machine' "
+            "(Loam OS host over loopback MCP; lushly-dev/afd#2923)"
+        ),
+    )
+    machine_repository: str | None = Field(
+        default=None,
+        description="Repository name configured on the Loam OS host (defaults to repo short name)",
+    )
+    machine_workspace: str | None = Field(
+        default=None,
+        description="Loam OS host workspace path holding state/loamos/server.json and http.token",
+    )
+    machine_url: str | None = Field(
+        default=None,
+        description="Optional explicit loopback MCP URL for the Loam OS host",
+    )
+    machine_image: str | None = Field(
+        default=None, description="Optional Loam OS image name override for machine-create"
+    )
+    machine_size: str | None = Field(
+        default=None, description="Optional Loam OS size name override for machine-create"
+    )
+    machine_step_policies: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-step Loam OS network policy names (e.g. install='registries', validate='none')"
+        ),
+    )
+    machine_step_timeouts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Per-step Loam OS timeouts in seconds (1 to 21600)",
+    )
+    machine_verify_record: str | None = Field(
+        default=".git/afd-verify-record.json",
+        description=(
+            "Workspace-relative verify-record output path requested from machine runs and "
+            "verified before hook-free push (required when validate_in='machine')"
+        ),
+    )
+    verify_record_check: Argv | None = Field(
+        default=None,
+        description=(
+            "Command run from the clean review slot at base to run main's acceptRecord on "
+            "a machine run's external verify record ({record_file}, {worktree}, {updates})"
+        ),
+    )
 
     @field_validator("labels")
     @classmethod
     def _labels_inside(cls, value: str | None) -> str | None:
         return None if value is None else _relative(value, "labels")
+
+    @field_validator("machine_verify_record")
+    @classmethod
+    def _verify_record_inside(cls, value: str | None) -> str | None:
+        return None if value is None else _relative(value, "machine_verify_record")
+
+    @model_validator(mode="after")
+    def _require_verify_record_in_machine_mode(self) -> FactoryConfig:
+        if self.validate_in == "machine" and not self.machine_verify_record:
+            raise ValueError(
+                "machine_verify_record must be set when validate_in is 'machine' so hook-free "
+                "push always runs main's verify-record check"
+            )
+        return self
+
+    @field_validator("machine_url")
+    @classmethod
+    def _machine_url_loopback(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlparse(value)
+        if parsed.scheme != "http" or not is_loopback_host(parsed.hostname) or not parsed.port:
+            raise ValueError("machine_url must be a loopback http:// URL with an explicit port")
+        return value
+
+    @field_validator("machine_step_policies")
+    @classmethod
+    def _step_policies_non_empty(cls, value: dict[str, str]) -> dict[str, str]:
+        for step_label, policy in value.items():
+            if not step_label.strip() or not isinstance(policy, str) or not policy.strip():
+                raise ValueError(
+                    "machine_step_policies must map non-empty step labels to non-empty policy names"
+                )
+        return {k.strip(): v.strip() for k, v in value.items()}
+
+    @field_validator("machine_step_timeouts")
+    @classmethod
+    def _step_timeouts_range(cls, value: dict[str, int]) -> dict[str, int]:
+        for step_label, seconds in value.items():
+            if (
+                not step_label.strip()
+                or isinstance(seconds, bool)
+                or not (1 <= seconds <= MAX_MACHINE_TIMEOUT_SECONDS)
+            ):
+                raise ValueError(
+                    f"machine_step_timeouts[{step_label!r}] must be between 1 and "
+                    f"{MAX_MACHINE_TIMEOUT_SECONDS} seconds"
+                )
+        return {k.strip(): int(v) for k, v in value.items()}
 
     @field_validator(
         "validate_command",
@@ -238,6 +352,7 @@ class FactoryConfig(BaseModel):
         "receipt",
         "screens",
         "preview",
+        "verify_record_check",
     )
     @classmethod
     def _commands(cls, value: list[str] | None, info: Any) -> list[str] | None:

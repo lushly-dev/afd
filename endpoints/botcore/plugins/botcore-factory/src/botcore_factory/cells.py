@@ -830,8 +830,19 @@ def _dequeue_branch(factory: Factory, state: dict[str, Any], branch: str) -> Non
     ]
     for entry in [*state["queue"], *state["held"]]:
         if entry["branch"] == branch:
-            if entry.get("run"):
+            if (
+                entry.get("machineRun")
+                and factory.world.loam_os is not None
+                and entry.get("state") == "validating"
+            ):
+                with contextlib.suppress(WorldError):
+                    factory.world.loam_os.run_stop(str(entry["machineRun"]), reason="dropped")
+            elif entry.get("run") and not str(entry["run"]).startswith("loam-os:"):
                 factory.world.processes.kill(entry["run"])
+            if entry.get("machineId"):
+                from botcore_factory.lane_machine import destroy_machine
+
+                destroy_machine(factory.world, entry, reason="dropped", force=True)
             factory.world.git.delete_queue_ref(branch, entry["head"])
     if dropped_slots and factory.world.validation_lock is not None:
         lane_pid = state["lane"].get("pid")

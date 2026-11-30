@@ -397,7 +397,8 @@ class FixtureGit:
         return found
 
     def head(self, worktree: str) -> str:
-        return str(self._worktree(worktree).get("head", ""))
+        target = self._slot(worktree) if worktree.startswith("slots/") else self._worktree(worktree)
+        return str(target.get("head", ""))
 
     def branch(self, worktree: str) -> str | None:
         return self._worktree(worktree).get("branch")
@@ -638,7 +639,9 @@ class FixtureGit:
             raise WorldError(result.removeprefix("fail").lstrip(": ") or "merge-tree failed")
         return MergeOutcome(True, head=f"tree-{head}+{base}")
 
-    def push_head(self, path: str, branch: str, head: str, lease: str | None) -> None:
+    def push_head(
+        self, path: str, branch: str, head: str, lease: str | None, *, no_verify: bool = False
+    ) -> None:
         """origin's branches (``pushed``): a lease must match origin's head; without one, a
         push over a different head is not a fast forward (the lane's merge commits never
         are). ``outcomes.push[branch]`` scripts a failure."""
@@ -654,6 +657,10 @@ class FixtureGit:
             raise WorldError(f"! [remote rejected] {branch} (protected branch hook declined)")
         if lease and remote not in (None, lease):
             raise WorldError(f"! [rejected] {branch} (stale info): origin has {remote}")
+        if no_verify:
+            self.store.data.setdefault("pushedNoVerify", []).append(
+                {"branch": branch, "head": head, "path": path}
+            )
         if not lease and remote not in (None, head):
             raise WorldError(f"! [rejected] {branch} (non-fast-forward)")
         pushed[branch] = head
@@ -1004,6 +1011,19 @@ class FixtureProcesses:
             return _preview_run(self.store, tuple(args), label.split(":", 1)[1])
         if label == "body-check":
             return _body_check_run(self.store, tuple(args), cwd)
+        if label == "verify-record-check":
+            scripted = _outcome(self.store, "verifyRecord", None, "ok")
+            if scripted.startswith("refuse:"):
+                reason = scripted.removeprefix("refuse:").strip() or "refused"
+                return Completed(
+                    tuple(args), 3, json.dumps({"accepted": False, "reason": reason}), ""
+                )
+            if scripted.startswith("fail:"):
+                reason = scripted.removeprefix("fail:").strip() or "checker error"
+                return Completed(tuple(args), 1, "", reason)
+            return Completed(
+                tuple(args), 0, json.dumps({"accepted": True, "reason": "accepted"}), ""
+            )
         if label and label.startswith("regenerate:"):
             # ``outcomes.regenerate[name]``: ``pass`` (the default), ``fail: why`` (exits 1) or
             # ``error: why`` (cannot run).

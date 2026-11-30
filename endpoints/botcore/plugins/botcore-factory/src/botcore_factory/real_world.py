@@ -1080,15 +1080,21 @@ class CliGit(HandoffGitMixin):
             raise WorldError(f"git merge-tree gave no tree for {head} onto {base}")
         return MergeOutcome(True, head=lines[0])
 
-    def push_head(self, path: str, branch: str, head: str, lease: str | None) -> None:
+    def push_head(
+        self, path: str, branch: str, head: str, lease: str | None, *, no_verify: bool = False
+    ) -> None:
         """Use the validated checkout's pre-push record and push its exact commit.
 
         A slot stays reserved until pushed. Refuse unexpected reuse, and keep the explicit
         refspec so even a concurrent checkout change cannot substitute another commit.
+        With ``no_verify=True``, pass ``--no-verify`` after the lane's two-part machine
+        verification check so the branch's own pre-push hook never runs on the lane host.
         """
         if self.head(path) != head:
             raise WorldError(f"Validation checkout {path} no longer holds {head}; validate again")
         args = ["git", "-C", path, "push", "--quiet", "--porcelain"]
+        if no_verify:
+            args.append("--no-verify")
         if lease:
             args.append(f"--force-with-lease=refs/heads/{branch}:{lease}")
         self.run([*args, "origin", f"{head}:refs/heads/{branch}"])
@@ -1308,11 +1314,18 @@ def _remove_detached(repository: str, path: Path, *, checkout: bool = True) -> N
         raise WorldError(f"Cannot start removing {path}: {exc}") from exc
 
 
-def real_world(target: Path, *, caches: Path | None = None) -> World:
+def real_world(target: Path, *, caches: Path | None = None, config: Any | None = None) -> World:
     """The world for a repository checked out at ``target``."""
+    from botcore_factory.loam_os import HttpLoamOsHost, default_workspace
+
     run = make_runner(str(target))
     clock = SystemClock()
     processes = OsProcesses()
+    loam_os = None
+    if config is not None and getattr(config, "validate_in", "slot") == "machine":
+        loam_os = HttpLoamOsHost(
+            default_workspace(config), explicit_url=getattr(config, "machine_url", None)
+        )
     return World(
         github=GhGitHub(run),
         git=CliGit(run, str(target)),
@@ -1322,4 +1335,5 @@ def real_world(target: Path, *, caches: Path | None = None) -> World:
         processes=processes,
         validation_lock=ValidationLock(processes=processes, clock=clock),
         webhook=HttpWebhook(),
+        loam_os=loam_os,
     )

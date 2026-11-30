@@ -95,6 +95,9 @@ VALIDATION_FIELDS = (
     "baselineFreeMemoryGb",
     "minFreeMemoryGb",
     "validationConcurrent",
+    "machineRun",
+    "lastMachinePollAt",
+    "machineHoldSince",
 )
 
 
@@ -275,12 +278,21 @@ class StepBase:
         """
         was_validating = entry.get("state") == "validating"
         slot = entry.get("slot")
-        if entry.get("run"):
+        if was_validating and entry.get("machineRun") and self.world.loam_os is not None:
+            with contextlib.suppress(WorldError):
+                self.world.loam_os.run_stop(str(entry["machineRun"]), reason=f"rerun:{reason}")
+        elif entry.get("run") and not str(entry["run"]).startswith("loam-os:"):
             with contextlib.suppress(WorldError):
                 self.world.processes.kill(entry["run"])
         if was_validating and slot:
             with contextlib.suppress(WorldError):
                 self.release_host_hold(f"slot:{slot}")
+        # Keep the warm machine ONLY across slot-held main-moved reruns; any other requeue
+        # frees the slot without guaranteed immediate reuse, so destroy its machine (#2923).
+        if reason != "main-moved":
+            from botcore_factory.lane_machine import destroy_machine
+
+            destroy_machine(self.world, entry, reason=reason, force=True)
         self.record(
             "rerun", branch=entry["branch"], attempt=entry["attempt"], reason=reason, detail=detail
         )
@@ -300,11 +312,18 @@ class StepBase:
         text: str,
         log: str | None = None,
         failures: tuple[str, ...] | None = None,
+        *,
+        machine_run: str | None = None,
     ) -> None:
         self.world.git.delete_queue_ref(entry["branch"], entry["head"])
         was_validating = entry.get("state") == "validating"
         slot = entry.get("slot")
-        if entry.get("run"):
+        run_ref = machine_run or entry.get("machineRun")
+        if entry.get("machineId") and self.world.loam_os is not None:
+            from botcore_factory.lane_machine import destroy_machine
+
+            destroy_machine(self.world, entry, reason=f"ejected:{cause}", force=True)
+        elif entry.get("run") and not str(entry["run"]).startswith("loam-os:"):
             with contextlib.suppress(WorldError):  # Already gone.
                 self.world.processes.kill(entry["run"])
         if was_validating and slot:
@@ -325,6 +344,7 @@ class StepBase:
             detail=lines[0],
             counted=excuse is None,
             **({"excuse": excuse} if excuse else {}),
+            **({"machineRun": run_ref} if run_ref else {}),
             **({"failures": tests[:FAILURES_KEPT], "failureCount": len(tests)} if tests else {}),
             **(
                 {"testChanges": entry["testChanges"]}
@@ -343,6 +363,7 @@ class StepBase:
             lines=lines,
             logPath=log,
             excused=excuse,
+            **({"machineRun": run_ref} if run_ref else {}),
         )
         if cell is not None:
             from botcore_factory.cells import holding_seats  # cells imports this module.

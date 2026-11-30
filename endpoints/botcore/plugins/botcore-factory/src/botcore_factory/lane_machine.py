@@ -1,0 +1,779 @@
+"""Lane orchestration for ``validate_in = "machine"`` (Loam OS M1 step 11, lushly-dev/afd#2923).
+
+Encapsulates machine lifecycle, answer-table handling, slower polling cadence, restart adoption,
+coverage-in-machine, and repeated ``checkout-failed`` loop protection so the core lane loop stays
+small and ``validate_in = "slot"`` behavior remains unchanged.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from typing import TYPE_CHECKING, Any
+
+from botcore_factory import loam_os
+from botcore_factory.claims import parse_time
+from botcore_factory.lane_base import INFRASTRUCTURE, LaneTrouble, first_lines
+from botcore_factory.world import HostCallResult, LoamOsHost, World, WorldError
+
+if TYPE_CHECKING:
+    from botcore_factory.lane import Step
+    from botcore_factory.runtime import Factory
+
+#: Minimum seconds between Loam OS ``run-get`` polls (slower than the 5 s loop beat).
+MACHINE_POLL_SECONDS = 15.0
+#: Maximum minutes a branch may wait on ``HOST_FULL`` / ``*_UNAVAILABLE`` before ``lane-error``.
+MACHINE_HOLD_TIMEOUT_MINUTES = 30.0
+#: Pause with ``lane-error`` after this many ``lost`` runs with ``reason == "checkout-failed"``
+#: for the same ``(branch, head)`` (lushly-dev/afd#2923, #3347).
+MAX_CHECKOUT_FAILED_RETRIES = 2
+
+_HOLD_CODES = frozenset(
+    {"HOST_FULL", "POLICY_CONFLICT", "RUNTIME_UNAVAILABLE", "JOURNAL_UNAVAILABLE"}
+)
+_CONFIG_CODES = frozenset(
+    {"IMAGE_UNKNOWN", "SIZE_UNKNOWN", "POLICY_UNKNOWN", "REPOSITORY_NOT_ALLOWED"}
+)
+
+
+def is_machine_mode(config: Any) -> bool:
+    """Whether ``[plugins.factory]`` routes validation and coverage to a Loam OS host."""
+    return getattr(config, "validate_in", "slot") == "machine"
+
+
+def require_host(world: World) -> LoamOsHost:
+    """Return the configured :class:`LoamOsHost`, or raise :class:`LaneTrouble`."""
+    host = world.loam_os
+    if host is None:
+        raise LaneTrouble(
+            "validate_in is 'machine', but no Loam OS host is wired on this world; "
+            "configure machine_workspace or machine_url under [plugins.factory]"
+        )
+    return host
+
+
+def _repo_key(step: Step) -> str:
+    return loam_os.repository_name(step.config, step.world.github.repository())
+
+
+def _hold_or_trouble(step: Step, holder: dict[str, Any], detail: str) -> None:
+    """Hold ``holder`` on transient host unavailability, pausing with ``lane-error`` past limit."""
+    since = holder.get("machineHoldSince")
+    if not since:
+        holder["machineHoldSince"] = step.at
+        step.actions.append(f"holding on Loam OS host: {detail}")
+        return
+    limit = min(MACHINE_HOLD_TIMEOUT_MINUTES, float(step.dial("lane.checkTimeoutMinutes")))
+    if step.minutes(since) > limit:
+        holder.pop("machineHoldSince", None)
+        raise LaneTrouble(
+            f"Loam OS host stayed unavailable/full for over {limit:g} minutes ({detail}); "
+            "check `loam-os host-status`, then lane-resume"
+        )
+    step.actions.append(f"holding on Loam OS host: {detail}")
+
+
+def _result_detail(res: HostCallResult) -> str:
+    parts = [p for p in (res.error_code, res.error_message) if p]
+    return ": ".join(parts) or "unknown host refusal"
+
+
+def destroy_machine(
+    world: World, holder: dict[str, Any], *, reason: str, force: bool = True
+) -> None:
+    """Destroy any Loam OS machine attached to ``holder`` and clear its machine tracking fields."""
+    machine_id = holder.pop("machineId", None)
+    holder.pop("laneRuns", None)
+    if not machine_id or world.loam_os is None:
+        return
+    with contextlib.suppress(WorldError):
+        world.loam_os.machine_destroy(str(machine_id), reason=reason, force=force)
+
+
+def _find_existing_machine_id(
+    host: LoamOsHost, res: HostCallResult, *, repo: str, branch: str
+) -> str | None:
+    direct = res.error_details.get("machineId")
+    if isinstance(direct, str) and direct:
+        return direct
+    listed = host.machine_list(repository=repo, branch=branch, state="active")
+    if not listed.success:
+        return None
+    for item in listed.data.get("machines") or []:
+        if isinstance(item, dict) and item.get("for") == branch and item.get("id"):
+            return str(item["id"])
+    return None
+
+
+def _has_foreign_runs(machine_data: dict[str, Any], lane_runs: list[str]) -> bool:
+    """Whether ``machine-get`` shows any run the lane did not start."""
+    known = set(lane_runs)
+    runs = machine_data.get("runs") or []
+    for item in runs:
+        if isinstance(item, dict):
+            run_id = item.get("id")
+            if run_id and str(run_id) not in known:
+                return True
+    total = machine_data.get("runsTotal")
+    return bool(isinstance(total, int) and total > len(known))
+
+
+def check_branch_toolchains(
+    step: Step, entry: dict[str, Any], path: str, changed: list[str]
+) -> bool:
+    """Check the folded branch's ``.nvmrc`` and ``package.json`` pins against ``host-status``.
+
+    Returns True when the image satisfies the branch's pins, False when the branch was ejected
+    or held on transient host unavailability. Raises :class:`LaneTrouble` when the base's own
+    pins disagree with the host image.
+    """
+    from botcore_factory.lane_coverage import NVMRC_BLANK, NVMRC_DELETED
+
+    kept = step.world.git.read_file(path, ".nvmrc")
+    if not (kept or "").strip() and ".nvmrc" in changed:
+        step.eject(entry, "node-missing", NVMRC_DELETED if kept is None else NVMRC_BLANK)
+        return False
+    host = require_host(step.world)
+    try:
+        status_res = host.host_status()
+    except WorldError as exc:
+        _hold_or_trouble(step, entry, f"host-status: {exc}")
+        return False
+    if not status_res.success:
+        if status_res.error_code in _HOLD_CODES:
+            _hold_or_trouble(step, entry, _result_detail(status_res))
+            return False
+        raise LaneTrouble(f"Loam OS host-status failed: {_result_detail(status_res)}")
+    repo_key = _repo_key(step)
+    host_cfg_err = loam_os.host_config_problem(
+        status_res.data, repo_key, image_override=step.config.machine_image
+    )
+    if host_cfg_err is not None:
+        raise LaneTrouble(
+            f"Loam OS host configuration error: {host_cfg_err}. "
+            "Fix the Loam OS host configuration or machine_image, then lane-resume"
+        )
+    pkg_pins = loam_os.parse_package_pins(step.world.git.read_file(path, "package.json"))
+    mismatches = loam_os.machine_toolchain_mismatches(
+        status_res.data,
+        repo_key,
+        nvmrc=kept,
+        package_pins=pkg_pins,
+        image_override=step.config.machine_image,
+    )
+    if not mismatches:
+        return True
+    nvmrc_problems = [m for m in mismatches if "from .nvmrc" in m]
+    if nvmrc_problems and ".nvmrc" in changed:
+        step.eject(entry, "node-missing", f"NODE_MISSING: {'; '.join(nvmrc_problems)}")
+        return False
+    if "package.json" in changed and not nvmrc_problems:
+        step.eject(
+            entry,
+            "entry-invalid",
+            f"TOOLCHAIN_MISMATCH: the branch's package.json pins differ from the Loam OS image: "
+            f"{'; '.join(mismatches)}",
+        )
+        return False
+    raise LaneTrouble(
+        f"Loam OS image toolchains differ from the repository's pins: {'; '.join(mismatches)}. "
+        "Update the Loam OS image or machine_image, then lane-resume"
+    )
+
+
+def _destroy_or_hold(
+    step: Step, holder: dict[str, Any], host: LoamOsHost, machine_id: str, reason: str
+) -> bool:
+    """Destroy ``machine_id`` safely; returns False if held on transient host trouble."""
+    try:
+        res = host.machine_destroy(machine_id, reason=reason, force=True)
+    except WorldError as exc:
+        _hold_or_trouble(step, holder, f"machine-destroy {machine_id}: {exc}")
+        return False
+    if res.success or res.error_code == "NOT_FOUND":
+        return True
+    if res.error_code in _HOLD_CODES:
+        _hold_or_trouble(step, holder, _result_detail(res))
+        return False
+    raise LaneTrouble(f"Loam OS machine-destroy {machine_id} failed: {_result_detail(res)}")
+
+
+def _reuse_existing_machine(
+    step: Step, holder: dict[str, Any], host: LoamOsHost, *, branch: str, existing_id: str
+) -> tuple[str | None, bool]:
+    """Check whether ``existing_id`` can be reused warm.
+
+    Returns ``(machine_id, held)``: when ``held`` is True, caller must stop and retry later;
+    when ``machine_id`` is non-None, caller reuses it; otherwise caller creates a fresh machine.
+    """
+    try:
+        got = host.machine_get(existing_id)
+    except WorldError as exc:
+        _hold_or_trouble(step, holder, f"machine-get {existing_id}: {exc}")
+        return None, True
+    if not got.success and got.error_code in _HOLD_CODES:
+        _hold_or_trouble(step, holder, _result_detail(got))
+        return None, True
+    machine_obj = got.data.get("machine") if isinstance(got.data.get("machine"), dict) else got.data
+    state = machine_obj.get("state") if isinstance(machine_obj, dict) else None
+    if got.success and state == "ready" and isinstance(machine_obj, dict):
+        lane_runs = [str(r) for r in (holder.get("laneRuns") or [])]
+        if not _has_foreign_runs(machine_obj, lane_runs):
+            holder.pop("machineHoldSince", None)
+            return existing_id, False
+        # A cell or another caller ran in our machine: never judge what they built.
+        if not _destroy_or_hold(step, holder, host, existing_id, "foreign-run"):
+            return None, True
+        step.actions.append(f"replaced machine {existing_id} for {branch} (foreign run)")
+    elif (
+        got.success
+        and state in ("broken", "busy")
+        and not _destroy_or_hold(step, holder, host, existing_id, f"machine-{state}")
+    ):
+        return None, True
+    holder.pop("machineId", None)
+    holder.pop("laneRuns", None)
+    return None, False
+
+
+def ensure_machine(
+    step: Step, holder: dict[str, Any], *, branch: str, newly_seated: bool
+) -> str | None:
+    """Ensure ``holder`` has a clean Loam OS machine, returning its id or None when held."""
+    host = require_host(step.world)
+    repo = _repo_key(step)
+    existing_id = holder.get("machineId")
+    if isinstance(existing_id, str) and existing_id:
+        reused, held = _reuse_existing_machine(
+            step, holder, host, branch=branch, existing_id=existing_id
+        )
+        if held or reused is not None:
+            return reused
+
+    for attempt in range(2):
+        try:
+            created = host.machine_create(
+                repository=repo,
+                branch=branch,
+                image=step.config.machine_image,
+                size=step.config.machine_size,
+            )
+        except WorldError as exc:
+            _hold_or_trouble(step, holder, f"machine-create: {exc}")
+            return None
+        if created.success:
+            machine = created.data.get("machine") or {}
+            machine_id = str(machine.get("id") or "")
+            if not machine_id:
+                raise LaneTrouble("Loam OS machine-create succeeded without machine.id")
+            if newly_seated and created.data.get("created") is False:
+                if attempt > 0:
+                    raise LaneTrouble(
+                        f"Loam OS returned an existing cell machine ({machine_id}) for {branch} "
+                        "even after destroying it; refusing to validate in an unreplaced machine"
+                    )
+                # A cell left its own machine for this branch: destroy and remake cleanly.
+                if not _destroy_or_hold(step, holder, host, machine_id, "replaced-cell-machine"):
+                    return None
+                step.actions.append(
+                    f"destroyed existing cell machine {machine_id} for {branch} before seating"
+                )
+                continue
+            holder.pop("machineHoldSince", None)
+            holder["machineId"] = machine_id
+            holder["laneRuns"] = []
+            return machine_id
+
+        code = created.error_code or ""
+        if code == "ALREADY_EXISTS" and attempt == 0:
+            try:
+                stale_id = _find_existing_machine_id(host, created, repo=repo, branch=branch)
+            except WorldError as exc:
+                _hold_or_trouble(step, holder, f"machine-list for {branch}: {exc}")
+                return None
+            if not stale_id:
+                raise LaneTrouble(
+                    f"Loam OS reported ALREADY_EXISTS for {branch} but no active machine was found"
+                )
+            if not _destroy_or_hold(step, holder, host, stale_id, "replaced-existing"):
+                return None
+            step.actions.append(f"destroyed stale machine {stale_id} for {branch} (ALREADY_EXISTS)")
+            continue
+        if code in _HOLD_CODES:
+            _hold_or_trouble(step, holder, _result_detail(created))
+            return None
+        if code in _CONFIG_CODES:
+            raise LaneTrouble(
+                f"Loam OS configuration refusal for {branch}: {_result_detail(created)}"
+            )
+        raise LaneTrouble(f"Loam OS machine-create failed for {branch}: {_result_detail(created)}")
+    raise LaneTrouble(
+        f"Loam OS could not create a fresh machine for {branch} after replacing stale one"
+    )
+
+
+def start_run(
+    step: Step,
+    holder: dict[str, Any],
+    *,
+    machine_id: str,
+    branch: str,
+    head: str,
+    base: str,
+    steps: list[dict[str, Any]],
+    include_verify_record: bool,
+) -> str | None:
+    """Start a Loam OS run on ``machine_id``; returns ``run_id`` or None if held/requeued."""
+    host = require_host(step.world)
+    try:
+        translated = loam_os.translate_steps(steps, step.config)
+    except WorldError as exc:
+        raise LaneTrouble(str(exc)) from exc
+    outputs: list[dict[str, str]] = []
+    if include_verify_record and step.config.machine_verify_record:
+        outputs.append(
+            {"name": loam_os.VERIFY_RECORD_OUTPUT, "path": step.config.machine_verify_record}
+        )
+    try:
+        started = host.run_start(
+            machine=machine_id, head=head, base=base, steps=translated, outputs=outputs
+        )
+    except WorldError as exc:
+        _hold_or_trouble(step, holder, f"run-start: {exc}")
+        return None
+    if started.success:
+        run = started.data.get("run") or {}
+        run_id = str(run.get("id") or "")
+        if not run_id:
+            raise LaneTrouble("Loam OS run-start succeeded without run.id")
+        holder.pop("machineHoldSince", None)
+        holder.pop("headNotFoundHead", None)
+        holder.setdefault("laneRuns", []).append(run_id)
+        holder["machineRun"] = run_id
+        holder["lastMachinePollAt"] = step.at
+        return run_id
+
+    code = started.error_code or ""
+    if code in _HOLD_CODES:
+        _hold_or_trouble(step, holder, _result_detail(started))
+        return None
+    if code == "MACHINE_NOT_READY":
+        destroy_machine(step.world, holder, reason="machine-not-ready", force=True)
+        if "branch" in holder:
+            step.requeue(holder, "machine-not-ready", detail=_result_detail(started))
+        return None
+    if code == "HEAD_NOT_FOUND":
+        # Key on the immutable queued head + base, never folded.head (which changes on retry).
+        queued_key = f"{holder.get('head') or head}@{base}"
+        if holder.get("headNotFoundHead") == queued_key:
+            raise LaneTrouble(
+                f"Loam OS reported HEAD_NOT_FOUND twice for {branch} at {head}: "
+                f"{_result_detail(started)}"
+            )
+        holder["headNotFoundHead"] = queued_key
+        if "branch" in holder:
+            step.requeue(holder, "head-not-found", detail=_result_detail(started))
+        return None
+    if code in _CONFIG_CODES:
+        raise LaneTrouble(f"Loam OS configuration refusal for {branch}: {_result_detail(started)}")
+    raise LaneTrouble(f"Loam OS run-start failed for {branch}: {_result_detail(started)}")
+
+
+def _due_to_poll(step: Step, holder: dict[str, Any]) -> bool:
+    last = holder.get("lastMachinePollAt")
+    if not last:
+        return True
+    try:
+        elapsed = (step.now - parse_time(str(last))).total_seconds()
+    except ValueError:
+        return True
+    return elapsed >= MACHINE_POLL_SECONDS
+
+
+def _run_log_text(host: LoamOsHost, run_id: str, run: dict[str, Any]) -> str:
+    log = run.get("log")
+    if isinstance(log, dict):
+        tail = log.get("tail")
+        if isinstance(tail, list) and tail:
+            return "\n".join(str(line) for line in tail)
+    with contextlib.suppress(WorldError):
+        fetched = host.run_log(run_id, step=run.get("failed"))
+        if fetched.success:
+            lines = fetched.data.get("lines")
+            if isinstance(lines, list) and lines:
+                return "\n".join(str(line) for line in lines)
+    return str(run.get("reason") or run.get("state") or "machine run failed")
+
+
+def _step_timed_out(run: dict[str, Any], label: str | None) -> bool:
+    if run.get("state") == "timed-out":
+        return True
+    for step_row in run.get("steps") or []:
+        if isinstance(step_row, dict) and step_row.get("label") == label:
+            return bool(step_row.get("timedOut"))
+    return False
+
+
+def _machine_peak_memory_gb(host: LoamOsHost, machine_id: str | None) -> float | None:
+    """Read ``machine.usage.peakMemoryGb`` from ``machine-get`` (runs.rs omits run.usage)."""
+    if not machine_id:
+        return None
+    with contextlib.suppress(WorldError):
+        got = host.machine_get(machine_id)
+        if not got.success:
+            return None
+        mach = got.data.get("machine") if isinstance(got.data.get("machine"), dict) else got.data
+        if isinstance(mach, dict):
+            usage = mach.get("usage")
+            if isinstance(usage, dict):
+                peak = usage.get("peakMemoryGb")
+                if isinstance(peak, (int, float)):
+                    return round(float(peak), 2)
+    return None
+
+
+def _record_passed_validation(
+    step: Step,
+    entry: dict[str, Any],
+    run_id: str,
+    log_loc: str,
+    peak_memory_gb: float | None,
+) -> None:
+    """Record a passed machine run on ``entry`` and release the host validation lock."""
+    step.record(
+        "validated",
+        branch=entry["branch"],
+        attempt=entry["attempt"],
+        outcome="passed",
+        head=entry["validatedHead"],
+        base=entry["base"],
+        tree=entry.get("tree"),
+        command=list(step.config.validate_command or []),
+        minutes=step.minutes(entry.get("startedAt")),
+        logPath=log_loc or None,
+        machineRun=run_id,
+        machineId=entry.get("machineId"),
+        **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+        **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
+    )
+    entry.pop("run", None)
+    entry.pop("hostFaultCount", None)
+    entry.pop("hostFaultKey", None)
+    if log_loc:
+        entry["logPath"] = log_loc
+    entry["state"] = "validated"
+    if entry.get("slot"):
+        step.release_host_hold(f"slot:{entry['slot']}")
+    step.actions.append(f"validated {entry['branch']} in machine ({run_id})")
+
+
+def poll_validation(step: Step, entry: dict[str, Any]) -> None:
+    """Poll one validating branch's Loam OS run and apply the proposal's answer table."""
+    if not _due_to_poll(step, entry):
+        return
+    host = require_host(step.world)
+    run_id = str(entry["machineRun"])
+    entry["lastMachinePollAt"] = step.at
+    try:
+        res = host.run_get(run_id)
+    except WorldError as exc:
+        _hold_or_trouble(step, entry, f"run-get {run_id}: {exc}")
+        return
+    if not res.success:
+        if res.error_code in _HOLD_CODES:
+            _hold_or_trouble(step, entry, _result_detail(res))
+            return
+        if res.error_code == "NOT_FOUND":
+            destroy_machine(step.world, entry, reason="run-not-found", force=True)
+            step.requeue(entry, "restart", detail=f"Loam OS run {run_id} was not found")
+            return
+        raise LaneTrouble(f"Loam OS run-get {run_id} failed: {_result_detail(res)}")
+    entry.pop("machineHoldSince", None)
+    run = res.data.get("run") if isinstance(res.data.get("run"), dict) else res.data
+    if not isinstance(run, dict):
+        raise LaneTrouble(f"Loam OS run-get {run_id} returned no run object")
+    state = str(run.get("state") or "")
+    if state == "running" or run.get("ended") is False:
+        return
+
+    peak_memory_gb = _machine_peak_memory_gb(host, entry.get("machineId"))
+    fault = str(run.get("fault") or ("host" if state == "lost" else "branch"))
+    limit = str(run.get("limit") or "")
+    reason = str(run.get("reason") or "")
+    failed_step = run.get("failed")
+    log_raw = run.get("log")
+    log_info: dict[str, Any] = log_raw if isinstance(log_raw, dict) else {}
+    log_loc = loam_os.extract_file_location(log_info.get("location")) or str(
+        entry.get("logPath") or ""
+    )
+
+    # 1. Passed
+    if state == "passed":
+        _record_passed_validation(step, entry, run_id, log_loc, peak_memory_gb)
+        return
+
+    output = _run_log_text(host, run_id, run)
+
+    # 2. over-limit on disk with fault: host (host-disk-full) -> requeue + lane-error
+    if (
+        state == "over-limit"
+        and limit == "disk"
+        and (fault == "host" or reason == "host-disk-full")
+    ):
+        destroy_machine(step.world, entry, reason="host-disk-full", force=True)
+        step.requeue(entry, "disk-full", detail=reason or "host-disk-full")
+        raise LaneTrouble(
+            f"Loam OS host ran out of disk validating {entry['branch']} ({run_id}): "
+            f"{reason or 'host-disk-full'}. Free disk on the Loam OS host, then lane-resume"
+        )
+
+    # 3. fault: network -> once requeue + lane-error; second time on same attempt ejects
+    if fault == "network":
+        if not entry.get("networkFaultRetried"):
+            entry["networkFaultRetried"] = True
+            step.requeue(entry, "network-fault", detail=reason or output[:200])
+            raise LaneTrouble(
+                f"Network error validating {entry['branch']} in Loam OS ({run_id}): "
+                f"{reason or (first_lines(output) or ['network unreachable'])[0]}. "
+                "Check connectivity, then lane-resume"
+            )
+        step.eject(entry, "final-failed", output, log_loc or None, machine_run=run_id)
+        return
+
+    # 4. lost, unexpected cancelled, or host fault (including supervisor.rs checkout failures)
+    #    -> new machine, no ejection; cap repeated host-fault/lost retries per queued head.
+    if state in ("lost", "cancelled") or fault == "host":
+        destroy_machine(step.world, entry, reason=reason or state or "host-fault", force=True)
+        if state == "lost" or fault == "host":
+            qkey = f"{entry.get('head') or entry.get('validatedHead')}@{entry.get('base')}"
+            count = int(entry.get("hostFaultCount", 0)) if entry.get("hostFaultKey") == qkey else 0
+            count += 1
+            entry["hostFaultKey"] = qkey
+            entry["hostFaultCount"] = count
+            if count >= MAX_CHECKOUT_FAILED_RETRIES:
+                step.requeue(entry, "host-fault", detail=f"{run_id}: {reason or state}")
+                raise LaneTrouble(
+                    f"Loam OS host fault repeated {count} times for {entry['branch']} at "
+                    f"{entry.get('head')} ({run_id}: {reason or state}): check the host mirror, "
+                    "checkout and runtime, then lane-resume"
+                )
+        step.requeue(entry, "restart", detail=f"Loam OS {state} ({reason or fault})")
+        return
+
+    # 5. install failure: timeout or infrastructure -> requeue + lane-error; else entry-invalid.
+    if failed_step == "install":
+        if _step_timed_out(run, "install") or INFRASTRUCTURE.search(output):
+            step.requeue(entry, "restart", detail=f"install failed on lane side ({run_id})")
+            raise LaneTrouble(
+                f"Installing for {entry['branch']} in Loam OS ({run_id}) failed on the lane's "
+                f"side: {(first_lines(output) or ['no output'])[0]}"
+            )
+        step.eject(entry, "entry-invalid", output, log_loc or None, machine_run=run_id)
+        return
+
+    # 6. Branch failure: failed, timed-out (no auto-retry), or over-limit memory/disk.
+    step.record(
+        "validated",
+        branch=entry["branch"],
+        attempt=entry["attempt"],
+        outcome="failed",
+        head=entry["validatedHead"],
+        base=entry["base"],
+        tree=entry.get("tree"),
+        command=list(step.config.validate_command or []),
+        minutes=step.minutes(entry.get("startedAt")),
+        logPath=log_loc or None,
+        machineRun=run_id,
+        machineId=entry.get("machineId"),
+        **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
+        **({"testChanges": entry["testChanges"]} if entry.get("testChanges") is not None else {}),
+    )
+    prefix = ""
+    if state == "timed-out":
+        prefix = f"Step {failed_step or 'validate'} timed out in Loam OS ({run_id})\n"
+    elif state == "over-limit":
+        prefix = (
+            f"Step {failed_step or 'validate'} exceeded {limit or 'resource'} limit in "
+            f"Loam OS ({run_id}): {reason}\n"
+        )
+    step.eject(entry, "final-failed", prefix + output, log_loc or None, machine_run=run_id)
+
+
+def start_coverage(step: Step) -> None:
+    """Start base coverage in a Loam OS machine (``for: <base_branch>``)."""
+    base = step.base_head(fresh=True)
+    cov_holder: dict[str, Any] = step.lane.setdefault("coveragePending", {})
+    machine_id = ensure_machine(step, cov_holder, branch=step.config.base_branch, newly_seated=True)
+    if machine_id is None:
+        return
+    steps: list[dict[str, Any]] = []
+    if step.config.install:
+        steps.append(
+            {
+                "label": "install",
+                "args": list(step.config.install),
+                "timeout": loam_os.DEFAULT_STEP_TIMEOUTS["install"],
+            }
+        )
+    steps.append({"label": "coverage", "args": list(step.config.coverage or [])})
+    run_id = start_run(
+        step,
+        cov_holder,
+        machine_id=machine_id,
+        branch=step.config.base_branch,
+        head=base,
+        base=base,
+        steps=steps,
+        include_verify_record=False,
+    )
+    if run_id is None:
+        return
+    step.lane.pop("coveragePending", None)
+    step.lane["coverage"] = {
+        "run": f"loam-os:{run_id}",
+        "machineId": machine_id,
+        "machineRun": run_id,
+        "laneRuns": list(cov_holder.get("laneRuns") or [run_id]),
+        "lastMachinePollAt": step.at,
+        "main": base,
+        "startedAt": step.at,
+        "logPath": f"coverage/{base[:12]}.log",
+        "after": list(step.lane.get("mergedSinceCoverage", [])),
+    }
+    step.actions.append(f"coverage on {base} in machine ({run_id})")
+
+
+def poll_coverage(step: Step) -> None:
+    """Poll an active Loam OS coverage run and destroy its machine on completion."""
+    running = step.lane.get("coverage")
+    if not isinstance(running, dict) or not running.get("machineRun"):
+        return
+    if not _due_to_poll(step, running):
+        return
+    host = require_host(step.world)
+    run_id = str(running["machineRun"])
+    running["lastMachinePollAt"] = step.at
+    try:
+        res = host.run_get(run_id)
+    except WorldError as exc:
+        _hold_or_trouble(step, running, f"coverage run-get {run_id}: {exc}")
+        return
+    if not res.success:
+        if res.error_code in _HOLD_CODES:
+            _hold_or_trouble(step, running, _result_detail(res))
+            return
+        destroy_machine(step.world, running, reason="coverage-lost", force=True)
+        step.lane.pop("coverage", None)
+        with contextlib.suppress(WorldError):
+            step.release_host_hold("coverage")
+        return
+    running.pop("machineHoldSince", None)
+    run = res.data.get("run") if isinstance(res.data.get("run"), dict) else res.data
+    if not isinstance(run, dict):
+        return
+    state = str(run.get("state") or "")
+    if state == "running" or run.get("ended") is False:
+        return
+
+    step.lane.pop("coverage", None)
+    destroy_machine(step.world, running, reason=f"coverage-{state}", force=True)
+    with contextlib.suppress(WorldError):
+        step.release_host_hold("coverage")
+
+    fault = str(run.get("fault") or ("host" if state == "lost" else "branch"))
+    reason = str(run.get("reason") or "")
+    if (
+        state == "over-limit"
+        and run.get("limit") == "disk"
+        and (fault == "host" or reason == "host-disk-full")
+    ):
+        raise LaneTrouble(
+            f"Coverage on {running['main']} ran out of host disk in Loam OS ({run_id}): "
+            f"{reason or 'host-disk-full'}. Free disk on the Loam OS host, then lane-resume"
+        )
+    if state in ("lost", "cancelled") or fault in ("host", "network"):
+        step.actions.append(f"coverage run {run_id} ended with host trouble ({state}); will retry")
+        return
+
+    passed = state == "passed"
+    after = running["after"]
+    log_raw = run.get("log")
+    log_info: dict[str, Any] = log_raw if isinstance(log_raw, dict) else {}
+    log_loc = loam_os.extract_file_location(log_info.get("location")) or str(
+        running.get("logPath") or ""
+    )
+    step.record(
+        "coverage",
+        main=running["main"],
+        outcome="passed" if passed else "failed",
+        minutes=step.minutes(running["startedAt"]),
+        logPath=log_loc,
+        after=after,
+        machineRun=run_id,
+    )
+    if passed:
+        for key in ("mergedSinceCoverage", "gateOwed"):
+            step.lane[key] = [pr for pr in step.lane.get(key, []) if pr not in after]
+        step.actions.append("coverage passed")
+        return
+    output = _run_log_text(host, run_id, run)
+    lines = first_lines(output) or ["coverage failed"]
+    detail = f"{lines[0]} (after PRs {', '.join(map(str, after)) or 'none'})"
+    gate = [pr for pr in step.lane.get("gateOwed", []) if pr in after]
+    step.event(
+        "main-broken",
+        detail=detail,
+        lines=lines,
+        logPath=log_loc,
+        machineRun=run_id,
+        suspects=after,
+        gateMerges=gate,
+    )
+    step.lane["paused"] = True
+    step.lane["pauseReason"] = f"main is broken: {lines[0]}"
+
+
+def adopt_on_resume(factory: Factory, state: dict[str, Any], actions: list[str]) -> None:
+    """On lane restart in machine mode, adopt active Loam OS runs via ``machine-get``."""
+    host = factory.world.loam_os
+    if host is None:
+        return
+    for entry in [e for e in state["queue"] if e.get("state") == "validating"]:
+        machine_id = entry.get("machineId")
+        run_id = entry.get("machineRun")
+        if not machine_id or not run_id:
+            continue
+        entry.pop("lastMachinePollAt", None)  # Poll immediately on the first step after restart.
+        with contextlib.suppress(WorldError):
+            got = host.machine_get(str(machine_id))
+            if got.success:
+                actions.append(f"adopted Loam OS run {run_id} for {entry['branch']} ({machine_id})")
+                continue
+        actions.append(f"kept Loam OS run {run_id} for {entry['branch']} to poll on next step")
+    cov = state["lane"].get("coverage")
+    if isinstance(cov, dict) and cov.get("machineId") and cov.get("machineRun"):
+        cov.pop("lastMachinePollAt", None)
+        with contextlib.suppress(WorldError):
+            got = host.machine_get(str(cov["machineId"]))
+            if got.success:
+                actions.append(f"adopted Loam OS coverage run {cov['machineRun']}")
+
+
+def stop_active_runs(factory: Factory, state: dict[str, Any]) -> None:
+    """Stop and destroy active Loam OS runs on forced lane shutdown."""
+    host = factory.world.loam_os
+    if host is None:
+        return
+    for entry in state["queue"]:
+        if entry.get("state") == "validating" and entry.get("machineRun"):
+            with contextlib.suppress(WorldError):
+                host.run_stop(str(entry["machineRun"]), reason="lane-stop")
+        if entry.get("machineId"):
+            destroy_machine(factory.world, entry, reason="lane-stop", force=True)
+    cov = state["lane"].get("coverage")
+    if isinstance(cov, dict) and cov.get("machineRun"):
+        with contextlib.suppress(WorldError):
+            host.run_stop(str(cov["machineRun"]), reason="lane-stop")
+        destroy_machine(factory.world, cov, reason="lane-stop", force=True)
+    pending_cov = state["lane"].pop("coveragePending", None)
+    if isinstance(pending_cov, dict) and pending_cov.get("machineId"):
+        destroy_machine(factory.world, pending_cov, reason="lane-stop", force=True)

@@ -46,7 +46,7 @@ import contextlib
 import re
 from typing import Any
 
-from botcore_factory import experience
+from botcore_factory import experience, lane_machine, loam_os
 from botcore_factory.adapter import matches
 from botcore_factory.body_check import BODY_REFUSED, run_body_check
 from botcore_factory.cells import holding_seats
@@ -127,13 +127,25 @@ class Merging(Advancing):
                 self.eject(entry, "pr-failed", str(exc))
                 return
             raise LaneTrouble(f"Giving the open PR for {branch} its body failed: {exc}") from exc
+        use_machine = bool(entry.get("machineRun")) or lane_machine.is_machine_mode(self.config)
+        if use_machine and not self._verify_machine_before_push(entry, cell, branch, head):
+            return
         try:
-            self.world.git.push_head(entry["path"], branch, head, cell.get("pushedHead"))
+            self.world.git.push_head(
+                entry["path"],
+                branch,
+                head,
+                cell.get("pushedHead"),
+                no_verify=use_machine and bool(self.config.machine_verify_record),
+            )
         except WorldError as exc:
             if NON_FAST_FORWARD.search(str(exc)):
                 self.eject(entry, "push-failed", str(exc))
                 return
             raise LaneTrouble(f"Pushing {branch} failed: {exc}") from exc
+        if use_machine:
+            # Slot is freed as the branch moves to merging: release its machine seat now.
+            lane_machine.destroy_machine(self.world, entry, reason="pushed", force=True)
         entry["pushedHead"] = head
         entry["checkBase"] = entry["base"]  # What the required check's merge ref holds at least.
         if edited_pr is not None:
@@ -180,6 +192,58 @@ class Merging(Advancing):
                 )
             except WorldError as exc:
                 self.actions.append(f"could not comment the flake on PR {entry['pr']}: {exc}")
+
+    def _verify_machine_before_push(
+        self, entry: dict[str, Any], cell: dict[str, Any], branch: str, head: str
+    ) -> bool:
+        """Run the two-part Loam OS verify-record check before hook-free push."""
+        run_id = entry.get("machineRun")
+        if not run_id:
+            self.requeue(
+                entry, "verify-missing", detail="No Loam OS run id recorded for validated branch"
+            )
+            return False
+        host = lane_machine.require_host(self.world)
+        expected_base = str(entry.get("validatedBase") or entry["base"])
+        try:
+            review_checkout = self.world.git.prepare_slot(REVIEW_SLOT, "", expected_base)
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Preparing the review slot at {expected_base} for verify-record check failed: "
+                f"{exc}"
+            ) from exc
+        try:
+            verdict = loam_os.verify_machine_push(
+                host,
+                self.config,
+                self.world.git,
+                self.world.processes,
+                loam_os.PushTarget(
+                    run_id=str(run_id),
+                    slot_path=entry["path"],
+                    review_checkout=review_checkout,
+                    branch=branch,
+                    expected_head=head,
+                    expected_tree=str(entry.get("tree") or ""),
+                    expected_base=expected_base,
+                    lease=cell.get("pushedHead"),
+                ),
+            )
+        except WorldError as exc:
+            raise LaneTrouble(f"Verifying Loam OS run {run_id} before push failed: {exc}") from exc
+        if verdict.ok:
+            return True
+        if verdict.action == "requeue":
+            self.requeue(entry, "verify-mismatch", detail=verdict.reason)
+        else:
+            self.eject(
+                entry,
+                "final-failed",
+                verdict.reason,
+                entry.get("logPath"),
+                machine_run=str(run_id),
+            )
+        return False
 
     def _capture_experience(self, entry: dict[str, Any]) -> None:
         """Capture before-and-after screens for UI branches; a failure is reported, never fatal."""
@@ -416,6 +480,7 @@ class Merging(Advancing):
     def _hold_experience(self, entry: dict[str, Any]) -> None:
         """Hold a green UI PR for owner experience review (``experience.hold``)."""
         branch, pr = entry["branch"], entry["pr"]
+        lane_machine.destroy_machine(self.world, entry, reason="experience-held", force=True)
         if entry in self.state["queue"]:
             self.state["queue"].remove(entry)
         entry["state"] = "held"
@@ -694,6 +759,7 @@ class Merging(Advancing):
         self.world.git.delete_queue_ref(branch, entry["head"])
         with contextlib.suppress(WorldError):
             self.world.git.delete_handoff_ejection(branch)
+        lane_machine.destroy_machine(self.world, entry, reason="merged", force=True)
         full = len(holding_seats(self.state)) >= self.dial("cells.max")
         self.state["queue"].remove(entry)
         self.record(
