@@ -290,7 +290,7 @@ async def test_a_missing_file_is_named(tmp_path: Path):
 
 async def test_an_unreadable_file_is_a_refusal_not_a_crash(tmp_path: Path, monkeypatch):
     log = tmp_path / "locked.log"
-    log.write_text("FAILED tests/test_a.py::test_b\n")
+    log.write_text("FAILED tests/test_a.py::test_b\n", encoding="utf-8")
 
     def denied(self: Path) -> bytes:
         raise PermissionError(13, "Permission denied", str(self))
@@ -303,8 +303,10 @@ async def test_an_unreadable_file_is_a_refusal_not_a_crash(tmp_path: Path, monke
 
 
 async def test_a_managed_call_reads_only_inside_its_target(tmp_path: Path):
-    (tmp_path / "run.log").write_text("not ok 1 - parses\n")
-    (tmp_path.parent / f"{tmp_path.name}-outside.log").write_text("not ok 1 - x\n")
+    (tmp_path / "run.log").write_text("not ok 1 - parses\n", encoding="utf-8")
+    (tmp_path.parent / f"{tmp_path.name}-outside.log").write_text(
+        "not ok 1 - x\n", encoding="utf-8"
+    )
     with use_context(ExecutionContext(workspace=tmp_path)):
         inside = await failing_tests_read(path="run.log")
         outside = await failing_tests_read(path=f"../{tmp_path.name}-outside.log")
@@ -327,7 +329,7 @@ def test_the_command_line_reads_standard_input_and_a_file(
     body = json.loads(piped.output)
     assert body["success"] and body["data"]["tests"] == ["tests/test_a.py::test_b"]
     log = tmp_path / "run.log"
-    log.write_text(VERIFY_LOG)
+    log.write_text(VERIFY_LOG, encoding="utf-8")
     named = runner.invoke(cli, ["failing-tests-read", "--json", "--file", str(log)])
     assert named.exit_code == 0, named.output
     assert json.loads(named.output)["data"]["reasons"] == body["data"]["reasons"]
@@ -349,10 +351,10 @@ def test_a_relative_file_is_the_shells_not_the_workspace_roots(
     """From a subfolder, --file run.log is that folder's run.log, as it was before the CLI
     ran on a host whose target is the workspace root."""
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / "run.log").write_text("FAILED tests/test_root.py::test_at_root\n")
+    (tmp_path / "run.log").write_text("FAILED tests/test_root.py::test_at_root\n", encoding="utf-8")
     sub = tmp_path / "sub"
     sub.mkdir()
-    (sub / "run.log").write_text(VERIFY_LOG)
+    (sub / "run.log").write_text(VERIFY_LOG, encoding="utf-8")
     monkeypatch.chdir(sub)
     result = CliRunner().invoke(cli, ["failing-tests-read", "--json", "--file", "run.log"])
     assert result.exit_code == 0, result.output
