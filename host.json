@@ -1,0 +1,11 @@
+{
+  "cores": 10,
+  "freeDiskGb": 28.8,
+  "id": "host-8312d7a8",
+  "measured": true,
+  "memoryGb": 24.0,
+  "missing": [],
+  "name": "host-8312d7a8",
+  "probedAt": "2026-11-30T15:35:31.517756Z",
+  "suggestedSlots": 1
+}
