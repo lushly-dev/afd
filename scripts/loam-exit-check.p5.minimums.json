@@ -1,10 +1,11 @@
 {
 	"about": [
-		"The fewest passing titles scripts/loam-exit-check.mjs --phase 5 --milestone a|b accepts for each of milestone A's and milestone B's rows (phase 5 specification, section 18), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed.",
-		"Milestone A's and milestone B's counts were set from the manual runs on main in `observed` using --print-minimums.",
+		"The fewest passing titles scripts/loam-exit-check.mjs --phase 5 [--milestone a|b|c] accepts for each of milestones A, B and C's rows (phase 5 specification, section 18), by the place its row names, so an exclude, a skipped suite or a deleted file cannot pass unnoticed.",
+		"Milestone A's and milestone B's counts were set from the manual runs on main in `observed` using --print-minimums. Milestone C's (`c`) are placeholders until step 18's manual runs on main set them; while `placeholder` lists \"c\", --milestone c and combined --phase 5 fail closed.",
 		"After that, when exit tests are added or removed on purpose, run the check on runs that have them with --print-minimums and copy the counts it prints here in the same pull request, saying why each changed."
 	],
 	"observed": "Milestone A: manual runs on main at b5efe6f6 (2026-11-26): loam.yml 45822277634, ci.yml 45822283163, loam-desktop.yml 45822288786. Each count is what --print-minimums printed, except P5-A8's desktopWindows: that run's Windows job failed one of its three P5-A8 tests on a stale element (the panel redrew its cards between finding and clicking Decline), fixed in #2657, so its minimum is the three the file holds, as on Linux. Milestone B: manual runs on main at 62bda26e (2026-11-29 Pacific / 2026-11-30 UTC; all four workflows succeeded on attempt 1 with zero retries; every job succeeded except ci.yml's Pull request title, skipped by design on workflow_dispatch): loam.yml 46335217639, ci.yml 46335220972, loam-desktop.yml 46335223999, loam-plugins.yml 46335227157; every count in `b` is what --print-minimums printed.",
+	"placeholder": ["c"],
 	"minimums": {
 		"a": {
 			"A1": {
@@ -91,6 +92,37 @@
 			"B10": {
 				"kernelUnits": 11,
 				"chromium": 3
+			}
+		},
+		"c": {
+			"C1": {
+				"kernelUnits": 1,
+				"hostUnits": 1
+			},
+			"C2": {
+				"kernelUnits": 1,
+				"hostUnits": 1
+			},
+			"C3": {
+				"hostUnits": 1,
+				"identityUnits": 1
+			},
+			"C4": {
+				"manifestUnits": 1,
+				"cliUnits": 1,
+				"hostUnits": 1
+			},
+			"C5": {
+				"hostUnits": 1,
+				"webUnits": 1
+			},
+			"C6": {
+				"hostUnits": 1,
+				"identityUnits": 1,
+				"kernelUnits": 1
+			},
+			"X1": {
+				"hosted": 1
 			}
 		}
 	}

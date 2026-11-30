@@ -163,7 +163,7 @@ async function browserHosted(options: {
 	return { parts, store, journal, auth, settled };
 }
 
-describe('Step 16 (10.1.1): input-dependent routing predicates', () => {
+describe('P5-C1: input-dependent routing predicates (10.1.1)', () => {
 	it('classifies every SERVER_COMMANDS entry and input-dependent rule accurately', () => {
 		expect(SERVER_COMMANDS).toHaveLength(21);
 		expect(ROUTED_WRITES_V1).toHaveLength(11);
@@ -213,7 +213,7 @@ describe('Step 16 (10.1.1): input-dependent routing predicates', () => {
 	});
 });
 
-describe('Step 16 (P5-C1, A6): browser agent and nested agent-actor refusals', () => {
+describe('P5-C1: P5-C2: browser agent and nested agent-actor refusals (A6)', () => {
 	it('refuses routed writes for browser agents and nested palette agent actors, while allowing local person settings', async () => {
 		const calls: ServerCallRequestV1[] = [];
 		const { parts, settled } = await browserHosted({
@@ -273,7 +273,7 @@ describe('Step 16 (P5-C1, A6): browser agent and nested agent-actor refusals', (
 	});
 });
 
-describe('Step 16 (P5-C1, 10.1.2): scoped atomic settle and { all: true } isolation', () => {
+describe('P5-C1: scoped atomic settle and { all: true } isolation (10.1.2)', () => {
 	it('preserves loam.appearance, ~told, ntf_* notices, and other workspaces; reloads limits; excludes sntf_* from { all: true }', async () => {
 		const store = new MemoryAdapter();
 		// Seed browser-local data before boot: appearance, ~told, another workspace's setting/autonomy, and a local ntf_* notice.
@@ -454,7 +454,7 @@ describe('Step 16 (P5-C1, 10.1.2): scoped atomic settle and { all: true } isolat
 	});
 });
 
-describe('Step 16 (P5-C1, 10.1.3): atomic one-time migration and server trust-record-migrate', () => {
+describe('P5-C1: atomic one-time migration and server trust-record-migrate (10.1.3)', () => {
 	it('migrates cap + opt-outs verbatim, drops stale on:true, never overwrites server rows, and recovers on failure', async () => {
 		const srv = await serverKernel();
 		// Pre-seed a server experiment entry to prove INSERT IF ABSENT never overwrites it.
@@ -628,7 +628,7 @@ describe('Step 16 (P5-C1, 10.1.3): atomic one-time migration and server trust-re
 	});
 });
 
-describe('Step 16 (P5-C1, 10.1.2 & 10.1.5): server snapshot filtering, stripping and 24h pruning', () => {
+describe('P5-C1: server snapshot filtering, stripping and 24h pruning (10.1.2 & 10.1.5)', () => {
 	it('filters restricted project rows, strips KERNEL_ONLY_FIELDS, and prunes sntf_* older than 24h', async () => {
 		const now = 1_800_000_000_000;
 		const srv = await serverKernel({ clock: () => now });
@@ -743,7 +743,7 @@ describe('Step 16 (P5-C1, 10.1.2 & 10.1.5): server snapshot filtering, stripping
 	});
 });
 
-describe('Step 16 (10.1.7, A5): replay parity and pre-Step-16 routing-version gating', () => {
+describe('P5-C1: replay parity and pre-Step-16 routing-version gating (10.1.7, A5)', () => {
 	it('replays a Step 16 hosted journal (hostedRoutingVersion: 2) with zero divergence and no server', async () => {
 		const srv = await serverKernel();
 		const { parts, journal, settled } = await browserHosted({
@@ -1005,7 +1005,7 @@ describe('Step 16 (10.1.7, A5): replay parity and pre-Step-16 routing-version ga
 	});
 });
 
-describe('Step 16 review regressions: invalid local cap, PersonEnablementV1.at, >200 batch migration, expiry projection, sign-out EMPTY, cross-tab atomicity', () => {
+describe('P5-C1: Step 16 review regressions: invalid local cap, PersonEnablementV1.at, >200 batch migration, expiry projection, sign-out EMPTY, cross-tab atomicity', () => {
 	it('leaves migration marker unset and preserves local record when local cap is invalid', async () => {
 		const srv = await serverKernel();
 		const browserStore = new MemoryAdapter();
@@ -1301,7 +1301,7 @@ describe('Step 16 review regressions: invalid local cap, PersonEnablementV1.at, 
 	});
 });
 
-describe('Step 16 (10.1.3 & 10.1.6): declared experiment migration and sntf_* confirmation settlement', () => {
+describe('P5-C1: declared experiment migration and sntf_* confirmation settlement (10.1.3 & 10.1.6)', () => {
 	it('accepts a declared on:true experiment with matching digest in trust-record-migrate and notifies onConfirmationSettled when sntf_* settles', async () => {
 		const { createHash } = await import('node:crypto');
 		const changes = 'Adds a faster preview mode';
@@ -1481,7 +1481,7 @@ describe('Step 16 (10.1.3 & 10.1.6): declared experiment migration and sntf_* co
 	});
 });
 
-describe('Step 16 (Obligation 4): writerOf on project mutations', () => {
+describe('P5-C2: writerOf on project mutations (Obligation 4)', () => {
 	it('records agent:<id> in createdBy and updatedBy for agent actors and person id for human actors', async () => {
 		const srv = await serverKernel();
 		// Human project-create -> person id.

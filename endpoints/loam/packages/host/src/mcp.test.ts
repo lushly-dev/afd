@@ -464,7 +464,7 @@ describe('Step 4: the route, the metadata and the server kernel (3.4, 3.6, 3.7, 
 		}
 	});
 
-	it("a connected agent's `project-create` asks for confirmation, lands in `loam.sqlite` once confirmed, is journaled as the agent for its person, and survives a restart; `access` is HUMAN_REQUIRED", async () => {
+	it("P5-C2: P5-C3: a connected agent's `project-create` asks for confirmation, lands in `loam.sqlite` once confirmed, is journaled as the agent for its person, and survives a restart; `access` is HUMAN_REQUIRED", async () => {
 		const bea = await connect(await tokenFor('bea@acme.example'));
 		// Under phase 5 step 16 (10.1.5), connected MCP mutations default to `ask` (`sntf_*`).
 		const asked = await bea.call<{ slug: string; id: string }>('project-create', {
@@ -541,7 +541,7 @@ describe('Step 4: the route, the metadata and the server kernel (3.4, 3.6, 3.7, 
 		await again.transport.disconnect();
 	});
 
-	it('Phase 5 step 16 (P5-C2, P5-C3): connected MCP calls all 8 added shell reads/confirmations, and server kernel reads app manifest ui.settings/ui.experiments without running app code', async () => {
+	it('P5-C3: connected MCP calls all 8 added shell reads/confirmations, and server kernel reads app manifest ui.settings/ui.experiments without running app code', async () => {
 		const bea = await connect(await tokenFor('bea@acme.example'));
 		try {
 			for (const [cmd, input] of [

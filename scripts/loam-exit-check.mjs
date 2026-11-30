@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Loam's exit check: `node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 6
- * --milestone m1]`, `node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> --phase 5
- * --milestone a`, or `node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id>
- * <loam-plugins run id> --phase 5 --milestone b`. Phase 2's, by default, as below; `--phase 3` is phase 3's local
- * part, after this comment's list.
+ * Loam's exit check: `node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 5
+ * --milestone c | --phase 6 --milestone m1]`, `node scripts/loam-exit-check.mjs <loam run id> <ci run id>
+ * <loam-desktop run id> --phase 5 --milestone a`, or `node scripts/loam-exit-check.mjs <loam run id> <ci run id>
+ * <loam-desktop run id> <loam-plugins run id> --phase 5 [--milestone b]`. Phase 2's, by default, as below;
+ * `--phase 3` is phase 3's local part, after this comment's list.
  *
  * Step 14 of the phase 2 specification (endpoints/loam/docs/phases/2-scope-projects/spec.md, section 16)
  * runs `loam.yml` and `ci.yml` by `workflow_dispatch` on `main`, which opens every gate, and then this. It
@@ -82,6 +82,11 @@
  * `P5-` title in the loam, desktop and plugins logs, a row's place or not. Section 16's `budget` rows are read
  * under D115, as in milestone A. loam-exit-check.p5.minimums.json's `b` holds its counts, failing closed while
  * `placeholder` lists `"b"`.
+ *
+ * `--phase 5 --milestone c` is milestone C (sections 10, 16 and 18, `'5-c'`): P5-C1 to P5-C6 and the hosted
+ * copilot end-to-end row P6-X1, over the loam and ci runs alone (2 ids), failing closed while `placeholder` lists
+ * `"c"`. `--phase 5` without `--milestone` is phase 5's whole exit (step 18): milestones A, B and C together over
+ * all four runs, failing closed if any of `a`, `b` or `c` is still a placeholder.
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -121,7 +126,7 @@ export const WORKFLOWS = {
 		],
 	},
 	// Phase 6's steps 11 and 12: the desktop suite and installers (specification, 10.7 and 11.3). Read under
-	// `--phase 5 --milestone a` and `--milestone b` (phase 5's section 18), and by phase 6's exit, step 13 (its section 19).
+	// `--phase 5` (including `--milestone a` and `--milestone b`, phase 5's section 18), and by phase 6's exit, step 13 (its section 19).
 	desktop: {
 		name: 'Loam desktop',
 		file: 'loam-desktop.yml',
@@ -229,6 +234,18 @@ export const LOCATIONS = {
 		job: LOAM_JOB,
 		step: 'Unit suites with coverage',
 		within: /^endpoints\/loam\/packages\/console test: /,
+	},
+	identityUnits: {
+		label: 'Identity units',
+		job: LOAM_JOB,
+		step: 'Unit suites with coverage',
+		within: /^endpoints\/loam\/packages\/identity test: /,
+	},
+	webUnits: {
+		label: 'Web units',
+		job: LOAM_JOB,
+		step: 'Unit suites with coverage',
+		within: /^endpoints\/loam\/packages\/web test: /,
 	},
 	// Phase 5's milestone B (P5-B9, D109): Health native app units and browser accessibility suite in `loam-plugins.yml`.
 	healthPlugin: {
@@ -494,6 +511,22 @@ export const P5_B_ROWS = [
 ];
 
 /**
+ * Milestone C's rows: section 18 of endpoints/loam/docs/phases/5-copilot/spec.md (`P5-C1` to `P5-C6`, plus
+ * `P6-X1`, the hosted copilot end-to-end row shared with phase 6's step 13). Change a row here only with its
+ * spec row.
+ */
+export const P5_C_ROWS = [
+	{ row: 'C1', in: ['kernelUnits', 'hostUnits'] },
+	{ row: 'C2', in: ['kernelUnits', 'hostUnits'] },
+	{ row: 'C3', in: ['hostUnits', 'identityUnits'] },
+	{ row: 'C4', in: ['manifestUnits', 'cliUnits', 'hostUnits'] },
+	{ row: 'C5', in: ['hostUnits', 'webUnits'] },
+	{ row: 'C6', in: ['hostUnits', 'identityUnits', 'kernelUnits'] },
+	// Phase 6's cross-phase hosted copilot row (`P6-X1`), read in the hosted criterion step under prefix `'P6'`.
+	{ row: 'X1', prefix: 'P6', in: ['hosted'] },
+];
+
+/**
  * Section 16's `budget` rows, by the start of the label the budget script prints: first paint's two, which the
  * section keeps, then the copilot's panel and its runtime per provider kind. Under D115, as phase 6's.
  */
@@ -531,9 +564,9 @@ const ROW_TITLES = {
 	P4: /^(?:P4-E\d+: )+/,
 	// Every kind of phase 6's section 19, so condition 3 reads a title of a row M1 does not list too.
 	P6: /^(?:P6-[EHMIDX]\d+: )+/,
-	// Every milestone's, so condition 3 reads a milestone B or C title too.
+	// Every milestone's (plus step 9's `P5-S9-<n>`), so condition 3 reads any phase 5 title (while leaving `P5-B-opt` excluded per D149).
 	// A note names the case a title proves, as the tests write it (`P5-A2 (D153): `, `(S1)` to `(S3)`): nothing else.
-	P5: /^(?:P5-[ABC]\d+(?: \([DST]\d+\))?: )+/,
+	P5: /^(?:P5-(?:[ABC]\d+|S9-\d+)(?: \([DST]\d+\))?: )+/,
 };
 const VITEST_STATUS = { '✓': 'pass', '×': 'fail', '↓': 'skip', '□': 'todo' };
 const NODE_STATUS = { '✔': 'pass', '✖': 'fail', '﹣': 'skip' };
@@ -547,9 +580,9 @@ function claimedRows(segments, rowTitle) {
 	for (let index = segments.length - 1; index >= 0; index -= 1) {
 		const prefix = rowTitle.exec(segments[index]);
 		if (prefix)
-			return [...new Set(prefix[0].replace(/ \([^)]*\)/g, '').match(/P\d-[A-Z]+\d+/g) ?? [])].map(
-				(id) => id.slice(3)
-			);
+			return [
+				...new Set(prefix[0].replace(/ \([^)]*\)/g, '').match(/P\d-(?:S9-\d+|[A-Z]+\d+)/g) ?? []),
+			].map((id) => id.slice(3));
 	}
 	return [];
 }
@@ -831,7 +864,9 @@ export function minimumsArePlaceholders(file, key) {
 	// Any other value is a mistake made by hand, read as placeholders, so it can never let a run pass.
 	if (!Array.isArray(placeholder) || !placeholder.every((entry) => typeof entry === 'string'))
 		return true;
-	return key !== undefined && placeholder.includes(key);
+	return Array.isArray(key)
+		? key.some((entry) => placeholder.includes(entry))
+		: key !== undefined && placeholder.includes(key);
 }
 
 /** Condition 3: every title of the phase's prefix that is not a plain pass, by name. */
@@ -902,18 +937,60 @@ export const PHASES = {
 		plugins: true,
 		line: {},
 	},
+	// Milestone C reads loam and ci runs alone (2 ids): P5-C1 to P5-C6 and P6-X1.
+	'5-c': {
+		prefix: 'P5',
+		rows: P5_C_ROWS,
+		minimumsFile: P5_MINIMUMS_FILE,
+		minimumsKey: 'c',
+		budgetRows: P5_BUDGET_ROWS,
+		budgetLine: "Section 16's bundle rows",
+		line: {},
+	},
+	// Phase 5 exit (step 18): milestones A, B and C together across all four runs.
+	5: {
+		prefix: 'P5',
+		rows: [...P5_A_ROWS, ...P5_B_ROWS, ...P5_C_ROWS],
+		minimumsFile: P5_MINIMUMS_FILE,
+		milestoneKeys: { a: P5_A_ROWS, b: P5_B_ROWS, c: P5_C_ROWS },
+		budgetRows: P5_BUDGET_ROWS,
+		budgetLine: "Section 16's bundle rows",
+		desktop: true,
+		plugins: true,
+		line: {},
+	},
 };
 
 /** A phase's minimums as its file records them (`file`, its committed one by default): the whole file's, or its milestone's object. */
 function fileMinimums(id, file = PHASES[id].minimumsFile) {
-	const { minimumsKey } = PHASES[id];
+	const { minimumsKey, milestoneKeys } = PHASES[id];
 	const minimums = readMinimums(file);
+	if (milestoneKeys) {
+		const merged = {};
+		for (const [key, rows] of Object.entries(milestoneKeys)) {
+			const section = minimums[key] ?? {};
+			for (const { row } of rows) if (section[row] !== undefined) merged[row] = section[row];
+		}
+		return merged;
+	}
 	return minimumsKey === undefined ? minimums : (minimums[minimumsKey] ?? {});
 }
 
 /** The counts observed in the shape the phase's minimums file holds them. */
 export function minimumsShape(id, observed) {
-	const { minimumsKey } = PHASES[id];
+	const { minimumsKey, milestoneKeys } = PHASES[id];
+	if (milestoneKeys) {
+		return Object.fromEntries(
+			Object.entries(milestoneKeys).map(([key, rows]) => [
+				key,
+				Object.fromEntries(
+					rows
+						.filter(({ row }) => Object.hasOwn(observed, row))
+						.map(({ row }) => [row, observed[row]])
+				),
+			])
+		);
+	}
 	return minimumsKey === undefined ? observed : { [minimumsKey]: observed };
 }
 
@@ -997,6 +1074,20 @@ function checkPhase(
 		(title) => !(reused && ranOnlyInOwnPlaces(id, title))
 	);
 	const titleIssues = titleProblems(titles, prefix);
+	const titlesByPrefix = new Map([[prefix, titles]]);
+	const extraRowsByPrefix = new Map();
+	for (const entry of rows) {
+		if (!entry.prefix || entry.prefix === prefix) continue;
+		if (!extraRowsByPrefix.has(entry.prefix)) extraRowsByPrefix.set(entry.prefix, new Set());
+		extraRowsByPrefix.get(entry.prefix).add(entry.row);
+	}
+	for (const [extraPrefix, extraRows] of extraRowsByPrefix) {
+		const extraTitles = titlesOf(logs, extraPrefix).filter((title) =>
+			title.rows.some((row) => extraRows.has(row))
+		);
+		titlesByPrefix.set(extraPrefix, extraTitles);
+		titleIssues.push(...titleProblems(extraTitles, extraPrefix));
+	}
 	// D115: a ceiling is the one the budget script holds, so phase 2's figures are read only as itself.
 	const budget = budgetRows
 		? readBudgetWithin(log, budgetRows)
@@ -1008,7 +1099,7 @@ function checkPhase(
 	const nested = [];
 	const report = [];
 	const observed = {};
-	for (const { row, in: places, reuse } of rows) {
+	for (const { row, prefix: rowPrefix = prefix, in: places, reuse } of rows) {
 		if (reuse) {
 			const inner = checkPhase(reuse, {
 				log,
@@ -1019,41 +1110,44 @@ function checkPhase(
 				reused: true,
 			});
 			titleIssues.push(...inner.titleIssues);
-			nested.push(...inner.problems.map((problem) => `${prefix}-${row}: ${problem}`));
+			nested.push(...inner.problems.map((problem) => `${rowPrefix}-${row}: ${problem}`));
 			report.push(
-				`${prefix}-${row}: phase ${reuse}'s rows, in their places, at ${fileOf(reuse)}'s counts:`,
+				`${rowPrefix}-${row}: phase ${reuse}'s rows, in their places, at ${fileOf(reuse)}'s counts:`,
 				...inner.report.map((entry) => `  ${entry}`)
 			);
 			continue;
 		}
 		if (places.length === 0) {
-			report.push(`${prefix}-${row}: ${line[row] ?? 'this check'}`);
+			report.push(`${rowPrefix}-${row}: ${line[row] ?? 'this check'}`);
 			continue;
 		}
+		const rowTitles = titlesByPrefix.get(rowPrefix);
 		const counts = places.map((key) => {
 			const location = LOCATIONS[key];
 			if (location.evidence === 'budget') {
-				problems.push(...budget.problems.map((problem) => `${prefix}-${row}: ${problem}`));
+				problems.push(...budget.problems.map((problem) => `${rowPrefix}-${row}: ${problem}`));
 				return `${location.label} ${budget.found.join(', ') || 'none'}`;
 			}
-			const passed = titles.filter(
+			const passed = rowTitles.filter(
 				(title) => title.status === 'pass' && title.rows.includes(row) && ranIn(title, location)
 			).length;
 			observed[row] = { ...observed[row], [key]: passed };
 			const floor = minimums[row]?.[key];
 			if (passed === 0)
 				problems.push(
-					`${prefix}-${row}: no passing title in ${location.label} ("${location.job}", step "${location.step}")`
+					`${rowPrefix}-${row}: no passing title in ${location.label} ("${location.job}", step "${location.step}")`
 				);
 			else if (floor === undefined)
-				problems.push(`${prefix}-${row}: ${minimumsFile} records no minimum for ${location.label}`);
+				problems.push(
+					`${rowPrefix}-${row}: ${minimumsFile} records no minimum for ${location.label}`
+				);
 			else if (passed < floor)
 				problems.push(
-					`${prefix}-${row}: ${passed} passing titles in ${location.label}, fewer than the ${floor} ${minimumsFile} records`
+					`${rowPrefix}-${row}: ${passed} passing titles in ${location.label}, fewer than the ${floor} ${minimumsFile} records`
 				);
 			return `${location.label} ${passed}`;
 		});
-		report.push(`${prefix}-${row}: ${counts.join('; ')}`);
+		report.push(`${rowPrefix}-${row}: ${counts.join('; ')}`);
 	}
 	if (budgetLine) {
 		problems.push(...budget.problems.map((problem) => `${budgetLine}: ${problem}`));
@@ -1086,7 +1180,7 @@ export function checkExit({
 	minimumsFiles = {},
 	allowRerun = false,
 }) {
-	// A phase this check has no rows for is refused, never read as phase 2's: phases 5 and 6 only by a milestone.
+	// A phase this check has no rows for is refused, never read as phase 2's: phase 6 only by a milestone.
 	if (!Object.hasOwn(PHASES, phase)) {
 		const milestones = PHASE_MILESTONES[String(phase)];
 		throw new Error(
@@ -1137,11 +1231,15 @@ export function checkExit({
 		id,
 		...PHASES[id].rows.flatMap((row) => (row.reuse ? phasesRead(row.reuse) : [])),
 	];
-	for (const id of new Set(phasesRead(phase)))
-		if (given[id] === undefined && minimumsArePlaceholders(fileOf(id), PHASES[id].minimumsKey))
+	for (const id of new Set(phasesRead(phase))) {
+		const placeholderKeys = PHASES[id].milestoneKeys
+			? Object.keys(PHASES[id].milestoneKeys)
+			: PHASES[id].minimumsKey;
+		if (given[id] === undefined && minimumsArePlaceholders(fileOf(id), placeholderKeys))
 			problems.push(
 				`${fileOf(id)} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`
 			);
+	}
 
 	const resolvedLog = resolveLogSteps(log, loam);
 	const resolvedDesktopLog = withDesktop ? resolveLogSteps(desktopLog, desktop) : undefined;
@@ -1245,19 +1343,19 @@ export function fetchRuns(loamId, ciId, desktopId, pluginsId) {
 }
 
 const USAGE = [
-	'usage: node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 6 --milestone m1] [--allow-rerun] [--print-minimums]',
+	'usage: node scripts/loam-exit-check.mjs <loam run id> <ci run id> [--phase 2|3|4 | --phase 5 --milestone c | --phase 6 --milestone m1] [--allow-rerun] [--print-minimums]',
 	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> --phase 5 --milestone a [--allow-rerun] [--print-minimums]',
-	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> <loam-plugins run id> --phase 5 --milestone b [--allow-rerun] [--print-minimums]',
+	'       node scripts/loam-exit-check.mjs <loam run id> <ci run id> <loam-desktop run id> <loam-plugins run id> --phase 5 [--milestone b] [--allow-rerun] [--print-minimums]',
 ].join('\n');
 
-/** Each phase's milestones the check has rows for; a phase listed here is read only by one of them. */
-export const PHASE_MILESTONES = { 5: ['a', 'b'], 6: ['m1'] };
+/** Each phase's milestones the check has rows for. */
+export const PHASE_MILESTONES = { 5: ['a', 'b', 'c'], 6: ['m1'] };
 
 /**
  * The arguments, or null when they are not the usage's: two run ids, three for a phase that reads the
  * desktop run, or four for one that also reads the plugins run, and each flag at most once; `--milestone`
- * only with `--phase 5` or `6`, each of which needs one of its own until its exit is written. A milestone
- * is the table's `'<phase>-<milestone>'`.
+ * only with `--phase 5` or `6`. Phase 5 also runs whole without `--milestone` (four ids); phase 6 needs
+ * `--milestone m1` until its exit is written. A milestone is the table's `'<phase>-<milestone>'`.
  */
 export function parseArgs(argv) {
 	// Each flag's value is read where the flag stands in `argv`, before anything is removed, so one flag
@@ -1276,14 +1374,14 @@ export function parseArgs(argv) {
 	if (phaseValue === null || milestone === null) return null;
 	const rest = argv.filter((_, index) => !taken.has(index));
 	const milestones = PHASE_MILESTONES[phaseValue];
-	if ((milestones !== undefined) !== (milestone !== undefined)) return null;
-	if (milestones !== undefined && !milestones.includes(milestone)) return null;
+	if (milestone !== undefined && !milestones?.includes(milestone)) return null;
 	const phase =
 		phaseValue === undefined
 			? 2
-			: milestones !== undefined
+			: milestone !== undefined
 				? `${phaseValue}-${milestone}`
 				: Number(phaseValue);
+	if (!Object.hasOwn(PHASES, phase)) return null;
 	const args = rest.filter((arg) => !arg.startsWith('--'));
 	const flags = rest.filter((arg) => arg.startsWith('--'));
 	const unknown = flags.filter((flag) => !['--allow-rerun', '--print-minimums'].includes(flag));

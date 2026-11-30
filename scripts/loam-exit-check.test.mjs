@@ -27,6 +27,7 @@ import {
 	P5_A_ROWS,
 	P5_B_ROWS,
 	P5_BUDGET_ROWS,
+	P5_C_ROWS,
 	P5_MINIMUMS_FILE,
 	P6_BUDGET_ROWS,
 	P6_M1_ROWS,
@@ -752,7 +753,7 @@ test('P3-E16: a budget row whose figure is not a number fails, as a row missing'
 });
 
 test('P3-E16: a phase the check has no rows for is refused, not read as phase 2', () => {
-	for (const phase of [1, 5, 6])
+	for (const phase of [1, 6])
 		assert.throws(() => checkExit({ ...p3(), phase }), /no rows for phase/, String(phase));
 });
 
@@ -1422,9 +1423,10 @@ test('Milestone A: all green passes, each row counted in its places, each in its
 });
 
 test("Milestone A: the committed minimums are a manual run's counts, one for each row's every place", () => {
-	const { a, b, ...others } = readMinimums(P5_MINIMUMS_FILE);
+	const { a, b, c, ...others } = readMinimums(P5_MINIMUMS_FILE);
 	assert.deepEqual(Object.keys(others), []);
 	assert.ok(b && typeof b === 'object');
+	assert.ok(c && typeof c === 'object');
 	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'a'), false);
 	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), false);
 	for (const { row, in: places } of P5_A_ROWS)
@@ -1536,8 +1538,8 @@ test('Milestone A: the arguments are three run ids with `--phase 5 --milestone a
 	assert.equal(parseArgs(['1', '2']).phase, 2);
 	assert.equal(parseArgs(['1', '2', '3']), null);
 	assert.throws(
-		() => checkExit({ ...p5(), phase: 5 }),
-		/no rows for phase 5; phase 5 takes --milestone a\|b/
+		() => checkExit({ ...p5(), phase: 6 }),
+		/no rows for phase 6; phase 6 takes --milestone m1/
 	);
 });
 
@@ -2240,6 +2242,339 @@ test('Milestone B: committed minimums hold manual run counts, placeholder files 
 		['manifestUnits', 'manifest'],
 		['cliUnits', 'cli'],
 		['consoleUnits', 'console'],
+	]) {
+		assert.ok(spec.includes(`\`endpoints/loam/packages/${pkg}\` package`), pkg);
+		assert.ok(
+			LOCATIONS[key].within.test(`endpoints/loam/packages/${pkg} test: ✓ src/a.test.ts > x`),
+			key
+		);
+		assert.ok(
+			!LOCATIONS[key].within.test(`endpoints/loam/packages/${pkg}-x test: ✓ src/a.test.ts > x`),
+			key
+		);
+	}
+});
+
+// Phase 5's milestone C (`--phase 5 --milestone c`, 2 runs) and combined phase 5 exit (`--phase 5`, 4 runs).
+const p5cMinimums = () =>
+	Object.fromEntries(
+		P5_C_ROWS.map(({ row, in: places }) => [
+			row,
+			Object.fromEntries(places.map((place) => [place, 1])),
+		])
+	);
+const p5cLogLines = () =>
+	[
+		pkgUnit('kernel', '✓ src/identity/step16-hosted-phase4.test.ts > P5-C1: routes writes 3ms'),
+		line(LOCATIONS.hostUnits, ' ✓ src/kernel-call.test.ts > P5-C1: serves Step 16 writes 5ms'),
+		pkgUnit('kernel', '✓ src/identity/step16-hosted-phase4.test.ts > P5-C2: A6 refusals 2ms'),
+		line(LOCATIONS.hostUnits, ' ✓ src/relay/route.test.ts > P5-C2: honors messageBytes 4ms'),
+		line(LOCATIONS.hostUnits, ' ✓ src/mcp.test.ts > P5-C3: connected MCP reads 6ms'),
+		pkgUnit('identity', '✓ src/mcp-step16.test.ts > P5-C3: live standing re-verification 4ms'),
+		pkgUnit('manifest', '✓ src/read-server.test.ts > P5-C4: [copilot.<id>] config 2ms'),
+		pkgUnit('cli', '✓ src/deployment-cli.test.ts > P5-C4: requires sandbox origin 3ms'),
+		line(LOCATIONS.hostUnits, ' ✓ src/module.test.ts > P5-C4: HostModule seam 5ms'),
+		line(LOCATIONS.hostUnits, ' ✓ src/copilot-module.test.ts > P5-C5: api/copilot/model 6ms'),
+		pkgUnit('web', '✓ src/copilot-hosted.test.ts > P5-C5: hosted model transport 3ms'),
+		line(LOCATIONS.hostUnits, ' ✓ src/copilot-call.test.ts > P5-C6: api/copilot/call 5ms'),
+		pkgUnit('identity', '✓ src/copilot-step17.test.ts > P5-C6: server copilot principal 4ms'),
+		pkgUnit('kernel', '✓ src/identity/step17-hosted-copilot.test.ts > P5-C6: RAISED handoff 5ms'),
+		line(
+			LOCATIONS.hosted,
+			' ✓ test/hosted/copilot.test.ts > P6-X1: hosted copilot end-to-end on one loam-host process 900ms'
+		),
+	].join('\n');
+
+const p5c = () => {
+	const base = p5();
+	return {
+		loam: base.loam,
+		ci: base.ci,
+		log: `${base.log}\n${p5cLogLines()}\n`,
+		phase: '5-c',
+		minimums: p5cMinimums(),
+	};
+};
+
+const p5All = () => {
+	const b = p5b();
+	const a = p5();
+	return {
+		loam: b.loam,
+		ci: b.ci,
+		desktop: b.desktop,
+		plugins: b.plugins,
+		log: `${b.log}\n${p5cLogLines()}\n`,
+		desktopLog: b.desktopLog,
+		pluginsLog: b.pluginsLog,
+		phase: 5,
+		minimums: { ...a.minimums, ...b.minimums, ...p5cMinimums() },
+	};
+};
+
+test('Milestone C: all green passes across 2 runs, counting P5-C1 to P5-C6 and P6-X1 in every place', () => {
+	const { problems, report, observed } = checkExit(p5c());
+	assert.deepEqual(problems, []);
+	assert.ok(!report.some((entry) => entry.startsWith('loam-desktop.yml')));
+	assert.ok(!report.some((entry) => entry.startsWith('loam-plugins.yml')));
+	assert.deepEqual(report.slice(3), [
+		'P5-C1: Kernel units 1; Units, `loam-host` 1',
+		'P5-C2: Kernel units 1; Units, `loam-host` 1',
+		'P5-C3: Units, `loam-host` 1; Identity units 1',
+		'P5-C4: Manifest units 1; CLI units 1; Units, `loam-host` 1',
+		'P5-C5: Units, `loam-host` 1; Web units 1',
+		'P5-C6: Units, `loam-host` 1; Identity units 1; Kernel units 1',
+		'P6-X1: Hosted 1',
+		"Section 16's bundle rows: Bundle budget JavaScript, minified 345700 of 346000, JavaScript, gzip 102898 of 103600, The `copilot-panel` chunk 66021 of 72800, The copilot runtime for `anthropic` and `test`, gzip 95985 of 120000, The copilot runtime for the OpenAI kinds 95847 of 120000",
+	]);
+	assert.deepEqual(observed, p5c().minimums);
+	assert.deepEqual(minimumsShape('5-c', { C1: { kernelUnits: 2, hostUnits: 1 } }), {
+		c: { C1: { kernelUnits: 2, hostUnits: 1 } },
+	});
+});
+
+test('Milestone C & Phase 5 exit: parseArgs accepts 2 ids for 5-c and 4 ids for combined --phase 5', () => {
+	assert.deepEqual(parseArgs(['1', '2', '--phase', '5', '--milestone', 'c', '--print-minimums']), {
+		ids: ['1', '2'],
+		phase: '5-c',
+		allowRerun: false,
+		printMinimums: true,
+	});
+	assert.deepEqual(parseArgs(['1', '2', '3', '4', '--phase', '5', '--allow-rerun']), {
+		ids: ['1', '2', '3', '4'],
+		phase: 5,
+		allowRerun: true,
+		printMinimums: false,
+	});
+	for (const argv of [
+		['1', '--phase', '5', '--milestone', 'c'],
+		['1', '2', '3', '--phase', '5', '--milestone', 'c'],
+		['1', '2', '3', '4', '--phase', '5', '--milestone', 'c'],
+		['1', '2', '--phase', '5'],
+		['1', '2', '3', '--phase', '5'],
+		['1', '2', '3', '4', '5', '--phase', '5'],
+		['1', '2', '--phase', '6'],
+		['1', '2', '3', '4', '--phase', '6'],
+	])
+		assert.equal(parseArgs(argv), null, argv.join(' '));
+});
+
+test('Milestone C: per-package places isolate identityUnits, webUnits, hostUnits and hosted, and condition 3 checks P5-S9 and P6-X1 without unrelated P6 rows', () => {
+	// Moving a web unit P5-C5 title into kernel does not satisfy webUnits.
+	const wrongWeb = p5c();
+	wrongWeb.log = wrongWeb.log.replace(
+		'endpoints/loam/packages/web test: ✓ src/copilot-hosted.test.ts',
+		'endpoints/loam/packages/kernel test: ✓ src/copilot-hosted.test.ts'
+	);
+	assert.deepEqual(problemsOf(wrongWeb), [
+		'P5-C5: no passing title in Web units ("Build, unit and Chromium", step "Unit suites with coverage")',
+	]);
+
+	// Moving an identity unit P5-C3 title into kernel does not satisfy identityUnits.
+	const wrongIdentity = p5c();
+	wrongIdentity.log = wrongIdentity.log.replace(
+		'endpoints/loam/packages/identity test: ✓ src/mcp-step16.test.ts',
+		'endpoints/loam/packages/kernel test: ✓ src/mcp-step16.test.ts'
+	);
+	assert.deepEqual(problemsOf(wrongIdentity), [
+		'P5-C3: no passing title in Identity units ("Build, unit and Chromium", step "Unit suites with coverage")',
+	]);
+
+	// Moving a hostUnits P5-C1 title into kernel units does not satisfy hostUnits.
+	const wrongHostUnits = p5c();
+	wrongHostUnits.log = wrongHostUnits.log.replace(
+		line(LOCATIONS.hostUnits, ' ✓ src/kernel-call.test.ts > P5-C1: serves Step 16 writes 5ms'),
+		pkgUnit('kernel', '✓ src/kernel-call.test.ts > P5-C1: serves Step 16 writes 5ms')
+	);
+	assert.deepEqual(problemsOf(wrongHostUnits), [
+		'P5-C1: no passing title in Units, `loam-host` ("Hosted development profile", step "The hosted server\'s unit suites with coverage")',
+	]);
+
+	// Moving P6-X1 from hosted to chromium does not satisfy Hosted.
+	const wrongHosted = p5c();
+	wrongHosted.log = wrongHosted.log.replace(
+		`${LOCATIONS.hosted.job}\t${LOCATIONS.hosted.step}\t`,
+		`${LOCATIONS.chromium.job}\t${LOCATIONS.chromium.step}\t`
+	);
+	assert.deepEqual(problemsOf(wrongHosted), [
+		'P6-X1: no passing title in Hosted ("Hosted development profile", step "Hosted criterion against the development profile")',
+	]);
+
+	// P6-X1 shortfall uses the P6-X1 prefix, never P5-X1.
+	const shortX1 = p5c();
+	shortX1.minimums.X1.hosted = 2;
+	assert.deepEqual(problemsOf(shortX1), [
+		`P6-X1: 1 passing titles in Hosted, fewer than the 2 ${P5_MINIMUMS_FILE} records`,
+	]);
+
+	// A skipped P5-S9-<n> title fails condition 3 in both 5-c and combined 5.
+	const skippedS9Line = line(
+		LOCATIONS.chromium,
+		'   ↓ test/browser/host-setup.test.ts > Step 9d: host-setup > P5-S9-1: host-setup has zero axe violations in light'
+	);
+	const skippedS9c = p5c();
+	skippedS9c.log += `${skippedS9Line}\n`;
+	assert.deepEqual(problemsOf(skippedS9c), [
+		`P5-S9-1 is marked skip in "${LOCATIONS.chromium.job}", step "${LOCATIONS.chromium.step}": ↓ test/browser/host-setup.test.ts > Step 9d: host-setup > P5-S9-1: host-setup has zero axe violations in light`,
+	]);
+	const skippedS9All = p5All();
+	skippedS9All.log += `${skippedS9Line}\n`;
+	assert.deepEqual(problemsOf(skippedS9All), problemsOf(skippedS9c));
+
+	// A skipped or failed P6-X1 title fails condition 3 (even off-place in desktopLog under combined 5),
+	// while an unrelated P6-H9 title does not pollute 5-c.
+	const skippedX1 = p5c();
+	skippedX1.log += `${line(LOCATIONS.hosted, ' ↓ test/hosted/copilot.test.ts > P6-X1: skipped check')}\n`;
+	assert.deepEqual(problemsOf(skippedX1), [
+		'P6-X1 is marked skip in "Hosted development profile", step "Hosted criterion against the development profile": ↓ test/hosted/copilot.test.ts > P6-X1: skipped check',
+	]);
+
+	const offPlaceX1 = p5All();
+	offPlaceX1.desktopLog = withSuiteLine(
+		offPlaceX1,
+		'Desktop on Linux',
+		' × test/other.test.ts > P6-X1: unexpected desktop failure 5ms'
+	);
+	assert.deepEqual(problemsOf(offPlaceX1), [
+		'P6-X1 is marked fail in "Desktop on Linux", step "Desktop suite under tauri-driver": × test/other.test.ts > P6-X1: unexpected desktop failure 5ms',
+	]);
+
+	const unrelatedP6 = p5c();
+	unrelatedP6.log += `${line(LOCATIONS.hosted, ' ↓ test/hosted/other.test.ts > P6-H9: unrelated milestone row')}\n`;
+	assert.deepEqual(problemsOf(unrelatedP6), []);
+});
+
+test('Phase 5 exit: combined --phase 5 checks milestones A, B and C across all four runs and fails closed on placeholders', () => {
+	const { problems, report, observed } = checkExit(p5All());
+	assert.deepEqual(problems, []);
+	assert.equal(report.length, 5 + P5_A_ROWS.length + P5_B_ROWS.length + P5_C_ROWS.length + 1);
+	assert.ok(
+		report.includes('P5-A1: Kernel units 1; Chromium 1; Desktop on Linux 1; Desktop on Windows 1')
+	);
+	assert.ok(report.includes('P5-B9: Health plugin units 1; Health plugin browser 1'));
+	assert.ok(report.includes('P5-C6: Units, `loam-host` 1; Identity units 1; Kernel units 1'));
+	assert.ok(report.includes('P6-X1: Hosted 1'));
+	assert.deepEqual(observed, p5All().minimums);
+	assert.deepEqual(minimumsShape(5, observed), {
+		a: p5().minimums,
+		b: p5b().minimums,
+		c: p5c().minimums,
+	});
+
+	// Missing desktop or plugins fails closed.
+	const { plugins: _, ...noPlugins } = p5All();
+	assert.equal(
+		problemsOf(noPlugins)[0],
+		'phase 5 reads four runs: no loam-plugins.yml run and log were given, the fourth id'
+	);
+	const { desktop: __, ...noDesktop } = p5All();
+	assert.equal(
+		problemsOf(noDesktop)[0],
+		'phase 5 reads four runs: no loam-desktop.yml run and log were given, the third id'
+	);
+
+	// Placeholder gating: placeholder: ['c'] fails both 5-c and combined 5 while leaving 5-a and 5-b green;
+	// placeholder: ['a'] or ['b'] also fails combined 5; a row placed in the wrong milestone section does not satisfy its milestone.
+	const dir = mkdtempSync(join(tmpdir(), 'loam-exit-p5c-'));
+	const written = join(dir, 'minimums.json');
+	try {
+		const { minimums: _, ...aInput } = p5();
+		const { minimums: __, ...bInput } = p5b();
+		const { minimums: cMins, ...cInput } = p5c();
+		const { minimums: allMins, ...allInput } = p5All();
+		const shapeAll = minimumsShape(5, allMins);
+		const problem = `${written} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`;
+
+		writeFileSync(written, JSON.stringify({ placeholder: ['c'], minimums: shapeAll }));
+		assert.deepEqual(checkExit({ ...aInput, minimumsFiles: { '5-a': written } }).problems, []);
+		assert.deepEqual(checkExit({ ...bInput, minimumsFiles: { '5-b': written } }).problems, []);
+		assert.deepEqual(checkExit({ ...cInput, minimumsFiles: { '5-c': written } }).problems, [
+			problem,
+		]);
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 5: written } }).problems, [problem]);
+
+		for (const placeholder of [['a'], ['b']]) {
+			writeFileSync(written, JSON.stringify({ placeholder, minimums: shapeAll }));
+			assert.deepEqual(checkExit({ ...cInput, minimumsFiles: { '5-c': written } }).problems, []);
+			assert.deepEqual(
+				checkExit({ ...allInput, minimumsFiles: { 5: written } }).problems,
+				[problem],
+				JSON.stringify(placeholder)
+			);
+		}
+
+		writeFileSync(written, JSON.stringify({ minimums: shapeAll }));
+		assert.deepEqual(checkExit({ ...cInput, minimumsFiles: { '5-c': written } }).problems, []);
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 5: written } }).problems, []);
+
+		// Putting C1 under `a` instead of `c` must fail as missing in `c`.
+		const misplaced = {
+			a: { ...shapeAll.a, C1: cMins.C1 },
+			b: shapeAll.b,
+			c: Object.fromEntries(Object.entries(shapeAll.c).filter(([row]) => row !== 'C1')),
+		};
+		writeFileSync(written, JSON.stringify({ minimums: misplaced }));
+		assert.deepEqual(checkExit({ ...allInput, minimumsFiles: { 5: written } }).problems, [
+			`P5-C1: ${written} records no minimum for Kernel units`,
+			`P5-C1: ${written} records no minimum for Units, \`loam-host\``,
+		]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('Milestone C: committed minimums structure, placeholder state, and P5_C_ROWS parity against spec Section 18', () => {
+	const { c } = readMinimums(P5_MINIMUMS_FILE);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'c'), true);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, ['a', 'b', 'c']), true);
+	assert.deepEqual(
+		Object.keys(c),
+		P5_C_ROWS.map(({ row }) => row)
+	);
+	assert.deepEqual(
+		Object.fromEntries(Object.entries(c).map(([row, places]) => [row, Object.keys(places)])),
+		Object.fromEntries(P5_C_ROWS.map(({ row, in: places }) => [row, places]))
+	);
+	for (const { row, in: places } of P5_C_ROWS)
+		for (const key of places) assert.ok(c[row]?.[key] >= 1, `${row} ${key}: ${c[row]?.[key]}`);
+
+	const spec = readFileSync(join(root, 'endpoints/loam/docs/phases/5-copilot/spec.md'), 'utf8');
+	const rows = spec
+		.split('\n')
+		.filter((entry) => /^\| (?:P5-C\d+|P6-X1) \|/.test(entry))
+		.map((entry) => entry.split(' | '));
+	assert.equal(rows.length, 7);
+	const keyOf = {
+		'Kernel units': 'kernelUnits',
+		'Manifest units': 'manifestUnits',
+		'CLI units': 'cliUnits',
+		'Identity units': 'identityUnits',
+		'Web units': 'webUnits',
+		'Host units': 'hostUnits',
+		Hosted: 'hosted',
+	};
+	const placed = rows.map(([id, , , place]) => [
+		id.slice(2),
+		place
+			.split('; ')
+			.map((name) => keyOf[name.replace(/ \(.*\)$/, '')])
+			.sort(),
+	]);
+	assert.ok(
+		placed.every(([, keys]) => keys.every(Boolean)),
+		JSON.stringify(placed)
+	);
+	assert.deepEqual(
+		P5_C_ROWS.map(({ row, prefix = 'P5', in: places }) => [`${prefix}-${row}`, [...places].sort()]),
+		placed
+	);
+	for (const key of ['identityUnits', 'webUnits', 'hostUnits', 'hosted']) {
+		assert.ok(spec.includes(`\`${LOCATIONS[key].step}\``), key);
+		assert.ok(spec.includes(`\`${LOCATIONS[key].job}\``), key);
+	}
+	for (const [key, pkg] of [
+		['identityUnits', 'identity'],
+		['webUnits', 'web'],
 	]) {
 		assert.ok(spec.includes(`\`endpoints/loam/packages/${pkg}\` package`), pkg);
 		assert.ok(
