@@ -1065,7 +1065,7 @@ describe("P6-E5: the re-check's fixes on the route", () => {
 		]);
 	});
 
-	it('Phase 5 step 16 (P5-C3): honors tighter live messageBytes from loam.limits and never raises above limits.request_body_bytes', async () => {
+	it('P5-C2: honors tighter live messageBytes from loam.limits and never raises above limits.request_body_bytes', async () => {
 		let liveMessageBytes = 256;
 		const bounded = createRelay({
 			origin: ORIGIN,

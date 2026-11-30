@@ -363,7 +363,7 @@ afterAll(async () => {
 	database.close();
 });
 
-describe('P5-C2: connected MCP autonomy, sntf_* confirmation lifecycle, and bucket isolation', () => {
+describe('P5-C2: P5-C3: connected MCP autonomy, sntf_* confirmation lifecycle, and bucket isolation', () => {
 	it('defaults to ask (sntf_*), isolates confirmation-get/withdraw by mcp:<person>:<agentId>, confirms and lands createdBy agent:<id>', async () => {
 		const oluId = people['olu@example.com'] as string;
 		const beaId = people['bea@example.com'] as string;
@@ -498,7 +498,7 @@ describe('P5-C2: connected MCP autonomy, sntf_* confirmation lifecycle, and buck
 	});
 });
 
-describe('Obligation 6: live standing re-verification on confirmation', () => {
+describe('P5-C3: live standing re-verification on confirmation (Obligation 6)', () => {
 	it('returns AGENT_NOT_CONNECTED unmasked and settles declined when agent is revoked before confirm', async () => {
 		const beaId = people['bea@example.com'] as string;
 		const beaAgent = await connect(await tokenFor('bea@example.com', { client: clientB }));

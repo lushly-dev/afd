@@ -209,7 +209,7 @@ describe('6.2: the transport refuses before anything runs', () => {
 		expect(projectCount()).toBe(before);
 	});
 
-	it('Step 16 (10.1.1): refuses unserved person-level settings and local/bulk notifications 404, and serves routed Step 16 writes 200', async () => {
+	it('P5-C1: refuses unserved person-level settings and local/bulk notifications 404, and serves routed Step 16 writes 200', async () => {
 		for (const bad of [
 			{
 				command: 'setting-set',
