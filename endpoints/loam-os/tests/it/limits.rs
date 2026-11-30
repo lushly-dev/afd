@@ -12,7 +12,7 @@ use loam_os_host::runtime::container_name;
 use serde_json::{Value, json};
 
 use crate::support::call_as;
-use crate::support::fakes::StepScript;
+use crate::support::fakes::{FakeRuntime, StepScript};
 use crate::support::fixture::{self, Seeded};
 
 const PASSES: &str = "3f9a2c4e5b6d7081928374a5b6c7d8e9f0a1b2c3";
@@ -302,36 +302,70 @@ async fn host_full_and_host_status_count_the_runtimes_whole_disk() {
 
 #[tokio::test]
 async fn a_destroy_trims_the_runtimes_disk_and_does_not_wait_for_it() {
+    struct ReleaseTrims<'a>(&'a FakeRuntime);
+    impl Drop for ReleaseTrims<'_> {
+        fn drop(&mut self) {
+            self.0.release_trims();
+        }
+    }
+
     let seeded = seeded();
     let first = machine(&seeded, "fix/trim", "small").await;
     let second = machine(&seeded, "fix/trim-2", "small").await;
     assert_eq!(seeded.runtime.trims(), 0);
-    seeded
-        .runtime
-        .set_trim_delay(Some(Duration::from_millis(1500)));
+    seeded.runtime.hold_trims();
+    let _release_trims = ReleaseTrims(&seeded.runtime);
     let calls = seeded.runtime.usage_calls();
-    let started = Instant::now();
-    ok(&seeded.host, "machine-destroy", json!({ "id": first })).await;
-    // A second destroy while the first trim runs asks for one more after it.
-    ok(&seeded.host, "machine-destroy", json!({ "id": second })).await;
+    // Both destroys must return while trims are held, proving neither waits for trim.
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        ok(&seeded.host, "machine-destroy", json!({ "id": first })),
+    )
+    .await
+    .expect("the first destroy waited for its trim");
     assert!(
-        started.elapsed() < Duration::from_millis(1000),
-        "the destroys waited {:?} for their trims",
-        started.elapsed()
+        seeded.runtime.wait_for_a_held_trim(Duration::from_secs(10)),
+        "the first destroy did not start a trim"
     );
+    // A second destroy while the first trim runs asks for one more after it.
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        ok(&seeded.host, "machine-destroy", json!({ "id": second })),
+    )
+    .await
+    .expect("the second destroy waited for its trim");
     assert_eq!(seeded.runtime.trims(), 0);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while seeded.runtime.trims() < 2 {
-        assert!(
-            Instant::now() < deadline,
-            "{} trims",
-            seeded.runtime.trims()
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // One at a time, and no more than were asked for.
-    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert_eq!(seeded.runtime.max_concurrent_trims(), 1);
+
+    // Release the first trim and verify the second starts only after it finishes.
+    seeded.runtime.release_one_trim();
+    assert!(
+        seeded.runtime.wait_for_trims(1, Duration::from_secs(10)),
+        "{} trims",
+        seeded.runtime.trims()
+    );
+    assert!(
+        seeded.runtime.wait_for_a_held_trim(Duration::from_secs(10)),
+        "the second destroy did not queue another trim"
+    );
+    assert_eq!(seeded.runtime.trims(), 1);
+    assert_eq!(seeded.runtime.max_concurrent_trims(), 1);
+
+    // Release the second trim: one at a time, and no more than were asked for.
+    seeded.runtime.release_one_trim();
+    assert!(
+        seeded.runtime.wait_for_trims(2, Duration::from_secs(10)),
+        "{} trims",
+        seeded.runtime.trims()
+    );
+    assert!(
+        !seeded
+            .runtime
+            .wait_for_a_held_trim(Duration::from_millis(500)),
+        "an extra trim started"
+    );
     assert_eq!(seeded.runtime.trims(), 2);
+    assert_eq!(seeded.runtime.max_concurrent_trims(), 1);
     // A destroy measures nothing itself.
     assert_eq!(seeded.runtime.usage_calls(), calls);
 }
