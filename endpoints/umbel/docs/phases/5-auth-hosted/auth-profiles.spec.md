@@ -15,13 +15,32 @@ Code paths are relative to `endpoints/umbel/` unless they start with `packages/`
   ([#1932](https://github.com/lushly-dev/afd/issues/1932), [review brief](../../review-d158-d188.md), D203), the owner
   confirmed D183 to D185, D187 and D188 as written and **amended D186 in two places** (both presets ship provisional
   until confirmed against a real deployment, and `entra` no longer raises host-wide `[auth] max_token_lifetime_s`).
-  Nothing is implemented.
 - **Last verified:** 2026-11-12 against `origin/main` at `b25d2870`, by reading the files cited at each claim. The
   provider facts come from two read-only research notes of the same day: an Entra fit study (Microsoft's public
   documentation and `curl` against public tenant metadata) and a Better Auth fit study (the published 1.7.22 and
   1.8.0-beta.9 packages). Facts not confirmed against a real Entra tenant are listed in section 9. **No code was built
   or run.**
-- **Not done:** everything (section 11). **Follow-ups:** the [table at the end](#follow-ups).
+- **Follow-ups:** the [table at the end](#follow-ups).
+- **Steps** ([plan](#11-implementation-plan); one line each, added 2026-11-30, so parallel pull requests touch
+  different lines). They serve the first hosted install, whose [plan](../../first-hosted-install-plan.md) orders
+  them among its other steps and adds S0, a recheck of this document against `main` before any of them:
+  - S0, this specification rechecked: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+
+  - A1, the AFD spec: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+
+  - A2, AFD Rust: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+
+  - A3, AFD TypeScript: not started ([#3623](https://github.com/lushly-dev/afd/issues/3623)).
+
+  - U1, shapes: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+
+  - U2, tokens: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+
+  - U3, the person page: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+
+  - U4, doctor and presets: not started ([#3624](https://github.com/lushly-dev/afd/issues/3624)).
+
+  - E, the tenant tests: not started; operator work that needs a tenant.
 
 ## What this specification serves
 
