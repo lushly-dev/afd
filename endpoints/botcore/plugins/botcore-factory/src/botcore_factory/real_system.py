@@ -456,15 +456,17 @@ class OsProcesses:
         from botcore.failures import disk_full, failing_tests
 
         from botcore_factory.job import failure, final_attempts, flaky
+        from botcore_factory.verify_runs import failures_by_step
 
         failed = failure(tail) if code else None
         # Every failing test, from all this job wrote: the tail misses those a long run
         # pushed out of it (lushly-dev/afd#1607). After retries, only the final attempts count.
         final = final_attempts(output)
         tests = tuple(failing_tests(final)) if code else None
+        step_tests = tuple(failures_by_step(final).items()) if code else ()
         full = disk_full(final) if code else None
         step = (failed or {}).get("failed")
-        return Completed(args, code, tail, "", step, tests, full, tuple(flaky(output)))
+        return Completed(args, code, tail, "", step, tests, full, tuple(flaky(output)), step_tests)
 
     def kill(self, handle: str) -> None:
         entry = self._running.pop(handle, None)
@@ -493,6 +495,33 @@ class OsProcesses:
             return False
         kill_tree(pid)
         return True
+
+    def record_verify_failures(
+        self,
+        repository: str,
+        run_id: str,
+        tests: Sequence[str],
+        step_failures: Sequence[tuple[str, Sequence[str]]],
+        at: str,
+    ) -> None:
+        from botcore_factory.verify_runs import (
+            append_failures_line,
+            build_failures_line,
+            runs_file,
+        )
+
+        try:
+            path = runs_file(repository)
+            if path is None:
+                return
+            line = build_failures_line(
+                run_id, tests, by_step=dict(step_failures) if step_failures else None, at=at
+            )
+            if line is None:
+                return
+            append_failures_line(path, line)
+        except (OSError, RuntimeError):
+            return
 
 
 def new_group() -> dict[str, Any]:

@@ -15,7 +15,7 @@ from click.testing import CliRunner
 from botcore.cli import cli
 from botcore.commands import failing_tests_read
 from botcore.context import ExecutionContext, use_context
-from botcore.failures import disk_full, failing_tests, other_failures
+from botcore.failures import disk_full, failing_tests, failing_tests_by_step, other_failures
 
 #: One run of ``pnpm verify --keep-going`` with every runner failing (lushly-dev/afd#1607), in
 #: their real formats (several from archived lane logs).
@@ -239,6 +239,27 @@ def test_only_the_last_run_in_a_log_counts():
     second += "[verify] summary\n  FAIL  3s  check (ci.yml)\n"
     assert other_failures(first) == []
     assert other_failures(first + second) == ["check (ci.yml): failed and named no failing test"]
+
+
+def test_failing_tests_by_step_matches_other_failures_rules():
+    assert failing_tests_by_step(VERIFY_LOG) == {
+        "python.yml: uv run pytest": ("tests/test_a.py::test_b",),
+    }
+    # Step headers only match exact name or `<name>: ` (matching other_failures).
+    strict = "\n".join(
+        [
+            "[verify] test extra",
+            "FAILED tests/test_wrong.py::test_a",
+            "[verify] test:nospace",
+            "FAILED tests/test_wrong.py::test_b",
+            "[verify] test: real",
+            "FAILED tests/test_ok.py::test_c",
+            "[verify] summary",
+            "  FAIL  1s  test",
+        ]
+    )
+    assert failing_tests_by_step(strict) == {"test": ("tests/test_ok.py::test_c",)}
+    assert failing_tests_by_step("no summary here") == {}
 
 
 # ── failing_tests_read ───────────────────────────────────────────────────────

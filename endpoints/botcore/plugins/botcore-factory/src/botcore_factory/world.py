@@ -223,6 +223,9 @@ class Completed:
     #: The suites that passed only on their single retry, read from the job's whole log
     #: (``job.flaky``), so a long run cannot push them out of the tail (lushly-dev/afd#2997).
     flaky: tuple[str, ...] = ()
+    #: Failing tests grouped by failed ``pnpm verify`` step name, read from the final attempts
+    #: of the job's whole log (``verify_runs.failures_by_step``); empty when none.
+    step_failures: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @runtime_checkable
@@ -690,6 +693,18 @@ class Processes(Protocol):
     def terminate(self, pid: int, started_at: float | None) -> bool:
         """Kill ``pid`` and its children, only when it is still the process that started at
         ``started_at`` (never a reused pid); whether it did."""
+        ...
+
+    def record_verify_failures(
+        self,
+        repository: str,
+        run_id: str,
+        tests: Sequence[str],
+        step_failures: Sequence[tuple[str, Sequence[str]]],
+        at: str,
+    ) -> None:
+        """Append bounded failing test names for a lane validation run to ``runs.jsonl``.
+        Never raises on write errors: recording is advisory and must not block ejection."""
         ...
 
 

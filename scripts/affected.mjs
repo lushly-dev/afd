@@ -55,6 +55,7 @@ import { defaultTargets, sweep } from './rust-sweep.mjs';
 import { buildRecord, currentIdentity, recordPath, writeRecord } from './verify-record.mjs';
 import {
 	groupCommands,
+	RUN_ID_ENV,
 	repositoryOf,
 	runGroup,
 	runRecorded,
@@ -560,6 +561,9 @@ async function verify(scope, options) {
 		steps,
 		warn: (line) => console.error(`[verify] ${line}`),
 	});
+	// Consume AFD_VERIFY_RUN_ID so child steps, tooling tests and nested verify calls never
+	// inherit the parent run's id.
+	delete process.env[RUN_ID_ENV];
 	let results;
 	try {
 		results = await runRecorded({

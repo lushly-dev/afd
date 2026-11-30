@@ -73,13 +73,21 @@ class NodeUnavailable(LaneTrouble):
 
 class Coverage(StepBase):
     def job_steps(
-        self, label: str, command: list[str], cwd: str, slot: str, branch: str
+        self,
+        label: str,
+        command: list[str],
+        cwd: str,
+        slot: str,
+        branch: str,
+        *,
+        extra_env: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
         """Install (bounded by a timeout), then the command: one background job, on the Node
         the checkout at ``cwd`` names in ``.nvmrc``, with ``CARGO_TARGET_DIR`` at the slot's
         build directory (``slot_build``)."""
         node = self.node_bin(cwd)
-        env = {"CARGO_TARGET_DIR": self.slot_build(slot, branch)}
+        base_env = {"CARGO_TARGET_DIR": self.slot_build(slot, branch)}
+        command_env = {**base_env, **extra_env} if extra_env else base_env
         steps = []
         if self.config.install:
             steps.append(
@@ -87,10 +95,11 @@ class Coverage(StepBase):
                     "label": "install",
                     "args": self.config.install,
                     "timeout": INSTALL_TIMEOUT_SECONDS,
+                    "env": base_env,
                 }
             )
-        steps.append({"label": label, "args": command})
-        return [{**s, "env": env, **({"path": [node]} if node else {})} for s in steps]
+        steps.append({"label": label, "args": command, "env": command_env})
+        return [{**s, **({"path": [node]} if node else {})} for s in steps]
 
     def clean_slot_paths(self, slot: str) -> list[str]:
         """Remove configured ignored build output inside ``slot``'s checkout (lushly-dev/afd#1659).

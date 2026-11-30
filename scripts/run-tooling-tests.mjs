@@ -133,7 +133,8 @@ export function selectToolingTests(scope, files = testFiles) {
 export function fixtureEnvironment(environment = process.env) {
 	return Object.fromEntries(
 		Object.entries(environment).filter(
-			([name]) => !name.startsWith('GIT_') && name !== 'NODE_TEST_CONTEXT'
+			([name]) =>
+				!name.startsWith('GIT_') && name !== 'NODE_TEST_CONTEXT' && name !== 'AFD_VERIFY_RUN_ID'
 		)
 	);
 }

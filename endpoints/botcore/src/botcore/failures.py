@@ -174,6 +174,24 @@ _VERIFY_SUMMARY = "summary"
 _SUMMARY_ROW = re.compile(r"^\s*(pass|FAIL)\s+\d+s\s+(.+?)\s*$")
 
 
+def failing_tests_by_step(text: str) -> dict[str, tuple[str, ...]]:
+    """Failing test names grouped by failed ``pnpm verify`` step in ``text``, in summary order.
+
+    Reads the last ``[verify] summary`` block in ``text``, splits its output into ``[verify]``
+    step sections using the same step-matching rule as :func:`other_failures`, and extracts
+    failing test names per failed step. Returns an empty dict when ``text`` has no summary or no
+    failed step names a test.
+    """
+    lines = [_ANSI.sub("", raw).rstrip() for raw in text.splitlines()]
+    run, failed, names = _last_run(lines)
+    grouped: dict[str, tuple[str, ...]] = {}
+    for name in failed:
+        tests = failing_tests("\n".join(_step_output(run, name, names)))
+        if tests:
+            grouped[name] = tuple(tests)
+    return grouped
+
+
 def other_failures(text: str, exit_code: int | None = None) -> list[str]:
     """Why the run in ``text`` failed, other than its tests, in the order found; empty when only
     tests failed, or when ``exit_code`` is 0 (the run passed, whatever its log says).

@@ -20,14 +20,21 @@ import { fixtureEnvironment } from './run-tooling-tests.mjs';
 import {
 	appendLine,
 	groupCommands,
+	MAX_FAILURE_NAME,
+	MAX_FAILURES_STEPS,
+	MAX_FAILURES_TESTS,
 	RECORD_FILE,
+	RUN_ID_ENV,
 	readGroup,
 	readLines,
+	recordFailures,
 	repositoryOf,
 	runGroup,
+	runIdFromEnv,
 	runRecorded,
 	runStatus,
 	runsFolder,
+	sanitizeTestName,
 	spawnTee,
 	startRun,
 	summaries,
@@ -706,4 +713,163 @@ test('pre-push, which may let a push through on the pass record, never reaches t
 		![...seen].some((file) => file.endsWith('verify-runs.mjs') || file.endsWith('affected.mjs')),
 		[...seen].join('\n')
 	);
+});
+
+test('runIdFromEnv accepts a valid UUID (normalized lowercase) and ignores invalid values', () => {
+	const upper = '123E4567-E89B-12D3-A456-426614174000';
+	assert.equal(runIdFromEnv({ [RUN_ID_ENV]: `  ${upper}  ` }), upper.toLowerCase());
+	assert.equal(runIdFromEnv({}), null);
+	assert.equal(runIdFromEnv({ [RUN_ID_ENV]: '' }), null);
+	assert.equal(runIdFromEnv({ [RUN_ID_ENV]: 'not-a-uuid' }), null);
+	assert.equal(runIdFromEnv({ [RUN_ID_ENV]: `${upper}-extra` }), null);
+});
+
+test('startRun binds to AFD_VERIFY_RUN_ID when valid and falls back to random UUID otherwise', (t) => {
+	const folder = join(temporary(t, 'afd-verify-runs-envid-'), 'runs');
+	const expected = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+	const bound = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: null,
+		scope: { mode: 'affected', packages: [] },
+		options: { all: false, skipCheck: false, keepGoing: false, defaultBase: true },
+		steps: [{ name: 'check (ci.yml)', workflow: 'ci.yml', run: 'pnpm check' }],
+		env: { [RUN_ID_ENV]: expected.toUpperCase() },
+	});
+	assert.equal(bound.id, expected);
+
+	const fallback = startRun({
+		folder,
+		identity: { head: 'h', base: 'b', clean: true },
+		tree: null,
+		scope: { mode: 'affected', packages: [] },
+		options: { all: false, skipCheck: false, keepGoing: false, defaultBase: true },
+		steps: [{ name: 'check (ci.yml)', workflow: 'ci.yml', run: 'pnpm check' }],
+		env: { [RUN_ID_ENV]: 'bogus' },
+	});
+	assert.notEqual(fallback.id, 'bogus');
+	assert.match(fallback.id, /^[0-9a-f-]{36}$/);
+
+	const lines = readLines(join(folder, RECORD_FILE));
+	assert.equal(lines[0].run, expected);
+	assert.equal(lines[1].run, fallback.id);
+});
+
+test('recordFailures writes bounded sanitized failures lines and handles invalid/unwritable inputs non-fatally', (t) => {
+	const dir = temporary(t, 'afd-verify-runs-failures-');
+	const folder = join(dir, 'runs');
+	const runId = '11111111-2222-3333-4444-555555555555';
+
+	assert.equal(sanitizeTestName('  a\nb\tc\x00d  '), 'a b c d');
+	assert.equal(sanitizeTestName('   \n\t  '), null);
+	assert.equal(sanitizeTestName('x'.repeat(MAX_FAILURE_NAME + 50)).length, MAX_FAILURE_NAME);
+
+	// Invalid run id or empty test list writes nothing
+	assert.equal(recordFailures({ folder, run: 'bad', tests: ['t1'] }), null);
+	assert.equal(recordFailures({ folder, run: runId, tests: ['  ', ''] }), null);
+	assert.equal(existsSync(folder), false);
+
+	const many = Array.from({ length: MAX_FAILURES_TESTS + 25 }, (_, i) => `suite/test-${i}`);
+	const written = recordFailures({
+		folder,
+		run: runId.toUpperCase(),
+		tests: ['pkg/a.test.ts > fails\nwith newline', 'pkg/a.test.ts > fails\nwith newline', ...many],
+		byStep: {
+			'check (ci.yml)': ['pkg/a.test.ts > fails\nwith newline'],
+			'botcore.yml: pytest': ['tests/test_a.py::test_one'],
+		},
+		now: () => Date.UTC(2026, 10, 30, 8, 0, 0),
+	});
+	assert.ok(written);
+	assert.equal(written.kind, 'failures');
+	assert.equal(written.run, runId);
+	assert.equal(written.tests.length, MAX_FAILURES_TESTS);
+	assert.equal(written.tests[0], 'pkg/a.test.ts > fails with newline');
+	assert.equal(written.total, MAX_FAILURES_TESTS + 27);
+	assert.deepEqual(
+		{ ...written.by_step },
+		{
+			'check (ci.yml)': ['pkg/a.test.ts > fails with newline'],
+			'botcore.yml: pytest': ['tests/test_a.py::test_one'],
+		}
+	);
+
+	const lines = readLines(join(folder, RECORD_FILE));
+	assert.equal(lines.length, 1);
+	assert.deepEqual(lines[0], { ...written, by_step: { ...written.by_step } });
+
+	// Unwritable path warns and returns null rather than throwing
+	const blocker = join(dir, 'file-as-dir');
+	writeFileSync(blocker, 'x');
+	const warnings = [];
+	const failed = recordFailures({
+		folder: join(blocker, 'nested'),
+		run: runId,
+		tests: ['pkg/a.test.ts > fails'],
+		warn: (msg) => warnings.push(msg),
+	});
+	assert.equal(failed, null);
+	assert.equal(warnings.length, 1);
+	assert.match(warnings[0], /could not write the failures record/);
+});
+
+test('runsFolder treats empty XDG_STATE_HOME and LOCALAPPDATA as unset', () => {
+	const home = 'fixture-home';
+	assert.equal(
+		runsFolder('lushly-dev/afd', { env: { XDG_STATE_HOME: '' }, platform: 'linux', home }),
+		join(home, '.local', 'state', 'afd', 'verify-runs', 'lushly-dev', 'afd')
+	);
+	assert.equal(
+		runsFolder('lushly-dev/afd', { env: { LOCALAPPDATA: '' }, platform: 'win32', home }),
+		join(home, 'AppData', 'Local', 'afd', 'verify-runs', 'lushly-dev', 'afd')
+	);
+});
+
+test('fixtureEnvironment strips AFD_VERIFY_RUN_ID so child tests never inherit the lane id', () => {
+	const cleaned = fixtureEnvironment({
+		PATH: '/usr/bin',
+		AFD_VERIFY_RUN_ID: '123e4567-e89b-12d3-a456-426614174000',
+		GIT_DIR: '/tmp/git',
+	});
+	assert.equal('AFD_VERIFY_RUN_ID' in cleaned, false);
+	assert.equal('GIT_DIR' in cleaned, false);
+	assert.equal(cleaned.PATH, '/usr/bin');
+});
+
+test('recordFailures strips Unicode line breaks, handles __proto__ and step collisions, and caps total by_step names', (t) => {
+	const folder = join(temporary(t, 'afd-verify-runs-edge-'), 'runs');
+	const runId = '22222222-3333-4444-5555-666666666666';
+
+	assert.equal(sanitizeTestName('a\u2028b\u2029c\u0085d'), 'a b c d');
+
+	const protoKey = '__proto__';
+	const byStep = Object.create(null);
+	byStep[protoKey] = ['proto/a.test.ts > safe'];
+	byStep['step\na'] = ['s/one.test.ts > first'];
+	byStep['step\ta'] = ['s/two.test.ts > second', 's/one.test.ts > first'];
+	const written = recordFailures({
+		folder,
+		run: runId,
+		tests: ['pkg/u.test.ts > line\u2028break\u2029here\u0085end'],
+		byStep,
+	});
+	assert.ok(written);
+	assert.equal(written.tests[0], 'pkg/u.test.ts > line break here end');
+	assert.equal(Object.hasOwn(written.by_step, protoKey), true);
+	assert.deepEqual(written.by_step[protoKey], ['proto/a.test.ts > safe']);
+	assert.deepEqual(written.by_step['step a'], ['s/one.test.ts > first', 's/two.test.ts > second']);
+	const raw = readFileSync(join(folder, RECORD_FILE), 'utf8');
+	assert.equal(/[\u0085\u2028\u2029]/.test(raw), false);
+
+	// Total cap across all by_step entries is MAX_FAILURES_TESTS, while total counts every unique name
+	// including steps past MAX_FAILURES_STEPS.
+	const wideSteps = {};
+	for (let i = 0; i < MAX_FAILURES_STEPS + 5; i += 1) {
+		wideSteps[`step-${i}`] = Array.from({ length: 10 }, (_, j) => `step-${i}/t-${j}.test.ts`);
+	}
+	const capped = recordFailures({ folder, run: runId, tests: [], byStep: wideSteps });
+	assert.ok(capped);
+	const totalByStep = Object.values(capped.by_step).reduce((sum, list) => sum + list.length, 0);
+	assert.equal(totalByStep, MAX_FAILURES_TESTS);
+	assert.equal(capped.total, (MAX_FAILURES_STEPS + 5) * 10);
 });
