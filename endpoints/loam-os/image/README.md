@@ -27,11 +27,12 @@ says where.
 | C and C++ | GCC 15, CMake 4.2, OpenSSL 3.5 headers | `packages/cpp` needs CMake 3.25 and C++20 |
 | Playwright | 1.65.1 Chromium and Firefox in `~/.cache/ms-playwright`, with their system libraries | `pnpm-lock.yaml`; Firefox for loam-web's `test:firefox` |
 | WebKitGTK | 2.52.6 (4.1 API), with WebKitWebDriver, xvfb and dbus-x11 | `loam-desktop.yml`'s Linux packages |
+| PostgreSQL and SoftHSM | PostgreSQL 18 (`UMBEL_PG_BIN_DIR` points at its `bin`), SoftHSM 2.6 | `umbel.yml`'s `backends` job, which takes 16, 18 and 19 from PGDG; the image takes 18 from Ubuntu's archive |
 
 It does not carry NASM (only `aws-lc-sys`'s Windows build needs it), Rust MSRV 1.97 or nightly,
-`tauri-driver` or Playwright's WebKit, which are remote-only legs of `pnpm verify`. Botcore's
-CDP commands use the Python `playwright` its own `uv.lock` resolves, whose Chromium build may
-differ from the npm one above; install it from `endpoints/botcore` with
+`tauri-driver`, Playwright's WebKit or PostgreSQL 16 and 19, which are remote-only legs of
+`pnpm verify`. Botcore's CDP commands use the Python `playwright` its own `uv.lock` resolves,
+whose Chromium build may differ from the npm one above; install it from `endpoints/botcore` with
 `uv run --frozen --extra cdp python -m playwright install chromium`.
 
 ## What the host adds to it

@@ -17,7 +17,7 @@ Nothing builds or publishes one automatically.
 - A container runtime with BuildKit: Docker Desktop, Colima or Docker Engine with
   `docker buildx`. On macOS and Windows it runs the machines in a Linux virtual machine. The lane
   host's is Colima ([Container runtime on the lane host](#container-runtime-on-the-lane-host)).
-- About 10 GB free for the build and its cache. The image is about 5.2 GB unpacked (1.4 GB of
+- About 10 GB free for the build and its cache. The image is about 5.4 GB unpacked (1.4 GB of
   compressed layers).
 - About 70 GB more for each check below: one `pnpm verify --all` leaves its dependencies, build
   output and caches in the container (53 to 67 GB on 2026-11-26).

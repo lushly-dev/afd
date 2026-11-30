@@ -56,7 +56,8 @@ ARG PYTHON_VERSION=3.12.16
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
-    SPECIMEN_CHROMIUM_SANDBOX=0
+    SPECIMEN_CHROMIUM_SANDBOX=0 \
+    UMBEL_PG_BIN_DIR=/usr/lib/postgresql/18/bin
 
 # System packages, from Ubuntu 26.04's signed archive:
 # - base: git (2.53), curl, certificates, archive tools, jq (loam-desktop.yml reads cargo
@@ -67,13 +68,27 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #   (SETUP.md); on Linux it builds with the C compiler.
 # - loam-desktop (Tauri) on Linux: loam-desktop.yml's list, word for word, with xvfb, dbus-x11
 #   and WebKitWebDriver (`webkitgtk-webdriver` in 26.04's archive).
+# - Umbel's backends (umbel.yml's `backends` job, #3344): PostgreSQL 18 and SoftHSM 2. The
+#   job's matrix is 16, 18 and 19 from PGDG's archive; 18 is the one 26.04's own archive
+#   carries, so the image takes it from there, and it follows that matrix: when 18 leaves it,
+#   change it here. `pnpm verify` refuses to start umbel.yml without `initdb`, `postgres`, `psql`
+#   and `softhsm2-util`; PostgreSQL's are found through UMBEL_PG_BIN_DIR, set in the ENV above,
+#   as CI sets it, and the build checks each of them and SoftHSM's module through it. The
+#   package's default cluster is dropped: the tests make their own throwaway ones.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git xz-utils unzip zip jq file less procps \
       build-essential cmake pkg-config openssl libssl-dev \
       libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev patchelf xdg-utils xvfb dbus-x11 \
       webkitgtk-webdriver \
+      postgresql-18 softhsm2 \
  && command -v WebKitWebDriver \
+ && pg_dropcluster 18 main \
+ && "$UMBEL_PG_BIN_DIR/initdb" --version \
+ && "$UMBEL_PG_BIN_DIR/postgres" --version \
+ && "$UMBEL_PG_BIN_DIR/psql" --version \
+ && softhsm2-util --version \
+ && test -f /usr/lib/softhsm/libsofthsm2.so \
  && git --version \
  && rm -rf /var/lib/apt/lists/*
 
