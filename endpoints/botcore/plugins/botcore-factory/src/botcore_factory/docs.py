@@ -15,7 +15,8 @@ and `catalog` for the inputs. They have no time limit, and exit 1 on a refusal.
 ## Order of calls (foreman)
 
 One foreman per lane. Pass your own `session` (your T3 Code thread id) to `cell_register`,
-`lane_wait(consumer="foreman")`, `dial_set`, `ejection_excuse`, `gate_allow` and `lane_drop`:
+`lane_wait(consumer="foreman")`, `dial_set`, `ejection_excuse`, `gate_allow`, `cell_park`,
+`lane_drop` and `lane_revert`:
 the first takes the lane's lease and each renews it for `foreman.leaseMinutes` (waiting renews
 it too). Each checks the session again inside the change it makes, and a wait checks it again
 before it is given events, so a session that lost the lane meanwhile changes nothing and its
@@ -86,7 +87,7 @@ file and enqueue again), `node-missing` (the branch's own
 `.nvmrc` names a Node the lane host lacks, or an alias, or the branch deletes or blanks
 `.nvmrc`; `detail` starts `NODE_MISSING`: keep the base's `.nvmrc`, or the owner installs that
 Node on the lane host); with `detail`, `lines`
-and `logPath`, and `excused` when it does not count; answered by a re-enqueue or
+and `logPath`, and `excused` when it does not count; answered by a re-enqueue, `cell_park` or
 `lane_drop`), `ejection-limit` (the branch's own failures reached `cells.maxEjections`, so the
 cell waits on the owner and frees its seat, with a `queue-room` when that opens one:
 `conflict`, `push-failed`, `pr-failed` and `merge-failed` never count, nor one
@@ -308,6 +309,15 @@ The lane never edits code, and nothing is killed unless its pid and start time b
 - `lane_pause(reason?)`, `lane_resume(reason?)` -> `paused`; resuming answers `lane-error`.
 - `cell_attach(branch, thread)` -> `cell`, whose `threads` lists every thread attached to it.
   Refuses `NOT_FOUND`.
+- `cell_park(branch, question, session?)` -> `parked`, `branch`, `issues[]`, `leaseUntil`,
+  `answered[]`: parks a cell waiting on an owner decision. Posts one comment with the question
+  and an extended lease (at least 7 days), assigns the owner (`@me`) and adds `needs:decision` on
+  each issue, frees the cell's seat (emitting `queue-room` when freeing a full ceiling), keeps
+  its worktree, answers open `ejected`, `ejection-limit` and `gate-change-held` events for the
+  branch, and lists the question (with `branch`) in `owner_queue` until triage plans it again. A
+  foreman names its `session`; the owner names none. Refuses `VALIDATION_ERROR`, `FOREMAN_STALE`,
+  `FOREMAN_BUSY`, `FOREMAN_LOST`, `NOT_FOUND`, `ALREADY_PARKED`, `MERGE_QUEUED` and
+  `WRITE_FAILED`.
 - `gate_allow(branch, reason, head, session)` -> `allowed`, `branch`, `head`: a diagnosis found
   the gate edit to be the right repair, for that head only (`GATE_EDIT_IN_REPAIR` names it). A
   later commit needs a new `gate_allow`.
@@ -376,6 +386,11 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   only on its single retry), `ejections`, `excusedEjections` (by cause or `ejection_excuse`),
   `foreman {wakes, wakesPerMerge}`, `byPlan[]`,
   `byRoute[]`, `prs[]`, `experiences[]`, `digest`; with `compare`, `delta`. Refuses `NOT_FOUND`.
+- `lane_revert(prs, reason, session?)` -> `revertPrs[]`, `reverts[] {pr, revertPr}`, `reason`:
+  opens one revert pull request for each factory-merged PR in `prs`, validating every PR before
+  opening any, and records a `reverted` record for each. A foreman names its `session`; the owner
+  names none. Refuses `VALIDATION_ERROR`, `FOREMAN_STALE`, `FOREMAN_BUSY`, `FOREMAN_LOST`,
+  `ALREADY_REVERTED`, `NOT_FOUND` (suggesting `lane_report`), `NOT_MERGED` and `WRITE_FAILED`.
 - `dial_get(key?)` -> `key`, `value`, `default`, or `dials[]`. Refuses `NOT_FOUND`.
 - `dial_set(key, value, session?)` -> `key`, `value`, `previous`, `default`. A foreman names
   its `session` (the owner, setting a dial by hand, names none). Refuses `FOREMAN_STALE`,

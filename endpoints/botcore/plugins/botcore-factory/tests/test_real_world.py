@@ -1660,3 +1660,53 @@ def test_a_host_record_deleted_on_origin_leaves_every_machine_s_list(tmp_path):
     assert [r.id for r in one.host_records()] == ["host-1a2b3c4d"]
     assert [r.id for r in two.host_records()] == ["host-1a2b3c4d"]  # pruned on fetch
     one.delete_host_record("old-name")  # Already gone: nothing to do, no error.
+
+
+def test_gh_assign_issue_calls_gh_issue_edit():
+    run = FakeRun({})
+    GhGitHub(run).assign_issue(205)
+    assert run.calls[-1][0] == ["gh", "issue", "edit", "205", "--add-assignee", "@me"]
+
+
+def test_gh_revert_pr_handles_merge_commits_and_idempotency():
+    # Idempotent reuse: an already-open revert PR returns immediately with no git/push calls.
+    reuse_run = FakeRun({"gh pr list": json.dumps([{"number": 601, "isCrossRepository": False}])})
+    assert GhGitHub(reuse_run).revert_pr(512, "Broke sorting", base="main") == 601
+    assert len(reuse_run.calls) == 1
+
+    class RevertRun(FakeRun):
+        def __init__(self, parents_line: str, pr_url: str):
+            super().__init__(
+                {
+                    "gh pr list": "[]",
+                    "gh pr view": json.dumps({"mergeCommit": {"oid": parents_line.split()[0]}}),
+                    "gh pr create": f"{pr_url}\n",
+                }
+            )
+            self.parents_line = parents_line
+
+        def __call__(self, args, stdin=None, check=True):
+            if "rev-list" in args:
+                self.calls.append((list(args), stdin))
+                return self.parents_line + "\n"
+            return super().__call__(args, stdin=stdin, check=check)
+
+    # Single-parent commit uses general body (no Experience review header) and --force push.
+    single_run = RevertRun("abc123 parent1", "https://github.com/o/r/pull/602")
+    assert GhGitHub(single_run).revert_pr(512, "Broke sorting", base="main") == 602
+    cmds = [call[0] for call in single_run.calls]
+    assert any(cmd[-3:] == ["revert", "--no-edit", "abc123"] for cmd in cmds)
+    assert any(
+        cmd[-4:] == ["push", "--force", "origin", "HEAD:refs/heads/revert/pr-512"] for cmd in cmds
+    )
+    create_stdin = next(
+        call[1] for call in single_run.calls if call[0][:3] == ["gh", "pr", "create"]
+    )
+    assert create_stdin == "Reverts #512.\n\nBroke sorting\n"
+
+    # Two-parent merge commit passes -m 1 to git revert.
+    merge_run = RevertRun("mrg999 parent1 parent2", "https://github.com/o/r/pull/603")
+    assert GhGitHub(merge_run).revert_pr(512, "Broke sorting", base="main") == 603
+    assert any(
+        call[0][-5:] == ["revert", "--no-edit", "-m", "1", "mrg999"] for call in merge_run.calls
+    )

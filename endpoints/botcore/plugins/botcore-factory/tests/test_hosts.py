@@ -15,6 +15,7 @@ from botcore_factory.lane_commands import LANE_POLICIES
 EVERY = sorted(
     [
         "cell_attach",
+        "cell_park",
         "cell_register",
         "dial_get",
         "dial_set",
@@ -37,6 +38,7 @@ EVERY = sorted(
         "lane_pause",
         "lane_report",
         "lane_resume",
+        "lane_revert",
         "lane_run",
         "lane_start",
         "lane_status",
