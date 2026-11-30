@@ -538,6 +538,89 @@ pub fn check_rls(pool: &PgPool, spaces: &[SchemaName]) -> Result<RlsCheckReport,
     })
 }
 
+/// Verify inside a rotation/destruction transaction that every table in the space schema carries
+/// the exact managed step 4b RLS policies (with zero restrictive or unmanaged policies) so
+/// `KeyAdmin` cannot silently undercount epoch references on an unmigrated schema or under a
+/// hidden-row SELECT policy.
+pub(crate) async fn verify_space_rotation_rls(
+    tx: &Transaction<'_>,
+    schema: &SchemaName,
+) -> Result<(), StoreError> {
+    let s = schema.as_str();
+    let expected = SPACE_ACCESS_TABLES
+        .iter()
+        .map(|&t| (t, RlsKind::RowAccess))
+        .chain(
+            SPACE_SHARED_TABLES
+                .iter()
+                .map(|&t| (t, RlsKind::AnyDeclaredMode)),
+        )
+        .chain(
+            SPACE_PRIVILEGED_TABLES
+                .iter()
+                .map(|&t| (t, RlsKind::PrivilegedOnly)),
+        );
+    for (table, kind) in expected {
+        // Hold `ACCESS SHARE` on each table from BEFORE catalog policy inspection through the
+        // surrounding transaction's reference count and commit: `CREATE POLICY`, `DROP POLICY`,
+        // and `ALTER TABLE ... ROW LEVEL SECURITY` require `ACCESS EXCLUSIVE`, so RLS policies
+        // cannot change underneath the count.
+        tx.execute(&format!("LOCK TABLE {s}.{table} IN ACCESS SHARE MODE"), &[])
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let tbl_row = tx
+            .query_opt(
+                "SELECT c.oid, c.relrowsecurity, c.relforcerowsecurity \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
+                 WHERE n.nspname OPERATOR(pg_catalog.=) $1 \
+                   AND c.relname OPERATOR(pg_catalog.=) $2 \
+                   AND c.relkind OPERATOR(pg_catalog.=) 'r'",
+                &[&s, &table],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!("missing space table `{s}.{table}` during rotation"))
+            })?;
+        let rel_oid: u32 = tbl_row.get(0);
+        let rls_on: bool = tbl_row.get(1);
+        let rls_forced: bool = tbl_row.get(2);
+        let pol_rows = tx
+            .query(
+                "SELECT p.polname::text, \
+                        p.polpermissive, \
+                        p.polcmd::text, \
+                        p.polroles::oid[], \
+                        pg_catalog.pg_get_expr(p.polqual, p.polrelid), \
+                        pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) \
+                 FROM pg_catalog.pg_policy p \
+                 WHERE p.polrelid OPERATOR(pg_catalog.=) $1",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(|e| map_pg_error(&e))?;
+        let policies: Vec<InspectedPolicy> = pol_rows
+            .into_iter()
+            .map(|r| InspectedPolicy {
+                name: r.get(0),
+                permissive: r.get(1),
+                cmd: r.get(2),
+                roles: r.get(3),
+                qual: r.get(4),
+                with_check: r.get(5),
+            })
+            .collect();
+        if !rls_on || !rls_forced || !policies_match_kind(&policies, kind) {
+            return Err(StoreError::Corrupt(format!(
+                "table `{s}.{table}` does not match managed step 4b rotation RLS policies; \
+                 re-run migrate_space or remove unmanaged policies before rotating/destroying"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// List any non-system, non-Umbel schemas present in the database (`backends.database`, sections
 /// 4.3 and 7.2). Note: the built-in `public` schema is excluded only if empty; any user schema
 /// outside `umbel_meta` / `us_*` / `pg_*` / `information_schema` is reported.
@@ -570,7 +653,7 @@ pub fn check_database_schemas(pool: &PgPool) -> Result<Vec<String>, StoreError> 
 }
 
 #[derive(Clone, Copy)]
-enum RlsKind {
+pub(crate) enum RlsKind {
     Meta,
     RowAccess,
     AnyDeclaredMode,
@@ -629,16 +712,11 @@ fn policies_match_kind(policies: &[InspectedPolicy], kind: RlsKind) -> bool {
             is_mode_list_expr(q, &["read", "derivation", "admin", "rotation", "erase"])
         }
         (RlsKind::PrivilegedOnly, Some(q)) => {
-            is_mode_list_expr(q, &["derivation", "admin", "erase"])
+            is_mode_list_expr(q, &["derivation", "admin", "rotation", "erase"])
         }
         (_, None) => false,
     };
-    let write_modes: &[&str] = match kind {
-        RlsKind::PrivilegedOnly => &["derivation", "admin", "erase"],
-        RlsKind::RowAccess | RlsKind::AnyDeclaredMode | RlsKind::Meta => {
-            &["derivation", "admin", "rotation", "erase"]
-        }
-    };
+    let write_modes: &[&str] = &["derivation", "admin", "rotation", "erase"];
     let write_ok = |expr: Option<&str>| expr.is_some_and(|e| is_mode_list_expr(e, write_modes));
 
     select_ok
@@ -760,7 +838,7 @@ fn is_row_access_select_expr(expr: &str) -> bool {
     inner == expected_unwrapped || inner == expected_direct
 }
 
-async fn apply_rls_policies(
+pub(crate) async fn apply_rls_policies(
     tx: &Transaction<'_>,
     schema: &str,
     table: &str,
@@ -808,17 +886,10 @@ async fn apply_rls_policies(
             "pg_catalog.current_setting('umbel.mode', true) IN ('read', 'derivation', 'admin', 'rotation', 'erase')"
         }
         RlsKind::PrivilegedOnly => {
-            "pg_catalog.current_setting('umbel.mode', true) IN ('derivation', 'admin', 'erase')"
-        }
-    };
-    let write_expr = match kind {
-        RlsKind::PrivilegedOnly => {
-            "pg_catalog.current_setting('umbel.mode', true) IN ('derivation', 'admin', 'erase')"
-        }
-        RlsKind::RowAccess | RlsKind::AnyDeclaredMode | RlsKind::Meta => {
             "pg_catalog.current_setting('umbel.mode', true) IN ('derivation', 'admin', 'rotation', 'erase')"
         }
     };
+    let write_expr = "pg_catalog.current_setting('umbel.mode', true) IN ('derivation', 'admin', 'rotation', 'erase')";
 
     let sql = format!(
         "ALTER TABLE {schema}.{table} ENABLE ROW LEVEL SECURITY;\n\
@@ -839,7 +910,10 @@ async fn apply_rls_policies(
     tx.batch_execute(&sql).await.map_err(|e| map_pg_error(&e))
 }
 
-async fn acquire_migration_lock(tx: &Transaction<'_>, scope: &str) -> Result<(), StoreError> {
+pub(crate) async fn acquire_migration_lock(
+    tx: &Transaction<'_>,
+    scope: &str,
+) -> Result<(), StoreError> {
     let (k1, k2) = advisory_lock_key(AdvisoryNamespace::Migration, scope);
     tx.query_one(
         "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",

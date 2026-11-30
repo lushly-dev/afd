@@ -5,8 +5,14 @@ edition = "2024"
 rust-version = "1.97"
 publish = false
 license = "MIT"
-description = "AFD Umbel PostgreSQL store backend: verified TLS/SCRAM connections, role checks, forced RLS and schema migrations"
+description = "AFD Umbel PostgreSQL store backend: verified TLS/SCRAM connections, role checks, forced RLS, sealing, keyring, key service and rotation"
 repository = "https://github.com/lushly-dev/afd"
+
+[features]
+default = []
+# In-process `TestKeyService` and test hooks (phase 6 specification, sections 2.1 and 4.7).
+# Enabled in integration tests via dev-dependency; absent from default production builds.
+testkit = []
 
 [dependencies]
 umbel-store = { path = "../store" }
@@ -19,17 +25,26 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pki-types = { version = "1.15", features = ["std"] }
 rustls-platform-verifier = "0.7"
+# Phase 6 specification, sections 1, 4.6 & 4.7: XChaCha20-Poly1305 sealing, HKDF-SHA256 key
+# derivation, HMAC-SHA256 lookup values, canonical JSON mirrors, and PKCS#11 KeyService.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+cryptoki = "0.12.1"
+hkdf = "0.13.0"
 hmac = "0.13"
 sha2 = "0.11"
 getrandom = ">=0.3, <0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 tracing = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
+umbel-store-postgres = { path = ".", features = ["testkit"] }
 umbel-testkit-pg = { path = "../testkit-pg" }
 umbel-store = { path = "../store", features = ["conformance"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tempfile = "3"
 
 [lints]

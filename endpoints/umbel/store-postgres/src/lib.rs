@@ -1,6 +1,5 @@
 //! `umbel-store-postgres`: Umbel's PostgreSQL store backend (phase 6 specification, section 4).
 //!
-//! Step 4a implements sections 4.1 to 4.5 and 4.10:
 //! - [`connect`]: verified TLS 1.2/1.3 (`verify-full` on `aws-lc-rs`), SCRAM-SHA-256 with
 //!   required `tls-server-end-point` channel binding, Unix sockets with wire-level auth guard
 //!   (SCRAM-only when passworded; password-challenge refusal when passwordless, with server
@@ -14,12 +13,28 @@
 //!   `umbel.reader` via `pg_catalog.set_config`, `head`-row serialisation, and advisory lock keys.
 //! - [`migrate`]: admin-role-only idempotent schema v1 creation and upgrade, least-privilege
 //!   runtime grants, forced per-command row-level security policies, and schema/RLS inspection.
+//! - [`seal`] & [`mirrors`]: XChaCha20-Poly1305 sealing, 256/64-byte padding, HKDF-SHA256
+//!   subkey derivation, domain-separated HMAC-SHA256 lookup values, canonical JSON row mirrors
+//!   and tamper detection, memory D82 v1/v2 AAD, and attestation MACs.
+//! - [`keyservice`]: [`KeyService`] trait with `pkcs11` (`cryptoki` 0.12.1) and `testkit`-gated
+//!   in-process `TestKeyService`.
+//! - [`keyring`]: `postgres` (key-service wrapped) and `files` keyrings, `pg_control_system()`
+//!   cluster separation under the runtime role, 30-second generation-checked zeroizing cache,
+//!   period keys and admin-role root-key rotation.
+//! - [`rotation`]: crash-safe 4-step epoch rotation under a dedicated-connection advisory lock
+//!   lease, `EpochInUse` reference checking across all 17 epoch-bearing tables, and [`PgKeyAdmin`].
 
 pub mod connect;
 mod error;
+pub mod keyring;
+pub mod keyservice;
 pub mod migrate;
+pub mod mirrors;
+pub mod rotation;
+mod rotation_rows;
 pub mod runtime;
 pub mod schema;
+pub mod seal;
 #[cfg(unix)]
 mod socket_guard;
 pub mod tx;
@@ -30,14 +45,46 @@ pub use connect::{
     PgDedicatedConnection, PgEndpoint, PgPool, PgRole, PgRoleCredentials, RoleCheckReport,
     SUPPORTED_MAJORS, check_pooling_roundtrip, check_server_support, today_utc,
 };
+pub use keyring::{
+    ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, EpochEntryMeta, EpochState, ErasureHorizon,
+    FilesKeyring, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend,
+    KeyringCache, KeyringKind, KeyringSeparationReport, NAMING_KEY, PostgresKeyring, RootKeyInfo,
+    STATE_LOOKUP_KEY, STATE_LOOKUP_PREV_KEY, check_keyring_separation, host_key_name,
+    migrate_keyring,
+};
+#[cfg(feature = "testkit")]
+pub use keyservice::TestKeyService;
+pub use keyservice::{
+    Destroyed, KeyHandle, KeyService, KeyServiceDescriptor, KeyServiceError, KeyServiceKind,
+    KeyState, Pkcs11Config, Pkcs11KeyService,
+};
 pub use migrate::{
     MigrationReport, MigrationStatus, RlsCheckReport, check_database_schemas, check_rls,
     check_schema_version, drop_space_schema, migrate_meta, migrate_space,
 };
+pub use mirrors::{
+    ChangeMirror, ChangeRowColumns, DocumentMirror, DocumentRowColumns, GraphEdgeMirror,
+    GraphNodeMirror, IndexAtomicMirror, IndexFileMirror, MemoryChangeMirror,
+    MemoryEraseRequestMirror, MemoryErasureOutboxMirror, MemoryKeyMirror, MemoryMarkerMirror,
+    MemoryPartitionMirror, MemoryRecordMirror, MemoryRecordRowColumns, MemoryVersionMirror,
+    MemoryVersionRowColumns, RecordMirror, RecordRowColumns, composite_row_pk,
+};
+pub use rotation::{DEFAULT_ROTATE_HOURS, MAX_ROTATE_BATCH, PgKeyAdmin, RotationLease};
+pub use rotation_rows::EPOCH_BEARING_TABLES;
 pub use runtime::PgRuntime;
 pub use schema::{
     META_SCHEMA, META_TABLES, SCHEMA_VERSION, SPACE_ACCESS_TABLES, SPACE_PRIVILEGED_TABLES,
     SPACE_SHARED_TABLES, STATE_SPACE_NAME, SchemaName, all_space_tables,
+};
+pub use seal::{
+    AAD_VERSION_V1, AAD_VERSION_V2, DataKey, EpochKey, KEY_BYTES, LookupDomain, LookupKey,
+    MemoryAad, MemorySealPart, NONCE_BYTES, PaddingBucket, PartitionLookupKey, SEAL_VERSION,
+    TAG_BYTES, ValueAad, access_lookups, attest_mac, canonical_access_json,
+    canonical_access_tokens, data_key_wrap_aad, derive_partition_lookup_key,
+    derive_space_lookup_key, derive_wrap_key, encode_hex, fill_random, lookup_value, memory_aad,
+    mirror_aad, open_memory_part, open_mirror, open_value, pad, padded_len, partition_id_lookup,
+    partition_lookup_value, seal_memory_part, seal_mirror, seal_value, unpad, unwrap_data_key,
+    verify_attest_mac, wrap_data_key,
 };
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,

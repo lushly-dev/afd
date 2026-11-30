@@ -647,6 +647,7 @@ impl RoleCheckReport {
 /// Refuses [`PgRole::Admin`] configurations to separate runtime and admin call sites in code;
 /// server-side least-privilege enforcement is verified by [`Self::check_runtime_role`]
 /// (`backends.roles`).
+#[derive(Clone)]
 pub struct PgPool {
     pool: Pool,
     config: PgConnectConfig,
