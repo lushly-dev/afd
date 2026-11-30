@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BatchRequest } from './batch.js';
 import { executeBatch, executeStream, executionFailure } from './command-execution.js';
 import { type CommandContext, type CommandDefinition, createCommandRegistry } from './commands.js';
@@ -349,43 +349,74 @@ describe('executeStream (shared executor)', () => {
 });
 
 describe('createCommandRegistry uses the shared executor semantics', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
 	it('enforces the batch timeout with parallelism > 1 and aborts in-flight commands', async () => {
+		vi.useFakeTimers();
 		const seen = { started: 0, aborted: 0 };
 		const registry = createCommandRegistry();
 		registry.register(slowCommand('slow-run', 400, seen));
 
-		const started = performance.now();
-		const result = await registry.executeBatch({
-			commands: Array.from({ length: 6 }, () => ({ command: 'slow-run', input: {} })),
-			options: { timeout: 50, parallelism: 2 },
-		});
-		const elapsed = performance.now() - started;
+		let settled = false;
+		const pending = registry
+			.executeBatch({
+				commands: Array.from({ length: 6 }, () => ({ command: 'slow-run', input: {} })),
+				options: { timeout: 50, parallelism: 2 },
+			})
+			.then((value) => {
+				settled = true;
+				return value;
+			});
 
-		expect(elapsed).toBeLessThan(300);
+		await vi.advanceTimersByTimeAsync(49);
+		expect(settled).toBe(false);
+		expect(seen).toEqual({ started: 2, aborted: 0 });
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(settled).toBe(true);
+		const result = await pending;
+
 		expect(seen.started).toBe(2);
 		expect(seen.aborted).toBe(2);
 		expect(result.results).toHaveLength(6);
 		expect(result.results.every((r) => r.result.error?.code === 'BATCH_TIMEOUT')).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it('enforces the same deadline in the sequential path', async () => {
+		vi.useFakeTimers();
 		const seen = { started: 0, aborted: 0 };
 		const registry = createCommandRegistry();
 		registry.register(slowCommand('slow-run', 400, seen));
 
-		const started = performance.now();
-		const result = await registry.executeBatch({
-			commands: Array.from({ length: 3 }, () => ({ command: 'slow-run', input: {} })),
-			options: { timeout: 50 },
-		});
+		let settled = false;
+		const pending = registry
+			.executeBatch({
+				commands: Array.from({ length: 3 }, () => ({ command: 'slow-run', input: {} })),
+				options: { timeout: 50 },
+			})
+			.then((value) => {
+				settled = true;
+				return value;
+			});
 
-		expect(performance.now() - started).toBeLessThan(300);
+		await vi.advanceTimersByTimeAsync(49);
+		expect(settled).toBe(false);
+		expect(seen).toEqual({ started: 1, aborted: 0 });
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(settled).toBe(true);
+		const result = await pending;
+
 		expect(seen).toEqual({ started: 1, aborted: 1 });
 		expect(result.results.map((r) => r.result.error?.code)).toEqual([
 			'BATCH_TIMEOUT',
 			'BATCH_TIMEOUT',
 			'BATCH_TIMEOUT',
 		]);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it('applies the exposure check to every batch entry', async () => {

@@ -74,13 +74,19 @@ function referenceSimilarity(a: string, b: string): number {
 	return maxLen === 0 ? 1 : 1 - distance / maxLen;
 }
 
-function referenceFindSimilarTools(requested: string, tools: string[], max = 3): string[] {
-	return tools
-		.map((tool) => ({ tool, similarity: referenceSimilarity(requested, tool) }))
+function referenceRank(scored: Array<{ tool: string; similarity: number }>, max = 3): string[] {
+	return scored
 		.filter((item) => item.similarity >= 0.4)
 		.sort((a, b) => b.similarity - a.similarity)
 		.slice(0, max)
 		.map((item) => item.tool);
+}
+
+function referenceFindSimilarTools(requested: string, tools: string[], max = 3): string[] {
+	return referenceRank(
+		tools.map((tool) => ({ tool, similarity: referenceSimilarity(requested, tool) })),
+		max
+	);
 }
 
 /** Deterministic pseudo-random generator (mulberry32) so failures are reproducible. */
@@ -188,7 +194,7 @@ describe('findSimilarTools length pre-filter', () => {
 		expect(distanceCells).toBeGreaterThan(0);
 	});
 
-	it('matches the original full-matrix results on typical inputs', () => {
+	it('matches the original full-matrix results on typical inputs', { timeout: 30_000 }, () => {
 		const queries = [
 			...tools,
 			'todo-crate',
@@ -204,18 +210,23 @@ describe('findSimilarTools length pre-filter', () => {
 			'strasse-lesen',
 		];
 		for (const query of queries) {
+			// Compute the full-matrix oracle once per (query, tool) pair rather than
+			// repeating it for each max value and again for calculateSimilarity (#3002).
+			const scored = tools.map((tool) => ({
+				tool,
+				similarity: referenceSimilarity(query, tool),
+			}));
+			const expectedAll = referenceRank(scored, tools.length);
 			for (const max of [1, 3, 10]) {
-				expect(findSimilarTools(query, tools, max)).toEqual(
-					referenceFindSimilarTools(query, tools, max)
-				);
+				expect(findSimilarTools(query, tools, max)).toEqual(expectedAll.slice(0, max));
 			}
-			for (const tool of tools) {
-				expect(calculateSimilarity(query, tool)).toBe(referenceSimilarity(query, tool));
+			for (const { tool, similarity } of scored) {
+				expect(calculateSimilarity(query, tool)).toBe(similarity);
 			}
 		}
 	});
 
-	it('matches the original results on random names up to the cap', () => {
+	it('matches the original results on random names up to the cap', { timeout: 30_000 }, () => {
 		const random = seededRandom(0x5eed);
 		const alphabet = 'abcde-XY';
 		const randomName = (maxLength: number) => {
