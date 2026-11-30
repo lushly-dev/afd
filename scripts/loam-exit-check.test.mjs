@@ -1426,7 +1426,7 @@ test("Milestone A: the committed minimums are a manual run's counts, one for eac
 	assert.deepEqual(Object.keys(others), []);
 	assert.ok(b && typeof b === 'object');
 	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'a'), false);
-	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), true);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), false);
 	for (const { row, in: places } of P5_A_ROWS)
 		for (const key of places) assert.ok(a[row]?.[key] >= 1, `P5-${row} ${key}: ${a[row]?.[key]}`);
 	assert.deepEqual(
@@ -2138,9 +2138,9 @@ test('Milestone B: per-package unit places and plugins run isolate titles, Healt
 	assert.deepEqual(problemsOf(withOpt), []);
 });
 
-test("Milestone B: committed minimums fail closed for 5-b via placeholder ['b'] while 5-a passes, and P5_B_ROWS matches spec Section 18 Place column", () => {
+test('Milestone B: committed minimums hold manual run counts, placeholder files fail 5-b end-to-end, and P5_B_ROWS matches spec Section 18 Place column', () => {
 	const { b } = readMinimums(P5_MINIMUMS_FILE);
-	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), true);
+	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'b'), false);
 	assert.equal(minimumsArePlaceholders(P5_MINIMUMS_FILE, 'a'), false);
 	assert.deepEqual(
 		Object.keys(b),
@@ -2156,12 +2156,41 @@ test("Milestone B: committed minimums fail closed for 5-b via placeholder ['b'] 
 		b: { B9: { healthPlugin: 10, healthPluginBrowser: 7 } },
 	});
 
-	// End-to-end: omitting `minimums` reads committed P5_MINIMUMS_FILE and fails 5-b on placeholder, while 5-a passes
-	// when given committed file counts with `placeholder: ["b"]`.
-	const { minimums: _, ...withoutMinimums } = p5b();
-	assert.deepEqual(problemsOf(withoutMinimums), [
-		`${P5_MINIMUMS_FILE} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`,
-	]);
+	// End-to-end: placeholder files fail 5-b with the named placeholder error, while `placeholder: ['a']` does not,
+	// and a shortfall in `written` names `written` (matching Milestone A's post-exit pattern, #2657/#2998).
+	const dir = mkdtempSync(join(tmpdir(), 'loam-exit-p5b-'));
+	const written = join(dir, 'minimums.json');
+	try {
+		const { minimums, ...input } = p5b();
+		const problem = `${written} holds placeholder counts, not a manual run's: set them from the runs' --print-minimums`;
+		writeFileSync(written, JSON.stringify({ placeholder: ['b'], minimums: { b: minimums } }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { '5-b': written } }).problems, [
+			problem,
+		]);
+		writeFileSync(written, JSON.stringify({ placeholder: true, minimums: { b: minimums } }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { '5-b': written } }).problems, [
+			problem,
+		]);
+		writeFileSync(written, JSON.stringify({ placeholder: ['a'], minimums: { b: minimums } }));
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { '5-b': written } }).problems, []);
+		writeFileSync(
+			written,
+			JSON.stringify({
+				minimums: { b: { ...minimums, B9: { healthPlugin: 10, healthPluginBrowser: 7 } } },
+			})
+		);
+		assert.deepEqual(checkExit({ ...input, minimumsFiles: { '5-b': written } }).problems, [
+			`P5-B9: 1 passing titles in Health plugin units, fewer than the 10 ${written} records`,
+			`P5-B9: 1 passing titles in Health plugin browser, fewer than the 7 ${written} records`,
+		]);
+		writeFileSync(written, JSON.stringify({ placeholder: true, minimums: { b: {} } }));
+		assert.deepEqual(
+			checkExit({ ...input, minimums, minimumsFiles: { '5-b': written } }).problems,
+			[]
+		);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 
 	// Bidirectional row + per-row Place parity against Section 18 (excluding P5-B-opt) and places table coverage.
 	const spec = readFileSync(join(root, 'endpoints/loam/docs/phases/5-copilot/spec.md'), 'utf8');
