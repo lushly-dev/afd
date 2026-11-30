@@ -315,8 +315,8 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   branch:squash` and the lane's fold refuse a landing fix without a line the inventory reads, by
   git's `%s` and `%B`); `ci-ok` merged in #3254, from the base, in the pull request and the merge
   group, for pull requests opened from 2026-11-30 on, and also asks a line for each issue a fix
-  closes. Open: whether the job's token reads the queue's branches, seen on the first group with
-  commits ahead (a warning in "Check Found-by lines" if not).
+  closes. The job's token reads the queue's branches: on 2026-11-30 the group for #3386, with
+  #3387 queued ahead, checked both commits with no warning (run 46339704580).
 
 - Decision files for a finding, a `Found-by:` line and a check added for a class (#3186): merged
   in #3269. `scripts/gate-decisions.mjs` writes them, checks the folder in `pnpm check` and reads
