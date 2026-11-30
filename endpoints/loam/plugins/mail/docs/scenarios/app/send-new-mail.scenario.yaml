@@ -1,0 +1,102 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 2). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls V8
+# makes, in its order. The data is invented. mail-f-base holds the person's only account, 1
+# (me@example.com), and one sent message to friend@example.org, whom the person has written to.
+# kai@example.net appears nowhere in the seed.
+# What a scenario cannot show: the send itself, which an approver's evidence releases after the
+# person confirms in Loam (A-T7, P5-A9); that a `new` recipient is marked in the view (A-T7).
+name: Send only what I saw, to someone new
+description: >-
+  When I write a new message or a reply in the mail app and press Send, I want exactly that draft
+  to go, to the people I saw marked as I saw them, so that a change made after I looked never goes
+  out.
+job: send-new-mail
+tags: [mail-app, mail-engine, f7i]
+steps:
+  - description: A new message, answering nothing, is drafted from the only account
+    command: mail-draft-create
+    input: { to: [kai@example.net], subject: Hello, body: A first note. }
+    expect:
+      success: true
+      data:
+        revision: 1
+        account: 1
+  - description: Its preview marks the address as new, and gives it as content
+    command: mail-draft-show
+    input: { draft: "${{ steps[0].data.draft }}" }
+    expect:
+      success: true
+      data:
+        revision: 1
+        recipientBasis: { to: { '0': new, '1': { notExists: true } } }
+        content: { trust: content, to: { '0': kai@example.net } }
+  - description: The person adds someone they have written to
+    command: mail-draft-update
+    input: { draft: "${{ steps[0].data.draft }}", revision: 1, to: [kai@example.net, friend@example.org] }
+    expect:
+      success: true
+      data:
+        revision: 2
+  - description: Each recipient keeps the reason it is allowed
+    command: mail-draft-show
+    input: { draft: "${{ steps[0].data.draft }}", revision: 2 }
+    expect:
+      success: true
+      data:
+        recipientBasis: { to: { '0': new, '1': written-to } }
+  - description: A change from the revision before is refused, with the way to read it again
+    command: mail-draft-update
+    input: { draft: "${{ steps[0].data.draft }}", revision: 1, body: Another note. }
+    expect:
+      success: false
+      error:
+        code: DRAFT_CHANGED
+        suggestion: { contains: mail-draft-show }
+  - description: A send of the revision before is refused before it is held
+    command: mail-draft-send
+    input: { draft: "${{ steps[0].data.draft }}", revision: 1 }
+    expect:
+      success: false
+      error:
+        code: PREVIEW_CHANGED
+        suggestion: { contains: mail-draft-show }
+  - description: A send of the revision shown is held for the person
+    command: mail-draft-send
+    input: { draft: "${{ steps[0].data.draft }}", revision: 2 }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { approvalToken: { notExists: true } }
+  - description: The drafts list shows it
+    command: mail-draft-list
+    input: {}
+    expect:
+      success: true
+      data:
+        drafts: { '0': { draft: { exists: true } } }
+  - description: The person discards it, and is told when it goes for good
+    command: mail-draft-discard
+    input: { draft: "${{ steps[0].data.draft }}" }
+    expect:
+      success: true
+      data:
+        state: discarded
+        goesAt: { exists: true }
+  - description: Restored, it is a new revision, so no earlier approval could send it
+    command: mail-draft-restore
+    input: { draft: "${{ steps[0].data.draft }}" }
+    expect:
+      success: true
+      data:
+        revision: 4
+  - description: An unknown draft is refused, with where to find the drafts
+    command: mail-draft-show
+    input: { draft: 999999 }
+    expect:
+      success: false
+      error:
+        code: DRAFT_NOT_FOUND
+        suggestion: { contains: mail-draft-list }

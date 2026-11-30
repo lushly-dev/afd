@@ -955,6 +955,8 @@ and the instance entry need no change for it, and names the slice that must exis
   B4) in a sandboxed frame, or text, and labels values from mail as the engine labels them.
   Whether a native app or a view kind serves that better is the app's amendment to decide.
 
+The rest of the app is [the app's amendment](app.amendment.md) (F7), whose grant replaces 13.2's.
+
 ### 13.1 The send slice, before Loam's step 7
 
 Phase 5's P5-A9 needs "a send … the person makes in the mail app" against the real engine. So
@@ -1112,6 +1114,7 @@ and F3, which change who can send.
 
 **The rest of the native app** is not in this plan. Its amendment, with its jobs and views, follows
 Loam's step 7.
+It is [the app's amendment](app.amendment.md) (F7), written 2026-11-29.
 
 ## 19. Tests
 

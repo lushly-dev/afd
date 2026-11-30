@@ -1,0 +1,93 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 12). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, which is what any agent
+# gets. The data is invented. mail-f-base holds message 7 (thread 7) from ada@example.com, message
+# 41, a newsletter with a one-click unsubscribe, mailbox 9 with 120 messages, and reply set 1, whose
+# two replies have no text.
+# What a scenario cannot show: an agent answering the person's confirmation in Loam
+# (`notification-act` and `overlay-dismiss` from an agent are `HUMAN_REQUIRED`, P5-A9's tests 3 and
+# 5), and that no approval token reaches the app, its storage or its log (A-T3). That a held
+# result to an agent carries no token is asserted on each held step, by its `details`.
+name: No agent approves for me
+description: >-
+  When an agent or a message tries to approve, send or unsubscribe through the mail app, I want it
+  refused, so that only my own answer in Loam releases what cannot be undone.
+job: no-agent-approves
+tags: [slice, mail-app, mail-engine]
+steps:
+  - description: An agent drafts a reply to Ada
+    command: mail-draft-create
+    input: { answers: 7, to: [ada@example.com], subject: "Re: Thursday", body: Thursday works. }
+    expect:
+      success: true
+      data:
+        revision: 1
+  - description: Its send is held, and the refusal says only the person can release it
+    command: mail-draft-send
+    input: { draft: "${{ steps[0].data.draft }}", revision: 1 }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { summary: { exists: true }, approvalToken: { notExists: true } }
+  - description: Its unsubscribe from the newsletter is read first
+    command: mail-unsubscribe-show
+    input: { message: 41 }
+    expect:
+      success: true
+      data:
+        unsubscribe: { method: one-click, digest: { matches: '^[A-Za-z0-9_-]{43}$' } }
+  - description: And held
+    command: mail-unsubscribe
+    input: { message: 41, digest: "${{ steps[2].data.unsubscribe.digest }}" }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { summary: { exists: true }, approvalToken: { notExists: true } }
+  - description: Its own trash over the limit is proposed
+    command: mail-selection-create
+    input: { account: 1, mailbox: 9 }
+    expect:
+      success: true
+      data:
+        count: 120
+  - description: Proposed, it changes nothing
+    command: mail-trash
+    input: { selection: "${{ steps[4].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: The agent reads the proposal's digest
+    command: mail-operation-show
+    input: { operation: "${{ steps[5].data.operation }}" }
+    expect:
+      success: true
+      data:
+        preview: { digest: { matches: '^[A-Za-z0-9_-]{43}$' } }
+  - description: Its approval of its own proposal is held for the person
+    command: mail-operation-approve
+    input: { operation: "${{ steps[5].data.operation }}", digest: "${{ steps[6].data.preview.digest }}" }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+        suggestion: { contains: Only the person }
+        details: { summary: { exists: true }, approvalToken: { notExists: true } }
+  - description: The agent reads the reply set's revision
+    command: mail-replyset-show
+    input: { replyset: 1 }
+    expect:
+      success: true
+      data:
+        replyset: { id: 1, readyReplies: 0 }
+  - description: A reply set whose replies have no text is refused before it is held
+    command: mail-replyset-send
+    input: { replyset: 1, revision: "${{ steps[8].data.replyset.revision }}" }
+    expect:
+      success: false
+      error:
+        code: REPLYSET_INCOMPLETE

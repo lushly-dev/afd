@@ -1,0 +1,126 @@
+# Draft JTBD scenario for mailapp (app.amendment.md, section 3, job 4). It runs against
+# `loam-mail serve` on the scripted IMAP server, seeded as `mail-f-base`, with
+# `afd scenario run <dir> --server <url>` and an ordinary agent's token, making the calls of the
+# amendment's 4.1, in its order. The data is invented. mail-f-base holds account 1 with message 7
+# in INBOX (mailbox 1), mailbox 5 "Archive", and mailbox 9 "Notifications" with 120 messages, and
+# the default policy: an agent changes at most 500 messages a call and trashes at most 50.
+# Its first step reads each hit's account, which the amendment's E6 adds, so the app can group a
+# choice by account; it passes from F7c, after F7b.
+# What a scenario cannot show: the approval of the change over a limit, confirmed by the person
+# (A-T5); that a choice spanning accounts is split by the app, since the seed has one account
+# (A-T4).
+name: Change my mailbox and take it back
+description: >-
+  When I archive, label, mark or trash mail, one message or thousands, I want it done at once or
+  offered for my approval, and a way to undo it, so that tidying is fast and never final.
+job: change-and-undo
+tags: [mail-app, mail-engine, f7c]
+steps:
+  - description: A search hit carries its account, by which the app groups the person's choice
+    command: mail-search
+    input: { query: Thursday }
+    expect:
+      success: true
+      data:
+        hits: { '0': { message: 7, account: 1 } }
+  - description: One message is marked read, within the limits, at once
+    command: mail-mark
+    input: { messages: [7], read: true }
+    expect:
+      success: true
+      data:
+        command: mail-mark
+        state: done
+        messages: 1
+  - description: Undo puts it back
+    command: mail-operation-undo
+    input: { operation: "${{ steps[1].data.operation }}" }
+    expect:
+      success: true
+      data:
+        state: done
+        undoOf: "${{ steps[1].data.operation }}"
+  - description: A second undo of the same change is refused, with the way to make it again
+    command: mail-operation-undo
+    input: { operation: "${{ steps[1].data.operation }}" }
+    expect:
+      success: false
+      error:
+        code: INVALID_INPUT
+        suggestion: { contains: undo it to make the change again }
+  - description: The person picks all 120 notifications
+    command: mail-selection-create
+    input: { account: 1, mailbox: 9 }
+    expect:
+      success: true
+      data:
+        count: 120
+  - description: A move naming another count changes nothing, and says which count to state
+    command: mail-label
+    input: { selection: "${{ steps[4].data.selection }}", expectedCount: 119, mailbox: 5 }
+    expect:
+      success: false
+      error:
+        code: SELECTION_MISMATCH
+        suggestion: { contains: count }
+  - description: The move to the archive mailbox runs within the limits
+    command: mail-label
+    input: { selection: "${{ steps[4].data.selection }}", expectedCount: 120, mailbox: 5 }
+    expect:
+      success: true
+      data:
+        command: mail-label
+        state: done
+        messages: 120
+  - description: Its progress and counts are read from the operation
+    command: mail-operation-show
+    input: { operation: "${{ steps[6].data.operation }}" }
+    expect:
+      success: true
+      data:
+        state: done
+        waiting: 0
+  - description: Undo moves them back
+    command: mail-operation-undo
+    input: { operation: "${{ steps[6].data.operation }}" }
+    expect:
+      success: true
+      data:
+        state: done
+        undoOf: "${{ steps[6].data.operation }}"
+  - description: A trash of all 120 is over the limit, so it waits for the person's approval
+    command: mail-trash
+    input: { selection: "${{ steps[4].data.selection }}", expectedCount: 120 }
+    expect:
+      success: true
+      data:
+        state: proposed
+  - description: The view reads its preview for the approval it offers in place
+    command: mail-operation-show
+    input: { operation: "${{ steps[9].data.operation }}" }
+    expect:
+      success: true
+      data:
+        preview: { digest: { matches: '^[A-Za-z0-9_-]{43}$' } }
+  - description: The approval is held for the person
+    command: mail-operation-approve
+    input: { operation: "${{ steps[9].data.operation }}", digest: "${{ steps[10].data.preview.digest }}" }
+    expect:
+      success: false
+      error:
+        code: APPROVAL_REQUIRED
+  - description: A selection that does not exist is refused, with how to make one
+    command: mail-archive
+    input: { selection: 999999, expectedCount: 1 }
+    expect:
+      success: false
+      error:
+        code: SELECTION_MISMATCH
+        suggestion: { contains: mail-selection-create }
+  - description: An account that does not exist is refused when the selection is made
+    command: mail-selection-create
+    input: { account: 999999 }
+    expect:
+      success: false
+      error:
+        code: ACCOUNT_NOT_FOUND
