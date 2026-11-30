@@ -82,6 +82,7 @@ export const interfaceCheckCommand: CommandDefinition<typeof InputSchema, Output
 	description:
 		"Check that every token id of a component interface (such as violet-elements' tokens/interface.json) resolves in each theme node",
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

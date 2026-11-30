@@ -71,6 +71,7 @@ export const exportCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description:
 		'Export tokens to various formats (json, css, scss, typescript, swift, kotlin, dart, tailwind, lua)',
 	category: 'export',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

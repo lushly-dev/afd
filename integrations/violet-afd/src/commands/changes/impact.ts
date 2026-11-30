@@ -539,6 +539,7 @@ export const changesImpactCommand: CommandDefinition<typeof InputSchema, Output>
 	description:
 		'Preview token changes on a node without writing them: who changes, who is shielded, and which rule violations appear or clear',
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

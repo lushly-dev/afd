@@ -222,6 +222,7 @@ export const analyzeDeviationsCommand: CommandDefinition<typeof InputSchema, Out
 	name: 'analyze.deviations',
 	description: 'List tokens that deviate from ancestor values',
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

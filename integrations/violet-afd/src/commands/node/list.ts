@@ -50,6 +50,7 @@ export const nodeListCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'node.list',
 	description: 'List nodes in the design system tree',
 	category: 'node',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

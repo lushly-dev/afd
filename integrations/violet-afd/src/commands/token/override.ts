@@ -44,6 +44,7 @@ export const tokenOverrideCommand: CommandDefinition<typeof InputSchema, Output>
 	name: 'token.override',
 	description: "Override an inherited token's value",
 	category: 'token',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

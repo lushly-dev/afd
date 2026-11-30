@@ -310,6 +310,7 @@ export async function docsGenerate(
 export const docsGenerateCommand: CommandDefinition<typeof DocsGenerateInputSchema, DocsOutput> = {
 	name: 'docs.generate',
 	category: 'system',
+	mutation: false,
 	description:
 		'Generate documentation from command registry. Produces command reference with schemas and examples.',
 	inputSchema: DocsGenerateInputSchema,

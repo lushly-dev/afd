@@ -216,6 +216,7 @@ export const compareNodesCommand: CommandDefinition<typeof InputSchema, Output> 
 	description: `Deprecated: use ${compareNodesDeprecation.replacement}, which compares two to four nodes. Side-by-side diff of two nodes; removed in ${compareNodesDeprecation.removal}.`,
 	deprecated: compareNodesDeprecation,
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

@@ -130,6 +130,7 @@ export const nodesGraphCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description:
 		'Get the node hierarchy as a graph with parent, include and copy edges, change counts, and an optional token trace',
 	category: 'node',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

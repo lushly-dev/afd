@@ -25,6 +25,19 @@
       }
     },
     {
+      "path": "endpoints/violet-cli/biome.json",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
+      "classification": "afd-authored",
+      "reason": "Extends the upstream root Biome configuration (Biome 2 since #599) from foundations/violet; $schema names the installed package's configuration_schema.json so a Biome bump does not stale it (#1948)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "endpoints/violet-cli/CHANGELOG.md",
       "upstream_path": "packages/cli/CHANGELOG.md",
       "upstream_sha256": "af96cf9123f8695870483c98e7ab1e73e52c57151173fa8533c6f21b62169d2f",
@@ -51,32 +64,6 @@
       }
     },
     {
-      "path": "endpoints/violet-cli/README.md",
-      "upstream_path": "packages/cli/README.md",
-      "upstream_sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
-      "current_import_sha256": "9694c9c2a526330c72540c163c01735f679066dde5963a261282c3d0e0d83ef4",
-      "classification": "adapted",
-      "reason": "Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #500: compare.nodes deprecated in favour of tokens.compare",
-      "candidate": {
-        "path": "packages/cli/README.md",
-        "sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
-        "relation": "identical"
-      }
-    },
-    {
-      "path": "endpoints/violet-cli/biome.json",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
-      "classification": "afd-authored",
-      "reason": "Extends the upstream root Biome configuration (Biome 2 since #599) from foundations/violet; $schema names the installed package's configuration_schema.json so a Biome bump does not stale it (#1948)",
-      "candidate": {
-        "path": null,
-        "sha256": null,
-        "relation": "absent"
-      }
-    },
-    {
       "path": "endpoints/violet-cli/package.json",
       "upstream_path": "packages/cli/package.json",
       "upstream_sha256": "0c4b5cbc44d8ed4c4fe8239b51428c7c96de18f7eac8fd1a1b006fda51a96f91",
@@ -88,6 +75,19 @@
         "path": "packages/cli/package.json",
         "sha256": "3f4d5de9963def5ea02322e1e2f45c7bedc7ecd09749c07fc7253b72ab61da12",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "endpoints/violet-cli/README.md",
+      "upstream_path": "packages/cli/README.md",
+      "upstream_sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
+      "current_import_sha256": "6181762d9bba2b7a9d1dc5f1198d75fdd0e4f217d14371010b06163a4278c367",
+      "classification": "adapted",
+      "reason": "Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; #500: compare.nodes deprecated in favour of tokens.compare; Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
+      "candidate": {
+        "path": "packages/cli/README.md",
+        "sha256": "c85c13ab0fe986b57d54edae8d1088efea5f6546840413df7552f51f2a93771e",
+        "relation": "identical"
       }
     },
     {
@@ -133,9 +133,9 @@
       "path": "endpoints/violet-cli/src/cli.test.ts",
       "upstream_path": "packages/cli/src/cli.test.ts",
       "upstream_sha256": "64e2b5a8d70acf9b42f5c0c0325d48675a6da9bd35f753d45dfde7cfce4e75c4",
-      "current_import_sha256": "908ed23dcdb51295465b4728b88ead247d55399b306bedd5097d6afb1a20bd2a",
+      "current_import_sha256": "18f79f01d900fdbdf6ebb677a04c332a26c677e88af2f82c4ce4f381be8396e0",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd; header comment names where command logic is tested Make trend test query clocks later than fixture writes so exclusive upper bounds cannot omit same-millisecond events or snapshots. Close the databases a failed command left open before removing the temporary directory, which Windows refuses while the file is open.; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The registry holds 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); the realistic demo tests get 180 s and the seeding hook 60 s, since a loaded lane host took 64 s (lushly-dev/afd#2866); Disable chalk color level in beforeAll/afterAll so CLI output assertions stay deterministic in TTY shells and under FORCE_COLOR (#2668)",
+      "reason": "Package specifier @lushly-dev/violet-afd; header comment names where command logic is tested Make trend test query clocks later than fixture writes so exclusive upper bounds cannot omit same-millisecond events or snapshots. Close the databases a failed command left open before removing the temporary directory, which Windows refuses while the file is open.; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The registry holds 49 commands with export.tree, interface.check and token.remove (lushly-dev/afd#1322, #1323, #1328); the realistic demo tests get 180 s and the seeding hook 60 s, since a loaded lane host took 64 s (lushly-dev/afd#2866); Disable chalk color level in beforeAll/afterAll so CLI output assertions stay deterministic in TTY shells and under FORCE_COLOR (#2668); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
       "candidate": {
         "path": "packages/cli/src/cli.test.ts",
         "sha256": "feb861d9a2f27a4c24b51ab38c5ea032e8f4440cbbecc27a8a10f592ff12c15e",
@@ -146,9 +146,9 @@
       "path": "endpoints/violet-cli/src/cli.ts",
       "upstream_path": "packages/cli/src/cli.ts",
       "upstream_sha256": "09ec3df6132767797ab6af062ca0f60d0f52ae34f4ba51aa999c928d494d8e76",
-      "current_import_sha256": "ae232c965eeae1066f87d1d267738ed513ad32838bb448ca12da425d63a9cc9e",
+      "current_import_sha256": "623eb42c46ac2c71b2bc55d6ef8a3ab8b810e925ee41591657324787977a6cd0",
       "classification": "adapted",
-      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789)",
+      "reason": "Package specifier @lushly-dev/violet-afd instead of @lushly-dev/violet-core; reports its package version (src/version.ts) instead of the hard-coded upstream 0.1.0; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); closes the SQLite databases a command opened once its action finishes (exported closeDatabases, run from a postAction hook) so Windows can delete the file; #497: daily persistent SQLite snapshot workflow, file-driven persistence refusal, focused coverage and indefinite retention decision; The specimen command lists the new component specimens (#498); Generate violet-cli subcommands and flags from violet-afd command schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
       "candidate": {
         "path": "packages/cli/src/cli.ts",
         "sha256": "475f80decc27712ff654f3c981d96f6d2e374793846f48a4dd0ccebf85ab3c5b",
@@ -159,9 +159,9 @@
       "path": "endpoints/violet-cli/src/host-commands.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "1cde33e974df0a9c19a237c8ff7a88edbe5358469523df02eec1c6e7749f0b55",
+      "current_import_sha256": "d5cc4f820e4ffde0cef8d09394a359feba70a8c80b1b024b0d2b851176aaca2f",
       "classification": "afd-authored",
-      "reason": "CLI-only host, transport, and scaffolding commands (mcp, api, cicd, demo, commands, init, call) extracted during schema-driven CLI generation (#1789)",
+      "reason": "CLI-only host, transport, and scaffolding commands (mcp, api, cicd, demo, commands, init, call) extracted during schema-driven CLI generation (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -198,9 +198,9 @@
       "path": "endpoints/violet-cli/src/schema-cli.test.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "e8e425e971dda02d061bdc75a546a025118ca8056e28f6656ee3ae3a87567f32",
+      "current_import_sha256": "caaf8977c1a6eb93e4e125811ea3d1ce94d85be0b5ef7d8ac883558aa7a40c1a",
       "classification": "afd-authored",
-      "reason": "Schema-to-flag coverage tests verifying every registered violet-afd command and schema field has a generated CLI flag (#1789)",
+      "reason": "Schema-to-flag coverage tests verifying every registered violet-afd command and schema field has a generated CLI flag (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -211,9 +211,9 @@
       "path": "endpoints/violet-cli/src/schema-cli.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "d9ef184be28edcbc0bd3b46ba14b2066833202a23e916c986c0ebbd6ee534ac8",
+      "current_import_sha256": "8562448a18e98e3ad79a95ea05dde4ebd77ddde7ef5841fb898a53c3686bf51f",
       "classification": "afd-authored",
-      "reason": "Schema-driven Commander subcommand and flag generator over violet-afd CommandRegistry JSON Schemas (#1789)",
+      "reason": "Schema-driven Commander subcommand and flag generator over violet-afd CommandRegistry JSON Schemas (#1789); Refuse mutating commands under --from based on registry mutation metadata without modifying DTCG files (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -312,6 +312,19 @@
       }
     },
     {
+      "path": "endpoints/violet-server/biome.json",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
+      "classification": "afd-authored",
+      "reason": "Extends the upstream root Biome configuration (Biome 2 since #599) from foundations/violet; $schema names the installed package's configuration_schema.json so a Biome bump does not stale it (#1948)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "endpoints/violet-server/CHANGELOG.md",
       "upstream_path": "packages/server/CHANGELOG.md",
       "upstream_sha256": "f5afbde86c347e83b423e6948ed60ac2b42f069831f6c9347072b620871ea5c0",
@@ -338,32 +351,6 @@
       }
     },
     {
-      "path": "endpoints/violet-server/README.md",
-      "upstream_path": "packages/server/README.md",
-      "upstream_sha256": "e32bc33eb3551f0a07f5f5a85dc8049bd5b266d4a3156dbfbaeaad4d5cdc0802",
-      "current_import_sha256": "455779912a4f040dac09fdb55a85e21a489e25a4a874ae57f1328291a989fd7b",
-      "classification": "adapted",
-      "reason": "Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; says validate and doctor stay in the CLI",
-      "candidate": {
-        "path": "packages/server/README.md",
-        "sha256": "e32bc33eb3551f0a07f5f5a85dc8049bd5b266d4a3156dbfbaeaad4d5cdc0802",
-        "relation": "identical"
-      }
-    },
-    {
-      "path": "endpoints/violet-server/biome.json",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
-      "classification": "afd-authored",
-      "reason": "Extends the upstream root Biome configuration (Biome 2 since #599) from foundations/violet; $schema names the installed package's configuration_schema.json so a Biome bump does not stale it (#1948)",
-      "candidate": {
-        "path": null,
-        "sha256": null,
-        "relation": "absent"
-      }
-    },
-    {
       "path": "endpoints/violet-server/package.json",
       "upstream_path": "packages/server/package.json",
       "upstream_sha256": "5f34f53cbff0550a001eb43a3b9540352aa49984e4ce3f11c4f2a633bd72912e",
@@ -375,6 +362,19 @@
         "path": "packages/server/package.json",
         "sha256": "5d41d6c4cfa4452ac78bca816f4e7af42b70d7d08ef93df7c55518738b9b8556",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "endpoints/violet-server/README.md",
+      "upstream_path": "packages/server/README.md",
+      "upstream_sha256": "e32bc33eb3551f0a07f5f5a85dc8049bd5b266d4a3156dbfbaeaad4d5cdc0802",
+      "current_import_sha256": "455779912a4f040dac09fdb55a85e21a489e25a4a874ae57f1328291a989fd7b",
+      "classification": "adapted",
+      "reason": "Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; says validate and doctor stay in the CLI",
+      "candidate": {
+        "path": "packages/server/README.md",
+        "sha256": "e32bc33eb3551f0a07f5f5a85dc8049bd5b266d4a3156dbfbaeaad4d5cdc0802",
+        "relation": "identical"
       }
     },
     {
@@ -547,19 +547,6 @@
       }
     },
     {
-      "path": "foundations/violet/README.md",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "current_import_sha256": "757a33e23ff5c9a8f1dfdeacc6e857fd48b2823d4e70a4a0f98b093b578d7ae0",
-      "classification": "afd-authored",
-      "reason": "Describe the imported units, configuration, gates and quarantine in the AFD tree; gates list the Postgres and Neon driver store legs; the runtime row names its adaptation for Loam D50 and phase 0 spec section 3 (step 0b); Configuration reflects the toolchain majors (#599): Biome 2 with its own configuration, Zod 4, runtime types; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Release section: admitted on npm-prerelease under preview with the publisher handoff to AFD (#1192); Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
-      "candidate": {
-        "path": null,
-        "sha256": null,
-        "relation": "absent"
-      }
-    },
-    {
       "path": "foundations/violet/biome.json",
       "upstream_path": "biome.json",
       "upstream_sha256": "c7ada5e309b806660281697e33dc10624560801fad43e134fee65756ed0932fb",
@@ -599,19 +586,6 @@
       }
     },
     {
-      "path": "foundations/violet/packages/core/README.md",
-      "upstream_path": "packages/core/README.md",
-      "upstream_sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
-      "current_import_sha256": "8cce86f641905dd4a490c02ee37f376ad93ab4b2e121e11108af86548e5004e5",
-      "classification": "adapted",
-      "reason": "Describe the native foundation and its entry points; the command example moved to the integration README; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
-      "candidate": {
-        "path": "packages/core/README.md",
-        "sha256": "37e7e65e2aa693bd135bd4f4a012e87aca491abb28a779fa570f3ffbaa9b47d1",
-        "relation": "differs"
-      }
-    },
-    {
       "path": "foundations/violet/packages/core/package.json",
       "upstream_path": "packages/core/package.json",
       "upstream_sha256": "1966100f0c58be7e00832c9962d9ce6fd50c6ebb17b3a3c876bfaf84043e94ce",
@@ -622,6 +596,19 @@
       "candidate": {
         "path": "packages/core/package.json",
         "sha256": "71e22d1ec46e057acbfdafe1fe94f4504788b68fbded2639e62d42fd55b6088b",
+        "relation": "differs"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/core/README.md",
+      "upstream_path": "packages/core/README.md",
+      "upstream_sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
+      "current_import_sha256": "8cce86f641905dd4a490c02ee37f376ad93ab4b2e121e11108af86548e5004e5",
+      "classification": "adapted",
+      "reason": "Describe the native foundation and its entry points; the command example moved to the integration README; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
+      "candidate": {
+        "path": "packages/core/README.md",
+        "sha256": "37e7e65e2aa693bd135bd4f4a012e87aca491abb28a779fa570f3ffbaa9b47d1",
         "relation": "differs"
       }
     },
@@ -1614,19 +1601,6 @@
       }
     },
     {
-      "path": "foundations/violet/packages/runtime/README.md",
-      "upstream_path": "packages/runtime/README.md",
-      "upstream_sha256": "85a4432484d3dde68ce3f7a416e08fae963add1bc8bd3b1b57fe9e8d0a05e05b",
-      "current_import_sha256": "32865957aaf89e00e9edbf8fb7e32f154cc50fd651fa0e6c575001e8d914c401",
-      "classification": "adapted",
-      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): documents the preloaded source (source in place of apiUrl, switchNode with a new source, ThemeManager theme sources) and the high-contrast theme of useSystemPreference; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; One runtime theming path (lushly-dev/afd#1786 phase 2): documents adopt() and unadopt(), the selector contract, the preset option and the CSP benefit, and the deprecation of applyToDocument, removeFromDocument and autoApply; Review of #1786 phase 2: documents where an override lands against the adopted sheet (a page's adopted override after adopt(), body against a theme root, a shadow root's own style elements), that the returned sheet is the runtime's, the TypeErrors for a windowless document or a non-target, and that inline removal touches only what the runtime wrote; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties",
-      "candidate": {
-        "path": "packages/runtime/README.md",
-        "sha256": "85a4432484d3dde68ce3f7a416e08fae963add1bc8bd3b1b57fe9e8d0a05e05b",
-        "relation": "identical"
-      }
-    },
-    {
       "path": "foundations/violet/packages/runtime/package.json",
       "upstream_path": "packages/runtime/package.json",
       "upstream_sha256": "53464ac59e55d40f06e2a2988dec06ced6d776156a114d479d08d12f0bec7e9c",
@@ -1638,6 +1612,19 @@
         "path": "packages/runtime/package.json",
         "sha256": "62eacdd88535bbad845c623b946107498a522658872cd4551806ace989466ec3",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "foundations/violet/packages/runtime/README.md",
+      "upstream_path": "packages/runtime/README.md",
+      "upstream_sha256": "85a4432484d3dde68ce3f7a416e08fae963add1bc8bd3b1b57fe9e8d0a05e05b",
+      "current_import_sha256": "32865957aaf89e00e9edbf8fb7e32f154cc50fd651fa0e6c575001e8d914c401",
+      "classification": "adapted",
+      "reason": "Loam D50 and phase 0 spec section 3 (step 0b): documents the preloaded source (source in place of apiUrl, switchNode with a new source, ThemeManager theme sources) and the high-contrast theme of useSystemPreference; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; One runtime theming path (lushly-dev/afd#1786 phase 2): documents adopt() and unadopt(), the selector contract, the preset option and the CSP benefit, and the deprecation of applyToDocument, removeFromDocument and autoApply; Review of #1786 phase 2: documents where an override lands against the adopted sheet (a page's adopted override after adopt(), body against a theme root, a shadow root's own style elements), that the returned sheet is the runtime's, the TypeErrors for a windowless document or a non-target, and that inline removal touches only what the runtime wrote; review follow-up (#1786): removeFromDocument() restores the value the page had before the first inline write, the consumer check guards the Node version it needs for the TypeScript selector source; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties",
+      "candidate": {
+        "path": "packages/runtime/README.md",
+        "sha256": "85a4432484d3dde68ce3f7a416e08fae963add1bc8bd3b1b57fe9e8d0a05e05b",
+        "relation": "identical"
       }
     },
     {
@@ -1888,6 +1875,19 @@
       }
     },
     {
+      "path": "foundations/violet/README.md",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "757a33e23ff5c9a8f1dfdeacc6e857fd48b2823d4e70a4a0f98b093b578d7ae0",
+      "classification": "afd-authored",
+      "reason": "Describe the imported units, configuration, gates and quarantine in the AFD tree; gates list the Postgres and Neon driver store legs; the runtime row names its adaptation for Loam D50 and phase 0 spec section 3 (step 0b); Configuration reflects the toolchain majors (#599): Biome 2 with its own configuration, Zod 4, runtime types; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Release section: admitted on npm-prerelease under preview with the publisher handoff to AFD (#1192); Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "foundations/violet/tsconfig.json",
       "upstream_path": "tsconfig.json",
       "upstream_sha256": "dda3984a6877df8002e1d494f49062d461bb82fb7b6d2d84963f1f45c651655d",
@@ -1898,6 +1898,19 @@
         "path": "tsconfig.json",
         "sha256": "13d57ce078c6e2be7b1ac211fdf76b0dad8483af8827a61c1b92a0a06290b014",
         "relation": "differs"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/biome.json",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
+      "classification": "afd-authored",
+      "reason": "Extends the upstream root Biome configuration (Biome 2 since #599) from foundations/violet; $schema names the installed package's configuration_schema.json so a Biome bump does not stale it (#1948)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
       }
     },
     {
@@ -1927,32 +1940,6 @@
       }
     },
     {
-      "path": "integrations/violet-afd/README.md",
-      "upstream_path": "packages/core/README.md",
-      "upstream_sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
-      "current_import_sha256": "c62080c3ed7aad8eb797a858e4311d02200e5c31bcad1f8180bbbfc5becc44c3",
-      "classification": "adapted",
-      "reason": "The pre-split core README with the integration package name, install and transition notes; the AFD core range it names is the manifest's ^2.2.0; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; Names export.tree, interface.check, the value checks and the context clock (lushly-dev/afd#1322 to #1328); Document unsafe token id refusal (#1957) and atomic sequence allocation (#1958); afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
-      "candidate": {
-        "path": "packages/afd/README.md",
-        "sha256": "48e4e6302bb908a734b4844c2221a4ec334ebb6d0c32811aa148f656859ffd6a",
-        "relation": "differs"
-      }
-    },
-    {
-      "path": "integrations/violet-afd/biome.json",
-      "upstream_path": null,
-      "upstream_sha256": null,
-      "current_import_sha256": "01253f481c8f4583bf147388be79a16af90dd15f52a114f61517bd24eca81689",
-      "classification": "afd-authored",
-      "reason": "Extends the upstream root Biome configuration (Biome 2 since #599) from foundations/violet; $schema names the installed package's configuration_schema.json so a Biome bump does not stale it (#1948)",
-      "candidate": {
-        "path": null,
-        "sha256": null,
-        "relation": "absent"
-      }
-    },
-    {
       "path": "integrations/violet-afd/package.json",
       "upstream_path": null,
       "upstream_sha256": null,
@@ -1963,6 +1950,19 @@
       "candidate": {
         "path": "packages/afd/package.json",
         "sha256": "0007e820a3b32fb06d1ea01ae27cfff2ff4e539580b7f6fac5b9e46096b42a91",
+        "relation": "differs"
+      }
+    },
+    {
+      "path": "integrations/violet-afd/README.md",
+      "upstream_path": "packages/core/README.md",
+      "upstream_sha256": "df71c1ac465fd2dfa21b3afb536f8af6b31b58688498df9fb8a54868404fb5a1",
+      "current_import_sha256": "c62080c3ed7aad8eb797a858e4311d02200e5c31bcad1f8180bbbfc5becc44c3",
+      "classification": "adapted",
+      "reason": "The pre-split core README with the integration package name, install and transition notes; the AFD core range it names is the manifest's ^2.2.0; 2026-11-14 feature closeout: links follow the platform monorepo plan to complete/; Review of #1196 (#1192): install with @preview, since latest stays on the placeholder once the maintainer's retag is done; Names export.tree, interface.check, the value checks and the context clock (lushly-dev/afd#1322 to #1328); Document unsafe token id refusal (#1957) and atomic sequence allocation (#1958); afd-core range ^2.2.0 || ^3.0.0 (workspace:^2.2.0 || ^3.0.0 in the manifest), so the afd 3.0.0 version step keeps the lockfile current and 2.x consumers still share one afd-core (#2885); zod is a peer of violet-core and violet-afd (kept as a devDependency), which the application supplies, and violet-cli depends on it as violet-server does; the install lines and the consumer check name it (#2628)",
+      "candidate": {
+        "path": "packages/afd/README.md",
+        "sha256": "48e4e6302bb908a734b4844c2221a4ec334ebb6d0c32811aa148f656859ffd6a",
         "relation": "differs"
       }
     },
@@ -2152,9 +2152,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/compare.ts",
       "upstream_path": "packages/core/src/commands/analyze/compare.ts",
       "upstream_sha256": "ad8581a37bee80c7e90040021fa5aefac2ba86c4734650b5ccb61d43b6ea137b",
-      "current_import_sha256": "987971a69a444c40822830e3dd50f69d947f595800161995048cfe55a1cb22fe",
+      "current_import_sha256": "bfb55b4a095d8fd66a1ab241e882148cd60282f14891729e1befcf83439c8d4c",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #500: compare.nodes deprecated in favour of tokens.compare",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; #500: compare.nodes deprecated in favour of tokens.compare; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/compare.ts",
         "sha256": "ad8581a37bee80c7e90040021fa5aefac2ba86c4734650b5ccb61d43b6ea137b",
@@ -2165,9 +2165,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/compliance.ts",
       "upstream_path": "packages/core/src/commands/analyze/compliance.ts",
       "upstream_sha256": "99929aa7a22b4c86fce02a826eb5b8516586c6808b6018dfaaa45a7b33ff37e7",
-      "current_import_sha256": "99929aa7a22b4c86fce02a826eb5b8516586c6808b6018dfaaa45a7b33ff37e7",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "fd1a0f4c7549f8edd1248223b0a1f83ce893941534771f62ad712d7958b2314b",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/compliance.ts",
         "sha256": "99929aa7a22b4c86fce02a826eb5b8516586c6808b6018dfaaa45a7b33ff37e7",
@@ -2178,9 +2178,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/deviations.ts",
       "upstream_path": "packages/core/src/commands/analyze/deviations.ts",
       "upstream_sha256": "cd3d662dffd3241204bb0f055ca37368ebc3db95e4c59ca53d88c12141d9abb4",
-      "current_import_sha256": "51f49a8d950831eb1cc20d1a9fb0f483c838351bb060206253283d97d17bb50e",
+      "current_import_sha256": "f622c6fa49f9cf87d1e20a2fbbcf737952e21a6db5967c3d873d90db69c97f16",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/deviations.ts",
         "sha256": "cd3d662dffd3241204bb0f055ca37368ebc3db95e4c59ca53d88c12141d9abb4",
@@ -2204,9 +2204,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/health.ts",
       "upstream_path": "packages/core/src/commands/analyze/health.ts",
       "upstream_sha256": "ebedb59b985b1dc5fbeb61c72d18934694c7701d69e691c0b9b37daa8e113417",
-      "current_import_sha256": "a5770facf654eb9481f8f2d3e52f744829b9902ab4ec0903290da124479b7d83",
+      "current_import_sha256": "64d8312c18a6b8fd93a74afb8610c8e77af9bfb9bdf8079ff654464cb4572fde",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/health.ts",
         "sha256": "6fbeedb7e3d1006d2ec3c8c349de780fc3084035e2ee8eaa8d05b55ceb2dc624",
@@ -2243,9 +2243,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/interface.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "1badceeb80b0f22a770fcfc217c47e21384dc8ea10ca20dae8e86cd4261fe315",
+      "current_import_sha256": "5fe114edb7a63e335b1a75f5a145575bf7da946c7201ab816127cf311d4a9851",
       "classification": "afd-authored",
-      "reason": "interface.check (lushly-dev/afd#1323); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties",
+      "reason": "interface.check (lushly-dev/afd#1323); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; The violet- prefix (lushly-dev/afd#1786 phase 4): one custom property naming rule, tokenCustomProperty and VIOLET_CSS_PREFIX in violet-runtime's import-free ./property subpath, shared by the runtime, violet-core's CSS exporter (which now depends on the runtime), Loam's theme and violet-elements (copied at theme:build under Loam D50); violet-afd's interface.check accepts the interface's cssPrefix, its specimen map is checked against interface version 4 and a test holds violet-core's export under the cssPrefix to the interface's properties; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2269,9 +2269,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/snapshot.ts",
       "upstream_path": "packages/core/src/commands/analyze/snapshot.ts",
       "upstream_sha256": "89e7b4bf95d1255175ff5cb2a38d6927d2c4aa9a2457f78235fd50af5d864533",
-      "current_import_sha256": "7150d74216ebf639438ff2514aafcb3832987e7921f57c0d6ec7f77b1f9b7069",
+      "current_import_sha256": "0d22aeb623a5fc761a2169fd69d681b256ffbf2097392fb210246becd4ef8088",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Context clock and ids (lushly-dev/afd#1324); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Context clock and ids (lushly-dev/afd#1324); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2295,9 +2295,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/trends.ts",
       "upstream_path": "packages/core/src/commands/analyze/trends.ts",
       "upstream_sha256": "0b251f2df00141d72681fdc872fb045b604c08d8a684812ba6a42a33314a2dfd",
-      "current_import_sha256": "0ae97bdc9d85ba4464ec27aff852924f341caa3db921aec7dc45a7f9303f4b39",
+      "current_import_sha256": "26022e70a2e7abfac46ca73e6d4ef721846e8ef761ea00d059f71911d1b15894",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/trends.ts",
         "sha256": "a6b76d1abec853a4f6e26fc29cd8a67fea66a1cd270d96269c2259f787e08dd7",
@@ -2321,9 +2321,9 @@
       "path": "integrations/violet-afd/src/commands/analyze/violations.ts",
       "upstream_path": "packages/core/src/commands/analyze/violations.ts",
       "upstream_sha256": "c0b2182f3be85a47dcb9d787ffdee19d0ade28c94f0fdba6525a83c89b0cdf9c",
-      "current_import_sha256": "5b260c1e58d021ece092a7fce1638158b0bc199e16f146d915ec5ee4d5289b2f",
+      "current_import_sha256": "50cebbe7fbe256fd28b79cd046fb56e7f490fb4af4daef8cec77ba8c4fb3c3af",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/analyze/violations.ts",
         "sha256": "c0b2182f3be85a47dcb9d787ffdee19d0ade28c94f0fdba6525a83c89b0cdf9c",
@@ -2347,9 +2347,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/check.ts",
       "upstream_path": "packages/core/src/commands/apikeys/check.ts",
       "upstream_sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
-      "current_import_sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "fc57557b88becceff9af6a6b704e5a613611f11e12dbe3121814302ac14f7424",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/check.ts",
         "sha256": "464c76bfbe458fb38f016380028241f6ed45756fc7c3b6221caee36ee5741e76",
@@ -2360,9 +2360,9 @@
       "path": "integrations/violet-afd/src/commands/apikeys/create.ts",
       "upstream_path": "packages/core/src/commands/apikeys/create.ts",
       "upstream_sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
-      "current_import_sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "26f49362a1e3a14745c5811d1e9b0d5cd0cdf803b561f7527bce81d1e9677389",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/apikeys/create.ts",
         "sha256": "cd05ab65fc29730cf592afd9f42beffa029ba0cf365f263511218a424f9e67a4",
@@ -2425,9 +2425,9 @@
       "path": "integrations/violet-afd/src/commands/audit/list.ts",
       "upstream_path": "packages/core/src/commands/audit/list.ts",
       "upstream_sha256": "60915fa46d50fbc49a4dd89ce2ccec147fb587bc8f6825c095142765ffed7de1",
-      "current_import_sha256": "80b268a125614ec0c3d34122720423cbb1e9601148d0d6f025d7e2b82734306c",
+      "current_import_sha256": "01607a4be3cbe57e0387eca4326fa57b745c246551dd432ccd340e36d3a63b71",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/audit/list.ts",
         "sha256": "60915fa46d50fbc49a4dd89ce2ccec147fb587bc8f6825c095142765ffed7de1",
@@ -2451,9 +2451,9 @@
       "path": "integrations/violet-afd/src/commands/changes/impact.ts",
       "upstream_path": "packages/core/src/commands/changes/impact.ts",
       "upstream_sha256": "35c265958572877caf93b3ef8e4a44a90d5757da7858983ae7f784fd581104cc",
-      "current_import_sha256": "a10f9e93202b3d2a764e8d93b70ad604e1d318bcae22882c6981148acc990a64",
+      "current_import_sha256": "bc66f6809d88715d28f3db1046931390ad497f6bf6484eadbeff2c4daeae847e",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/changes/impact.ts",
         "sha256": "35c265958572877caf93b3ef8e4a44a90d5757da7858983ae7f784fd581104cc",
@@ -2542,9 +2542,9 @@
       "path": "integrations/violet-afd/src/commands/constraints/list.ts",
       "upstream_path": "packages/core/src/commands/constraints/list.ts",
       "upstream_sha256": "3a9e83b1dd3447cdde817819922d99d4cfd6c69f175f0300a62bfa45100c4576",
-      "current_import_sha256": "70d8db92c67b5946ce85673727c89fb86d2f404ee9004ed1465b52f8a31d00b0",
+      "current_import_sha256": "d8deacf8ecd0cc4da3f9e87b5a6cc4cf0f2786b405dbbf769a3ab66ec9f07bbc",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/constraints/list.ts",
         "sha256": "3a9e83b1dd3447cdde817819922d99d4cfd6c69f175f0300a62bfa45100c4576",
@@ -2568,9 +2568,9 @@
       "path": "integrations/violet-afd/src/commands/constraints/set.ts",
       "upstream_path": "packages/core/src/commands/constraints/set.ts",
       "upstream_sha256": "1bd7744a07927b154ec3797101ca37a391620c71df2b19cc7f4959f69f0e02b9",
-      "current_import_sha256": "54f8ea987c67de5bb56d2d550e3bba8f23747898eefeb0bee7e01503b4b54141",
+      "current_import_sha256": "85d4766dedbd145514f2a90a908f455c2782bf8c246b048677e8e384b5debb6e",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Refuses disabledReason on an enabled rule (lushly-dev/afd#1327); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Record constraint_set audit events using context now()/random() (#2329) and export shared constraint semantic validation for export.tree/import.tree (#2330); Scales Phase 3 (#2198): optional warnUneven ramp progression check (ramp:uneven), constraints.set maxRatioSpread > 1 validation, deterministic validateConstraints ordering, and scenario 08",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Refuses disabledReason on an enabled rule (lushly-dev/afd#1327); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Record constraint_set audit events using context now()/random() (#2329) and export shared constraint semantic validation for export.tree/import.tree (#2330); Scales Phase 3 (#2198): optional warnUneven ramp progression check (ramp:uneven), constraints.set maxRatioSpread > 1 validation, deterministic validateConstraints ordering, and scenario 08; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/constraints/set.ts",
         "sha256": "1bd7744a07927b154ec3797101ca37a391620c71df2b19cc7f4959f69f0e02b9",
@@ -2581,9 +2581,9 @@
       "path": "integrations/violet-afd/src/commands/constraints/validate.ts",
       "upstream_path": "packages/core/src/commands/constraints/validate.ts",
       "upstream_sha256": "f4dc0cbcd93231ac817638b35d4050fcf1379bd6e43ab0729d7d01f4e527768f",
-      "current_import_sha256": "befb7d9bdb06b3b41ffb6d9ec5366b0442baa2886863cdc82c311114fa5e4839",
+      "current_import_sha256": "722a877634ea58770a8baada826d19e93983c761b9aed01c2b23aa36bd3be7e2",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Lists disabled rules with their reasons (lushly-dev/afd#1327); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Lists disabled rules with their reasons (lushly-dev/afd#1327); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/constraints/validate.ts",
         "sha256": "f4dc0cbcd93231ac817638b35d4050fcf1379bd6e43ab0729d7d01f4e527768f",
@@ -2633,9 +2633,9 @@
       "path": "integrations/violet-afd/src/commands/docs/generator.ts",
       "upstream_path": "packages/core/src/commands/docs/generator.ts",
       "upstream_sha256": "16cd030ccee3413d476ffc6209a4c35ab188a1810066ecb26cbd95d8c92d4700",
-      "current_import_sha256": "c04cabe1adfd338d53b169bd8078754dc2f3a7e5d3602598e8628916c5322a39",
+      "current_import_sha256": "d95ece75387376e34fd5cafbf7fcbdb09fcbcee44c6d9d23c128803f20561ae2",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Zod 4 (#599): z.record takes a key schema",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Zod 4 (#599): z.record takes a key schema; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/docs/generator.ts",
         "sha256": "9bf219cf3c2c295c0d09e42c812ad36868ee0d5d2afe14e920344f033aef21d6",
@@ -2685,9 +2685,9 @@
       "path": "integrations/violet-afd/src/commands/export/export.ts",
       "upstream_path": "packages/core/src/commands/export/export.ts",
       "upstream_sha256": "76f5ed7ec593ddd38e36b1cfd72d742be67aefde1fd271fd109f777fc359b1d6",
-      "current_import_sha256": "267594691f4fd0f68da2333d999cc9b799b320922c793e9c2eb2c8c61d236ba7",
+      "current_import_sha256": "faac2054376e7194737a869177635e190709ce5642f539b690170c27274029d2",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses CSS and SCSS exports of unsafe values (lushly-dev/afd#1325); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses CSS and SCSS exports of unsafe values (lushly-dev/afd#1325); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/export/export.ts",
         "sha256": "6f0e58c1ad155f302effb3bc3954403646f8fe75a27dc6b9a9b9e398f0f1bcf5",
@@ -2724,9 +2724,9 @@
       "path": "integrations/violet-afd/src/commands/export/tree.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "cdfaf834fa8543c6e34d56df1e9377a68903efdf048e30784f9dbe25b9d91735",
+      "current_import_sha256": "ca83b2ab4b21ce4611e54f51bd43a38b36c8ee322e1f438571cc0b1f681ef441",
       "classification": "afd-authored",
-      "reason": "export.tree, the inverse of import.tree (lushly-dev/afd#1322); Refuse legacy unsafe token ids so exported files stay valid for import.tree (#1957); Write non-derivable token categories in $extensions[\"dev.lushly.violet\"].category instead of dropping them (#1974); Serialize, validate, and canonically sort node constraints under $extensions[\"dev.lushly.violet\"].constraints with dropped: [] (#2330)",
+      "reason": "export.tree, the inverse of import.tree (lushly-dev/afd#1322); Refuse legacy unsafe token ids so exported files stay valid for import.tree (#1957); Write non-derivable token categories in $extensions[\"dev.lushly.violet\"].category instead of dropping them (#1974); Serialize, validate, and canonically sort node constraints under $extensions[\"dev.lushly.violet\"].constraints with dropped: [] (#2330); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -2776,9 +2776,9 @@
       "path": "integrations/violet-afd/src/commands/import/json.ts",
       "upstream_path": "packages/core/src/commands/import/json.ts",
       "upstream_sha256": "089458b3352492e997cebeeba00593c97838d3e774e8e7da6564eed7b0b3afaf",
-      "current_import_sha256": "ec5870e58da9cef28aafb68b93c92a6604a1df33b790d5d559a93fce731db2bb",
+      "current_import_sha256": "05c7cc0860b09454ef819dd0968c5642b005558c40770d24c2c6fe31f6ab418e",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses unsafe values before writing (lushly-dev/afd#1325); takes its clock from the context (lushly-dev/afd#1324); Refuse files with unsafe token ids before writing (#1957) and use db.appendOperation (#1958); Refuse files with unsafe token ids before writing (#1957), use db.appendOperation and fail closed if adapter lacks it (#1958); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Broaden duplicate token ID suggestion to cover nested/dotted-sibling collisions as well as tiers (#2698)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses unsafe values before writing (lushly-dev/afd#1325); takes its clock from the context (lushly-dev/afd#1324); Refuse files with unsafe token ids before writing (#1957) and use db.appendOperation (#1958); Refuse files with unsafe token ids before writing (#1957), use db.appendOperation and fail closed if adapter lacks it (#1958); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Broaden duplicate token ID suggestion to cover nested/dotted-sibling collisions as well as tiers (#2698); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/import/json.ts",
         "sha256": "089458b3352492e997cebeeba00593c97838d3e774e8e7da6564eed7b0b3afaf",
@@ -2802,9 +2802,9 @@
       "path": "integrations/violet-afd/src/commands/import/tree.ts",
       "upstream_path": "packages/core/src/commands/import/tree.ts",
       "upstream_sha256": "0f84c11edbe9efbb865bfeb8682a96ee542a6345befcdae223c9841916933d0e",
-      "current_import_sha256": "c4edd37ee067d249060b47aa2dcc4225916634a7378aa2b97c30126bed7b7e66",
+      "current_import_sha256": "d3f8b073e854070aee99c942d36ce03965bb32978707a125041d13240f432a91",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Checks the whole plan (no existing node, every value) before creating a node (lushly-dev/afd#1325); reads includePolicy (lushly-dev/afd#1322); Refuse untrusted files with unsafe token ids before creating nodes (#1957); Re-export VIOLET_EXTENSION_KEY from flatten.ts for shared token/node extension metadata (#1974); Validate and restore $extensions[\"dev.lushly.violet\"].constraints onto imported nodes, failing closed with VALIDATION_ERROR before writes (#2330); #2198: accept strict RampWarnUnevenSchema on ramp constraints in DTCG import; Check duplicate token IDs in refuseBeforeWriting so import.tree fails closed before creating any node (#2698)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Checks the whole plan (no existing node, every value) before creating a node (lushly-dev/afd#1325); reads includePolicy (lushly-dev/afd#1322); Refuse untrusted files with unsafe token ids before creating nodes (#1957); Re-export VIOLET_EXTENSION_KEY from flatten.ts for shared token/node extension metadata (#1974); Validate and restore $extensions[\"dev.lushly.violet\"].constraints onto imported nodes, failing closed with VALIDATION_ERROR before writes (#2330); #2198: accept strict RampWarnUnevenSchema on ramp constraints in DTCG import; Check duplicate token IDs in refuseBeforeWriting so import.tree fails closed before creating any node (#2698); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/import/tree.ts",
         "sha256": "0f84c11edbe9efbb865bfeb8682a96ee542a6345befcdae223c9841916933d0e",
@@ -2815,9 +2815,9 @@
       "path": "integrations/violet-afd/src/commands/import/validate.ts",
       "upstream_path": "packages/core/src/commands/import/validate.ts",
       "upstream_sha256": "4da9999ab483a0a6bcca85500f1df72e2b7a55eebdb56f468a0398ecfbe22387",
-      "current_import_sha256": "a4ef971f2c7421b30433e6e26f4c9400ea832f72b57befa010c2ef81fe5e0edd",
+      "current_import_sha256": "a9b1079130f4a93f83a43e8af83fab935af4522bba5be3000c81e2286293484b",
       "classification": "adapted",
-      "reason": "Upstream bytes at a new path; Report unsafe token ids via validateTokenId (#1957)",
+      "reason": "Upstream bytes at a new path; Report unsafe token ids via validateTokenId (#1957); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/import/validate.ts",
         "sha256": "4da9999ab483a0a6bcca85500f1df72e2b7a55eebdb56f468a0398ecfbe22387",
@@ -2880,9 +2880,9 @@
       "path": "integrations/violet-afd/src/commands/node/create.ts",
       "upstream_path": "packages/core/src/commands/node/create.ts",
       "upstream_sha256": "e96e1c72b6c0253354bd886c81b2938bddb209f85295fbd45ca251114f4cd2a1",
-      "current_import_sha256": "245bc0c5f4f8b8d1c061af77d6bcd50ee88061e9540bd59f9ee2dc4e849095c5",
+      "current_import_sha256": "ab37bfd29a0e0faac3a429025f06da89747b9795b31084519bac54d957ce3c9c",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/node/create.ts",
         "sha256": "e83493ef38d11731ad2ec5f172f9b570a24dfdb5ac85cbe8316a073737f8f23f",
@@ -2906,9 +2906,9 @@
       "path": "integrations/violet-afd/src/commands/node/delete.ts",
       "upstream_path": "packages/core/src/commands/node/delete.ts",
       "upstream_sha256": "da496f5319ba4ef55a22c388d3fa672ff1006c12408f94863be2a25cf9fbb0ba",
-      "current_import_sha256": "bc88565822d69f4738c8fea0e4d4e77b9aa9d0c44b893b7e2774b34bc7af0715",
+      "current_import_sha256": "94e210ba59a4d24d73ab5644951eb4830aa963c12013494e33226114d57fe834",
       "classification": "adapted",
-      "reason": "Context clock and ids (lushly-dev/afd#1324)",
+      "reason": "Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/node/delete.ts",
         "sha256": "da496f5319ba4ef55a22c388d3fa672ff1006c12408f94863be2a25cf9fbb0ba",
@@ -2958,9 +2958,9 @@
       "path": "integrations/violet-afd/src/commands/node/get.ts",
       "upstream_path": "packages/core/src/commands/node/get.ts",
       "upstream_sha256": "ef63268be792a00f1e1fd79ac35441aca7d8c67b2f4bd71d83e9da0930d54d81",
-      "current_import_sha256": "3c325d84fa80e3267bec8ba4e61fd113f7026590bc5201fdba965e28f03b6d15",
+      "current_import_sha256": "ef39e4f00bab459ce868e83195224e7f12bf3a4d22127045d032e62cb5945ec0",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/node/get.ts",
         "sha256": "59366479b89297d673cf3e6c2e7d117f6442f8d2b506c1eaeb2178fbcb608c27",
@@ -2984,9 +2984,9 @@
       "path": "integrations/violet-afd/src/commands/node/graph.ts",
       "upstream_path": "packages/core/src/commands/node/graph.ts",
       "upstream_sha256": "c93a9924d2aad8a809693ba987e73890f2ca46b8ea8847d518adec5181aff188",
-      "current_import_sha256": "0ab8a8f55968fe40c36c2891a05d107c76fdd3c11e919fa8e91e6298d2e1659f",
+      "current_import_sha256": "18530304a77c079b14e28f2381f429e5154ca5bf5c9ce14c9071dc8845c6d096",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/node/graph.ts",
         "sha256": "f9d7116e35245f30a1686de398c21804b0433237f9eac5e65f15e2ed974ea722",
@@ -3023,9 +3023,9 @@
       "path": "integrations/violet-afd/src/commands/node/list.ts",
       "upstream_path": "packages/core/src/commands/node/list.ts",
       "upstream_sha256": "4dffa875b2741ccde250e2754564ff89ca0ed8b3699d6b3ce95caa23dc6ce5e5",
-      "current_import_sha256": "b50b0b083e4cbd22f27927b6403148d7d52ddc2c17bb2fe380f8fc15cb477dc6",
+      "current_import_sha256": "ae02a1f665e267e495bf4990cd70dd448f64c31d5b099328172af61ea1f61bee",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/node/list.ts",
         "sha256": "4dffa875b2741ccde250e2754564ff89ca0ed8b3699d6b3ce95caa23dc6ce5e5",
@@ -3075,9 +3075,9 @@
       "path": "integrations/violet-afd/src/commands/node/update.ts",
       "upstream_path": "packages/core/src/commands/node/update.ts",
       "upstream_sha256": "762cd8c69d261bf11cfd3b89e9c0bebc143fec989c85ac7fbed52ab90256a7f9",
-      "current_import_sha256": "c59d1e50e756bfa41bbc590c1d384b312f5bf8eb91ff6e90232e7a3f4df76ed3",
+      "current_import_sha256": "698d7817d94c9927da259a7adf8d936d7dd03b4477b6b43b9383665cf65f4a76",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/node/update.ts",
         "sha256": "b6b9a4f76d53f84008dd4e96bbc39e0ff7cf1c7038ef912a865c6822ad357185",
@@ -3085,12 +3085,25 @@
       }
     },
     {
+      "path": "integrations/violet-afd/src/commands/registry.test.ts",
+      "upstream_path": null,
+      "upstream_sha256": null,
+      "current_import_sha256": "795c2eafbbbf172f6387e79dc877fb1ea5a13e70bf418cac23e8d17f53bd88a6",
+      "classification": "afd-authored",
+      "reason": "Verify every registered violet-afd command declares explicit boolean mutation metadata (#2699)",
+      "candidate": {
+        "path": null,
+        "sha256": null,
+        "relation": "absent"
+      }
+    },
+    {
       "path": "integrations/violet-afd/src/commands/registry.ts",
       "upstream_path": "packages/core/src/commands/registry.ts",
       "upstream_sha256": "39d6acf9680984dc7edcaad0749bf58a064a78af034c1dcf8f541a97e7ae72aa",
-      "current_import_sha256": "b741c35c8d3d26874f40e84bc099178d51b2a5025f18a1c1c267d48fb49f539a",
+      "current_import_sha256": "d5ff1457db530a860e78d1d2ea0f8988c6d71d11566015253f9419400ddcfe26",
       "classification": "adapted",
-      "reason": "The Database interface moved to the native core and is re-exported; the cache type comes from core; native imports through public entry points; Zod 4 (#599): the output schema type is ZodType<Output, Input>, Zod 4's generic shape; #500: compare.nodes deprecated in favour of tokens.compare; The command context carries optional now() and random() (lushly-dev/afd#1324)",
+      "reason": "The Database interface moved to the native core and is re-exported; the cache type comes from core; native imports through public entry points; Zod 4 (#599): the output schema type is ZodType<Output, Input>, Zod 4's generic shape; #500: compare.nodes deprecated in favour of tokens.compare; The command context carries optional now() and random() (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/registry.ts",
         "sha256": "513f5ab4619b900019ba0e8606fe23aef49a0d1660099b5309adc804d18b23e2",
@@ -3101,9 +3114,9 @@
       "path": "integrations/violet-afd/src/commands/specimen/get.ts",
       "upstream_path": "packages/core/src/commands/specimen/get.ts",
       "upstream_sha256": "f6e70c7c9dcfa3f01c85458b8d99e92494422051dd07fba687aff81c7a74f6fc",
-      "current_import_sha256": "e2a7ea71f3ea81f116a5266b31d0cb340b66ad69ac648e67427877318090dd5d",
+      "current_import_sha256": "8744a33d5123ad021f1f53e5e009fe9dbaa7fddf79d8025b934e554b2a75e05b",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Reports each component's own roles and required role (#498); Specimens take their component model from the components’ token interface (#1786): roles the map leaves out draw from the interface id instead of <component>.<role>; source map, interface or unmapped, nullable tokenId, interfaceTokenId, element and interface in the result",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Reports each component's own roles and required role (#498); Specimens take their component model from the components’ token interface (#1786): roles the map leaves out draw from the interface id instead of <component>.<role>; source map, interface or unmapped, nullable tokenId, interfaceTokenId, element and interface in the result; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -3153,9 +3166,9 @@
       "path": "integrations/violet-afd/src/commands/specimen/set.ts",
       "upstream_path": "packages/core/src/commands/specimen/set.ts",
       "upstream_sha256": "458f843a0d17e957dd3725c1108c3c262992e4e4155c1c74302f07e954e465ba",
-      "current_import_sha256": "8386494ae6464dad4e86efb52ba7d9cefbb7414065799b5f5646b7cd94d5e3b0",
+      "current_import_sha256": "2c20fd29ddac4d21b1e1ce11f8339d1906feca48a0b68a4060ff7461d18ef0a7",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Checks roles per component, suggesting the component's roles; a focus ring example (#498); Context clock and ids (lushly-dev/afd#1324); Specimens take their component model from the components’ token interface (#1786): components and roles checked against SPECIMEN_INTERFACE_MAP; the interface replaces the naming convention in the reasoning and examples",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Checks roles per component, suggesting the component's roles; a focus ring example (#498); Context clock and ids (lushly-dev/afd#1324); Specimens take their component model from the components’ token interface (#1786): components and roles checked against SPECIMEN_INTERFACE_MAP; the interface replaces the naming convention in the reasoning and examples; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -3205,9 +3218,9 @@
       "path": "integrations/violet-afd/src/commands/system/doctor.ts",
       "upstream_path": "packages/core/src/commands/system/doctor.ts",
       "upstream_sha256": "1f6b04a85f5e4cb5ebae1b658a9d55c70a2d6c2f7ef5d3684785425c950c5a5b",
-      "current_import_sha256": "3dcad6da33cd46e067e2feafea7ff7e29ef82ad289e9614ec4bab0b420071b18",
+      "current_import_sha256": "a4f44f70e817a646e6443626731ed29f05cb163248abe3733398d0eb43720ebf",
       "classification": "adapted",
-      "reason": "Moved from core; packageVersion reads the package manifest (src/version.ts) instead of the hard-coded upstream 0.1.0; Check Database.appendOperation in write capability check (#1958)",
+      "reason": "Moved from core; packageVersion reads the package manifest (src/version.ts) instead of the hard-coded upstream 0.1.0; Check Database.appendOperation in write capability check (#1958); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/system/doctor.ts",
         "sha256": "1f6b04a85f5e4cb5ebae1b658a9d55c70a2d6c2f7ef5d3684785425c950c5a5b",
@@ -3244,9 +3257,9 @@
       "path": "integrations/violet-afd/src/commands/system/validate.ts",
       "upstream_path": "packages/core/src/commands/system/validate.ts",
       "upstream_sha256": "5e6e8efd6000ee5375ed8aad109fe68c2493787bff3437ae925e1708d403fc01",
-      "current_import_sha256": "5e6e8efd6000ee5375ed8aad109fe68c2493787bff3437ae925e1708d403fc01",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "861bf28eb8df9e8421f098368dc1351970210546b72a3174c64520d94a1e4ff3",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/system/validate.ts",
         "sha256": "5e6e8efd6000ee5375ed8aad109fe68c2493787bff3437ae925e1708d403fc01",
@@ -3270,9 +3283,9 @@
       "path": "integrations/violet-afd/src/commands/token/add.ts",
       "upstream_path": "packages/core/src/commands/token/add.ts",
       "upstream_sha256": "0492ccc0647fce32817b30e33f30905e6ff4f8c3d61da3d2aca4b26c9fde9ef5",
-      "current_import_sha256": "2ce5a4bd754d9110748cf816425ba9951d3c80462b3a948eca0d0e480b224bbc",
+      "current_import_sha256": "294681fc8bf553d541e39b52c4725eb654aa9a6b8545ee05d110c2624e8fb5d1",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses unsafe values (lushly-dev/afd#1325); context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use tokenIdSuggestion (#1957) and db.appendOperation (#1958)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses unsafe values (lushly-dev/afd#1325); context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use tokenIdSuggestion (#1957) and db.appendOperation (#1958); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/add.ts",
         "sha256": "0492ccc0647fce32817b30e33f30905e6ff4f8c3d61da3d2aca4b26c9fde9ef5",
@@ -3296,9 +3309,9 @@
       "path": "integrations/violet-afd/src/commands/token/catalog.ts",
       "upstream_path": "packages/core/src/commands/token/catalog.ts",
       "upstream_sha256": "e588f30fb968989fcd2d71eaae02a65079deacf76eb8aee163ca0f105a004eb7",
-      "current_import_sha256": "1d4b3a4a260b51f5365d810740b129ad240b7635273b8faa7faec90f80d8da2c",
+      "current_import_sha256": "83575b1fce30e8cc3d5c3521828eb1dc2ec858e5e131ef2e2dbf3838a79d0cdc",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/catalog.ts",
         "sha256": "e588f30fb968989fcd2d71eaae02a65079deacf76eb8aee163ca0f105a004eb7",
@@ -3322,9 +3335,9 @@
       "path": "integrations/violet-afd/src/commands/token/compare.ts",
       "upstream_path": "packages/core/src/commands/token/compare.ts",
       "upstream_sha256": "68d848dc97b4d5325da0fae80129a11c2a56d6a02038715e34f911d1dc73ca2b",
-      "current_import_sha256": "db65877850f3cc64ca1033b6e6e6f1acd25b16692412648e502c1c7ba464db6f",
+      "current_import_sha256": "40bf1f73432880c796c54469dd6a443abb52169f7d64597b36b9d85a4f7f562b",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/compare.ts",
         "sha256": "68d848dc97b4d5325da0fae80129a11c2a56d6a02038715e34f911d1dc73ca2b",
@@ -3361,9 +3374,9 @@
       "path": "integrations/violet-afd/src/commands/token/copy.ts",
       "upstream_path": "packages/core/src/commands/token/copy.ts",
       "upstream_sha256": "d6ae9a65636c805901d27bbc3a7cb2410ff2084e0c0a1183a397a964b02f1505",
-      "current_import_sha256": "74048d276e0991e3dd162ec0342ac23b9d69583ccbcf3ba775e7ee0a7c381991",
+      "current_import_sha256": "28fbb8a61b2b0acb375d28861b421fb1eca74e91336539fd416448d253678623",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use tokenIdSuggestion (#1957) and db.appendOperation (#1958); Use tokenIdSuggestion and reject explicit empty asTokenId (#1957); use db.appendOperation (#1958)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use tokenIdSuggestion (#1957) and db.appendOperation (#1958); Use tokenIdSuggestion and reject explicit empty asTokenId (#1957); use db.appendOperation (#1958); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/copy.ts",
         "sha256": "d6ae9a65636c805901d27bbc3a7cb2410ff2084e0c0a1183a397a964b02f1505",
@@ -3413,9 +3426,9 @@
       "path": "integrations/violet-afd/src/commands/token/lineage.ts",
       "upstream_path": "packages/core/src/commands/token/lineage.ts",
       "upstream_sha256": "583a95d113ac3c919168c319860aeda56f82d51f78059c59134e474a699e1515",
-      "current_import_sha256": "0cf207e46e815a4096b4f55d2139c2786b9c6e74bd1e1119a21172e1c5dd78be",
+      "current_import_sha256": "3eedd0fe29821e2bf02997e343f7af8c72a56eda00e58d73fb79f80d67cef1ec",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/lineage.ts",
         "sha256": "583a95d113ac3c919168c319860aeda56f82d51f78059c59134e474a699e1515",
@@ -3439,9 +3452,9 @@
       "path": "integrations/violet-afd/src/commands/token/matrix.ts",
       "upstream_path": "packages/core/src/commands/token/matrix.ts",
       "upstream_sha256": "0fa5ac08bbd145fa80fe9f0da244a28a72124612f7f4ef34593a6488db297979",
-      "current_import_sha256": "103d47a8d5758d2ec87f365ca982bce44cd92fd449e2feb926114af1592e06ad",
+      "current_import_sha256": "c0de7a403ef3dbae2404a880c8ff29837823c8e474cdf4f618e33b06d26d9fe0",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/matrix.ts",
         "sha256": "4b052c3247943673d84271fcdca5f6a667de326a476f176f18b7aaa54067a159",
@@ -3478,9 +3491,9 @@
       "path": "integrations/violet-afd/src/commands/token/override.ts",
       "upstream_path": "packages/core/src/commands/token/override.ts",
       "upstream_sha256": "72794184fa135e1890417884a0e38eeb3b07f80ed594deca67e02a9e1bf91490",
-      "current_import_sha256": "a3f9f0d837ba90aa62d0bb95ecc8a402d4026d46adb223c46d90dbaa8c2a91b5",
+      "current_import_sha256": "b183e3e8115b204f495ef3da46f3aeed08c0765c25cb784438a604fc3db907ab",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses unsafe values (lushly-dev/afd#1325); context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use tokenIdSuggestion (#1957) and db.appendOperation (#1958)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Refuses unsafe values (lushly-dev/afd#1325); context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use tokenIdSuggestion (#1957) and db.appendOperation (#1958); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/override.ts",
         "sha256": "72794184fa135e1890417884a0e38eeb3b07f80ed594deca67e02a9e1bf91490",
@@ -3530,9 +3543,9 @@
       "path": "integrations/violet-afd/src/commands/token/remove.ts",
       "upstream_path": null,
       "upstream_sha256": null,
-      "current_import_sha256": "6485f99d446cbce37973f29b335aed242d6233a3d507573d48a4f87e10b73c3d",
+      "current_import_sha256": "fb563d68deed2a4b36eaf463de0e7035aa65b67a2117548f3d8fd572eeb6e21d",
       "classification": "afd-authored",
-      "reason": "token.remove, the undo of token.add (lushly-dev/afd#1328)",
+      "reason": "token.remove, the undo of token.add (lushly-dev/afd#1328); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": null,
         "sha256": null,
@@ -3556,9 +3569,9 @@
       "path": "integrations/violet-afd/src/commands/token/reset.ts",
       "upstream_path": "packages/core/src/commands/token/reset.ts",
       "upstream_sha256": "2553a8e6459c300cc0aebf84adae322be352f372e4ec073e120468f285275709",
-      "current_import_sha256": "04e1191a6be9b9037918e43f393cacfa7a684b9bdf4d6ea10d7c6b1276bcbfec",
+      "current_import_sha256": "c433c97d35b84537b66959441a002f91c59a2956aefd7eb6207b7bb139886880",
       "classification": "adapted",
-      "reason": "Context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use db.appendOperation for atomic sequence allocation (#1958)",
+      "reason": "Context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use db.appendOperation for atomic sequence allocation (#1958); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/reset.ts",
         "sha256": "2553a8e6459c300cc0aebf84adae322be352f372e4ec073e120468f285275709",
@@ -3595,9 +3608,9 @@
       "path": "integrations/violet-afd/src/commands/token/resolve.ts",
       "upstream_path": "packages/core/src/commands/token/resolve.ts",
       "upstream_sha256": "6a31c6bbe91dfac887e4f9d331e4855ae103fcab18ecc791e122ffc5a3e3f290",
-      "current_import_sha256": "e0077ec6e79e12b69b2dc7b288277d2aa5f6bf0b0f22c8d2940dd1a322abcacb",
+      "current_import_sha256": "ea9bff94802dd56534e82af8681a87934d37ef4f526b15fcd4b5d79af0b47070",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Biome 2 lint and format (#599): import specifier order, formatter output and fixes for findings new in Biome 2 (Object.hasOwn, non-null assertions after optional chains in tests, optional chain, unused catch binding); Scales Phase 1 (#2195): two-stage ramp constraints, ResolvedToken.reason propagation, core validateConstraints, excludePrefixes, CheckIssue.code snapshot keying, interface.check leaked guard, changes.impact reason support, import reason hygiene, violet-server docs, and Slice 1 scenario adapter/scenarios; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/resolve.ts",
         "sha256": "c031b203ddf7ec51af16aff45219860217d6305c046e0109f96a454fb721726c",
@@ -3621,9 +3634,9 @@
       "path": "integrations/violet-afd/src/commands/token/subtract.ts",
       "upstream_path": "packages/core/src/commands/token/subtract.ts",
       "upstream_sha256": "b1678e075a21bf9c2b784debfa00f4be8d52214f114f56291bb389c855ea6040",
-      "current_import_sha256": "a1318c142cf38a752a00dd0ef91ac3177ddd1f7a34968fe3a8b896339d5e374e",
+      "current_import_sha256": "9e08b273a6bcebba4f59917fc4010dcf894625193d9f311b1af6bd7a1542d125",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use db.appendOperation for atomic sequence allocation (#1958)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); next sequence (lushly-dev/afd#1328); Use db.appendOperation for atomic sequence allocation (#1958); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/token/subtract.ts",
         "sha256": "b1678e075a21bf9c2b784debfa00f4be8d52214f114f56291bb389c855ea6040",
@@ -3686,9 +3699,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/delete.ts",
       "upstream_path": "packages/core/src/commands/webhooks/delete.ts",
       "upstream_sha256": "78b281ecb72ece595d9d36c0b002b8643cec6eda5f134bb523a2c6bce307a1f0",
-      "current_import_sha256": "57b763b9685f061c91669cc18d6394503061c6c32ff7847499c967cebfb2e498",
+      "current_import_sha256": "8921506ba4d4c59681c123ceb4dd0b590d4b2099927e51b48f0da352a386930f",
       "classification": "adapted",
-      "reason": "Context clock and ids (lushly-dev/afd#1324)",
+      "reason": "Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/delete.ts",
         "sha256": "78b281ecb72ece595d9d36c0b002b8643cec6eda5f134bb523a2c6bce307a1f0",
@@ -3712,9 +3725,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/get.ts",
       "upstream_path": "packages/core/src/commands/webhooks/get.ts",
       "upstream_sha256": "7ce4dc383f2e02cb1abd4efc1cc07297c660b98949e59b384c5796b3f4c09fb9",
-      "current_import_sha256": "7ce4dc383f2e02cb1abd4efc1cc07297c660b98949e59b384c5796b3f4c09fb9",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "cb4add0b6c5f85d32ab984d98e0e99ee180e4aa81a9359c224db0653de74c2db",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/get.ts",
         "sha256": "7ce4dc383f2e02cb1abd4efc1cc07297c660b98949e59b384c5796b3f4c09fb9",
@@ -3751,9 +3764,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/list.ts",
       "upstream_path": "packages/core/src/commands/webhooks/list.ts",
       "upstream_sha256": "479bf4980fae2f58ab1ccdef72b9f95e6542ea32c2999c3da4271bb31fddb464",
-      "current_import_sha256": "23b8f57b94737af23fe11461b7995fb1643543ba13875582186605a6b2a43133",
+      "current_import_sha256": "ea2a9b3b34cd7ed509fb9936405fdbf2279f537ab5d05b5ab745914043aabac9",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/list.ts",
         "sha256": "479bf4980fae2f58ab1ccdef72b9f95e6542ea32c2999c3da4271bb31fddb464",
@@ -3777,9 +3790,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/logs.ts",
       "upstream_path": "packages/core/src/commands/webhooks/logs.ts",
       "upstream_sha256": "a5cc302405ac6fe8bb445678de8da5a6194a326e2be2fdd08d1c8cc35046f80d",
-      "current_import_sha256": "a5cc302405ac6fe8bb445678de8da5a6194a326e2be2fdd08d1c8cc35046f80d",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "97aca4896031e26ad22cf2e42cb83ab41330f1cd5a76c3be4a3d25d533b910e5",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/logs.ts",
         "sha256": "a5cc302405ac6fe8bb445678de8da5a6194a326e2be2fdd08d1c8cc35046f80d",
@@ -3816,9 +3829,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/register.ts",
       "upstream_path": "packages/core/src/commands/webhooks/register.ts",
       "upstream_sha256": "6aded80393d23fd5313190f7eb5cc2b77099e33c605df60a3e24d60d0ae85a65",
-      "current_import_sha256": "89d382bddc98c25cc0bc8f3954077452bdeb85e6bd8753dfac0e710d92a67900",
+      "current_import_sha256": "ca84f74256cff67f4bc97ac7a37129013b01c7529411eb9f4f5739998ff005fe",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/register.ts",
         "sha256": "6aded80393d23fd5313190f7eb5cc2b77099e33c605df60a3e24d60d0ae85a65",
@@ -3855,9 +3868,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/test.ts",
       "upstream_path": "packages/core/src/commands/webhooks/test.ts",
       "upstream_sha256": "37e89248c5265c904d7fafbbdc5cd3eabbcc96669bb17cefa464ceb9e4a9fdd8",
-      "current_import_sha256": "37e89248c5265c904d7fafbbdc5cd3eabbcc96669bb17cefa464ceb9e4a9fdd8",
-      "classification": "moved-unchanged",
-      "reason": "Upstream bytes at a new path",
+      "current_import_sha256": "0c8300df7764791ed93b389018f2427c3edb1e835cde9de8dca26d995ad42f77",
+      "classification": "adapted",
+      "reason": "Upstream bytes at a new path; Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/test.ts",
         "sha256": "37e89248c5265c904d7fafbbdc5cd3eabbcc96669bb17cefa464ceb9e4a9fdd8",
@@ -3881,9 +3894,9 @@
       "path": "integrations/violet-afd/src/commands/webhooks/update.ts",
       "upstream_path": "packages/core/src/commands/webhooks/update.ts",
       "upstream_sha256": "6060490e41b7f0837bdf85c47bd153ac24713113b9de821843fda1702ac44eac",
-      "current_import_sha256": "c6861676c339c56731684e190ce98ecc73824b870c3f10c1d2a6f70aa49f3642",
+      "current_import_sha256": "d974ec7aeb9b96da8e1436b52bb9f44c6b1940b91dea0fdd7230ce81a05c29de",
       "classification": "adapted",
-      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324)",
+      "reason": "Relative imports of native modules use @lushly-dev/violet-core public entry points (root, types, engine, css, neon, worker); imports re-sorted by upstream Biome 1.9; Context clock and ids (lushly-dev/afd#1324); Declare explicit boolean mutation metadata on CommandDefinition and every violet-afd command (#2699)",
       "candidate": {
         "path": "packages/afd/src/commands/webhooks/update.ts",
         "sha256": "6060490e41b7f0837bdf85c47bd153ac24713113b9de821843fda1702ac44eac",

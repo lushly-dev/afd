@@ -68,6 +68,7 @@ export const webhooksGetCommand: CommandDefinition<typeof InputSchema, Output> =
 	name: 'webhooks.get',
 	description: 'Get details of a specific webhook by ID',
 	category: 'webhook',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

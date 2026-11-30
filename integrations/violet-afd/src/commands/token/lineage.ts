@@ -52,6 +52,7 @@ export const tokenLineageCommand: CommandDefinition<typeof InputSchema, Output> 
 	name: 'token.lineage',
 	description: "Trace a token's value through the inheritance chain",
 	category: 'token',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

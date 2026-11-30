@@ -60,6 +60,7 @@ export const tokensResolveCommand: CommandDefinition<typeof InputSchema, Output>
 	name: 'tokens.resolve',
 	description: 'Get all resolved tokens for a node with inheritance',
 	category: 'token',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

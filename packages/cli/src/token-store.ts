@@ -9,9 +9,11 @@
  * - POSIX: enforces a private (`0o700`) owner-owned directory on reads and writes, opens
  *   existing files with `O_NOFOLLOW` and checks ownership, regular-file type, and mode
  *   (`mode & 0o077 === 0`) on the opened descriptor before reading.
- * - Windows: applies a restricted DACL (current user SID, SYSTEM, Administrators) to an empty
- *   temporary file *before* writing token bytes, and verifies the effective SDDL DACL before
- *   reading `tokens.json` or `--client-secret-file`.
+ * - Windows: creates the temporary file with a protected owner-only DACL (current user SID,
+ *   SYSTEM, Administrators) at creation via `FileMode.CreateNew` + `FileShare.None` +
+ *   `FileSecurity`, streams token bytes through that same handle and flushes before rename,
+ *   replaces existing DACLs via handle-based `SetSecurityInfo` (no symlink/pathname race),
+ *   and verifies the effective SDDL DACL before reading `tokens.json` or `--client-secret-file`.
  * - Concurrency: serializes store mutations and cross-process token refreshes with an exclusive
  *   lockfile beside `tokens.json`, and supports conditional delete on matching refresh token.
  */
@@ -33,7 +35,7 @@ import {
 	writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { getConfigPath } from './config.js';
 import {
 	canonicalResourceUri,
@@ -135,6 +137,121 @@ function system32Tool(exe: string): string {
 	return root ? join(root, 'System32', exe) : exe;
 }
 
+function windowsPowerShellTool(): string {
+	const root = process.env.SystemRoot;
+	return root
+		? join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+		: 'powershell.exe';
+}
+
+function windowsAclRemediation(path: string, sid: string): string {
+	const sddl = `D:P(A;;FA;;;${sid})(A;;FA;;;SY)(A;;FA;;;BA)`;
+	return `Replace the ACL on "${path}" with a protected owner-only DACL (${sddl}) in a single operation (for example via PowerShell FileSecurity.SetSecurityDescriptorSddlForm + Set-Acl), or remove the file and run "afd auth login" again.`;
+}
+
+const WINDOWS_RESTRICT_BY_HANDLE_CS = `
+using System;
+using System.Runtime.InteropServices;
+
+public static class AfdWinAcl {
+    private const uint READ_CONTROL = 0x00020000;
+    private const uint WRITE_DAC = 0x00040000;
+    private const uint FILE_READ_ATTRIBUTES = 0x0080;
+    private const uint FILE_SHARE_READ = 1;
+    private const uint FILE_SHARE_WRITE = 2;
+    private const uint FILE_SHARE_DELETE = 4;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x0010;
+    private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x0400;
+    private const uint FILE_TYPE_DISK = 1;
+    private const uint SE_FILE_OBJECT = 1;
+    private const uint DACL_SECURITY_INFORMATION = 0x00000004;
+    private const uint PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION {
+        public uint FileAttributes;
+        public uint CreationTimeLow;
+        public uint CreationTimeHigh;
+        public uint LastAccessTimeLow;
+        public uint LastAccessTimeHigh;
+        public uint LastWriteTimeLow;
+        public uint LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode, IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetFileType(IntPtr hFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(IntPtr hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string StringSecurityDescriptor, uint StringSDRevision, out IntPtr SecurityDescriptor, IntPtr SecurityDescriptorSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetSecurityDescriptorDacl(IntPtr pSecurityDescriptor, out bool lpbDaclPresent, out IntPtr pDacl, out bool lpbDaclDefaulted);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(IntPtr handle, uint ObjectType, uint SecurityInfo, IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+
+    public static int RestrictByHandle(string path, string fileSddl, string dirSddl) {
+        IntPtr handle = CreateFileW(path, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) return 1;
+        try {
+            if (GetFileType(handle) != FILE_TYPE_DISK) return 2;
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(handle, out info)) return 1;
+            if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return 2;
+            bool isDir = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            IntPtr sd;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(isDir ? dirSddl : fileSddl, 1, out sd, IntPtr.Zero)) return 1;
+            try {
+                bool present, defaulted;
+                IntPtr dacl;
+                if (!GetSecurityDescriptorDacl(sd, out present, out dacl, out defaulted) || !present) return 1;
+                uint status = SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero);
+                return status == 0 ? 0 : 1;
+            } finally {
+                LocalFree(sd);
+            }
+        } finally {
+            CloseHandle(handle);
+        }
+    }
+}
+`;
+
+const WINDOWS_RESTRICT_BY_HANDLE_PS =
+	'$ErrorActionPreference = "Stop"; Add-Type -TypeDefinition $env:AFD_ACL_CS; exit ([AfdWinAcl]::RestrictByHandle($env:AFD_ACL_PATH, $env:AFD_ACL_SDDL_FILE, $env:AFD_ACL_SDDL_DIR))';
+
+const WINDOWS_WRITE_PRIVATE_FILE_PS = [
+	'$ErrorActionPreference = "Stop"',
+	'$sec = New-Object System.Security.AccessControl.FileSecurity',
+	'$sec.SetSecurityDescriptorSddlForm($env:AFD_ACL_SDDL, [System.Security.AccessControl.AccessControlSections]::Access)',
+	'$fs = New-Object System.IO.FileStream($env:AFD_ACL_PATH, [System.IO.FileMode]::CreateNew, [System.Security.AccessControl.FileSystemRights]::Write, [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::WriteThrough, $sec)',
+	'try {',
+	'  $stdin = [Console]::OpenStandardInput()',
+	'  try { $stdin.CopyTo($fs); $fs.Flush($true) } finally { $stdin.Dispose() }',
+	'} finally { $fs.Dispose() }',
+].join('\n');
+
 function currentWindowsUserSid(): string {
 	if (cachedWindowsUserSid) return cachedWindowsUserSid;
 	const stdout = execFileSync(system32Tool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
@@ -154,30 +271,126 @@ function currentWindowsUserSid(): string {
 	return cachedWindowsUserSid;
 }
 
-/** Restrict a Windows file's ACL to the current user, SYSTEM and Administrators only. */
+/**
+ * Replace a Windows file or directory's DACL with a protected owner-only DACL
+ * (current user SID, SYSTEM, and Administrators only).
+ *
+ * Opens the target without following reparse points (`FILE_FLAG_OPEN_REPARSE_POINT`),
+ * verifies disk-file/directory type on that open handle, and applies the protected DACL
+ * directly via `SetSecurityInfo` on the same handle so inherited ACEs and any pre-existing
+ * explicit grants to unauthorized trustees are removed atomically with no pathname race.
+ */
 export function restrictWindowsAcl(path: string): void {
 	const sid = currentWindowsUserSid();
+	const remediation = windowsAclRemediation(path, sid);
+	const fileSddl = `D:P(A;;FA;;;${sid})(A;;FA;;;SY)(A;;FA;;;BA)`;
+	const dirSddl = `D:P(A;OICI;FA;;;${sid})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`;
+	const resolvedPath = resolve(path);
+
 	try {
 		execFileSync(
-			system32Tool('icacls.exe'),
-			[
-				path,
-				'/inheritance:r',
-				'/grant:r',
-				`*${sid}:(F)`,
-				`*${SYSTEM_SID}:(F)`,
-				`*${ADMINISTRATORS_SID}:(F)`,
-			],
+			windowsPowerShellTool(),
+			['-NoProfile', '-NonInteractive', '-Command', WINDOWS_RESTRICT_BY_HANDLE_PS],
 			{
+				env: {
+					...process.env,
+					AFD_ACL_CS: WINDOWS_RESTRICT_BY_HANDLE_CS,
+					AFD_ACL_PATH: resolvedPath,
+					AFD_ACL_SDDL_FILE: fileSddl,
+					AFD_ACL_SDDL_DIR: dirSddl,
+				},
 				stdio: ['ignore', 'ignore', 'pipe'],
-				timeout: 15_000,
+				timeout: 20_000,
+				windowsHide: true,
+			}
+		);
+	} catch (error) {
+		const status = (error as { status?: number } | null)?.status;
+		if (status === 2) {
+			throw new TokenStoreError(
+				`Cannot restrict Windows permissions on ${path}: must be a regular file or directory, not a symlink.`,
+				`Remove the symlink at ${path} and re-run the command.`
+			);
+		}
+		throw new TokenStoreError(`Could not restrict Windows permissions on ${path}.`, remediation);
+	}
+}
+
+/**
+ * Create a new Windows file exclusively with a protected owner-only DACL at creation
+ * (`FileMode.CreateNew`, `FileShare.None`, `FileSecurity`), write `payload` through that
+ * same handle via stdin (never argv or environment), and flush it to disk before closing.
+ */
+function writePrivateExclusiveWindowsFile(path: string, payload: string): void {
+	const sid = currentWindowsUserSid();
+	const sddl = `D:P(A;;FA;;;${sid})(A;;FA;;;SY)(A;;FA;;;BA)`;
+	const resolvedPath = resolve(path);
+	try {
+		execFileSync(
+			windowsPowerShellTool(),
+			['-NoProfile', '-NonInteractive', '-Command', WINDOWS_WRITE_PRIVATE_FILE_PS],
+			{
+				input: Buffer.from(payload, 'utf8'),
+				env: { ...process.env, AFD_ACL_PATH: resolvedPath, AFD_ACL_SDDL: sddl },
+				stdio: ['pipe', 'ignore', 'pipe'],
+				timeout: 20_000,
 				windowsHide: true,
 			}
 		);
 	} catch {
 		throw new TokenStoreError(
-			`Could not restrict Windows permissions on ${path}.`,
-			`Run icacls "${path}" /inheritance:r /grant:r "*${sid}:(F)" "*${SYSTEM_SID}:(F)" "*${ADMINISTRATORS_SID}:(F)".`
+			`Could not write OAuth token store at ${path}.`,
+			windowsAclRemediation(path, sid)
+		);
+	}
+}
+
+/**
+ * Validate that a Windows SDDL string grants allow ACEs only to the current user SID,
+ * `SYSTEM`, `Administrators`, or `OWNER RIGHTS` (plus `LA` strictly when `sid` has RID `-500`).
+ */
+export function validateWindowsPrivateSddl(
+	sddl: string,
+	path: string,
+	label: string,
+	sid: string
+): void {
+	const remediation = windowsAclRemediation(path, sid);
+	const allowedTrustees = new Set(['SY', 'BA', 'OW', SYSTEM_SID, ADMINISTRATORS_SID, sid]);
+	// Windows SDDL abbreviates the built-in Local Administrator account (RID -500) as `LA`.
+	if (sid.endsWith('-500')) {
+		allowedTrustees.add('LA');
+	}
+
+	// Parse ACE tuples `(ace_type;ace_flags;rights;object_guid;inherit_guid;account_sid)` inside `D:...`.
+	const daclIndex = sddl.indexOf('D:');
+	if (daclIndex < 0) {
+		throw new TokenStoreError(`${label} at ${path} has no Windows DACL.`, remediation);
+	}
+	const aceRegex = /\(([^)]+)\)/g;
+	let sawAllowAce = false;
+	const saclIndex = sddl.indexOf('S:', daclIndex + 2);
+	const daclBody = saclIndex >= 0 ? sddl.slice(daclIndex, saclIndex) : sddl.slice(daclIndex);
+	for (let match = aceRegex.exec(daclBody); match !== null; match = aceRegex.exec(daclBody)) {
+		const parts = (match[1] ?? '').split(';');
+		if (parts.length < 6) continue;
+		const aceType = parts[0];
+		const trustee = parts[5] ?? '';
+		// Only allow ACEs (`A`, `OA`, `XA`, `ZA`) grant access; deny ACEs (`D`) restrict access.
+		if (aceType === 'A' || aceType === 'OA' || aceType === 'XA' || aceType === 'ZA') {
+			sawAllowAce = true;
+			if (!allowedTrustees.has(trustee)) {
+				throw new TokenStoreError(
+					`${label} at ${path} has overly broad Windows permissions (accessible to ${trustee}).`,
+					remediation
+				);
+			}
+		}
+	}
+	if (!sawAllowAce) {
+		throw new TokenStoreError(
+			`${label} at ${path} has an empty or unreadable Windows DACL.`,
+			remediation
 		);
 	}
 }
@@ -205,7 +418,7 @@ export function assertWindowsPrivateAcl(path: string, label = 'Token store'): vo
 	} catch {
 		throw new TokenStoreError(
 			`${label} at ${path} could not be inspected for Windows ACL permissions.`,
-			`Restrict permissions with: icacls "${path}" /inheritance:r /grant:r "*${sid}:(F)" "*${SYSTEM_SID}:(F)" "*${ADMINISTRATORS_SID}:(F)".`
+			windowsAclRemediation(path, sid)
 		);
 	} finally {
 		try {
@@ -215,42 +428,7 @@ export function assertWindowsPrivateAcl(path: string, label = 'Token store'): vo
 		}
 	}
 
-	const allowedTrustees = new Set(['SY', 'BA', 'OW', SYSTEM_SID, ADMINISTRATORS_SID, sid]);
-
-	// Parse ACE tuples `(ace_type;ace_flags;rights;object_guid;inherit_guid;account_sid)` inside `D:...`.
-	const daclIndex = sddl.indexOf('D:');
-	if (daclIndex < 0) {
-		throw new TokenStoreError(
-			`${label} at ${path} has no Windows DACL.`,
-			`Restrict permissions with: icacls "${path}" /inheritance:r /grant:r "*${sid}:(F)" "*${SYSTEM_SID}:(F)" "*${ADMINISTRATORS_SID}:(F)".`
-		);
-	}
-	const aceRegex = /\(([^)]+)\)/g;
-	let sawAllowAce = false;
-	const saclIndex = sddl.indexOf('S:', daclIndex + 2);
-	const daclBody = saclIndex >= 0 ? sddl.slice(daclIndex, saclIndex) : sddl.slice(daclIndex);
-	for (let match = aceRegex.exec(daclBody); match !== null; match = aceRegex.exec(daclBody)) {
-		const parts = (match[1] ?? '').split(';');
-		if (parts.length < 6) continue;
-		const aceType = parts[0];
-		const trustee = parts[5] ?? '';
-		// Only allow ACEs (`A`, `OA`, `XA`, `ZA`) grant access; deny ACEs (`D`) restrict access.
-		if (aceType === 'A' || aceType === 'OA' || aceType === 'XA' || aceType === 'ZA') {
-			sawAllowAce = true;
-			if (!allowedTrustees.has(trustee)) {
-				throw new TokenStoreError(
-					`${label} at ${path} has overly broad Windows permissions (accessible to ${trustee}).`,
-					`Run: icacls "${path}" /inheritance:r /grant:r "*${sid}:(F)" "*${SYSTEM_SID}:(F)" "*${ADMINISTRATORS_SID}:(F)".`
-				);
-			}
-		}
-	}
-	if (!sawAllowAce) {
-		throw new TokenStoreError(
-			`${label} at ${path} has an empty or unreadable Windows DACL.`,
-			`Run: icacls "${path}" /inheritance:r /grant:r "*${sid}:(F)" "*${SYSTEM_SID}:(F)" "*${ADMINISTRATORS_SID}:(F)".`
-		);
-	}
+	validateWindowsPrivateSddl(sddl, path, label, sid);
 }
 
 /** Verify that a directory is a real directory (never a symlink) and owner-only on POSIX. */
@@ -603,27 +781,26 @@ export function writeTokenStore(store: TokenStoreFile, storePath = getTokenStore
 	assertPrivateRegularFile(storePath, 'OAuth token store');
 
 	const tempPath = join(dir, `.tokens.${randomBytes(8).toString('hex')}.tmp`);
+	const payload = `${JSON.stringify({ version: TOKEN_STORE_VERSION, entries: store.entries }, null, 2)}\n`;
 	let fd: number | undefined;
 	try {
-		// Create empty exclusive file first, establish owner-only permissions/ACL *before* writing bytes.
-		fd = openSync(
-			tempPath,
-			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
-			TOKEN_FILE_MODE
-		);
 		if (process.platform === 'win32') {
+			// Create the file with its protected owner-only DACL at creation, stream bytes through
+			// that same exclusive handle, and flush before renaming into place.
+			writePrivateExclusiveWindowsFile(tempPath, payload);
+		} else {
+			// Create empty exclusive file first, establish owner-only permissions *before* writing bytes.
+			fd = openSync(
+				tempPath,
+				constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+				TOKEN_FILE_MODE
+			);
+			chmodSync(tempPath, TOKEN_FILE_MODE);
+			writeSync(fd, payload, 0, 'utf8');
+			fsyncSync(fd);
 			closeSync(fd);
 			fd = undefined;
-			restrictWindowsAcl(tempPath);
-			fd = openSync(tempPath, constants.O_WRONLY);
-		} else {
-			chmodSync(tempPath, TOKEN_FILE_MODE);
 		}
-		const payload = `${JSON.stringify({ version: TOKEN_STORE_VERSION, entries: store.entries }, null, 2)}\n`;
-		writeSync(fd, payload, 0, 'utf8');
-		fsyncSync(fd);
-		closeSync(fd);
-		fd = undefined;
 
 		renameSync(tempPath, storePath);
 	} catch (error) {

@@ -48,6 +48,7 @@ export const apiKeysCheckCommand: CommandDefinition<
 	description:
 		'Check a VIOLET_API_KEYS_JSON value offline for entries that would break key seeding or never work',
 	category: 'system',
+	mutation: false,
 	inputSchema: ApiKeysCheckInputSchema,
 	outputSchema: ApiKeysCheckOutputSchema,
 

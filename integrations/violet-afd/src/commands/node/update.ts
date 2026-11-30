@@ -33,6 +33,7 @@ export const nodeUpdateCommand: CommandDefinition<typeof InputSchema, Output> = 
 	name: 'node.update',
 	description: 'Update a node in the design system tree',
 	category: 'node',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

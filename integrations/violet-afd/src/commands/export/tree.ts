@@ -303,6 +303,7 @@ export const exportTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description:
 		"Write a node tree as DTCG token files, one per node with only that node's own tokens and constraints (the inverse of import.tree)",
 	category: 'export',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

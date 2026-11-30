@@ -74,6 +74,7 @@ export const tokensCatalogCommand: CommandDefinition<typeof InputSchema, Output>
 	description:
 		'List tokens with metadata, where each is defined, and which nodes customize or remove it',
 	category: 'token',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

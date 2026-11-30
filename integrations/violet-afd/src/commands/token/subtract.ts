@@ -35,6 +35,7 @@ export const tokenSubtractCommand: CommandDefinition<typeof InputSchema, Output>
 	name: 'token.subtract',
 	description: 'Remove a token from a node',
 	category: 'token',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

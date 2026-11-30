@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+	assertWindowsPrivateAcl,
 	clearStoredTokens,
 	deleteStoredToken,
 	getStoredToken,
@@ -16,6 +17,7 @@ import {
 	saveStoredToken,
 	TOKEN_FILE_MODE,
 	TokenStoreError,
+	validateWindowsPrivateSddl,
 } from './token-store.js';
 
 function makePrivateOnCurrentPlatform(filePath: string): void {
@@ -228,6 +230,94 @@ describe('OAuth token store', () => {
 				windowsHide: true,
 			});
 			expect(() => readSecretFile(looseSecret)).toThrow(/overly broad Windows permissions/);
+
+			// restrictWindowsAcl must replace the full protected DACL, stripping pre-existing
+			// explicit grants to other accounts (Everyone / Authenticated Users) on files and dirs.
+			const explicitFile = join(dir, "explicit [test] 'file' $1.secret");
+			await writeFile(explicitFile, 'secret');
+			execFileSync(icacls, [explicitFile, '/grant', '*S-1-1-0:(R)', '*S-1-5-11:(R)'], {
+				stdio: 'ignore',
+				windowsHide: true,
+			});
+			expect(() => assertWindowsPrivateAcl(explicitFile, 'Client secret file')).toThrow(
+				/overly broad Windows permissions/
+			);
+			restrictWindowsAcl(explicitFile);
+			expect(() => assertWindowsPrivateAcl(explicitFile, 'Client secret file')).not.toThrow();
+			expect(readSecretFile(explicitFile)).toBe('secret');
+
+			const explicitDir = join(dir, 'explicit-dir');
+			await mkdir(explicitDir);
+			execFileSync(icacls, [explicitDir, '/grant', '*S-1-1-0:(R)', '*S-1-5-11:(R)'], {
+				stdio: 'ignore',
+				windowsHide: true,
+			});
+			expect(() => assertWindowsPrivateAcl(explicitDir, 'OAuth token directory')).toThrow(
+				/overly broad Windows permissions/
+			);
+			restrictWindowsAcl(explicitDir);
+			expect(() => assertWindowsPrivateAcl(explicitDir, 'OAuth token directory')).not.toThrow();
+			const inheritedChild = join(explicitDir, 'child.secret');
+			await writeFile(inheritedChild, 'child-secret');
+			expect(() => assertWindowsPrivateAcl(inheritedChild, 'Client secret file')).not.toThrow();
+
+			// Directory junctions (reparse points) must be refused without modifying the target ACL.
+			const junctionTarget = join(dir, 'junction-target');
+			const junctionPath = join(dir, 'junction-link');
+			await mkdir(junctionTarget);
+			execFileSync(icacls, [junctionTarget, '/grant', '*S-1-1-0:(R)'], {
+				stdio: 'ignore',
+				windowsHide: true,
+			});
+			await symlink(junctionTarget, junctionPath, 'junction');
+			expect(() => restrictWindowsAcl(junctionPath)).toThrow(/not a symlink/);
+			expect(() => assertWindowsPrivateAcl(junctionTarget, 'Junction target')).toThrow(
+				/overly broad Windows permissions/
+			);
 		}
 	);
+
+	it('validates Windows SDDL LA alias strictly for RID -500 and always rejects WD', () => {
+		const laSddl = 'D:P(A;;FA;;;LA)(A;;FA;;;SY)(A;;FA;;;BA)';
+		const adminSid = 'S-1-5-21-2315611937-1800655502-2561009274-500';
+		const userSid = 'S-1-5-21-2315611937-1800655502-2561009274-1001';
+		const sampleStorePath = join(dir, 'tokens.json');
+
+		// Built-in Local Administrator (RID -500) is abbreviated as LA by Windows SDDL.
+		expect(() =>
+			validateWindowsPrivateSddl(laSddl, sampleStorePath, 'OAuth token store', adminSid)
+		).not.toThrow();
+
+		// A non-RID-500 account must reject an unexpected LA grant.
+		expect(() =>
+			validateWindowsPrivateSddl(laSddl, sampleStorePath, 'OAuth token store', userSid)
+		).toThrow(/accessible to LA/);
+
+		// World-readable (WD / Everyone) is always rejected, even for RID -500.
+		expect(() =>
+			validateWindowsPrivateSddl(
+				'D:P(A;;FA;;;LA)(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;WD)',
+				sampleStorePath,
+				'OAuth token store',
+				adminSid
+			)
+		).toThrow(/accessible to WD/);
+
+		// Missing or empty DACL is rejected with single-operation protected DACL remediation (never /reset).
+		let missingErr: unknown;
+		try {
+			validateWindowsPrivateSddl('O:SYG:SY', sampleStorePath, 'OAuth token store', userSid);
+		} catch (err) {
+			missingErr = err;
+		}
+		expect(missingErr).toBeInstanceOf(TokenStoreError);
+		expect((missingErr as TokenStoreError).message).toMatch(/has no Windows DACL/);
+		expect((missingErr as TokenStoreError).suggestion).not.toContain('/reset');
+		expect((missingErr as TokenStoreError).suggestion).toContain('D:P(');
+		expect((missingErr as TokenStoreError).suggestion).toContain('single operation');
+
+		expect(() =>
+			validateWindowsPrivateSddl('D:P', sampleStorePath, 'OAuth token store', userSid)
+		).toThrow(/empty or unreadable Windows DACL/);
+	});
 });

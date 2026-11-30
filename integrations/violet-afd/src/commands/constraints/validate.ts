@@ -87,6 +87,7 @@ export const validateCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'constraints.validate',
 	description: 'Validate tokens against constraints',
 	category: 'constraint',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

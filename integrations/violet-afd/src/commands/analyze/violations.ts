@@ -121,6 +121,7 @@ export const analyzeViolationsCommand: CommandDefinition<typeof InputSchema, Out
 	description:
 		'List every constraint violation across a subtree, with the node, rule, values and owner',
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

@@ -84,6 +84,7 @@ export const specimenSetCommand: CommandDefinition<typeof InputSchema, Output> =
 	description:
 		"Store which tokens draw each component specimen's roles, on the root of a node's tree",
 	category: 'specimen',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

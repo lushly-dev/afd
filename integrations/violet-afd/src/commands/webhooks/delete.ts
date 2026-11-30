@@ -38,6 +38,7 @@ export const webhooksDeleteCommand: CommandDefinition<typeof InputSchema, Output
 	name: 'webhooks.delete',
 	description: 'Delete a webhook and its delivery history',
 	category: 'webhook',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

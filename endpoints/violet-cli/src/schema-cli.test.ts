@@ -550,7 +550,83 @@ describe('Violet CLI schema-to-flag coverage', () => {
 			createContext: () => ({}) as never,
 			outputResult: () => {},
 			formatError: (msg) => msg,
+			rejectFileMutation: () => {},
 		});
 		expect(findMissingSchemaFlags(unionProgram, unionRegistry, {})).toEqual([]);
+	});
+
+	it('refuses mutating and undeclared commands under --from based on registry metadata, while allowing read-only commands', async () => {
+		const testRegistry = new CommandRegistry();
+		const executed: string[] = [];
+		const rejected: string[] = [];
+
+		testRegistry.register({
+			name: 'custom.write',
+			description: 'Synthetic mutating command',
+			category: 'system',
+			mutation: true,
+			inputSchema: z.object({}),
+			outputSchema: z.object({ ok: z.boolean() }),
+			handler: async () => {
+				executed.push('custom.write');
+				return { success: true, data: { ok: true } };
+			},
+		});
+		testRegistry.register({
+			name: 'custom.undeclared',
+			description: 'Synthetic command without mutation metadata',
+			category: 'system',
+			inputSchema: z.object({}),
+			outputSchema: z.object({ ok: z.boolean() }),
+			handler: async () => {
+				executed.push('custom.undeclared');
+				return { success: true, data: { ok: true } };
+			},
+		});
+		testRegistry.register({
+			name: 'custom.read',
+			description: 'Synthetic read-only command',
+			category: 'system',
+			mutation: false,
+			inputSchema: z.object({}),
+			outputSchema: z.object({ ok: z.boolean() }),
+			handler: async () => {
+				executed.push('custom.read');
+				return { success: true, data: { ok: true } };
+			},
+		});
+
+		const makeProgram = () => {
+			const program = new Command();
+			program.option('--from <dir>');
+			registerRegistryCommands({
+				program,
+				registry: testRegistry,
+				overrides: {},
+				groupDescriptions: {},
+				getDatabase: async () => ({}) as never,
+				createContext: (db) => ({ db }),
+				outputResult: () => {},
+				formatError: (msg) => msg,
+				rejectFileMutation: (commandName) => {
+					rejected.push(commandName);
+				},
+			});
+			return program;
+		};
+
+		await makeProgram().parseAsync(['node', 'violet', '--from', './tokens', 'custom', 'write']);
+		await makeProgram().parseAsync([
+			'node',
+			'violet',
+			'--from',
+			'./tokens',
+			'custom',
+			'undeclared',
+		]);
+		await makeProgram().parseAsync(['node', 'violet', '--from', './tokens', 'custom', 'read']);
+
+		expect(rejected).toEqual(['custom.write', 'custom.undeclared']);
+		expect(executed).toEqual(['custom.read']);
 	});
 });

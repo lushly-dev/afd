@@ -651,6 +651,7 @@ export const tokensMatrixCommand: CommandDefinition<typeof InputSchema, Output> 
 	name: 'tokens.matrix',
 	description: 'Resolve tokens across many nodes and show how each value got there',
 	category: 'token',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

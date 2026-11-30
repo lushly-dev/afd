@@ -193,6 +193,7 @@ export const analyzeComplianceCommand: CommandDefinition<typeof InputSchema, Out
 	name: 'analyze.compliance',
 	description: 'Generate compliance report for a node',
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

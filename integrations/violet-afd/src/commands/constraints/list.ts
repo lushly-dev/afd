@@ -107,6 +107,7 @@ export const listCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'constraints.list',
 	description: 'List constraints for a node (including inherited)',
 	category: 'constraint',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

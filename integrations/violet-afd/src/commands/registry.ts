@@ -47,6 +47,13 @@ export interface CommandDefinition<TSchema extends z.ZodType, TOutput> {
 	 */
 	deprecated?: CommandDeprecation;
 
+	/**
+	 * Whether the command mutates persisted state (`true`) or is read-only (`false`).
+	 * Surfaces backed by a disposable store (such as `violet --from <dir>`) refuse
+	 * commands that are not explicitly declared read-only.
+	 */
+	mutation?: boolean;
+
 	/** Zod schema for input validation */
 	inputSchema: TSchema;
 
@@ -140,11 +147,12 @@ export class CommandRegistry {
 	/**
 	 * List all registered commands
 	 */
-	list(): Array<{ name: string; description: string; category: string }> {
+	list(): Array<{ name: string; description: string; category: string; mutation?: boolean }> {
 		return Array.from(this.commands.values()).map((cmd) => ({
 			name: cmd.name,
 			description: cmd.description,
 			category: cmd.category,
+			...(cmd.mutation !== undefined ? { mutation: cmd.mutation } : {}),
 		}));
 	}
 

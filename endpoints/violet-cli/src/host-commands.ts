@@ -31,14 +31,13 @@ import {
 	workflowFilename,
 } from './cicd-templates.js';
 import { formatError, formatSuccess } from './output.js';
-import type { GlobalCliOptions } from './schema-cli.js';
+import type { DatabaseAccess, GlobalCliOptions } from './schema-cli.js';
 import { PACKAGE_VERSION } from './version.js';
 
 export interface HostCommandDeps {
-	getDatabase: (opts: GlobalCliOptions) => Promise<Database>;
+	getDatabase: (opts: GlobalCliOptions, request: DatabaseAccess) => Promise<Database | undefined>;
 	createContext: (db: Database) => CommandContext;
 	outputResult: (result: CommandResult<unknown>, opts: GlobalCliOptions) => void;
-	rejectFileSnapshot: (opts: GlobalCliOptions) => void;
 }
 
 /** Register all CLI-only host/transport/scaffolding commands on `program`. */
@@ -71,11 +70,13 @@ function addCallCommand(program: Command, deps: HostCommandDeps): void {
 				return;
 			}
 
-			if (globalOpts.from && commandName === 'analyze.snapshot') {
-				deps.rejectFileSnapshot(globalOpts);
-				return;
-			}
-			const db = await deps.getDatabase(globalOpts);
+			const cmdDef = registry.get(commandName);
+			const access: DatabaseAccess =
+				!cmdDef || cmdDef.mutation === false
+					? { access: 'read' }
+					: { access: 'write', commandName };
+			const db = await deps.getDatabase(globalOpts, access);
+			if (!db) return;
 			const context = deps.createContext(db);
 			const input = options.input ? JSON.parse(options.input) : {};
 			const result = await registry.execute(commandName, input, context);
@@ -136,7 +137,13 @@ function addMcpCommands(program: Command, deps: HostCommandDeps): void {
 		.option('-a, --args <json>', 'Tool arguments as JSON', '{}')
 		.action(async (toolName, options) => {
 			const globalOpts = program.opts<GlobalCliOptions>();
-			const db = await deps.getDatabase(globalOpts);
+			const cmdDef = registry.get(toolName);
+			const access: DatabaseAccess =
+				!cmdDef || cmdDef.mutation === false
+					? { access: 'read' }
+					: { access: 'write', commandName: toolName };
+			const db = await deps.getDatabase(globalOpts, access);
+			if (!db) return;
 			const context = deps.createContext(db);
 
 			let args: unknown;
@@ -396,7 +403,8 @@ async function runCicdValidate(
 	globalOpts: GlobalCliOptions,
 	deps: HostCommandDeps,
 ): Promise<void> {
-	const db = await deps.getDatabase(globalOpts);
+	const db = await deps.getDatabase(globalOpts, { access: 'read' });
+	if (!db) return;
 	const result = await registry.execute(
 		'constraints.validate',
 		{ nodeId: options.node, filter: options.filter },
@@ -447,7 +455,8 @@ async function runCicdExport(
 	globalOpts: GlobalCliOptions,
 	deps: HostCommandDeps,
 ): Promise<void> {
-	const db = await deps.getDatabase(globalOpts);
+	const db = await deps.getDatabase(globalOpts, { access: 'read' });
+	if (!db) return;
 	const context = deps.createContext(db);
 	const formats = options.formats.split(',').map((f) => f.trim());
 	const outputDir = options.output;
@@ -497,7 +506,8 @@ async function runCicdDiff(
 	globalOpts: GlobalCliOptions,
 	deps: HostCommandDeps,
 ): Promise<void> {
-	const db = await deps.getDatabase(globalOpts);
+	const db = await deps.getDatabase(globalOpts, { access: 'read' });
+	if (!db) return;
 	const currentResult = await registry.execute(
 		'tokens.resolve',
 		{ nodeId: options.node },
@@ -543,7 +553,11 @@ function addDemoCommands(program: Command, deps: HostCommandDeps): void {
 		.option('-s, --seed <number>', 'Seed for the deterministic choices', '20261016')
 		.action(async (options) => {
 			const globalOpts = program.opts<GlobalCliOptions>();
-			const db = await deps.getDatabase(globalOpts);
+			const db = await deps.getDatabase(globalOpts, {
+				access: 'write',
+				commandName: 'demo.seed',
+			});
+			if (!db) return;
 			const existing = await db.listNodes();
 			if (existing.length > 0) {
 				deps.outputResult(
@@ -629,7 +643,8 @@ function addUtilityCommands(program: Command, deps: HostCommandDeps): void {
 		.option('-n, --name <name>', 'Root node name', 'global-base')
 		.action(async (options) => {
 			const globalOpts = program.opts<GlobalCliOptions>();
-			const db = await deps.getDatabase(globalOpts);
+			const db = await deps.getDatabase(globalOpts, { access: 'write', commandName: 'init' });
+			if (!db) return;
 			const result = await registry.execute(
 				'node.create',
 				{ name: options.name, type: 'root', parentId: null },

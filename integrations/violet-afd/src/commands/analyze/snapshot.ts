@@ -145,6 +145,7 @@ export const analyzeSnapshotCommand: CommandDefinition<typeof InputSchema, Outpu
 	description:
 		'Check the rules on a node and its descendants and store the results, for rule-check history in analyze.trends',
 	category: 'analyze',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

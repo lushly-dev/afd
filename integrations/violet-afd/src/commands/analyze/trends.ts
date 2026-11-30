@@ -235,6 +235,7 @@ export const analyzeTrendsCommand: CommandDefinition<typeof InputSchema, Output>
 	description:
 		'Changes per day, open rule issues by the day their value was set, and recorded rule checks, for a node and its descendants',
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
