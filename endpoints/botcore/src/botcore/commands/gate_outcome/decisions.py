@@ -1,15 +1,16 @@
-"""The decision files at the default branch's tip (`scripts/policy/gate-decisions/`, format 1,
-as `scripts/gate-decisions.mjs` writes them and its README describes): a finding settled or
-corrected after its pull request, a fix commit's `Found-by:` line corrected, or a check added
-for a class in an area. They are read through git from the default branch's tip, never the
-working tree, so every branch and machine reads the same ones, and they are not copied into
-the record.
+"""The decision files at the default branch's tip (`scripts/policy/gate-decisions/`,
+formats 1 and 2, as `scripts/gate-decisions.mjs` writes them and its README describes):
+a finding settled or corrected after its pull request, a fix commit's `Found-by:` line
+corrected, a check added for a class in an area, or a workflow/check decision
+(`trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, `retired`). They are read
+through git from the default branch's tip, never the working tree, so every branch and
+machine reads the same ones, and they are not copied into the record.
 
 An entry is read only when it is what the script writes: its file named by its id, a format
 this botcore reads, a kind of that format and the script's stamp (`digest`, sha256 of the
 entry without it, its keys sorted). Anything else is left out and named in the warnings. An
-entry replaced by another is `superseded`; of the entries about one finding or one commit, the
-one nothing replaces stands.
+entry replaced by another is `superseded`; of the entries about one target, the one nothing
+replaces stands.
 """
 
 from __future__ import annotations
@@ -34,11 +35,35 @@ from botcore.commands.gate_outcome.record import (
 )
 
 FOLDER = "scripts/policy/gate-decisions"
-FORMAT = 1  # the newest format this botcore reads
-KINDS = ("check-added", "finding", "found-by")
+FORMAT = 2  # the newest format this botcore reads
+FORMAT_1_KINDS = ("check-added", "finding", "found-by")
+WORKFLOW_KINDS = ("kept", "moved-to-daily", "restored", "retired", "trigger-narrowed")
+NARROWING_KINDS = ("moved-to-daily", "retired", "trigger-narrowed")
+KINDS = (
+    "check-added",
+    "finding",
+    "found-by",
+    "kept",
+    "moved-to-daily",
+    "restored",
+    "retired",
+    "trigger-narrowed",
+)
+REPLACES: dict[str, tuple[str, ...]] = {
+    "check-added": ("check-added",),
+    "finding": ("finding",),
+    "found-by": ("found-by",),
+    "kept": ("kept", "restored"),
+    "moved-to-daily": ("moved-to-daily", "trigger-narrowed", "kept", "restored"),
+    "restored": ("trigger-narrowed", "moved-to-daily", "retired"),
+    "retired": ("retired", "moved-to-daily", "trigger-narrowed", "kept", "restored"),
+    "trigger-narrowed": ("trigger-narrowed", "kept", "restored"),
+}
 _ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 _FILE_REF = re.compile(r"(.+?)(?::(\d+)(?:-(\d+))?)?", re.ASCII)
+_WORKFLOW_FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*\.ya?ml", re.ASCII)
+_CRON = re.compile(r"\S+(?: \S+){4}", re.ASCII)
 _GIT_SECONDS = 30.0
 
 
@@ -209,6 +234,124 @@ def _example(value: object) -> bool:
     )
 
 
+_COMMON_KEYS = frozenset(
+    {
+        "format",
+        "id",
+        "kind",
+        "date",
+        "target",
+        "files",
+        "evidence",
+        "expected",
+        "look_again",
+        "replaces",
+        "digest",
+    }
+)
+_OWN_KEYS: dict[str, frozenset[str]] = {
+    "finding": frozenset({"sets"}),
+    "found-by": frozenset({"was", "lines"}),
+    "check-added": frozenset({"added", "examples"}),
+    "trigger-narrowed": frozenset({"approved", "replay"}),
+    "moved-to-daily": frozenset({"schedule", "approved", "replay"}),
+    "retired": frozenset({"approved", "replay"}),
+    "kept": frozenset({"replay"}),
+    "restored": frozenset(),
+}
+_MAX_SAFE_INT = (1 << 53) - 1
+_ID_MAX = 80
+_TEXT_MAX = 1000
+_LIST_MAX = 100
+
+
+def _non_neg(value: object) -> bool:
+    return type(value) is int and 0 <= value <= _MAX_SAFE_INT
+
+
+def _short(value: object) -> bool:
+    return isinstance(value, str) and value.strip() == value and _text(value) and "\r" not in value
+
+
+def _sentence(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and value.strip() == value
+        and 0 < len(value) <= _TEXT_MAX
+        and "\n" not in value
+        and "\r" not in value
+    )
+
+
+def _target_key(entry: dict) -> tuple[object, ...] | None:
+    kind = entry.get("kind")
+    target = entry.get("target")
+    if not isinstance(target, dict):
+        return None
+    if kind == "finding":
+        return ("finding", target.get("pull_request"), target.get("finding"))
+    if kind == "found-by":
+        return ("found-by", target.get("commit"))
+    if kind in WORKFLOW_KINDS:
+        return ("workflow", target.get("workflow"), target.get("job"), target.get("check"))
+    return None
+
+
+def _approved(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {"by", "at", "how"}:
+        return False
+    return _short(value.get("by")) and is_date(value.get("at")) and _short(value.get("how"))
+
+
+def _replay(value: object) -> bool:  # noqa: PLR0911 - one check per field
+    if value is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    required = {"days", "runs_considered", "runs_skipped", "minutes"}
+    optional = {"failures", "not_replayed", "paths", "events"}
+    if not required.issubset(value) or not set(value).issubset(required | optional):
+        return False
+    days = value["days"]
+    if type(days) is not int or not 1 <= days <= 365:  # noqa: PLR2004
+        return False
+    considered, skipped, minutes = (
+        value["runs_considered"],
+        value["runs_skipped"],
+        value["minutes"],
+    )
+    if not (_non_neg(considered) and _non_neg(skipped) and skipped <= considered):
+        return False
+    if not _non_neg(minutes):
+        return False
+    if "failures" in value and not _non_neg(value["failures"]):
+        return False
+    if "not_replayed" in value and not _non_neg(value["not_replayed"]):
+        return False
+    for key in ("paths", "events"):
+        if key in value:
+            items = value[key]
+            if (
+                not isinstance(items, list)
+                or not 1 <= len(items) <= 100  # noqa: PLR2004
+                or not all(_short(item) for item in items)
+                or len(set(items)) != len(items)
+            ):
+                return False
+    return True
+
+
+def _workflow_target(target: dict) -> bool:
+    if "workflow" not in target or not set(target).issubset({"workflow", "job", "check"}):
+        return False
+    wf = target.get("workflow")
+    if not isinstance(wf, str) or _WORKFLOW_FILE.fullmatch(wf) is None:
+        return False
+    if "job" in target and not _short(target["job"]):
+        return False
+    return "check" not in target or _short(target["check"])
+
+
 def _target(kind: str, target: object, data: dict) -> bool:  # noqa: PLR0911 - one per kind
     if not isinstance(target, dict):
         return False
@@ -229,18 +372,30 @@ def _target(kind: str, target: object, data: dict) -> bool:  # noqa: PLR0911 - o
             and isinstance(lines, list)
             and all(map(_line, lines))
         )
-    examples = data.get("examples")
-    return (
-        target.get("class") in CLASSES
-        and isinstance(target.get("area"), str)
-        and _added(data.get("added"))
-        and isinstance(examples, list)
-        and bool(examples)
-        and all(map(_example, examples))
-    )
+    if kind == "check-added":
+        examples = data.get("examples")
+        return (
+            target.get("class") in CLASSES
+            and isinstance(target.get("area"), str)
+            and _added(data.get("added"))
+            and isinstance(examples, list)
+            and bool(examples)
+            and all(map(_example, examples))
+        )
+    if not _workflow_target(target):
+        return False
+    if kind == "moved-to-daily":
+        sched = data.get("schedule")
+        if not isinstance(sched, str) or _CRON.fullmatch(sched) is None:
+            return False
+    if kind in NARROWING_KINDS and not _approved(data.get("approved")):
+        return False
+    if kind != "restored":
+        return "replay" in data and _replay(data.get("replay"))
+    return True
 
 
-def problem(name: str, entry: object) -> str | None:  # noqa: PLR0911 - one check per rule
+def problem(name: str, entry: object) -> str | None:  # noqa: C901, PLR0911, PLR0912 - one check per rule
     """Why a decision file is left out, or None."""
     if not isinstance(entry, dict):
         return "it is not a JSON object"
@@ -250,22 +405,118 @@ def problem(name: str, entry: object) -> str | None:  # noqa: PLR0911 - one chec
     if fmt > FORMAT:
         return f"its format {fmt} is newer than this botcore reads ({FORMAT})"
     ident = entry.get("id")
-    if not isinstance(ident, str) or not _ID.fullmatch(ident) or name != f"{ident}.json":
+    if (
+        not isinstance(ident, str)
+        or len(ident) > _ID_MAX
+        or not _ID.fullmatch(ident)
+        or name != f"{ident}.json"
+    ):
         return "its id does not name its file"
-    if entry.get("kind") not in KINDS:
+    kind = entry.get("kind")
+    if kind not in KINDS:
         return f"its kind is not one of {', '.join(KINDS)}"
-    if not is_date(entry.get("date")) or not is_date(entry.get("look_again")):
+    if fmt == 1 and kind not in FORMAT_1_KINDS:
+        return f"its kind {kind} requires format {FORMAT}, not format 1"
+    expected_keys = _COMMON_KEYS | _OWN_KEYS[kind]
+    if set(entry) != expected_keys:
+        extra = sorted(set(entry) - expected_keys)
+        missing = sorted(expected_keys - set(entry))
+        if extra:
+            return f"it has extra field(s) {', '.join(extra)} not in format {fmt}"
+        return f"it is missing field(s) {', '.join(missing)}"
+    day = entry.get("date")
+    look_again = entry.get("look_again")
+    if not is_date(day) or not is_date(look_again):
         return "its date or look_again is not a day"
+    if str(look_again) < str(day):
+        return "its look_again is before its date"
+    evidence = entry.get("evidence")
+    if (
+        not isinstance(evidence, list)
+        or not 1 <= len(evidence) <= _LIST_MAX
+        or not all(_sentence(item) for item in evidence)
+        or len(set(evidence)) != len(evidence)
+    ):
+        return "its evidence is not a list of unique one-line sentences"
+    if not _sentence(entry.get("expected")):
+        return "its expected is not a one-line sentence"
     files = entry.get("files")
-    if not isinstance(files, list) or any(file_ref(one) is None for one in files):
-        return "its files are not repository paths"
-    if entry.get("replaces") is not None and not isinstance(entry.get("replaces"), str):
-        return "its replaces is not an id"
-    if not _target(entry["kind"], entry.get("target"), entry):
-        return "its target or its kind's fields are not as format 1 writes them"
+    min_files = 1 if kind == "finding" else 0
+    if (
+        not isinstance(files, list)
+        or not min_files <= len(files) <= _LIST_MAX
+        or any(file_ref(one) is None for one in files)
+        or len(set(files)) != len(files)
+    ):
+        return "its files are not unique repository paths"
+    replaces = entry.get("replaces")
+    if replaces is not None:
+        if not isinstance(replaces, str) or len(replaces) > _ID_MAX or not _ID.fullmatch(replaces):
+            return "its replaces is not an id"
+        if replaces == ident:
+            return "it replaces itself"
+    elif kind == "restored":
+        return "a restored entry requires replaces"
+    if not _target(kind, entry.get("target"), entry):
+        return f"its target or its kind's fields are not as format {fmt} writes them"
     if entry.get("digest") != digest_of(entry):
         return "its digest is not the script's stamp: written or edited by hand"
     return None
+
+
+def _link_replacements(out: Decisions) -> None:
+    """Apply validated replacement links and warn on missing, mismatched, forked, or looped ones."""
+    ids = {entry.id: entry for entry in out.entries}
+    for entry in out.entries:
+        replaced = entry.data.get("replaces")
+        if replaced is None:
+            continue
+        old = ids.get(replaced)
+        if old is None:
+            out.skipped.append(f"{entry.id}.json: it replaces {replaced!r}, which is not present")
+            continue
+        if old.kind not in REPLACES.get(entry.kind, ()):
+            out.skipped.append(
+                f"{entry.id}.json: a {entry.kind} entry cannot replace a {old.kind} entry"
+            )
+            continue
+        if entry.kind in ("finding", "found-by", "restored") and _target_key(
+            entry.data
+        ) != _target_key(old.data):
+            out.skipped.append(f"{entry.id}.json: it replaces {old.id!r}, about another target")
+            continue
+        if old.data["date"] > entry.data["date"]:
+            out.skipped.append(
+                f"{entry.id}.json: it replaces {old.id!r}, dated later ({old.data['date']})"
+            )
+            continue
+        if old.replaced_by is not None:
+            out.skipped.append(
+                f"{entry.id}.json: {old.id!r} is already replaced by {old.replaced_by!r}"
+            )
+            continue
+        old.replaced_by = entry.id
+    # Break and report replacement loops so no cyclic entry appears cleanly superseded.
+    looped: set[str] = set()
+    for entry in out.entries:
+        seen = [entry.id]
+        nxt = entry.data.get("replaces")
+        at = ids.get(nxt) if isinstance(nxt, str) else None
+        while at is not None:
+            if at.id == entry.id:
+                if not any(ident in looped for ident in seen):
+                    out.skipped.append(
+                        f"{entry.id}.json: its replacements loop ({' -> '.join([*seen, entry.id])})"
+                    )
+                for ident in seen:
+                    looped.add(ident)
+                    ids[ident].replaced_by = None
+                break
+            if at.id in seen:
+                break
+            seen.append(at.id)
+            nxt = at.data.get("replaces")
+            at = ids.get(nxt) if isinstance(nxt, str) else None
 
 
 def read_decisions(root: Path) -> Decisions:
@@ -297,9 +548,5 @@ def read_decisions(root: Path) -> Decisions:
             out.skipped.append(f"{name}: {why}")
             continue
         out.entries.append(Entry(entry))
-    ids = {entry.id: entry for entry in out.entries}
-    for entry in out.entries:
-        replaced = entry.data.get("replaces")
-        if replaced in ids and ids[replaced].kind == entry.kind:
-            ids[replaced].replaced_by = entry.id
+    _link_replacements(out)
     return out

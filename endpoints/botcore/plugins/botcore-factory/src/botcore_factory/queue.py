@@ -394,24 +394,37 @@ def enqueue(
     profile = _profile_from_issues(issues)
     report, base = _read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
-    if change_report.is_factory_branch(issues, cell):
-        if base is None:
-            try:
-                base = factory.world.git.fetch_base(factory.config.base_branch)
-            except WorldError as exc:
-                raise Refusal(
-                    "GATE_CHECK_FAILED",
-                    f"{branch}'s gate changes could not be read against "
-                    f"{factory.config.base_branch}: {exc}",
-                    "Check the network and origin, then lane-enqueue again",
-                    recovery=EXTERNAL,
-                ) from exc
-        changed_gate = [
-            path
-            for path in factory.world.git.changed_files(worktree, base)
-            if matches(path, factory.config.gate_paths)
-        ]
+    is_factory = change_report.is_factory_branch(issues, cell)
+    if base is None:
+        try:
+            base = factory.world.git.fetch_base(factory.config.base_branch)
+        except WorldError as exc:
+            raise Refusal(
+                "GATE_CHECK_FAILED",
+                f"{branch}'s gate changes could not be read against "
+                f"{factory.config.base_branch}: {exc}",
+                "Check the network and origin, then lane-enqueue again",
+                recovery=EXTERNAL,
+            ) from exc
+    try:
+        changed_paths = factory.world.git.changed_files(worktree, base)
+    except WorldError as exc:
+        raise Refusal(
+            "GATE_CHECK_FAILED",
+            f"{branch}'s changed files could not be read against "
+            f"{factory.config.base_branch}: {exc}",
+            "Check the worktree and base ref, then lane-enqueue again",
+            recovery=EXTERNAL,
+        ) from exc
+    if is_factory:
+        changed_gate = [path for path in changed_paths if matches(path, factory.config.gate_paths)]
         hold_reasons = change_report.check_less_reasons(report, gate_paths=changed_gate)
+    narrowing = change_report.narrowing_decision_reasons(
+        changed_paths, lambda rel: factory.world.git.read_file(worktree, rel)
+    )
+    for reason in narrowing:
+        if reason not in hold_reasons:
+            hold_reasons.append(reason)
     with factory.store.update(f"lane-enqueue {branch}") as state:
         cell = _find_cell(state, branch)
         if hold_reasons and change_report.is_gate_change_approved(cell, head):

@@ -763,15 +763,17 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   closed) and `deferred_closed_by_a_fix` (those a fix commit in the window closed, the ones
   counted as escapes), `not_seen`.
 - By decision: every decision file at the default branch's tip (`scripts/policy/gate-decisions/`,
-  format 1, as `scripts/gate-decisions.mjs` writes them), newest first, whatever its date; a file
-  of a newer format, of another kind or without the script's stamp is left out and warned of. A
-  row: `decision` (its id), `kind`, `date`, `days_since`, `target`, `files`, `look_again`, `due`
-  (its day to look again has come), `state` (`holding`, or `superseded` with `replaced_by`),
-  `replaces`; for `check-added`, `added`, `examples`, `proofs` (by result, and `none`),
-  `proof_runs` and `later` (the findings and escapes of its class in its area from the day after
-  it, whatever the window); for `finding`, `sets`, `proof_run`, `on_record`; for `found-by`,
-  `lines`, `on_record`. Filters: `area`, `check`, `due`. `totals`: `decisions`, `kinds`,
-  `holding`, `superseded`, `due`.
+  formats 1 and 2, as `scripts/gate-decisions.mjs` writes them), newest first, whatever its date;
+  a file of a newer format, of another kind or without the script's stamp is left out and warned
+  of. A row: `decision` (its id), `kind`, `date`, `days_since`, `target`, `files`, `look_again`,
+  `due` (its day to look again has come), `state` (`holding`, `kept`, or `superseded` with
+  `replaced_by`), `replaces`; for `check-added`, `added`, `examples`, `proofs` (by result, and
+  `none`), `proof_runs` and `later` (the findings and escapes of its class in its area from the
+  day after it, whatever the window); for `finding`, `sets`, `proof_run`, `on_record`; for
+  `found-by`, `lines`, `on_record`; for workflow/check kinds (`trigger-narrowed`,
+  `moved-to-daily`, `kept`, `restored`, `retired`), `schedule`, `approved`, and `replay` where
+  present. Filters: `area`, `check`, `due`. `totals`: `decisions`, `kinds`, `holding`, `kept`,
+  `superseded`, `due`.
 - `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:
   `sources.ci` (`read` when every moment of the window was listed and every run that ran has
   its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`

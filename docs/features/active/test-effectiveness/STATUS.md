@@ -394,7 +394,9 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
 
 - Format 2 gate decisions (`trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, `retired`),
   workflow-change guard in `pnpm check`, `prepare-pr` step 9 owner hold, and factory lane
-  `gate-change` hold (#3490): not started.
+  `gate-change` hold (#3490): implemented in `scripts/gate-decisions.mjs`,
+  `scripts/gate-decisions-workflows.mjs`, Botcore's `gate_outcome/decisions.py`, `prepare-pr`, and
+  `botcore-factory`.
 
 - `gate-outcome-replay` and full `--by decision` tracking (`holding`, `kept`, `contradicted`,
   `superseded`, `due`, `since`, `undecided`), with scenarios 07 and 08 (#3491): not started.

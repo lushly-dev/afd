@@ -19,7 +19,7 @@ findings and holds nothing.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from botcore_factory.world import Issue, WorldError
@@ -235,6 +235,51 @@ def check_less_reasons(
                 reasons.append(f"and {extra} more test-change {noun}")
             else:
                 reasons.append(f"{extra} test-change {noun}")
+    return reasons
+
+
+#: Folder where `scripts/gate-decisions.mjs` writes decision files.
+GATE_DECISIONS_DIR = "scripts/policy/gate-decisions/"
+#: Narrowing gate-decision kinds that hold any branch under `gate-change` until `measure-approve`.
+NARROWING_DECISION_KINDS = frozenset({"trigger-narrowed", "moved-to-daily", "retired"})
+
+
+def narrowing_decision_reasons(
+    changed_paths: Sequence[str],
+    read_file: Callable[[str], str | None],
+) -> list[str]:
+    """Hold reasons for any branch adding or modifying a narrowing gate decision entry.
+
+    Applies to every branch (not only ``area:factory``). Non-narrowing decision kinds
+    (``finding``, ``found-by``, ``check-added``, ``kept``, ``restored``) return no reason.
+    Unreadable or malformed JSON decision files fail closed so a corrupt entry cannot slip past.
+    """
+    reasons: list[str] = []
+    dir_bare = GATE_DECISIONS_DIR.rstrip("/")
+    for path in sorted(set(changed_paths)):
+        if path == dir_bare or dir_bare.startswith(f"{path}/"):
+            reasons.append(f"replaces gate decision folder {path}")
+            continue
+        if not path.startswith(GATE_DECISIONS_DIR):
+            continue
+        name = path[len(GATE_DECISIONS_DIR) :]
+        if "/" in name or name.startswith(".") or not name.endswith(".json"):
+            continue
+        text = read_file(path)
+        if text is None:
+            reasons.append(f"removes or cannot read gate decision {path}")
+            continue
+        try:
+            data = json.loads(text)
+        except ValueError:
+            reasons.append(f"changes gate decision {path} (unreadable JSON)")
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("kind"), str):
+            reasons.append(f"changes gate decision {path} (unreadable kind)")
+            continue
+        kind = data["kind"]
+        if kind in NARROWING_DECISION_KINDS:
+            reasons.append(f"adds {kind} gate decision {path}")
     return reasons
 
 

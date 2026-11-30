@@ -3,17 +3,20 @@
 One file for each change made on the test-effectiveness evidence
 ([the plan](../../../docs/features/active/test-effectiveness/test-effectiveness.proposal.md#decisions-and-what-came-of-them)):
 a finding settled or corrected after its pull request, a fix commit's `Found-by:` line corrected,
-or a check added for a class in an area. One file each, so two branches never edit the same line.
+a check added for a class in an area, or a workflow/check decision (`trigger-narrowed`,
+`moved-to-daily`, `kept`, `restored`, `retired`). One file each, so two branches never edit the
+same line.
 
 No entry is written by hand. `node scripts/gate-decisions.mjs add <kind> ...` writes one, and
 `node scripts/gate-decisions.mjs check`, in `pnpm check`, refuses a file it did not write, a file
-that breaks the format, and an entry changed or removed since the merge base. A decision is
-never edited: a newer entry replaces it (`--replaces <id>`), and the newest stands.
+that breaks the format, an entry changed or removed since the merge base, and any unrecorded
+workflow narrowing against the merge base. A decision is never edited: a newer entry replaces it
+(`--replaces <id>`), and the newest stands.
 
 Before adding a test for a finding, read what was decided for its area, however old:
 
 ```bash
-node scripts/gate-decisions.mjs read --area packages/core          # or --pull-request 21, --kind finding, --json
+node scripts/gate-decisions.mjs read --area packages/core          # or --pull-request 21, --kind finding, --workflow ci.yml, --json
 ```
 
 ## Writing one
@@ -27,12 +30,6 @@ to do>"`, `--look-again <YYYY-MM-DD or 90d>`, and optionally `--file <path[:N[-M
 node scripts/gate-decisions.mjs add finding --pull-request 21 --finding 1 --class parity \
   --disposition valid --decision no-check --reason one-off \
   --file packages/beds/src/rows.ts:40-52 ...
-#   --class <class|missing-test> and --disposition <valid|overlap|noise|declined> always (declined
-#   takes --reason "<why>"); a valid finding of a defect takes
-#   --decision <check-added|no-check|deferred|open>: no-check takes --reason
-#   <covered|judgment|one-off> (covered takes --covered-by "<check>"), deferred takes --issue <n>,
-#   check-added takes --test <file> (repeatable) or --command "<command>"; check-added and covered
-#   cite their proof with --proof <result> --proof-run <run> once findings.mjs prove has run
 
 # Correct a landed fix commit's Found-by line (the files come from the commit)
 node scripts/gate-decisions.mjs add found-by --commit <sha> --line "use contract #123" ...
@@ -40,31 +37,50 @@ node scripts/gate-decisions.mjs add found-by --commit <sha> --line "use contract
 # A check added for a class in an area, with its proof against the examples it was proposed for
 node scripts/gate-decisions.mjs add check-added --id beds-parity-vectors --class parity \
   --area packages/beds --command "pnpm check:beds-vectors" \
-  --example pr=12,finding=1,proof=failed-as-expected,run=<proof run> \
-  --example issue=27,commit=<the fix's parent> ...  # no proof yet: reads as unproven
+  --example pr=12,finding=1,proof=failed-as-expected,run=<proof run> ...
+
+# Narrow a workflow's trigger (requires owner approval metadata)
+node scripts/gate-decisions.mjs add trigger-narrowed --workflow shed.yml \
+  --approved-by owner --approved-at 2026-11-30 --approved-how direct \
+  --replay '{"days":60,"runs_considered":320,"runs_skipped":48,"minutes":610,"failures":0}' ...
+
+# Move a job/check to a workflow's own schedule (requires owner approval metadata and existing cron)
+node scripts/gate-decisions.mjs add moved-to-daily --workflow shed.yml --job browser \
+  --schedule "17 6 * * *" --approved-by owner --approved-at 2026-11-30 --approved-how focus ...
+
+# Retire a workflow, job, or check (requires owner approval metadata)
+node scripts/gate-decisions.mjs add retired --workflow shed.yml --job legacy \
+  --approved-by owner --approved-at 2026-11-30 --approved-how direct ...
+
+# Record that a check was examined and left alone (no owner approval needed)
+node scripts/gate-decisions.mjs add kept --workflow beds.yml --job unit-tests ...
+
+# Undo a move, narrowing, or retirement (--replaces is required; no owner approval needed)
+node scripts/gate-decisions.mjs add restored --workflow beds.yml --job gate \
+  --replaces beds-gate-daily ...
 ```
 
-## Format 1
+## Format 2 (backwards-compatible with Format 1)
 
 A reader such as Botcore's collector reads every `<id>.json` directly in this folder, at the
-default branch's tip, and accepts each `format` up to its own. This README and a system's
-dotfile (`.DS_Store`, `.gitkeep`: a hidden file not ending in `.json`) are not entries; the check
-refuses any other file or folder here, a hidden `.json` file or folder included.
+default branch's tip, and accepts each `format` up to its own (`1` and `2`). This README and a
+system's dotfile (`.DS_Store`, `.gitkeep`: a hidden file not ending in `.json`) are not entries;
+the check refuses any other file or folder here, a hidden `.json` file or folder included.
 
 Every entry has these fields, in this order, with its kind's own fields after `target`:
 
 | Field | Value |
 | --- | --- |
-| `format` | `1` |
+| `format` | `2` (`1` remains readable for `finding`, `found-by`, and `check-added`) |
 | `id` | lowercase words joined by hyphens, at most 80 characters; the file is `<id>.json` |
-| `kind` | `finding`, `found-by` or `check-added` |
+| `kind` | `finding`, `found-by`, `check-added`, `trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, or `retired` |
 | `date` | the day it was written, `YYYY-MM-DD` in UTC |
 | `target` | what it is about; by kind, below |
 | `files` | the files it was about, each `path`, `path:N` or `path:N-M`; at least one for `finding` |
 | `evidence` | sentences it rests on, at least one |
 | `expected` | what it is expected to do |
 | `look_again` | the date to look again, `YYYY-MM-DD`, not before `date`; no check fails once it passes |
-| `replaces` | the id of the entry it replaces, or `null` |
+| `replaces` | the id of the entry it replaces, or `null` (required and non-null for `restored`) |
 | `digest` | the script's stamp, below |
 
 **The stamp.** `digest` is the sha256, in lowercase hex, of the entry without `digest`, written
@@ -72,87 +88,93 @@ as JSON with every object's keys sorted by code unit, no whitespace, strings esc
 `JSON.stringify` escapes them (no `\u` escape for a character outside ASCII: Python's
 `json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`), whole numbers
 only, then encoded as UTF-8. It tells a file the script wrote from one written or edited by hand;
-it is not a signature, so the check also reads each `found-by` commit again (below). The files'
-layout is not part of the format, and Biome does not format this folder.
+it is not a signature, so the check also reads each `found-by` commit again. The files' layout is
+not part of the format, and Biome does not format this folder.
 
-The lists below are the plan's, from `scripts/findings-lists.mjs`, which `scripts/findings.mjs`
-and the `Found-by:` check (`scripts/found-by.mjs`) also read and whose test holds them to Botcore's
-`gate_outcome/record.py`. A commit's `Found-by:` lines are read with `found-by.mjs`, as Botcore
-reads them. A finding's keys and ids are the findings block's
-([findings-block.md](../../../docs/operations/findings-block.md)). Classes: `logic`, `contract`,
-`parity`, `claim`, `security`, `concurrency`, `interface`, `other`.
+The lists below come from `scripts/findings-lists.mjs`, which `scripts/findings.mjs` and
+`scripts/found-by.mjs` also read and whose test holds them to Botcore's `gate_outcome/record.py`.
+Classes: `logic`, `contract`, `parity`, `claim`, `security`, `concurrency`, `interface`, `other`.
+
+### Format 1 kinds (valid in formats 1 and 2)
 
 **`finding`** settles or corrects one finding of one merged pull request.
 
-- `target`: `{ "pull_request": <n>, "finding": "<id>" }`. The finding id is the string of digits
-  the pull request's findings block gives it (`"1"`, `"2"`, ...; `scripts/findings.mjs`).
-- `sets`: the finding's state as this entry states it, whole, under the findings block's own key
-  names: `class` (a class or `missing-test`) and `disposition` (`valid`, `overlap`, `noise`,
-  `declined`), always; `decision` (`check-added`, `no-check`, `deferred`, `open`) for a `valid`
-  finding of a defect, and only then; and what each needs and nothing else: `reason` with
-  `declined` (why) or with `no-check` (`covered`, `judgment`, `one-off`); `covered_by` (a check's
-  name) with `covered`; `issue` (a number) with `deferred`; `added` with `check-added`; and `proof`
-  with `check-added` or `covered`.
-- **How a reader applies it** to the finding as the merged pull request's block holds it: the
-  block's `class`, `disposition`, `reason`, `decision`, `covered_by`, `issue`, `added` and `proof`
-  are all dropped, and the entry's `sets` take their place; the block's id, pass, label, file and
-  lines stay. Only the standing entry applies; an entry it replaces no longer counts. The block's
-  label is not in the entry: a reader that finds the result is one `findings.mjs` would refuse (a
-  declined blocker) reports it and keeps the block's state.
+- `target`: `{ "pull_request": <n>, "finding": "<id>" }`.
+- `sets`: the finding's state whole (`class`, `disposition`, and for valid defects `decision` plus
+  its required fields: `reason`, `covered_by`, `issue`, `added`, `proof`).
 
-**`found-by`** corrects a fix commit's `Found-by:` lines, which cannot change once it has landed.
+**`found-by`** corrects a landed `fix` commit's `Found-by:` lines.
 
 - `target`: `{ "commit": "<id>" }`, a `fix` commit on the default branch.
-- `was`: the lines the commit carries, as Botcore reads them (empty when it has none), each
-  `{ "channel", "class", "issue" }` with `issue` a number (`0` included, as Botcore reads `#0`) or
-  `null`.
-- `lines`: the lines that replace them all, in that shape, with `channel` one of `review`,
-  `check`, `daily`, `use`, `sweep`, `unknown` and `issue` a number from 1 or `null`; never the same
-  as `was`.
-- `files`: the files the commit changed, when it changed at most 100; for a wider commit, the ones
-  the line is about. The check reads the commit again in every run: a `fix` subject, landed on
-  the default branch, and `was` its own lines. Under CI, a commit missing from the clone fails.
+- `was`: the lines the commit carries, as Botcore reads them.
+- `lines`: the replacement lines (never identical to `was`).
 
-**`check-added`** is a check for a class in an area, beyond one finding's test.
+**`check-added`** is a check added for a class in an area, beyond one finding's test.
 
 - `target`: `{ "class": "<class>", "area": "<folder>" }`.
 - `added`: `{ "tests": ["<path>", ...] }` or `{ "command": "<command>" }`.
-- `examples`: the examples it was proposed for, at least one, each
-  `{ "pull_request", "finding", "tree"?, "proof" }` (a finding's reviewed state, `tree` its id
-  where known) or `{ "issue", "commit", "proof" }` (an escape: `commit` is the state before its
-  fix, the fix's parent). These are what `findings.mjs prove` runs an example on, `--tree` or
-  `--commit`, and what its record line names as `tree` and `commit`. `add` takes `commit` as
-  git does (`<fix>~1`, a short id) and writes its full id, as `prove --commit` records it, and
-  takes `tree` as a full tree id only, as `prove --tree` does. An id this clone holds that is not
-  of that type (a commit given as `tree`, a tree as `commit`) is refused, since `prove` could only
-  answer `could-not-replay` for it; one the clone lacks is kept as given.
+- `examples`: the examples it was proposed for (`pull_request` + `finding` [+ `tree`] or `issue` +
+  `commit`), each with `proof` (`{ "result", "run" }` or `null`).
 
-**A proof** is cited as `findings.mjs prove` reported it
-([findings-proof.md](../../../docs/operations/findings-proof.md)): `{ "result", "run" }`, with
-`result` one of `failed-as-expected`, `passed-without-the-change`, `failed-otherwise`,
-`could-not-replay` (the item's `result`) and `run` the id of that run (the UUID `--json` prints as
-`runs[].run`, the record line's `run`), or `null` while none has run. A check is
-cited as proven when a proof it cites is `failed-as-expected`; with none, it reads as unproven
-(`read` gives `proof_state` `cited` or `unproven`). The citation is only the entry's claim: the
-proof's own record is the machine's, and only a reader that compares the two (Botcore's
-collector: `recorded` or `claimed`) can call a check proven.
+### Format 2 workflow and check kinds
+
+Each targets a workflow (and optionally a job or check in it):
+
+- `target`: `{ "workflow": "<file.yml>", "job"?: "<job id or name>", "check"?: "<check or step>" }`.
+- `approved` (required on narrowing kinds `trigger-narrowed`, `moved-to-daily`, `retired`):
+  `{ "by": "<who>", "at": "<YYYY-MM-DD>", "how": "<how>" }`.
+- `schedule` (required on `moved-to-daily`): 5-field cron string matching an entry in the
+  workflow's `on.schedule`.
+- `replay` (present on `trigger-narrowed`, `moved-to-daily`, `retired`, `kept`; `null` when no
+  replay was run): `{ "days": 1..365, "runs_considered": <int>, "runs_skipped": <int>,
+  "minutes": <whole int>, "failures"?: <int>, "not_replayed"?: <int>, "paths"?: [...],
+  "events"?: [...] }`.
+
+- **`trigger-narrowed`** narrows a workflow's `on:` events or path/branch filters.
+  Fields after `target`: `approved`, `replay`.
+- **`moved-to-daily`** moves a job/check off pull requests/merge groups onto the workflow's own
+  schedule. Fields after `target`: `schedule`, `approved`, `replay`.
+- **`retired`** removes a workflow, job, or check with owner approval.
+  Fields after `target`: `approved`, `replay`.
+- **`kept`** records that a check was examined and kept as-is.
+  Fields after `target`: `replay`.
+- **`restored`** undoes a standing `trigger-narrowed`, `moved-to-daily`, or `retired` decision on
+  the same target. `replaces` is required and non-null. No extra fields after `target`.
+
+### Workflow-change guard (`gate-decisions.mjs check`)
+
+In `pnpm check`, `scripts/gate-decisions.mjs check` reads `.github/workflows/*.{yml,yaml}` against
+the merge base and refuses:
+
+1. Removing a workflow, removing an event from `on:` (or a cron from `on.schedule`), narrowing
+   `paths` / `paths-ignore` / `branches` / `branches-ignore`, or adding/changing a job or step
+   `if:` condition on `github.event_name` / `github.event.schedule` without a newly added standing
+   narrowing decision entry (`trigger-narrowed`, `moved-to-daily`, or `retired`).
+2. Any narrowing entry missing valid `approved: { by, at, how }` metadata.
+3. Moving a job to a schedule that its workflow does not declare in `on.schedule` (either in a
+   `moved-to-daily` entry or in a workflow `if:` expression).
+4. Renaming or removing a workflow, job, or check named by a standing non-`retired` decision entry
+   without replacing that entry (`--replaces <id>`).
+
+### Owner approval holds
+
+- **Interactive sessions (`prepare-pr` step 9):** a PR adding a narrowing gate decision
+  (`trigger-narrowed`, `moved-to-daily`, `retired`) stays open for the owner with the
+  `gate-outcome-replay` output in its body. Taking a job out of what the merge queue waits for is a
+  merge-queue switch and requires a direct message from the owner.
+- **Software factory lane:** any cell branch (not only `area:factory`) adding a narrowing gate
+  decision is held under `gate-change` until the owner releases that exact head with
+  `measure-approve`.
 
 **Limits.** No other field, and no other key inside one, is allowed. All text is one line with
-no space at either end: `evidence` items and `expected` 1 to 1,000 characters; a reason,
-`covered_by` and a command 1 to 300, as in the findings block. A proof's `run` is a lowercase
-UUID. A path is relative, uses `/`, has no empty, `.` or `..` part, no whitespace, backtick, `:`
-or `\`, and is at most 400 characters (as in the findings block); `N` and `M` are whole numbers
-from 1 with `M` not below `N`. Every list (`files`, `evidence`, `tests`, `was`, `lines`,
-`examples`) holds at most 100 items and none twice.
-`pull_request` and `issue` are whole numbers from 1; a finding id is one to six digits, not
-starting with 0; commit and tree ids are 40 or 64 lowercase hex digits. Dates are real days.
+no space at either end: `evidence` items and `expected` 1 to 1,000 characters; short labels
+(`reason`, `covered_by`, `command`, `job`, `check`, `approved.by`, `approved.how`) 1 to 300. Every
+list holds at most 100 items and none twice. Numbers in `replay` are whole integers so JS and Python
+produce identical stamps.
 
-**Replacing.** An entry replaces one of its own kind; a `finding` or `found-by` entry only one
-about the same target, and never one already replaced. Of the entries about one finding or one
-commit, exactly one stands: the one nothing replaces. A chain of replacements never loops, and an
-entry is never dated after the one that replaces it.
-
-**Versions.** A new kind, a new field or a changed rule makes a new `format`, and the script then
-writes only that one; a reader refuses a `format` above its own rather than guess. Phase 4 adds
-the kinds `trigger-narrowed`, `moved-to-daily`, `kept`, `restored` and `retired` that way, as
-format 2; format 1 refuses them, and `restored` will replace a move or a narrowing.
+**Replacing.** Each kind replaces only the kinds listed in `REPLACES` (`scripts/gate-decisions.mjs`
+and `botcore/commands/gate_outcome/decisions.py`): `finding` and `found-by` replace the same target;
+`restored` replaces a standing `trigger-narrowed`, `moved-to-daily`, or `retired` entry on the same
+target; other workflow/check kinds may replace an older workflow/check entry when renaming a check
+or changing its tier. Of entries sharing a target, at most one stands. Replacement chains never loop
+and never point forward in date.

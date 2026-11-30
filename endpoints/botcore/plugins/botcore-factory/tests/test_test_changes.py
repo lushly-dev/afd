@@ -632,3 +632,174 @@ def test_broken_test_changes_script_pauses_the_lane_rather_than_reporting_clean(
     assert state["lane"]["paused"] is True
     assert "node crashed" in state["lane"]["pauseReason"]
     assert all(r["kind"] != "validation-started" for r in run.store.read_records())
+
+
+def test_narrowing_decision_reasons_holds_narrowing_and_unreadable_entries():
+    narrow = json.dumps({"kind": "trigger-narrowed", "id": "shed-docs"})
+    daily = json.dumps({"kind": "moved-to-daily", "id": "shed-daily"})
+    retired = json.dumps({"kind": "retired", "id": "shed-old"})
+    kept = json.dumps({"kind": "kept", "id": "shed-kept"})
+    finding = json.dumps({"kind": "finding", "id": "pr21-finding-1"})
+    files = {
+        "scripts/policy/gate-decisions/shed-docs.json": narrow,
+        "scripts/policy/gate-decisions/shed-daily.json": daily,
+        "scripts/policy/gate-decisions/shed-old.json": retired,
+        "scripts/policy/gate-decisions/shed-kept.json": kept,
+        "scripts/policy/gate-decisions/pr21-finding-1.json": finding,
+        "scripts/policy/gate-decisions/broken.json": "{not json",
+        "scripts/policy/gate-decisions/README.md": "# docs",
+    }
+    reasons = test_changes.narrowing_decision_reasons(
+        [
+            *files.keys(),
+            "scripts/policy/gate-decisions/deleted.json",
+            "packages/core/src/index.ts",
+        ],
+        files.get,
+    )
+    assert reasons == [
+        "changes gate decision scripts/policy/gate-decisions/broken.json (unreadable JSON)",
+        "removes or cannot read gate decision scripts/policy/gate-decisions/deleted.json",
+        "adds moved-to-daily gate decision scripts/policy/gate-decisions/shed-daily.json",
+        "adds trigger-narrowed gate decision scripts/policy/gate-decisions/shed-docs.json",
+        "adds retired gate decision scripts/policy/gate-decisions/shed-old.json",
+    ]
+
+
+async def test_lane_holds_non_factory_branch_adding_narrowing_gate_decision_until_measure_approve(
+    make_run,
+):
+    """Phase 4 (#3490): ANY branch (not only area:factory) adding a narrowing gate decision is
+    held authoritatively under gate-change until released by measure-approve."""
+    run = make_run("running")
+    decision_path = "scripts/policy/gate-decisions/shed-browser-daily.json"
+    run.change_world(
+        branchSlotFiles={
+            "feat/export-csv": {
+                decision_path: json.dumps(
+                    {
+                        "format": 2,
+                        "id": "shed-browser-daily",
+                        "kind": "moved-to-daily",
+                        "target": {"workflow": "shed.yml", "job": "browser"},
+                    }
+                )
+            }
+        },
+        outcomes={"changed": {"feat/export-csv": [decision_path]}},
+    )
+    # feat/export-csv is NOT an area:factory branch, yet the lane holds it for gate-change.
+    actions = step(run.factory())
+    assert "held feat/export-csv (gate-change)" in actions
+    state = run.state()
+    held = next(e for e in state["held"] if e["branch"] == "feat/export-csv")
+    assert held["holdReason"] == "gate-change"
+    assert any("adds moved-to-daily gate decision" in r for r in held["holdReasons"])
+    events = [
+        e
+        for e in state["events"]
+        if e["type"] == "gate-change-held" and e["branch"] == "feat/export-csv"
+    ]
+    assert len(events) == 1 and events[0]["needsOwner"] == "gate-change"
+
+    # Releasing via measure_approve approves this exact head and lets validation start.
+    approved = await run.call(
+        "measure_approve",
+        branch="feat/export-csv",
+        reason="Owner approved moved-to-daily decision",
+    )
+    assert approved.success, approved.error
+    actions_after = step(run.factory())
+    assert "validating feat/export-csv in slot 1" in actions_after
+
+
+def test_lane_does_not_hold_non_factory_branch_for_non_narrowing_decision(make_run):
+    """Non-narrowing decisions (finding, kept, restored, check-added) stay the session's own."""
+    run = make_run("running")
+    decision_path = "scripts/policy/gate-decisions/shed-browser-kept.json"
+    run.change_world(
+        branchSlotFiles={
+            "feat/export-csv": {
+                decision_path: json.dumps(
+                    {
+                        "format": 2,
+                        "id": "shed-browser-kept",
+                        "kind": "kept",
+                        "target": {"workflow": "shed.yml", "job": "browser"},
+                    }
+                )
+            }
+        },
+        outcomes={"changed": {"feat/export-csv": [decision_path]}},
+    )
+    actions = step(run.factory())
+    assert "validating feat/export-csv in slot 1" in actions
+    assert not any("held feat/export-csv" in a for a in actions)
+
+
+def test_enqueue_holds_non_factory_branch_adding_narrowing_gate_decision(make_run):
+    """Advisory enqueue hold catches narrowing decision entries on non-factory branches too."""
+    run = make_run("running")
+    decision_path = "scripts/policy/gate-decisions/shed-docs-trigger.json"
+    # wt/parser is a normal (non-area:factory) branch.
+    run.change_world(
+        worktrees={
+            "wt/parser": {
+                "changed": [decision_path],
+                "files": {
+                    decision_path: json.dumps(
+                        {
+                            "format": 2,
+                            "id": "shed-docs-trigger",
+                            "kind": "trigger-narrowed",
+                            "target": {"workflow": "shed.yml"},
+                        }
+                    )
+                },
+            }
+        }
+    )
+    result = enqueue(run.factory(), "wt/parser", "Narrow shed docs trigger", None)
+    assert result["state"] == "held"
+    assert result["holdReason"] == "gate-change"
+    assert any("adds trigger-narrowed gate decision" in r for r in result["holdReasons"])
+
+
+def test_non_factory_enqueue_and_handoff_fail_closed_on_git_error_and_symlink(make_run, tmp_path):
+    """Non-factory enqueue refuses GATE_CHECK_FAILED when base fetch fails (never empty list),
+    real_world.CliGit.read_file returns None on invalid UTF-8 and symlinks, and replacing the
+    decision folder itself holds under gate-change."""
+    run = make_run("running")
+    run.change_world(outcomes={"fetch": "fail: origin unreachable"})
+    with pytest.raises(Refusal) as exc:
+        enqueue(run.factory(), "wt/parser", "Normal PR", None)
+    assert exc.value.code == "GATE_CHECK_FAILED"
+
+    # Replacing the gate-decisions directory itself (e.g. symlink) fails closed.
+    assert test_changes.narrowing_decision_reasons(
+        ["scripts/policy/gate-decisions"], lambda _p: None
+    ) == ["replaces gate decision folder scripts/policy/gate-decisions"]
+
+    # CliGit.read_file returns None on invalid UTF-8 and symlinks (failing closed into gate-change).
+    from botcore_factory.real_world import CliGit
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "bad.json").write_bytes(b"\xff\xfe\xfd")
+    real_file = tmp_path / "outside.json"
+    real_file.write_text('{"kind": "trigger-narrowed"}', encoding="utf-8")
+    (wt / "link.json").symlink_to(real_file)
+    git_client = CliGit(lambda *_a, **_kw: "")
+    assert git_client.read_file(str(wt), "bad.json") is None
+    assert git_client.read_file(str(wt), "link.json") is None
+
+
+def test_narrowing_decision_reasons_catches_ancestor_directory_replacement():
+    """Replacing an ancestor directory of scripts/policy/gate-decisions holds under gate-change."""
+    assert test_changes.narrowing_decision_reasons(["scripts/policy"], lambda _p: None) == [
+        "replaces gate decision folder scripts/policy"
+    ]
+    assert test_changes.narrowing_decision_reasons(["scripts"], lambda _p: None) == [
+        "replaces gate decision folder scripts"
+    ]
+    assert test_changes.narrowing_decision_reasons(["scripts/policy2"], lambda _p: None) == []

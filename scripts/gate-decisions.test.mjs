@@ -7,6 +7,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	unlinkSync,
 	writeFileSync,
 } from 'node:fs';
@@ -34,6 +35,12 @@ import {
 	seal,
 	validateEntry,
 } from './gate-decisions.mjs';
+import {
+	isEventWideningOrSame,
+	parseWorkflow,
+	parseWorkflowFallback,
+	patternSubsumes,
+} from './gate-decisions-workflows.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ON = '2026-11-28';
@@ -639,9 +646,8 @@ describe('add check-added', () => {
 		);
 	});
 
-	it('refuses the kinds phase 4 builds, and ones no phase has', () => {
+	it('refuses unknown kinds', () => {
 		const repo = repository();
-		refused(() => repo.add('trigger-narrowed', common), /phase 4's and not built yet/);
 		refused(
 			() => repo.add('vibes', common),
 			/no kind "vibes"; use one of check-added, finding, found-by/
@@ -733,7 +739,7 @@ describe('the check', () => {
 		);
 		writeFileSync(
 			join(repo.folder, 'later.json'),
-			JSON.stringify({ ...entry, id: 'later', format: 2 })
+			JSON.stringify({ ...entry, id: 'later', format: 3 })
 		);
 		const problems = repo.check().problems.join('\n');
 		assert.match(problems, /broken.json: is not JSON/);
@@ -744,7 +750,7 @@ describe('the check', () => {
 			/other-name.json: its id is "pr21-finding-1", so its file is pr21-finding-1.json/
 		);
 		assert.match(problems, /extra.json: the entry has "note", which the format does not have/);
-		assert.match(problems, /later.json: "format" is 2; this script reads format 1/);
+		assert.match(problems, /later.json: "format" is 3; this script reads format 1 or 2/);
 	});
 
 	it('refuses an entry changed or removed since the merge base', () => {
@@ -846,7 +852,10 @@ describe('the check', () => {
 		assert.match(broken({ files: [] }), /"files" is empty/);
 		assert.match(broken({ files: ['../x.ts'] }), /"files"\[0\] is not a path/);
 		assert.match(broken({ sets: {} }), /must give the finding's class and disposition/);
-		assert.match(validateEntry({ ...entry, kind: 'kept' }).join(), /not built yet \(phase 4\)/);
+		assert.match(
+			validateEntry({ ...entry, format: 1, kind: 'kept' }).join(),
+			/requires format 2, not format 1/
+		);
 		assert.match(
 			broken({ target: { pull_request: 0, finding: '' } }),
 			/pull_request is not a number[\s\S]*is not a finding id/
@@ -1080,6 +1089,7 @@ describe('the command line', () => {
 		mkdirSync(join(repo.dir, 'scripts'), { recursive: true });
 		for (const file of [
 			'gate-decisions.mjs',
+			'gate-decisions-workflows.mjs',
 			'findings-lists.mjs',
 			'found-by.mjs',
 			'commit-credit.mjs',
@@ -1116,5 +1126,1167 @@ describe('the command line', () => {
 		const usage = run('add', 'finding', '--bogus', 'x');
 		assert.equal(usage.status, 1);
 		assert.match(usage.stderr, /--bogus is not an option here/);
+	});
+});
+
+describe('format 2 workflow decisions and workflow-change guard', () => {
+	const SHED_WORKFLOW = `name: Shed
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'endpoints/shed/**'
+      - 'packages/beds/**'
+  merge_group:
+  schedule:
+    - cron: '17 6 * * *'
+
+jobs:
+  queue:
+    name: Merge queue paths
+    uses: ./.github/workflows/queue.yml
+    with:
+      workflow: shed.yml
+  browser:
+    name: Browser tests
+    needs: queue
+    if: needs.queue.outputs.run == 'true'
+    steps:
+      - name: Run browser tests
+        run: pnpm test:browser
+`;
+
+	const NO_SCHEDULE_WORKFLOW = `name: Specimen
+on:
+  pull_request:
+    paths:
+      - 'foundations/specimen/**'
+  merge_group:
+
+jobs:
+  unit:
+    name: Unit tests
+    steps:
+      - name: Run unit tests
+        run: pnpm test:specimen
+`;
+
+	function workflowRepo(
+		workflows = { 'shed.yml': SHED_WORKFLOW, 'specimen.yml': NO_SCHEDULE_WORKFLOW }
+	) {
+		const repo = repository();
+		repo.git(['switch', '-q', 'main']);
+		mkdirSync(join(repo.dir, '.github/workflows'), { recursive: true });
+		for (const [name, text] of Object.entries(workflows)) {
+			writeFileSync(join(repo.dir, '.github/workflows', name), text);
+		}
+		repo.git(['add', '.github/workflows']);
+		repo.git(['commit', '-q', '-m', 'ci: add workflows']);
+		repo.git(['switch', '-q', 'work']);
+		repo.git(['merge', '-q', '--ff-only', 'main']);
+		return repo;
+	}
+
+	const approval = ['--approved-by', 'owner', '--approved-at', ON, '--approved-how', 'direct'];
+
+	it('remains backwards-compatible with format 1 entries while writing format 2', () => {
+		const repo = workflowRepo();
+		const { entry: f2 } = repo.add('finding', noCheck());
+		assert.equal(f2.format, 2);
+		const f1 = seal({
+			...f2,
+			format: 1,
+			id: 'legacy-f1',
+			target: { pull_request: 99, finding: '2' },
+		});
+		writeFileSync(join(repo.folder, 'legacy-f1.json'), `${JSON.stringify(f1, null, '\t')}\n`);
+		assert.deepEqual(repo.check().problems, []);
+		assert.match(
+			validateEntry(seal({ ...f1, kind: 'kept' })).join('\n'),
+			/requires format 2, not format 1/
+		);
+	});
+
+	it('writes and validates all format 2 workflow kinds, approval metadata, replay, and replaces', () => {
+		const repo = workflowRepo();
+		const replayJson = JSON.stringify({
+			days: 60,
+			runs_considered: 320,
+			runs_skipped: 48,
+			minutes: 610,
+			failures: 0,
+			not_replayed: 3,
+			paths: ['endpoints/shed/**', 'packages/beds/**', '!packages/beds/**/*.md'],
+		});
+
+		// Narrowing kinds require approval metadata.
+		refused(
+			() => repo.add('trigger-narrowed', ['--workflow', 'shed.yml', ...common, ...lookAgain]),
+			/requires owner approval metadata/
+		);
+		refused(
+			() =>
+				repo.add('moved-to-daily', [
+					'--workflow',
+					'shed.yml',
+					'--job',
+					'browser',
+					'--schedule',
+					'17 6 * * *',
+					...common,
+					...lookAgain,
+				]),
+			/requires owner approval metadata/
+		);
+		refused(
+			() => repo.add('retired', ['--workflow', 'shed.yml', ...common, ...lookAgain]),
+			/requires owner approval metadata/
+		);
+
+		// Replay validation rejects non-integer minutes and runs_skipped > runs_considered.
+		refused(
+			() =>
+				repo.add('trigger-narrowed', [
+					'--workflow',
+					'shed.yml',
+					...approval,
+					'--replay',
+					JSON.stringify({ days: 60, runs_considered: 10, runs_skipped: 5, minutes: 12.5 }),
+					...common,
+					...lookAgain,
+				]),
+			/"replay"\.minutes is not a non-negative whole number/
+		);
+		refused(
+			() =>
+				repo.add('trigger-narrowed', [
+					'--workflow',
+					'shed.yml',
+					...approval,
+					'--replay',
+					JSON.stringify({ days: 60, runs_considered: 10, runs_skipped: 11, minutes: 12 }),
+					...common,
+					...lookAgain,
+				]),
+			/runs_skipped exceeds/
+		);
+
+		// Valid trigger-narrowed with replay.
+		const narrowed = repo.add('trigger-narrowed', [
+			'--id',
+			'shed-docs-trigger',
+			'--workflow',
+			'shed.yml',
+			...approval,
+			'--replay',
+			replayJson,
+			...common,
+			...lookAgain,
+		]);
+		assert.equal(narrowed.entry.format, 2);
+		assert.equal(narrowed.entry.approved.by, 'owner');
+		assert.equal(narrowed.entry.replay.minutes, 610);
+
+		// Valid kept (no approval required).
+		const kept = repo.add('kept', [
+			'--id',
+			'specimen-unit-kept',
+			'--workflow',
+			'specimen.yml',
+			'--job',
+			'unit',
+			...common,
+			...lookAgain,
+		]);
+		assert.equal(kept.entry.kind, 'kept');
+		assert.equal(kept.entry.replay, null);
+
+		// Valid moved-to-daily + restored replacing it.
+		const moved = repo.add('moved-to-daily', [
+			'--id',
+			'shed-browser-daily',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--schedule',
+			'17 6 * * *',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		assert.equal(moved.entry.schedule, '17 6 * * *');
+
+		// restored requires --replaces and must match target.
+		refused(
+			() =>
+				repo.add('restored', [
+					'--workflow',
+					'shed.yml',
+					'--job',
+					'browser',
+					...common,
+					...lookAgain,
+				]),
+			/--replaces <id> is required/
+		);
+		const restored = repo.add('restored', [
+			'--id',
+			'shed-browser-restored',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--replaces',
+			'shed-browser-daily',
+			...common,
+			...lookAgain,
+		]);
+		assert.equal(restored.entry.replaces, 'shed-browser-daily');
+
+		assert.deepEqual(repo.check().problems, []);
+		const byWf = readDecisions(readFolder(repo.folder), { workflow: 'shed.yml', on: ON });
+		assert.deepEqual(byWf.map((d) => d.id).sort(), [
+			'shed-browser-daily',
+			'shed-browser-restored',
+			'shed-docs-trigger',
+		]);
+	});
+
+	it('refuses unrecorded path narrowing and passes once trigger-narrowed is added (and allows widening)', () => {
+		const repo = workflowRepo();
+		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
+
+		// Widening (adding a new path pattern) passes with no decision entry.
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"- 'packages/beds/**'",
+				"- 'packages/beds/**'\n      - 'scripts/new.mjs'"
+			)
+		);
+		assert.deepEqual(repo.check().problems, []);
+
+		// Planted violation 1: removing a path pattern.
+		writeFileSync(wfPath, SHED_WORKFLOW.replace("      - 'packages/beds/**'\n", ''));
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: narrowed pull_request\.paths by removing "packages\/beds\/\*\*" with no gate decision entry/
+		);
+
+		// Planted violation 2: adding a negation pattern.
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"- 'packages/beds/**'",
+				"- 'packages/beds/**'\n      - '!packages/beds/**/*.md'"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: narrowed pull_request\.paths by adding negation "!packages\/beds\/\*\*\/\*\.md" with no gate decision entry/
+		);
+
+		// Recording a trigger-narrowed decision clears the violation.
+		repo.add('trigger-narrowed', ['--workflow', 'shed.yml', ...approval, ...common, ...lookAgain]);
+		assert.deepEqual(repo.check().problems, []);
+	});
+
+	it('refuses unrecorded event removal and unrecorded schedule conditions on jobs and steps', () => {
+		const repo = workflowRepo();
+		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
+
+		// Planted violation: removing an event from on:.
+		writeFileSync(wfPath, SHED_WORKFLOW.replace('  merge_group:\n', ''));
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: removed event "merge_group" from on: with no gate decision entry/
+		);
+
+		// Restore and plant violation: adding schedule event condition on a job.
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"if: needs.queue.outputs.run == 'true'",
+				"if: needs.queue.outputs.run == 'true' && github.event_name == 'schedule'"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition .* with no gate decision entry/
+		);
+
+		// Adding a moved-to-daily entry for browser clears it.
+		repo.add('moved-to-daily', [
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--schedule',
+			'17 6 * * *',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		assert.deepEqual(repo.check().problems, []);
+	});
+
+	it('refuses moving a job to a schedule its workflow does not have', () => {
+		const repo = workflowRepo();
+		// add refuses immediately when specimen.yml has no on.schedule.
+		refused(
+			() =>
+				repo.add('moved-to-daily', [
+					'--workflow',
+					'specimen.yml',
+					'--job',
+					'unit',
+					'--schedule',
+					'17 6 * * *',
+					...approval,
+					...common,
+					...lookAgain,
+				]),
+			/specimen\.yml has no schedule "17 6 \* \* \*"/
+		);
+
+		// check also refuses a sealed entry whose cron does not exist in on.schedule.
+		const bad = seal({
+			format: 2,
+			id: 'specimen-unit-daily',
+			kind: 'moved-to-daily',
+			date: ON,
+			target: { workflow: 'specimen.yml', job: 'unit' },
+			schedule: '17 6 * * *',
+			approved: { by: 'owner', at: ON, how: 'direct' },
+			replay: null,
+			files: ['.github/workflows/specimen.yml'],
+			evidence: ['Tested schedule check.'],
+			expected: 'Runs daily.',
+			look_again: '2027-02-26',
+			replaces: null,
+		});
+		writeFileSync(
+			join(repo.folder, 'specimen-unit-daily.json'),
+			`${JSON.stringify(bad, null, '\t')}\n`
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/specimen-unit-daily\.json: moved-to-daily names schedule "17 6 \* \* \*", which specimen\.yml does not have/
+		);
+
+		// And check refuses a workflow job `if:` gating on schedule when workflow lacks on.schedule.
+		unlinkSync(join(repo.folder, 'specimen-unit-daily.json'));
+		writeFileSync(
+			join(repo.dir, '.github/workflows/specimen.yml'),
+			NO_SCHEDULE_WORKFLOW.replace(
+				'    steps:',
+				"    if: github.event_name == 'schedule'\n    steps:"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/specimen\.yml: job "unit" restricts to the schedule event, but specimen\.yml has no on\.schedule trigger/
+		);
+	});
+
+	it('refuses renaming or removing a check named by a standing entry until replaced', () => {
+		const repo = workflowRepo();
+		repo.add('kept', [
+			'--id',
+			'shed-browser-kept',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--check',
+			'shed.yml / Browser tests / Run browser tests',
+			...common,
+			...lookAgain,
+		]);
+		repo.git(['add', '.']);
+		repo.git(['commit', '-q', '-m', 'docs: keep shed browser']);
+		repo.git(['switch', '-q', 'main']);
+		repo.git(['merge', '-q', '--ff-only', 'work']);
+		repo.git(['switch', '-q', 'work']);
+		assert.deepEqual(repo.check().problems, []);
+
+		// Planted violation: rename step in shed.yml without replacing the standing entry.
+		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace('name: Run browser tests', 'name: Run e2e browser tests')
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed-browser-kept\.json: standing kept entry names check .* which is no longer present; replace it \(--replaces shed-browser-kept\)/
+		);
+
+		// Replacing the standing entry with the new check name clears the failure.
+		repo.add('kept', [
+			'--id',
+			'shed-browser-kept-renamed',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--check',
+			'shed.yml / Browser tests / Run e2e browser tests',
+			'--replaces',
+			'shed-browser-kept',
+			...common,
+			...lookAgain,
+		]);
+		assert.deepEqual(repo.check().problems, []);
+	});
+
+	it('does not let a pre-existing narrowing entry from base cover a new narrowing in this branch', () => {
+		const repo = workflowRepo();
+		repo.add('trigger-narrowed', [
+			'--id',
+			'shed-old-narrow',
+			'--workflow',
+			'shed.yml',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		repo.git(['add', '.']);
+		repo.git(['commit', '-q', '-m', 'docs: prior narrowing']);
+		repo.git(['switch', '-q', 'main']);
+		repo.git(['merge', '-q', '--ff-only', 'work']);
+		repo.git(['switch', '-q', 'work']);
+
+		// A new narrowing on work cannot reuse shed-old-narrow from main.
+		writeFileSync(
+			join(repo.dir, '.github/workflows/shed.yml'),
+			SHED_WORKFLOW.replace("      - 'packages/beds/**'\n", '')
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: narrowed pull_request\.paths by removing "packages\/beds\/\*\*" with no gate decision entry/
+		);
+
+		// Replacing shed-old-narrow with a new decision entry clears it.
+		repo.add('trigger-narrowed', [
+			'--id',
+			'shed-new-narrow',
+			'--workflow',
+			'shed.yml',
+			'--replaces',
+			'shed-old-narrow',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		assert.deepEqual(repo.check().problems, []);
+	});
+
+	it('handles re-included paths after negation without false positives', () => {
+		const loamLike = `name: Loam
+on:
+  pull_request:
+    paths:
+      - 'endpoints/loam/**'
+      - '!endpoints/loam/docs/**'
+      - 'endpoints/loam/docs/phases/*/scenarios/**'
+  merge_group:
+jobs:
+  unit:
+    steps:
+      - run: pnpm test
+`;
+		const repo = workflowRepo({ 'loam.yml': loamLike });
+		// Widening by appending a new path must pass.
+		writeFileSync(
+			join(repo.dir, '.github/workflows/loam.yml'),
+			loamLike.replace(
+				"- 'endpoints/loam/docs/phases/*/scenarios/**'",
+				"- 'endpoints/loam/docs/phases/*/scenarios/**'\n      - 'scripts/extra.mjs'"
+			)
+		);
+		assert.deepEqual(repo.check().problems, []);
+		// Removing the re-inclusion narrows it and fails.
+		writeFileSync(
+			join(repo.dir, '.github/workflows/loam.yml'),
+			loamLike.replace("      - 'endpoints/loam/docs/phases/*/scenarios/**'\n", '')
+		);
+		assert.match(repo.check().problems.join('\n'), /loam\.yml: narrowed pull_request\.paths/);
+	});
+
+	it('refuses zero-indent YAML sequences, list-to-map on, flow mappings, and multiline if', () => {
+		for (const parse of [parseWorkflow, parseWorkflowFallback]) {
+			const zeroIndent = parse(`name: Z
+on:
+  pull_request:
+    paths-ignore:
+    - '**'
+jobs:
+  t:
+    steps:
+    - name: Run
+      if: github.event_name == 'schedule'
+      run: pnpm test
+`);
+			assert.deepEqual(zeroIndent.filters.pull_request.pathsIgnore, ['**']);
+			assert.equal(zeroIndent.jobs.get('t').steps.length, 1);
+			assert.equal(zeroIndent.jobs.get('t').steps[0].if, "github.event_name == 'schedule'");
+
+			const flow = parse(`name: F
+on:
+  pull_request: { branches: [main], paths: [only.txt] }
+jobs:
+  t:
+    steps:
+      - run: pnpm test
+`);
+			assert.deepEqual(flow.filters.pull_request.paths, ['only.txt']);
+
+			const multi = parse(`name: M
+on: [pull_request, merge_group]
+jobs:
+  t:
+    if: true &&
+      github.event_name == 'schedule'
+    steps:
+      - run: pnpm test
+`);
+			assert.ok(multi.filters.pull_request);
+			assert.match(multi.jobs.get('t').if, /github\.event_name == 'schedule'/);
+		}
+
+		const baseListOn = `name: ListOn
+on: [pull_request, merge_group]
+jobs:
+  t:
+    steps:
+      - name: Run
+        run: pnpm test
+`;
+		const repo = workflowRepo({ 'liston.yml': baseListOn });
+		writeFileSync(
+			join(repo.dir, '.github/workflows/liston.yml'),
+			`name: ListOn
+on:
+  pull_request: { paths: [only.txt] }
+  merge_group:
+jobs:
+  t:
+    if: true &&
+      github.event_name == 'schedule'
+    steps:
+    - name: Run
+      if:
+        github.event_name == 'schedule'
+      run: pnpm test
+`
+		);
+		const problems = repo.check().problems.join('\n');
+		assert.match(problems, /liston\.yml: added pull_request\.paths filter/);
+		assert.match(problems, /liston\.yml: job "t" added or narrowed event condition/);
+		assert.match(problems, /liston\.yml: job "t" step "Run" added or narrowed event condition/);
+	});
+
+	it('refuses renamed job/step with event if, types narrowing, and enforces check scope', () => {
+		const repo = workflowRepo();
+		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
+
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"  browser:\n    name: Browser tests\n    needs: queue\n    if: needs.queue.outputs.run == 'true'",
+				"  browser-daily:\n    name: Browser tests\n    needs: queue\n    if: needs.queue.outputs.run == 'true' && github.event_name == 'schedule'"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: job "browser-daily" added or narrowed event condition/
+		);
+
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace('  pull_request:\n', '  pull_request:\n    types: [opened]\n')
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: narrowed pull_request\.types by removing "synchronize"/
+		);
+
+		const twoSteps = `${SHED_WORKFLOW}      - name: Run visual check
+        run: pnpm test:visual
+`;
+		const scopedRepo = workflowRepo({ 'shed.yml': twoSteps });
+		writeFileSync(
+			join(scopedRepo.dir, '.github/workflows/shed.yml'),
+			twoSteps.replace(
+				'      - name: Run visual check\n        run: pnpm test:visual',
+				"      - name: Run visual check\n        if: github.event_name == 'schedule'\n        run: pnpm test:visual"
+			)
+		);
+		scopedRepo.add('moved-to-daily', [
+			'--id',
+			'shed-browser-step-one',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--check',
+			'Run browser tests',
+			'--schedule',
+			'17 6 * * *',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		assert.match(
+			scopedRepo.check().problems.join('\n'),
+			/shed\.yml: job "browser" step "Run visual check" added or narrowed event condition/
+		);
+	});
+
+	it('rejects narrower glob subsumption and paths-ignore negation removal', () => {
+		assert.equal(patternSubsumes('packages/core/a/**', 'packages/core/**'), false);
+		assert.equal(patternSubsumes('**/a/**', 'packages/core/**'), false);
+		assert.equal(patternSubsumes('packages/**', 'packages/core/**'), true);
+
+		const withIgnore = `name: Ign
+on:
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '!docs/important.md'
+  merge_group:
+jobs:
+  t:
+    steps:
+      - run: pnpm test
+`;
+		const repo = workflowRepo({ 'ign.yml': withIgnore });
+		writeFileSync(
+			join(repo.dir, '.github/workflows/ign.yml'),
+			withIgnore.replace(
+				"- '!docs/important.md'",
+				"- '!docs/important.md'\n      - '!docs/extra.md'"
+			)
+		);
+		assert.deepEqual(repo.check().problems, []);
+
+		writeFileSync(
+			join(repo.dir, '.github/workflows/ign.yml'),
+			withIgnore.replace("      - '!docs/important.md'\n", '')
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/ign\.yml: narrowed trigger by (?:overriding|removing) pull_request\.paths-ignore re-inclusion "!docs\/important\.md"/
+		);
+	});
+
+	it('validates unchanged schedule refs on cron removal, reversed schedule order, and allows restored widening', () => {
+		const multiCron = `name: Multi
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: '29 6 * * *'
+    - cron: '17 6 * * 0'
+jobs:
+  weekly:
+    if: github.event.schedule == '17 6 * * 0' || github.event_name == 'workflow_dispatch'
+    steps:
+      - run: pnpm test
+`;
+		const repo = workflowRepo({ 'multi.yml': multiCron });
+		writeFileSync(
+			join(repo.dir, '.github/workflows/multi.yml'),
+			multiCron.replace("    - cron: '17 6 * * 0'\n", '')
+		);
+		repo.add('trigger-narrowed', ['--workflow', 'multi.yml', ...approval, ...common, ...lookAgain]);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/multi\.yml: job "weekly" names schedule "17 6 \* \* 0", which is not in multi\.yml's on\.schedule/
+		);
+
+		const noSched = workflowRepo();
+		writeFileSync(
+			join(noSched.dir, '.github/workflows/specimen.yml'),
+			NO_SCHEDULE_WORKFLOW.replace(
+				'    steps:',
+				"    if: ${{ 'schedule' == github.event_name }}\n    steps:"
+			)
+		);
+		assert.match(
+			noSched.check().problems.join('\n'),
+			/specimen\.yml: job "unit" restricts to the schedule event, but specimen\.yml has no on\.schedule trigger/
+		);
+
+		const dailyFirst = SHED_WORKFLOW.replace(
+			"if: needs.queue.outputs.run == 'true'",
+			"if: needs.queue.outputs.run == 'true' && github.event_name == 'schedule'"
+		);
+		const restoreRepo = workflowRepo({ 'shed.yml': dailyFirst });
+		restoreRepo.add('moved-to-daily', [
+			'--id',
+			'shed-browser-daily',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--schedule',
+			'17 6 * * *',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		restoreRepo.git(['add', '.']);
+		restoreRepo.git(['commit', '-q', '-m', 'ci: daily browser']);
+		restoreRepo.git(['switch', '-q', 'main']);
+		restoreRepo.git(['merge', '-q', '--ff-only', 'work']);
+		restoreRepo.git(['switch', '-q', 'work']);
+
+		writeFileSync(
+			join(restoreRepo.dir, '.github/workflows/shed.yml'),
+			dailyFirst.replace(
+				"github.event_name == 'schedule'",
+				"(github.event_name == 'schedule' || github.event_name == 'pull_request' || github.event_name == 'merge_group')"
+			)
+		);
+		restoreRepo.add('restored', [
+			'--id',
+			'shed-browser-restored',
+			'--workflow',
+			'shed.yml',
+			'--job',
+			'browser',
+			'--replaces',
+			'shed-browser-daily',
+			...common,
+			...lookAgain,
+		]);
+		assert.deepEqual(restoreRepo.check().problems, []);
+
+		refused(
+			() =>
+				restoreRepo.add('kept', [
+					'--workflow',
+					'shed.yml',
+					'--replay',
+					JSON.stringify({ days: 60, runs_considered: 1e21, runs_skipped: 0, minutes: 0 }),
+					...common,
+					...lookAgain,
+				]),
+			/runs_considered is not a non-negative integer/
+		);
+	});
+
+	it('validates reusable workflow steps, 4-part hook commands, symlinks, and colon target keys', () => {
+		const calledWf = `name: Called
+on:
+  workflow_call:
+jobs:
+  inner:
+    name: Inner job
+    steps:
+      - name: Real step
+        run: pnpm check
+`;
+		const callerWf = `name: Caller
+on:
+  pull_request:
+  merge_group:
+jobs:
+  call:
+    name: Caller job
+    uses: ./.github/workflows/called.yml
+  direct:
+    name: Direct
+    steps:
+      - name: Run hooks
+        run: pnpm lefthook run check
+`;
+		const repo = workflowRepo({ 'called.yml': calledWf, 'caller.yml': callerWf });
+		writeFileSync(
+			join(repo.dir, 'lefthook.yml'),
+			`check:\n  commands:\n    real-cmd:\n      run: echo ok\n`
+		);
+
+		repo.add('kept', [
+			'--id',
+			'caller-bogus-step',
+			'--workflow',
+			'caller.yml',
+			'--check',
+			'caller.yml / Caller job / Inner job / Missing step',
+			...common,
+			...lookAgain,
+		]);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/caller-bogus-step\.json: standing kept entry names check .* which is no longer present/
+		);
+		unlinkSync(join(repo.folder, 'caller-bogus-step.json'));
+
+		repo.add('kept', [
+			'--id',
+			'hook-missing-cmd',
+			'--workflow',
+			'caller.yml',
+			'--check',
+			'caller.yml / Direct / Run hooks / gone-cmd',
+			...common,
+			...lookAgain,
+		]);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/hook-missing-cmd\.json: standing kept entry names check .* which is no longer present/
+		);
+		unlinkSync(join(repo.folder, 'hook-missing-cmd.json'));
+
+		repo.add('kept', [
+			'--id',
+			'hook-real-cmd',
+			'--workflow',
+			'caller.yml',
+			'--check',
+			'caller.yml / Direct / Run hooks / real-cmd',
+			...common,
+			...lookAgain,
+		]);
+		assert.deepEqual(repo.check().problems, []);
+
+		const e1 = seal({
+			format: 2,
+			id: 'colon-one',
+			kind: 'kept',
+			date: ON,
+			target: { workflow: 'caller.yml', job: 'a:b', check: 'c' },
+			replay: null,
+			files: ['.github/workflows/caller.yml'],
+			evidence: ['x'],
+			expected: 'y',
+			look_again: '2027-02-26',
+			replaces: null,
+		});
+		const e2 = seal({
+			format: 2,
+			id: 'colon-two',
+			kind: 'kept',
+			date: ON,
+			target: { workflow: 'caller.yml', job: 'a', check: 'b:c' },
+			replay: null,
+			files: ['.github/workflows/caller.yml'],
+			evidence: ['x'],
+			expected: 'y',
+			look_again: '2027-02-26',
+			replaces: null,
+		});
+		assert.deepEqual(
+			decisions.checkEntries({
+				missing: false,
+				strays: [],
+				entries: [
+					{ file: 'colon-one.json', entry: e1, text: '' },
+					{ file: 'colon-two.json', entry: e2, text: '' },
+				],
+			}),
+			[]
+		);
+
+		const outside = realpathSync(mkdtempSync(join(tmpdir(), 'gate-decisions-symlink-')));
+		made.push(outside);
+		rmSync(repo.folder, { recursive: true, force: true });
+		symlinkSync(outside, repo.folder);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/is a symbolic link; decision files must live in a real directory/
+		);
+	});
+
+	it('catches boolean, negation, and schedule-cron narrowing bypasses in job if: conditions', () => {
+		const repo = workflowRepo();
+		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
+
+		// 1. Adding `false || github.event_name == 'schedule'` to an unguarded job must fail.
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"    if: needs.queue.outputs.run == 'true'\n",
+				"    if: false || github.event_name == 'schedule'\n"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition/
+		);
+
+		// 2. Adding `github.event.schedule != '17 6 * * *'` to an unguarded job must fail.
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"    if: needs.queue.outputs.run == 'true'\n",
+				"    if: github.event.schedule != '17 6 * * *'\n"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition/
+		);
+
+		// 3. Narrowing `!cancelled() && github.event_name != 'schedule'` to `github.event_name == 'schedule'` must fail.
+		const negatedBase = SHED_WORKFLOW.replace(
+			"    if: needs.queue.outputs.run == 'true'\n",
+			"    if: !cancelled() && github.event_name != 'schedule'\n"
+		);
+		const repo2 = workflowRepo({ 'shed.yml': negatedBase });
+		const wfPath2 = join(repo2.dir, '.github/workflows/shed.yml');
+		writeFileSync(
+			wfPath2,
+			negatedBase.replace(
+				"    if: !cancelled() && github.event_name != 'schedule'\n",
+				"    if: github.event_name == 'schedule'\n"
+			)
+		);
+		assert.match(
+			repo2.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition/
+		);
+
+		// Legitimate widening under `!cancelled()` still passes cleanly.
+		writeFileSync(
+			wfPath2,
+			negatedBase.replace(
+				"    if: !cancelled() && github.event_name != 'schedule'\n",
+				"    if: !cancelled() && (github.event_name != 'schedule' || github.event_name == 'schedule')\n"
+			)
+		);
+		assert.deepEqual(repo2.check().problems, []);
+
+		// 4. Narrowing `github.event_name == 'schedule'` to a single cron must fail.
+		const schedBase = SHED_WORKFLOW.replace(
+			"    if: needs.queue.outputs.run == 'true'\n",
+			"    if: github.event_name == 'schedule'\n"
+		);
+		const repo3 = workflowRepo({ 'shed.yml': schedBase });
+		writeFileSync(
+			join(repo3.dir, '.github/workflows/shed.yml'),
+			schedBase.replace(
+				"    if: github.event_name == 'schedule'\n",
+				"    if: github.event.schedule == '17 6 * * *'\n"
+			)
+		);
+		assert.match(
+			repo3.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition/
+		);
+	});
+
+	it('does not let a 4-part hook command entry cover narrowing the entire runner step', () => {
+		const wf = `name: Hooks
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: '17 6 * * *'
+jobs:
+  direct:
+    name: Direct
+    steps:
+      - name: Run hooks
+        run: pnpm lefthook run check
+`;
+		const repo = workflowRepo({ 'hooks.yml': wf });
+		writeFileSync(
+			join(repo.dir, 'lefthook.yml'),
+			`check:\n  commands:\n    real-cmd:\n      run: echo ok\n`
+		);
+		writeFileSync(
+			join(repo.dir, '.github/workflows/hooks.yml'),
+			wf.replace(
+				'        run: pnpm lefthook run check',
+				"        if: github.event_name == 'schedule'\n        run: pnpm lefthook run check"
+			)
+		);
+		// A narrowing entry scoped to one hook command must not cover narrowing the whole step.
+		repo.add('moved-to-daily', [
+			'--id',
+			'hooks-single-cmd',
+			'--workflow',
+			'hooks.yml',
+			'--check',
+			'hooks.yml / Direct / Run hooks / real-cmd',
+			'--schedule',
+			'17 6 * * *',
+			...approval,
+			...common,
+			...lookAgain,
+		]);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/hooks\.yml: job "direct" step "Run hooks" added or narrowed event condition/
+		);
+	});
+
+	it('resolves standing entries naming both a caller job and a reusable-workflow check', () => {
+		const calledWf = `name: Called
+on:
+  workflow_call:
+jobs:
+  inner:
+    name: Inner job
+    steps:
+      - name: Real step
+        run: pnpm check
+`;
+		const callerWf = `name: Caller
+on:
+  pull_request:
+  merge_group:
+jobs:
+  call:
+    name: Caller job
+    uses: ./.github/workflows/called.yml
+`;
+		const repo = workflowRepo({ 'called.yml': calledWf, 'caller.yml': callerWf });
+		repo.add('kept', [
+			'--id',
+			'caller-with-job-and-check',
+			'--workflow',
+			'caller.yml',
+			'--job',
+			'Caller job',
+			'--check',
+			'caller.yml / Caller job / Inner job / Real step',
+			...common,
+			...lookAgain,
+		]);
+		assert.deepEqual(repo.check().problems, []);
+	});
+
+	it('respects unary ! precedence over == and != in event expressions', () => {
+		assert.equal(
+			isEventWideningOrSame("github.event_name != 'schedule'", "!github.event_name == 'schedule'", [
+				'pull_request',
+				'schedule',
+			]),
+			false
+		);
+		assert.equal(
+			isEventWideningOrSame(
+				"github.event_name == 'schedule'",
+				"!!github.event_name == 'schedule'",
+				['pull_request', 'schedule']
+			),
+			false
+		);
+		assert.equal(
+			isEventWideningOrSame(
+				"github.event.schedule != '17 6 * * *'",
+				"!github.event.schedule == '17 6 * * *'",
+				['pull_request', 'schedule']
+			),
+			false
+		);
+		assert.equal(
+			isEventWideningOrSame(
+				"!(needs.q.outputs.run == 'true') && github.event_name == 'pull_request'",
+				"!needs.q.outputs.run == 'true' && github.event_name == 'pull_request'",
+				['pull_request']
+			),
+			false
+		);
+		// Parenthesized negation remains equivalent to `!=`.
+		assert.equal(
+			isEventWideningOrSame(
+				"github.event_name != 'schedule'",
+				"!(github.event_name == 'schedule')",
+				['pull_request', 'schedule']
+			),
+			true
+		);
+	});
+
+	it('catches mixed-case and bracket-indexed event and schedule conditions', () => {
+		const repo = workflowRepo();
+		const wfPath = join(repo.dir, '.github/workflows/shed.yml');
+
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"    if: needs.queue.outputs.run == 'true'\n",
+				"    if: github.EVENT_NAME == 'schedule'\n"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition/
+		);
+
+		writeFileSync(
+			wfPath,
+			SHED_WORKFLOW.replace(
+				"    if: needs.queue.outputs.run == 'true'\n",
+				"    if: github['event']['schedule'] == '17 6 * * *'\n"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/shed\.yml: job "browser" added or narrowed event condition/
+		);
+
+		const specPath = join(repo.dir, '.github/workflows/specimen.yml');
+		writeFileSync(
+			specPath,
+			NO_SCHEDULE_WORKFLOW.replace(
+				'    steps:',
+				"    if: github[ 'event_name' ] == 'SCHEDULE'\n    steps:"
+			)
+		);
+		assert.match(
+			repo.check().problems.join('\n'),
+			/specimen\.yml: job "unit" restricts to the schedule event, but specimen\.yml has no on\.schedule trigger/
+		);
+	});
+
+	it('avoids sentinel collision and preserves implicit success() status semantics', () => {
+		assert.equal(
+			isEventWideningOrSame(
+				"github.event_name == 'schedule'",
+				"github.event.schedule == '__other_cron__'",
+				['schedule']
+			),
+			false
+		);
+		assert.equal(
+			isEventWideningOrSame(
+				"always() && github.event_name == 'schedule'",
+				"github.event_name == 'schedule'",
+				['schedule']
+			),
+			false
+		);
+		assert.equal(
+			isEventWideningOrSame(
+				"failure() && github.event_name == 'pull_request'",
+				"github.event_name == 'pull_request'",
+				['pull_request']
+			),
+			false
+		);
+		// Prototype keys like `constructor` are treated as opaque atoms, not STATUS_NODES entries.
+		assert.equal(
+			isEventWideningOrSame('constructor', "github.event_name == 'schedule'", [
+				'pull_request',
+				'schedule',
+			]),
+			false
+		);
+		// Widening from implicit success() to always() is allowed.
+		assert.equal(
+			isEventWideningOrSame(
+				"github.event_name == 'schedule'",
+				"always() && github.event_name == 'schedule'",
+				['schedule']
+			),
+			true
+		);
 	});
 });

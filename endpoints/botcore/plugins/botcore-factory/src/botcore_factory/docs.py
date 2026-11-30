@@ -255,7 +255,9 @@ The lane never edits code, and nothing is killed unless its pid and start time b
 - `lane_enqueue(worktree, title?, body_file?)` -> `state` (`queued` or `held`), `position`,
   `head`, `attempt`, `prequeue {stages[]}`, `answered[]`, `holdReason` when held (`queue-full`,
   or `gate-change` with `holdReasons` and `holdDetail` when an `area:factory` branch edits
-  `gate_paths` or reports test-change findings), `testChanges` when the adapter configures
+  `gate_paths` or reports test-change findings, or when any branch adds a narrowing gate decision
+  entry (`trigger-narrowed`, `moved-to-daily`, `retired`) in `scripts/policy/gate-decisions/`),
+  `testChanges` when the adapter configures
   `test_changes`. A repaired
   (ejected) branch goes to the front; a full queue (`lane.queueMax`) holds the branch, and a
   `gate-change` hold stays held for the owner even when queue space opens. The head

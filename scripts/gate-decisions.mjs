@@ -31,11 +31,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	existsSync,
+	lstatSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
-	statSync,
 	writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -51,14 +51,36 @@ import {
 	PROOF_RESULTS,
 } from './findings-lists.mjs';
 import { foundBy, gitSubject, isFix } from './found-by.mjs';
+import {
+	checkWorkflowsAndEntries,
+	readBaseWorkflows,
+	readCurrentWorkflows,
+	WORKFLOW_FILE,
+	WORKFLOWS_DIR,
+} from './gate-decisions-workflows.mjs';
 
-/** The version of the file format. A reader accepts every version up to its own. */
-export const FORMAT = 1;
+/** The version of the file format this script writes. Readers accept every version up to this one. */
+export const FORMAT = 2;
 export const FOLDER = 'scripts/policy/gate-decisions';
-/** The kinds this script writes (phase 2 of the test-effectiveness plan). */
-export const KINDS = ['check-added', 'finding', 'found-by'];
-/** Kinds the plan names for phase 4, refused until they are built. */
-export const PLANNED_KINDS = ['trigger-narrowed', 'moved-to-daily', 'kept', 'restored', 'retired'];
+/** Kinds valid in format 1 (also valid in format 2). */
+export const FORMAT_1_KINDS = ['check-added', 'finding', 'found-by'];
+/** Workflow and check decision kinds added in format 2 (phase 4). */
+export const WORKFLOW_KINDS = ['kept', 'moved-to-daily', 'restored', 'retired', 'trigger-narrowed'];
+/** Kinds that narrow, defer or retire checks and require owner approval metadata. */
+export const NARROWING_KINDS = ['moved-to-daily', 'retired', 'trigger-narrowed'];
+/** Every kind this script writes and reads. */
+export const KINDS = [
+	'check-added',
+	'finding',
+	'found-by',
+	'kept',
+	'moved-to-daily',
+	'restored',
+	'retired',
+	'trigger-narrowed',
+];
+/** Retained empty export for callers checking whether any planned kinds remain unbuilt. */
+export const PLANNED_KINDS = [];
 // The plan's lists come from the one module findings.mjs and found-by.mjs read, so they cannot
 // drift apart; findings-lists.test.mjs holds them to Botcore's record.py. A commit's Found-by
 // lines are read by found-by.mjs, as Botcore reads them.
@@ -72,11 +94,16 @@ export {
 	PROOF_RESULTS,
 };
 
-/** Which kinds an entry of each kind may replace. Phase 4's `restored` will replace a move. */
+/** Which kinds an entry of each kind may replace. */
 export const REPLACES = {
 	'check-added': ['check-added'],
 	finding: ['finding'],
 	'found-by': ['found-by'],
+	kept: ['kept', 'restored'],
+	'moved-to-daily': ['moved-to-daily', 'trigger-narrowed', 'kept', 'restored'],
+	restored: ['trigger-narrowed', 'moved-to-daily', 'retired'],
+	retired: ['retired', 'moved-to-daily', 'trigger-narrowed', 'kept', 'restored'],
+	'trigger-narrowed': ['trigger-narrowed', 'kept', 'restored'],
 };
 /** affected/scope.mjs's DEFAULT_BASES, kept here so the script needs only findings-lists.mjs. */
 export const DEFAULT_BASES = ['origin/main', 'main'];
@@ -339,6 +366,67 @@ function checkExample(example, where, problems) {
 	checkProof(example.proof, `${where}.proof`, problems);
 }
 
+const CRON = /^\S+(?: \S+){4}$/;
+const isNonNegInt = (value) => Number.isSafeInteger(value) && value >= 0;
+
+function checkWorkflowTarget(target, problems) {
+	if (!exactKeys(target, ['workflow'], ['job', 'check'], '"target"', problems)) return;
+	if (typeof target.workflow !== 'string' || !WORKFLOW_FILE.test(target.workflow))
+		problems.push(
+			`"target".workflow ${JSON.stringify(target.workflow)} is not a workflow file name such as ci.yml`
+		);
+	if ('job' in target && !isShort(target.job))
+		problems.push('"target".job is not a one-line job name');
+	if ('check' in target && !isShort(target.check))
+		problems.push('"target".check is not a one-line check name');
+}
+
+function checkApproved(approved, problems) {
+	if (!exactKeys(approved, ['by', 'at', 'how'], [], '"approved"', problems)) return;
+	if (!isShort(approved.by)) problems.push('"approved".by does not say who approved it');
+	if (!isDate(approved.at))
+		problems.push(`"approved".at ${JSON.stringify(approved.at)} is not YYYY-MM-DD`);
+	if (!isShort(approved.how)) problems.push('"approved".how does not say how it was approved');
+}
+
+function checkReplay(replay, problems) {
+	if (replay === null) return;
+	if (
+		!exactKeys(
+			replay,
+			['days', 'runs_considered', 'runs_skipped', 'minutes'],
+			['failures', 'not_replayed', 'paths', 'events'],
+			'"replay"',
+			problems
+		)
+	)
+		return;
+	if (!Number.isInteger(replay.days) || replay.days < 1 || replay.days > 365)
+		problems.push('"replay".days must be a whole number from 1 to 365');
+	if (!isNonNegInt(replay.runs_considered))
+		problems.push('"replay".runs_considered is not a non-negative integer');
+	if (!isNonNegInt(replay.runs_skipped))
+		problems.push('"replay".runs_skipped is not a non-negative integer');
+	else if (isNonNegInt(replay.runs_considered) && replay.runs_skipped > replay.runs_considered)
+		problems.push('"replay".runs_skipped exceeds "replay".runs_considered');
+	if (!isNonNegInt(replay.minutes))
+		problems.push('"replay".minutes is not a non-negative whole number');
+	if ('failures' in replay && !isNonNegInt(replay.failures))
+		problems.push('"replay".failures is not a non-negative integer');
+	if ('not_replayed' in replay && !isNonNegInt(replay.not_replayed))
+		problems.push('"replay".not_replayed is not a non-negative integer');
+	if ('paths' in replay)
+		checkList(replay.paths, '"replay".paths', problems, {
+			item: isShort,
+			what: 'a path filter',
+		});
+	if ('events' in replay)
+		checkList(replay.events, '"replay".events', problems, {
+			item: isShort,
+			what: 'an event name',
+		});
+}
+
 const COMMON_HEAD = ['format', 'id', 'kind', 'date', 'target'];
 const COMMON_TAIL = ['files', 'evidence', 'expected', 'look_again', 'replaces', 'digest'];
 /** Each kind's own fields, in the order the writer puts them between the common ones. */
@@ -346,21 +434,29 @@ const OWN_FIELDS = {
 	finding: ['sets'],
 	'found-by': ['was', 'lines'],
 	'check-added': ['added', 'examples'],
+	'trigger-narrowed': ['approved', 'replay'],
+	'moved-to-daily': ['schedule', 'approved', 'replay'],
+	retired: ['approved', 'replay'],
+	kept: ['replay'],
+	restored: [],
 };
 
 /** What is wrong with one entry by itself, as messages; empty when nothing is. */
 export function validateEntry(entry) {
 	const problems = [];
 	if (!isObject(entry)) return ['the file does not hold a JSON object'];
-	if (entry.format !== FORMAT) {
+	if (entry.format !== 1 && entry.format !== FORMAT) {
 		problems.push(
-			`"format" is ${JSON.stringify(entry.format)}; this script reads format ${FORMAT}`
+			`"format" is ${JSON.stringify(entry.format)}; this script reads format 1 or ${FORMAT}`
 		);
 		return problems;
 	}
 	if (!KINDS.includes(entry.kind)) {
-		const planned = PLANNED_KINDS.includes(entry.kind) ? ', and is not built yet (phase 4)' : '';
-		problems.push(`"kind" ${JSON.stringify(entry.kind)} is not one of ${words(KINDS)}${planned}`);
+		problems.push(`"kind" ${JSON.stringify(entry.kind)} is not one of ${words(KINDS)}`);
+		return problems;
+	}
+	if (entry.format === 1 && !FORMAT_1_KINDS.includes(entry.kind)) {
+		problems.push(`"kind" ${JSON.stringify(entry.kind)} requires format ${FORMAT}, not format 1`);
 		return problems;
 	}
 	exactKeys(
@@ -383,6 +479,10 @@ export function validateEntry(entry) {
 	if (entry.replaces !== null && (typeof entry.replaces !== 'string' || !ID.test(entry.replaces)))
 		problems.push(`"replaces" is neither null nor an entry's id`);
 	if (entry.replaces === entry.id) problems.push('the entry replaces itself');
+	if (entry.kind === 'restored' && entry.replaces === null)
+		problems.push(
+			'"replaces" is required for a restored entry: name the narrowing, move or retirement it undoes'
+		);
 	const minFiles = entry.kind === 'finding' ? 1 : 0;
 	checkList(entry.files, '"files"', problems, {
 		min: minFiles,
@@ -418,7 +518,7 @@ export function validateEntry(entry) {
 			stableJson(entry.was) === stableJson(entry.lines)
 		)
 			problems.push('"lines" are the commit\'s lines as they were; there is nothing to correct');
-	} else {
+	} else if (entry.kind === 'check-added') {
 		if (exactKeys(entry.target, ['class', 'area'], [], '"target"', problems)) {
 			if (!CLASSES.includes(entry.target.class))
 				problems.push(`"target".class "${entry.target.class}" is not one of ${words(CLASSES)}`);
@@ -438,6 +538,16 @@ export function validateEntry(entry) {
 				what: 'an example',
 			});
 		}
+	} else {
+		checkWorkflowTarget(entry.target, problems);
+		if (entry.kind === 'moved-to-daily') {
+			if (typeof entry.schedule !== 'string' || !CRON.test(entry.schedule))
+				problems.push(
+					`"schedule" ${JSON.stringify(entry.schedule)} is not a 5-field cron expression from the workflow's on.schedule`
+				);
+		}
+		if (NARROWING_KINDS.includes(entry.kind)) checkApproved(entry.approved, problems);
+		if ('replay' in entry) checkReplay(entry.replay, problems);
 	}
 	if (typeof entry.digest !== 'string' || entry.digest !== digestOf(entry))
 		problems.push(
@@ -449,10 +559,17 @@ export function validateEntry(entry) {
 /** What an entry's target is, as one key: two standing entries must not share it. */
 const targetKey = (entry) =>
 	entry.kind === 'finding'
-		? `finding:${entry.target.pull_request}:${entry.target.finding}`
+		? stableJson(['finding', entry.target.pull_request, entry.target.finding])
 		: entry.kind === 'found-by'
-			? `found-by:${entry.target.commit}`
-			: null;
+			? stableJson(['found-by', entry.target.commit])
+			: WORKFLOW_KINDS.includes(entry.kind)
+				? stableJson([
+						'workflow',
+						entry.target.workflow,
+						entry.target.job ?? null,
+						entry.target.check ?? null,
+					])
+				: null;
 
 // ---------------------------------------------------------------------------------------------
 // The folder
@@ -461,13 +578,20 @@ const targetKey = (entry) =>
 export function readFolder(folder) {
 	const entries = [];
 	const strays = [];
-	if (!existsSync(folder) || !statSync(folder).isDirectory())
-		return { missing: true, entries, strays };
+	if (!existsSync(folder)) return { missing: true, entries, strays };
+	const dirStat = lstatSync(folder);
+	if (dirStat.isSymbolicLink()) return { missing: false, symlink: true, entries, strays };
+	if (!dirStat.isDirectory()) return { missing: true, entries, strays };
 	for (const name of readdirSync(folder).sort()) {
 		const path = join(folder, name);
 		// README.md documents the format, and a system's own dotfile (.DS_Store) is no entry. A hidden
-		// JSON file or folder could hide an entry from the scan, so it is a stray like any other.
-		const folderHere = statSync(path).isDirectory();
+		// JSON file, folder, or symbolic link could hide an entry from the scan or disagree with git.
+		const st = lstatSync(path);
+		if (st.isSymbolicLink()) {
+			strays.push(name);
+			continue;
+		}
+		const folderHere = st.isDirectory();
 		if (name === 'README.md' || (name.startsWith('.') && !folderHere && !name.endsWith('.json')))
 			continue;
 		if (folderHere || !name.endsWith('.json') || name.startsWith('.')) {
@@ -488,6 +612,8 @@ export function readFolder(folder) {
 export function checkEntries(read) {
 	const problems = [];
 	if (read.missing) return [`${FOLDER} does not exist`];
+	if (read.symlink)
+		return [`${FOLDER} is a symbolic link; decision files must live in a real directory`];
 	for (const name of read.strays)
 		problems.push(`${name}: not a decision file; the folder holds <id>.json entries and README.md`);
 	const good = [];
@@ -517,7 +643,10 @@ export function checkEntries(read) {
 		}
 		if (!REPLACES[entry.kind].includes(old.kind))
 			problems.push(`${file}: a ${entry.kind} entry cannot replace a ${old.kind} entry`);
-		else if (targetKey(entry) !== targetKey(old))
+		else if (
+			(entry.kind === 'finding' || entry.kind === 'found-by' || entry.kind === 'restored') &&
+			targetKey(entry) !== targetKey(old)
+		)
 			problems.push(`${file}: it replaces "${old.id}", which is about another target`);
 		if (old.date > entry.date)
 			problems.push(`${file}: it replaces "${old.id}", which is dated later (${old.date})`);
@@ -548,11 +677,13 @@ export function checkEntries(read) {
 	for (const { file, entry } of good) {
 		const key = targetKey(entry);
 		if (key === null || replacedBy.has(entry.id)) continue;
-		if (standing.has(key))
+		if (standing.has(key)) {
+			const noun =
+				entry.kind === 'finding' ? 'finding' : entry.kind === 'found-by' ? 'commit' : 'target';
 			problems.push(
-				`${file}: "${standing.get(key)}" already stands for the same ${entry.kind === 'finding' ? 'finding' : 'commit'}; replace it (--replaces ${standing.get(key)}) instead`
+				`${file}: "${standing.get(key)}" already stands for the same ${noun}; replace it (--replaces ${standing.get(key)}) instead`
 			);
-		else standing.set(key, entry.id);
+		} else standing.set(key, entry.id);
 	}
 	return problems;
 }
@@ -590,8 +721,10 @@ export function checkAgainstBase(git, base, folderRel, read) {
 	}
 	const now = new Map(read.entries.map((one) => [one.file, one]));
 	const at = `the merge base ${base.slice(0, 8)}`;
+	const baseFiles = new Set();
 	for (const path of names) {
 		const file = path.slice(folderRel.length + 1);
+		baseFiles.add(file);
 		let text;
 		try {
 			text = git(['show', `${base}:${path}`]);
@@ -614,7 +747,7 @@ export function checkAgainstBase(git, base, folderRel, read) {
 				`${file}: changed since ${at}; a decision is never edited, write a new entry with --replaces ${file.replace(/\.json$/, '')}`
 			);
 	}
-	return { problems };
+	return { problems, baseFiles };
 }
 
 /**
@@ -653,11 +786,35 @@ export function checkFoundByCommits(git, ref, read) {
 	return { problems };
 }
 
-/** The whole check: the folder's entries, then against the merge base. */
+/** Valid non-replaced entries in `read`. */
+function standingOf(read) {
+	const good = read.entries.filter((one) => !one.error && validateEntry(one.entry).length === 0);
+	const replaced = new Set();
+	const byId = new Map(good.map((one) => [one.entry.id, one.entry]));
+	for (const { entry } of good) {
+		if (entry.replaces && byId.has(entry.replaces)) replaced.add(entry.replaces);
+	}
+	return good.filter(({ entry }) => !replaced.has(entry.id));
+}
+
+/** The whole check: the folder's entries, then against the merge base and workflows. */
 export function checkFolder({ root, folder = FOLDER, git = gitIn(root), env = process.env }) {
 	const read = readFolder(resolve(root, folder));
 	const problems = checkEntries(read);
 	const notes = [];
+	// Refuse any symlink along the path from root to folder (e.g. `scripts/policy` -> elsewhere).
+	if (!read.missing && !read.symlink) {
+		let cur = resolve(root);
+		for (const part of folder.split('/')) {
+			cur = join(cur, part);
+			if (existsSync(cur) && lstatSync(cur).isSymbolicLink()) {
+				problems.push(
+					`${folder}: path contains symbolic link "${part}"; decision files must live in a real directory`
+				);
+				break;
+			}
+		}
+	}
 	if (!read.missing) {
 		const found = mergeBase(git, [env.AFD_BASE, ...DEFAULT_BASES]);
 		const unread = (what, why) => {
@@ -674,6 +831,27 @@ export function checkFolder({ root, folder = FOLDER, git = gitIn(root), env = pr
 		const commits = landing.unread ? landing : checkFoundByCommits(git, landing.ref, read);
 		if (commits.unread) unread('the found-by commits were not read again', commits.unread);
 		else problems.push(...commits.problems);
+
+		// Workflow-change guard and standing workflow/check target validation.
+		const currentWorkflows = readCurrentWorkflows(root);
+		const baseWorkflows = found.unread
+			? { unread: found.unread }
+			: readBaseWorkflows(git, found.base);
+		if (baseWorkflows.unread)
+			unread('the workflows were not compared with the merge base', baseWorkflows.unread);
+		const baseFiles = compared.baseFiles ?? new Set();
+		const addedFiles = new Set(
+			read.entries.filter((one) => !baseFiles.has(one.file)).map((one) => one.file)
+		);
+		problems.push(
+			...checkWorkflowsAndEntries({
+				root,
+				currentWorkflows,
+				baseWorkflows: baseWorkflows.workflows ?? null,
+				standingEntries: standingOf(read),
+				addedFiles,
+			})
+		);
 	}
 	return { problems, notes, count: read.entries.length };
 }
@@ -716,7 +894,7 @@ export function proofStateOf(entry) {
 }
 
 /** The decisions for an area (or all), newest first, each with what replaced it. */
-export function readDecisions(read, { area, pullRequest, kind, on = today() } = {}) {
+export function readDecisions(read, { area, pullRequest, kind, workflow, on = today() } = {}) {
 	const entries = read.entries.filter((one) => !one.error && validateEntry(one.entry).length === 0);
 	const replacedBy = new Map(
 		entries.filter((one) => one.entry.replaces).map((one) => [one.entry.replaces, one.entry.id])
@@ -726,6 +904,11 @@ export function readDecisions(read, { area, pullRequest, kind, on = today() } = 
 		.filter((entry) => area === undefined || aboutArea(entry, folderOf(area)))
 		.filter((entry) => pullRequest === undefined || aboutPullRequest(entry, pullRequest))
 		.filter((entry) => kind === undefined || entry.kind === kind)
+		.filter(
+			(entry) =>
+				workflow === undefined ||
+				(WORKFLOW_KINDS.includes(entry.kind) && entry.target.workflow === workflow)
+		)
 		.sort((a, b) => (a.date === b.date ? a.id.localeCompare(b.id) : b.date.localeCompare(a.date)))
 		.map(({ digest: _digest, format: _format, ...entry }) => ({
 			...entry,
@@ -753,12 +936,27 @@ function describe(decision) {
 		lines.push(
 			`  commit ${decision.target.commit.slice(0, 12)}: Found-by ${decision.lines.map(text).join('; ')} (was ${decision.was.map(text).join('; ') || 'absent'})`
 		);
-	} else {
+	} else if (decision.kind === 'check-added') {
 		const added = decision.added.command ?? decision.added.tests.join(', ');
 		const proofs = decision.examples.map((one) => one.proof?.result ?? 'not run').join(', ');
 		lines.push(
 			`  ${decision.target.class} in ${decision.target.area}: ${added} (proofs: ${proofs}; ${decision.proof_state === 'cited' ? 'a failing proof cited, not verified here' : 'unproven'})`
 		);
+	} else {
+		const scope = [decision.target.workflow, decision.target.job, decision.target.check]
+			.filter(Boolean)
+			.join(' / ');
+		const extra = [];
+		if (decision.schedule) extra.push(`schedule "${decision.schedule}"`);
+		if (decision.approved)
+			extra.push(
+				`approved by ${decision.approved.by} on ${decision.approved.at} (${decision.approved.how})`
+			);
+		if (decision.replay)
+			extra.push(
+				`replay: ${decision.replay.runs_skipped}/${decision.replay.runs_considered} runs skipped, ${decision.replay.minutes} min over ${decision.replay.days}d`
+			);
+		lines.push(`  ${scope}${extra.length > 0 ? ` (${extra.join('; ')})` : ''}`);
 	}
 	if (decision.files.length > 0) lines.push(`  files: ${decision.files.join(', ')}`);
 	lines.push(`  expected: ${decision.expected}`);
@@ -934,12 +1132,9 @@ function readCommit(git, ref) {
 }
 
 /** Builds the entry `add <kind>` writes; refuses with a message what it cannot write. */
-export function buildEntry(kind, options, { git, on, existing }) {
+export function buildEntry(kind, options, { git, on, existing, root }) {
 	if (!KINDS.includes(kind)) {
-		const planned = PLANNED_KINDS.includes(kind)
-			? ` "${kind}" is phase 4's and not built yet.`
-			: '';
-		refuse(`no kind "${kind}"; use one of ${words(KINDS)}.${planned}`);
+		refuse(`no kind "${kind}"; use one of ${words(KINDS)}.`);
 	}
 	const lookAgain = lookAgainDate(one(options, 'look-again'), on);
 	if (!lookAgain) refuse('--look-again is required: a date (2027-03-01) or days from today (90d)');
@@ -1042,7 +1237,7 @@ export function buildEntry(kind, options, { git, on, existing }) {
 			entry.files = commit.files;
 		}
 		defaultId = `found-by-${commit.sha.slice(0, 12)}`;
-	} else {
+	} else if (kind === 'check-added') {
 		const cls = one(options, 'class');
 		const area = one(options, 'area');
 		if (cls === undefined || area === undefined)
@@ -1063,6 +1258,59 @@ export function buildEntry(kind, options, { git, on, existing }) {
 		});
 		if (one(options, 'id') === undefined)
 			refuse('--id names a check-added entry: lowercase words joined by hyphens');
+	} else {
+		const workflow = one(options, 'workflow');
+		if (workflow === undefined)
+			refuse(`--workflow names the workflow file (such as ci.yml) this ${kind} decision is about`);
+		const job = one(options, 'job');
+		const check = one(options, 'check');
+		const target = { workflow };
+		if (job !== undefined) target.job = job;
+		if (check !== undefined) target.check = check;
+		entry.target = target;
+		if (kind === 'moved-to-daily') {
+			const schedule = one(options, 'schedule');
+			if (schedule === undefined)
+				refuse('--schedule "<cron>" names the workflow schedule this job moves to');
+			entry.schedule = schedule.trim();
+			if (root) {
+				const workflows = readCurrentWorkflows(root);
+				const wf = workflows.get(workflow);
+				if (wf && !wf.schedules.includes(entry.schedule))
+					refuse(
+						`${workflow} has no schedule "${entry.schedule}" in on.schedule (${wf.schedules.join(', ') || 'none'})`
+					);
+			}
+		}
+		if (NARROWING_KINDS.includes(kind)) {
+			const by = one(options, 'approved-by')?.trim();
+			const at = one(options, 'approved-at')?.trim();
+			const how = one(options, 'approved-how')?.trim();
+			if (by === undefined || at === undefined || how === undefined)
+				refuse(
+					`a ${kind} entry requires owner approval metadata: --approved-by <who> --approved-at <YYYY-MM-DD> --approved-how <how>`
+				);
+			entry.approved = { by, at, how };
+		}
+		if (kind !== 'restored') {
+			const rawReplay = one(options, 'replay');
+			if (rawReplay === undefined) {
+				entry.replay = null;
+			} else {
+				try {
+					entry.replay = JSON.parse(rawReplay);
+				} catch (error) {
+					refuse(`--replay is not valid JSON (${error.message})`);
+				}
+			}
+		} else if (replaces === null) {
+			refuse('--replaces <id> is required for a restored entry');
+		}
+		if (entry.files.length === 0 && WORKFLOW_FILE.test(workflow)) {
+			entry.files = [`${WORKFLOWS_DIR}/${workflow}`];
+		}
+		const stem = slug(workflow.replace(/\.ya?ml$/i, ''));
+		defaultId = [stem, job ? slug(job) : '', kind].filter(Boolean).join('-');
 	}
 	let id = one(options, 'id');
 	if (id === undefined) {
@@ -1091,7 +1339,29 @@ const FLAGS = {
 	],
 	'found-by': ['commit', 'line'],
 	'check-added': ['class', 'area', 'test', 'command', 'example'],
-	read: ['area', 'pull-request', 'kind', 'json'],
+	'trigger-narrowed': [
+		'workflow',
+		'job',
+		'check',
+		'approved-by',
+		'approved-at',
+		'approved-how',
+		'replay',
+	],
+	'moved-to-daily': [
+		'workflow',
+		'job',
+		'check',
+		'schedule',
+		'approved-by',
+		'approved-at',
+		'approved-how',
+		'replay',
+	],
+	retired: ['workflow', 'job', 'check', 'approved-by', 'approved-at', 'approved-how', 'replay'],
+	kept: ['workflow', 'job', 'check', 'replay'],
+	restored: ['workflow', 'job', 'check'],
+	read: ['area', 'pull-request', 'kind', 'workflow', 'json'],
 	check: [],
 };
 
@@ -1131,7 +1401,7 @@ export function addDecision({
 	const read = readFolder(dir);
 	if (read.missing) refuse(`${folder} does not exist; run this from the repository`);
 	const existing = new Set(read.entries.map((one) => one.file.replace(/\.json$/, '')));
-	const entry = buildEntry(kind, options, { git, on, existing });
+	const entry = buildEntry(kind, options, { git, on, existing, root });
 	const own = validateEntry(entry);
 	if (own.length > 0) refuse(own.join('\n'));
 	const file = `${entry.id}.json`;
@@ -1154,7 +1424,8 @@ function main(argv, root) {
 		const { problems, notes, count: total } = checkFolder({ root });
 		for (const note of notes) console.log(`gate-decisions: note: ${note}`);
 		if (problems.length > 0) {
-			for (const message of problems) console.error(`${FOLDER}/${message}`);
+			for (const message of problems)
+				console.error(message.startsWith(`${WORKFLOWS_DIR}/`) ? message : `${FOLDER}/${message}`);
 			console.error(
 				`gate-decisions: ${problems.length} problem(s). Entries are written by \`node scripts/gate-decisions.mjs add\`; ${FOLDER}/README.md has the format`
 			);
@@ -1168,13 +1439,16 @@ function main(argv, root) {
 		const pullRequest = count(options, 'pull-request');
 		const area = one(options, 'area');
 		const kind = one(options, 'kind');
+		const workflow = one(options, 'workflow');
 		if (area !== undefined && !isRepoPath(folderOf(area)))
 			refuse(`--area ${area} is not a folder path such as packages/core`);
 		if (kind !== undefined && !KINDS.includes(kind))
 			refuse(`--kind ${kind} is not one of ${words(KINDS)}`);
+		if (workflow !== undefined && !WORKFLOW_FILE.test(workflow))
+			refuse(`--workflow ${workflow} is not a workflow file name such as ci.yml`);
 		const read = readFolder(resolve(root, FOLDER));
 		const broken = checkEntries(read);
-		const decisions = readDecisions(read, { area, pullRequest, kind });
+		const decisions = readDecisions(read, { area, pullRequest, kind, workflow });
 		if (options.json) console.log(JSON.stringify({ decisions, problems: broken }, null, 2));
 		else {
 			for (const message of broken) console.error(`gate-decisions: warning: ${message}`);
@@ -1193,7 +1467,7 @@ function main(argv, root) {
 		return 0;
 	}
 	refuse(
-		'usage: gate-decisions.mjs add <check-added|finding|found-by> ... | check | read [--area <folder>]'
+		`usage: gate-decisions.mjs add <${KINDS.join('|')}> ... | check | read [--area <folder>] [--workflow <file.yml>]`
 	);
 }
 

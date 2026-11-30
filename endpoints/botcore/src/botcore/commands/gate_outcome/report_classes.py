@@ -298,7 +298,12 @@ def _about_check(entry: Entry, check: str) -> bool:
     added = data.get("added") if entry.kind == "check-added" else data.get("sets", {}).get("added")
     if isinstance(added, dict) and check in (added.get("command"), *(added.get("tests") or [])):
         return True
-    return entry.kind == "finding" and data["sets"].get("covered_by") == check
+    if entry.kind == "finding":
+        return data["sets"].get("covered_by") == check
+    target = data.get("target")
+    if isinstance(target, dict) and "workflow" in target:
+        return check in (target.get("check"), target.get("job"), target.get("workflow"))
+    return False
 
 
 def decision_row(  # noqa: PLR0913 - one decision and what came after
@@ -357,9 +362,18 @@ def decision_row(  # noqa: PLR0913 - one decision and what came after
                 covered=sets.get("reason") == "covered", covered_by=sets.get("covered_by"),
             )  # fmt: skip
         row["on_record"] = held is not None and held.merged is not None
-    else:
+    elif entry.kind == "found-by":
         row["lines"] = data["lines"]
         row["on_record"] = f"commit:{data['target']['commit']}" in record.commits
+    else:
+        if entry.kind == "kept" and entry.standing:
+            row["state"] = "kept"
+        if "schedule" in data:
+            row["schedule"] = data["schedule"]
+        if "approved" in data:
+            row["approved"] = data["approved"]
+        if isinstance(data.get("replay"), dict):
+            row["replay"] = data["replay"]
     return row
 
 
@@ -423,6 +437,7 @@ def by_decision(  # noqa: PLR0913 - one report
         "decisions": len(rows),
         "kinds": dict(sorted(kinds.items())),
         "holding": sum(row["state"] == "holding" for row in rows),
+        "kept": sum(row["state"] == "kept" for row in rows),
         "superseded": sum(row["state"] == "superseded" for row in rows),
         "due": sum(row["due"] for row in rows),
     }
