@@ -32,7 +32,7 @@ pub use step::{
 };
 pub use store::{
     IdempotencyRecord, IdempotencyRecordState, IdempotencyReservation, IdempotencyReserveOutcome,
-    IdempotencySettlement, IdempotencyStore, InMemoryIdempotencyStore,
+    IdempotencySettlement, IdempotencyStore, IdempotencyStoreError, InMemoryIdempotencyStore,
 };
 
 /// The result metadata member a replayed result carries (S9): the engine's, never a handler's.

@@ -158,6 +158,10 @@ pub fn create_telemetry_event(
 }
 
 /// Type guard to check if a value is a telemetry event.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `TelemetryEvent` with serde directly instead"
+)]
 pub fn is_telemetry_event<T: Serialize>(value: &T) -> bool {
     if let Ok(json) = serde_json::to_value(value) {
         matches!(json.get("commandName"), Some(serde_json::Value::String(_)))
@@ -184,6 +188,7 @@ fn calculate_duration_ms(started_at: &str, completed_at: &str) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

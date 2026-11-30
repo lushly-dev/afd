@@ -101,6 +101,7 @@ fn declarations_are_checked() {
         CommandRegistry::new()
             .set_context_fields([field])
             .unwrap_err()
+            .to_string()
     };
     let cases: [(Spoil, &str); 15] = [
         (|f| f.name = String::new(), "non-empty name"),
@@ -145,13 +146,15 @@ fn a_name_or_meta_key_declared_twice_is_refused() {
     same_name.name = "scope".into();
     let error = registry
         .set_context_fields([scope(), same_name])
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert_eq!(error, "Context field 'scope' is declared twice");
     let mut same_meta = locale();
     same_meta.meta = scope().meta;
     let error = registry
         .set_context_fields([scope(), same_meta])
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
         error.contains("twice") && error.contains("'locale'"),
         "{error}"

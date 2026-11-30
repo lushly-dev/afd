@@ -344,7 +344,7 @@ const SUITE_CONFIG = [
 		workflow: 'rust.yml',
 		tools: ['cargo'],
 		remote:
-			'the wasm32 checks and tests, the MSRV matrix, the docs.rs build, and the Windows test job',
+			'the wasm32 checks and tests, the MSRV matrix, the docs.rs build, cargo semver-checks, and the Windows test job',
 		extract(wf) {
 			return extractCargoSteps(wf, 'check', {
 				skip: (cmd) =>

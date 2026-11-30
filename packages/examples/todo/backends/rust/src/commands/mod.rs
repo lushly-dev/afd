@@ -365,7 +365,9 @@ pub fn definitions(store: &Arc<TodoStore>) -> Vec<(CommandDefinition, Value)> {
 /// Register every todo command against `store`, each validated by its whole input schema.
 pub fn register_commands(registry: &CommandRegistry, store: &Arc<TodoStore>) -> Result<(), String> {
     for (definition, schema) in definitions(store) {
-        registry.register_with_schema(definition, schema)?;
+        registry
+            .register_with_schema(definition, schema)
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

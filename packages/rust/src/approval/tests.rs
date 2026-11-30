@@ -1121,7 +1121,10 @@ fn requires_a_secret_of_at_least_32_bytes() {
     let Err(error) = create_approval_middleware(ApprovalMiddlewareOptions::new("", none())) else {
         panic!("an empty secret was accepted");
     };
-    assert_eq!(error, "Approval secret must be at least 32 bytes");
+    assert_eq!(
+        error,
+        crate::MiddlewareError::InvalidSecret("Approval secret must be at least 32 bytes".into())
+    );
     assert!(create_approval_middleware(ApprovalMiddlewareOptions::new([0u8; 31], none())).is_err());
     assert!(create_approval_middleware(
         ApprovalMiddlewareOptions::new(SECRET, none()).with_previous_secret("short")

@@ -384,7 +384,8 @@ pub fn router(
             allowed_hosts: hosts.to_vec(),
             allowed_origins: Vec::new(),
             max_body_bytes: MOST_BODY,
-        })?;
+        })
+        .map_err(|error| error.to_string())?;
     let mcp = tower::service_fn(move |request: Request| {
         let mut service = service.clone();
         async move {
@@ -559,5 +560,5 @@ pub async fn serve_stdio(
         .serve_stdio()
         .await;
     worker.stop().await;
-    served
+    served.map_err(|error| error.to_string())
 }

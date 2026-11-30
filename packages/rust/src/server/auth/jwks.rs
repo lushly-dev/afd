@@ -18,6 +18,37 @@ use crate::clock::{Clock, SYSTEM_CLOCK};
 
 use super::jwt::{read_jwks, Jwk, KeyError, KeySource};
 
+/// Why [`JwksLoader::load`] failed to fetch or decode an issuer's JWKS document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JwksLoadError {
+    /// Transport or I/O failure while fetching the JWKS document.
+    Transport(String),
+    /// The fetched payload could not be parsed as a JWKS JSON document.
+    InvalidDocument(String),
+    /// Any other loader-defined failure.
+    Other(String),
+}
+
+impl JwksLoadError {
+    /// Wrap a loader error message as [`Self::Other`].
+    pub fn new(message: impl Into<String>) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl fmt::Display for JwksLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(message) | Self::InvalidDocument(message) | Self::Other(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for JwksLoadError {}
+
 /// The host's fetch of an issuer's JWKS document (RFC 7517 5), such as a GET of the `jwks_uri`
 /// its authorization server metadata names. [`JwksKeySource`] calls it; AFD opens no socket.
 ///
@@ -32,7 +63,7 @@ use super::jwt::{read_jwks, Jwk, KeyError, KeySource};
 ///     |_issuer: &str| fetch("https://auth.example.com/.well-known/jwks.json"),
 ///     JwksKeySourceOptions::default(),
 /// )?;
-/// # Ok::<(), String>(())
+/// # Ok::<(), afd::server::auth::AuthConfigError>(())
 /// ```
 ///
 /// The error, and a panic, count as a failed load: [`JwksKeySource`] keeps its last good keys
@@ -42,7 +73,7 @@ use super::jwt::{read_jwks, Jwk, KeyError, KeySource};
 #[async_trait]
 pub trait JwksLoader: Send + Sync {
     /// The JWKS document of `issuer` (its exact configured `iss` string).
-    async fn load(&self, issuer: &str) -> Result<Value, String>;
+    async fn load(&self, issuer: &str) -> Result<Value, JwksLoadError>;
 }
 
 #[async_trait]
@@ -52,8 +83,10 @@ where
     Fut: Future<Output = Result<Value, E>> + Send,
     E: fmt::Display,
 {
-    async fn load(&self, issuer: &str) -> Result<Value, String> {
-        self(issuer).await.map_err(|error| error.to_string())
+    async fn load(&self, issuer: &str) -> Result<Value, JwksLoadError> {
+        self(issuer)
+            .await
+            .map_err(|error| JwksLoadError::new(error.to_string()))
     }
 }
 
@@ -172,9 +205,11 @@ impl JwksKeySource {
     pub fn new(
         loader: impl JwksLoader + 'static,
         options: JwksKeySourceOptions,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, super::AuthConfigError> {
         if options.max_stale_ms < options.max_age_ms {
-            return Err("[AFD] max_stale_ms must be at least max_age_ms".to_owned());
+            return Err(super::AuthConfigError::InvalidOption(
+                "[AFD] max_stale_ms must be at least max_age_ms".to_owned(),
+            ));
         }
         let ms = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
         Ok(Self {

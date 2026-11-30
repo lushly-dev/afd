@@ -1,4 +1,5 @@
 //! Shared connector-facing types for Rust parity.
+#![allow(deprecated)]
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,7 @@ pub struct IssueFilters {
 /// Issue list state filter.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum IssueListState {
     /// Only open issues.
     Open,
@@ -68,6 +70,7 @@ pub struct Issue {
 /// Issue state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum IssueState {
     /// Open issue.
     Open,
@@ -110,6 +113,7 @@ pub struct PullRequest {
 /// Pull request state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum PullRequestState {
     /// Open pull request.
     Open,
@@ -131,6 +135,7 @@ pub struct GitHubConnectorOptions {
 /// Supported package managers.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum PackageManager {
     /// npm CLI.
     Npm,

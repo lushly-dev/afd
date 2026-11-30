@@ -49,46 +49,52 @@ fn is_name(name: &str) -> bool {
 ///
 /// # Errors
 /// The reason the entry is refused, naming the key.
-pub fn check_meta_entry(key: &str, value: &Value, allow_ui: bool) -> Result<(), String> {
+pub fn check_meta_entry(
+    key: &str,
+    value: &Value,
+    allow_ui: bool,
+) -> Result<(), crate::RegistryError> {
     if key == MCP_APPS_META_KEY {
         if !allow_ui {
-            return Err(format!(
+            return Err(crate::RegistryError::InvalidMeta(format!(
                 "_meta key \"{key}\" is not allowed here (the MCP Apps key belongs on a tool or a read's content item)"
-            ));
+            )));
         }
         let Some(ui) = value.as_object() else {
-            return Err(format!("_meta key \"{key}\" must hold an object"));
+            return Err(crate::RegistryError::InvalidMeta(format!(
+                "_meta key \"{key}\" must hold an object"
+            )));
         };
         return match ui.get("resourceUri") {
             None => Ok(()),
             Some(Value::String(uri)) if uri.starts_with("ui://") => Ok(()),
-            Some(_) => Err(format!(
+            Some(_) => Err(crate::RegistryError::InvalidMeta(format!(
                 "_meta key \"{key}\": resourceUri must be a string beginning ui://"
-            )),
+            ))),
         };
     }
     let Some((prefix, name)) = key.split_once('/') else {
-        return Err(format!(
+        return Err(crate::RegistryError::InvalidMeta(format!(
             "_meta key \"{key}\" must be a prefixed key such as dev.example/name, or \"{MCP_APPS_META_KEY}\""
-        ));
+        )));
     };
     let labels: Vec<&str> = prefix.split('.').collect();
     if labels.len() < 2 || !labels.iter().all(|label| is_label(label)) || !is_name(name) {
-        return Err(format!(
+        return Err(crate::RegistryError::InvalidMeta(format!(
             "_meta key \"{key}\" is not in MCP's key format with a prefix of two or more labels (such as dev.example/name)"
-        ));
+        )));
     }
     // Reserved prefixes are compared without regard to case, which only widens the refusal.
     if key.to_ascii_lowercase().starts_with(AFD_PREFIX) {
-        return Err(format!(
+        return Err(crate::RegistryError::InvalidMeta(format!(
             "_meta key \"{key}\" is under the reserved prefix {AFD_PREFIX}"
-        ));
+        )));
     }
     let second = labels[1].to_ascii_lowercase();
     if second == "modelcontextprotocol" || second == "mcp" {
-        return Err(format!(
+        return Err(crate::RegistryError::InvalidMeta(format!(
             "_meta key \"{key}\" is under a prefix MCP reserves (second label modelcontextprotocol or mcp)"
-        ));
+        )));
     }
     Ok(())
 }
@@ -136,7 +142,10 @@ mod tests {
             "",
         ] {
             let error = check_meta_entry(key, &json!(1), true).unwrap_err();
-            assert!(error.contains(&format!("\"{key}\"")), "{key}: {error}");
+            assert!(
+                error.to_string().contains(&format!("\"{key}\"")),
+                "{key}: {error}"
+            );
         }
     }
 

@@ -43,7 +43,8 @@ fn registration_refuses_a_scope_that_is_not_a_scope_token() {
     for bad in ["", "todo write", "todo:\"x\"", "todo\\x", "todo:é"] {
         let error = registry
             .register(CommandDefinition::new("todo-bad", "Bad", vec![], Runs).with_scopes([bad]))
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("todo-bad") && error.contains("scope"),
             "{error}"

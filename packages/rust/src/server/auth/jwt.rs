@@ -111,10 +111,12 @@ impl Jwk {
     ///
     /// # Errors
     /// `value` is not a JSON object.
-    pub fn from_value(value: Value) -> Result<Self, String> {
+    pub fn from_value(value: Value) -> Result<Self, super::AuthConfigError> {
         match value {
             Value::Object(members) => Ok(Self(members)),
-            _ => Err("[AFD] a JWK is a JSON object".to_owned()),
+            _ => Err(super::AuthConfigError::InvalidJwk(
+                "[AFD] a JWK is a JSON object".to_owned(),
+            )),
         }
     }
 
@@ -176,26 +178,34 @@ impl StaticKeys {
     /// # Errors
     /// The document has no `keys` array, or a key is not an object with a non-empty string
     /// `kid` that no other key has.
-    pub fn from_jwks(document: &Value) -> Result<Self, String> {
+    pub fn from_jwks(document: &Value) -> Result<Self, super::AuthConfigError> {
         read_jwks(document).map(|keys| Self { keys })
     }
 }
 
 /// The keys of a JWKS document (RFC 7517 5) by `kid`, or why it is not one: no `keys` array, or a
 /// key that is not an object with a non-empty string `kid` that no other key has.
-pub(super) fn read_jwks(document: &Value) -> Result<HashMap<String, Jwk>, String> {
+pub(super) fn read_jwks(document: &Value) -> Result<HashMap<String, Jwk>, super::AuthConfigError> {
     let keys = document
         .get("keys")
         .and_then(Value::as_array)
-        .ok_or("[AFD] a JWKS document has a \"keys\" array")?;
+        .ok_or_else(|| {
+            super::AuthConfigError::InvalidJwk(
+                "[AFD] a JWKS document has a \"keys\" array".to_owned(),
+            )
+        })?;
     let mut parsed: HashMap<String, Jwk> = HashMap::with_capacity(keys.len());
     for key in keys {
         let key = Jwk::from_value(key.clone())?;
         let Some(kid) = key.kid().filter(|kid| !kid.is_empty()).map(str::to_owned) else {
-            return Err("[AFD] every key of a JWKS document needs a non-empty kid".to_owned());
+            return Err(super::AuthConfigError::InvalidJwk(
+                "[AFD] every key of a JWKS document needs a non-empty kid".to_owned(),
+            ));
         };
         if parsed.contains_key(&kid) {
-            return Err(format!("[AFD] kid {kid:?} appears more than once"));
+            return Err(super::AuthConfigError::InvalidJwk(format!(
+                "[AFD] kid {kid:?} appears more than once"
+            )));
         }
         parsed.insert(kid, key);
     }
@@ -240,18 +250,19 @@ impl JwtIssuer {
         issuer: impl Into<String>,
         algorithms: I,
         keys: impl KeySource + 'static,
-    ) -> Result<Self, String>
+    ) -> Result<Self, super::AuthConfigError>
     where
         I: IntoIterator<Item = SigningAlgorithm>,
     {
         let alias = alias.into();
         if alias.is_empty() || alias.len() > 64 || !alias.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(format!(
+            return Err(super::AuthConfigError::InvalidIssuer(format!(
                 "[AFD] issuer alias {alias:?} must be 1 to 64 visible ASCII characters"
-            ));
+            )));
         }
         let issuer = issuer.into();
-        super::resource::check_https_url("issuer", &issuer)?;
+        super::resource::check_https_url("issuer", &issuer)
+            .map_err(super::AuthConfigError::InvalidUrl)?;
         let mut kept: Vec<SigningAlgorithm> = Vec::new();
         for algorithm in algorithms {
             if !kept.contains(&algorithm) {
@@ -259,7 +270,9 @@ impl JwtIssuer {
             }
         }
         if kept.is_empty() {
-            return Err(format!("[AFD] issuer {alias:?} lists no signing algorithm"));
+            return Err(super::AuthConfigError::InvalidIssuer(format!(
+                "[AFD] issuer {alias:?} lists no signing algorithm"
+            )));
         }
         Ok(Self {
             alias,
@@ -337,19 +350,21 @@ impl JwtVerifier {
     ///
     /// # Errors
     /// No issuer, or two with the same `iss` string or alias.
-    pub fn new(rules: TokenRules, issuers: Vec<JwtIssuer>) -> Result<Self, String> {
+    pub fn new(rules: TokenRules, issuers: Vec<JwtIssuer>) -> Result<Self, super::AuthConfigError> {
         if issuers.is_empty() {
-            return Err("[AFD] a JWT verifier needs at least one issuer".to_owned());
+            return Err(super::AuthConfigError::InvalidIssuer(
+                "[AFD] a JWT verifier needs at least one issuer".to_owned(),
+            ));
         }
         for (index, issuer) in issuers.iter().enumerate() {
             if issuers[..index]
                 .iter()
                 .any(|earlier| earlier.issuer == issuer.issuer || earlier.alias == issuer.alias)
             {
-                return Err(format!(
+                return Err(super::AuthConfigError::InvalidIssuer(format!(
                     "[AFD] issuer {:?} ({}) is configured more than once",
                     issuer.alias, issuer.issuer
-                ));
+                )));
             }
         }
         Ok(Self {

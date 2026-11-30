@@ -156,6 +156,7 @@ pub(crate) fn read_skill(
             .then_with(|| left.path.as_bytes().cmp(right.path.as_bytes()))
     });
     let catalog = SkillCatalog::new(vec![skill]).map_err(|problem| {
+        let problem = problem.to_string();
         let prefix = format!("skill \"{name}\": ");
         problem.strip_prefix(&prefix).unwrap_or(&problem).to_owned()
     })?;

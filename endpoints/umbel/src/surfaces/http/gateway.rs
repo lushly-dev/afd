@@ -263,10 +263,10 @@ fn authorization(
         .as_ref()
         .map_or(resource, |gateway| gateway.issuer.as_str());
     let metadata = ProtectedResource::new(resource, [issuer])
-        .map_err(|message| invalid("http.public_url", message))?
+        .map_err(|message| invalid("http.public_url", message.to_string()))?
         .with_scope_source(crate::auth::GATEWAY_SCOPE_SOURCE);
     Ok(Authorization::new(metadata, super::Unverifiable)
-        .map_err(|message| invalid("auth.mode", message))?
+        .map_err(|message| invalid("auth.mode", message.to_string()))?
         .with_filter_tools_by_scope(config.auth.filter_tools_by_scope)
         .with_resolver(crate::auth::scopes::UmbelScopes::new(
             Arc::clone(policy),

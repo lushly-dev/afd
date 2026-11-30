@@ -15,6 +15,7 @@ use super::{bootstrap_expose, RegistryRef, BOOTSTRAP_CATEGORY, BOOTSTRAP_TAGS};
 /// Output format for `afd-schema`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum SchemaFormat {
     /// JSON Schema objects.
     #[default]

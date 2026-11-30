@@ -74,7 +74,7 @@ impl Loader {
 
 #[async_trait]
 impl JwksLoader for Loader {
-    async fn load(&self, issuer: &str) -> Result<Value, String> {
+    async fn load(&self, issuer: &str) -> Result<Value, afd::server::auth::JwksLoadError> {
         self.calls.lock().unwrap().push(issuer.to_owned());
         if let Some(gate) = &self.gate {
             let _permit = gate.acquire().await.unwrap();
@@ -87,7 +87,7 @@ impl JwksLoader for Loader {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| "the JWKS endpoint is down".to_owned())
+            .ok_or_else(|| afd::server::auth::JwksLoadError::new("the JWKS endpoint is down"))
     }
 }
 
@@ -295,7 +295,7 @@ fn refuses_a_maximum_staleness_shorter_than_the_maximum_age() {
         .with_max_age_ms(10)
         .with_max_stale_ms(5);
     let error = JwksKeySource::new(Loader::default(), options).unwrap_err();
-    assert!(error.contains("max_stale_ms"), "{error}");
+    assert!(error.to_string().contains("max_stale_ms"), "{error}");
     let equal = JwksKeySourceOptions::default()
         .with_max_age_ms(10)
         .with_max_stale_ms(10);
@@ -411,7 +411,7 @@ impl JwksLoader for EagerPanic {
     fn load<'a, 'b, 'c>(
         &'a self,
         _issuer: &'b str,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'c>>
+    ) -> Pin<Box<dyn Future<Output = Result<Value, afd::server::auth::JwksLoadError>> + Send + 'c>>
     where
         'a: 'c,
         'b: 'c,

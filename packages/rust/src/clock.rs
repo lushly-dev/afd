@@ -159,6 +159,24 @@ pub const SYSTEM_RANDOM: SystemRandom = SystemRandom;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct ClockInstant(i64);
 
+/// Why [`ClockInstant::parse`] could not parse an instant string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClockParseError {
+    /// The input is neither an RFC 3339 date-time nor a `YYYY-MM-DD` date.
+    InvalidFormat(String),
+}
+
+impl fmt::Display for ClockParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFormat(input) => write!(f, "Invalid clock instant: {input}"),
+        }
+    }
+}
+
+impl std::error::Error for ClockParseError {}
+
 impl ClockInstant {
     /// The instant `ms` milliseconds after the Unix epoch.
     pub const fn from_millis(ms: i64) -> Self {
@@ -177,8 +195,8 @@ impl ClockInstant {
     /// accepts only these two.
     ///
     /// # Errors
-    /// Returns a message naming the input when it is neither.
-    pub fn parse(text: &str) -> Result<Self, String> {
+    /// Returns [`ClockParseError::InvalidFormat`] naming the input when it is neither.
+    pub fn parse(text: &str) -> Result<Self, ClockParseError> {
         if let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) {
             return Ok(Self(at.timestamp_millis()));
         }
@@ -186,7 +204,7 @@ impl ClockInstant {
             .ok()
             .and_then(|date| date.and_hms_opt(0, 0, 0))
             .map(|at| Self(at.and_utc().timestamp_millis()))
-            .ok_or_else(|| format!("Invalid clock instant: {text}"))
+            .ok_or_else(|| ClockParseError::InvalidFormat(text.to_owned()))
     }
 }
 
@@ -203,9 +221,9 @@ impl<Tz: chrono::TimeZone> From<chrono::DateTime<Tz>> for ClockInstant {
 }
 
 impl TryFrom<&str> for ClockInstant {
-    type Error = String;
+    type Error = ClockParseError;
 
-    fn try_from(text: &str) -> Result<Self, String> {
+    fn try_from(text: &str) -> Result<Self, ClockParseError> {
         Self::parse(text)
     }
 }
@@ -428,7 +446,11 @@ mod tests {
     fn invalid_instants_are_rejected() {
         assert_eq!(
             ClockInstant::parse("not a date"),
-            Err("Invalid clock instant: not a date".to_string())
+            Err(ClockParseError::InvalidFormat("not a date".to_string()))
+        );
+        assert_eq!(
+            ClockInstant::parse("not a date").unwrap_err().to_string(),
+            "Invalid clock instant: not a date"
         );
         assert!(ClockInstant::parse("2026-02-30").is_err());
     }

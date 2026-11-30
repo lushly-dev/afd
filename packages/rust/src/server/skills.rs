@@ -10,7 +10,7 @@
 //! follows instructions in a skill and never widens anything for one.
 //!
 //! ```
-//! # fn run() -> Result<(), String> {
+//! # fn run() -> Result<(), afd::server::SkillError> {
 //! use afd::server::{Skill, SkillCatalog};
 //!
 //! let catalog = SkillCatalog::new(vec![Skill::new("hello-greeting")
@@ -41,6 +41,34 @@ pub const MAX_SKILL_FILES: usize = 512;
 
 /// The most bytes one skill may have in total, `SKILL.md` included: 16 MiB.
 pub const MAX_SKILL_BYTES: usize = 16 * 1024 * 1024;
+
+/// Why loading a [`Skill`] or building a [`SkillCatalog`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SkillError {
+    /// Reading a skill directory or file failed.
+    Io(String),
+    /// A skill broke a rule of `spec/mcp-resources.md` S2 (missing `SKILL.md`, bad frontmatter,
+    /// invalid name/description/path, escaping symlink).
+    InvalidSkill(String),
+    /// A skill exceeded [`MAX_SKILL_FILES`] or [`MAX_SKILL_BYTES`].
+    LimitExceeded(String),
+    /// Two skills in one catalog shared a name or path.
+    Duplicate(String),
+}
+
+impl std::fmt::Display for SkillError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(message)
+            | Self::InvalidSkill(message)
+            | Self::LimitExceeded(message)
+            | Self::Duplicate(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SkillError {}
 
 /// One skill as the host gives it: a skill path and its files' bytes.
 ///
@@ -78,44 +106,52 @@ impl Skill {
     ///
     /// # Errors
     /// A message naming the skill and the problem.
-    pub fn from_dir(path: impl Into<String>, dir: impl AsRef<Path>) -> Result<Self, String> {
+    pub fn from_dir(path: impl Into<String>, dir: impl AsRef<Path>) -> Result<Self, SkillError> {
         let path = path.into();
         let fail = |problem: String| format!("skill \"{path}\": {problem}");
         let dir = dir.as_ref();
-        let root = std::fs::canonicalize(dir)
-            .map_err(|error| fail(format!("cannot read {}: {error}", dir.display())))?;
+        let root = std::fs::canonicalize(dir).map_err(|error| {
+            SkillError::Io(fail(format!("cannot read {}: {error}", dir.display())))
+        })?;
         let mut skill = Self::new(path.clone());
         let mut total = 0usize;
         let mut pending: Vec<(PathBuf, String)> = vec![(root.clone(), String::new())];
         while let Some((directory, prefix)) = pending.pop() {
-            let entries = std::fs::read_dir(&directory)
-                .map_err(|error| fail(format!("cannot read {}: {error}", directory.display())))?;
+            let entries = std::fs::read_dir(&directory).map_err(|error| {
+                SkillError::Io(fail(format!(
+                    "cannot read {}: {error}",
+                    directory.display()
+                )))
+            })?;
             for entry in entries {
-                let entry = entry.map_err(|error| fail(error.to_string()))?;
+                let entry = entry.map_err(|error| SkillError::Io(fail(error.to_string())))?;
                 let file_name = entry.file_name().into_string().map_err(|name| {
-                    fail(format!(
+                    SkillError::InvalidSkill(fail(format!(
                         "the file name {name:?} in {} is not UTF-8",
                         directory.display()
-                    ))
+                    )))
                 })?;
                 let relative = format!("{prefix}{file_name}");
                 let location = entry.path();
-                let kind = entry.file_type().map_err(|error| fail(error.to_string()))?;
+                let kind = entry
+                    .file_type()
+                    .map_err(|error| SkillError::Io(fail(error.to_string())))?;
                 let (source, kind) = if kind.is_symlink() {
-                    let target = std::fs::canonicalize(&location)
-                        .map_err(|error| fail(format!("cannot follow {relative}: {error}")))?;
+                    let target = std::fs::canonicalize(&location).map_err(|error| {
+                        SkillError::Io(fail(format!("cannot follow {relative}: {error}")))
+                    })?;
                     if !target.starts_with(&root) {
-                        return Err(fail(format!(
+                        return Err(SkillError::InvalidSkill(fail(format!(
                             "{relative} is a symbolic link that leaves the skill's directory"
-                        )));
+                        ))));
                     }
                     let kind = std::fs::metadata(&target)
-                        .map_err(|error| fail(error.to_string()))?
+                        .map_err(|error| SkillError::Io(fail(error.to_string())))?
                         .file_type();
                     if kind.is_dir() {
-                        return Err(fail(format!(
+                        return Err(SkillError::InvalidSkill(fail(format!(
                             "{relative} is a symbolic link to a directory"
-                        )));
+                        ))));
                     }
                     (target, kind)
                 } else {
@@ -125,20 +161,27 @@ impl Skill {
                     pending.push((source, format!("{relative}/")));
                 } else if kind.is_file() {
                     if skill.files.len() >= MAX_SKILL_FILES {
-                        return Err(fail(format!("has more than {MAX_SKILL_FILES} files")));
+                        return Err(SkillError::LimitExceeded(fail(format!(
+                            "has more than {MAX_SKILL_FILES} files"
+                        ))));
                     }
                     let size = std::fs::metadata(&source)
-                        .map_err(|error| fail(error.to_string()))?
+                        .map_err(|error| SkillError::Io(fail(error.to_string())))?
                         .len();
                     total = total.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
                     if total > MAX_SKILL_BYTES {
-                        return Err(fail(format!("has more than {MAX_SKILL_BYTES} bytes")));
+                        return Err(SkillError::LimitExceeded(fail(format!(
+                            "has more than {MAX_SKILL_BYTES} bytes"
+                        ))));
                     }
-                    let bytes = std::fs::read(&source)
-                        .map_err(|error| fail(format!("cannot read {relative}: {error}")))?;
+                    let bytes = std::fs::read(&source).map_err(|error| {
+                        SkillError::Io(fail(format!("cannot read {relative}: {error}")))
+                    })?;
                     skill.files.push((relative, bytes));
                 } else {
-                    return Err(fail(format!("{relative} is not a regular file")));
+                    return Err(SkillError::InvalidSkill(fail(format!(
+                        "{relative} is not a regular file"
+                    ))));
                 }
             }
         }
@@ -190,24 +233,24 @@ impl SkillCatalog {
     /// path whose last segment is not the `name`, or a name or path used twice; a file path that
     /// is not relative and `/`-separated or has an empty, `.` or `..` segment, or repeats; more
     /// than [`MAX_SKILL_FILES`] files or [`MAX_SKILL_BYTES`] bytes.
-    pub fn new(skills: Vec<Skill>) -> Result<Self, String> {
+    pub fn new(skills: Vec<Skill>) -> Result<Self, SkillError> {
         let mut built: Vec<CatalogSkill> = Vec::with_capacity(skills.len());
         let mut names: HashSet<String> = HashSet::new();
         let mut paths: HashSet<String> = HashSet::new();
         for skill in skills {
             let checked = check_skill(skill)?;
             if !paths.insert(checked.path.clone()) {
-                return Err(format!(
+                return Err(SkillError::Duplicate(format!(
                     "skill \"{}\": the skill path is used twice",
                     checked.path
-                ));
+                )));
             }
             let name = checked.entry.name();
             if !names.insert(name.to_owned()) {
-                return Err(format!(
+                return Err(SkillError::Duplicate(format!(
                     "skill \"{}\": the name \"{name}\" is used by another skill (names are unique in a catalog, even under different prefixes)",
                     checked.path
-                ));
+                )));
             }
             built.push(checked);
         }
@@ -219,10 +262,10 @@ impl SkillCatalog {
                     .insert(file.uri.clone(), (skill_index, file_index))
                     .is_some()
                 {
-                    return Err(format!(
+                    return Err(SkillError::Duplicate(format!(
                         "skill \"{}\": the URI {} is also served by another skill",
                         skill.path, file.uri
-                    ));
+                    )));
                 }
             }
             for directory in directories_of(skill) {
@@ -235,15 +278,17 @@ impl SkillCatalog {
                     .insert(uri.clone(), (skill_index, directory))
                     .is_some()
                 {
-                    return Err(format!(
+                    return Err(SkillError::Duplicate(format!(
                         "skill \"{}\": the directory {uri} is also a directory of another skill",
                         skill.path
-                    ));
+                    )));
                 }
             }
         }
         if let Some(uri) = directories.keys().find(|uri| files.contains_key(*uri)) {
-            return Err(format!("{uri} is both a skill file and a skill directory"));
+            return Err(SkillError::InvalidSkill(format!(
+                "{uri} is both a skill file and a skill directory"
+            )));
         }
         Ok(Self {
             skills: Arc::new(built),
@@ -379,9 +424,10 @@ fn is_name(text: &str) -> bool {
         && !text.contains("--")
 }
 
-fn check_skill(skill: Skill) -> Result<CatalogSkill, String> {
+fn check_skill(skill: Skill) -> Result<CatalogSkill, SkillError> {
     let Skill { path, files } = skill;
-    let fail = |rule: &str| format!("skill \"{path}\": {rule}");
+    let fail = |rule: &str| SkillError::InvalidSkill(format!("skill \"{path}\": {rule}"));
+    let limit = |rule: &str| SkillError::LimitExceeded(format!("skill \"{path}\": {rule}"));
     let segments: Vec<&str> = path.split('/').collect();
     let Some(last) = segments.last().copied() else {
         return Err(fail("the skill path is empty"));
@@ -392,11 +438,11 @@ fn check_skill(skill: Skill) -> Result<CatalogSkill, String> {
         )));
     }
     if files.len() > MAX_SKILL_FILES {
-        return Err(fail(&format!("has more than {MAX_SKILL_FILES} files")));
+        return Err(limit(&format!("has more than {MAX_SKILL_FILES} files")));
     }
     let total: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
     if total > MAX_SKILL_BYTES {
-        return Err(fail(&format!("has more than {MAX_SKILL_BYTES} bytes")));
+        return Err(limit(&format!("has more than {MAX_SKILL_BYTES} bytes")));
     }
     let mut seen: HashSet<&str> = HashSet::new();
     for (file, _) in &files {
@@ -545,7 +591,7 @@ mod tests {
         format!("---\nname: {name}\ndescription: Does {name}.\n---\n\nBody.\n")
     }
 
-    fn catalog(skills: Vec<Skill>) -> Result<SkillCatalog, String> {
+    fn catalog(skills: Vec<Skill>) -> Result<SkillCatalog, SkillError> {
         SkillCatalog::new(skills)
     }
 
@@ -589,11 +635,17 @@ mod tests {
             Skill::new("a").with_file("SKILL.md", md.clone()),
             |skill, index| skill.with_file(format!("f{index}.txt"), "x"),
         );
-        assert!(catalog(vec![too_many]).unwrap_err().contains("files"));
+        assert!(catalog(vec![too_many])
+            .unwrap_err()
+            .to_string()
+            .contains("files"));
         let too_big = Skill::new("a")
             .with_file("SKILL.md", md.clone())
             .with_file("big.bin", vec![0u8; MAX_SKILL_BYTES]);
-        assert!(catalog(vec![too_big]).unwrap_err().contains("bytes"));
+        assert!(catalog(vec![too_big])
+            .unwrap_err()
+            .to_string()
+            .contains("bytes"));
         for bad in ["", "/a", "a/", "a//b", "./a", "a/./b", "a/../b", "../a"] {
             let skill = Skill::new("a")
                 .with_file("SKILL.md", md.clone())
@@ -604,7 +656,10 @@ mod tests {
             .with_file("SKILL.md", md.clone())
             .with_file("x.txt", "1")
             .with_file("x.txt", "2");
-        assert!(catalog(vec![repeated]).unwrap_err().contains("repeated"));
+        assert!(catalog(vec![repeated])
+            .unwrap_err()
+            .to_string()
+            .contains("repeated"));
         let file_and_directory = Skill::new("a")
             .with_file("SKILL.md", md.clone())
             .with_file("x", "1")
@@ -625,7 +680,7 @@ mod tests {
         // A dot segment once percent-encoded unreserved characters are decoded (RFC 3986,
         // 6.2.2), so the URI names a directory or a file outside the skill.
         for bad in ["%2e%2e/x.md", "refs/%2E", "refs/.%2e", "x/..?y"] {
-            let error = with(&[bad]).unwrap_err();
+            let error = with(&[bad]).unwrap_err().to_string();
             assert!(
                 error.contains("skill \"a\"") && error.contains(&format!("skill://a/{bad}")),
                 "{bad}: {error}"
@@ -633,10 +688,13 @@ mod tests {
         }
         // Two spellings of one file, `SKILL.md` among them.
         for pair in [["A.md", "%41.md"], ["b.md", "%62.md"]] {
-            let error = with(&pair).unwrap_err();
+            let error = with(&pair).unwrap_err().to_string();
             assert!(error.contains("twice"), "{pair:?}: {error}");
         }
-        assert!(with(&["%53KILL.md"]).unwrap_err().contains("twice"));
+        assert!(with(&["%53KILL.md"])
+            .unwrap_err()
+            .to_string()
+            .contains("twice"));
         // Percent signs that decode to nothing unreserved, and dot segments that stay inside the
         // skill, are files of the skill.
         for good in [
@@ -674,7 +732,10 @@ mod tests {
         .is_ok());
         assert!(one("a", "---\nname: 7\ndescription: x\n---\n").is_err());
         let not_utf8 = Skill::new("a").with_file("SKILL.md", vec![0xff, 0xfe]);
-        assert!(catalog(vec![not_utf8]).unwrap_err().contains("UTF-8"));
+        assert!(catalog(vec![not_utf8])
+            .unwrap_err()
+            .to_string()
+            .contains("UTF-8"));
         let same_path = vec![
             Skill::new("a").with_file("SKILL.md", skill_md("a")),
             Skill::new("a").with_file("SKILL.md", skill_md("a")),
@@ -783,8 +844,9 @@ mod tests {
             assert_eq!(inside.files.len(), 3);
             std::os::unix::fs::symlink(temp.join("outside.md"), skill.join("leak.md")).unwrap();
             let error = Skill::from_dir("hello", &skill).unwrap_err();
+            let message = error.to_string();
             assert!(
-                error.contains("leak.md") && error.contains("leaves"),
+                message.contains("leak.md") && message.contains("leaves"),
                 "{error}"
             );
             std::fs::remove_file(skill.join("leak.md")).unwrap();
@@ -793,5 +855,14 @@ mod tests {
         }
         assert!(Skill::from_dir("hello", temp.join("missing")).is_err());
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn skill_error_variants_are_not_classified_by_substring() {
+        let err = SkillCatalog::new(vec![Skill::new("more than one")]).unwrap_err();
+        assert!(
+            matches!(err, SkillError::InvalidSkill(_)),
+            "expected InvalidSkill for invalid path containing 'more than ', got {err:?}"
+        );
     }
 }

@@ -109,7 +109,7 @@ async fn verified(
         Ok(digest) => digest,
         Err(message) => {
             return failure(
-                afd::CommandError::new(error_codes::VALIDATION_ERROR, message)
+                afd::CommandError::new(error_codes::VALIDATION_ERROR, message.to_string())
                     .with_retryable(false),
             );
         }

@@ -544,6 +544,10 @@ pub fn calculate_batch_confidence<T>(results: &[BatchCommandResult<T>]) -> f64 {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Check if a value is a BatchRequest (has a `commands` array).
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `BatchRequest` with serde directly instead"
+)]
 pub fn is_batch_request<T: Serialize>(value: &T) -> bool {
     serde_json::to_value(value)
         .map(|json| {
@@ -554,6 +558,10 @@ pub fn is_batch_request<T: Serialize>(value: &T) -> bool {
 }
 
 /// Check if a value is a BatchResult.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `BatchResult` with serde directly instead"
+)]
 pub fn is_batch_result<T: Serialize>(value: &T) -> bool {
     serde_json::to_value(value)
         .map(|json| {
@@ -566,6 +574,10 @@ pub fn is_batch_result<T: Serialize>(value: &T) -> bool {
 }
 
 /// Check if a value is a BatchCommand (has a string `command`).
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `BatchCommand` with serde directly instead"
+)]
 pub fn is_batch_command<T: Serialize>(value: &T) -> bool {
     serde_json::to_value(value)
         .map(|json| {
@@ -576,6 +588,7 @@ pub fn is_batch_command<T: Serialize>(value: &T) -> bool {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::metadata::Warning;

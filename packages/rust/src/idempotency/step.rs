@@ -164,19 +164,19 @@ pub fn check_idempotency_options(
     ttl_ms: u64,
     lease_ms: u64,
     default_timeout_ms: Option<u64>,
-) -> Result<(), String> {
+) -> Result<(), crate::RegistryError> {
     for (name, value) in [("ttl_ms", ttl_ms), ("lease_ms", lease_ms)] {
         if !(1..=MAX_DURATION_MS).contains(&value) {
-            return Err(format!(
+            return Err(crate::RegistryError::InvalidIdempotency(format!(
                 "idempotency {name} must be a positive integer of milliseconds no greater than 2^53 - 1"
-            ));
+            )));
         }
     }
     let deadline = default_timeout_ms.unwrap_or(0);
     if u128::from(ttl_ms) <= u128::from(deadline) + u128::from(lease_ms) {
-        return Err(format!(
+        return Err(crate::RegistryError::InvalidIdempotency(format!(
             "idempotency ttl_ms ({ttl_ms}) must be greater than the default deadline ({deadline}) plus lease_ms ({lease_ms}), or a key could become new while its first call still runs"
-        ));
+        )));
     }
     Ok(())
 }
@@ -211,7 +211,7 @@ impl IdempotencyStep {
     pub(crate) fn new(
         options: IdempotencyOptions,
         default_timeout_ms: Option<u64>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::RegistryError> {
         check_idempotency_options(options.ttl_ms, options.lease_ms, default_timeout_ms)?;
         Ok(Self {
             store: options
@@ -227,10 +227,11 @@ impl IdempotencyStep {
     }
 
     /// Give the store's own error to the host's hook, if any (S12).
-    fn report(&self, outcome: Result<(), String>) {
+    fn report(&self, outcome: Result<(), crate::IdempotencyStoreError>) {
         if let (Err(error), Some(on_error)) = (outcome, self.on_error.as_ref()) {
+            let message = error.to_string();
             // A failing hook has nowhere left to report, and must not change the call's result.
-            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| on_error(&error)));
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| on_error(&message)));
         }
     }
 

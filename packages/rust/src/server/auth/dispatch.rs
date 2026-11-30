@@ -59,18 +59,18 @@ impl ScopeChallenge {
     /// # Errors
     /// `scheme` is not an HTTP token, or is `Bearer` in any case: M5's `Bearer` challenge, with
     /// its `resource_metadata`, is the default and cannot be restated.
-    pub fn new(scheme: impl Into<String>) -> Result<Self, String> {
+    pub fn new(scheme: impl Into<String>) -> Result<Self, super::AuthConfigError> {
         let scheme = scheme.into();
         if !is_token(&scheme) {
-            return Err(format!(
+            return Err(super::AuthConfigError::InvalidChallenge(format!(
                 "[AFD] the challenge scheme {scheme:?} is not an HTTP token"
-            ));
+            )));
         }
         if scheme.eq_ignore_ascii_case("Bearer") {
-            return Err(
+            return Err(super::AuthConfigError::InvalidChallenge(
                 "[AFD] a Bearer 403 is M5's own challenge; a ScopeChallenge names another scheme"
                     .to_owned(),
-            );
+            ));
         }
         Ok(Self {
             scheme,
@@ -88,34 +88,34 @@ impl ScopeChallenge {
         mut self,
         name: impl Into<String>,
         value: impl Into<String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, super::AuthConfigError> {
         let (name, value) = (name.into(), value.into());
         if !is_token(&name) {
-            return Err(format!(
+            return Err(super::AuthConfigError::InvalidChallenge(format!(
                 "[AFD] the challenge parameter {name:?} is not an HTTP token"
-            ));
+            )));
         }
         if name.eq_ignore_ascii_case("error") || name.eq_ignore_ascii_case("scope") {
-            return Err(format!(
+            return Err(super::AuthConfigError::InvalidChallenge(format!(
                 "[AFD] the challenge parameter {name:?} is set by the scope decision"
-            ));
+            )));
         }
         if self
             .params
             .iter()
             .any(|(known, _)| known.eq_ignore_ascii_case(&name))
         {
-            return Err(format!(
+            return Err(super::AuthConfigError::InvalidChallenge(format!(
                 "[AFD] the challenge parameter {name:?} is named more than once"
-            ));
+            )));
         }
         if !value
             .bytes()
             .all(|byte| (byte == b' ' || byte.is_ascii_graphic()) && byte != b'"' && byte != b'\\')
         {
-            return Err(format!(
+            return Err(super::AuthConfigError::InvalidChallenge(format!(
                 "[AFD] the value of the challenge parameter {name:?} must be visible ASCII or spaces, without '\"' or '\\'"
-            ));
+            )));
         }
         self.params.push((name, value));
         Ok(self)
@@ -141,6 +141,7 @@ impl ScopeChallenge {
 /// What [`PreDispatchCheck::decide`] decided about a request.
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub enum PreDispatch {
     /// Pass the request on: no step is missing a scope, or the request is not one this decision
     /// decides (it is decided again after routing).

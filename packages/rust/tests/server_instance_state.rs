@@ -122,10 +122,11 @@ fn multiple_refuses_confirmations_without_shared_key() {
         .with_instances(ServerInstances::Multiple)
         .with_confirmations(ConfirmationMode::Enforce)
         .try_streamable_http_service(HttpOptions::default())
-        .err()
-        .expect("should refuse confirmations without shared key");
+        .expect_err("should refuse confirmations without shared key")
+        .to_string();
     assert!(
-        err.contains("ServerInstances::Multiple needs confirmation key"),
+        err.to_string()
+            .contains("ServerInstances::Multiple needs confirmation key"),
         "unexpected error: {err}"
     );
 
@@ -183,9 +184,11 @@ async fn serve_stdio_refuses_multiple_with_per_process_defaults() {
         .with_confirmations(ConfirmationMode::Enforce)
         .serve_stdio()
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
-        err.contains("ServerInstances::Multiple needs confirmation key"),
+        err.to_string()
+            .contains("ServerInstances::Multiple needs confirmation key"),
         "unexpected error: {err}"
     );
 }
@@ -200,7 +203,8 @@ fn multiple_refuses_single_use_approval_without_nonce_store() {
     let err = McpServer::new(Arc::clone(&reg), "todo", "1.0.0")
         .with_instances(ServerInstances::Multiple)
         .validate()
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("nonce_store"), "unexpected error: {err}");
 
     let shared_reg = registry_with_clear();
@@ -244,7 +248,8 @@ fn multiple_refuses_human_relay_with_within_ttl_without_nonce_store() {
         .with_human_relay(DummyRelay)
         .with_instances(ServerInstances::Multiple)
         .validate()
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("nonce_store") && err.contains("HumanRelay"),
         "unexpected error: {err}"
@@ -266,7 +271,8 @@ fn multiple_refuses_approval_relay_without_shared_key() {
     let err = McpServer::new(Arc::clone(&reg), "todo", "1.0.0")
         .with_instances(ServerInstances::Multiple)
         .validate()
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("needs confirmation key"),
         "unexpected error: {err}"
@@ -291,7 +297,8 @@ fn multiple_names_both_defaults_when_both_are_missing() {
         .with_instances(ServerInstances::Multiple)
         .with_confirmations(ConfirmationMode::RequireHuman)
         .validate()
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("confirmation key")
             && err.contains("and the approval middleware's nonce_store")
@@ -312,7 +319,8 @@ fn multiple_sees_approval_middleware_inside_nested_compose_middleware() {
     let err = McpServer::new(reg, "todo", "1.0.0")
         .with_instances(ServerInstances::Multiple)
         .validate()
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("nonce_store"), "unexpected error: {err}");
 
     let nested_reg = registry_with_clear();
@@ -329,7 +337,8 @@ fn multiple_sees_approval_middleware_inside_nested_compose_middleware() {
     let err = McpServer::new(Arc::clone(&nested_reg), "todo", "1.0.0")
         .with_instances(ServerInstances::Multiple)
         .validate()
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("needs confirmation key"),
         "unexpected error: {err}"
@@ -360,7 +369,7 @@ fn multiple_sees_middleware_added_after_server_construction() {
     reg.add_middleware(
         create_approval_middleware(ApprovalMiddlewareOptions::from_secret(SECRET)).unwrap(),
     );
-    let err = server.validate().unwrap_err();
+    let err = server.validate().unwrap_err().to_string();
     assert!(err.contains("nonce_store"), "unexpected error: {err}");
 }
 
@@ -579,7 +588,8 @@ fn authorized_http_service_refuses_multiple_without_shared_key() {
         panic!("authorized_http_service must refuse Multiple without shared key");
     };
     assert!(
-        err.contains("ServerInstances::Multiple needs confirmation key"),
+        err.to_string()
+            .contains("ServerInstances::Multiple needs confirmation key"),
         "unexpected error: {err}"
     );
 }

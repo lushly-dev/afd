@@ -97,6 +97,37 @@ pub enum IdempotencySettlement {
     Unknown,
 }
 
+/// Why an [`IdempotencyStore`] operation failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IdempotencyStoreError {
+    /// Underlying storage or transport I/O failure.
+    Io(String),
+    /// Failed to serialize or deserialize a stored record.
+    Serialization(String),
+    /// Any other store-defined failure.
+    Other(String),
+}
+
+impl IdempotencyStoreError {
+    /// Wrap a store-specific error message as [`Self::Other`].
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl std::fmt::Display for IdempotencyStoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(message) | Self::Serialization(message) | Self::Other(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for IdempotencyStoreError {}
+
 /// The store of the idempotency step (`spec/idempotency.md`, S12). Each method is atomic for its
 /// scope: of two calls for one scope that find nothing, exactly one reserves, also on a
 /// multi-threaded runtime. A store shared by several processes gives the step's promise across
@@ -115,7 +146,7 @@ pub trait IdempotencyStore: Send + Sync {
         scope: &str,
         request: IdempotencyReservation,
         now: i64,
-    ) -> Result<IdempotencyReserveOutcome, String>;
+    ) -> Result<IdempotencyReserveOutcome, IdempotencyStoreError>;
 
     /// Settle `reservation` as `settlement` says. Does nothing when the scope no longer holds
     /// that reservation (it was released, or the key was reserved again).
@@ -124,13 +155,17 @@ pub trait IdempotencyStore: Send + Sync {
         scope: &str,
         reservation: &str,
         settlement: IdempotencySettlement,
-    ) -> Result<(), String>;
+    ) -> Result<(), IdempotencyStoreError>;
 
     /// Remove `reservation`, so a repeat runs. Does nothing when the scope no longer holds it.
-    async fn release(&self, scope: &str, reservation: &str) -> Result<(), String>;
+    async fn release(&self, scope: &str, reservation: &str) -> Result<(), IdempotencyStoreError>;
 
     /// The record of `scope` that has not expired at `now`, if any.
-    async fn get(&self, scope: &str, now: i64) -> Result<Option<IdempotencyRecord>, String>;
+    async fn get(
+        &self,
+        scope: &str,
+        now: i64,
+    ) -> Result<Option<IdempotencyRecord>, IdempotencyStoreError>;
 }
 
 /// Reservation identities, unique in this process.
@@ -231,7 +266,7 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         scope: &str,
         request: IdempotencyReservation,
         now: i64,
-    ) -> Result<IdempotencyReserveOutcome, String> {
+    ) -> Result<IdempotencyReserveOutcome, IdempotencyStoreError> {
         let mut records = self.lock();
         if let Some(held) = Self::live(&mut records, scope, now) {
             return Ok(IdempotencyReserveOutcome::Held(Box::new(held.clone())));
@@ -255,7 +290,7 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         scope: &str,
         reservation: &str,
         settlement: IdempotencySettlement,
-    ) -> Result<(), String> {
+    ) -> Result<(), IdempotencyStoreError> {
         let mut records = self.lock();
         if let Some(record) = records
             .by_scope
@@ -273,7 +308,7 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         Ok(())
     }
 
-    async fn release(&self, scope: &str, reservation: &str) -> Result<(), String> {
+    async fn release(&self, scope: &str, reservation: &str) -> Result<(), IdempotencyStoreError> {
         let mut records = self.lock();
         if records
             .by_scope
@@ -285,7 +320,11 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
         Ok(())
     }
 
-    async fn get(&self, scope: &str, now: i64) -> Result<Option<IdempotencyRecord>, String> {
+    async fn get(
+        &self,
+        scope: &str,
+        now: i64,
+    ) -> Result<Option<IdempotencyRecord>, IdempotencyStoreError> {
         let mut records = self.lock();
         Ok(Self::live(&mut records, scope, now).cloned())
     }

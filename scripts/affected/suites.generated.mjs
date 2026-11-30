@@ -851,7 +851,7 @@ export const SUITES = [
 		"tools": [
 			"cargo"
 		],
-		"remote": "the wasm32 checks and tests, the MSRV matrix, the docs.rs build, and the Windows test job",
+		"remote": "the wasm32 checks and tests, the MSRV matrix, the docs.rs build, cargo semver-checks, and the Windows test job",
 		"steps": [
 			{
 				"cwd": "packages/rust",

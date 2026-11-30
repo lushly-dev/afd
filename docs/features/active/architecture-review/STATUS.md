@@ -95,7 +95,7 @@ These keep their own work; this review only cross-references them.
 
 ### Rust
 
-- [#1761](https://github.com/lushly-dev/afd/issues/1761) rust: a public surface that can stay stable, before 0.3.0
+- [#1761](https://github.com/lushly-dev/afd/issues/1761) rust: a public surface that can stay stable, before 0.3.0; merged in #3437
 
 - [#1762](https://github.com/lushly-dev/afd/issues/1762) rust: one compiled input validator, built once at registration; merged in #2464
 

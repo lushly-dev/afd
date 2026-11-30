@@ -575,7 +575,7 @@ pub(crate) async fn check(gate: RelayGate<'_>, input: Value) -> RelayDecision {
         Ok(digest) => digest,
         Err(message) => {
             return RelayDecision::Refuse(
-                CommandError::new(error_codes::VALIDATION_ERROR, message)
+                CommandError::new(error_codes::VALIDATION_ERROR, message.to_string())
                     .with_suggestion("Pass plain JSON input: integers within ±2^53")
                     .with_retryable(false),
             )

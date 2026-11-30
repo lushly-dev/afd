@@ -8,6 +8,7 @@ on:
       - 'spec/**'
       - '!spec/**/*.md'
       - '.cargo/config.toml'
+      - 'scripts/rust-semver-release-type.py'
       - '.github/workflows/rust.yml'
       - '.github/workflows/queue.yml'
   # The merge queue. No path filter applies to it: the `queue` job below does that work.
@@ -19,6 +20,7 @@ on:
       - 'spec/**'
       - '!spec/**/*.md'
       - '.cargo/config.toml'
+      - 'scripts/rust-semver-release-type.py'
       - '.github/workflows/rust.yml'
       - '.github/workflows/queue.yml'
   # publish-rust.yml runs these same checks before `cargo publish`.
@@ -171,10 +173,11 @@ jobs:
           cargo test --locked --target wasm32-unknown-unknown --no-default-features --test wasm_runtime
           cargo test --locked --target wasm32-unknown-unknown --no-default-features --features wasm,approval --test wasm_runtime
 
-  # The crate's tests on Windows, default features only: path handling, file locks and process
-  # behaviour differ there, and the Linux job cannot see it (#2930). No clippy, feature matrix or
-  # WebAssembly here. aws-lc-rs is a dev-dependency, so its C build runs here too, and on Windows
-  # it needs NASM, which the runner lacks: aws-lc-sys's prebuilt NASM stands in.
+  # The crate's tests on Windows, default features plus `journal-file-shared`: path handling,
+  # file locks, handle identity and process behaviour differ there, and the Linux job cannot see
+  # it (#2930, #3097). No clippy, full feature matrix or WebAssembly here. aws-lc-rs is a
+  # dev-dependency, so its C build runs here too, and on Windows it needs NASM, which the runner
+  # lacks: aws-lc-sys's prebuilt NASM stands in.
   windows:
     name: Rust (Windows, test)
     needs: queue
@@ -205,6 +208,65 @@ jobs:
 
       - name: Test (default features)
         run: cargo test --locked --no-fail-fast
+
+      - name: Test (journal-file-shared)
+        run: |
+          cargo test --locked --no-fail-fast --features journal-file-shared --lib journal::tests
+          cargo test --locked --no-fail-fast --features journal-file-shared --test journal_shared
+
+  semver-checks:
+    # Checks the public Rust API against the latest published crates.io release (#1761) so
+    # accidental breaking changes in minor/patch releases fail CI before merge.
+    name: Rust (semver-checks)
+    needs: queue
+    if: needs.queue.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    defaults:
+      run:
+        working-directory: packages/rust
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: packages/rust
+          key: semver-checks
+
+      - name: Cache cargo-semver-checks
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-semver-checks
+          key: ${{ runner.os }}-cargo-semver-checks-0.51.0
+
+      - name: Install cargo-semver-checks
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-semver-checks" ]; then
+            cargo install --locked cargo-semver-checks --version 0.51.0
+          fi
+
+      - name: Resolve pending release type from changesets
+        id: release_type
+        run: |
+          python3 ../../scripts/rust-semver-release-type.py \
+            --manifest Cargo.toml \
+            --changesets ../../.changeset \
+            --github-output >> "$GITHUB_OUTPUT"
+
+      - name: Check semver (default features)
+        run: cargo semver-checks check-release --default-features ${{ steps.release_type.outputs.flag }}
+
+      - name: Check semver (all features)
+        run: cargo semver-checks check-release --all-features ${{ steps.release_type.outputs.flag }}
 
   msrv:
     # One job per declared MSRV tier (packages/rust/Cargo.toml): 1.85 for the core and default

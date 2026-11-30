@@ -98,6 +98,29 @@ struct StackState {
     max_depth: usize,
 }
 
+/// Why entering a context on [`ContextStack`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ContextError {
+    /// The stack already holds `max_depth` contexts.
+    MaxDepthExceeded {
+        /// Configured maximum depth of the stack.
+        max_depth: usize,
+    },
+}
+
+impl std::fmt::Display for ContextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MaxDepthExceeded { max_depth } => {
+                write!(f, "Context stack is limited to {max_depth} levels")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ContextError {}
+
 /// One session's stack of entered contexts. The top is the active context.
 ///
 /// Clones share the stack. Re-entering the active context is a no-op, and entering fails once
@@ -152,17 +175,16 @@ impl ContextStack {
     ///
     /// # Errors
     /// The stack already holds `max_depth` contexts.
-    pub fn enter(&self, name: impl Into<String>) -> Result<(), String> {
+    pub fn enter(&self, name: impl Into<String>) -> Result<(), ContextError> {
         let name = name.into();
         let mut state = self.lock();
         if state.entries.last() == Some(&name) {
             return Ok(());
         }
         if state.entries.len() >= state.max_depth {
-            return Err(format!(
-                "Context stack is limited to {} levels",
-                state.max_depth
-            ));
+            return Err(ContextError::MaxDepthExceeded {
+                max_depth: state.max_depth,
+            });
         }
         state.entries.push(name);
         Ok(())
@@ -496,24 +518,33 @@ pub fn get_context_commands(contexts: Vec<ContextConfig>) -> Vec<CommandDefiniti
 pub fn register_context_commands(
     registry: &CommandRegistry,
     contexts: Vec<ContextConfig>,
-) -> Result<(), String> {
+) -> Result<(), crate::RegistryError> {
     if contexts.is_empty() {
-        return Err("Configure at least one context".to_owned());
+        return Err(crate::RegistryError::InvalidContext(
+            "Configure at least one context".to_owned(),
+        ));
     }
     let mut seen = HashMap::new();
     for config in &contexts {
         if config.name.trim().is_empty() {
-            return Err("Context names must not be blank".to_owned());
+            return Err(crate::RegistryError::InvalidContext(
+                "Context names must not be blank".to_owned(),
+            ));
         }
         if seen.insert(config.name.as_str(), ()).is_some() {
-            return Err(format!("Context '{}' is configured twice", config.name));
+            return Err(crate::RegistryError::InvalidContext(format!(
+                "Context '{}' is configured twice",
+                config.name
+            )));
         }
     }
     if let Some(name) = crate::builtin_names::AFD_CONTEXT_COMMAND_NAMES
         .iter()
         .find(|name| registry.has(name))
     {
-        return Err(format!("Reserved context command name: {name}"));
+        return Err(crate::RegistryError::DuplicateCommand(format!(
+            "Reserved context command name: {name}"
+        )));
     }
     for command in get_context_commands(contexts) {
         registry.register(command)?;

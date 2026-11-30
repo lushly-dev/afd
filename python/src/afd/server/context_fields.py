@@ -84,7 +84,7 @@ _RESERVED_NAMES = frozenset(
         # The dispatch id the engine sets (spec/dispatch.md, "The dispatch id"), both spellings
         "dispatchId",
         "dispatch_id",
-        # CommandContext fields (afd.core.commands and afd.direct)
+        # Context fields (afd.core.commands.CommandContext and afd.direct.DirectContext)
         "trace_id",
         "output_budget",
         "idempotency_key",

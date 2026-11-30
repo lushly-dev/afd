@@ -34,7 +34,7 @@ fn to_store_actor_kind(kind: ActorKind) -> umbel_store::ActorKind {
         ActorKind::Agent => umbel_store::ActorKind::Agent,
         ActorKind::Service => umbel_store::ActorKind::Service,
         ActorKind::Script => umbel_store::ActorKind::Script,
-        ActorKind::Test => umbel_store::ActorKind::Test,
+        _ => umbel_store::ActorKind::Test,
     }
 }
 

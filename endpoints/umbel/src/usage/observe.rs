@@ -226,7 +226,7 @@ fn actor_text(actor: &Actor) -> Option<String> {
         ActorKind::Agent => "agent",
         ActorKind::Service => "service",
         ActorKind::Script => "script",
-        ActorKind::Test => return None,
+        _ => return None,
     };
     let text = format!("{kind}:{}", actor.id.as_deref()?);
     crate::workspace::parse_principal(&text)

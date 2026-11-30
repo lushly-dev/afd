@@ -63,6 +63,7 @@ use crate::{error_codes, CommandError, Recovery};
 
 /// How a server treats `confirm_prompt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ConfirmationMode {
     /// No enforcement (the default).
     #[default]
@@ -129,18 +130,9 @@ pub fn confirmation_binding(
     command: &str,
     input: &Value,
     principal: &str,
-) -> Result<Vec<u8>, String> {
-    steps_binding(&[Step::new(command, input.clone())], principal).map_err(
-        |inexact| match inexact {
-            crate::canonical::Inexact::BeyondSixtyFourBits => {
-                "Cannot bind a confirmation to a number beyond 64 bits".to_owned()
-            }
-            crate::canonical::Inexact::UnsafeInteger => {
-                "Cannot bind a confirmation to an integer that a 64-bit float cannot hold exactly"
-                    .to_owned()
-            }
-        },
-    )
+) -> Result<Vec<u8>, crate::CanonicalJsonError> {
+    steps_binding(&[Step::new(command, input.clone())], principal)
+        .map_err(crate::CanonicalJsonError::from)
 }
 
 /// The associated data of a call's `requestState`: the layout's version, the call's principal

@@ -102,7 +102,7 @@ def with_context_defaults(
     filled in where it has none. Values already on the context always win.
 
     Works on ``afd.core.CommandContext`` (the default when ``context`` is None),
-    ``afd.direct.CommandContext`` and any dataclass with those fields. Another
+    ``afd.direct.DirectContext`` and any dataclass with those fields. Another
     object is shallow-copied and given the attributes; one that cannot take
     them is returned unchanged. The actor is copied too: middleware may refine ``context.actor`` in place,
     and a shared default object would carry one caller's identity into the next

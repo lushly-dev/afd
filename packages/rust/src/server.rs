@@ -77,7 +77,7 @@
 //! no panic message. Only unwinding panics are caught; with `panic = "abort"` the process aborts.
 //!
 //! ```no_run
-//! # async fn run() -> Result<(), String> {
+//! # async fn run() -> Result<(), afd::server::ServerError> {
 //! use std::sync::Arc;
 //! use afd::{server::McpServer, CommandRegistry};
 //!
@@ -87,6 +87,14 @@
 //! ```
 
 use std::sync::Arc;
+
+/// Re-export of the `rmcp` crate that [`McpServer`]'s `rmcp::ServerHandler` implementation is
+/// tied to (`rmcp 3.x`).
+///
+/// An `rmcp` major version bump is a breaking change for callers that use `McpServer` directly as
+/// an `rmcp::ServerHandler` (for example with `rmcp::ServiceExt::serve` on a custom transport).
+/// Streamable HTTP callers can use [`McpHttpService`] without naming `rmcp` types.
+pub use rmcp;
 
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CancelTaskParams, CustomRequest,
@@ -136,6 +144,7 @@ pub mod meta_tools;
 mod panic_guard;
 mod resources;
 mod router;
+mod service;
 mod skills;
 pub mod strategy;
 mod structured;
@@ -154,37 +163,13 @@ pub use resources::{
     ResourceCaller, ResourceContents, ResourceEntry, ResourceProvider, ResourceReadError,
     DIGEST_META_KEY, MCP_APP_MIME_TYPE,
 };
-pub use skills::{Skill, SkillCatalog, MAX_SKILL_BYTES, MAX_SKILL_FILES};
+pub use service::{HttpOptions, McpHttpService, ServerError};
+pub use skills::{Skill, SkillCatalog, SkillError, MAX_SKILL_BYTES, MAX_SKILL_FILES};
 pub use strategy::{GroupBy, ToolStrategy, MAX_FIRST_CLASS_TOOLS};
 pub use tasks::{
     failure_result, InMemoryTaskStore, TaskCall, TaskChange, TaskOptions, TaskOwner, TaskRecord,
     TaskState, TaskStore, TaskStoreError, TASKS_EXTENSION_ID,
 };
-
-/// Origin, Host and body-size policy for [`McpServer::streamable_http_service`].
-#[derive(Debug, Clone)]
-pub struct HttpOptions {
-    /// Accepted `Host` names (with or without a port). Default: loopback names.
-    pub allowed_hosts: Vec<String>,
-    /// Accepted browser `Origin` values (scheme, host and port). An `Origin` that is not
-    /// listed is refused with 403; requests without one pass. Default: none.
-    pub allowed_origins: Vec<String>,
-    /// Largest request body in bytes. Default: 1 MiB.
-    pub max_body_bytes: usize,
-}
-
-impl Default for HttpOptions {
-    fn default() -> Self {
-        Self {
-            allowed_hosts: ["localhost", "127.0.0.1", "[::1]"]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            allowed_origins: Vec::new(),
-            max_body_bytes: 1024 * 1024,
-        }
-    }
-}
 
 struct Inner {
     registry: Arc<CommandRegistry>,
@@ -395,28 +380,29 @@ impl McpServer {
     /// `HumanRelay` decisions in process memory without a shared `nonce_store`. For the
     /// registry's idempotency step ([`CommandRegistry::set_idempotency`]): a `ttl_ms` no greater
     /// than this server's default deadline plus `lease_ms` (`spec/idempotency.md`, S8).
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), ServerError> {
         self.validate_strategy()?;
-        self.validate_resources()?;
+        self.validate_resources()
+            .map_err(ServerError::InvalidResources)?;
         self.validate_idempotency()?;
         self.validate_instances().map(|_| ())
     }
 
     /// S8 of `spec/idempotency.md` against this server's default deadline: the registry's
     /// idempotency step's `ttl_ms` must be greater than it plus `lease_ms`.
-    fn validate_idempotency(&self) -> Result<(), String> {
-        match self.inner.registry.idempotency_step() {
-            Some(step) => crate::check_idempotency_options(
+    fn validate_idempotency(&self) -> Result<(), ServerError> {
+        if let Some(step) = self.inner.registry.idempotency_step() {
+            crate::check_idempotency_options(
                 step.ttl_ms(),
                 step.lease_ms(),
                 self.inner.default_timeout_ms,
-            ),
-            None => Ok(()),
+            )?;
         }
+        Ok(())
     }
 
     /// Check `with_instances` against active per-process defaults and return any HTTP warning.
-    fn validate_instances(&self) -> Result<Option<String>, String> {
+    fn validate_instances(&self) -> Result<Option<String>, ServerError> {
         let approvals = self.inner.registry.approval_process_state();
         instance_state::check_instance_state(
             &self.inner.name,
@@ -426,11 +412,12 @@ impl McpServer {
             self.inner.human_relay.is_some(),
             approvals,
         )
+        .map_err(ServerError::InvalidInstances)
     }
 
     /// Enforce `with_instances` on an incoming request and, on HTTP, log any newly active
     /// per-process warning once per process.
-    fn check_request_instances(&self) -> Result<(), String> {
+    fn check_request_instances(&self) -> Result<(), ServerError> {
         let warning = self.validate_instances()?;
         if self.inner.serves_http {
             instance_state::warn_instances_once(warning.as_deref());
@@ -439,7 +426,7 @@ impl McpServer {
     }
 
     /// The tool strategy's checks alone, run on every tools request.
-    fn validate_strategy(&self) -> Result<(), String> {
+    fn validate_strategy(&self) -> Result<(), ServerError> {
         strategy::validate_first_class(
             self.inner.strategy,
             self.inner
@@ -448,6 +435,7 @@ impl McpServer {
                 .map(|names| names.as_slice()),
             &self.inner.registry,
         )
+        .map_err(ServerError::InvalidStrategy)
     }
 
     /// Name the grouped tool of each command (default: its `category`, else the first segment
@@ -466,7 +454,7 @@ impl McpServer {
     /// # Errors
     /// No contexts, a blank or repeated name, or a registry that already has a command with a
     /// context command's name ([`crate::register_context_commands`]).
-    pub fn with_contexts(self, contexts: Vec<ContextConfig>) -> Result<Self, String> {
+    pub fn with_contexts(self, contexts: Vec<ContextConfig>) -> Result<Self, ServerError> {
         crate::register_context_commands(&self.inner.registry, contexts.clone())?;
         let contexts = Arc::new(contexts);
         Ok(self.with(|inner| inner.contexts = Some(contexts)))
@@ -516,8 +504,9 @@ impl McpServer {
         self,
         mode: ConfirmationMode,
         key: impl Into<Vec<u8>>,
-    ) -> Result<Self, String> {
-        let gate = Gate::new(mode, Some(key.into()))?;
+    ) -> Result<Self, ServerError> {
+        let gate =
+            Gate::new(mode, Some(key.into())).map_err(ServerError::InvalidConfirmationKey)?;
         Ok(self.with(|inner| inner.confirmations = Arc::new(gate)))
     }
 
@@ -526,7 +515,7 @@ impl McpServer {
     ///
     /// # Errors
     /// The key is shorter than 32 bytes.
-    pub fn with_confirmation_key(self, key: impl Into<Vec<u8>>) -> Result<Self, String> {
+    pub fn with_confirmation_key(self, key: impl Into<Vec<u8>>) -> Result<Self, ServerError> {
         let mode = self.inner.confirmations.mode;
         self.with_confirmations_key(mode, key)
     }
@@ -951,7 +940,9 @@ impl McpServer {
         }
     }
 
-    fn default_instructions(&self) -> String {
+    /// The default agent instructions this server advertises in `server/discover` and `initialize`
+    /// when [`Self::with_instructions`] is not set.
+    pub fn default_instructions(&self) -> String {
         let inner = &self.inner;
         let mut lines = vec![format!(
             "{} is an AFD server. Every tool returns a CommandResult as JSON text: \
@@ -1009,30 +1000,28 @@ impl McpServer {
         tool
     }
 
-    /// The Streamable HTTP endpoint as a `tower` service, for mounting in an HTTP server
-    /// (for example `axum::Router::nest_service("/mcp", ...)`).
+    /// The Streamable HTTP endpoint as a `tower` service ([`McpHttpService`]), for mounting in an
+    /// HTTP server (for example `axum::Router::nest_service("/mcp", ...)`).
     ///
     /// # Panics
     /// When [`Self::validate`] fails. Use [`Self::try_streamable_http_service`] to handle that.
-    pub fn streamable_http_service(
-        &self,
-        options: HttpOptions,
-    ) -> StreamableHttpService<McpServer, LocalSessionManager> {
+    pub fn streamable_http_service(&self, options: HttpOptions) -> McpHttpService {
         self.try_streamable_http_service(options)
             .unwrap_or_else(|message| panic!("{message}"))
     }
 
-    /// [`Self::streamable_http_service`], refusing to start when the tool strategy's options are
+    /// [`Self::streamable_http_service`], refusing to start when the server's configuration is
     /// invalid.
     ///
     /// # Errors
-    /// [`Self::validate`]'s message.
+    /// Returns [`ServerError`] from [`Self::validate`].
     pub fn try_streamable_http_service(
         &self,
         options: HttpOptions,
-    ) -> Result<StreamableHttpService<McpServer, LocalSessionManager>, String> {
+    ) -> Result<McpHttpService, ServerError> {
         self.validate_strategy()?;
-        self.validate_resources()?;
+        self.validate_resources()
+            .map_err(ServerError::InvalidResources)?;
         self.validate_idempotency()?;
         let warning = self.validate_instances()?;
         instance_state::warn_instances_once(warning.as_deref());
@@ -1050,19 +1039,19 @@ impl McpServer {
             inner.serves_http = true;
         });
         server.session = None;
-        Ok(StreamableHttpService::new(
+        Ok(McpHttpService::new(StreamableHttpService::new(
             move || Ok(server.clone()),
             Arc::new(LocalSessionManager::default()),
             config,
-        ))
+        )))
     }
 
     /// Serve MCP over the process's stdin and stdout until the client disconnects.
     ///
     /// # Errors
-    /// Returns [`Self::validate`]'s message when the tool strategy's options are invalid, or the
-    /// SDK error message when the connection cannot be established.
-    pub async fn serve_stdio(self) -> Result<(), String> {
+    /// Returns [`ServerError`] when [`Self::validate`] fails or when the stdio transport cannot
+    /// be established or stops with an error.
+    pub async fn serve_stdio(self) -> Result<(), ServerError> {
         self.validate()?;
         // One connection, one context stack. The process boundary is stdio's trust boundary, so
         // an authorized server serves it without credentials (`spec/authorization.md`, M1).
@@ -1074,12 +1063,14 @@ impl McpServer {
         let service = server
             .serve(rmcp::transport::stdio())
             .await
-            .map_err(|error| format!("MCP stdio server failed to start: {error}"))?;
+            .map_err(|error| {
+                ServerError::Transport(format!("MCP stdio server failed to start: {error}"))
+            })?;
         service
             .waiting()
             .await
             .map(|_| ())
-            .map_err(|error| format!("MCP stdio server stopped: {error}"))
+            .map_err(|error| ServerError::Transport(format!("MCP stdio server stopped: {error}")))
     }
 }
 

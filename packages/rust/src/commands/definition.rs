@@ -15,15 +15,17 @@ fn command_name_pattern() -> &'static Regex {
 }
 
 /// Validate that a command name follows the `domain-action` kebab-case convention.
-pub fn validate_command_name(name: &str) -> Result<(), String> {
+pub fn validate_command_name(name: &str) -> Result<(), RegistryError> {
     if name.trim().is_empty() {
-        return Err("Command name must not be empty".to_string());
+        return Err(RegistryError::InvalidCommandName(
+            "Command name must not be empty".to_string(),
+        ));
     }
 
     if !command_name_pattern().is_match(name) {
-        return Err(format!(
+        return Err(RegistryError::InvalidCommandName(format!(
             "Command name '{name}' must use kebab-case with at least two segments (e.g., 'domain-action')."
-        ));
+        )));
     }
 
     Ok(())
@@ -34,6 +36,7 @@ pub fn validate_command_name(name: &str) -> Result<(), String> {
 /// JSON Schema type for command parameter validation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum JsonSchemaType {
     /// JSON string.
     String,
@@ -243,6 +246,7 @@ impl<T> CommandExample<T> {
 /// An interface that invokes commands. Each has a flag in [`ExposeOptions`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CommandInterface {
     /// Command palette (exposed by default).
     Palette,
@@ -486,6 +490,7 @@ impl fmt::Display for TaskSupport {
 /// Estimated execution time category.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ExecutionTime {
     /// < 100ms
     Instant,

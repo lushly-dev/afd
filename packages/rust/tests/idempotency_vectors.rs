@@ -257,12 +257,14 @@ impl IdempotencyStore for HarnessStore {
         scope: &str,
         request: IdempotencyReservation,
         now: i64,
-    ) -> Result<IdempotencyReserveOutcome, String> {
+    ) -> Result<IdempotencyReserveOutcome, afd::IdempotencyStoreError> {
         if self
             .fail_reserve
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            return Err("the store is unavailable".to_string());
+            return Err(afd::IdempotencyStoreError::other(
+                "the store is unavailable",
+            ));
         }
         let cancel = self.cancel_on_reserve.lock().unwrap().take();
         if let Some(signal) = cancel {
@@ -276,15 +278,23 @@ impl IdempotencyStore for HarnessStore {
         scope: &str,
         reservation: &str,
         settlement: IdempotencySettlement,
-    ) -> Result<(), String> {
+    ) -> Result<(), afd::IdempotencyStoreError> {
         self.inner.complete(scope, reservation, settlement).await
     }
 
-    async fn release(&self, scope: &str, reservation: &str) -> Result<(), String> {
+    async fn release(
+        &self,
+        scope: &str,
+        reservation: &str,
+    ) -> Result<(), afd::IdempotencyStoreError> {
         self.inner.release(scope, reservation).await
     }
 
-    async fn get(&self, scope: &str, now: i64) -> Result<Option<afd::IdempotencyRecord>, String> {
+    async fn get(
+        &self,
+        scope: &str,
+        now: i64,
+    ) -> Result<Option<afd::IdempotencyRecord>, afd::IdempotencyStoreError> {
         self.inner.get(scope, now).await
     }
 }
@@ -1628,7 +1638,7 @@ async fn a_store_that_fails_to_settle_reports_it_and_the_result_stands() {
             scope: &str,
             request: IdempotencyReservation,
             now: i64,
-        ) -> Result<IdempotencyReserveOutcome, String> {
+        ) -> Result<IdempotencyReserveOutcome, afd::IdempotencyStoreError> {
             self.inner.reserve(scope, request, now).await
         }
         async fn complete(
@@ -1636,17 +1646,21 @@ async fn a_store_that_fails_to_settle_reports_it_and_the_result_stands() {
             _scope: &str,
             _reservation: &str,
             _settlement: IdempotencySettlement,
-        ) -> Result<(), String> {
-            Err("store down".to_owned())
+        ) -> Result<(), afd::IdempotencyStoreError> {
+            Err(afd::IdempotencyStoreError::other("store down"))
         }
-        async fn release(&self, scope: &str, reservation: &str) -> Result<(), String> {
+        async fn release(
+            &self,
+            scope: &str,
+            reservation: &str,
+        ) -> Result<(), afd::IdempotencyStoreError> {
             self.inner.release(scope, reservation).await
         }
         async fn get(
             &self,
             scope: &str,
             now: i64,
-        ) -> Result<Option<afd::IdempotencyRecord>, String> {
+        ) -> Result<Option<afd::IdempotencyRecord>, afd::IdempotencyStoreError> {
             self.inner.get(scope, now).await
         }
     }

@@ -142,7 +142,10 @@ fn declarations_are_checked_when_the_command_is_defined_or_registered() {
         let parsed = OutputBudget::from_value(value);
         assert_eq!(parsed.is_ok(), case["valid"] == true, "{label}: {parsed:?}");
         if let Err(error) = &parsed {
-            assert!(error.contains("outputBudget"), "{label}: {error}");
+            assert!(
+                error.to_string().contains("outputBudget"),
+                "{label}: {error}"
+            );
         }
         // Registering a declaration made of two integers reaches the same verdict, naming the
         // command and the field.
@@ -157,6 +160,7 @@ fn declarations_are_checked_when_the_command_is_defined_or_registered() {
             let registered = CommandRegistry::new().register(command);
             assert_eq!(registered.is_ok(), case["valid"] == true, "{label}");
             if let Err(error) = registered {
+                let error = error.to_string();
                 assert!(error.contains("doc-search"), "{label}: {error}");
                 assert!(error.contains("outputBudget."), "{label}: {error}");
             }
@@ -182,7 +186,9 @@ fn every_registration_path_checks_the_declaration() {
         let (handler, _) = Fixed::new(&json!({"success": true}));
         let bad = CommandDefinition::new("doc-search", "Search", vec![], handler)
             .with_output_budget(10, 5);
-        let error = register(&CommandRegistry::new(), bad).unwrap_err();
+        let error = register(&CommandRegistry::new(), bad)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("doc-search") && error.contains("defaultBytes"),
             "{error}"
@@ -748,7 +754,8 @@ fn output_budget_names_are_reserved_for_context_fields() {
                 "dev.example/budget",
                 json!({"type": "number"}),
             )])
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(name), "{error}");
     }
 }

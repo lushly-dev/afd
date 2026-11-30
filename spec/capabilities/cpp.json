@@ -247,7 +247,7 @@
 		},
 		"single.journal-replay": {
 			"status": "yes",
-			"note": "(#427): `create_journal_middleware`, `replay_journal`, `MemoryJournalSink` and `FileJournalSink` (`AFD_JOURNAL_FILE`); reads and replays `spec/wire/journal.jsonl`",
+			"note": "(#427): `create_journal_middleware`, `replay_journal`, `MemoryJournalSink` and `FileJournalSink` (`AFD_JOURNAL_FILE`; single-writer, opens per append, #3097); reads and replays `spec/wire/journal.jsonl`",
 			"evidence": [
 				"packages/cpp/include/afd/journal.hpp",
 				"packages/cpp/tests/journal_wire_test.cpp"

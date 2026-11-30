@@ -324,6 +324,7 @@ export const WORKFLOW_GRAPH = {
 	'rust.yml': {
 		usesSetupAction: false,
 		groups: ['rust', 'specNonMarkdown', 'cargoConfig'],
+		extra: ['scripts/rust-semver-release-type.py'],
 	},
 	'specimen.yml': {
 		usesSetupAction: true,

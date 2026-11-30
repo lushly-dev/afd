@@ -221,6 +221,7 @@ fn resolve_value(
 
 /// Which limit a step input exceeded (`spec/pipeline-variables.md`, Limits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResolutionLimit {
     /// The input, or a value copied into it, nests deeper than [`MAX_INPUT_DEPTH`] levels.
     Depth,

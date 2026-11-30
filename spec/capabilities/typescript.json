@@ -251,6 +251,7 @@
 		},
 		"single.journal-replay": {
 			"status": "yes",
+			"note": "single-writer `FileJournalSink` opens per append (#3097)",
 			"evidence": [
 				"packages/core/src/journal.ts",
 				"packages/server/src/journal.ts",

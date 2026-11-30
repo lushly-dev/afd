@@ -2498,7 +2498,10 @@ fn registration_refuses_a_task_that_would_ask_a_person() {
             ),
         ];
         for (gate, command) in gated {
-            let error = CommandRegistry::new().register(command).unwrap_err();
+            let error = CommandRegistry::new()
+                .register(command)
+                .unwrap_err()
+                .to_string();
             assert!(error.starts_with("Command 'job-gated': task"), "{error}");
             assert!(error.contains(gate), "{error}");
             assert!(error.contains(task.as_str()), "{error}");
@@ -2508,7 +2511,8 @@ fn registration_refuses_a_task_that_would_ask_a_person() {
                 base(task).with_confirm_prompt("Sure?"),
                 json!({ "type": "object" }),
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("confirm_prompt"), "{error}");
         // Not required is no gate.
         CommandRegistry::new()

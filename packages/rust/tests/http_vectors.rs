@@ -280,7 +280,7 @@ fn http_instances_vectors() {
             .with_instances(instances)
             .with_confirmations(confirmations);
 
-        let key_result: Result<McpServer, String> =
+        let key_result: Result<McpServer, afd::server::ServerError> =
             if let Some(n) = cfg.get("confirmationKeyBytes").and_then(Value::as_u64) {
                 server.with_confirmation_key(vec![b'k'; n as usize])
             } else {

@@ -223,7 +223,7 @@
 		},
 		"single.journal-replay": {
 			"status": "yes",
-			"note": "(#426): `MemoryJournalSink`, `FileJournalSink` (`journal-file`, plus `journal-file-shared` OS lock; `AsyncFileJournalSink` with `native` runs it off the async threads), `CommandRegistry::set_journal` and `replay_journal`; matches `spec/wire/journal.jsonl` as JSON values",
+			"note": "(#426): `MemoryJournalSink`, `FileJournalSink` (`journal-file` opens per append; `journal-file-shared` OS lock keeps its handle across appends and reopens on rotation/replacement, #3097; `AsyncFileJournalSink` with `native` runs it off the async threads), `CommandRegistry::set_journal` and `replay_journal`; matches `spec/wire/journal.jsonl` as JSON values",
 			"evidence": ["packages/rust/src/journal.rs", "packages/rust/tests/journal_wire.rs"]
 		},
 		"single.journal-range-last": {

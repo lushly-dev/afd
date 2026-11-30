@@ -14,6 +14,7 @@ use super::Authorization;
 
 /// A scope decision for one call (`spec/authorization.md`, M6).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScopeDecision {
     /// The credentials hold every scope the call needs.
     Allowed,
@@ -112,6 +113,7 @@ pub fn static_decision(required: &[String], scopes: &[String], held: &[String]) 
 
 /// What a whole request gets from the decisions on its steps (`spec/authorization.md`, M6).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RequestDecision {
     /// No step is [`ScopeDecision::Missing`]: the request proceeds, and any
     /// [`ScopeDecision::Defer`] step is answered by the registry.
