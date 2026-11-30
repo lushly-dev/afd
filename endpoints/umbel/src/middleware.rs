@@ -452,7 +452,6 @@ pub(crate) fn plugin_gate(
                         return failure(error);
                     }
                 }
-                let trace = context.trace_id.clone().unwrap_or_default();
                 // Whose call it is, for the event of a lane writer that touched no record.
                 let writer = crate::access::effective_principal_of(&context);
                 // The mark of a call the local arm admitted, held for its handler while it runs.
@@ -482,17 +481,17 @@ pub(crate) fn plugin_gate(
                         Ok(held) => held_mark = held,
                     }
                 }
-                // What this dispatch's services note for its event (#3296), under its dispatch id,
-                // which AFD draws afresh for every dispatch and no caller chooses: held while the
-                // handler runs and released however the call ends.
+                // What this dispatch's services note for its event (#3296, #3416), under its
+                // dispatch id, which AFD draws afresh for every dispatch and no caller chooses,
+                // never its trace id, which a caller can repeat: held while the handler runs and
+                // released however the call ends.
                 let slot = context
                     .dispatch_id()
                     .map(|call| gate.ledger.hold_invocation(call.to_owned()));
                 let mut result = next(context).await;
                 // Whatever the handler did not take goes with the call.
                 drop(held_mark);
-                let record = gate.ledger.take(&trace);
-                let invocation = slot
+                let (record, invocation) = slot
                     .map(crate::plugins::InvocationSlot::take)
                     .unwrap_or_default();
                 // After a forget or an erase, every instance that sweeps does so now; one that

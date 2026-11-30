@@ -296,8 +296,8 @@ impl ErasureDrain {
     #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
     fn sweep(&self, sweeper: &ErasureSweeper, space: &SpaceId, notice: &ErasureNotice) -> bool {
         let mut context = afd::CommandContext::new();
-        let trace = crate::host::new_trace_id();
-        context.trace_id = Some(trace.clone());
+        // No dispatch id: no gate holds a ledger slot for the sweep, so it notes nothing.
+        context.trace_id = Some(crate::host::new_trace_id());
         context.clock.clone_from(&self.clock);
         let services = sweeper.services.host_call(
             space,
@@ -311,8 +311,6 @@ impl ErasureDrain {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             plugin.erasure_sweep(services)
         }));
-        // No gate takes the call's ledger record, so the drain does.
-        sweeper.services.forget_call(&trace);
         let Ok(result) = result else {
             tracing::error!(target: "umbel::erasure", space = %space, instance = %sweeper.instance, "the erasure sweep panicked; it is swept again");
             return false;

@@ -3,11 +3,14 @@
 //!
 //! The services of a call record the revisions it wrote and whether it touched a store or a
 //! file; the plugin gate reads the record after the handler returns and sets
-//! `dev.umbel/changes` and `dev.umbel/replay`. The two meet by the call's trace id: a middleware
-//! cannot change what a handler sees, so the context cannot carry the record. Every surface sets
-//! a trace id; two concurrent calls that share (or both lack) one would share a record, which
-//! affects the event's `changes` range, the replay stamp, and the erasure notice and authority
-//! (#3416). The access of a lane writer's event is kept apart, per dispatch ([`Invocation`]).
+//! `dev.umbel/changes` and `dev.umbel/replay`. The two meet by the call's dispatch id (AFD's
+//! `CommandContext::dispatch_id`), which AFD draws afresh for every dispatch and no caller
+//! chooses: a middleware cannot change what a handler sees, so the context cannot carry the
+//! record. Never by trace id, which a caller can repeat (an `afd-pipe` pipeline's id names its
+//! steps' trace ids), so two callers' calls never share a record, its `changes` range, its
+//! erasure notice or its authority (#3296, #3416). The gate holds a slot while the handler runs;
+//! only a held slot takes notes, so a call with no dispatch id (the host's own erasure sweep)
+//! records nothing.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -24,7 +27,7 @@ pub(crate) enum Assigned {
     Mixed,
 }
 
-/// What one call did.
+/// What one call did, noted under its dispatch id ([`Ledger::hold_invocation`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CallRecord {
     /// Whether the call used a store, the content grant or `as_reader`: replay returns the
@@ -134,34 +137,60 @@ impl RevRange {
     }
 }
 
-/// The records of the calls in flight, by trace id, and of each invocation, by its dispatch id.
+/// The records of the invocations in flight, each under its dispatch id.
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
-    calls: Mutex<HashMap<String, CallRecord>>,
-    invocations: Mutex<HashMap<String, Invocation>>,
+    invocations: Mutex<HashMap<String, (CallRecord, Invocation)>>,
 }
 
 impl Ledger {
-    fn with(&self, trace: &str, change: impl FnOnce(&mut CallRecord)) {
-        if let Ok(mut calls) = self.calls.lock() {
-            change(calls.entry(trace.to_owned()).or_default());
+    /// Hold a slot for invocation `call` while its handler runs: only a held slot takes notes,
+    /// and the slot is released when the returned guard is taken or dropped, so a cancelled or
+    /// timed-out call leaves nothing behind, and a write that finishes after it adds nothing.
+    pub(crate) fn hold_invocation(self: &Arc<Self>, call: String) -> InvocationSlot {
+        if let Ok(mut invocations) = self.invocations.lock() {
+            invocations.insert(call.clone(), Default::default());
+        }
+        InvocationSlot {
+            ledger: Arc::clone(self),
+            call: Some(call),
         }
     }
 
-    /// The call forgot or erased at least one memory record (phase 5 section 8.5).
+    fn with(&self, call: &str, change: impl FnOnce(&mut CallRecord)) {
+        self.invocation_and_record(call, |record, _| change(record));
+    }
+
+    fn invocation(&self, call: &str, change: impl FnOnce(&mut Invocation)) {
+        self.invocation_and_record(call, |_, invocation| change(invocation));
+    }
+
+    fn invocation_and_record(
+        &self,
+        call: &str,
+        change: impl FnOnce(&mut CallRecord, &mut Invocation),
+    ) {
+        if let Ok(mut invocations) = self.invocations.lock()
+            && let Some((record, invocation)) = invocations.get_mut(call)
+        {
+            change(record, invocation);
+        }
+    }
+
+    /// Invocation `call` forgot or erased at least one memory record (phase 5 section 8.5).
     #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
-    pub(crate) fn note_erased(&self, trace: &str) {
-        self.with(trace, |record| record.erased = true);
+    pub(crate) fn note_erased(&self, call: &str) {
+        self.with(call, |record| record.erased = true);
     }
 
-    /// The call used a store, a file or another principal's view.
-    pub(crate) fn note_use(&self, trace: &str) {
-        self.with(trace, |record| record.used = true);
+    /// Invocation `call` used a store, a file or another principal's view.
+    pub(crate) fn note_use(&self, call: &str) {
+        self.with(call, |record| record.used = true);
     }
 
-    /// The call wrote revision `rev`.
-    pub(crate) fn note_write(&self, trace: &str, rev: u64) {
-        self.with(trace, |record| {
+    /// Invocation `call` wrote revision `rev`.
+    pub(crate) fn note_write(&self, call: &str, rev: u64) {
+        self.with(call, |record| {
             record.used = true;
             record.from_rev = if record.count == 0 {
                 rev
@@ -171,27 +200,6 @@ impl Ledger {
             record.to_rev = record.to_rev.max(rev);
             record.count += 1;
         });
-    }
-
-    /// Hold a slot for invocation `call` while its handler runs: only a held slot takes notes,
-    /// and the slot is released when the returned guard is taken or dropped, so a cancelled or
-    /// timed-out call leaves nothing behind, and a write that finishes after it adds nothing.
-    pub(crate) fn hold_invocation(self: &Arc<Self>, call: String) -> InvocationSlot {
-        if let Ok(mut invocations) = self.invocations.lock() {
-            invocations.insert(call.clone(), Invocation::default());
-        }
-        InvocationSlot {
-            ledger: Arc::clone(self),
-            call: Some(call),
-        }
-    }
-
-    fn invocation(&self, call: &str, change: impl FnOnce(&mut Invocation)) {
-        if let Ok(mut invocations) = self.invocations.lock()
-            && let Some(invocation) = invocations.get_mut(call)
-        {
-            change(invocation);
-        }
     }
 
     /// Invocation `call` put or decided a declared record of `space` whose stored access set is
@@ -211,7 +219,15 @@ impl Ledger {
         self.invocation(call, |invocation| invocation.wrote = true);
     }
 
-    fn release(&self, call: &str) -> Invocation {
+    /// How many slots are held now.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.invocations
+            .lock()
+            .map_or(0, |invocations| invocations.len())
+    }
+
+    fn release(&self, call: &str) -> (CallRecord, Invocation) {
         self.invocations
             .lock()
             .ok()
@@ -219,11 +235,11 @@ impl Ledger {
             .unwrap_or_default()
     }
 
-    /// The call wrote `count` memory revisions from `from` to `to` (another process may have
-    /// written between them).
+    /// Invocation `call` wrote `count` memory revisions from `from` to `to` (another process may
+    /// have written between them).
     #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
-    pub(crate) fn note_memory(&self, trace: &str, from: u64, to: u64, count: u64) {
-        self.with(trace, |record| {
+    pub(crate) fn note_memory(&self, call: &str, from: u64, to: u64, count: u64) {
+        self.with(call, |record| {
             record.used = true;
             if count > 0 && from >= 1 && from <= to {
                 record.memory.add(from, to, count);
@@ -231,10 +247,10 @@ impl Ledger {
         });
     }
 
-    /// The host assigned `authority` to the memory records the call wrote.
+    /// The host assigned `authority` to the memory records invocation `call` wrote.
     #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
-    pub(crate) fn note_authority(&self, trace: &str, authority: &str) {
-        self.with(trace, |record| {
+    pub(crate) fn note_authority(&self, call: &str, authority: &str) {
+        self.with(call, |record| {
             record.authority = match std::mem::take(&mut record.authority) {
                 Assigned::Nothing => Assigned::One(authority.to_owned()),
                 Assigned::One(seen) if seen == authority => Assigned::One(seen),
@@ -243,25 +259,16 @@ impl Ledger {
         });
     }
 
-    /// The host performed a confirmation, `{ by, at, priorAuthority }`.
+    /// The host performed a confirmation in invocation `call`, `{ by, at, priorAuthority }`.
     #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
-    pub(crate) fn note_confirmation(&self, trace: &str, confirmation: serde_json::Value) {
-        self.with(trace, |record| record.confirmation = Some(confirmation));
+    pub(crate) fn note_confirmation(&self, call: &str, confirmation: serde_json::Value) {
+        self.with(call, |record| record.confirmation = Some(confirmation));
     }
 
-    /// The host performed an erase, `{ erasers, count, request, plan }`.
+    /// The host performed an erase in invocation `call`, `{ erasers, count, request, plan }`.
     #[cfg_attr(not(feature = "store-embedded"), allow(dead_code))]
-    pub(crate) fn note_erasure(&self, trace: &str, erasure: serde_json::Value) {
-        self.with(trace, |record| record.erasure = Some(erasure));
-    }
-
-    /// Take (and forget) the record of the call `trace`.
-    pub(crate) fn take(&self, trace: &str) -> CallRecord {
-        self.calls
-            .lock()
-            .ok()
-            .and_then(|mut calls| calls.remove(trace))
-            .unwrap_or_default()
+    pub(crate) fn note_erasure(&self, call: &str, erasure: serde_json::Value) {
+        self.with(call, |record| record.erasure = Some(erasure));
     }
 }
 
@@ -274,8 +281,9 @@ pub(crate) struct InvocationSlot {
 }
 
 impl InvocationSlot {
-    /// What the invocation did, releasing its slot.
-    pub(crate) fn take(mut self) -> Invocation {
+    /// What the invocation did, its record and its declared records' access, releasing its
+    /// slot.
+    pub(crate) fn take(mut self) -> (CallRecord, Invocation) {
         self.call
             .take()
             .map(|call| self.ledger.release(&call))
@@ -295,17 +303,28 @@ impl Drop for InvocationSlot {
 mod tests {
     use super::*;
 
+    /// What invocation `call` noted in `notes`, through a slot held around them.
+    fn noted(ledger: &Arc<Ledger>, call: &str, notes: impl FnOnce(&Ledger)) -> CallRecord {
+        let slot = ledger.hold_invocation(call.to_owned());
+        notes(ledger);
+        slot.take().0
+    }
+
     #[test]
     fn one_authority_is_kept_and_several_are_mixed() {
-        let ledger = Ledger::default();
-        ledger.note_authority("a", "agent");
-        ledger.note_authority("a", "agent");
-        assert_eq!(ledger.take("a").authority, Assigned::One("agent".into()));
-        ledger.note_authority("b", "agent");
-        ledger.note_authority("b", "person");
-        ledger.note_authority("b", "agent");
-        assert_eq!(ledger.take("b").authority, Assigned::Mixed);
-        assert_eq!(ledger.take("c").authority, Assigned::Nothing);
+        let ledger = Arc::new(Ledger::default());
+        let one = noted(&ledger, "a", |ledger| {
+            ledger.note_authority("a", "agent");
+            ledger.note_authority("a", "agent");
+        });
+        assert_eq!(one.authority, Assigned::One("agent".into()));
+        let mixed = noted(&ledger, "b", |ledger| {
+            ledger.note_authority("b", "agent");
+            ledger.note_authority("b", "person");
+            ledger.note_authority("b", "agent");
+        });
+        assert_eq!(mixed.authority, Assigned::Mixed);
+        assert_eq!(noted(&ledger, "c", |_| {}).authority, Assigned::Nothing);
     }
 
     fn set(tokens: &[&str]) -> Vec<String> {
@@ -342,10 +361,10 @@ mod tests {
         ledger.note_record_access("1", "alpha", &set(&["principal:human:ada"]));
         ledger.note_record_access("2", "alpha", &set(&["space"]));
         ledger.note_invocation_write("2");
-        let one = one.take();
+        let (_, one) = one.take();
         assert_eq!(one.access("alpha"), Some(set(&["principal:human:ada"])));
         assert!(!one.wrote);
-        let two = two.take();
+        let (_, two) = two.take();
         assert_eq!(
             two.access("alpha"),
             Some(set(&["space"])),
@@ -360,14 +379,14 @@ mod tests {
         let three = ledger.hold_invocation("3".into());
         ledger.note_record_access("3", "beta", &set(&["group:growers", "space"]));
         assert_eq!(
-            three.take().access("alpha"),
+            three.take().1.access("alpha"),
             Some(Vec::new()),
             "a grower who reads alpha may not read beta"
         );
         assert_eq!(Invocation::default().access("alpha"), None);
         let four = ledger.hold_invocation("4".into());
         ledger.note_record_access("4", "beta", &set(&["space"]));
-        let four = four.take();
+        let (_, four) = four.take();
         assert!(
             four.elsewhere("alpha"),
             "a beta record behind an alpha event"
@@ -380,25 +399,60 @@ mod tests {
     fn a_released_or_dropped_slot_takes_no_note() {
         let ledger = Arc::new(Ledger::default());
         ledger.note_invocation_write("unheld");
-        assert_eq!(ledger.release("unheld"), Invocation::default());
+        ledger.note_write("unheld", 3);
+        ledger.note_erasure("unheld", serde_json::json!({ "count": 1 }));
+        assert_eq!(ledger.release("unheld"), Default::default());
         let dropped = ledger.hold_invocation("4".into());
         ledger.note_invocation_write("4");
+        ledger.note_write("4", 5);
         drop(dropped);
         ledger.note_record_access("4", "alpha", &set(&["space"]));
-        assert_eq!(ledger.release("4"), Invocation::default());
+        ledger.note_erasure("4", serde_json::json!({ "count": 1 }));
+        assert_eq!(ledger.release("4"), Default::default());
         assert!(ledger.invocations.lock().unwrap().is_empty());
     }
 
     #[test]
+    fn two_invocations_keep_their_own_records() {
+        // Two calls in flight at once, whatever their trace ids (#3416): each keeps its own
+        // revisions, erasure notice, confirmation and authority.
+        let ledger = Arc::new(Ledger::default());
+        let one = ledger.hold_invocation("1".into());
+        let two = ledger.hold_invocation("2".into());
+        ledger.note_write("1", 3);
+        ledger.note_write("2", 8);
+        ledger.note_erasure("2", serde_json::json!({ "count": 2 }));
+        ledger.note_authority("1", "agent");
+        ledger.note_authority("2", "person");
+        ledger.note_erased("2");
+        ledger.note_confirmation("1", serde_json::json!({ "by": "human:ada" }));
+        let (two, _) = two.take();
+        let (one, _) = one.take();
+        assert_eq!((one.from_rev, one.to_rev, one.count), (3, 3, 1));
+        assert_eq!((two.from_rev, two.to_rev, two.count), (8, 8, 1));
+        assert_eq!(one.erasure, None);
+        assert!(!one.erased);
+        assert_eq!(two.erasure, Some(serde_json::json!({ "count": 2 })));
+        assert!(two.erased);
+        assert_eq!(one.authority, Assigned::One("agent".into()));
+        assert_eq!(two.authority, Assigned::One("person".into()));
+        assert_eq!(
+            one.confirmation,
+            Some(serde_json::json!({ "by": "human:ada" }))
+        );
+        assert_eq!(two.confirmation, None);
+    }
+
+    #[test]
     fn writes_make_a_range_and_a_count_and_take_forgets() {
-        let ledger = Ledger::default();
-        assert_eq!(ledger.take("t"), CallRecord::default());
+        let ledger = Arc::new(Ledger::default());
+        assert_eq!(noted(&ledger, "t", |_| {}), CallRecord::default());
+        let slot = ledger.hold_invocation("t".into());
         ledger.note_write("t", 7);
         ledger.note_write("t", 5);
         ledger.note_write("t", 9);
-        ledger.note_use("u");
         assert_eq!(
-            ledger.take("t"),
+            slot.take().0,
             CallRecord {
                 used: true,
                 from_rev: 5,
@@ -407,12 +461,13 @@ mod tests {
                 ..CallRecord::default()
             }
         );
-        assert_eq!(ledger.take("t"), CallRecord::default());
-        assert!(ledger.take("u").used);
-        ledger.note_memory("m", 4, 6, 3);
-        ledger.note_memory("m", 2, 2, 1);
-        ledger.note_memory("m", 0, 0, 0);
-        let memory = ledger.take("m");
+        assert_eq!(ledger.release("t"), Default::default());
+        assert!(noted(&ledger, "u", |ledger| ledger.note_use("u")).used);
+        let memory = noted(&ledger, "m", |ledger| {
+            ledger.note_memory("m", 4, 6, 3);
+            ledger.note_memory("m", 2, 2, 1);
+            ledger.note_memory("m", 0, 0, 0);
+        });
         assert!(memory.used);
         assert_eq!(memory.count, 0, "memory revisions are their own sequence");
         assert_eq!(

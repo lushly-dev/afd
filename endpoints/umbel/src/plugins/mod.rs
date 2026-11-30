@@ -21,6 +21,8 @@ mod error;
 mod files;
 mod grants;
 mod ledger;
+#[cfg(all(test, feature = "store-embedded"))]
+mod ledger_gate_tests;
 pub(crate) mod loader;
 mod manifest;
 #[cfg(feature = "store-embedded")]
