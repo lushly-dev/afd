@@ -127,9 +127,18 @@ const repoSync = (value) =>
 const lastGet = (rest, group) =>
 	`${rest}${SPACE}(?:(?:(?<${group}f>\\\\?["'])(?:-X|--method\\b)\\k<${group}f>|(?:-X|--method\\b))${SPACE}*(?:=${SPACE}*)?(?<${group}>\\\\?["'])?[Gg][Ee][Tt]\\k<${group}>|(?<${group}w>\\\\?["'])(?:-X|--method\\b)=?[Gg][Ee][Tt]\\k<${group}w>)(?![^\\s;&|\`])(?!${rest}${METHOD_FLAG})`;
 
-/** A `gh api` write pattern reading quoted strings and substitutions as `args` does. */
-const ghApi = (args) =>
-	`\\bgh[\\s\\\\]+api\\b(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(args, 'r')}))(?=(?:${COMMAND}|${args})/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=(?:${COMMAND}|${args})(?:${WRITE_METHOD}|${FIELD}))${args}`;
+/** The `gh api` command prefix, anchored first so V8 skips files without it in linear time. */
+const GH_API = '\\bgh[\\s\\\\]+api\\b';
+/** Even count of unescaped lone single backticks from the start of the text. */
+const EVEN_LONE_BT = `${NON_LONE_BT}(?:${LONE_BT}${NON_LONE_BT}${LONE_BT}${NON_LONE_BT})*`;
+
+/**
+ * A `gh api` write pattern reading quoted strings and substitutions as `args` does when the text
+ * before `gh api` matches `parityPrefix`. Putting `GH_API` before the lookbehind keeps V8 (notably
+ * Node 22) from evaluating `(?<=^...)` at every character of files without `gh api`.
+ */
+const ghApi = (args, parityPrefix) =>
+	`${GH_API}(?<=^${parityPrefix}${GH_API})(?:(?!${lastGet(COMMAND, 'q')})|(?!${lastGet(args, 'r')}))(?=(?:${COMMAND}|${args})/(?:issues|pulls|labels|comments|assignees|check-runs|statuses|variables|merges|git/refs|git/commits|git/trees|contents|merge-upstream|branches/\\S+?/rename)\\b)(?=(?:${COMMAND}|${args})(?:${WRITE_METHOD}|${FIELD}))${args}`;
 
 /**
  * The GitHub writes the gateway serves, as text: the CLI's (`gh issue edit`, with `--repo`, any
@@ -164,8 +173,8 @@ export const DOOR_PATTERNS = [
 	// whole): an even count before `gh api` means it is outside a single-backtick Markdown code span
 	// or JS template literal, so paired lone backticks (`cmd`) are read as shell substitutions while
 	// double-backtick closes (``) stop the scan; an odd count means the next lone backtick closes it.
-	`(?<=^${NON_LONE_BT}(?:${LONE_BT}${NON_LONE_BT}${LONE_BT}${NON_LONE_BT})*)${ghApi(ARGS_BACKTICK)}`,
-	`(?<=^${NON_LONE_BT}(?:${LONE_BT}${NON_LONE_BT}${LONE_BT}${NON_LONE_BT})*${LONE_BT}${NON_LONE_BT})${ghApi(ARGS)}`,
+	ghApi(ARGS_BACKTICK, EVEN_LONE_BT),
+	ghApi(ARGS, `${EVEN_LONE_BT}${LONE_BT}${NON_LONE_BT}`),
 	'(?:\\bmutation\\b|\\bgh[\\s\\\\]+api[\\s\\\\]+graphql\\b)(?:\\\\\\n|[^\\n])*\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\b|\\b(?:enqueuePullRequest|dequeuePullRequest|enablePullRequestAutoMerge|disablePullRequestAutoMerge|mergePullRequest|createPullRequest|updatePullRequest|markPullRequestReadyForReview|revertPullRequest|addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|createRef|updateRef|updateRefs|deleteRef|createCommitOnBranch|mergeBranch|updatePullRequestBranch|addAssigneesToAssignable|removeAssigneesFromAssignable|addComment|createIssue|updateIssue|updateIssueIssueType|addSubIssue|removeSubIssue)\\s*\\(\\s*input\\s*:',
 ];
 

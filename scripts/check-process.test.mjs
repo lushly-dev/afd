@@ -331,6 +331,14 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 		'const msg = `Run \\`${cmd}\\``;\ngh api -X PATCH repos/o/r/issues/1 -f state=closed',
 		'Use \\```sh to escape fences.\n\ngh api -X PATCH repos/o/r/issues/1 -f state=closed',
 		'\\gh api -X PATCH repos/o/r/issues/1 -f state=closed',
+		// Backslash-newline continuation, adjacent escaped/multi backticks, and chained calls stay equivalent when anchored on `gh api`.
+		'gh\\\napi repos/o/r/issues/1 -X GET `cmd` -X PATCH',
+		'`gh\\\napi repos/o/r/issues/1 -X PATCH`',
+		'\\`gh api repos/o/r/issues/1 -X GET `cmd` -X PATCH',
+		'\\\\`gh api repos/o/r/issues/1 -X PATCH`',
+		'```gh api repos/o/r/issues/1 -X GET `cmd` -X PATCH```',
+		'gh api -X GET repos/o/r/issues -f state=open && gh api repos/o/r/issues/1 -X PATCH',
+		'`gh api -X GET repos/o/r/issues -f state=open` and `gh api repos/o/r/issues/1 -X PATCH`',
 		"run('gh', ['pr', 'update-branch', n])",
 		"run('gh', ['repo', 'sync', fork])",
 		"run('gh', ['issue', 'edit', n])",
@@ -397,6 +405,9 @@ test("the checker's patterns refuse each write the gateway serves, and no read",
 		'const a = `gh api -X GET repos/o/r/issues -f q=${id}`; const b = `use -X PATCH`;',
 		'const a = `hello\ngh api -X GET repos/o/r/issues -f state=open`; const b = `use -X PATCH`;',
 		'const a = `hello \\` world\ngh api -X GET repos/o/r/issues -f state=open`; const b = `use -X PATCH`;',
+		'`gh\\\napi -X GET repos/o/r/issues -f state=open` and `use -X PATCH`',
+		'\\\\`gh api -X GET repos/o/r/issues -f state=open` and `use -X PATCH`',
+		'gh api -X GET repos/o/r/issues -f state=open && gh api -X GET repos/o/r/pulls -f state=open',
 		// A joined -f that assigns nothing is no field: --template's value here.
 		"gh api repos/o/r/issues/1 --template 'status -followup'",
 		'gh api -X GET repos/o/r/issues -f state=open\n-X is the method flag.',
@@ -432,10 +443,14 @@ test('a run of joined flag values reads one way only, so a long line stays fast 
 		`${'`x` '.repeat(80)}gh api -X GET repos/o/r/issues${' `cmd`'.repeat(40)} \`unclosed`,
 		`${'\\``'.repeat(80)}gh api -X GET repos/o/r/issues${' `cmd`'.repeat(40)} \`unclosed`,
 	];
+	// ~60 KB non-`gh api` document; built inside the child to stay well under Windows' command-line limit.
+	const largeChunk =
+		'Prose with `code`, ``multi``, ```fence\nline\n``` and \\`escaped\\` backticks.\n';
 	const script = [
 		`const { DOOR_PATTERNS, writesIn } = await import(${JSON.stringify(pathToFileURL(join(here, 'check-process.mjs')).href)});`,
 		"const expressions = DOOR_PATTERNS.map((p) => new RegExp(p, 'gu'));",
 		`for (const line of ${JSON.stringify(lines)}) writesIn(line, expressions);`,
+		`writesIn(${JSON.stringify(largeChunk)}.repeat(800), expressions);`,
 	].join('\n');
 	const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000 });
 	assert.equal(run.error, undefined, 'the patterns took over 5 s on a long line');
