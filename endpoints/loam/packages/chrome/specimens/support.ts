@@ -34,10 +34,14 @@ export const mediaEnvironment = {
 };
 
 /** The theme the media choose, as `appearance: system` resolves it (6.3). */
-export function mediaTheme(): 'light' | 'dark' | 'high-contrast' {
-	if (matchMedia(APPEARANCE_QUERIES.forcedColors).matches) return 'high-contrast';
-	if (matchMedia(APPEARANCE_QUERIES.moreContrast).matches) return 'high-contrast';
-	return matchMedia(APPEARANCE_QUERIES.dark).matches ? 'dark' : 'light';
+export function mediaTheme(): 'light' | 'dark' | 'high-contrast' | 'high-contrast-dark' {
+	const dark = matchMedia(APPEARANCE_QUERIES.dark).matches;
+	if (
+		matchMedia(APPEARANCE_QUERIES.forcedColors).matches ||
+		matchMedia(APPEARANCE_QUERIES.moreContrast).matches
+	)
+		return dark ? 'high-contrast-dark' : 'high-contrast';
+	return dark ? 'dark' : 'light';
 }
 
 /** Theme a document for a part rendered on its own, without a kernel. */

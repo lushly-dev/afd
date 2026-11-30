@@ -102,12 +102,38 @@ describe('theme and density application', () => {
 			[{ colorScheme: 'light' }, 'light'],
 			[{ colorScheme: 'dark' }, 'dark'],
 			[{ colorScheme: 'light', contrast: 'more' }, 'high-contrast'],
-			[{ colorScheme: 'dark', forcedColors: 'active' }, 'high-contrast'],
+			[{ colorScheme: 'dark', contrast: 'more' }, 'high-contrast-dark'],
+			[{ colorScheme: 'dark', forcedColors: 'active' }, 'high-contrast-dark'],
 		] as const) {
 			const opened = await openShell(browser, site.origin, options);
 			expect((await rootTheme(opened.page)).theme, JSON.stringify(options)).toBe(theme);
+			// #3129: native controls follow the theme's scheme, dark for both dark themes. Under forced colors
+			// Chromium computes its own (`light dark`), and the system colors win.
+			if (!('forcedColors' in options))
+				expect(
+					await opened.page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+					JSON.stringify(options)
+				).toBe(theme.endsWith('dark') ? 'dark' : 'light');
 			await opened.context.close();
 		}
+	});
+
+	it('shows high contrast on black under forced colors when the theme chosen is dark (#3129)', async () => {
+		const opened = await openShell(browser, site.origin, {
+			colorScheme: 'light',
+			forcedColors: 'active',
+		});
+		const { page } = opened;
+		for (const [theme, shown] of [
+			['light', 'high-contrast'],
+			['high-contrast', 'high-contrast'],
+			['dark', 'high-contrast-dark'],
+			['high-contrast-dark', 'high-contrast-dark'],
+		] as const) {
+			await agentCall(page, 'appearance-set', { theme });
+			await expect.poll(async () => (await rootTheme(page)).theme, { message: theme }).toBe(shown);
+		}
+		await opened.context.close();
 	});
 
 	it('follows a media change without a reload, and appearance-set over it', async () => {

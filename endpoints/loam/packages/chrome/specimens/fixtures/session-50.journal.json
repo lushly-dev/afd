@@ -1951,8 +1951,8 @@
 			"success": false,
 			"error": {
 				"code": "VALIDATION_ERROR",
-				"message": "theme must be one of system, light, dark, high-contrast; got \"sepia\"",
-				"suggestion": "Set theme to one of system, light, dark, high-contrast",
+				"message": "theme must be one of system, light, dark, high-contrast, high-contrast-dark; got \"sepia\"",
+				"suggestion": "Set theme to one of system, light, dark, high-contrast, high-contrast-dark",
 				"retryable": false,
 				"details": {
 					"field": "theme"

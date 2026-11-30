@@ -231,7 +231,7 @@ describe('P4-E1: the settings section by keyboard, and under axe (15)', () => {
 			.toBe('Workspace');
 		expect((await focused(page)).role).toBe('tab');
 
-		for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+		for (const theme of ['light', 'dark', 'high-contrast', 'high-contrast-dark'] as const) {
 			await setTheme(page, theme);
 			for (const [target, title] of [
 				['loam.appearance', 'Appearance'],

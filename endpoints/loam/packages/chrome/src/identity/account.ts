@@ -972,7 +972,7 @@ export async function syncAccount(shell: LoamShell): Promise<void> {
 					await new Promise((resolve) => setTimeout(resolve, 100));
 				return shell.apps?.host() ?? null;
 			},
-			theme: () => (shell.appearance.resolved === 'dark' ? 'dark' : 'light'),
+			theme: () => (shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light'),
 			open: () => shell.gate === '',
 			// Main carries the shell's gate as its attribute: watched there, with nothing of FAST's in this chunk.
 			watchGate: (listener) => {

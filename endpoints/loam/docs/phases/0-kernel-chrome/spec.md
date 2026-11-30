@@ -947,7 +947,7 @@ Mutations declare `mutation: true` and return an `undoCommand` with
 | `layout-get` | query | `{}` | `LayoutStateV0` |
 | `layout-set` | mutation | a deep partial of `LayoutStateV0` without `version` | the new state; undo is `layout-set` with the previous values of the fields given |
 | `layout-reset` | mutation | `{}` | the default state; undo is `layout-set` with the previous state |
-| `appearance-get` | query | `{}` | `{ theme: 'system' \| 'light' \| 'dark' \| 'high-contrast'; density: 'comfortable' \| 'compact'; resolved: 'light' \| 'dark' \| 'high-contrast' }` |
+| `appearance-get` | query | `{}` | `{ theme: 'system' \| 'light' \| 'dark' \| 'high-contrast' \| 'high-contrast-dark'; density: 'comfortable' \| 'compact'; resolved: 'light' \| 'dark' \| 'high-contrast' \| 'high-contrast-dark' }` (`high-contrast-dark` added 2026-11-30, [#3129](https://github.com/lushly-dev/afd/issues/3129): `system` resolves to it under more contrast or forced colors with a dark color scheme) |
 | `appearance-set` | mutation | `{ theme?, density? }` | as `appearance-get`; undo restores the previous values |
 | `palette-open` | query | `{ query?: string }` | `{ open: true }` |
 | `palette-close` | query | `{}` | `{ open: false }` |
@@ -960,12 +960,15 @@ Mutations declare `mutation: true` and return an `undoCommand` with
   changing the commands.
 - **The `system` rule.** `resolved` follows the environment:
   - `(forced-colors: active)` or `(prefers-contrast: more)` → high
-    contrast;
+    contrast, `high-contrast-dark` under `(prefers-color-scheme: dark)`
+    (amended 2026-11-30, [#3129](https://github.com/lushly-dev/afd/issues/3129));
   - otherwise `(prefers-color-scheme: dark)` → dark;
   - otherwise light.
 
   Under forced colors the chrome sets `data-loam-theme="high-contrast"` and
-  lets the system colors win, as the components' `forced-colors` rules do.
+  lets the system colors win, as the components' `forced-colors` rules do;
+  `high-contrast-dark` when the theme resolved is `dark` or
+  `high-contrast-dark` (amended 2026-11-30, #3129).
 - **Palette open and close.** `palette-open` and `palette-close` change
   chrome state that the chrome subscribes to, not stored state.
 - **`palette-search`.** Deterministic, with no model and no randomness:
@@ -1255,7 +1258,8 @@ consistent with them and the design document (amended 2026-11-01):
   element that had it. The sheet is non-modal; Escape closes it, after a
   non-modal inspector and before a non-modal sidebar.
 - **Forced colors** sets `data-loam-theme="high-contrast"` whatever the
-  appearance setting.
+  appearance setting, or `high-contrast-dark` when the theme resolved is
+  dark (amended 2026-11-30, #3129).
 - **The palette loads after first paint.** `loam-palette`, with
   `violet-dialog`, `violet-listbox` and `violet-option`, is a chunk of its
   own, imported when the page is idle or on the first Mod+K; the chrome's

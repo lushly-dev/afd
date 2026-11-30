@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readDeployment } from '@lushly-dev/loam-manifest/validate';
 import { parseManifestToml } from './check.js';
+import { withoutTrailingSlashes } from './file-rules.js';
 
 /** A key: printable ASCII with no space, quote or backslash, as every provider's keys are. */
 export const KEY_PATTERN = /^[!#-[\]-~]{8,4096}$/;
@@ -72,7 +73,7 @@ export function checkRequest(
 			headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
 		};
 	const base =
-		kind === 'openai' ? 'https://api.openai.com/v1' : (endpoint ?? '').replace(/\/+$/, '');
+		kind === 'openai' ? 'https://api.openai.com/v1' : withoutTrailingSlashes(endpoint ?? '');
 	return { url: `${base}/models`, headers: { authorization: `Bearer ${key}` } };
 }
 

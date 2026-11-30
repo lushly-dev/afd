@@ -261,13 +261,17 @@ describe('exports', () => {
 		expect(contrast).toContain('\t--violet-shell-size-focus: 3px;');
 		// field.* references follow their targets, so their resolved values differ too.
 		expect(contrast).toContain('\t--violet-color-field-text: #000000;');
+		// #3129: high contrast drawn on black, written now that Loam can resolve to it.
+		const contrastDark = rule('[data-loam-theme="high-contrast-dark"]');
+		expect(contrastDark).toContain('\t--violet-shell-size-focus: 3px;');
+		expect(contrastDark).not.toContain('\t--violet-color-field-text: #000000;');
 		for (const theme of CSS_THEMES) {
 			const compact = rule(`[data-loam-theme="${theme}"][data-loam-density="compact"]`);
 			expect(compact).toContain('\t--violet-size-target-natural: 28px;');
 			expect(compact).not.toContain('--violet-color-');
 			expect(compact).not.toContain('--color-');
 		}
-		expect(css.match(/\{$/gm)).toHaveLength(6);
+		expect(css.match(/\{$/gm)).toHaveLength(8);
 	});
 
 	it('writes every node as Token[] with resolved values', () => {

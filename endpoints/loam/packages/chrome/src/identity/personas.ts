@@ -58,6 +58,7 @@ const THEMES: Record<string, string> = {
 	light: 'Light',
 	dark: 'Dark',
 	'high-contrast': 'High contrast',
+	'high-contrast-dark': 'High contrast dark',
 };
 const DENSITIES: Record<string, string> = { comfortable: 'Comfortable', compact: 'Compact' };
 const SECTIONS: Record<string, string> = {

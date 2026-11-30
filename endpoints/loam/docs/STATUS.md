@@ -1,6 +1,6 @@
 # Loam status
 
-Epic: [#1541](https://github.com/lushly-dev/afd/issues/1541). File new work for this area as its sub-issue.
+Epic: [#1541](https://github.com/lushly-dev/afd/issues/1541). File new work for a phase under that phase's epic, and work outside a phase under [#3396](https://github.com/lushly-dev/afd/issues/3396): #1541 holds GitHub's limit of 100 sub-issues less a few ([#3382](https://github.com/lushly-dev/afd/issues/3382)).
 
 Read this before anything else in the area, and update it before you end a
 session that changed Loam. It is the source of truth for progress: an agent

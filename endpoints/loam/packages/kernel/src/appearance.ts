@@ -7,7 +7,13 @@
 import type { CommandError } from '@lushly-dev/afd-core';
 import type { KernelEnvironment } from './types.js';
 
-export const APPEARANCE_THEMES = ['system', 'light', 'dark', 'high-contrast'] as const;
+export const APPEARANCE_THEMES = [
+	'system',
+	'light',
+	'dark',
+	'high-contrast',
+	'high-contrast-dark',
+] as const;
 export const APPEARANCE_DENSITIES = ['comfortable', 'compact'] as const;
 
 export type AppearanceThemeV0 = (typeof APPEARANCE_THEMES)[number];
@@ -41,20 +47,22 @@ export function createDefaultAppearance(): AppearanceStateV0 {
 
 /**
  * The theme `theme` resolves to. `system` follows the environment: forced colors or more contrast
- * give high contrast, otherwise a dark color scheme gives dark, otherwise light.
+ * give high contrast, drawn on black under a dark color scheme (#3129); otherwise a dark color
+ * scheme gives dark, otherwise light.
  */
 export function resolveTheme(
 	theme: AppearanceThemeV0,
 	environment: KernelEnvironment
 ): ResolvedThemeV0 {
 	if (theme !== 'system') return theme;
+	const dark = environment.matches(APPEARANCE_QUERIES.dark);
 	if (
 		environment.matches(APPEARANCE_QUERIES.forcedColors) ||
 		environment.matches(APPEARANCE_QUERIES.moreContrast)
 	) {
-		return 'high-contrast';
+		return dark ? 'high-contrast-dark' : 'high-contrast';
 	}
-	return environment.matches(APPEARANCE_QUERIES.dark) ? 'dark' : 'light';
+	return dark ? 'dark' : 'light';
 }
 
 /**
