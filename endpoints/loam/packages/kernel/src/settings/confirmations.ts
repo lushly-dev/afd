@@ -75,6 +75,7 @@ export {
 	REPLACES,
 	SLOT_KEPT,
 	type StoredConfirmation,
+	sessionOfCall,
 	stateNow,
 	summaryOf,
 } from './confirmation-parts.js';
@@ -217,6 +218,12 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 	/** Replay runs by `origin` trace so the outer call answers from it without re-running. */
 	const ran = new Map<string, CommandResult>();
 
+	/**
+	 * Each copilot call's key without its session (phase 5's 10.2.4, T11): every session of a person shares the decline
+	 * window, while pending rows and stored outcomes stay the session's own.
+	 */
+	const sessionless = new WeakMap<object, string>();
+
 	/** Prior state of a key on the person's chain (F5, R16): decline window or live row; undefined if a new prompt may open. */
 	async function priorAnswer(
 		rows: readonly StoredConfirmation[],
@@ -228,6 +235,13 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const same = rows
 			.filter((row) => row.ckey === key)
 			.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
+		const any = sessionless.get(ctx);
+		const declinedAny =
+			any === undefined
+				? same
+				: rows
+						.filter((row) => row.ckey === key || row.cdkey === any)
+						.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
 		/** Refused without asking (R16): counted on the declined row, which the inbox lists "Declined automatically". */
 		const refuseAgain = async (row: StoredConfirmation) => {
 			await putBack(
@@ -245,8 +259,9 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				row.confirmation.reason === 'access' ? { reason: 'access' } : undefined
 			);
 		};
-		// The decline window (F9's step 4), on the same key, from any declined row of it, a slot's among them.
-		const windowed = same.find(
+		// The decline window (F9's step 4), on the same key, from any declined row of it, a slot's among them; for the
+		// copilot, from any of the person's sessions.
+		const windowed = declinedAny.find(
 			(row) =>
 				row.confirmation.state === 'declined' &&
 				row.confirmation.reason === 'person' &&
@@ -656,6 +671,7 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 				scope,
 				createdAt: now,
 				ckey: key,
+				...((any) => (any === undefined ? {} : { cdkey: any }))(sessionless.get(call)),
 				...(call.actor !== undefined ? { cactor: jsonOf(call.actor) as Actor } : {}),
 				...(opener.kind === 'agent' && call.actor?.kind === 'agent'
 					? { raiserAgent: call.actor.id }
@@ -748,6 +764,11 @@ export function createConfirmations(deps: ConfirmationDeps): Confirmations {
 		const caller = bucketOf(opener) as string;
 		// The copilot's key holds its session and delegation (6.2, 9.5): parent and child delegations never collide.
 		const key = await keyOf(person, caller, name, input, scopeOf(call), asked.enforced);
+		// The hosted copilot's key without its session, which the decline window reads across the person's sessions
+		// (10.2.4, T11): only on the server, where a session is the caller's own word. In the browser two sessions never
+		// share a decline window (6.2).
+		if (deps.gated && asked.enforced?.session !== undefined && asked.enforced.trace === undefined)
+			sessionless.set(call, await keyOf(person, caller, name, input, scopeOf(call)));
 		// A replay follows the route its entry recorded (fourth round, 5); an agent actor never takes the slot (#1656).
 		const slot =
 			call.actor?.kind !== 'agent' &&

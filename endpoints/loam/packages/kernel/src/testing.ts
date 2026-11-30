@@ -921,6 +921,22 @@ export async function replayKernel(
 							digest: options.membership?.digest ?? '',
 						});
 						(context as Record<string, unknown>).principal = replayPrincipal;
+					} else if (
+						entry?.actor?.kind === 'agent' &&
+						entry.actor.id === 'copilot' &&
+						typeof entry.actor.onBehalfOf === 'string' &&
+						parts.admitPrincipal
+					) {
+						// The hosted copilot's call (phase 5's 10.2.4): its reserved principal for the recorded person.
+						const person = entry.actor.onBehalfOf;
+						replayPrincipal = parts.admitPrincipal({
+							actor: { kind: 'agent', id: 'copilot', onBehalfOf: person },
+							person,
+							role: options.membership?.members.get(person) ?? null,
+							digest: options.membership?.digest ?? '',
+							copilot: true,
+						});
+						(context as Record<string, unknown>).principal = replayPrincipal;
 					}
 				} else if (
 					entry?.command === 'notification-act' &&

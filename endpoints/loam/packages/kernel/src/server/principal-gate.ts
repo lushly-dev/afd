@@ -18,6 +18,18 @@ import type { KernelPrincipalV1, PrincipalInputV1 } from '../scope/principal.js'
 /** No person's id may start with it (3.2): `AGENT_MEMBER_PREFIX`, repeated so this chunk imports nothing at run time. */
 const AGENT_MEMBER_PREFIX = 'agt_';
 
+/** The hosted copilot's reserved agent id (phase 5 specification, 10.2.4). */
+export const COPILOT_ID = 'copilot';
+
+/** Whether `principal` is the hosted copilot's: its actor the reserved agent id, with no agent record. */
+export function isCopilot(principal: KernelPrincipalV1): boolean {
+	return (
+		principal.actor.kind === 'agent' &&
+		principal.actor.id === COPILOT_ID &&
+		principal.agent === undefined
+	);
+}
+
 /**
  * A principal-gated kernel serves a `provider` deployment only (9.5), so line 0 can never read everyone as a member and
  * owner there. The kernel's error class is given, so this chunk imports nothing first paint shares.
@@ -96,7 +108,20 @@ export function createPrincipalRegistry(): PrincipalRegistry {
 			if (typeof person !== 'string' || person === '' || person.startsWith(AGENT_MEMBER_PREFIX)) {
 				throw new Error("A principal's person is a person's id, never an agent member's");
 			}
-			if (actor.kind === 'agent') {
+			if (input.copilot !== undefined) {
+				// The hosted copilot (10.2.4): the reserved id, for its person, with no agent record of its own.
+				if (
+					input.copilot !== true ||
+					actor.kind !== 'agent' ||
+					actor.id !== COPILOT_ID ||
+					actor.onBehalfOf !== person ||
+					agent !== undefined
+				) {
+					throw new Error(
+						"The copilot's principal is `copilot` for its person, with no agent record"
+					);
+				}
+			} else if (actor.kind === 'agent') {
 				if (
 					!agent ||
 					actor.onBehalfOf !== person ||
@@ -188,7 +213,7 @@ export function createPrincipalGate(options: {
 
 /** The kernel's `execute`, as the server's calls reach it (9.5; phase 6's step 5). */
 type Execute = (
-	iface: 'palette',
+	iface: 'palette' | 'agent',
 	name: string,
 	input: unknown,
 	options: { scope?: { workspace: string; project?: string } },
@@ -206,12 +231,45 @@ export function serverCalls(principals: PrincipalRegistry, execute: Execute, hoo
 	return {
 		admitPrincipal: principals.admit,
 		retirePrincipal: principals.retire,
+		/**
+		 * The copilot's principal always runs on `interface: 'agent'`, under the server's enforcement, with its session and
+		 * the main frame's taint as the call's own fields (10.2.4); every other principal on the palette's.
+		 */
 		callAs: (
 			principal: KernelPrincipalV1,
 			name: string,
 			input: unknown,
-			scope: { workspace: string; project?: string }
-		) => execute('palette', name, input, { scope }, { actor: principal.actor as Actor }),
+			scope: { workspace: string; project?: string },
+			options?: { copilotSession?: string; taint?: { readonly sources: readonly string[] } }
+		) =>
+			isCopilot(principal) && !options?.copilotSession
+				? // Every copilot call is made in one of its sessions (10.2.4, T19): none, and nothing runs.
+					Promise.resolve<CommandResult>({
+						success: false,
+						error: {
+							code: 'REQUEST_INVALID',
+							message: "The copilot's call names no copilot session",
+							suggestion: 'Call it from a copilot session, as `api/copilot/call` does',
+							retryable: false,
+						},
+					})
+				: isCopilot(principal)
+					? execute(
+							'agent',
+							name,
+							input,
+							{ scope },
+							{
+								actor: principal.actor as Actor,
+								...(options?.copilotSession !== undefined
+									? { copilotSession: options.copilotSession }
+									: {}),
+								...(options?.taint !== undefined
+									? { copilotTaint: { sources: [...options.taint.sources] } }
+									: {}),
+							}
+						)
+					: execute('palette', name, input, { scope }, { actor: principal.actor as Actor }),
 		runProviderHook: (input: unknown, actor?: Actor) =>
 			execute(
 				'palette',

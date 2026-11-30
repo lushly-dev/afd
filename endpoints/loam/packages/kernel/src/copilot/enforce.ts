@@ -101,6 +101,11 @@ export interface EnforcementDeps {
 	 */
 	exempt(name: string, input: unknown): boolean;
 	/**
+	 * `HUMAN_COMMANDS` and `OWNER_COMMANDS` (phase 5's 10.2.4, A6): on a principal-gated server, refused for every agent
+	 * actor on every interface and depth before anything else, since the browser's session chain is not there to.
+	 */
+	refusesAgent?(name: string): boolean;
+	/**
 	 * The refusal a call's own handler makes an agent, which only a read can tell (a notice that is a pending
 	 * confirmation), made here, so nothing changes between this and the handler (re-check 2, B3). Undefined for none.
 	 */
@@ -301,6 +306,14 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				trace?: CopilotTraceV1;
 				confirmation?: string;
 			};
+		// A6 on the server: no agent, the hosted copilot or a connected agent, runs a person's or an owner's command, on
+		// any interface or depth, whatever route reached the kernel (10.2.4's defence in depth).
+		if (deps.gated && call.actor?.kind === 'agent' && deps.refusesAgent?.(name) === true)
+			return deps.kernelFailure(
+				'HUMAN_REQUIRED',
+				`'${name}' changes or lists what only the person may, so an agent cannot run it`,
+				'A person must do this in the shell'
+			);
 		// A call nested in a copilot call, or an app's carrying its trace (L2): 5.3's rule alone.
 		if (call.trace !== undefined && (call.parent !== undefined || call.caller !== undefined))
 			return nestedGate(name, input, call, call.trace, next);
@@ -332,6 +345,20 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		const handedOff = await deps.handOff(name, input, context);
 		if (handedOff) return handedOff;
 		const trace = call.trace;
+		// The hosted copilot on the server (10.2.4): no trace here, its session and the main frame's taint the call's own
+		// fields, which the host set from a validated request, and only for the reserved `copilot` actor.
+		const hosted =
+			deps.gated &&
+			trace === undefined &&
+			call.interface === 'agent' &&
+			call.actor?.kind === 'agent' &&
+			call.actor.id === 'copilot'
+				? {
+						session: (call as { copilotSession?: string }).copilotSession,
+						sources:
+							(call as { copilotTaint?: { sources?: string[] } }).copilotTaint?.sources ?? [],
+					}
+				: undefined;
 		const before = deps.preflight(name, context);
 		if (before) return before;
 		const resolved = await deps.resolve(name, context);
@@ -379,6 +406,24 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
 				if (mode === 'act') mode = 'ask';
 				// No setting removes a taint's ask, so it is counted apart from the policy's (6.3).
+				if (mode === 'ask') reason = 'taint';
+			}
+		}
+		// The server trusts the main frame's taint only to narrow (D142, D144): `act` becomes `ask`, never the reverse. A
+		// replay reads the taint its entry journaled, as the trace's does (#2118), so a confirmation it rebuilds is the same.
+		const hostedSources = hosted
+			? replayed
+				? ((recorded) => (Array.isArray(recorded) ? (recorded as string[]) : []))(
+						(call as unknown as Record<symbol, unknown>)[RECORDED_TAINT]
+					)
+				: hosted.sources
+			: [];
+		if (hosted && hostedSources.length > 0) {
+			call.taint = [...hostedSources];
+			if (lowers(name, input, hostedSources)) {
+				sources = [...hostedSources];
+				chain.push({ id: 'taint', mode: 'ask', as: 'ceiling' });
+				if (mode === 'act') mode = 'ask';
 				if (mode === 'ask') reason = 'taint';
 			}
 		}
@@ -445,6 +490,7 @@ export function createEnforcement(deps: EnforcementDeps): Enforcement {
 		(call as unknown as Record<symbol, unknown>)[ENFORCED] = {
 			ask: mode === 'ask',
 			asked,
+			...(hosted?.session !== undefined ? { session: hosted.session } : {}),
 			...(trace !== undefined
 				? {
 						session: trace.session,

@@ -19,6 +19,7 @@ import {
 	bucketOf,
 	ownedBy,
 	type StoredConfirmation,
+	sessionOfCall,
 	settleInputOf,
 	stateNow,
 } from './confirmation-parts.js';
@@ -87,7 +88,7 @@ export function createConfirmationReadCommands(
 						(each) =>
 							each.id === notification &&
 							// The copilot's own session's alone (phase 5's 6.2): the one ownership rule.
-							ownedBy(each, caller, (context as { trace?: { session?: unknown } }).trace?.session)
+							ownedBy(each, caller, sessionOfCall(context))
 					);
 		if (!row || !deps.allows(context.actor as AccessActorV1, row.scope)) {
 			return helpers.fail(

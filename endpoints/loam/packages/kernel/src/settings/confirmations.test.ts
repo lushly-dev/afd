@@ -1093,6 +1093,19 @@ describe('after the trust review', () => {
 		expect(ownedBy({ cbucket: 'person' }, person)).toBe(false);
 		expect(ownedBy({ cbucket: 'app:person' }, person)).toBe(false);
 		expect(ownedBy({ cbucket: 'app:keeper', cslot: true }, 'app:keeper')).toBe(false);
+		// The copilot's rows are its session's (6.2, T19): one with no session is no session's (phase 5's 10.2.4), while
+		// another bucket's row with no session is still its bucket's.
+		const copilot = 'copilot:olu';
+		expect(
+			ownedBy({ cbucket: copilot, confirmation: { session: 'cps_a' } }, copilot, 'cps_a')
+		).toBe(true);
+		expect(
+			ownedBy({ cbucket: copilot, confirmation: { session: 'cps_a' } }, copilot, 'cps_b')
+		).toBe(false);
+		expect(ownedBy({ cbucket: copilot, confirmation: {} }, copilot, 'cps_a')).toBe(false);
+		expect(ownedBy({ cbucket: copilot, confirmation: {} }, copilot, undefined)).toBe(false);
+		for (const bucket of ['agents:olu', 'mcp:olu:agt_x', 'app:keeper'])
+			expect(ownedBy({ cbucket: bucket, confirmation: {} }, bucket, 'cps_a'), bucket).toBe(true);
 	});
 
 	it('R3: every confirmation within its life counts, and a withdrawn one is marked read', async () => {

@@ -268,12 +268,16 @@ export interface KernelParts extends InboundParts {
 	readonly admitPrincipal?: (input: PrincipalInputV1) => KernelPrincipalV1;
 	/** End a principal when its request ends (9.5): nothing made after it, a kept nested client included, runs under it. */
 	readonly retirePrincipal?: (principal: KernelPrincipalV1) => void;
-	/** A gated kernel's: `name` run as `principal` at `scope`, through the palette's chain (phase 6's 6.2, step 5). */
+	/**
+	 * A gated kernel's: `name` run as `principal` at `scope`, through the palette's chain (phase 6's 6.2, step 5), or the
+	 * hosted copilot's on `agent`, with its session and taint (phase 5's 10.2.4).
+	 */
 	readonly callAs?: (
 		p: KernelPrincipalV1,
 		name: string,
 		input: unknown,
-		scope: ScopeV1
+		scope: ScopeV1,
+		options?: { copilotSession?: string; taint?: { readonly sources: readonly string[] } }
 	) => Promise<CommandResult>;
 	/** A gated kernel's: `agent-member-settle` with `PROVIDER_HOOK_FIELDS`, journaled as `actor` (phase 3's A4, A8). */
 	readonly runProviderHook?: (input: unknown, actor?: Actor) => Promise<CommandResult>;
