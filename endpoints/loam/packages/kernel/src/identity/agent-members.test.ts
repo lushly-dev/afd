@@ -7,8 +7,9 @@
  */
 
 import { MockAuthAdapter } from '@lushly-dev/afd-auth';
-import type { CommandContext, JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
-import type { IdentityV1 } from '@lushly-dev/loam-manifest';
+import { type CommandContext, type JournalEntry, MemoryJournalSink } from '@lushly-dev/afd-core';
+import type { IdentityV1, ManifestV3, ProjectionV3 } from '@lushly-dev/loam-manifest';
+import { defineApp, success } from '@lushly-dev/loam-sdk';
 import { MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MemberRoleV1, MembershipV1 } from '../scope/access.js';
@@ -23,7 +24,8 @@ import type { AgentMemberV1, ProjectV1 } from '../scope/records.js';
 import { AGENT_MEMBER_TABLE, AGENT_MEMBER_UNDO_TABLE } from '../scope/tables.js';
 import { replayKernel } from '../testing.js';
 import { documentsDeployment, documentsPorts } from '../testing-documents.js';
-import type { LoamKernel } from '../types.js';
+import { createFixturePorts } from '../testing-probe.js';
+import type { LoamKernel, ProjectSummaryResult } from '../types.js';
 import { type AgentMemberRowV1, widens } from './agent-members.js';
 import type { LoamAccountAccessV1 } from './member-commands.js';
 
@@ -599,6 +601,259 @@ describe('P3-E5: line 4 on every command, on the stamped actor (3.3; step 5 B1)'
 		expect(
 			(await made.store.list<ProjectV1>('project')).data.map((project) => project.slug)
 		).not.toContain('delta');
+	});
+
+	it('P3-E5 (#2782): a `workspace: false` agent member reads its own project record and summary, and refuses other projects and workspace scope', async () => {
+		const made = await provider({
+			agents: [
+				agentMember(),
+				agentMember({
+					id: OTHER,
+					access: { workspace: false, projects: [CITADEL] },
+				}),
+			],
+		});
+		await signIn(made.kernel, 'bea@example.com');
+		// `project-get` and `project-summary-get` succeed for Atlas by slug or id, at Atlas's scope or default workspace scope.
+		for (const scope of [at(), undefined] as const) {
+			for (const project of ['atlas', ATLAS]) {
+				const got = await asAgentMember(made, 'project-get', { project }, scope);
+				expect(got.success, JSON.stringify(got.error)).toBe(true);
+				expect(got.data).toMatchObject({ id: ATLAS, slug: 'atlas' });
+			}
+			const summary = await asAgentMember(made, 'project-summary-get', { project: 'atlas' }, scope);
+			expect(summary.success, JSON.stringify(summary.error)).toBe(true);
+			expect(summary.data).toMatchObject({ project: { id: ATLAS, slug: 'atlas' } });
+		}
+		// `scope-get` succeeds at Atlas's scope and refuses workspace scope or another project.
+		const scopeOk = await asAgentMember(made, 'scope-get', {}, at());
+		expect(scopeOk.success, JSON.stringify(scopeOk.error)).toBe(true);
+		expect(scopeOk.data).toMatchObject({ scope: at(), project: { id: ATLAS, slug: 'atlas' } });
+		expect((await asAgentMember(made, 'scope-get', {})).error?.code).toBe('PROJECT_NOT_FOUND');
+		expect((await asAgentMember(made, 'scope-get', {}, at('prj_beacon'))).error?.code).toBe(
+			'PROJECT_NOT_FOUND'
+		);
+		// Disallowed, restricted-without-sponsor, and unknown projects all answer the same `PROJECT_NOT_FOUND`.
+		for (const project of ['beacon', 'citadel', 'prj_nowhere']) {
+			expect((await asAgentMember(made, 'project-get', { project }, at())).error?.code).toBe(
+				'PROJECT_NOT_FOUND'
+			);
+			expect(
+				(await asAgentMember(made, 'project-summary-get', { project }, at())).error?.code
+			).toBe('PROJECT_NOT_FOUND');
+		}
+		// Restricted project the sponsor (Bea) cannot enter is still refused even when listed in the agent's access.
+		expect(
+			(await asAgentMember(made, 'project-get', { project: 'citadel' }, at(CITADEL), OTHER)).error
+				?.code
+		).toBe('PROJECT_NOT_FOUND');
+		expect((await asAgentMember(made, 'scope-get', {}, at(CITADEL), OTHER)).error?.code).toBe(
+			'PROJECT_NOT_FOUND'
+		);
+		// Workspace-level and project-mutating commands stay refused for `workspace: false`.
+		for (const [name, input] of [
+			['project-update', { project: 'atlas', name: 'Renamed' }],
+			['project-archive', { project: 'atlas' }],
+			['project-restore', { project: 'atlas' }],
+			['scope-set', { project: 'atlas' }],
+			['workspace-get', {}],
+		] as const) {
+			expect((await asAgentMember(made, name, input, at())).error?.code, name).toBe(
+				'PROJECT_NOT_FOUND'
+			);
+		}
+		// Wrong sponsor (Olu signed in for Bea's agent) is refused on all three reads.
+		await signIn(made.kernel, 'olu@example.com');
+		expect((await asAgentMember(made, 'project-get', { project: 'atlas' }, at())).error?.code).toBe(
+			'PROJECT_NOT_FOUND'
+		);
+		expect(
+			(await asAgentMember(made, 'project-summary-get', { project: 'atlas' }, at())).error?.code
+		).toBe('PROJECT_NOT_FOUND');
+		expect((await asAgentMember(made, 'scope-get', {}, at())).error?.code).toBe(
+			'PROJECT_NOT_FOUND'
+		);
+		// Pending / suspended agent members stay refused on all three reads even for their own sponsor.
+		const held = await provider({
+			agents: [
+				agentMember({ status: 'pending' }),
+				agentMember({ id: OTHER, status: 'suspended', suspended: 'sponsor-withdrew' }),
+			],
+		});
+		await signIn(held.kernel, 'bea@example.com');
+		for (const id of [AGENT, OTHER]) {
+			expect(
+				(await asAgentMember(held, 'project-get', { project: 'atlas' }, at(), id)).error?.code
+			).toBe('PROJECT_NOT_FOUND');
+			expect(
+				(await asAgentMember(held, 'project-summary-get', { project: 'atlas' }, at(), id)).error
+					?.code
+			).toBe('PROJECT_NOT_FOUND');
+			expect((await asAgentMember(held, 'scope-get', {}, at(), id)).error?.code).toBe(
+				'PROJECT_NOT_FOUND'
+			);
+		}
+		// A `workspace: true` agent member narrowed to Atlas can call `scope-get` at workspace or Atlas, not Beacon.
+		const wide = await provider({
+			agents: [agentMember({ access: { workspace: true, projects: [ATLAS] } })],
+		});
+		await signIn(wide.kernel, 'bea@example.com');
+		expect((await asAgentMember(wide, 'scope-get', {})).success).toBe(true);
+		expect((await asAgentMember(wide, 'scope-get', {}, at())).success).toBe(true);
+		expect((await asAgentMember(wide, 'scope-get', {}, at('prj_beacon'))).error?.code).toBe(
+			'PROJECT_NOT_FOUND'
+		);
+	});
+
+	it('P3-E5 (#2782): `project-summary-get` runs a project app summary as a `workspace: false` agent member', async () => {
+		const summaryManifest = {
+			manifest_version: 2,
+			protocol: 1,
+			plugin: {
+				id: 'glance',
+				title: 'Glance',
+				version: '1.0.0',
+				description: 'Project summary fixture for #2782.',
+				kind: 'native',
+				domains: ['glance'],
+			},
+			native: { entry: 'dist/native.js' },
+			app: { scope_levels: ['project'] },
+			grants: [],
+			commands: [
+				{
+					name: 'glance-summary',
+					title: 'Summary',
+					description: 'Summarize the project.',
+					effects: ['inspect'],
+					input_schema: { type: 'object', properties: {}, additionalProperties: false },
+				},
+			],
+			ui: {
+				project_summary: { command: 'glance-summary' },
+				surfaces: {
+					rail: { label: 'Glance', icon: 'system/document', order: 1 },
+					main: { element: 'glance-main' },
+				},
+			},
+		} as unknown as ManifestV3;
+		let seenActor: unknown;
+		const summaryApp = defineApp({
+			sdk: 1,
+			handlers: {
+				'glance-summary': async (_input: unknown, context) => {
+					seenActor = context.actor;
+					return success({ counts: [{ label: 'Items', value: 3 }] });
+				},
+			},
+		});
+		const deployment: ProjectionV3 = {
+			...scopedDeployment(),
+			apps: [{ instance: 'glance', app: 'glance', package: 'apps/glance/' }],
+		};
+		const made = await provider({
+			agents: [agentMember()],
+			deployment,
+			ports: createFixturePorts({
+				'apps/glance/': { manifest: summaryManifest, definition: summaryApp },
+			}),
+		});
+		await signIn(made.kernel, 'bea@example.com');
+		const result = (await asAgentMember(
+			made,
+			'project-summary-get',
+			{ project: 'atlas' },
+			at()
+		)) as { success: boolean; data?: ProjectSummaryResult; error?: unknown };
+		expect(result.success, JSON.stringify(result.error)).toBe(true);
+		expect(result.data?.project).toMatchObject({ id: ATLAS, slug: 'atlas' });
+		expect(result.data?.summaries).toEqual([
+			expect.objectContaining({
+				instance: 'glance',
+				summary: { counts: [{ label: 'Items', value: 3 }] },
+			}),
+		]);
+		expect(seenActor).toEqual({ kind: 'agent', id: AGENT, onBehalfOf: BEA });
+	});
+
+	it('P3-E5 (#2782): a `project-get` refused after a concurrent `project-update` waits for the write to journal first (RAW)', async () => {
+		const journal = new MemoryJournalSink();
+		const baseAppend = journal.append.bind(journal);
+		const appended: string[] = [];
+		let releaseList!: () => void;
+		const listHold = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		let listInAppend!: () => void;
+		const listHeld = new Promise<void>((resolve) => {
+			listInAppend = resolve;
+		});
+		let holdNextList = false;
+		journal.append = async (record) => {
+			if (holdNextList && record.command === 'project-list') {
+				holdNextList = false;
+				listInAppend();
+				await listHold;
+			}
+			const entry = await baseAppend(record);
+			appended.push(record.command);
+			return entry;
+		};
+		const made = await provider({
+			journal,
+			agents: [agentMember({ sponsor: OLU, access: { workspace: false, projects: [VAULT] } })],
+		});
+		await signIn(made.kernel, 'olu@example.com');
+		// Confirm the agent can read Vault before Olu removes themselves from Vault's restricted members.
+		expect(
+			(await asAgentMember(made, 'project-get', { project: 'vault' }, at(VAULT))).success
+		).toBe(true);
+		appended.length = 0;
+
+		// 1. Hold an earlier `project-list` read in `journal.append` so the upcoming `project-update`
+		// waits for it via WAR inside `order.turn` (after publishing the new project access, before
+		// entering `journalMiddleware`'s FIFO append queue).
+		holdNextList = true;
+		const listCall = made.registries.palette.execute('project-list', {}, {
+			traceId: 'war-list',
+		} as CommandContext);
+		await listHeld;
+
+		// 2. Run `project-update` removing Olu from Vault; it publishes to `scope.projects` and parks
+		// on WAR inside `order.turn`.
+		let updatePublished!: () => void;
+		const published = new Promise<void>((resolve) => {
+			updatePublished = resolve;
+		});
+		const baseBatch = made.store.batch.bind(made.store);
+		made.store.batch = async (ops) => {
+			const res = await baseBatch(ops);
+			if (ops.some((op) => op.path.startsWith('/project/'))) queueMicrotask(updatePublished);
+			return res;
+		};
+		const updateCall = made.registries.palette.execute(
+			'project-update',
+			{ project: 'vault', access: { mode: 'restricted', members: [BEA] } },
+			{ traceId: 'raw-update' } as CommandContext
+		);
+		await published;
+		// Let `project-update` reach `order.turn`'s WAR wait before firing the concurrent `project-get`.
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		// 3. Fire `project-get` for Olu's agent: `lineFour` sees the updated Vault and refuses it.
+		// Without `recordOrder` in `lineFour`, `project-get` skips RAW and queues ahead of `project-update`.
+		const readCall = asAgentMember(made, 'project-get', { project: 'vault' }, at(VAULT));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		releaseList();
+
+		const [listed, updated, read] = await Promise.all([listCall, updateCall, readCall]);
+		expect(listed.success, JSON.stringify(listed.error)).toBe(true);
+		expect(updated.success, JSON.stringify(updated.error)).toBe(true);
+		expect(read.error?.code).toBe('PROJECT_NOT_FOUND');
+		const updateIdx = appended.indexOf('project-update');
+		const readIdx = appended.indexOf('project-get');
+		expect(updateIdx).toBeGreaterThanOrEqual(0);
+		expect(readIdx).toBeGreaterThan(updateIdx);
 	});
 
 	it('P3-E5: a pending one is refused before the membership read, so it never reaches the provider (N8)', async () => {
