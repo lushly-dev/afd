@@ -161,13 +161,19 @@ struct RuntimeState {
     processes: BTreeMap<String, Vec<Process>>,
     /// What an output file holds, by head and path, where it is not `x`s.
     texts: BTreeMap<(String, String), String>,
-    /// How many trims and disk-usage measures were asked for.
+    /// How many trims have finished.
     trims: usize,
+    /// How many disk-usage measures were asked for.
     usage_calls: usize,
     /// Whether every disk-usage measure fails.
     usage_error: Option<String>,
-    /// How long each trim takes.
-    trim_delay: Option<Duration>,
+    /// Whether trims wait until released, how many single-trim permits are queued, how many trims
+    /// are currently waiting or running, and the peak number of concurrent trims seen.
+    hold_trims: bool,
+    trim_permits: usize,
+    held_trims: usize,
+    active_trims: usize,
+    max_concurrent_trims: usize,
     /// Why the machine's own part of a disk measure fails, when it does.
     machine_disk_error: Option<String>,
     /// Each container's relay while one runs, and why starting one fails, when it does.
@@ -261,9 +267,54 @@ impl FakeRuntime {
         locked(&self.state).machine_disk_error = message.map(str::to_owned);
     }
 
-    /// Make each trim take `delay`, as `fstrim` in a virtual machine does.
-    pub(crate) fn set_trim_delay(&self, delay: Option<Duration>) {
-        locked(&self.state).trim_delay = delay;
+    /// Hold every trim until [`Self::release_one_trim`] lets one pass or [`Self::release_trims`]
+    /// lets all pass.
+    pub(crate) fn hold_trims(&self) {
+        let mut state = locked(&self.state);
+        state.hold_trims = true;
+        state.trim_permits = 0;
+    }
+
+    /// Let one held (or upcoming) trim pass while keeping [`Self::hold_trims`] active.
+    pub(crate) fn release_one_trim(&self) {
+        let mut state = locked(&self.state);
+        state.trim_permits += 1;
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Let every held trim, and every later one, run without waiting.
+    pub(crate) fn release_trims(&self) {
+        let mut state = locked(&self.state);
+        state.hold_trims = false;
+        state.trim_permits = 0;
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// Wait at most `within` until a trim is held.
+    pub(crate) fn wait_for_a_held_trim(&self, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| state.held_trims == 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.held_trims > 0
+    }
+
+    /// Wait at most `within` until at least `count` trims have finished.
+    pub(crate) fn wait_for_trims(&self, count: usize, within: Duration) -> bool {
+        let state = locked(&self.state);
+        let (state, _) = self
+            .wake
+            .wait_timeout_while(state, within, |state| state.trims < count)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.trims >= count
+    }
+
+    /// The highest number of trims that ran at the same time.
+    pub(crate) fn max_concurrent_trims(&self) -> usize {
+        locked(&self.state).max_concurrent_trims
     }
 
     /// How many trims have finished.
@@ -1219,14 +1270,30 @@ impl Runtime for FakeRuntime {
         })
     }
 
-    /// Takes the trim delay, if one is set, then counts the trim as done.
+    /// Holds while [`Self::hold_trims`] is set, then counts the trim as done.
     fn trim(&self) -> Result<Option<u64>, RuntimeError> {
-        let delay = self.reach()?.trim_delay;
-        if let Some(delay) = delay {
-            std::thread::sleep(delay);
-        }
         let mut state = self.reach()?;
+        state.active_trims += 1;
+        state.max_concurrent_trims = state.max_concurrent_trims.max(state.active_trims);
+        if state.hold_trims {
+            if state.trim_permits == 0 {
+                state.held_trims += 1;
+                self.wake.notify_all();
+                while state.hold_trims && state.trim_permits == 0 {
+                    state = self
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                state.held_trims -= 1;
+            }
+            if state.hold_trims {
+                state.trim_permits -= 1;
+            }
+        }
+        state.active_trims -= 1;
         state.trims += 1;
+        self.wake.notify_all();
         Ok(Some(0))
     }
 
