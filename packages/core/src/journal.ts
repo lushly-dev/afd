@@ -16,6 +16,7 @@
  */
 
 import { type Actor, isActor } from './actor.js';
+import { canonicalJson } from './canonical-json.js';
 import type { CommandContext } from './commands.js';
 import type { CommandResult } from './result.js';
 
@@ -82,7 +83,10 @@ export interface JournalEntry {
 	 * name (`spec/context-fields.md`). Omitted when there are none.
 	 */
 	context?: Record<string, unknown>;
-	/** The names of such fields whose value was too large to keep, sorted. Omitted when none. */
+	/**
+	 * The names of such fields whose value was too large to keep or has no canonical JSON form,
+	 * sorted. Omitted when none.
+	 */
 	contextOmitted?: string[];
 	/**
 	 * The call's effective output budget in bytes (`spec/output-budgets.md`, B8). Omitted when
@@ -213,40 +217,6 @@ export function journalActor(actor: unknown): Actor | undefined {
 	};
 }
 
-/**
- * JSON with object keys sorted at every level, so equal values give equal text
- * (`spec/journal.md`, "Context digest"): keys in UTF-16 code-unit order, as `sort` orders
- * strings, otherwise as `JSON.stringify` writes the value (`toJSON` is honoured, `undefined`
- * members are dropped, a non-finite number is `null`).
- *
- * The text is written member by member, not by stringifying a rebuilt object, which would put
- * integer-like keys first in numeric order and lose a `__proto__` key.
- */
-export function canonicalJson(value: unknown): string {
-	return encodeCanonical(value) ?? 'null';
-}
-
-function encodeCanonical(raw: unknown): string | undefined {
-	let value = raw;
-	if (value !== null && typeof value === 'object' && 'toJSON' in value) {
-		const toJSON = (value as { toJSON: unknown }).toJSON;
-		if (typeof toJSON === 'function') value = toJSON.call(value);
-	}
-	if (Array.isArray(value)) {
-		return `[${value.map((item) => encodeCanonical(item) ?? 'null').join(',')}]`;
-	}
-	if (value !== null && typeof value === 'object') {
-		const record = value as Record<string, unknown>;
-		const members: string[] = [];
-		for (const key of Object.keys(record).sort()) {
-			const member = encodeCanonical(record[key]);
-			if (member !== undefined) members.push(`${JSON.stringify(key)}:${member}`);
-		}
-		return `{${members.join(',')}}`;
-	}
-	return JSON.stringify(value);
-}
-
 async function sha256Hex(text: string): Promise<string> {
 	const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
 	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -269,6 +239,9 @@ export interface JournalContextFields {
  * are only checked for that; they never enter the hash or the digest. With `journaled`, the
  * values the entry keeps for declared context fields, the hash also covers those values and
  * omitted names, and their names leave the key list; without it the hash is unchanged.
+ *
+ * @throws TypeError when `journaled.context` is not JSON (a non-finite number, a `Map`, a class
+ *   instance): canonical JSON refuses it. Pass what `journalContextFields` returns, which is.
  */
 export async function createContextDigest(
 	context: CommandContext,

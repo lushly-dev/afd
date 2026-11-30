@@ -25,7 +25,10 @@ import type { ZodCommandDefinition } from './schema.js';
 /**
  * The binding of a confirmation: a digest of the gated commands and their input. The lane that
  * mints the `requestState` binds the call's principal to the whole state (`mcp-modern.ts`), so
- * this digest never needs to name the caller.
+ * this digest never needs to name the caller. Canonical JSON throws for an input it cannot encode
+ * (a cycle, a bigint, a class instance), so such a call fails before it runs rather than share a
+ * binding with another: the gate answers such a call with `VALIDATION_ERROR`. Parsed JSON can
+ * still hold one, since `JSON.parse` reads `1e400` as `Infinity`.
  */
 export function confirmationBinding(steps: readonly ConfirmationStep[]): string {
 	return createHash('sha256')

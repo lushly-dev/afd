@@ -90,6 +90,15 @@ describe('createContextDigest', () => {
 		expect((await createContextDigest(base)).hash).toBe(same.hash);
 	});
 
+	it('refuses journaled values with no canonical JSON form (#1745)', async () => {
+		await expect(
+			createContextDigest({ traceId: 't' }, { context: { n: Number.NaN } })
+		).rejects.toThrow(TypeError);
+		await expect(
+			createContextDigest({ traceId: 't' }, { context: { m: new Map([['a', 1]]) } })
+		).rejects.toThrow(TypeError);
+	});
+
 	it('changes with allowlisted values and with the context shape', async () => {
 		const base = await createContextDigest({ traceId: 't', actor: { kind: 'agent' } });
 		const otherTrace = await createContextDigest({ traceId: 'u', actor: { kind: 'agent' } });

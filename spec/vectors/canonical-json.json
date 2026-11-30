@@ -1,0 +1,181 @@
+{
+	"description": "Canonical JSON (spec/approvals.md, \"Approvals\", rule 3): the encoding approval tokens, the human relay's input digest, the principal binding, confirmation bindings, idempotency scopes and the journal's context digest and context cap use. `encodes` are JSON inputs every language reads and encodes. `hostValues` are values the JSON file cannot spell: `input` is JSON in which an object holding `$host` stands for a language value of that kind, built as `hostKinds` says. A language without a native form of a kind lists it in `unrepresentable`, with the reason, and skips the cases that use it; its suite checks that list against its own. Specification-authored.",
+	"hostKinds": {
+		"date": "A date at the instant `iso` (TypeScript `new Date(iso)`). It has `toJSON`, so it is its ISO string.",
+		"toJSON": "An object whose `toJSON` method returns `returns` (built in turn), and that also has an own `hidden` member that canonical JSON never reads.",
+		"keyedToJSON": "An object whose `toJSON(key)` returns the key it is called with: the member's name, the array index as a string, or `\"\"` at the top, as `JSON.stringify` passes it.",
+		"sparseArray": "An array of `length` items with only the indexes in `items` set (TypeScript `new Array(length)`, then each index assigned): the rest are holes, which are `null`.",
+		"undefined": "JavaScript's `undefined`: a member holding it is dropped, an array item holding it is `null`.",
+		"bigint": "A JavaScript bigint of `decimal` (`BigInt(decimal)`). Refused whatever its size.",
+		"integer": "An integer of `decimal` digits read exactly: Python `int(decimal)`, the JSON number `decimal` parsed by serde_json or the C++ parser. TypeScript reads it as a bigint, since a number cannot hold it.",
+		"nonFinite": "The double `value` (`NaN`, `Infinity` or `-Infinity`).",
+		"cycle": "An object whose `self` member is the object itself.",
+		"shared": "The object `value` (built in turn), the same object wherever the input names it again under the same `id`: shared, not cyclic.",
+		"instance": "An instance of a class of the language's own (TypeScript `class Point {}`, Python `class Point: pass`) with an own member `x` of 1.",
+		"nullPrototype": "An object with no prototype holding the members of `value` (TypeScript `Object.assign(Object.create(null), value)`)."
+	},
+	"unrepresentable": {
+		"typescript": {},
+		"python": {
+			"date": "Python has no `toJSON`; a `datetime` is a class instance, which `instance` covers",
+			"toJSON": "Python has no `toJSON` protocol",
+			"keyedToJSON": "Python has no `toJSON` protocol",
+			"sparseArray": "A Python list has no holes",
+			"undefined": "Python has no `undefined`: `None` is `null`",
+			"bigint": "Python has one integer type: `integer` covers it",
+			"nullPrototype": "Python objects have no prototype"
+		},
+		"rust": {
+			"date": "A serde_json Value holds only JSON",
+			"toJSON": "A serde_json Value holds only JSON",
+			"keyedToJSON": "A serde_json Value holds only JSON",
+			"sparseArray": "A serde_json array has no holes",
+			"undefined": "A serde_json Value holds only JSON",
+			"bigint": "Rust has no bigint in a serde_json Value: `integer` covers it",
+			"nonFinite": "serde_json cannot hold a non-finite number",
+			"cycle": "A serde_json Value is a tree",
+			"shared": "A serde_json Value is a tree",
+			"instance": "A serde_json Value holds only JSON",
+			"nullPrototype": "A serde_json Value holds only JSON"
+		},
+		"cpp": {
+			"date": "afd::Json holds only JSON",
+			"toJSON": "afd::Json holds only JSON",
+			"keyedToJSON": "afd::Json holds only JSON",
+			"sparseArray": "An afd::Json array has no holes",
+			"undefined": "afd::Json holds only JSON",
+			"bigint": "afd::Json has no bigint: `integer` covers it",
+			"cycle": "afd::Json is a tree",
+			"shared": "afd::Json is a tree",
+			"instance": "afd::Json holds only JSON",
+			"nullPrototype": "afd::Json holds only JSON"
+		}
+	},
+	"encodes": [
+		{ "name": "scalar string", "input": "x", "canonical": "\"x\"" },
+		{ "name": "null", "input": null, "canonical": "null" },
+		{
+			"name": "empty object and array",
+			"input": { "b": [], "a": {} },
+			"canonical": "{\"a\":{},\"b\":[]}"
+		},
+		{
+			"name": "keys sorted at every depth, arrays keep their order",
+			"input": { "z": { "y": 1, "x": [{ "b": 2, "a": 1 }, "q", true, null] }, "a": false },
+			"canonical": "{\"a\":false,\"z\":{\"x\":[{\"a\":1,\"b\":2},\"q\",true,null],\"y\":1}}"
+		},
+		{
+			"name": "integer-like keys sort as strings, not numbers",
+			"input": { "2": "two", "10": "ten", "a": "a", "1": "one" },
+			"canonical": "{\"1\":\"one\",\"10\":\"ten\",\"2\":\"two\",\"a\":\"a\"}"
+		},
+		{
+			"name": "keys sort by UTF-16 code units: an astral character before a high BMP one",
+			"input": { "ﬀ": 1, "😀": 2, "é": 3, "Z": 4, "": 5 },
+			"canonical": "{\"\":5,\"Z\":4,\"é\":3,\"😀\":2,\"ﬀ\":1}"
+		},
+		{
+			"name": "numbers as JavaScript writes them",
+			"input": [
+				1.0, -0.0, 0.1, 1e21, 1e-7, 123.456, -5, 9007199254740991, 9007199254740992, 1.5e300
+			],
+			"canonical": "[1,0,0.1,1e+21,1e-7,123.456,-5,9007199254740991,9007199254740992,1.5e+300]"
+		},
+		{
+			"name": "strings escaped as JSON.stringify escapes them",
+			"input": { "s": "\"q\" \\ / \b\f\n\r\t \u0001 \u001f \u007f   é 😀" },
+			"canonical": "{\"s\":\"\\\"q\\\" \\\\ / \\b\\f\\n\\r\\t \\u0001 \\u001f \u007f   é 😀\"}"
+		}
+	],
+	"hostValues": [
+		{
+			"name": "a date is its ISO string",
+			"input": { "at": { "$host": "date", "iso": "2026-11-28T12:34:56.789Z" } },
+			"canonical": "{\"at\":\"2026-11-28T12:34:56.789Z\"}"
+		},
+		{
+			"name": "toJSON's value is encoded, and its keys sorted",
+			"input": { "v": { "$host": "toJSON", "returns": { "b": 2, "a": { "d": 1, "c": 0 } } } },
+			"canonical": "{\"v\":{\"a\":{\"c\":0,\"d\":1},\"b\":2}}"
+		},
+		{
+			"name": "toJSON is applied once: one returning a date is refused, not written as {}",
+			"input": {
+				"$host": "toJSON",
+				"returns": { "$host": "date", "iso": "1970-01-01T00:00:00.000Z" }
+			},
+			"refused": true
+		},
+		{
+			"name": "toJSON is called with the member's name, the array index, or \"\" at the top",
+			"input": {
+				"nested": { "$host": "keyedToJSON" },
+				"list": [{ "$host": "keyedToJSON" }, { "$host": "keyedToJSON" }],
+				"top": [{ "$host": "toJSON", "returns": { "$host": "keyedToJSON" } }]
+			},
+			"canonical": "{\"list\":[\"0\",\"1\"],\"nested\":\"nested\",\"top\":[{}]}"
+		},
+		{
+			"name": "toJSON at the top is called with the empty string",
+			"input": { "$host": "keyedToJSON" },
+			"canonical": "\"\""
+		},
+		{
+			"name": "an array's holes are null, every index visited",
+			"input": {
+				"a": { "$host": "sparseArray", "length": 3, "items": { "1": 1 } },
+				"b": { "$host": "sparseArray", "length": 1, "items": {} }
+			},
+			"canonical": "{\"a\":[null,1,null],\"b\":[null]}"
+		},
+		{
+			"name": "undefined members dropped, undefined array items null",
+			"input": { "b": { "$host": "undefined" }, "a": [1, { "$host": "undefined" }] },
+			"canonical": "{\"a\":[1,null]}"
+		},
+		{
+			"name": "top-level undefined is null",
+			"input": { "$host": "undefined" },
+			"canonical": "null"
+		},
+		{
+			"name": "a bigint is refused",
+			"input": { "n": { "$host": "bigint", "decimal": "1" } },
+			"refused": true
+		},
+		{
+			"name": "an integer a double cannot hold exactly is refused",
+			"input": { "n": { "$host": "integer", "decimal": "9007199254740993" } },
+			"refused": true
+		},
+		{
+			"name": "NaN is refused",
+			"input": [{ "$host": "nonFinite", "value": "NaN" }],
+			"refused": true
+		},
+		{
+			"name": "Infinity is refused",
+			"input": { "n": { "$host": "nonFinite", "value": "Infinity" } },
+			"refused": true
+		},
+		{ "name": "a cycle is refused", "input": { "a": { "$host": "cycle" } }, "refused": true },
+		{
+			"name": "a shared object is not a cycle",
+			"input": {
+				"b": { "$host": "shared", "id": "x", "value": { "k": 1 } },
+				"a": { "$host": "shared", "id": "x", "value": { "k": 1 } }
+			},
+			"canonical": "{\"a\":{\"k\":1},\"b\":{\"k\":1}}"
+		},
+		{
+			"name": "a class instance is refused",
+			"input": { "p": { "$host": "instance" } },
+			"refused": true
+		},
+		{
+			"name": "an object with no prototype is a plain object",
+			"input": { "$host": "nullPrototype", "value": { "b": 1, "a": 2 } },
+			"canonical": "{\"a\":2,\"b\":1}"
+		}
+	]
+}
