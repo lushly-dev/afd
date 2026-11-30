@@ -377,6 +377,35 @@ test('quarantine: finds a skip whose title and body are both references (#3407)'
 	assert.deepEqual(kinds('const s = cond ? it : it.skip;'), []);
 });
 
+test('quarantine: finds a suppression on a parenthesized root', () => {
+	assert.deepEqual(kinds('(test).only(title, handler);'), ['1:only']);
+	assert.deepEqual(kinds("( ( it ) ).only.each([1])('focused %s', () => {});"), ['1:only']);
+	assert.deepEqual(kinds('(describe).skip(name, suiteBody);'), ['1:skip']);
+	assert.deepEqual(kinds("x = ((test).only('a', () => {}));"), ['1:only']);
+	assert.deepEqual(kinds("(test)\n\t.todo('later');"), ['2:todo']);
+	// The parenthesized bare `test.skip(cond, reason)` is still Playwright's conditional form.
+	assert.deepEqual(kinds('(test).skip(isCI, skipReason);'), []);
+	assert.deepEqual(kinds('function f() {\n\treturn(test).only(title, handler);\n}'), ['2:only']);
+	assert.deepEqual(kinds("(\n\ttest\n)\n\t.only('a', fn);"), ['4:only']);
+	assert.deepEqual(kinds('export default (test).only(title, handler);'), ['1:only']);
+	assert.deepEqual(kinds('new (test).only(title, handler);'), ['1:only']);
+	assert.deepEqual(kinds("( /* ) */ test /* ) */ ).only('a', fn);"), ['1:only']);
+	// A parenthesis that closes a call is not around the root, whatever the callee.
+	assert.deepEqual(kinds("wrap(test).only('a', () => {});"), []);
+	assert.deepEqual(kinds("pick(a, test).only('a', () => {});"), []);
+	assert.deepEqual(kinds('(x)(test).only(title, handler);'), []);
+	assert.deepEqual(kinds('wrap /* c */ (test).only(title, handler);'), []);
+	assert.deepEqual(kinds("fns[0](test).only('a', fn);"), []);
+	assert.deepEqual(kinds("tag`x`(test).only('a', fn);"), []);
+	assert.deepEqual(kinds('x.return(test).only(title, handler);'), []);
+	// A rejected match never swallows a root after it.
+	assert.deepEqual(kinds('wrap(a). test.only(title, handler);'), ['1:only']);
+	// A long run of parentheses stays linear.
+	const started = Date.now();
+	kinds(`${'('.repeat(40000)}test).only(1)`);
+	assert.ok(Date.now() - started < 1000);
+});
+
 test('quarantine: ignores inline type-only specifiers and export type * when checking test.skip', () => {
 	assert.deepEqual(kinds("import { type Mock } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
 	assert.deepEqual(kinds("export type * from 'vitest';\ntest.skip(isCI, skipReason);"), []);

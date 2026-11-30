@@ -21,9 +21,11 @@
  * `test.skip(...)` in a file that imports `vitest` or `node:test` (without Playwright),
  * `test.skip('title', fn)`, `test.skip()`, and `it.todo(...)` are unconditional. A condition covers only itself: in
  * `it.runIf(key).only(...)` or `it.skipIf(cond).concurrent.skip(...)` the later modifier counts.
+ * A root in parentheses is the same root: `(test).only(...)`.
  *
  * Not covered, by design: aliases (`const s = it.skip`), element access (`it['skip']`),
- * option objects (`{ skip: true }`) and a test's own context (`t.skip()`, `ctx.skip()`).
+ * a root chosen by an expression (`(cond ? it : test).only`), option objects
+ * (`{ skip: true }`) and a test's own context (`t.skip()`, `ctx.skip()`).
  * Python, Rust and other languages' skips are outside this scan.
  *
  * Needs only Node and git. Usage:
@@ -308,6 +310,51 @@ function importedModules(text, code) {
 	return modules;
 }
 
+// Words after which `(` opens a group, not a call's arguments: `return (test).only(...)`.
+const BEFORE_GROUP = new Set([
+	'return',
+	'typeof',
+	'void',
+	'await',
+	'yield',
+	'case',
+	'in',
+	'of',
+	'delete',
+	'throw',
+	'else',
+	'do',
+	'instanceof',
+	'default',
+	'new',
+]);
+
+/**
+ * Whether the `closes` parentheses after the root at `index` close groups opened right
+ * before it, as in `(test).only`, rather than a call's arguments (`wrap(test).only`,
+ * `(x)(test).only`, `pick(a, test).only`). `code` is masked, so a comment reads as space.
+ */
+function grouped(code, index, closes) {
+	let i = index - 1;
+	const skipSpace = () => {
+		while (i >= 0 && /\s/.test(code[i])) i--;
+	};
+	for (let n = 0; n < closes; n++) {
+		skipSpace();
+		if (code[i] !== '(') return false;
+		i--;
+	}
+	skipSpace();
+	if (i < 0 || !/[\w$)\]`]/.test(code[i])) return true;
+	if (!/[\w$]/.test(code[i])) return false; // `)`, `]` or a template: a call
+	let from = i;
+	while (from > 0 && /[\w$]/.test(code[from - 1])) from--;
+	let before = from - 1;
+	while (before >= 0 && /\s/.test(code[before])) before--;
+	// A keyword starts an expression, unless it is a member's name (`x.return(test)`).
+	return BEFORE_GROUP.has(code.slice(from, i + 1)) && code[before] !== '.';
+}
+
 /** `{ line, kind }` for each `.only`, and each unconditional `.skip` or `.todo`, in a file. */
 export function findSuppressions(text) {
 	const code = maskSource(text);
@@ -317,11 +364,19 @@ export function findSuppressions(text) {
 		!modules.has('@playwright/test') &&
 		!modules.has('playwright/test');
 	const found = [];
-	const chain = /(?<![\w$.])([A-Za-z_$][\w$]*)((?:\s*\.\s*[A-Za-z_$][\w$]*)+)/g;
+	// Only a root starts a match, so a match never swallows the text another would start in.
+	// The root may sit in parentheses, `(test).only(...)`; see `grouped` for which ones.
+	const chain = new RegExp(
+		`(?<![\\w$.])(${[...ROOTS].join('|')})((?:\\s*\\))*)((?:\\s*\\.\\s*[A-Za-z_$][\\w$]*)+)`,
+		'g'
+	);
 	const lineAt = (position) => code.slice(0, position).split('\n').length;
 	for (const match of code.matchAll(chain)) {
-		if (!ROOTS.has(match[1])) continue;
-		const { members, end } = chainMembers(code, match.index + match[1].length, match[2]);
+		const [, root, close, segment] = match;
+		const closes = close.replace(/\s/g, '').length;
+		if (closes > 0 && !grouped(code, match.index, closes)) continue;
+		const start = match.index + root.length + close.length;
+		const { members, end } = chainMembers(code, start, segment);
 		members.forEach(({ kind, at }, index) => {
 			if (CONDITIONS.has(kind)) {
 				// A condition that is a literal decides once and for all: `it.skipIf(true)`.
@@ -347,7 +402,7 @@ export function findSuppressions(text) {
 			// Only Playwright's bare `test.skip(cond, desc)` / `test.fixme(cond, desc)` is
 			// conditional; `it`, `describe`, `suite`, `bench`, chained forms (`test.describe.skip`)
 			// and files importing `vitest` or `node:test` (without Playwright) have no such form.
-			const conditionalForm = match[1] === 'test' && members.length === 1 && !vitestOrNodeTest;
+			const conditionalForm = root === 'test' && members.length === 1 && !vitestOrNodeTest;
 			if (
 				call &&
 				(!conditionalForm || unconditionalSkip(callArguments(code, end + call[0].length - 1)))
