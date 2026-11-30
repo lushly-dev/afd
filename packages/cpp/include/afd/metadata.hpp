@@ -10,6 +10,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Where information came from. `type` is free-form: document, url, file, database, api, …
 struct Source {
@@ -97,4 +98,5 @@ void to_json(Json& out, const Alternative& alternative);
 void to_json(Json& out, WarningSeverity severity);
 void to_json(Json& out, const Warning& warning);
 
+} // namespace v0_3
 } // namespace afd

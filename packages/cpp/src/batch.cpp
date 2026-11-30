@@ -3,6 +3,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace detail {
 
 bool read_value(const Json& value, const std::string& path, BatchCommandResult& out,
@@ -103,4 +104,5 @@ void to_json(Json& out, const BatchResult& result) {
     detail::put(out, "metadata", result.metadata);
 }
 
+} // namespace v0_3
 } // namespace afd

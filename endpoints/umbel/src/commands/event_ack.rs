@@ -139,7 +139,7 @@ pub(crate) fn event_ack(workspace: Arc<Workspace>, projector: Arc<Projector>) ->
     .with_category("events")
     .with_returns(returns_object("space, consumer, acknowledged and previous"))
     .with_expose(expose_everywhere_but_the_palette());
-    definition.mutation = true;
+    definition.mutation = Some(true);
     Builtin {
         definition,
         schema: json!({

@@ -10,6 +10,7 @@
 #include "detail/output_budget.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 // Whether `schema` starts a schema resource: a string `$id` that is not a bare fragment, the
@@ -95,7 +96,7 @@ std::optional<Json> command_tool_meta(const CommandDefinition& command) {
         meta["requires"] = command.prerequisites;
     }
     if (command.mutation) {
-        meta["mutation"] = true;
+        meta["mutation"] = *command.mutation;
     }
     if (command.idempotency) {
         meta["idempotency"] = std::string(idempotency_support_name(*command.idempotency));
@@ -130,12 +131,18 @@ std::optional<Json> command_tool_meta(const CommandDefinition& command) {
 std::optional<Json> command_tool_annotations(const CommandDefinition& command) {
     // A declared `natural` is the only source of `idempotentHint` (spec/idempotency.md, D2).
     const bool idempotent = command.idempotency == IdempotencySupport::natural;
-    if (!command.mutation) {
-        return idempotent ? std::optional<Json>(Json{{"idempotentHint", true}}) : std::nullopt;
+    Json annotations = Json::object();
+    if (command.mutation == false) {
+        annotations["readOnlyHint"] = true;
+    } else if (command.mutation == true) {
+        annotations["readOnlyHint"] = false;
+        annotations["destructiveHint"] = command.destructive;
     }
-    Json annotations{{"readOnlyHint", false}, {"destructiveHint", command.destructive}};
     if (idempotent) {
         annotations["idempotentHint"] = true;
+    }
+    if (annotations.empty()) {
+        return std::nullopt;
     }
     return annotations;
 }
@@ -214,7 +221,7 @@ Json to_json(const CommandDefinition& command) {
     if (!command.tags.empty()) {
         out["tags"] = command.tags;
     }
-    out["mutation"] = command.mutation;
+    out["mutation"] = command.mutation.value_or(false);
     if (command.idempotency) {
         out["idempotency"] = std::string(idempotency_support_name(*command.idempotency));
     }
@@ -269,4 +276,5 @@ Json to_json(const CommandDefinition& command) {
     return out;
 }
 
+} // namespace v0_3
 } // namespace afd

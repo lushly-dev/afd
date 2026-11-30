@@ -445,15 +445,12 @@ fn context_command(
         &["bootstrap", "read", "safe", "context"][..]
     };
     let tags: Vec<String> = tags.iter().map(|tag| (*tag).to_owned()).collect();
-    let mut command = CommandDefinition::new(name, description, parameters, handler)
+    CommandDefinition::new(name, description, parameters, handler)
         .with_category(crate::bootstrap::BOOTSTRAP_CATEGORY)
         .with_tags(tags)
+        .with_mutation(mutation)
         .with_version("1.0.0")
-        .with_expose(ExposeOptions::new().with_mcp(true));
-    if mutation {
-        command = command.as_mutation();
-    }
-    command
+        .with_expose(ExposeOptions::new().with_mcp(true))
 }
 
 /// The `afd-context-list`, `afd-context-enter` and `afd-context-exit` commands for `contexts`.

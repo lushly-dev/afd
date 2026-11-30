@@ -43,6 +43,7 @@ std::unique_ptr<afd::CommandRegistry> described() {
                                               .handler = echo(),
                                               .tags = {"read"},
                                               .contexts = {"reading"},
+                                              .mutation = false,
                                               .expose = {.mcp = true}}));
     REQUIRE_FALSE(
         registry->register_command({.name = "user-get",
@@ -98,7 +99,7 @@ TEST_CASE("the bootstrap commands are MCP-exposed, read-only and refuse to regis
         CHECK(command->definition.tags == std::vector<std::string>{"bootstrap", "read", "safe"});
         CHECK(command->definition.version == "1.0.0");
         CHECK(command->definition.expose.mcp);
-        CHECK_FALSE(command->definition.mutation);
+        CHECK(command->definition.mutation == false);
     }
     CHECK(afd::register_bootstrap_commands(registry) == "Command 'afd-help' is already registered");
 
@@ -157,6 +158,7 @@ TEST_CASE("afd-help filters by tag, category or name, and reports everything in 
              {"examples", Json::array({Json{{"title", "One"}, {"input", {{"title", "Milk"}}}}})}});
     CHECK(full["data"]["commands"][1]["mutation"] == false);
     CHECK_FALSE(full["data"]["commands"][1].contains("destructive"));
+    CHECK_FALSE(full["data"]["commands"][2].contains("mutation"));
 
     CHECK(run(*registry, "afd-help", {{"format", "verbose"}})["error"]["code"] ==
           "VALIDATION_ERROR");
@@ -236,9 +238,12 @@ TEST_CASE("afd-docs writes markdown by category, then by name") {
                                      "| title | string | Yes | Todo title |\n"
                                      "\n"
                                      "---\n");
-    CHECK(run(*registry, "afd-docs", {{"command", "user-get"}})["data"]["markdown"]
+    CHECK(run(*registry, "afd-docs", {{"command", "todo-list"}})["data"]["markdown"]
               .get<std::string>()
               .find("**Mutation:** No (read-only)") != std::string::npos);
+    CHECK(run(*registry, "afd-docs", {{"command", "user-get"}})["data"]["markdown"]
+              .get<std::string>()
+              .find("**Mutation:**") == std::string::npos);
 
     for (const auto* missing : {"todo-nothing", "store-reset"}) {
         const Json none = run(*registry, "afd-docs", {{"command", missing}});

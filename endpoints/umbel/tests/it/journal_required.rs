@@ -76,7 +76,7 @@ fn counted_with(
         },
     )
     .with_expose(everywhere());
-    command.mutation = mutation;
+    command.mutation = Some(mutation);
     command
 }
 

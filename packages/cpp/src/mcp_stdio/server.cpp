@@ -29,6 +29,7 @@
 
 #include "detail/approval_relay.hpp"
 #include "detail/approver_call.hpp"
+#include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
@@ -39,7 +40,7 @@
 #include "mcp_stdio/resources.hpp"
 #include "tools.hpp"
 
-namespace afd::mcp {
+namespace afd::inline v0_3::mcp {
 namespace {
 
 // initialize-era versions, newest first. A client's requested version is echoed when supported;
@@ -779,34 +780,29 @@ struct StdioServer::State {
         // The idempotency key from `_meta` unless the hook set one (K1), and the caller's scope
         // (S3).
         detail::apply_stdio_idempotency(context, info.meta, connection);
-        // Carry the server default separately from `context.timeout_ms` so default server
-        // deadlines do not alter `JournalContextDigest` hashes (spec/journal.md, #1766).
-        context.default_timeout_ms = options.default_timeout_ms;
-        context.deadline_armed = false;
-        // Transport-owned: context_hook cannot move MCP off Interface::mcp or forge approvals.
+        // Transport-owned fields: context_hook cannot move MCP off Interface::mcp, forge
+        // approvals, or alter server defaults (spec/journal.md, #1766; spec/output-budgets.md, B2).
+        auto& cs = detail::mutate_call_state(context);
+        cs.default_timeout_ms = options.default_timeout_ms;
+        cs.deadline_armed = false;
         context.surface = Interface::mcp;
         context.approval.reset();
-        context.mcp_approval_relay.reset();
-        context.approver_call.reset();
-        context.output_budget_meta_ask.reset();
-        // Output budget ask (spec/output-budgets.md, B2): `context_hook` wins over `_meta`.
-        // `null` is no ask; invalid values are kept for `CommandRegistry::execute` to reject.
+        cs.mcp_approval_relay.reset();
+        cs.approver_call.reset();
+        cs.output_budget_meta_ask.reset();
         if (!context.output_budget_ask.has_value()) {
             const auto budget = info.meta.find(std::string(output_budget_meta_key));
             if (budget != info.meta.end() && !budget->is_null()) {
-                context.output_budget_meta_ask = std::make_shared<const detail::RawOutputBudgetAsk>(
+                cs.output_budget_meta_ask = std::make_shared<const detail::RawOutputBudgetAsk>(
                     detail::RawOutputBudgetAsk{*budget});
             }
         }
-        // Scope's active context (the request's or connection stack's).
         context.context_scope = scope;
-        // A remote caller: an unexposed command is an unknown one (D4).
-        context.remote = true;
-        context.tool_strategy = std::string(tool_strategy_name(options.tool_strategy));
-        // Only the server sets it: what a hook left there is replaced, and cleared off hybrid.
-        context.first_class_tools = options.tool_strategy == ToolStrategy::hybrid
-                                        ? options.first_class_tools
-                                        : std::nullopt;
+        cs.remote = true;
+        cs.tool_strategy = std::string(tool_strategy_name(options.tool_strategy));
+        cs.first_class_tools = options.tool_strategy == ToolStrategy::hybrid
+                                   ? options.first_class_tools
+                                   : std::nullopt;
         return context;
     }
 
@@ -861,7 +857,7 @@ struct StdioServer::State {
 
         CommandContext context = base;
         std::shared_ptr<detail::McpApprovalRelay> relay;
-        if (can_elicit && command != nullptr && !context.approver_call) {
+        if (can_elicit && command != nullptr && !detail::has_approver_call(context)) {
             const Round answers = round;
             relay = std::make_shared<detail::McpApprovalRelay>(
                 name, [answers, at](const std::vector<std::string>& bindings) {
@@ -893,7 +889,7 @@ struct StdioServer::State {
                     }
                     return answer;
                 });
-            context.mcp_approval_relay = relay;
+            detail::mutate_call_state(context).mcp_approval_relay = relay;
         }
 
         const CommandResult result = registry.execute(name, arguments, std::move(context));
@@ -942,7 +938,7 @@ struct StdioServer::State {
         // answer on a 2025 connection cannot start a mutation after the deadline expired (#1766).
         CommandContext call_ctx = context;
         const std::optional<double> requested_timeout =
-            call_ctx.timeout_ms.has_value() ? call_ctx.timeout_ms : call_ctx.default_timeout_ms;
+            call_ctx.timeout_ms ? call_ctx.timeout_ms : detail::call_default_timeout_ms(call_ctx);
         const std::optional<double> timeout =
             requested_timeout && std::isfinite(*requested_timeout) && *requested_timeout > 0
                 ? std::optional<double>(
@@ -956,7 +952,7 @@ struct StdioServer::State {
             deadline.emplace(call_ctx.cancellation, deadline_clock->steady_ms() + *timeout,
                              deadline_clock);
             call_ctx.cancellation = deadline->token();
-            call_ctx.deadline_armed = true;
+            detail::mutate_call_state(call_ctx).deadline_armed = true;
         }
         for (int rounds = 0;; ++rounds) {
             if (deadline && deadline->token().deadline_passed()) {
@@ -1321,9 +1317,10 @@ struct StdioServer::State {
     CommandContext step_context(const CommandContext& context, const RequestInfo& info,
                                 const ClientRequester& ask) const {
         CommandContext steps = context;
-        if (!context.approver_call && declares_form_elicitation(info.client_capabilities) &&
+        if (!detail::has_approver_call(context) &&
+            declares_form_elicitation(info.client_capabilities) &&
             (info.modern || static_cast<bool>(ask))) {
-            steps.mcp_approval_relay =
+            detail::mutate_call_state(steps).mcp_approval_relay =
                 std::make_shared<detail::McpApprovalRelay>(std::string(), nullptr);
         }
         return steps;
@@ -1397,7 +1394,7 @@ struct StdioServer::State {
             auto up_front = std::make_shared<detail::UpFrontApproval>(
                 std::string(tool), call, conditional, steps, std::move(answers));
             CommandContext steps_context = step_context(context, info, ask);
-            steps_context.up_front_approval = up_front;
+            detail::mutate_call_state(steps_context).up_front_approval = up_front;
             Json result = run(steps_context);
             return std::pair{std::move(up_front), std::move(result)};
         };
@@ -1514,7 +1511,7 @@ struct StdioServer::State {
             const BatchResult result = registry.execute_batch(*parsed, steps_context);
             return json_tool_result(Json(result), !result.success);
         };
-        if (context.approver_call || !may_gate(info, ask)) {
+        if (detail::has_approver_call(context) || !may_gate(info, ask)) {
             return run(step_context(context, info, ask));
         }
         // Steps cannot ask mid-run: the whole batch is approved up front, or nothing runs.
@@ -1569,7 +1566,7 @@ struct StdioServer::State {
                 });
             return json_tool_result(Json(result), failed);
         };
-        if (context.approver_call || !may_gate(info, ask)) {
+        if (detail::has_approver_call(context) || !may_gate(info, ask)) {
             return run(step_context(context, info, ask));
         }
         // Steps cannot ask mid-run: the whole pipeline is approved up front, or nothing runs. A
@@ -2244,4 +2241,4 @@ void StdioServer::serve(std::istream& in, std::ostream& out) {
     }
 }
 
-} // namespace afd::mcp
+} // namespace afd::inline v0_3::mcp

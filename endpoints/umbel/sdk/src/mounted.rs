@@ -91,9 +91,7 @@ pub fn mounted_server(plugin: impl Plugin) -> Result<McpServer, String> {
                 .with_agent(true)
                 .with_cli(true),
         );
-        if spec.mutation {
-            definition = definition.as_mutation();
-        }
+        definition = definition.with_mutation(spec.mutation);
         registry.register_with_schema(definition, spec.schema)?;
     }
     Ok(McpServer::new(registry, title, version).with_tool_strategy(ToolStrategy::Individual))

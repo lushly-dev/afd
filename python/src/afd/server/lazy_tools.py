@@ -249,7 +249,7 @@ def execute_discover(
                 "name": command.name,
                 "description": _truncate_description(command.description),
                 "category": _derive_category(command),
-                **({"mutation": command.mutation} if include_mutation else {}),
+                **({"mutation": bool(command.mutation)} if include_mutation else {}),
             }
             for command in page
         ],
@@ -308,7 +308,7 @@ def execute_detail(
             "category": command.category,
             # Empty lists are omitted (spec/command-metadata.md, "Reporting rules").
             "tags": list(command.tags) if command.tags else None,
-            "mutation": command.mutation,
+            "mutation": bool(command.mutation),
             "idempotency": command.idempotency,
             "executionTime": command.execution_time,
             "errors": list(command.errors) if command.errors else None,

@@ -94,6 +94,7 @@ TEST_CASE("context field declarations: refused, naming the field") {
         {with_name("traceId"), "Context field 'traceId' uses a name AFD sets itself"},
         {with_name("trace_id"), "Context field 'trace_id' uses a name AFD sets itself"},
         {with_name("active_context"), "Context field 'active_context' uses a name AFD sets itself"},
+        {with_name("call_state"), "Context field 'call_state' uses a name AFD sets itself"},
         {with_name("journaled_fields"), "uses a name AFD sets itself"},
         {with_name("source"), "uses a name AFD sets itself"},
         {with_meta("scope"), "Context field 'scope' needs a meta key with a reverse-DNS prefix, "

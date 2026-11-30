@@ -58,7 +58,9 @@
 #include <string_view>
 #include <vector>
 
-namespace afd::mcp {
+namespace afd {
+inline namespace v0_3 {
+namespace mcp {
 
 /// How the server treats `confirm_prompt`.
 enum class ConfirmationMode {
@@ -320,4 +322,6 @@ private:
     std::unique_ptr<State> state_;
 };
 
-} // namespace afd::mcp
+} // namespace mcp
+} // namespace v0_3
+} // namespace afd

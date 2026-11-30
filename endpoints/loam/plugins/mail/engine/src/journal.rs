@@ -236,7 +236,7 @@ pub fn recorder(home: &Home, registry: &CommandRegistry, engine: Arc<Engine>) ->
     let changes: HashSet<String> = registry
         .list()
         .into_iter()
-        .filter(|command| command.mutation)
+        .filter(|command| command.is_mutation())
         .map(|command| command.name.clone())
         .collect();
     let sink = engine.journal_sink().unwrap_or_else(|| sink(home));

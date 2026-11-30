@@ -18,10 +18,12 @@
 #include <utility>
 #include <vector>
 
+#include "detail/call_state.hpp"
 #include "detail/json_io.hpp"
 #include "detail/output_budget.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 const std::vector<std::string>& bootstrap_tags() {
@@ -39,6 +41,7 @@ CommandDefinition bootstrap_command(std::string name, std::string description, J
     command.handler = std::move(handler);
     command.version = "1.0.0";
     command.tags = bootstrap_tags();
+    command.mutation = false;
     command.expose.mcp = true;
     return command;
 }
@@ -101,7 +104,9 @@ Json help_entry(const CommandDefinition& command, bool full) {
         if (!command.tags.empty()) {
             info["tags"] = command.tags;
         }
-        info["mutation"] = command.mutation;
+        if (command.mutation) {
+            info["mutation"] = *command.mutation;
+        }
         if (command.idempotency) {
             info["idempotency"] = std::string(idempotency_support_name(*command.idempotency));
         }
@@ -128,6 +133,9 @@ CommandResult afd_help(const CommandRegistry& registry, const Json& input,
     const bool full = string_or_empty(input, "format") == "full";
     const std::string needle = lower(filter);
 
+    const detail::CallState* call_state = detail::read_call_state(context);
+    const std::optional<std::vector<std::string>>* first_class_tools =
+        call_state && call_state->first_class_tools ? &call_state->first_class_tools : nullptr;
     Json commands = Json::array();
     Json grouped = Json::object();
     for (const auto& command : describable(registry, context)) {
@@ -143,9 +151,9 @@ CommandResult afd_help(const CommandRegistry& registry, const Json& input,
             }
         }
         Json info = help_entry(definition, full);
-        if (context.first_class_tools &&
-            std::find(context.first_class_tools->begin(), context.first_class_tools->end(),
-                      definition.name) != context.first_class_tools->end()) {
+        if (first_class_tools &&
+            std::find((*first_class_tools)->begin(), (*first_class_tools)->end(),
+                      definition.name) != (*first_class_tools)->end()) {
             info["firstClass"] = true;
         }
         const std::string category = definition.category && !definition.category->empty()
@@ -161,11 +169,11 @@ CommandResult afd_help(const CommandRegistry& registry, const Json& input,
                 {"total", total},
                 {"filtered", filtered},
                 {"groupedByCategory", std::move(grouped)}};
-    if (context.tool_strategy) {
-        output["toolStrategy"] = *context.tool_strategy;
+    if (call_state && call_state->tool_strategy) {
+        output["toolStrategy"] = *call_state->tool_strategy;
     }
-    if (context.first_class_tools) {
-        output["firstClassTools"] = *context.first_class_tools;
+    if (first_class_tools) {
+        output["firstClassTools"] = **first_class_tools;
     }
     if (!registry.context_fields().empty()) {
         Json fields = Json::array();
@@ -249,8 +257,11 @@ void document(std::vector<std::string>& lines, const CommandDefinition& command)
         lines.push_back("**Tags:** " + tags);
         lines.emplace_back();
     }
-    lines.push_back(std::string("**Mutation:** ") + (command.mutation ? "Yes" : "No (read-only)"));
-    lines.emplace_back();
+    if (command.mutation) {
+        lines.push_back(std::string("**Mutation:** ") +
+                        (*command.mutation ? "Yes" : "No (read-only)"));
+        lines.emplace_back();
+    }
     if (command.destructive) {
         lines.emplace_back("**Destructive:** Yes");
         lines.emplace_back();
@@ -700,4 +711,5 @@ std::optional<std::string> register_bootstrap_commands(CommandRegistry& registry
     return std::nullopt;
 }
 
+} // namespace v0_3
 } // namespace afd

@@ -14,6 +14,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import {
 	ConformanceRunner,
 	HANDSHAKE_META,
+	individualToolSurfaceProblems,
 	selectCases,
 	TOOL_LIST,
 	toolListView,
@@ -666,6 +667,34 @@ async function run() {
 			);
 		} finally {
 			await session.close();
+		}
+		if (target !== 'umbel' && target !== 'umbel-mounted') {
+			const individual = await connect(target, mode, { TOOL_STRATEGY: 'individual' });
+			try {
+				const listed = await individual.client.listTools();
+				const problems = individualToolSurfaceProblems(
+					listed.tools as Parameters<typeof individualToolSurfaceProblems>[0],
+					['todo-list', 'todo-get', 'todo-stats', 'todo-history'],
+					[
+						'todo-create',
+						'todo-update',
+						'todo-toggle',
+						'todo-delete',
+						'todo-clear',
+						'todo-create-batch',
+						'todo-delete-batch',
+						'todo-toggle-batch',
+						'todo-restore',
+					]
+				);
+				results.push({
+					name: 'tool_list_individual_readonly_and_output_schema',
+					success: problems.length === 0,
+					...(problems.length > 0 ? { error: problems.join('; ') } : {}),
+				});
+			} finally {
+				await individual.close();
+			}
 		}
 	} else if (suite === 'protocol') {
 		const session = await connect(target, mode, { PROTOCOL_CONFORMANCE: '1' });

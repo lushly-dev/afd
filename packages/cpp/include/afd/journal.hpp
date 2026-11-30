@@ -30,6 +30,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 class CommandRegistry;
 
@@ -352,4 +353,5 @@ std::string_view replay_status_name(ReplayStatus status) noexcept;
 /// The wire name of `kind`: `changed`, `added` or `removed`.
 std::string_view replay_difference_kind_name(ReplayDifferenceKind kind) noexcept;
 
+} // namespace v0_3
 } // namespace afd

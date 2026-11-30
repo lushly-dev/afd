@@ -615,7 +615,7 @@ impl TaskStore for SqliteTasks {
             }
         }
         let recorded_space = space.clone();
-        let mutation = call.command.mutation;
+        let mutation = call.command.is_mutation();
         let expires_ms = record.expires_at();
         let owner_key = self.0.owner_key(&record.owner);
         // The record as `task-record.v1` gives it, checked before anything is written: a call

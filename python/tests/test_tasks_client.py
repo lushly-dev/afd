@@ -98,7 +98,11 @@ def _make_live_server() -> tuple[Any, asyncio.Event]:
         return success({"mode": "optional"})
 
     @server.command(
-        name="job-hang", description="Waits until cancelled", expose=MCP, task="required"
+        name="job-hang",
+        description="Waits until cancelled",
+        expose=MCP,
+        mutation=False,
+        task="required",
     )
     async def job_hang(input: Any) -> CommandResult[Any]:
         try:
@@ -262,13 +266,19 @@ async def test_client_handles_failed_task_status_and_disconnect_during_poll():
     )
 
     @server.command(
-        name="job-rpc-fail", description="Marked failed in store", expose=MCP, task="required"
+        name="job-rpc-fail",
+        description="Marked failed in store",
+        expose=MCP,
+        mutation=False,
+        task="required",
     )
     async def job_rpc_fail(input: Any) -> CommandResult[Any]:
         await asyncio.sleep(10)
         return success({})
 
-    @server.command(name="job-long", description="Long running", expose=MCP, task="required")
+    @server.command(
+        name="job-long", description="Long running", expose=MCP, mutation=False, task="required"
+    )
     async def job_long(input: Any) -> CommandResult[Any]:
         await asyncio.sleep(10)
         return success({})
@@ -354,13 +364,20 @@ async def test_client_inline_result_type_task_output_schema_and_inflight_poll_ti
         name="bad-schema-task",
         description="Declares output schema but returns wrong type",
         expose=MCP,
+        mutation=False,
         task="optional",
         output_schema=StrictOutput,
     )
     async def bad_schema_task(input: Any) -> CommandResult[Any]:
         return success({"count": "not-an-int"})
 
-    @server.command(name="job-stall", description="Stalls during poll", expose=MCP, task="required")
+    @server.command(
+        name="job-stall",
+        description="Stalls during poll",
+        expose=MCP,
+        mutation=False,
+        task="required",
+    )
     async def job_stall(input: Any) -> CommandResult[Any]:
         await asyncio.sleep(5)
         return success({"ok": True})

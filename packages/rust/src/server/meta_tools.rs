@@ -492,7 +492,7 @@ pub(crate) fn discover(commands: &[Arc<CommandDefinition>], args: &Value) -> Com
                 "category": default_command_group(command),
             });
             if include_mutation {
-                summary["mutation"] = json!(command.mutation);
+                summary["mutation"] = json!(command.is_mutation());
             }
             summary
         })
@@ -608,7 +608,7 @@ fn detail_entry(
             .filter(|value| !value.is_empty())
             .map(|value| json!(value)),
     );
-    optional("mutation", Some(json!(command.mutation)));
+    optional("mutation", Some(json!(command.is_mutation())));
     optional("idempotency", command.idempotency.map(|value| json!(value)));
     optional(
         "executionTime",

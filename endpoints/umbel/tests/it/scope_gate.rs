@@ -35,12 +35,12 @@ async fn running() -> Running {
         },
         |builder| {
             let mut erase = support::fixture("fixture-erase", |_, _| afd::success(json!("erased")));
-            erase.mutation = true;
+            erase.mutation = Some(true);
             let mut spaced = support::fixture("fixture-spaced-write", |_, _| {
                 SPACED_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 afd::success(json!(true))
             });
-            spaced.mutation = true;
+            spaced.mutation = Some(true);
             builder
                 .register(support::needs_approval(
                     "fixture-approved",

@@ -3,6 +3,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace detail {
 
 bool read_value(const Json& value, const std::string& path, StepConfidence& out,
@@ -228,4 +229,5 @@ void to_json(Json& out, const PipelineResult& result) {
     out["steps"] = result.steps;
 }
 
+} // namespace v0_3
 } // namespace afd

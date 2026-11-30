@@ -370,7 +370,7 @@ async fn reports_the_policy_in_tool_meta_afd_help_and_afd_docs() {
     let registry = Arc::new(harness.registry);
     assert_eq!(
         registry.get_tool("todo-delete").unwrap()["_meta"],
-        json!({ "approval": "required" })
+        json!({ "approval": "required", "mutation": true })
     );
     assert!(registry
         .get_tool("todo-list")

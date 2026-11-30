@@ -444,7 +444,7 @@ impl McpServer {
             id,
             owner,
             command: command.name.clone(),
-            mutation: command.mutation,
+            mutation: command.is_mutation(),
             input,
             context,
             running,

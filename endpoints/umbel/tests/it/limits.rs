@@ -174,7 +174,7 @@ async fn the_read_limit_refuses_before_the_handler_on_bytes_already_used() {
                 counted.fetch_add(1, Ordering::SeqCst);
                 afd::success(json!("x".repeat(200)))
             });
-            big.mutation = true;
+            big.mutation = Some(true);
             builder.register(big)
         },
     )
@@ -223,7 +223,7 @@ async fn the_read_limit_refuses_before_the_handler_on_bytes_already_used() {
     // The operator is never limited.
     let configure = |builder: umbel::HostBuilder| {
         let mut big = support::fixture("fixture-big", |_, _| afd::success(json!("x".repeat(200))));
-        big.mutation = true;
+        big.mutation = Some(true);
         builder
             .register(big)
             .register(support::oauth::whoami())

@@ -5,6 +5,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 bool optional_is(const Json& object, const char* key, bool (Json::*check)() const noexcept) {
@@ -210,4 +211,5 @@ void to_json(Json& out, const HandoffResult& handoff) {
     detail::put(out, "metadata", handoff.metadata);
 }
 
+} // namespace v0_3
 } // namespace afd

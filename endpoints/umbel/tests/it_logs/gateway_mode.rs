@@ -1285,7 +1285,7 @@ async fn a_missing_scope_is_one_403_before_dispatch_and_hidden_names_answer_as_a
         },
         move |builder| {
             let mut count = counted(counter);
-            count.mutation = true;
+            count.mutation = Some(true);
             configure(builder).register(count)
         },
     )

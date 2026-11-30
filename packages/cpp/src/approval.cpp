@@ -15,6 +15,7 @@
 #include "detail/approval_relay.hpp"
 #include "detail/approval_tag.hpp"
 #include "detail/approver_call.hpp"
+#include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
 #include "detail/direct_approval.hpp"
 #include "detail/dispatch_id.hpp"
@@ -28,6 +29,7 @@
 #endif
 
 namespace afd {
+inline namespace v0_3 {
 
 namespace {
 
@@ -158,7 +160,9 @@ struct ApprovalState {
 
     /// What decides this call of `name`: the command the registry runs for it.
     [[nodiscard]] Decider decider(std::string_view name, const CommandContext& context) const {
-        const detail::ApprovalAdmission* record = context.approval_admission.get();
+        const detail::CallState* call_state = detail::read_call_state(context);
+        const detail::ApprovalAdmission* record =
+            call_state ? call_state->approval_admission.get() : nullptr;
         const CommandDefinition* own = record && record->command && record->command->name == name
                                            ? record->command.get()
                                            : nullptr;
@@ -887,7 +891,8 @@ std::string approval_id(std::string_view key) {
 namespace detail {
 
 void refuse_by_hook(CommandContext& context, std::string message) {
-    ApprovalAdmission* record = context.approval_admission.get();
+    const CallState* call_state = read_call_state(context);
+    ApprovalAdmission* record = call_state ? call_state->approval_admission.get() : nullptr;
     if (!record) {
         return;
     }
@@ -896,7 +901,8 @@ void refuse_by_hook(CommandContext& context, std::string message) {
 }
 
 void clear_hook_refusal(CommandContext& context) {
-    ApprovalAdmission* record = context.approval_admission.get();
+    const CallState* call_state = read_call_state(context);
+    ApprovalAdmission* record = call_state ? call_state->approval_admission.get() : nullptr;
     if (!record) {
         return;
     }
@@ -915,7 +921,8 @@ bool gates(const std::optional<ApprovalPolicy>& policy) noexcept {
 
 void admit_approval(CommandContext& context, const void* step, std::string_view name,
                     const Json& input, bool listed_gate) {
-    ApprovalAdmission* record = context.approval_admission.get();
+    const CallState* call_state = read_call_state(context);
+    ApprovalAdmission* record = call_state ? call_state->approval_admission.get() : nullptr;
     if (!record) {
         return;
     }
@@ -938,7 +945,8 @@ void admit_approval(CommandContext& context, const void* step, std::string_view 
 }
 
 void mark_listed_gate(CommandContext& context) {
-    ApprovalAdmission* record = context.approval_admission.get();
+    const CallState* call_state = read_call_state(context);
+    ApprovalAdmission* record = call_state ? call_state->approval_admission.get() : nullptr;
     if (!record) {
         return;
     }
@@ -974,7 +982,8 @@ AdmissionCheck take_admission(ApprovalAdmission& record, const CommandContext& c
     }
     // A middleware may have put another call's record on the context: the admission must be on
     // the record the registry made for this dispatch, and that record must still be the call's.
-    if (context.approval_admission.get() != &record) {
+    const CallState* call_state = read_call_state(context);
+    if (!call_state || call_state->approval_admission.get() != &record) {
         return AdmissionCheck::mismatch;
     }
     std::optional<Expected<std::string>> canonical;
@@ -1057,7 +1066,9 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
         // The command the registry runs, which a middleware before this one may have called it
         // under another name: its listed gate holds at dispatch either way, and a renamed call is
         // refused.
-        if (const detail::ApprovalAdmission* record = context.approval_admission.get();
+        const detail::CallState* call_state = detail::read_call_state(context);
+        if (const detail::ApprovalAdmission* record =
+                call_state ? call_state->approval_admission.get() : nullptr;
             record && record->command) {
             const auto live = state->commands.find(record->command->name);
             if (live != state->commands.end() && detail::gates(live->second.approval)) {
@@ -1074,24 +1085,27 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
         // client"): its token reaches it and is never replaced by an elicitation, its carried
         // evidence is taken by the first command checked (the one the call routes to), once, and
         // its tokens bind its principal binding.
-        const auto approver = context.approver_call;
+        const auto approver = call_state ? call_state->approver_call : nullptr;
         const std::optional<Json> carried = approver ? approver->take_evidence() : std::nullopt;
         const bool relays =
             state->options.relay == ApprovalRelay::mcp_elicitation && approver == nullptr;
         // A step of an afd-batch or afd-pipe approved up front. The step never sees the up-front
         // approval, so a command it runs falls back as a nested command does.
-        if (context.up_front_approval) {
-            const auto up_front = std::move(context.up_front_approval);
-            context.up_front_approval.reset();
+        if (call_state && call_state->up_front_approval) {
+            auto& mutable_state = detail::mutate_call_state(context);
+            const auto up_front = std::move(mutable_state.up_front_approval);
+            mutable_state.up_front_approval.reset();
+            call_state = detail::read_call_state(context);
             if (relays) {
                 return run_up_front(*state, *up_front, name, input, context, next);
             }
         }
         // Claimed only by the command the tool call routes to, once, gated or not, so a command
         // that runs inside another (or after it) cannot turn the tool call into an elicitation.
+        const auto mcp_relay = call_state ? call_state->mcp_approval_relay : nullptr;
         detail::McpApprovalRelay* relay = nullptr;
-        if (relays && context.mcp_approval_relay && context.mcp_approval_relay->claim(name)) {
-            relay = context.mcp_approval_relay.get();
+        if (relays && mcp_relay && mcp_relay->claim(name)) {
+            relay = mcp_relay.get();
         }
         if (!ApprovalState::requires_approval(decider, input, context)) {
             return next();
@@ -1124,23 +1138,27 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
         }
 
         std::optional<ApprovalRejection> rejected;
-        const bool direct = context.direct_approval != nullptr;
+        const auto direct_approval = call_state ? call_state->direct_approval : nullptr;
+        const bool direct =
+            call_state != nullptr && (call_state->direct_call || direct_approval != nullptr);
         if (direct) {
-            if (const auto evidence = context.direct_approval->take()) {
-                const Verdict verdict = state->verify_token(*evidence, name, *input_binding,
-                                                            who_purpose, who_value, now);
-                if (!verdict.rejection) {
-                    if (state->consume(verdict.nonce, verdict.expires_at_ms, now)) {
-                        return admit(*state,
-                                     {.via = ApprovalVia::direct,
-                                      .key = verdict.nonce,
-                                      .issued_at = verdict.issued_at_ms,
-                                      .expires_at = verdict.expires_at_ms},
-                                     name, *input_binding, context, next);
+            if (direct_approval) {
+                if (const auto evidence = direct_approval->take()) {
+                    const Verdict verdict = state->verify_token(*evidence, name, *input_binding,
+                                                                who_purpose, who_value, now);
+                    if (!verdict.rejection) {
+                        if (state->consume(verdict.nonce, verdict.expires_at_ms, now)) {
+                            return admit(*state,
+                                         {.via = ApprovalVia::direct,
+                                          .key = verdict.nonce,
+                                          .issued_at = verdict.issued_at_ms,
+                                          .expires_at = verdict.expires_at_ms},
+                                         name, *input_binding, context, next);
+                        }
+                        rejected = ApprovalRejection::already_used;
+                    } else {
+                        rejected = verdict.rejection;
                     }
-                    rejected = ApprovalRejection::already_used;
-                } else {
-                    rejected = verdict.rejection;
                 }
             }
         } else if (carried.has_value()) {
@@ -1228,8 +1246,7 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
         const std::string expires_at = wire::iso8601_utc(expires_at_ms);
         // The approval id the summary of a call admitted on this token will carry (rule 5).
         const std::string held_approval_id =
-            settings.on_approval_required || context.direct_approval ? approval_id(nonce)
-                                                                     : std::string();
+            settings.on_approval_required || direct_approval ? approval_id(nonce) : std::string();
 
         if (settings.on_approval_required) {
             settings.on_approval_required(ApprovalRequest{
@@ -1244,8 +1261,8 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
             });
         }
 
-        if (context.direct_approval) {
-            context.direct_approval->deposit(
+        if (direct_approval) {
+            direct_approval->deposit(
                 {token, summary, expires_at,
                  rejected ? std::optional<std::string>(approval_rejection_name(*rejected))
                           : std::nullopt,
@@ -1253,11 +1270,10 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
         }
         const bool on_mcp = context.surface == Interface::mcp;
         const bool include_token =
-            !context.direct_approval &&
-            (approver != nullptr || settings.include_token.value_or(!on_mcp));
+            !direct && (approver != nullptr || settings.include_token.value_or(!on_mcp));
         // A relay was offered for this tool call but another command claimed it (or this one
         // runs inside another), so the client could not be asked for this command.
-        const bool relay_elsewhere = relays && context.mcp_approval_relay != nullptr;
+        const bool relay_elsewhere = relays && mcp_relay != nullptr;
         const std::string why = rejected
                                     ? "The approval token was not accepted (" +
                                           std::string(approval_rejection_name(*rejected)) + "). "
@@ -1309,4 +1325,5 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
     });
 }
 
+} // namespace v0_3
 } // namespace afd

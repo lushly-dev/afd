@@ -104,7 +104,7 @@
 		},
 		"command.to-mcp-tool": {
 			"status": "yes",
-			"note": "`command_to_mcp_tool`, `commands_to_mcp_tools`, `command_tool_meta`, `command_tool_annotations`; `to_json` for afd-detail's shape. `mutation`, `destructive` and `undoable` are plain booleans, so only `true` is reported",
+			"note": "`command_to_mcp_tool`, `commands_to_mcp_tools`, `command_tool_meta`, `command_tool_annotations`; `to_json` for afd-detail's shape. `mutation` is tri-state (`std::optional<bool>`); `destructive` and `undoable` are plain booleans, so only `true` is reported",
 			"evidence": ["packages/cpp/include/afd/mcp.hpp", "packages/cpp/tests/mcp_tools_test.cpp"]
 		},
 		"command.idempotency": {
@@ -527,9 +527,9 @@
 		},
 		"mcp.tool-fields": {
 			"status": "yes",
-			"note": "annotations (`mutation: true` only), `structuredContent` on every result, and top-level `outputSchema` (`advertise_output_schema` opts out) in `afd::mcp_stdio`; #465",
+			"note": "annotations (tri-state `mutation`, `readOnlyHint`, `destructiveHint`), `structuredContent` on every result, and top-level `outputSchema` (`advertise_output_schema` opts out) in `afd::mcp_stdio`; #465, #1741",
 			"views": {
-				"cm-annotations": "(`mutation: true` only, with `destructive`; [#1741](https://github.com/lushly-dev/afd/issues/1741))",
+				"cm-annotations": "",
 				"cm-structured": "(`afd::mcp_stdio`, every tool result; the todo backend runs on it)",
 				"pc-annotations": "(`packages/cpp/tests/mcp_stdio_test.cpp`)",
 				"pc-structured": "(`mcp_stdio_test.cpp`: `CompiledSchema`, success and failure)"

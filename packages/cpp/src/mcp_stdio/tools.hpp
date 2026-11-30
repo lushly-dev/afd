@@ -16,7 +16,9 @@
 #include <string_view>
 #include <vector>
 
-namespace afd::mcp::surface {
+namespace afd {
+inline namespace v0_3 {
+namespace mcp::surface {
 
 /// The tool of the meta-tool `name` (`afd-call`, `afd-batch`, `afd-pipe`, `afd-discover` or
 /// `afd-detail`), field for field as `spec/meta-tools.json` defines it.
@@ -68,4 +70,6 @@ std::optional<std::string> first_class_fault(const CommandRegistry& registry,
 /// with `_meta`.
 std::optional<CommandResult> lift_meta_argument(Json& params, Json& meta);
 
-} // namespace afd::mcp::surface
+} // namespace mcp::surface
+} // namespace v0_3
+} // namespace afd

@@ -5,7 +5,9 @@
 #include <cstddef>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 struct DecodedChar {
     char32_t code_point;
@@ -136,4 +138,6 @@ inline bool is_blank(std::string_view text) {
     return true;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

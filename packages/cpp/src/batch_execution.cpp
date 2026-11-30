@@ -12,6 +12,7 @@
 #include "detail/utf8.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 constexpr char invalid_batch_suggestion[] =
@@ -442,4 +443,5 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
                                std::move(metadata));
 }
 
+} // namespace v0_3
 } // namespace afd

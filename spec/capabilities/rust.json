@@ -465,9 +465,9 @@
 		},
 		"mcp.tool-fields": {
 			"status": "yes",
-			"note": "annotations (`mutation: true` only), `structuredContent` on every route's result, and top-level `outputSchema` on individual and hybrid first-class tools (`with_advertise_output_schema` opts out); #465",
+			"note": "annotations (tri-state `mutation`, `readOnlyHint`, `destructiveHint`), `structuredContent` on every route's result, and top-level `outputSchema` on individual and hybrid first-class tools (`with_advertise_output_schema` opts out); #465, #1741",
 			"views": {
-				"cm-annotations": "(`mutation: true` only, with `destructive`, from `CommandRegistry::get_tool`; [#1741](https://github.com/lushly-dev/afd/issues/1741))",
+				"cm-annotations": "(from `CommandRegistry::get_tool`)",
 				"cm-structured": "(`McpServer`, every tool result of every route, meta-tools, batch and pipeline included)",
 				"pc-annotations": "(`packages/rust/tests/tool_annotations.rs`)",
 				"pc-structured": "(`packages/rust/tests/server_structured.rs`, #523)"

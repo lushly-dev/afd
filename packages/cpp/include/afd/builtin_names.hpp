@@ -9,6 +9,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Tools the server's tool router handles itself.
 inline constexpr std::string_view afd_meta_tool_names[] = {"afd-call", "afd-batch", "afd-pipe",
@@ -35,4 +36,5 @@ constexpr bool is_afd_builtin_name(std::string_view name) noexcept {
            std::end(afd_builtin_tool_names);
 }
 
+} // namespace v0_3
 } // namespace afd

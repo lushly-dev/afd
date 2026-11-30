@@ -383,7 +383,7 @@ fn enforces_m18_m29_person_only_and_digest_binding() {
         .into_iter()
         .find(|c| c.name == "mail-unsubscribe")
         .expect("mail-unsubscribe registered");
-    assert!(def.mutation);
+    assert!(def.is_mutation());
     assert_eq!(def.destructive, Some(true));
     assert!(matches!(def.approval, Some(ApprovalPolicy::Required)));
     assert!(def.expose.cli);

@@ -28,6 +28,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 class CommandRegistry;
 
@@ -94,4 +95,5 @@ struct ContextScope {
 [[nodiscard]] std::optional<std::string>
 register_context_commands(CommandRegistry& registry, std::vector<ContextConfig> contexts);
 
+} // namespace v0_3
 } // namespace afd

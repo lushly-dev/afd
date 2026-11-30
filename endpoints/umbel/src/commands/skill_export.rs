@@ -250,7 +250,7 @@ pub(crate) fn skill_export(loaded: Arc<OnceLock<Arc<LoadedPlugins>>>) -> Builtin
             .with_agent(false)
             .with_cli(true),
     );
-    definition.mutation = true;
+    definition.mutation = Some(true);
     Builtin {
         definition,
         schema: json!({

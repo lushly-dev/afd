@@ -307,3 +307,59 @@ TEST_CASE("a step input over the expansion limits fails the step without running
     CHECK(error.details == afd::Json{{"stepIndex", 0}, {"limit", "nodes"}});
     CHECK(result.steps[1].status == afd::StepStatus::skipped);
 }
+
+TEST_CASE("typed PipelineRequest validates directly without JSON round-trip (#1768)") {
+    Calls calls;
+    afd::PipelineRequest blank_cmd;
+    blank_cmd.steps.push_back({.command = "   "});
+    const auto r1 = afd::execute_pipeline(blank_cmd, recorder(calls), {}, {});
+    REQUIRE(r1.steps.size() == 1);
+    CHECK(r1.steps[0].error->code == "INVALID_PIPELINE_REQUEST");
+
+    afd::PipelineRequest non_object_input;
+    non_object_input.steps.push_back({.command = "echo-run", .input = afd::Json::array({1, 2})});
+    const auto r2 = afd::execute_pipeline(non_object_input, recorder(calls), {}, {});
+    REQUIRE(r2.steps.size() == 1);
+    CHECK(r2.steps[0].error->code == "INVALID_PIPELINE_REQUEST");
+
+    afd::PipelineRequest bad_when;
+    bad_when.steps.push_back({.command = "echo-run", .when = afd::Json{{"$bogus", 1}}});
+    const auto r3 = afd::execute_pipeline(bad_when, recorder(calls), {}, {});
+    REQUIRE(r3.steps.size() == 1);
+    CHECK(r3.steps[0].error->code == "INVALID_PIPELINE_REQUEST");
+
+    afd::PipelineRequest neg_timeout;
+    neg_timeout.steps.push_back({.command = "echo-run"});
+    neg_timeout.options = afd::PipelineOptions{.timeout_ms = -1.0};
+    const auto r4 = afd::execute_pipeline(neg_timeout, recorder(calls), {}, {});
+    REQUIRE(r4.steps.size() == 1);
+    CHECK(r4.steps[0].error->code == "INVALID_PIPELINE_REQUEST");
+
+    CHECK(calls.names.empty());
+}
+
+TEST_CASE("typed execute_pipeline snapshots request before running callbacks (#1768)") {
+    afd::PipelineRequest request;
+    request.steps.push_back({.command = "step-one", .as = std::string("first")});
+    request.steps.push_back({.command = "step-two", .input = afd::Json{{"from", "$prev.v"}}});
+
+    std::vector<std::string> seen;
+    const afd::CommandExecutor exec = [&](std::string_view name, const afd::Json& input,
+                                          afd::CommandContext&) {
+        seen.emplace_back(name);
+        if (name == "step-one") {
+            // Mutate caller-owned request during execution; pipeline must finish cleanly.
+            request.steps.clear();
+            request.steps.shrink_to_fit();
+            return afd::success(afd::Json{{"v", 42}});
+        }
+        return afd::success(input);
+    };
+
+    const auto result = afd::execute_pipeline(request, exec, {}, {});
+    CHECK(seen == std::vector<std::string>{"step-one", "step-two"});
+    REQUIRE(result.steps.size() == 2);
+    CHECK(result.steps[0].status == afd::StepStatus::success);
+    CHECK(result.steps[1].status == afd::StepStatus::success);
+    CHECK(result.data == afd::Json{{"from", 42}});
+}

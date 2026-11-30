@@ -251,7 +251,7 @@ pub(crate) fn check_result(
     let Some(used) = measured_size(&mut result) else {
         return result;
     };
-    if used > limit && !command.mutation {
+    if used > limit && !command.is_mutation() {
         return failure(over_budget_error(limit, used, declaration.max_bytes));
     }
     if used > limit {

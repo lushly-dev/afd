@@ -130,7 +130,7 @@ examples = [{ title = "Say hi", input = { text = "hi" } }]
     assert_eq!(command.destructive, Some(true));
     assert!(matches!(command.approval, Some(ApprovalPolicy::Required)));
     assert_eq!(command.execution_time, Some(ExecutionTime::Slow));
-    assert!(command.mutation, "plugin-state is a mutation");
+    assert!(command.is_mutation(), "plugin-state is a mutation");
     assert_eq!(command.examples.as_ref().map(Vec::len), Some(1));
     assert!(!command.expose.mcp);
     assert!(command.expose.agent && command.expose.cli && command.expose.palette);
@@ -173,7 +173,7 @@ async fn a_finished_definition_is_checked_against_the_manifest_entry() {
                 vec![],
                 support::plugins::Closure(Box::new(|input, _| success(input))),
             );
-            definition.mutation = mutation;
+            definition.mutation = Some(mutation);
             Ok(vec![PluginCommand::definition(definition, schema.clone())])
         })
     };

@@ -3,8 +3,10 @@
 #include "afd/similarity.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
+#include "detail/call_state.hpp"
 #include "detail/caller_allow.hpp"
 #include "detail/direct_approval.hpp"
 #include "detail/exceptions.hpp"
@@ -14,6 +16,7 @@
 #include "detail/random_unit.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 // "trace-<ms>-<7 base-36 characters>", as TypeScript's generateTraceId.
@@ -54,6 +57,11 @@ CommandResult unknown_tool_failure(std::string_view name,
 DirectClient::DirectClient(std::shared_ptr<const CommandRegistry> registry,
                            DirectClientOptions options)
     : registry_(std::move(registry)), options_(std::move(options)),
+      caller_allow_(options_.allow ? std::make_shared<const detail::CallerAllow>(
+                                         detail::CallerAllow{.allows = options_.allow})
+                                   : nullptr),
+      default_call_state_(std::make_shared<detail::CallState>(
+          detail::CallState{.direct_call = true, .caller_allow = caller_allow_})),
       configured_clock_(options_.clock != nullptr), configured_random_(options_.random != nullptr) {
     if (!options_.clock) {
         options_.clock = std::make_shared<SystemClock>();
@@ -110,22 +118,48 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
     if (!command || !is_exposed_to(command->definition.expose, options_.surface)) {
         return unknown_tool_failure(name, list_command_names());
     }
+    // Pin the checked command name through the retained RegisteredCommand so a middleware or
+    // callback cannot mutate or invalidate the caller's `std::string_view` before dispatch.
+    const std::string& command_name = command->definition.name;
 
     // Public callers cannot supply approval authority, including a copied private marker.
     context.approval.reset();
-    context.mcp_approval_relay.reset();
-    context.up_front_approval.reset();
-    context.approver_call.reset();
-    context.output_budget_meta_ask.reset();
-    // The registry records the command each call runs; one a caller's context carries from
-    // another call is not this call's, so client middleware (a journal) reads none.
-    context.approval_admission.reset();
-    context.direct_approval = std::make_shared<detail::DirectApprovalState>();
-    const detail::DisposeDirectApproval cleanup{context.direct_approval};
-    // The registry names only commands this client's allow list admits (spec/recovery.md, rule 2).
-    context.caller_allow = options_.allow ? std::make_shared<const detail::CallerAllow>(
-                                                detail::CallerAllow{.allows = options_.allow})
-                                          : nullptr;
+    const bool track_direct_approval = options_.on_approval_needed ||
+                                       !options_.middleware.empty() ||
+                                       registry_->has_approval_middleware();
+    std::shared_ptr<detail::DirectApprovalState> direct_approval;
+    if (track_direct_approval) {
+        direct_approval = std::make_shared<detail::DirectApprovalState>();
+    }
+    struct DisposeOptionalDirectApproval {
+        std::shared_ptr<detail::DirectApprovalState> state;
+        ~DisposeOptionalDirectApproval() {
+            if (state) {
+                state->dispose();
+            }
+        }
+    } const cleanup{direct_approval};
+    if (context.call_state || direct_approval) {
+        detail::CallState& call_state = detail::mutate_call_state(context);
+        call_state.direct_call = true;
+        call_state.mcp_approval_relay.reset();
+        call_state.up_front_approval.reset();
+        call_state.approver_call.reset();
+        call_state.output_budget_meta_ask.reset();
+        // The registry records the command each call runs; one a caller's context carries from
+        // another call is not this call's, so client middleware (a journal) reads none.
+        call_state.approval_admission.reset();
+        call_state.idempotency_note.reset();
+        call_state.direct_approval = direct_approval;
+        // The registry names only commands this client's allow list admits (spec/recovery.md, rule
+        // 2).
+        call_state.caller_allow = caller_allow_;
+    } else {
+        // Zero-allocation fast path: share the immutable template carrying `direct_call = true`
+        // and `caller_allow_`, so nested registries still recognize a direct call while plain
+        // calls allocate nothing.
+        context.call_state = default_call_state_;
+    }
 
     // 3. Context.
     if (!context.trace_id || context.trace_id->empty()) {
@@ -170,55 +204,87 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
             : std::nullopt;
     const double reported_timeout_ms = timeout ? *requested_timeout : 0.0;
     std::optional<CancellationSource> deadline;
+    std::shared_ptr<detail::IdempotencyNote> note;
     if (timeout) {
         deadline.emplace(context.cancellation, options_.clock->steady_ms() + *timeout,
                          options_.clock);
         context.cancellation = deadline->token();
-        context.deadline_armed = true;
+        detail::CallState& call_state = detail::mutate_call_state(context);
+        call_state.deadline_armed = true;
+        // Where the registry notes that the idempotency step reserved the key, for this deadline's
+        // TIMEOUT (spec/idempotency.md, R3).
+        note = std::make_shared<detail::IdempotencyNote>();
+        call_state.idempotency_note = note;
     }
-    // Where the registry notes that the idempotency step reserved the key, for this deadline's
-    // TIMEOUT (spec/idempotency.md, R3).
-    const auto note = std::make_shared<detail::IdempotencyNote>();
-    context.idempotency_note = note;
 
     // 5. Client middleware around the registry.
-    const std::string command_name(name);
-    std::vector<Next> chain(options_.middleware.size() + 1);
-    chain.back() = [&]() { return registry_->execute(command_name, args, context); };
-    for (std::size_t i = options_.middleware.size(); i-- > 0;) {
-        const Next& inner = chain[i + 1];
-        const CommandMiddleware& step = options_.middleware[i];
-        chain[i] = [&step, &inner, &command_name, &args, &context]() {
-            return step(command_name, args, context, inner);
+    const auto invoke_once = [&]() -> CommandResult {
+        if (options_.middleware.empty()) {
+            return registry_->execute(command_name, args, context);
+        }
+        struct ClientChainFrame {
+            const std::vector<CommandMiddleware>& middleware;
+            std::string_view command_name;
+            const Json& args;
+            CommandContext& context;
+            const CommandRegistry& registry;
+            const Next* slots = nullptr;
         };
-    }
+        struct ClientStepLink {
+            const ClientChainFrame* frame;
+            std::size_t index;
+            CommandResult operator()() const {
+                if (index == frame->middleware.size()) {
+                    return frame->registry.execute(frame->command_name, frame->args,
+                                                   frame->context);
+                }
+                return frame->middleware[index](frame->command_name, frame->args, frame->context,
+                                                frame->slots[index + 1]);
+            }
+        };
+        constexpr std::size_t inline_capacity = 8;
+        std::array<Next, inline_capacity> inline_chain;
+        std::vector<Next> heap_chain;
+        const std::size_t slot_count = options_.middleware.size() + 1;
+        Next* slots = inline_chain.data();
+        if (slot_count > inline_capacity) {
+            heap_chain.resize(slot_count);
+            slots = heap_chain.data();
+        }
+        const ClientChainFrame frame{options_.middleware, command_name, args, context,
+                                     *registry_,          slots};
+        for (std::size_t i = 0; i < slot_count; ++i) {
+            slots[i] = ClientStepLink{&frame, i};
+        }
+        return slots[0]();
+    };
 
     CommandResult result;
 #if AFD_HAS_EXCEPTIONS
     try {
-        result = chain.front()();
+        result = invoke_once();
     } catch (const std::exception& error) {
         if (deadline && deadline->token().deadline_passed()) {
             return detail::command_timed_out(command_name, reported_timeout_ms,
-                                             note->step_acted.load());
+                                             note && note->step_acted.load());
         }
         return execution_failure(error.what());
     } catch (...) {
         if (deadline && deadline->token().deadline_passed()) {
             return detail::command_timed_out(command_name, reported_timeout_ms,
-                                             note->step_acted.load());
+                                             note && note->step_acted.load());
         }
         return execution_failure("unknown exception");
     }
 #else
-    result = chain.front()();
+    result = invoke_once();
 #endif
 
     result = detail::public_approval_result(std::move(result));
     std::optional<detail::DirectApprovalHold> pending;
-    {
-        std::lock_guard lock(context.direct_approval->mutex);
-        pending = context.direct_approval->hold;
+    if (direct_approval) {
+        std::lock_guard lock(direct_approval->mutex);
+        pending = direct_approval->hold;
     }
     if (!result.success && result.error && result.error->code == "APPROVAL_REQUIRED" && pending &&
         options_.on_approval_needed && !context.cancellation.is_cancelled()) {
@@ -250,18 +316,18 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
         }
         if (approved && !context.cancellation.is_cancelled()) {
             {
-                std::lock_guard lock(context.direct_approval->mutex);
-                context.direct_approval->evidence = pending->token;
-                context.direct_approval->hold.reset();
+                std::lock_guard lock(direct_approval->mutex);
+                direct_approval->evidence = pending->token;
+                direct_approval->hold.reset();
             }
 #if AFD_HAS_EXCEPTIONS
             try {
-                result = chain.front()();
+                result = invoke_once();
             } catch (...) {
                 result = execution_failure("approval retry failed");
             }
 #else
-            result = chain.front()();
+            result = invoke_once();
 #endif
             result = detail::public_approval_result(std::move(result));
         }
@@ -270,13 +336,25 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
     // Only this call's own deadline is a TIMEOUT; a cancelled caller gets the handler's result.
     if (deadline && deadline->token().deadline_passed()) {
         return detail::command_timed_out(command_name, reported_timeout_ms,
-                                         note->step_acted.load());
+                                         note && note->step_acted.load());
     }
     return result;
 }
 
 PipelineResult DirectClient::pipe(const PipelineRequest& request, CommandContext context) const {
-    return pipe(Json(request), std::move(context));
+    if (!context.trace_id || context.trace_id->empty()) {
+        context.trace_id = generate_trace_id(*options_.clock, *options_.random);
+    }
+    const std::string trace = *context.trace_id;
+    std::size_t step = 0;
+    const CommandExecutor execute = [&](std::string_view name, const Json& input,
+                                        CommandContext& step_context) {
+        CommandContext call_context = step_context;
+        call_context.trace_id = trace + "-step-" + std::to_string(step++);
+        return call(name, input, std::move(call_context));
+    };
+    return execute_pipeline(request, execute, context,
+                            {.clock = options_.clock, .random = options_.random});
 }
 
 PipelineResult DirectClient::pipe(const Json& request, CommandContext context) const {
@@ -289,10 +367,11 @@ PipelineResult DirectClient::pipe(const Json& request, CommandContext context) c
                                         CommandContext& step_context) {
         CommandContext call_context = step_context;
         call_context.trace_id = trace + "-step-" + std::to_string(step++);
-        return call(name, input, call_context);
+        return call(name, input, std::move(call_context));
     };
     return execute_pipeline(request, execute, context,
                             {.clock = options_.clock, .random = options_.random});
 }
 
+} // namespace v0_3
 } // namespace afd

@@ -132,6 +132,7 @@ def history_command(store: Store) -> Callable[..., Any]:
         input_schema=HistoryInput,
         output_schema=HistoryOutput,
         tags=["todo", "history", "read", "undo"],
+        mutation=False,
         version="1.0.0",
         contexts=READ_CONTEXTS,
         expose=MCP,

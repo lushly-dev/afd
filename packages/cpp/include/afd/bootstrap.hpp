@@ -32,6 +32,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 class CommandRegistry;
 
@@ -54,4 +55,5 @@ inline constexpr char bootstrap_category[] = "bootstrap";
 /// `generateInputTypes`.
 [[nodiscard]] std::string generate_input_types(const Json& schemas);
 
+} // namespace v0_3
 } // namespace afd

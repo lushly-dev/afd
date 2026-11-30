@@ -153,7 +153,7 @@ impl Admission {
     pub(crate) fn live_declaration(&self, name: &str) -> Option<RetryDeclaration> {
         (!self.ended.load(Ordering::SeqCst) && self.command.name == name).then(|| {
             RetryDeclaration {
-                mutation: self.command.mutation,
+                mutation: self.command.is_mutation(),
                 idempotency: self.command.idempotency,
                 carries_key: self.carries_idempotency_key.load(Ordering::SeqCst),
             }

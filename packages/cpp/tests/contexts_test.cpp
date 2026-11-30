@@ -72,8 +72,8 @@ TEST_CASE("register_context_commands refuses what other languages refuse") {
     REQUIRE(list);
     CHECK(list->definition.category == "bootstrap");
     CHECK(list->definition.expose.mcp);
-    CHECK_FALSE(list->definition.mutation);
-    CHECK(registry.get("afd-context-enter")->definition.mutation);
+    CHECK(list->definition.mutation == false);
+    CHECK(registry.get("afd-context-enter")->definition.mutation == true);
 }
 
 TEST_CASE("afd-context-list lists by priority, then as configured, with the active context") {

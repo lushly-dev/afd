@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Progress of a long-running command. Wire `type`: "progress".
 struct ProgressChunk {
@@ -135,4 +136,5 @@ void to_json(Json& out, const Chunk& chunk) {
     std::visit([&out](const auto& alternative) { to_json(out, alternative); }, chunk);
 }
 
+} // namespace v0_3
 } // namespace afd

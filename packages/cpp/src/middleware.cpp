@@ -23,6 +23,7 @@
 #include "detail/random_unit.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 void write_stderr(std::string_view line) {
@@ -427,4 +428,5 @@ std::vector<CommandMiddleware> default_middleware(DefaultMiddlewareOptions optio
     return stack;
 }
 
+} // namespace v0_3
 } // namespace afd

@@ -7,6 +7,8 @@
 // transport populate `CommandContext::credentials` in the same way).
 #include "afd/afd.hpp"
 
+#include "detail/call_state.hpp"
+
 #ifdef AFD_HAS_MCP_STDIO
 #include "afd/mcp_stdio.hpp"
 #endif
@@ -737,8 +739,9 @@ TEST_CASE(
                 .surface = afd::Interface::agent,
                 .middleware = {[saw_cleared](std::string_view, const afd::Json&,
                                              afd::CommandContext& ctx, const afd::Next& next) {
-                    saw_cleared->store(ctx.approver_call == nullptr &&
-                                       ctx.up_front_approval == nullptr);
+                    const auto* state = afd::detail::read_call_state(ctx);
+                    saw_cleared->store(state == nullptr || (state->approver_call == nullptr &&
+                                                            state->up_front_approval == nullptr));
                     return next();
                 }},
             });

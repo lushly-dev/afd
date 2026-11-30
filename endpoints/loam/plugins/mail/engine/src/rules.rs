@@ -55,7 +55,7 @@ fn check_command(command: &CommandDefinition) -> Vec<String> {
             "{name}: a destructive command always requires approval (M29)"
         ));
     }
-    if command.destructive == Some(true) && !command.mutation {
+    if command.destructive == Some(true) && !command.is_mutation() {
         broken.push(format!("{name}: a destructive command is a mutation"));
     }
     // M18 (amended, plugin.spec.md sections 5.1 and 5.4): a command with an

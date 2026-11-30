@@ -9,6 +9,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 enum class StreamPhase { starting, execution, data };
@@ -242,4 +243,5 @@ collect_stream_data(const std::vector<StreamChunk>& chunks) {
     return items;
 }
 
+} // namespace v0_3
 } // namespace afd

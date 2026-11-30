@@ -86,6 +86,25 @@ TEST_CASE("a bare command has no title, annotations or _meta") {
     CHECK((*afd::command_tool_meta(conditional))["approval"] == "conditional");
 }
 
+TEST_CASE("tri-state mutation emits readOnlyHint: true for explicit false and omits unset") {
+    const afd::CommandDefinition read_only{
+        .name = "note-list", .description = "List notes", .handler = ok, .mutation = false};
+    const Json read_tool = afd::command_to_mcp_tool(read_only);
+    CHECK(read_tool["annotations"] == Json{{"readOnlyHint", true}});
+    CHECK(read_tool["_meta"]["mutation"] == false);
+
+    const afd::CommandDefinition mutating{
+        .name = "note-add", .description = "Add note", .handler = ok, .mutation = true};
+    const Json mut_tool = afd::command_to_mcp_tool(mutating);
+    CHECK(mut_tool["annotations"] == Json{{"readOnlyHint", false}, {"destructiveHint", false}});
+    CHECK(mut_tool["_meta"]["mutation"] == true);
+
+    const afd::CommandDefinition unset{.name = "note-ping", .description = "Ping", .handler = ok};
+    const Json unset_tool = afd::command_to_mcp_tool(unset);
+    CHECK_FALSE(unset_tool.contains("annotations"));
+    CHECK_FALSE(unset_tool.contains("_meta"));
+}
+
 TEST_CASE("command_result_output_schema wraps data in the CommandResult envelope") {
     std::ifstream in(std::string(AFD_SCHEMA_DIR) + "/output-envelope.json", std::ios::binary);
     const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};

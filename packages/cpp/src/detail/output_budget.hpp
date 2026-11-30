@@ -11,7 +11,9 @@
 #include <optional>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Whether a tool name must never surface an output-budget declaration (spec/output-budgets.md,
 /// B1: meta-tools and `afd-context-*` context tools).
@@ -51,4 +53,6 @@ struct RawOutputBudgetAsk {
 [[nodiscard]] CommandResult enforce_output_budget(const CommandDefinition& definition,
                                                   std::uint64_t limit, CommandResult result);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

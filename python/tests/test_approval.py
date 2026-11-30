@@ -115,7 +115,7 @@ def test_meta_approval_is_reported_only_when_declared():
     assert command_to_mcp_tool(_command())["_meta"]["approval"] == "required"
     conditional = _command(approval=lambda input, context: "not-required")
     assert command_to_mcp_tool(conditional)["_meta"]["approval"] == "conditional"
-    assert "approval" not in command_to_mcp_tool(_command(approval=None))["_meta"]
+    assert "approval" not in command_to_mcp_tool(_command(approval=None)).get("_meta", {})
 
 
 def test_define_command_rejects_an_invalid_policy():

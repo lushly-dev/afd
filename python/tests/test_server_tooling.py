@@ -707,7 +707,7 @@ def test_an_empty_category_is_kept_and_a_missing_one_left_out(category, expected
         CommandDefinition(
             name="todo-create", description="Create", handler=handler, category=category
         )
-    )["_meta"]
+    ).get("_meta", {})
     assert {key: meta[key] for key in meta if key == "category"} == expected
 
 

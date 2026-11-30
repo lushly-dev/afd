@@ -63,6 +63,13 @@ export function resolveAllowedOrigins(env: Env): string[] {
 	return [...new Set([...devFrontendOrigins(), ...extra])];
 }
 
+/** The `toolStrategy` server option from `TOOL_STRATEGY` (default `grouped`). */
+export function resolveToolStrategy(env: Env): 'grouped' | 'individual' {
+	const value = (env.TOOL_STRATEGY ?? '').trim() || 'grouped';
+	if (value === 'grouped' || value === 'individual') return value;
+	throw new Error(`TOOL_STRATEGY must be grouped or individual, not "${value}"`);
+}
+
 /** The `confirmations` server option from `CONFIRMATIONS` (default `off`). */
 export function resolveConfirmations(env: Env): 'off' | 'enforce' | 'require-human' {
 	const value = env.CONFIRMATIONS ?? 'off';
@@ -270,9 +277,9 @@ export function createTodoServerOptions(env: Env, deps: TodoServerDeps = {}): Mc
 		name: 'todo-app',
 		version: '1.0.0',
 		commands: createTodoCommands(env),
-		// Opts into grouped tools (`todo`, `bootstrap`), which conformance's tool_list_grouped
-		// checks against every backend; AFD's default is `individual` since #2632.
-		toolStrategy: 'grouped',
+		// Defaults to grouped (via TOOL_STRATEGY) for conformance's tool_list_grouped;
+		// AFD's default is `individual` since #2632.
+		toolStrategy: resolveToolStrategy(env),
 		// Adds the afd-help, afd-docs and afd-schema bootstrap tools
 		bootstrap: true,
 		port: Number.parseInt(env.PORT ?? '3100', 10),

@@ -119,7 +119,7 @@ TEST_CASE("each command declares the idempotency the spec gives it, and every mu
             expected = entry["idempotency"].get<std::string>();
         }
         CHECK(declared == expected);
-        if (definition.mutation) {
+        if (definition.mutation == true) {
             CHECK(declared.has_value());
         }
     }
@@ -161,12 +161,12 @@ TEST_CASE("every change declares an approval policy, and the undoable ones say s
     for (const auto& command : fixture.todo_commands()) {
         const auto& definition = command->definition;
         CAPTURE(definition.name);
-        CHECK(definition.approval.has_value() == definition.mutation);
+        CHECK(definition.approval.has_value() == (definition.mutation == true));
         CHECK(definition.undoable == undoable.contains(definition.name));
         const auto mode = afd::approval_mode(definition.approval);
         if (definition.name == "todo-clear") {
             CHECK(mode == afd::ApprovalMode::conditional);
-        } else if (definition.mutation) {
+        } else if (definition.mutation == true) {
             CHECK(mode == afd::ApprovalMode::not_required);
         }
     }

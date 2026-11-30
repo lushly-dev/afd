@@ -25,8 +25,9 @@ on:
       - 'packages/examples/todo/backends/cpp/**'
       - '.github/workflows/cpp.yml'
       - '.github/workflows/queue.yml'
-  # The macOS, MSVC release, clang-cl, TSan, packaging, benchmark, fuzz and Emscripten legs run
-  # daily and on demand rather than on every pull request and push; MSVC's dev leg runs on both.
+  # The macOS, MSVC release, clang-cl, TSan, compiler-floor, packaging, benchmark, fuzz, coverage
+  # and Emscripten legs run daily and on demand rather than on every pull request and push; MSVC's
+  # dev leg runs on both.
   schedule:
     - cron: '41 7 * * *'
   workflow_dispatch:
@@ -174,6 +175,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - uses: ./.github/actions/cpp-dependencies
 
       # Install afd (and the nlohmann/json it downloads) to a prefix, then build the quickstart
@@ -195,6 +200,27 @@ jobs:
           cmake -S tests/consumer -B "$RUNNER_TEMP/consumer-fetch" -DCMAKE_BUILD_TYPE=Release -DAFD_CONSUME=fetchcontent
           cmake --build "$RUNNER_TEMP/consumer-fetch" --config Release
           ctest --test-dir "$RUNNER_TEMP/consumer-fetch" -C Release --output-on-failure
+
+      - name: Pack standalone source tarball and consume it
+        run: |
+          python scripts/pack_source.py --output-dir "$RUNNER_TEMP/tarball-out"
+          python - "$RUNNER_TEMP/tarball-out" "$RUNNER_TEMP/tarball-extract" <<'PY'
+          import pathlib, sys, tarfile
+          out_dir = pathlib.Path(sys.argv[1])
+          dest = pathlib.Path(sys.argv[2])
+          dest.mkdir(parents=True, exist_ok=True)
+          archives = sorted(out_dir.glob("afd-cpp-*.tar.gz"))
+          assert len(archives) == 1, f"expected one archive, got {archives}"
+          with tarfile.open(archives[0], "r:gz") as tf:
+              tf.extractall(dest, filter="data")
+          PY
+          tarball_src="$(echo "$RUNNER_TEMP/tarball-extract"/afd-cpp-*)"
+          cmake -S "$tarball_src" -B "$RUNNER_TEMP/tarball-build" -DCMAKE_BUILD_TYPE=Release -DAFD_BUILD_TESTS=OFF -DAFD_BUILD_EXAMPLES=OFF -DAFD_WARNINGS_AS_ERRORS=ON -DAFD_BUILD_MCP_STDIO=ON
+          cmake --build "$RUNNER_TEMP/tarball-build" --config Release
+          cmake --install "$RUNNER_TEMP/tarball-build" --config Release --prefix "$RUNNER_TEMP/tarball-prefix"
+          cmake -S "$tarball_src/tests/consumer" -B "$RUNNER_TEMP/consumer-tarball" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/tarball-prefix"
+          cmake --build "$RUNNER_TEMP/consumer-tarball" --config Release
+          ctest --test-dir "$RUNNER_TEMP/consumer-tarball" -C Release --output-on-failure
 
   # Records per-call costs on the release preset (#340). There are no thresholds: shared runners
   # are too noisy to gate on, so the numbers are uploaded for comparison across runs.
@@ -249,7 +275,7 @@ jobs:
     needs: queue
     if: needs.queue.outputs.run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     defaults:
       run:
@@ -262,22 +288,178 @@ jobs:
 
       - uses: ./.github/actions/cpp-dependencies
 
+      - name: Restore persisted fuzz corpus
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/fuzz-corpus
+          key: cpp-fuzz-corpus-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            cpp-fuzz-corpus-${{ runner.os }}-
+
       - name: Build fuzz targets (libFuzzer, ASan, UBSan)
         env:
           CXX: clang++
         run: |
-          cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAFD_BUILD_FUZZERS=ON -DAFD_BUILD_TESTS=OFF -DAFD_WARNINGS_AS_ERRORS=ON
-          cmake --build build/fuzz
+          cmake -S . -B build/fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DAFD_BUILD_FUZZERS=ON -DAFD_BUILD_MCP_STDIO=ON -DAFD_BUILD_TESTS=OFF -DAFD_WARNINGS_AS_ERRORS=ON
+          cmake --build build/fuzz --parallel
 
-      # Each target runs for 60 s from a scratch copy of its seed corpus, so new inputs never
-      # dirty the checkout. A crash fails the job and leaves the reproducer in the log.
-      - name: Fuzz each target for 60 seconds
+      # Each target runs for 60 s from a scratch copy combining its checked-in seed corpus and the
+      # persisted corpus from previous runs, then minimizes the merged set back into the cache dir
+      # so new coverage-increasing inputs persist without unbounded growth.
+      - name: Fuzz each target for 60 seconds and minimize corpus
+        shell: bash
         run: |
-          for target in approval frontmatter journal parse_bounded pipeline schema similarity wire; do
-            corpus="$RUNNER_TEMP/corpus-$target"
-            cp -r "fuzz/corpus/$target" "$corpus"
-            "build/fuzz/fuzz/afd_fuzz_$target" -max_total_time=60 -timeout=10 -rss_limit_mb=2048 "$corpus"
+          set -euo pipefail
+          saved_root="$RUNNER_TEMP/fuzz-corpus"
+          mkdir -p "$saved_root"
+          for target in approval frontmatter journal mcp_stdio parse_bounded pipeline schema similarity wire; do
+            work="$RUNNER_TEMP/work-$target"
+            merged="$RUNNER_TEMP/merged-$target"
+            saved="$saved_root/$target"
+            rm -rf "$work" "$merged"
+            mkdir -p "$work" "$merged"
+            if [ -d "$saved" ]; then
+              cp -r "$saved/." "$work/"
+            fi
+            cp -r "fuzz/corpus/$target/." "$work/"
+            "build/fuzz/fuzz/afd_fuzz_$target" -max_total_time=60 -timeout=10 -rss_limit_mb=2048 "$work"
+            "build/fuzz/fuzz/afd_fuzz_$target" -merge=1 -timeout=10 -rss_limit_mb=2048 "$merged" "$work"
+            rm -rf "$saved"
+            mv "$merged" "$saved"
           done
+
+      - name: Upload minimized fuzz corpus
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpp-fuzz-corpus
+          path: ${{ runner.temp }}/fuzz-corpus
+          retention-days: 30
+          if-no-files-found: error
+
+  compiler-floor:
+    name: C++ (compiler floor, ${{ matrix.name }})
+    needs: queue
+    if: needs.queue.outputs.run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-12
+            pkg: g++-12
+            cxx: g++-12
+            major: '12'
+          - name: clang-16
+            pkg: clang-16
+            cxx: clang++-16
+            major: '16'
+
+    defaults:
+      run:
+        working-directory: packages/cpp
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/cpp-dependencies
+
+      - name: Install floor compiler (${{ matrix.name }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${{ matrix.pkg }}"
+          version="$("${{ matrix.cxx }}" -dumpversion)"
+          echo "Installed ${{ matrix.cxx }} version: $version"
+          case "$version" in
+            ${{ matrix.major }}|${{ matrix.major }}.*) ;;
+            *) echo "Expected major version ${{ matrix.major }}, got $version" >&2; exit 1 ;;
+          esac
+
+      - name: Configure, build and test
+        shell: bash
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cmake --preset release -DAFD_BUILD_BENCHMARKS=ON
+          cmake --build --preset release
+          ctest --preset release
+
+  coverage:
+    name: C++ (llvm-cov)
+    needs: queue
+    if: needs.queue.outputs.run == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        working-directory: packages/cpp
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/cpp-dependencies
+
+      - name: Configure and build with source-based coverage
+        shell: bash
+        env:
+          CXX: clang++
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/coverage \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DAFD_BUILD_TESTS=ON \
+            -DAFD_BUILD_MCP_STDIO=ON \
+            -DAFD_WARNINGS_AS_ERRORS=ON \
+            -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate"
+          cmake --build build/coverage --parallel
+
+      - name: Run tests and collect llvm-cov report
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang_major="$(clang++ -dumpversion | cut -d. -f1)"
+          llvm_profdata="$(command -v "llvm-profdata-${clang_major}" || command -v llvm-profdata)"
+          llvm_cov="$(command -v "llvm-cov-${clang_major}" || command -v llvm-cov)"
+          prof_dir="$RUNNER_TEMP/coverage-raw"
+          rm -rf "$prof_dir"
+          mkdir -p "$prof_dir"
+          LLVM_PROFILE_FILE="$prof_dir/afd-%p-%m.profraw" ctest --test-dir build/coverage --output-on-failure
+          "$llvm_profdata" merge -sparse "$prof_dir"/*.profraw -o "$RUNNER_TEMP/afd.profdata"
+          report="$RUNNER_TEMP/cpp-coverage.txt"
+          summary_json="$RUNNER_TEMP/cpp-coverage-summary.json"
+          "$llvm_cov" report build/coverage/tests/afd_tests \
+            -instr-profile="$RUNNER_TEMP/afd.profdata" \
+            --ignore-filename-regex='(_deps/|tests/|examples/|benchmarks/|fuzz/)' \
+            | tee "$report"
+          "$llvm_cov" export build/coverage/tests/afd_tests \
+            -instr-profile="$RUNNER_TEMP/afd.profdata" \
+            --ignore-filename-regex='(_deps/|tests/|examples/|benchmarks/|fuzz/)' \
+            --summary-only > "$summary_json"
+          {
+            echo "## C++ coverage (llvm-cov)"
+            echo
+            echo '```'
+            cat "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cpp-coverage
+          path: |
+            ${{ runner.temp }}/cpp-coverage.txt
+            ${{ runner.temp }}/cpp-coverage-summary.json
+          if-no-files-found: error
 
   emscripten:
     name: C++ (emscripten)

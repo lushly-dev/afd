@@ -1140,7 +1140,7 @@ fn ft9_units_stateless_next_claims_submit_audit_restart_rebuild_and_journal() {
         .into_iter()
         .find(|c| c.name == "mail-replyset-next")
         .unwrap();
-    assert!(!next_def.mutation, "mail-replyset-next must be a read");
+    assert!(!next_def.is_mutation(), "mail-replyset-next must be a read");
     assert_ne!(next_def.destructive, Some(true));
     assert!(next_def.approval.is_none());
 
@@ -1151,7 +1151,7 @@ fn ft9_units_stateless_next_claims_submit_audit_restart_rebuild_and_journal() {
         .find(|c| c.name == "mail-replyset-submit")
         .unwrap();
     assert!(
-        submit_def.mutation,
+        submit_def.is_mutation(),
         "mail-replyset-submit must be a mutation"
     );
     assert_ne!(submit_def.destructive, Some(true));

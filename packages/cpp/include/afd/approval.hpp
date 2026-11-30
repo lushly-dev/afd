@@ -31,6 +31,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Why a supplied approval token was not accepted. Wire values are kebab-case
 /// (`invalid-signature`, ...).
@@ -273,4 +274,5 @@ Expected<CommandMiddleware> create_approval_middleware(ApprovalMiddlewareOptions
 /// string that is not valid UTF-8, binary or discarded values, and nesting deeper than 256 levels.
 Expected<std::string> canonical_json(const Json& value);
 
+} // namespace v0_3
 } // namespace afd

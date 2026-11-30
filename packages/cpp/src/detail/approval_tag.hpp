@@ -6,7 +6,9 @@
 
 #include "detail/exceptions.hpp"
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 inline thread_local bool* approval_copy_probe = nullptr;
 
@@ -62,4 +64,6 @@ struct ApprovalMiddlewareTag {
     return detected;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

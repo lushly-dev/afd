@@ -40,7 +40,7 @@ async fn the_wrapper_runs_around_the_handler_and_the_rest_is_kept() {
     assert_eq!(definition.description, "Get an item.");
     assert_eq!(definition.category.as_deref(), Some("items"));
     assert_eq!(definition.tags, Some(vec!["a".to_owned()]));
-    assert!(definition.mutation);
+    assert_eq!(definition.mutation, Some(true));
     let registry = CommandRegistry::new();
     registry.register(definition).unwrap();
     let result = registry.execute("item-get", json!({}), None).await;

@@ -14,7 +14,7 @@
 
 #include "detail/utf8.hpp"
 
-namespace afd::mcp::surface {
+namespace afd::inline v0_3::mcp::surface {
 namespace {
 
 constexpr std::size_t max_frontmatter_bytes = std::size_t{16} << 20;
@@ -1720,4 +1720,4 @@ Expected<Json> parse_skill_frontmatter(std::string_view content) {
     return parser.parse_document();
 }
 
-} // namespace afd::mcp::surface
+} // namespace afd::inline v0_3::mcp::surface

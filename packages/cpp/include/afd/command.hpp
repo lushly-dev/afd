@@ -21,21 +21,11 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 namespace detail {
-struct JournalCallState;
-struct DirectApprovalState;
-class McpApprovalRelay;
-class UpFrontApproval;
-class ApproverCall;
-struct JournaledContextFields;
-struct ApprovalAdmission;
-struct RawOutputBudgetAsk;
-struct CallerAllow;
+struct CallState;
 struct DispatchIdAccess;
-struct IdempotencyKeyMark;
-struct IdempotencyConnection;
-struct IdempotencyNote;
 } // namespace detail
 
 /// The identity of a call's verified credentials (`spec/authorization.md`, M4/M8): `issuer`,
@@ -151,32 +141,6 @@ struct CommandContext {
     /// its name (`CommandRegistryOptions::context_fields`); the registry replaces it with the
     /// validated value before middleware runs.
     Json extra = Json::object();
-    /// Set by the command journal (journal.hpp) while it records or replays the call; leave it
-    /// unset. Nested calls that copy the context carry it on. Never recorded or hashed.
-    std::shared_ptr<detail::JournalCallState> journal;
-    /// Internal approval marker. DirectClient ignores caller-provided markers and evidence.
-    std::shared_ptr<detail::DirectApprovalState> direct_approval;
-    /// Set by the MCP server (afd::mcp_stdio) on every call it routes: with `surface` set, a
-    /// command not exposed to it is answered as an unknown one, identically (spec/error-codes.md,
-    /// D4), and the unknown-command suggestion names afd-discover.
-    bool remote = false;
-    /// The MCP server's tool strategy (`individual`, `grouped`, `lazy` or `hybrid`), which
-    /// `afd-help` reports as `toolStrategy`. Only the MCP server sets it.
-    std::optional<std::string> tool_strategy;
-    /// A hybrid MCP server's first-class tools, in list order, which `afd-help` reports as
-    /// `firstClassTools` and marks `firstClass` on each. Only the MCP server sets it.
-    std::optional<std::vector<std::string>> first_class_tools;
-    /// Internal MCP approval relay (afd::mcp_stdio). Only the MCP server sets it.
-    std::shared_ptr<detail::McpApprovalRelay> mcp_approval_relay;
-    /// Internal up-front approval of an afd-batch or afd-pipe (afd::mcp_stdio). Only the MCP
-    /// server sets it, and the approval middleware removes it before a step runs.
-    std::shared_ptr<detail::UpFrontApproval> up_front_approval;
-    /// Set by the registry once the call's declared context fields validated: which of them the
-    /// journal keeps. Leave it unset. Never recorded or hashed.
-    std::shared_ptr<const detail::JournaledContextFields> journaled_fields;
-    /// Set by the registry for each call: the command it runs and whether an approval step
-    /// admitted it. The registry replaces whatever the caller passes; leave it unset.
-    std::shared_ptr<detail::ApprovalAdmission> approval_admission;
     /// Per-call output budget ask in bytes (spec/output-budgets.md, B2). Trusted host code (an
     /// in-process caller, `DirectClient`, or `StdioServerOptions::context_hook`) sets this; it
     /// always wins over a `_meta["dev.afd/outputBudget"]` ask. Validated before middleware and
@@ -186,31 +150,12 @@ struct CommandContext {
     /// by the registry from the command's declaration and the ask before middleware and the
     /// handler run. Unset when the command declares no output budget.
     std::optional<std::uint64_t> output_budget;
-    /// Internal raw `_meta["dev.afd/outputBudget"]` value set by `afd::mcp_stdio` when trusted
-    /// code did not set `output_budget_ask`. Leave unset; validated in `CommandRegistry::execute`.
-    std::shared_ptr<const detail::RawOutputBudgetAsk> output_budget_meta_ask;
-    /// Internal server-level default timeout in milliseconds set by `afd::mcp_stdio`
-    /// (`spec/execution-controls.md`, `defaultTimeoutMs`). Used by `CommandRegistry::execute`
-    /// when `timeout_ms` is unset, and excluded from journal context digests so enabling the
-    /// server default does not change hashes. Leave unset.
-    std::optional<double> default_timeout_ms;
-    /// Internal flag set by `DirectClient` or `afd::mcp_stdio` when it has already armed the
-    /// call's deadline on `cancellation`, so `CommandRegistry::execute` does not stack a second
-    /// deadline on top. Leave unset.
-    bool deadline_armed = false;
-    /// Internal: the allow list of the `DirectClient` the call came through, so the registry's
-    /// suggestions and recoveries name only commands it admits (`spec/recovery.md`, rule 2).
-    /// `DirectClient` replaces whatever the caller passes. Leave unset.
-    std::shared_ptr<const detail::CallerAllow> caller_allow;
     /// This dispatch's own id, set by `CommandRegistry::execute` (see `DispatchId`). Read it with
     /// `context.dispatch_id.value()`; nothing else can set it.
     DispatchId dispatch_id;
     /// Verified caller credentials (spec/authorization.md, M4/M8), when a host verified them.
     /// Plain `afd::mcp_stdio` leaves this unset.
     std::optional<PrincipalCredentials> credentials;
-    /// Internal approver client call state (`afd::mcp_stdio`). Only the MCP server sets it; leave
-    /// unset.
-    std::shared_ptr<detail::ApproverCall> approver_call;
     /// The call's idempotency key (spec/idempotency.md, K1 to K6). An in-process caller, or
     /// `DirectClient::call`'s context, sets it to send one; `afd::mcp_stdio` sets it from
     /// `_meta["dev.afd/idempotencyKey"]` or a meta-tool's `meta` argument unless `context_hook`
@@ -221,20 +166,10 @@ struct CommandContext {
     /// this context does not inherit it (K6): set a key of the nested call's own to key it. Never
     /// read from a command's input.
     std::optional<std::string> idempotency_key;
-    /// Internal: whether the engine set `idempotency_key` itself (a derived or restored key) or
-    /// delivered it to a handler (K4, K6). Set by the registry, batches, pipelines and replay;
-    /// leave it unset.
-    std::shared_ptr<const detail::IdempotencyKeyMark> idempotency_key_mark;
-    /// Internal: the stdio connection the call came on. The idempotency step scopes a key to it
-    /// when the call, as middleware left it, has no identity of its own (spec/idempotency.md, S3).
-    /// Only `afd::mcp_stdio` sets it.
-    std::shared_ptr<const detail::IdempotencyConnection> idempotency_connection;
-    /// Internal: where the registry notes that the idempotency step reserved the call's key, for
-    /// the surface that owns the call's deadline (`DirectClient`, `afd::mcp_stdio`) to give its
-    /// `TIMEOUT` a recovery (R3). The registry takes it off the context, so a nested call never
-    /// notes the outer one. Leave it unset.
-    std::shared_ptr<detail::IdempotencyNote> idempotency_note;
-    // The idempotency members are last, so positional initializers written before them compile.
+    /// Internal engine call state (opaque outside the library; leave unset). Copy-on-write across
+    /// nested and batch/pipeline contexts so plain calls allocate nothing and context copies copy
+    /// one pointer.
+    std::shared_ptr<detail::CallState> call_state;
 };
 
 /// Defaults for `with_context_defaults`.
@@ -421,7 +356,10 @@ struct CommandDefinition {
     std::vector<std::string> contexts;
     /// Error codes the command can return.
     std::vector<std::string> errors;
-    bool mutation = false;
+    /// Whether this command performs side effects. Unset (`std::nullopt`) claims nothing;
+    /// `false` emits `readOnlyHint: true` on MCP tools; `true` emits `readOnlyHint: false` and
+    /// `destructiveHint` (`spec/command-metadata.md`).
+    std::optional<bool> mutation;
     /// What a repeat of a call is safe under (spec/idempotency.md, D1 to D5): `natural` when
     /// repeating a call leaves the same state as making it once (reported as the MCP annotation
     /// `idempotentHint: true`), `keyed` when a repeat that carries the same idempotency key and
@@ -473,4 +411,5 @@ struct CommandNameCheck {
 /// Checks `^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)+$`, with TypeScript's reasons.
 CommandNameCheck validate_command_name(std::string_view name);
 
+} // namespace v0_3
 } // namespace afd

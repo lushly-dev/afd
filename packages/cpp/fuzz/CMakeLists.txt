@@ -1,18 +1,20 @@
 # libFuzzer targets for code that handles untrusted input (quality review Theme 5).
 #
-# With a compiler that supports -fsanitize=fuzzer (Clang on Linux), each target is a libFuzzer
-# binary; CI runs each for a fixed time. Elsewhere (Apple Clang, GCC, MSVC) each target is built
-# with standalone_main.cpp, which replays the seed corpus, so the targets still compile and run.
-include(CheckCXXSourceCompiles)
-set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer")
-check_cxx_source_compiles(
-    "#include <cstddef>
-     #include <cstdint>
-     extern \"C\" int LLVMFuzzerTestOneInput(const std::uint8_t*, std::size_t) { return 0; }"
-    AFD_HAS_LIBFUZZER)
-unset(CMAKE_REQUIRED_FLAGS)
+# With a compiler that supports -fsanitize=fuzzer (Clang on Linux), the libraries (afd and
+# afd_mcp_stdio) are instrumented with -fsanitize=fuzzer-no-link,address,undefined in the parent
+# CMakeLists.txt and each target is linked as a libFuzzer binary; CI runs each for a fixed time.
+# Elsewhere (Apple Clang, GCC, MSVC) each target is built with standalone_main.cpp, which replays
+# the seed corpus, so the targets still compile and run.
+if(NOT DEFINED AFD_HAS_LIBFUZZER)
+    set(AFD_HAS_LIBFUZZER FALSE)
+endif()
 
-foreach(target approval frontmatter journal parse_bounded pipeline schema similarity wire)
+set(afd_fuzz_targets approval frontmatter journal parse_bounded pipeline schema similarity wire)
+if(AFD_BUILD_MCP_STDIO)
+    list(APPEND afd_fuzz_targets mcp_stdio)
+endif()
+
+foreach(target ${afd_fuzz_targets})
     set(name afd_fuzz_${target})
     set(extra_sources)
     if(target STREQUAL "frontmatter")
@@ -20,7 +22,9 @@ foreach(target approval frontmatter journal parse_bounded pipeline schema simila
     endif()
     if(AFD_HAS_LIBFUZZER)
         add_executable(${name} fuzz_${target}.cpp ${extra_sources})
-        target_compile_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined)
+        set_target_properties(${name} PROPERTIES AFD_IS_FUZZ_TARGET TRUE)
+        target_compile_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined
+                                               -fno-omit-frame-pointer)
         target_link_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined)
     else()
         add_executable(${name} fuzz_${target}.cpp ${extra_sources} standalone_main.cpp)
@@ -28,7 +32,11 @@ foreach(target approval frontmatter journal parse_bounded pipeline schema simila
     if(target STREQUAL "frontmatter")
         target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/src)
     endif()
-    target_link_libraries(${name} PRIVATE afd::afd)
+    if(target STREQUAL "mcp_stdio")
+        target_link_libraries(${name} PRIVATE afd::mcp_stdio)
+    else()
+        target_link_libraries(${name} PRIVATE afd::afd)
+    endif()
     afd_configure_target(${name})
     if(BUILD_TESTING OR AFD_BUILD_TESTS)
         # Replaying the seed corpus is a regression test either way.

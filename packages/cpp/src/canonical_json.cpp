@@ -17,6 +17,7 @@
 #include "detail/utf8.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 namespace {
 
@@ -468,4 +469,5 @@ std::uint64_t canonical_json_byte_length_as_read(const Json& value) {
 
 } // namespace detail
 
+} // namespace v0_3
 } // namespace afd

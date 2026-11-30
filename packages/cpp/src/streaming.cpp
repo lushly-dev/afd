@@ -3,6 +3,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 bool read_chunk(const Json& value, const std::string& path, ProgressChunk& out,
@@ -139,4 +140,5 @@ void to_json(Json& out, const ErrorChunk& chunk) {
     detail::put(out, "resumeFrom", chunk.resume_from);
 }
 
+} // namespace v0_3
 } // namespace afd

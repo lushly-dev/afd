@@ -10,7 +10,9 @@
 #include <string>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Appends `text` as a JSON string as `JSON.stringify` writes it. `text` must be valid UTF-8.
 void append_json_string(std::string& out, std::string_view text);
@@ -31,4 +33,6 @@ Expected<std::string> canonical_json_as_read(const Json& value);
 /// and invalid UTF-8 strings fall back to `wire::serialize` replacement spelling.
 std::uint64_t canonical_json_byte_length_as_read(const Json& value);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

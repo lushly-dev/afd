@@ -7,7 +7,11 @@
 #include <functional>
 #include <string_view>
 
-namespace afd::detail {
+#include "detail/call_state.hpp"
+
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 // Opaque outside the library: only `DirectClient` sets it, from `DirectClientOptions::allow`.
 struct CallerAllow {
@@ -16,8 +20,11 @@ struct CallerAllow {
 
 // Whether the client's allow list (if any) admits `name`.
 inline bool caller_allows(const CommandContext& context, std::string_view name) {
-    return !context.caller_allow || !context.caller_allow->allows ||
-           context.caller_allow->allows(name);
+    const CallState* state = read_call_state(context);
+    return !state || !state->caller_allow || !state->caller_allow->allows ||
+           state->caller_allow->allows(name);
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

@@ -14,7 +14,9 @@
 #include <string_view>
 #include <vector>
 
-namespace afd::mcp::surface {
+namespace afd {
+inline namespace v0_3 {
+namespace mcp::surface {
 
 /// Outcome of a resource / skill RPC handler: either a result JSON payload or a JSON-RPC error.
 struct RpcOutcome {
@@ -83,4 +85,6 @@ private:
     std::map<std::string, Json, std::less<>> directories_;
 };
 
-} // namespace afd::mcp::surface
+} // namespace mcp::surface
+} // namespace v0_3
+} // namespace afd

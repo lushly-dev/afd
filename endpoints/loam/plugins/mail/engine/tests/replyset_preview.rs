@@ -360,7 +360,7 @@ fn preview_shows_every_recipient_subject_text_and_difference_labelled_and_stable
         .into_iter()
         .find(|c| c.name == PREVIEW)
         .unwrap();
-    assert!(!definition.mutation);
+    assert!(!definition.is_mutation());
     assert_ne!(definition.destructive, Some(true));
     let budget = definition.output_budget.unwrap();
     assert_eq!(budget.default_bytes, budget.max_bytes);

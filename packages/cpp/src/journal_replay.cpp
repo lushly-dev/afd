@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "detail/approval_admission.hpp"
+#include "detail/call_state.hpp"
 #include "detail/context_fields.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/idempotency.hpp"
@@ -18,6 +19,7 @@
 #include "detail/random_unit.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 // Runs a callback when the scope ends, normally or by an exception.
@@ -135,7 +137,9 @@ bool default_filter(std::string_view name) {
 // or keeps and runs later, is not the registry's, so the command's declaration is not its to read.
 std::optional<bool> live_secret(const CommandContext& context, std::string_view name,
                                 const Next& next) {
-    const detail::ApprovalAdmission* record = context.approval_admission.get();
+    const detail::CallState* call_state = detail::read_call_state(context);
+    const detail::ApprovalAdmission* record =
+        call_state ? call_state->approval_admission.get() : nullptr;
     if (record == nullptr || !record->running.load() || !record->command ||
         record->command->name != name || !detail::is_registry_next(context, next)) {
         return std::nullopt;
@@ -534,7 +538,7 @@ ReplayEntryReport replay_entry(const CommandExecutor& execute, const JournalEntr
             }
             random->end();
         };
-        context.journal = std::move(state);
+        detail::mutate_call_state(context).journal = std::move(state);
 
         CommandResult replayed = execute(entry.command, entry.input, context);
         std::vector<ReplayDifference> differences;
@@ -609,7 +613,9 @@ CommandResult record_call(JournalSink& sink, const JournalMiddlewareOptions& opt
         context.clock ? context.clock : std::make_shared<SystemClock>();
     const std::shared_ptr<RandomSource> random =
         context.random ? context.random : std::make_shared<SystemRandom>();
-    const std::shared_ptr<detail::JournalCallState> outer = context.journal;
+    const detail::CallState* initial_call_state = detail::read_call_state(context);
+    const std::shared_ptr<detail::JournalCallState> outer =
+        initial_call_state ? initial_call_state->journal : nullptr;
     // This journal's own timing reads the clock under any outer journal's recorder.
     const std::shared_ptr<const Clock> timing =
         outer && outer->untaped && outer->recording == clock ? outer->untaped : clock;
@@ -632,12 +638,12 @@ CommandResult record_call(JournalSink& sink, const JournalMiddlewareOptions& opt
         const ScopeExit restore([&]() {
             context.clock = clock;
             context.random = random;
-            context.journal = outer;
+            detail::mutate_call_state(context).journal = outer;
             context.output_budget = output_budget;
         });
         context.clock = state->recording;
         context.random = std::move(recording_random);
-        context.journal = std::move(state);
+        detail::mutate_call_state(context).journal = std::move(state);
 #if AFD_HAS_EXCEPTIONS
         try {
             result = next();
@@ -694,9 +700,10 @@ CommandMiddleware create_journal_middleware(std::shared_ptr<JournalSink> sink,
     return [sink = std::move(sink), options = std::move(options)](
                std::string_view name, const Json& input, CommandContext& context,
                const Next& next) -> CommandResult {
-        if (context.journal && context.journal->replaying) {
+        if (const detail::CallState* call_state = detail::read_call_state(context);
+            call_state && call_state->journal && call_state->journal->replaying) {
             // The first journal middleware rewinds and spends the marker; inner ones pass through.
-            const auto state = context.journal;
+            const auto state = call_state->journal;
             if (!state->rewind) {
                 return next();
             }
@@ -741,7 +748,9 @@ ReplayReport replay_journal(const CommandRegistry& registry,
                             const ReplayJournalOptions& options) {
     const CommandExecutor execute = [&registry](std::string_view name, const Json& input,
                                                 CommandContext& context) {
-        const bool check_budget = !(context.journal && context.journal->skip_output_budget_check);
+        const detail::CallState* call_state = detail::read_call_state(context);
+        const bool check_budget =
+            !(call_state && call_state->journal && call_state->journal->skip_output_budget_check);
         return registry.execute_impl(name, input, context, check_budget);
     };
     if (options.context_fields) {
@@ -779,4 +788,5 @@ std::string_view replay_difference_kind_name(ReplayDifferenceKind kind) noexcept
     return "changed";
 }
 
+} // namespace v0_3
 } // namespace afd

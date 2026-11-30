@@ -13,6 +13,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// Normative default maximum number of commands in a single batch (spec/execution-controls.md).
 inline constexpr std::size_t default_max_batch_size = 500;
@@ -40,4 +41,5 @@ struct ExecutorOptions {
     std::size_t max_batch_parallelism = default_max_batch_parallelism;
 };
 
+} // namespace v0_3
 } // namespace afd

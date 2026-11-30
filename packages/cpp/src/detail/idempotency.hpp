@@ -30,7 +30,9 @@
 #include <string>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// What the engine did with the key on a context: set it itself (`delivered == false`), or
 /// delivered it to a handler (`delivered == true`).
@@ -166,4 +168,6 @@ std::optional<std::string> check_stdio_idempotency(const CommandRegistry& regist
 /// recovery when the registry noted that the step reserved its key.
 CommandResult timed_out(std::string_view name, double timeout_ms, const CommandContext& context);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

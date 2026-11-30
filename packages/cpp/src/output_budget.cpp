@@ -9,10 +9,12 @@
 #include <string>
 #include <utility>
 
+#include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"
 #include "detail/output_budget.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 std::optional<std::uint64_t> parse_ask(const Json& value) noexcept {
@@ -99,8 +101,10 @@ std::optional<CommandResult> apply_output_budget(const CommandDefinition& defini
             return ask_failure();
         }
         ask = requested;
-    } else if (context.output_budget_meta_ask && !context.output_budget_meta_ask->value.is_null()) {
-        const auto parsed = parse_ask(context.output_budget_meta_ask->value);
+    } else if (const CallState* call_state = read_call_state(context);
+               call_state && call_state->output_budget_meta_ask &&
+               !call_state->output_budget_meta_ask->value.is_null()) {
+        const auto parsed = parse_ask(call_state->output_budget_meta_ask->value);
         if (!parsed) {
             return ask_failure();
         }
@@ -129,7 +133,7 @@ CommandResult enforce_output_budget(const CommandDefinition& definition, std::ui
         return result;
     }
     const std::uint64_t used = measured_result_bytes(result);
-    if (used > limit && !definition.mutation) {
+    if (used > limit && definition.mutation != true) {
         return failure(over_budget_error(limit, used, definition.output_budget->max_bytes));
     }
     if (used > limit) {
@@ -221,4 +225,5 @@ void to_json(Json& out, const OutputBudget& budget) {
     out = Json{{"defaultBytes", budget.default_bytes}, {"maxBytes", budget.max_bytes}};
 }
 
+} // namespace v0_3
 } // namespace afd

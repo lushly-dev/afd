@@ -508,9 +508,9 @@
 		},
 		"mcp.tool-fields": {
 			"status": "yes",
-			"note": "annotations (`mutation: true` only), `structuredContent` on every route's result, and top-level `outputSchema` on individual and hybrid first-class tools (`advertise_output_schema=False` opts out); #465",
+			"note": "annotations (tri-state `mutation`, `readOnlyHint`, `destructiveHint`), `structuredContent` on every route's result, and top-level `outputSchema` on individual and hybrid first-class tools (`advertise_output_schema=False` opts out); #465, #1741",
 			"views": {
-				"cm-annotations": "(`mutation: true` only, with `destructive`; [#1741](https://github.com/lushly-dev/afd/issues/1741))",
+				"cm-annotations": "",
 				"cm-structured": "(every tool result of every route, meta-tools, batch and pipeline included)",
 				"pc-annotations": "(`tests/test_tool_annotations.py`)",
 				"pc-structured": "(`tests/test_structured_content.py`: SDK client, success and failure)"

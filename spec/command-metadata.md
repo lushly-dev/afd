@@ -223,15 +223,15 @@ titles in [`meta-tools.json`](./meta-tools.json), which every implementation lis
 
 ### Implementation status
 
-Python's, Rust's and C++'s `mutation` is a plain boolean with no unset state, so they report
-annotations only for `mutation: true` and never claim `readOnlyHint: true`. `destructiveHint`
-follows `destructive`, `false` when it is unset.
+All four languages model `mutation` as tri-state (`true`, `false`, unset): explicit `false` emits
+`readOnlyHint: true`, explicit `true` emits `readOnlyHint: false` and `destructiveHint` (following
+`destructive`, `false` when unset), and unset omits both.
 
 <!-- generated:capabilities:spec.command-metadata.tool-fields:start -->
 |  | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
 | Tool `title` | Yes | Yes | Yes | Yes (`title` on `CommandDefinition`; `afd::mcp_stdio` tool lists) |
-| Annotations | Yes | Yes (`mutation: true` only, with `destructive`; [#1741](https://github.com/lushly-dev/afd/issues/1741)) | Yes (`mutation: true` only, with `destructive`, from `CommandRegistry::get_tool`; [#1741](https://github.com/lushly-dev/afd/issues/1741)) | Yes (`mutation: true` only, with `destructive`; [#1741](https://github.com/lushly-dev/afd/issues/1741)) |
+| Annotations | Yes | Yes | Yes (from `CommandRegistry::get_tool`) | Yes |
 | Confirmations | Yes (`confirmations`, `confirmationKey`; client `onElicitation`, CLI prompt) | Yes (`create_server(confirmations=..., confirmation_key=...)`; individual, grouped and meta-tools) | Yes (`McpServer::with_confirmations`, `with_confirmations_key`; individual, grouped and meta-tools) | Yes (`StdioServerOptions::confirmations` on `afd::mcp_stdio`: individual, grouped, `afd-call`, `afd-batch` and `afd-pipe` in both eras) |
 | `structuredContent` | Yes | Yes (every tool result of every route, meta-tools, batch and pipeline included) | Yes (`McpServer`, every tool result of every route, meta-tools, batch and pipeline included) | Yes (`afd::mcp_stdio`, every tool result; the todo backend runs on it) |
 | Top-level `outputSchema` | Yes (`advertiseOutputSchema`) | Yes, for commands with `returns` listed as their own tool, individual or first-class under hybrid (`create_server(advertise_output_schema=False)` opts out); the envelope does not require a property that accepts `null`, because Python's wire format omits model fields set to `None` | Yes, for commands with `returns` listed as their own tool, individual or first-class under hybrid (`McpServer::with_advertise_output_schema`) | Yes, for commands with `output_schema` (`StdioServerOptions::advertise_output_schema`) |

@@ -16,6 +16,7 @@
 #include "detail/caller_allow.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 
 ContextStack::ContextStack(std::size_t max_depth) : max_depth_(max_depth < 1 ? 1 : max_depth) {}
 
@@ -269,4 +270,5 @@ std::optional<std::string> register_context_commands(CommandRegistry& registry,
     return std::nullopt;
 }
 
+} // namespace v0_3
 } // namespace afd

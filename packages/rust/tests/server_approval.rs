@@ -114,7 +114,10 @@ async fn lists_the_policy_in_tool_meta() {
         .iter()
         .find(|tool| tool["name"] == "todo-delete")
         .unwrap();
-    assert_eq!(delete["_meta"], json!({ "approval": "required" }));
+    assert_eq!(
+        delete["_meta"],
+        json!({ "approval": "required", "mutation": true })
+    );
     // Grouped: on the action entry.
     let grouped = server.tools();
     let todo = grouped.iter().find(|tool| tool["name"] == "todo").unwrap();

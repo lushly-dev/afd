@@ -14,6 +14,7 @@
 #include "detail/sha256.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 const Json* find_member(const Json& object, std::string_view key) {
@@ -484,4 +485,5 @@ Expected<std::vector<JournalEntry>> parse_journal(std::string_view text, ParseLi
     return entries;
 }
 
+} // namespace v0_3
 } // namespace afd

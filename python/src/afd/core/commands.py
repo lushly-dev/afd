@@ -423,7 +423,7 @@ class CommandDefinition:
         errors: Error codes this command may return.
         version: Command version for tracking changes.
         tags: Tags for additional categorization.
-        mutation: Whether this command performs side effects.
+        mutation: Whether this command performs side effects. ``None`` is unset.
         execution_time: Estimated execution time category.
         destructive: Whether the command's effects are hard to reverse. ``None`` is unset.
         confirm_prompt: The question a frontend asks before running the command. A server
@@ -471,7 +471,7 @@ class CommandDefinition:
     errors: list[str] | None = None
     version: str | None = None
     tags: list[str] | None = None
-    mutation: bool = False
+    mutation: bool | None = None
     execution_time: Literal["instant", "fast", "slow", "long-running"] | None = None
     examples: list[CommandExample] = field(default_factory=list)
     requires: list[str] = field(default_factory=list)

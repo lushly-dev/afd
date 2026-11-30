@@ -9,6 +9,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 void write_telemetry_stderr(std::string_view line) {
@@ -141,4 +142,5 @@ void ConsoleTelemetrySink::record(const TelemetryEvent& event) {
          detail::format_number(event.duration_ms) + "ms" + confidence_info + error_info);
 }
 
+} // namespace v0_3
 } // namespace afd

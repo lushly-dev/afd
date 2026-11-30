@@ -16,6 +16,12 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
+
+namespace detail {
+struct CallState;
+struct CallerAllow;
+} // namespace detail
 
 /// Public decision metadata; credentials stay in the private per-call exchange.
 struct DirectApprovalRequest {
@@ -97,8 +103,14 @@ private:
 
     std::shared_ptr<const CommandRegistry> registry_;
     DirectClientOptions options_;
+    std::shared_ptr<const detail::CallerAllow> caller_allow_;
+    /// Immutable template state for plain direct calls (`direct_call = true`, `caller_allow_`),
+    /// shared across calls via refcount so plain calls allocate nothing while nested registries
+    /// still recognize the call as a direct call.
+    std::shared_ptr<detail::CallState> default_call_state_;
     bool configured_clock_ = false;
     bool configured_random_ = false;
 };
 
+} // namespace v0_3
 } // namespace afd

@@ -158,7 +158,7 @@ async fn the_registry_is_assembled_in_order_with_cli_on_the_bootstrap_commands()
             !expose.palette && expose.mcp && expose.agent && expose.cli,
             "{name}"
         );
-        assert!(!command.mutation, "{name}");
+        assert!(!command.is_mutation(), "{name}");
         assert!(command.returns.is_some(), "{name} declares returns");
     }
 }

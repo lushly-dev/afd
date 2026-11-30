@@ -17,7 +17,9 @@
 #include <string_view>
 #include <vector>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// What `CommandContext::journaled_fields` points to: the names of the declared fields marked
 /// `journal`, sorted. TypeScript's `JOURNALED_CONTEXT_FIELDS` symbol on the context.
@@ -63,4 +65,6 @@ struct JournaledContextValues {
 /// Both are unset when empty. TypeScript's `journalContextFields`.
 JournaledContextValues journaled_context_values(const CommandContext& context);
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

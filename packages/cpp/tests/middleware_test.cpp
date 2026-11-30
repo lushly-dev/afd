@@ -13,6 +13,7 @@
 #include <thread>
 #endif
 
+#include "detail/call_state.hpp"
 #include "detail/exceptions.hpp"
 #include <doctest.h>
 
@@ -706,3 +707,224 @@ TEST_CASE("create_retry_middleware counts a call outside the registry as a mutat
         CHECK(attempts == (retry_mutations ? 2 : 1));
     }
 }
+
+TEST_CASE("CommandRegistry and DirectClient run more than 8 middleware in exact order (#1768)") {
+    std::vector<int> trace;
+    auto registry = std::make_shared<afd::CommandRegistry>();
+    REQUIRE_FALSE(registry
+                      ->register_command({.name = "chain-run",
+                                          .description = "Run through a deep chain",
+                                          .handler =
+                                              [&trace](const afd::Json&, afd::CommandContext&) {
+                                                  trace.push_back(0);
+                                                  return afd::success(afd::Json{{"ok", true}});
+                                              },
+                                          .expose = {.agent = true}})
+                      .has_value());
+    for (int i = 1; i <= 10; ++i) {
+        registry->use([&trace, i](std::string_view, const afd::Json&, afd::CommandContext&,
+                                  const afd::Next& next) {
+            trace.push_back(i);
+            auto result = next();
+            trace.push_back(-i);
+            return result;
+        });
+    }
+    CHECK(registry->execute("chain-run").success);
+    CHECK(trace == std::vector<int>{1,   2,  3,  4,  5,  6,  7,  8,  9,  10, 0,
+                                    -10, -9, -8, -7, -6, -5, -4, -3, -2, -1});
+
+    // DirectClient with >8 client middleware exercises its heap fallback too.
+    trace.clear();
+    auto plain_registry = std::make_shared<afd::CommandRegistry>();
+    REQUIRE_FALSE(plain_registry
+                      ->register_command({.name = "chain-run",
+                                          .description = "Run through a deep client chain",
+                                          .handler =
+                                              [&trace](const afd::Json&, afd::CommandContext&) {
+                                                  trace.push_back(0);
+                                                  return afd::success(afd::Json{{"ok", true}});
+                                              },
+                                          .expose = {.agent = true}})
+                      .has_value());
+    afd::DirectClientOptions client_options;
+    client_options.surface = afd::Interface::agent;
+    for (int i = 1; i <= 10; ++i) {
+        client_options.middleware.push_back([&trace, i](std::string_view, const afd::Json&,
+                                                        afd::CommandContext&,
+                                                        const afd::Next& next) {
+            trace.push_back(i);
+            auto result = next();
+            trace.push_back(-i);
+            return result;
+        });
+    }
+    const afd::DirectClient client(plain_registry, std::move(client_options));
+    CHECK(client.call("chain-run").success);
+    CHECK(trace == std::vector<int>{1,   2,  3,  4,  5,  6,  7,  8,  9,  10, 0,
+                                    -10, -9, -8, -7, -6, -5, -4, -3, -2, -1});
+}
+
+TEST_CASE("CommandContext::call_state isolates copy-on-write mutations across copies (#1768)") {
+    afd::CommandContext parent;
+    CHECK(afd::detail::read_call_state(parent) == nullptr);
+    afd::detail::mutate_call_state(parent).remote = true;
+    afd::detail::mutate_call_state(parent).tool_strategy = "grouped";
+
+    afd::CommandContext child = parent;
+    CHECK(parent.call_state.get() == child.call_state.get());
+
+    afd::detail::mutate_call_state(child).remote = false;
+    afd::detail::mutate_call_state(child).tool_strategy = "individual";
+
+    CHECK(parent.call_state.get() != child.call_state.get());
+    CHECK(afd::detail::read_call_state(parent)->remote == true);
+    CHECK(afd::detail::read_call_state(parent)->tool_strategy == "grouped");
+    CHECK(afd::detail::read_call_state(child)->remote == false);
+    CHECK(afd::detail::read_call_state(child)->tool_strategy == "individual");
+}
+
+TEST_CASE("CommandRegistry and DirectClient handle 7 vs 8 inline-chain boundary (#1768)") {
+    for (const int depth : {7, 8}) {
+        std::vector<int> expected;
+        for (int i = 1; i <= depth; ++i) {
+            expected.push_back(i);
+        }
+        expected.push_back(0);
+        for (int i = depth; i >= 1; --i) {
+            expected.push_back(-i);
+        }
+
+        std::vector<int> trace;
+        auto registry = std::make_shared<afd::CommandRegistry>();
+        REQUIRE_FALSE(registry
+                          ->register_command({.name = "boundary-run",
+                                              .description = "Run through boundary chain",
+                                              .handler =
+                                                  [&trace](const afd::Json&, afd::CommandContext&) {
+                                                      trace.push_back(0);
+                                                      return afd::success(afd::Json{{"ok", true}});
+                                                  },
+                                              .expose = {.agent = true}})
+                          .has_value());
+        for (int i = 1; i <= depth; ++i) {
+            registry->use([&trace, i](std::string_view, const afd::Json&, afd::CommandContext&,
+                                      const afd::Next& next) {
+                trace.push_back(i);
+                auto result = next();
+                trace.push_back(-i);
+                return result;
+            });
+        }
+        CHECK(registry->execute("boundary-run").success);
+        CHECK(trace == expected);
+
+        trace.clear();
+        auto plain = std::make_shared<afd::CommandRegistry>();
+        REQUIRE_FALSE(plain
+                          ->register_command({.name = "boundary-run",
+                                              .description = "Run through client boundary chain",
+                                              .handler =
+                                                  [&trace](const afd::Json&, afd::CommandContext&) {
+                                                      trace.push_back(0);
+                                                      return afd::success(afd::Json{{"ok", true}});
+                                                  },
+                                              .expose = {.agent = true}})
+                          .has_value());
+        afd::DirectClientOptions client_options;
+        client_options.surface = afd::Interface::agent;
+        for (int i = 1; i <= depth; ++i) {
+            client_options.middleware.push_back([&trace, i](std::string_view, const afd::Json&,
+                                                            afd::CommandContext&,
+                                                            const afd::Next& next) {
+                trace.push_back(i);
+                auto result = next();
+                trace.push_back(-i);
+                return result;
+            });
+        }
+        const afd::DirectClient client(plain, std::move(client_options));
+        CHECK(client.call("boundary-run").success);
+        CHECK(trace == expected);
+    }
+}
+
+TEST_CASE("frozen middleware snapshot does not copy middleware on use() or execute() (#1768)") {
+    struct CountingMiddleware {
+        std::shared_ptr<int> copies;
+        std::shared_ptr<int> calls;
+        CountingMiddleware(std::shared_ptr<int> c, std::shared_ptr<int> n)
+            : copies(std::move(c)), calls(std::move(n)) {}
+        CountingMiddleware(const CountingMiddleware& other)
+            : copies(other.copies), calls(other.calls) {
+            ++(*copies);
+        }
+        CountingMiddleware(CountingMiddleware&&) noexcept = default;
+        CountingMiddleware& operator=(const CountingMiddleware&) = default;
+        CountingMiddleware& operator=(CountingMiddleware&&) noexcept = default;
+
+        afd::CommandResult operator()(std::string_view, const afd::Json&, afd::CommandContext&,
+                                      const afd::Next& next) const {
+            ++(*calls);
+            return next();
+        }
+    };
+
+    auto copies = std::make_shared<int>(0);
+    auto calls = std::make_shared<int>(0);
+    afd::CommandRegistry registry;
+    REQUIRE_FALSE(registry
+                      .register_command({.name = "noop-run",
+                                         .description = "No-op command",
+                                         .handler =
+                                             [](const afd::Json&, afd::CommandContext&) {
+                                                 return afd::success(afd::Json{{"ok", true}});
+                                             }})
+                      .has_value());
+
+    registry.use(CountingMiddleware{copies, calls});
+    const int copies_after_first_use = *copies;
+
+    // Installing another middleware must not re-copy the first middleware functor.
+    registry.use([](std::string_view, const afd::Json&, afd::CommandContext&,
+                    const afd::Next& next) { return next(); });
+    CHECK(*copies == copies_after_first_use);
+
+    for (int i = 0; i < 5; ++i) {
+        CHECK(registry.execute("noop-run").success);
+    }
+    CHECK(*calls == 5);
+    CHECK(*copies == copies_after_first_use);
+}
+
+#if AFD_ENABLE_THREADS
+TEST_CASE("CommandContext::call_state CoW detaches safely across concurrent threads (#1768)") {
+    afd::CommandContext shared;
+    afd::detail::mutate_call_state(shared).remote = true;
+    afd::detail::mutate_call_state(shared).tool_strategy = "grouped";
+
+    std::vector<std::thread> workers;
+    std::atomic<int> failures{0};
+    for (int i = 0; i < 8; ++i) {
+        workers.emplace_back([shared, i, &failures]() mutable {
+            for (int iter = 0; iter < 50; ++iter) {
+                afd::CommandContext local = shared;
+                auto& state = afd::detail::mutate_call_state(local);
+                state.remote = (i % 2 == 0);
+                state.tool_strategy = "worker-" + std::to_string(i);
+                const auto* read = afd::detail::read_call_state(local);
+                if (read == nullptr || read->remote != (i % 2 == 0) ||
+                    read->tool_strategy != "worker-" + std::to_string(i)) {
+                    ++failures;
+                }
+            }
+        });
+    }
+    for (auto& t : workers) {
+        t.join();
+    }
+    CHECK(failures.load() == 0);
+    CHECK(afd::detail::read_call_state(shared)->remote == true);
+    CHECK(afd::detail::read_call_state(shared)->tool_strategy == "grouped");
+}
+#endif

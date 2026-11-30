@@ -7,8 +7,10 @@
 #define AFD_VERSION_MINOR @PROJECT_VERSION_MINOR@
 #define AFD_VERSION_PATCH @PROJECT_VERSION_PATCH@
 #define AFD_VERSION_STRING "@PROJECT_VERSION@"
+#define AFD_ABI_NAMESPACE v@PROJECT_VERSION_MAJOR@_@PROJECT_VERSION_MINOR@
 
 namespace afd {
+inline namespace v@PROJECT_VERSION_MAJOR@_@PROJECT_VERSION_MINOR@ {
 
 /// The version of the afd-cpp headers in use.
 inline constexpr std::string_view header_version = AFD_VERSION_STRING;
@@ -23,4 +25,5 @@ std::string_view library_version() noexcept;
 /// every vector file.
 inline constexpr std::string_view contract_version = "1.0-rc";
 
+} // namespace v@PROJECT_VERSION_MAJOR@_@PROJECT_VERSION_MINOR@
 } // namespace afd

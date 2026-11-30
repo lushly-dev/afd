@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// One command in a batch request.
 struct BatchCommand {
@@ -148,4 +149,5 @@ void to_json(Json& out, const BatchTiming& timing);
 void to_json(Json& out, const BatchWarning& warning);
 void to_json(Json& out, const BatchResult& result);
 
+} // namespace v0_3
 } // namespace afd

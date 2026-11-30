@@ -4,12 +4,14 @@
 #include "afd/similarity.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <mutex>
 
 #include "detail/approval_admission.hpp"
 #include "detail/approval_tag.hpp"
+#include "detail/call_state.hpp"
 #include "detail/caller_allow.hpp"
 #include "detail/context_fields.hpp"
 #include "detail/dispatch_id.hpp"
@@ -20,6 +22,7 @@
 #include "detail/output_budget.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 constexpr std::size_t max_not_found_matches = 3;
@@ -201,12 +204,16 @@ CommandRegistry::CommandRegistry(CommandRegistryOptions options) : options_(std:
     } else {
         options_error_ = fields.error();
     }
-    for (const auto& mw : options_.middleware) {
-        if (detail::is_approval_middleware(mw)) {
+    FrozenMiddleware initial;
+    initial.reserve(options_.middleware.size());
+    for (auto& mw : options_.middleware) {
+        if (!has_approval_middleware_ && detail::is_approval_middleware(mw)) {
             has_approval_middleware_ = true;
-            break;
         }
+        initial.push_back(std::make_shared<const CommandMiddleware>(std::move(mw)));
     }
+    options_.middleware.clear();
+    frozen_middleware_ = std::make_shared<const FrozenMiddleware>(std::move(initial));
 }
 
 Expected<std::shared_ptr<CommandRegistry>> CommandRegistry::create(CommandRegistryOptions options) {
@@ -343,11 +350,18 @@ std::optional<std::string> CommandRegistry::register_command(CommandDefinition c
 
 void CommandRegistry::use(CommandMiddleware middleware) {
     const bool is_approval = detail::is_approval_middleware(middleware);
+    auto entry = std::make_shared<const CommandMiddleware>(std::move(middleware));
     const std::unique_lock lock(mutex_);
+    FrozenMiddleware next_snapshot;
+    if (frozen_middleware_) {
+        next_snapshot.reserve(frozen_middleware_->size() + 1);
+        next_snapshot.assign(frozen_middleware_->begin(), frozen_middleware_->end());
+    }
+    next_snapshot.push_back(std::move(entry));
+    frozen_middleware_ = std::make_shared<const FrozenMiddleware>(std::move(next_snapshot));
     if (is_approval) {
         has_approval_middleware_ = true;
     }
-    options_.middleware.push_back(std::move(middleware));
 }
 
 void CommandRegistry::set_call_grant(CallGrant grant) {
@@ -463,9 +477,15 @@ CommandResult CommandRegistry::execute(std::string_view name, const Json& input,
 CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& input,
                                             CommandContext context,
                                             bool check_output_budget) const {
-    context = with_context_defaults(
-        std::move(context),
-        {.clock = options_.clock, .random = options_.random, .actor = options_.actor});
+    if (!context.clock) {
+        context.clock = options_.clock;
+    }
+    if (!context.random) {
+        context.random = options_.random;
+    }
+    if (!context.actor && options_.actor) {
+        context.actor = options_.actor;
+    }
     // This dispatch's own id, before any check (spec/dispatch.md, "The dispatch id"): never the
     // caller's, and never drawn from `context.random`, so a journal's tape is unchanged. A value a
     // caller put in `extra` under the reserved name is removed, so no reader takes it for the id.
@@ -480,8 +500,13 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     detail::DispatchIdAccess::set(context.dispatch_id, std::move(*dispatch_id));
     // The note this call's deadline owner reads for R3, taken off the context so a command the
     // handler runs on it never notes this call (spec/idempotency.md, R3).
-    std::shared_ptr<detail::IdempotencyNote> note = std::move(context.idempotency_note);
-    context.idempotency_note.reset();
+    std::shared_ptr<detail::IdempotencyNote> note;
+    if (const detail::CallState* call_state = detail::read_call_state(context);
+        call_state && call_state->idempotency_note) {
+        auto& mutable_state = detail::mutate_call_state(context);
+        note = std::move(mutable_state.idempotency_note);
+        mutable_state.idempotency_note.reset();
+    }
     if (!note && options_.idempotency) {
         note = std::make_shared<detail::IdempotencyNote>();
     }
@@ -503,6 +528,7 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     // context, input/context-field validation, middleware and handler, so missing, unexposed and
     // ungranted calls answer alike.
     std::shared_ptr<const RegisteredCommand> command;
+    std::shared_ptr<const FrozenMiddleware> middleware;
     if (context.surface == Interface::apps) {
         CallGrant grant;
         {
@@ -511,6 +537,7 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
                 command = it->second;
             }
             grant = options_.call_grant;
+            middleware = frozen_middleware_;
         }
         bool granted = false;
         if (command && command->definition.expose.apps && grant) {
@@ -540,6 +567,9 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
              .retryable = false}));
     }
 
+    const detail::CallState* initial_state = detail::read_call_state(context);
+    const bool remote = initial_state != nullptr && initial_state->remote;
+
     std::vector<std::string> candidates;
     std::vector<std::string> exposed_names;
     if (!command) {
@@ -547,10 +577,11 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
         if (const auto it = commands_.find(name); it != commands_.end()) {
             command = it->second;
         }
+        middleware = frozen_middleware_;
         bool hidden = command && context.surface &&
                       !is_exposed_to(command->definition.expose, *context.surface);
         // A remote caller cannot tell an unexposed command from a missing one (D4).
-        if (hidden && context.remote) {
+        if (hidden && remote) {
             command.reset();
             hidden = false;
         }
@@ -576,8 +607,8 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     if (!command) {
         return failure(create_error(
             error_codes::COMMAND_NOT_FOUND, "Command '" + truncate_name(name) + "' not found",
-            {.suggestion = not_found_suggestion(name, candidates, context.remote),
-             .recovery = call_recovery(not_found_listing(candidates, context.remote))}));
+            {.suggestion = not_found_suggestion(name, candidates, remote),
+             .recovery = call_recovery(not_found_listing(candidates, remote))}));
     }
     const auto& definition = command->definition;
     if (context.surface && !is_exposed_to(definition.expose, *context.surface)) {
@@ -643,7 +674,16 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     if (auto invalid = detail::apply_output_budget(definition, context)) {
         return std::move(*invalid);
     }
-    context.journaled_fields = journaled_fields_;
+    if (journaled_fields_) {
+        detail::mutate_call_state(context).journaled_fields = journaled_fields_;
+    } else if (const detail::CallState* call_state = detail::read_call_state(context);
+               call_state && call_state->journaled_fields) {
+        detail::mutate_call_state(context).journaled_fields.reset();
+    }
+    const detail::CallState* pre_state = detail::read_call_state(context);
+    const std::optional<double> default_timeout_ms =
+        pre_state ? pre_state->default_timeout_ms : std::nullopt;
+    const bool deadline_armed = pre_state != nullptr && pre_state->deadline_armed;
     // The call as the step compares it (S4): its declared context fields and validated input. The
     // step acts only on a call that carries a key to a `keyed` command (S2).
     std::optional<detail::PreparedIdempotencyCall> step_call;
@@ -665,7 +705,7 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
         // As the registry, DirectClient and afd::mcp_stdio arm the deadline: only a positive,
         // finite one counts, rounded up and clamped, so the lease never overflows (S7).
         const std::optional<double> effective =
-            context.timeout_ms.has_value() ? context.timeout_ms : context.default_timeout_ms;
+            context.timeout_ms.has_value() ? context.timeout_ms : default_timeout_ms;
         step_call = detail::PreparedIdempotencyCall{
             .command = definition.name,
             .key = key.key,
@@ -676,19 +716,30 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
                               : std::nullopt};
     }
     // This call's own admission record (approval_admission.hpp), replacing any the caller passed:
-    // the command it runs, for the approval middleware to decide from, not yet admitted.
-    auto admission = std::make_shared<detail::ApprovalAdmission>();
-    admission->command = std::shared_ptr<const CommandDefinition>(command, &command->definition);
-    // run_chain keeps it, so a dispatch takes only this record's admission.
-    context.approval_admission = admission;
-    // The retry middleware repeats a `keyed` command only when the call carries a key (R1).
-    admission->carries_key = key.kind == detail::CallIdempotencyKey::Kind::key;
-    // The record names a running call only until this call returns (the journal reads it).
-    admission->running.store(true);
+    // the command it runs, for the approval middleware to decide from, not yet admitted. When no
+    // middleware is installed, only clear any inherited record and skip allocating a fresh one.
+    std::shared_ptr<detail::ApprovalAdmission> admission;
+    if (middleware && !middleware->empty()) {
+        admission = std::make_shared<detail::ApprovalAdmission>();
+        admission->command =
+            std::shared_ptr<const CommandDefinition>(command, &command->definition);
+        // run_chain keeps it, so a dispatch takes only this record's admission.
+        detail::mutate_call_state(context).approval_admission = admission;
+        // The retry middleware repeats a `keyed` command only when the call carries a key (R1).
+        admission->carries_key = key.kind == detail::CallIdempotencyKey::Kind::key;
+        // The record names a running call only until this call returns (the journal reads it).
+        admission->running.store(true);
+    } else if (pre_state && pre_state->approval_admission) {
+        detail::mutate_call_state(context).approval_admission.reset();
+    }
     struct EndAdmission {
-        detail::ApprovalAdmission& record;
-        ~EndAdmission() { record.running.store(false); }
-    } const end_admission{*admission};
+        detail::ApprovalAdmission* record;
+        ~EndAdmission() {
+            if (record != nullptr) {
+                record->running.store(false);
+            }
+        }
+    } const end_admission{admission.get()};
 
     // 4.5. Pre-dispatch cancellation check (after validation, before middleware; #1766).
     if (context.cancellation.is_cancelled()) {
@@ -701,9 +752,8 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     // handler mutations of `context.timeout_ms` cannot invalidate or skew the TIMEOUT result.
     // Skip arming a second deadline when `DirectClient` or `afd::mcp_stdio` already armed one.
     const std::optional<double> requested_timeout =
-        context.deadline_armed
-            ? std::nullopt
-            : (context.timeout_ms.has_value() ? context.timeout_ms : context.default_timeout_ms);
+        deadline_armed ? std::nullopt
+                       : (context.timeout_ms.has_value() ? context.timeout_ms : default_timeout_ms);
     const std::optional<double> timeout =
         requested_timeout && std::isfinite(*requested_timeout) && *requested_timeout > 0
             ? std::optional<double>(
@@ -720,12 +770,14 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
     }
 
     // 5-6. Middleware and handler.
+    static const FrozenMiddleware empty_middleware;
+    const FrozenMiddleware& active_middleware = middleware ? *middleware : empty_middleware;
     CommandResult result;
     bool threw = false;
 #if AFD_HAS_EXCEPTIONS
     try {
-        result = run_chain(*command, *validated, context, *admission, check_output_budget,
-                           step_call ? &*step_call : nullptr, note.get());
+        result = run_chain(*command, *validated, context, active_middleware, admission.get(),
+                           check_output_budget, step_call ? &*step_call : nullptr, note.get());
     } catch (const std::exception& error) {
         threw = true;
         report_error(error.what());
@@ -736,17 +788,19 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
         result = execution_failure("unknown exception", options_.dev_mode);
     }
 #else
-    result = run_chain(*command, *validated, context, *admission, check_output_budget,
-                       step_call ? &*step_call : nullptr, note.get());
+    result = run_chain(*command, *validated, context, active_middleware, admission.get(),
+                       check_output_budget, step_call ? &*step_call : nullptr, note.get());
 #endif
     // An approval hook's refusal on the last pass through the approval step (approval.cpp) fails
     // the call as a thrown middleware error does: to `on_error`, as COMMAND_EXECUTION_ERROR, and
     // not to `on_command`, whatever a middleware outside it made of the failure, since the handler
     // never ran on that pass. One that reached the catch above was reported there already.
-    if (auto refusal = detail::take_hook_refusal(*admission); refusal && !threw) {
-        threw = true;
-        report_error(*refusal);
-        result = execution_failure(*refusal, options_.dev_mode);
+    if (admission) {
+        if (auto refusal = detail::take_hook_refusal(*admission); refusal && !threw) {
+            threw = true;
+            report_error(*refusal);
+            result = execution_failure(*refusal, options_.dev_mode);
+        }
     }
 
     // Only this call's own deadline is a TIMEOUT; a cancelled caller keeps the handler's result.
@@ -779,7 +833,8 @@ CommandResult CommandRegistry::execute_impl(std::string_view name, const Json& i
 namespace detail {
 
 bool is_registry_next(const CommandContext& context, const Next& next) {
-    ApprovalAdmission* record = context.approval_admission.get();
+    const CallState* call_state = read_call_state(context);
+    ApprovalAdmission* record = call_state ? call_state->approval_admission.get() : nullptr;
     if (!record) {
         return false;
     }
@@ -796,12 +851,13 @@ bool is_registry_next(const CommandContext& context, const Next& next) {
 
 std::optional<RepeatDeclaration> live_repeat_declaration(const CommandContext& context,
                                                          std::string_view name, const Next& next) {
-    const ApprovalAdmission* record = context.approval_admission.get();
+    const CallState* call_state = read_call_state(context);
+    const ApprovalAdmission* record = call_state ? call_state->approval_admission.get() : nullptr;
     if (record == nullptr || !record->running.load() || !record->command ||
         record->command->name != name || !is_registry_next(context, next)) {
         return std::nullopt;
     }
-    return RepeatDeclaration{.mutation = static_cast<bool>(record->command->mutation),
+    return RepeatDeclaration{.mutation = record->command->mutation.value_or(false),
                              .idempotency = record->command->idempotency,
                              .carries_key = record->carries_key};
 }
@@ -810,9 +866,12 @@ InheritRegistryNext::InheritRegistryNext(CommandContext& context, const Next& ou
                                          const Next& inner)
     : inner_(&inner) {
     if (is_registry_next(context, outer)) {
-        record_ = context.approval_admission;
-        const std::lock_guard lock(record_->mutex);
-        record_->inherited.push_back(inner_);
+        const CallState* call_state = read_call_state(context);
+        record_ = call_state ? call_state->approval_admission : nullptr;
+        if (record_) {
+            const std::lock_guard lock(record_->mutex);
+            record_->inherited.push_back(inner_);
+        }
     }
 }
 
@@ -832,15 +891,11 @@ InheritRegistryNext::~InheritRegistryNext() {
 
 CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const Json& input,
                                          CommandContext& context,
-                                         detail::ApprovalAdmission& admission,
+                                         const FrozenMiddleware& middleware,
+                                         detail::ApprovalAdmission* admission,
                                          bool check_output_budget,
                                          const detail::PreparedIdempotencyCall* step_call,
                                          detail::IdempotencyNote* note) const {
-    std::vector<CommandMiddleware> middleware;
-    {
-        const std::shared_lock lock(mutex_);
-        middleware = options_.middleware;
-    }
     const auto& definition = command.definition;
     // Capture the B3 effective budget once before entering the chain so neither middleware nor a
     // handler mutating `context.output_budget` can bypass B5 on retry or raise the limit.
@@ -858,7 +913,7 @@ CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const
     }
 
     // The innermost step: run the handler, check its output budget (B5-B6) and stamp its result.
-    const Next run_handler = [&]() -> CommandResult {
+    auto invoke_handler = [&]() -> CommandResult {
         // A declared approval policy holds without the approval middleware: a command whose
         // policy is neither unset nor not_required, or that an approval step marked as gated by
         // its `commands` list, runs only when every approval step that admitted this dispatch
@@ -866,11 +921,16 @@ CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const
         // here. The admissions are taken from the record `execute` made for this call, so a
         // second dispatch (a retry inside the chain) needs a second one, and a record a middleware
         // put on the context from another call is not honoured.
-        if (detail::needs_admission(admission)) {
-            const auto check = detail::take_admission(admission, context, definition.name, input);
-            if (check != detail::AdmissionCheck::admitted) {
-                return approval_unavailable(definition.name, check);
+        if (admission != nullptr) {
+            if (detail::needs_admission(*admission)) {
+                const auto check =
+                    detail::take_admission(*admission, context, definition.name, input);
+                if (check != detail::AdmissionCheck::admitted) {
+                    return approval_unavailable(definition.name, check);
+                }
             }
+        } else if (detail::gates(definition.approval)) {
+            return approval_unavailable(definition.name, detail::AdmissionCheck::missing);
         }
         // Check cancellation again immediately before the handler starts (e.g. after a middleware
         // or approval wait), so a cancelled or already-timed-out call never runs its handler.
@@ -932,36 +992,71 @@ CommandResult CommandRegistry::run_chain(const RegisteredCommand& command, const
         return result;
     };
 
-    // Build the chain from the inside out, so middleware[0] is outermost.
-    std::vector<Next> chain(middleware.size() + 1);
-    chain[middleware.size()] = run_handler;
-    for (std::size_t i = middleware.size(); i-- > 0;) {
-        const Next& inner = chain[i + 1];
-        const CommandMiddleware& step = middleware[i];
-        chain[i] = [&step, &inner, &definition, &input, &context]() {
-            return step(definition.name, input, context, inner);
-        };
+    if (middleware.empty()) {
+        return invoke_handler();
     }
+
+    // Stack-allocated chain frame with a 16-byte SBO callable and inline storage for up to 7
+    // middleware, avoiding per-call heap allocations for the chain and its closures.
+    struct ChainFrame {
+        const FrozenMiddleware& middleware;
+        const CommandDefinition& definition;
+        const Json& input;
+        CommandContext& context;
+        const Next* slots = nullptr;
+        decltype(invoke_handler)& run_handler;
+    };
+    struct StepLink {
+        const ChainFrame* frame;
+        std::size_t index;
+        CommandResult operator()() const {
+            if (index == frame->middleware.size()) {
+                return frame->run_handler();
+            }
+            return (*frame->middleware[index])(frame->definition.name, frame->input, frame->context,
+                                               frame->slots[index + 1]);
+        }
+    };
+
+    constexpr std::size_t inline_capacity = 8;
+    std::array<Next, inline_capacity> inline_chain;
+    std::vector<Next> heap_chain;
+    const std::size_t slot_count = middleware.size() + 1;
+    Next* slots = inline_chain.data();
+    if (slot_count > inline_capacity) {
+        heap_chain.resize(slot_count);
+        slots = heap_chain.data();
+    }
+    const ChainFrame frame{middleware, definition, input, context, slots, invoke_handler};
+    for (std::size_t i = 0; i < slot_count; ++i) {
+        slots[i] = StepLink{&frame, i};
+    }
+
     // The continuations this chain hands its middleware, by address, so the journal reads the
     // declaration only for a recorder the registry invoked (journal_replay.cpp, `live_secret`).
     // Cleared by a destructor as the chain ends, so it holds without exceptions too.
     struct ChainExtent {
-        detail::ApprovalAdmission& record;
-        ChainExtent(detail::ApprovalAdmission& admitted, const std::vector<Next>& built)
+        detail::ApprovalAdmission* record;
+        ChainExtent(detail::ApprovalAdmission* admitted, const Next* begin, std::size_t size)
             : record(admitted) {
-            const std::lock_guard lock(record.mutex);
-            record.chain_begin = built.data();
-            record.chain_end = built.data() + built.size();
+            if (record != nullptr) {
+                const std::lock_guard lock(record->mutex);
+                record->chain_begin = begin;
+                record->chain_end = begin + size;
+            }
         }
         ChainExtent(const ChainExtent&) = delete;
         ChainExtent& operator=(const ChainExtent&) = delete;
         ~ChainExtent() {
-            const std::lock_guard lock(record.mutex);
-            record.chain_begin = nullptr;
-            record.chain_end = nullptr;
+            if (record != nullptr) {
+                const std::lock_guard lock(record->mutex);
+                record->chain_begin = nullptr;
+                record->chain_end = nullptr;
+            }
         }
-    } const extent{admission, chain};
-    return chain.front()();
+    } const extent{admission, slots, slot_count};
+    return slots[0]();
 }
 
+} // namespace v0_3
 } // namespace afd

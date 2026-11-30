@@ -8,7 +8,9 @@
 #include <string>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Standard RFC 4648 base64 encoding with `=` padding.
 inline std::string base64_encode(std::string_view bytes) {
@@ -100,4 +102,6 @@ inline std::optional<std::string> base64_decode(std::string_view text) {
     return out;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

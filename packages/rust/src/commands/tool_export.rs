@@ -35,19 +35,25 @@ pub struct McpInputSchema {
 
 /// MCP tool annotations for a command (`spec/command-metadata.md`, "Annotations").
 ///
-/// Only what the command declares is reported. `mutation` has no unset state here, so a
-/// mutation gives `readOnlyHint: false` and `destructiveHint` from `destructive` (`false` when
-/// unset), and anything else gives neither. `idempotency: natural` adds `idempotentHint: true`
-/// (`spec/idempotency.md`, D2); no other value, and no default, reports it. A command with none
-/// of them gives `None`.
+/// Only what the command declares is reported: `mutation: Some(false)` gives
+/// `readOnlyHint: true`; `mutation: Some(true)` gives `readOnlyHint: false` and `destructiveHint`
+/// from `destructive` (`false` when unset); an unset `mutation` (`None`) gives neither.
+/// `idempotency: natural` adds `idempotentHint: true` (`spec/idempotency.md`, D2); no other value,
+/// and no default, reports it. A command with none of them gives `None`.
 pub fn command_tool_annotations(command: &CommandDefinition) -> Option<serde_json::Value> {
     let mut annotations = serde_json::Map::new();
-    if command.mutation {
-        annotations.insert("readOnlyHint".into(), serde_json::json!(false));
-        annotations.insert(
-            "destructiveHint".into(),
-            serde_json::json!(command.destructive.unwrap_or(false)),
-        );
+    match command.mutation {
+        Some(false) => {
+            annotations.insert("readOnlyHint".into(), serde_json::json!(true));
+        }
+        Some(true) => {
+            annotations.insert("readOnlyHint".into(), serde_json::json!(false));
+            annotations.insert(
+                "destructiveHint".into(),
+                serde_json::json!(command.destructive.unwrap_or(false)),
+            );
+        }
+        None => {}
     }
     if command.idempotency == Some(crate::IdempotencySupport::Natural) {
         annotations.insert("idempotentHint".into(), serde_json::json!(true));

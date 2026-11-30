@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "detail/approval_admission.hpp"
+#include "detail/call_state.hpp"
 #include <doctest.h>
 
 // Named, so a unity build does not merge these helpers with approval_test.cpp's.
@@ -160,8 +161,9 @@ TEST_CASE("a gated command without the approval middleware is refused before its
         auto registry = registry_of({commands.remove()});
         afd::CommandContext context = as_agent();
         const Json input{{"id", 1}};
-        context.approval_admission = std::make_shared<afd::detail::ApprovalAdmission>();
-        context.approval_admission->admitted.push_back(
+        auto& forged = afd::detail::mutate_call_state(context).approval_admission;
+        forged = std::make_shared<afd::detail::ApprovalAdmission>();
+        forged->admitted.push_back(
             afd::detail::AdmittedCall{.name = "todo-delete", .canonical = R"({"id":1})"});
         check_unavailable(registry->execute("todo-delete", input, context), "todo-delete",
                           "no-approval-step");
@@ -398,10 +400,11 @@ TEST_CASE("an admission belongs to the record the registry made for that dispatc
                                                  afd::CommandContext& context,
                                                  const afd::Next& next) {
         if (!saved) {
-            saved = context.approval_admission;
+            const auto* state = afd::detail::read_call_state(context);
+            saved = state ? state->approval_admission : nullptr;
             return afd::error("STOPPED", "kept the admission");
         }
-        context.approval_admission = saved;
+        afd::detail::mutate_call_state(context).approval_admission = saved;
         return next();
     };
     auto registry = registry_of({remove}, {approval_middleware(), swap});

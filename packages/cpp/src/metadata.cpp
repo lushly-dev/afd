@@ -7,6 +7,7 @@
 #include "detail/json_io.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 constexpr std::array<std::pair<PlanStepStatus, std::string_view>, 5> plan_step_statuses{{
@@ -216,4 +217,5 @@ void to_json(Json& out, const Warning& warning) {
     detail::put(out, "details", warning.details);
 }
 
+} // namespace v0_3
 } // namespace afd

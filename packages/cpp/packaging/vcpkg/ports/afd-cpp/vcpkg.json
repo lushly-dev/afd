@@ -1,0 +1,27 @@
+{
+	"name": "afd-cpp",
+	"version-semver": "0.3.0",
+	"description": "Agent-First Development (AFD) C++20 command registry, wire contract, DirectClient and optional MCP stdio server",
+	"homepage": "https://github.com/lushly-dev/afd",
+	"license": "MIT",
+	"supports": "!uwp",
+	"dependencies": [
+		"nlohmann-json",
+		{
+			"name": "vcpkg-cmake",
+			"host": true
+		},
+		{
+			"name": "vcpkg-cmake-config",
+			"host": true
+		}
+	],
+	"features": {
+		"mcp-stdio": {
+			"description": "Build the opt-in afd::mcp_stdio MCP server target over stdio"
+		},
+		"no-exceptions": {
+			"description": "Build with C++ exceptions disabled and propagate JSON_NOEXCEPTION on the target interface"
+		}
+	}
+}

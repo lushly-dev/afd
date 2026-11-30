@@ -101,14 +101,14 @@ pub(super) fn install_journal(
                             .is_some_and(|entry| entry.require_human || entry.person.is_some())
                         || preview_commands.contains(command.name.as_str());
                     let has_embedder_policy = journal.is_some_and(|j| j.has_policy(&command.name));
-                    command.mutation || gated || has_embedder_policy
+                    command.is_mutation() || gated || has_embedder_policy
                 })
                 .map(|command| command.name.clone())
                 .collect(),
         ),
         crate::workspace::JournalReads::Digest => {
             for command in &commands {
-                if !command.mutation && !digests.contains_key(&command.name) {
+                if !command.is_mutation() && !digests.contains_key(&command.name) {
                     digests.insert(command.name.clone(), Vec::new());
                 }
             }

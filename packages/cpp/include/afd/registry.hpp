@@ -29,10 +29,14 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 struct JournalEntry;
 struct ReplayJournalOptions;
 namespace detail {
+struct ApprovalAdmission;
+struct IdempotencyNote;
+struct JournaledContextFields;
 struct PreparedIdempotencyCall;
 } // namespace detail
 struct ReplayReport;
@@ -55,7 +59,9 @@ inline constexpr const auto& reserved_command_names = afd_meta_tool_names;
                                                bool remote = false);
 
 struct CommandRegistryOptions {
-    /// Run around every execution, first entry outermost.
+    /// Run around every execution, first entry outermost. Installed middleware is stored in a
+    /// shared immutable snapshot and invoked concurrently across calls (without copying per call);
+    /// stateful middleware must be thread-safe when calls overlap.
     std::vector<CommandMiddleware> middleware;
     /// Include exception messages in COMMAND_EXECUTION_ERROR results.
     bool dev_mode = false;
@@ -246,12 +252,12 @@ private:
     [[nodiscard]] CommandResult execute_impl(std::string_view name, const Json& input,
                                              CommandContext context,
                                              bool check_output_budget) const;
-    [[nodiscard]] CommandResult run_chain(const RegisteredCommand& command, const Json& input,
-                                          CommandContext& context,
-                                          detail::ApprovalAdmission& admission,
-                                          bool check_output_budget,
-                                          const detail::PreparedIdempotencyCall* step_call,
-                                          detail::IdempotencyNote* note) const;
+    using FrozenMiddleware = std::vector<std::shared_ptr<const CommandMiddleware>>;
+    [[nodiscard]] CommandResult
+    run_chain(const RegisteredCommand& command, const Json& input, CommandContext& context,
+              const FrozenMiddleware& middleware, detail::ApprovalAdmission* admission,
+              bool check_output_budget, const detail::PreparedIdempotencyCall* step_call,
+              detail::IdempotencyNote* note) const;
     void report_error(std::string_view message) const;
 
     CommandRegistryOptions options_;
@@ -264,7 +270,11 @@ private:
     mutable std::shared_mutex mutex_;
     std::map<std::string, std::shared_ptr<const RegisteredCommand>, std::less<>> commands_;
     std::vector<std::shared_ptr<const RegisteredCommand>> order_;
+    /// Immutable snapshot of installed middleware, rebuilt only in the constructor and `use()`.
+    /// Each entry is heap-owned so rebuilding copies pointers rather than `CommandMiddleware`.
+    std::shared_ptr<const FrozenMiddleware> frozen_middleware_;
     bool has_approval_middleware_ = false;
 };
 
+} // namespace v0_3
 } // namespace afd

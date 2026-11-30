@@ -7,6 +7,7 @@
 #include "detail/utf8.hpp"
 
 namespace afd {
+inline namespace v0_3 {
 namespace {
 
 using detail::decode_utf8;
@@ -133,4 +134,5 @@ std::string truncate_name(std::string_view name, std::size_t max_length) {
     return std::string(name.substr(0, end)) + "…";
 }
 
+} // namespace v0_3
 } // namespace afd

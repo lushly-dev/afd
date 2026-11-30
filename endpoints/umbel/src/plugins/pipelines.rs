@@ -455,9 +455,7 @@ pub(crate) fn definition(
     if plan.destructive {
         definition = definition.with_destructive(true);
     }
-    if decl.effects.iter().any(|effect| effect.mutation()) {
-        definition = definition.as_mutation();
-    }
+    definition = definition.with_mutation(decl.effects.iter().any(|effect| effect.mutation()));
     // Admitted at seal only when every step may be a task (section 2.3).
     definition.with_task(decl.task.support())
 }

@@ -6,7 +6,9 @@
 #include <optional>
 #include <string_view>
 
-namespace afd::detail {
+namespace afd {
+inline namespace v0_3 {
+namespace detail {
 
 /// Howard Hinnant's days_from_civil: a proleptic Gregorian date to days since 1970-01-01.
 [[nodiscard]] inline std::int64_t days_from_civil(std::int64_t year, unsigned month,
@@ -102,4 +104,6 @@ namespace afd::detail {
            static_cast<std::int64_t>(second) * 1000 + millisecond;
 }
 
-} // namespace afd::detail
+} // namespace detail
+} // namespace v0_3
+} // namespace afd

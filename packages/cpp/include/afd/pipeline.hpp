@@ -16,6 +16,7 @@
 #include <vector>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// One successful step's confidence.
 struct StepConfidence {
@@ -253,4 +254,5 @@ void to_json(Json& out, const StepMetadata& metadata);
 void to_json(Json& out, const StepResult& step);
 void to_json(Json& out, const PipelineResult& result);
 
+} // namespace v0_3
 } // namespace afd

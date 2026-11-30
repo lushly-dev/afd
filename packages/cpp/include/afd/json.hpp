@@ -11,6 +11,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// JSON value. The sorted-key `nlohmann::json`, not `ordered_json`: `==` must ignore object key
 /// order (pipeline `$eq`, wire-fixture comparison), and `ordered_json` compares in order. `==` is
@@ -55,4 +56,5 @@ std::string iso8601_utc(std::int64_t ms);
 std::string serialize(const Json& value);
 
 } // namespace wire
+} // namespace v0_3
 } // namespace afd

@@ -415,8 +415,9 @@ fn context_commands_are_bootstrap_commands_exposed_to_mcp() {
         assert!(command.expose.mcp);
         assert_eq!(command.category.as_deref(), Some("bootstrap"));
     }
-    assert!(!commands[0].mutation);
-    assert!(commands[1].mutation && commands[2].mutation);
+    assert_eq!(commands[0].mutation, Some(false));
+    assert_eq!(commands[1].mutation, Some(true));
+    assert_eq!(commands[2].mutation, Some(true));
 }
 
 /// `names` as one of the server's per-caller filters.

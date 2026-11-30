@@ -14,6 +14,7 @@
 #include <string_view>
 
 namespace afd {
+inline namespace v0_3 {
 
 /// The `_meta` key of an output budget. It carries three shapes in three places: the declaration
 /// on a tool's `_meta` (`{ defaultBytes, maxBytes }`), the ask on a call's `_meta`
@@ -49,4 +50,5 @@ struct OutputBudget {
 
 void to_json(Json& out, const OutputBudget& budget);
 
+} // namespace v0_3
 } // namespace afd
