@@ -408,6 +408,7 @@ def scenario_03() -> dict:
 
 
 def build(scenario: str) -> dict:
+    import world_compare
     import world_findings
     import world_pairs
 
@@ -415,6 +416,8 @@ def build(scenario: str) -> dict:
         return world_findings.WORLDS[scenario[:3]]()
     if scenario[:3] in world_pairs.WORLDS:
         return world_pairs.WORLDS[scenario[:3]]()
+    if scenario[:3] in world_compare.WORLDS:
+        return world_compare.WORLDS[scenario[:3]]()
     if scenario.startswith("01-"):
         return scenario_01()
     if scenario.startswith("02-"):

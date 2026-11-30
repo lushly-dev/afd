@@ -406,9 +406,11 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
 
 ## Phase 5. Two periods and the models
 
-- Second-window comparison (`compare_ending_days_ago`), work mix, authoring-session attribution
-  from skill-usage, and `catches_per_100_changes`, with scenario 09 (#3493): not started; follows
-  #3489.
+- Second-window comparison (`compare_ending_days_ago`), work mix (`compare.mix`: `changes`,
+  `by_type`, `by_unit`), authoring-session attribution from skill-usage (`coverage.attributed_share`
+  and `coverage.models`, single-session authoring rule with `mixed`/`unknown` kept apart), and
+  per-check `changes` and `catches_per_100_changes` (fold-invariant), with scenario 09 (#3493):
+  implemented on `lush/gate-outcome-compare-periods-3493` (in review).
 
 ## Phase 6. Every added test
 

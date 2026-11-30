@@ -90,6 +90,25 @@ def prepare(run_dir: Path, scenario: str) -> None:
             folder.mkdir(parents=True)
             text = "".join(json.dumps(line) + "\n" for line in lines)
             (folder / file).write_text(text, encoding="utf-8")
+    skill_usage = built.get("skill_usage")
+    if isinstance(skill_usage, dict):
+        su_dir = run_dir / "skill-usage"
+        su_dir.mkdir(parents=True, exist_ok=True)
+        if "sessions" in skill_usage:
+            (su_dir / "sessions.json").write_text(
+                json.dumps(skill_usage["sessions"], indent=1, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+        if "events" in skill_usage:
+            events_text = "".join(
+                json.dumps(ev, sort_keys=True) + "\n" for ev in skill_usage["events"]
+            )
+            (su_dir / "events.jsonl").write_text(events_text, encoding="utf-8")
+        if "state" in skill_usage:
+            (su_dir / "state.json").write_text(
+                json.dumps(skill_usage["state"], indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
 
 
 class Recorded:

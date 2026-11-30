@@ -334,8 +334,17 @@ def save_sessions(directory: Path, sessions: dict[str, dict]) -> None:
 
 # What another machine needs of a machine's state: never its folders
 SHARED_STATE = ("version", "collected_at", "recognizer", "record_id")
-# What a session's entry holds, and so all of one that is shared
+# A session's scalar text fields that are shared; pull_requests and validated models are shared too
 SESSION_TEXT = ("root", "parent", "agent", "harness", "project", "created_at", "updated_at")
+# Model names kept in records and shared across machines: identifier tokens only, never paths/prose
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:[\]-]{0,63}")
+
+
+def valid_model(value: object) -> str | None:
+    """Return `value` when it is a valid model identifier, else None."""
+    if isinstance(value, str) and MODEL_NAME.fullmatch(value) is not None:
+        return value
+    return None
 
 
 class SharedUnavailable(OSError):
@@ -379,9 +388,17 @@ def _shared_link(link: object) -> dict | str | None:
 def _shared_session(entry: dict, machine: str) -> dict:
     """A session's entry as it is shared: the fields this module writes, and nothing a hand
     or another program may have added to the file."""
-    found = {
+    found: dict = {
         key: entry.get(key) if isinstance(entry.get(key), str) else None for key in SESSION_TEXT
     }
+    raw_models = entry.get("models")
+    if isinstance(raw_models, list):
+        cleaned = sorted({m for item in raw_models if (m := valid_model(item)) is not None})
+        if cleaned:
+            found["models"] = cleaned
+    legacy_model = valid_model(entry.get("model"))
+    if legacy_model is not None:
+        found["model"] = legacy_model
     links = entry.get("pull_requests")
     shared = [_shared_link(link) for link in links] if isinstance(links, list) else []
     return {**found, "machine": machine, "pull_requests": [link for link in shared if link]}
@@ -711,6 +728,16 @@ def _merged(one: dict, other: dict) -> dict:
         key=lambda entry: (str(entry.get("updated_at") or ""), json.dumps(entry, sort_keys=True)),
     )
     merged = {**first, **{key: value for key, value in second.items() if value is not None}}
+    combined_models: set[str] = set()
+    for entry in (first, second):
+        raw_models = entry.get("models")
+        if isinstance(raw_models, list):
+            combined_models.update(m for item in raw_models if (m := valid_model(item)) is not None)
+        legacy = valid_model(entry.get("model"))
+        if legacy is not None:
+            combined_models.add(legacy)
+    if combined_models and ("models" in first or "models" in second or len(combined_models) > 1):
+        merged["models"] = sorted(combined_models)
     links: dict[str, object] = {}
     for entry in (first, second):
         found = entry.get("pull_requests")

@@ -56,6 +56,7 @@ from botcore.commands.skill_usage.store import (
     state_dir,
     t3_store_path,
     unreadable_lines,
+    valid_model,
 )
 
 STATE_VERSION = 1
@@ -1206,7 +1207,7 @@ def _collect(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one collection, start t
     for thread in claude.t3_sessions - given:
         sessions.pop(thread, None)
     for session in [*found.sessions, *claude.sessions]:
-        sessions[session.id] = {
+        session_entry: dict = {
             "root": session.root,
             "parent": session.parent,
             "agent": session.agent,
@@ -1220,6 +1221,12 @@ def _collect(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one collection, start t
             ],
             "machine": machine,
         }
+        cleaned_models = sorted(
+            {m for raw in session.models if (m := valid_model(raw)) is not None}
+        )
+        if cleaned_models:
+            session_entry["models"] = cleaned_models
+        sessions[session.id] = session_entry
     save_sessions(directory, sessions)
 
     if transcripts is not None:
