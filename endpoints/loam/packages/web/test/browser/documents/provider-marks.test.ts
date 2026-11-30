@@ -109,7 +109,7 @@ async function signOut(page: Page): Promise<void> {
 	await settle(page);
 }
 
-type HeldSaves = Window & { released?: Array<() => void> };
+type HeldSaves = Window & { released?: Array<() => void>; refused?: string };
 
 /** Hold every later save of `tab`'s frame, autosave's too, until {@link releaseSaves} lets them write. */
 async function holdSaves(page: Page, tab: string): Promise<void> {
@@ -146,6 +146,16 @@ const tabsOf = async (page: Page) =>
 			data?: { groups: Array<{ tabs: Array<{ id: string; document: string; dirty: boolean }> }> };
 		}
 	).data?.groups.flatMap((group) => group.tabs) ?? [];
+
+/** How many `danger` "not saved" toasts the page raised since journal entry `from` (#3280). */
+const notSavedToasts = async (page: Page, from: number) =>
+	(await journal(page))
+		.slice(from)
+		.filter(
+			(entry) =>
+				entry.command === 'toast-show' &&
+				String((entry.input as { message?: string }).message).includes('was not saved')
+		).length;
 
 /** The sandbox's inner frame of the sheet view editor that shows `title`. */
 async function sheetFrame(page: Page, title: string): Promise<Frame> {
@@ -341,7 +351,13 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 				if (!first) return real();
 				first = false;
 				return new Promise<void>((resolve, reject) =>
-					held.released?.push(() => void real().then(resolve, reject))
+					held.released?.push(
+						() =>
+							void real().then(resolve, (cause: { code?: string }) => {
+								held.refused = cause?.code;
+								reject(cause);
+							})
+					)
 				);
 			};
 		}, bea?.id as string);
@@ -365,10 +381,14 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 					(entry.input as { text?: string }).text,
 				]);
 		expect(await saves()).toEqual([]);
+		// Refused as SESSION_CHANGED, Bea's draft raises no "not saved" toast to Olu (#3280).
+		expect(await page.evaluate(() => (window as HeldSaves).refused)).toBe('SESSION_CHANGED');
+		expect(await notSavedToasts(page, from)).toBe(0);
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
 		await editorIdle(page);
 		expect(await saves()).toEqual([['Bea', true, 'Draft']]);
+		expect(await notSavedToasts(page, from)).toBe(0);
 		const trash = (await agentCall(page, 'document-trash', { document: alpha })) as {
 			success: boolean;
 			error?: { code: string };
@@ -578,10 +598,13 @@ describe('P3-E4: in `provider` mode, a leaving person’s editors end at the cha
 				]);
 		expect(await writes()).toEqual([]);
 		await editorIdle(page);
+		// Its refusal reaches the chrome as a channel error with no string code, and raises no "not saved" toast to Olu (#3280).
+		expect(await notSavedToasts(page, from)).toBe(0);
 		await signOut(page);
 		await signIn(page, 'bea@example.com');
 		await editorIdle(page);
 		await expect.poll(writes).toEqual([['Bea', true, 'Bea draft']]);
+		expect(await notSavedToasts(page, from)).toBe(0);
 		const trash = (await agentCall(page, 'document-trash', { document: sheet })) as {
 			success: boolean;
 			error?: { code: string };

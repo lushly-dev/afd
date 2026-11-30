@@ -775,7 +775,7 @@ export class EditorController implements FrameListener {
 						try {
 							await frame.save();
 						} catch (cause) {
-							await this.#kernel.call('toast-show', notSaved(frame.title, cause));
+							await this.#notSaved(frame, cause);
 							return false;
 						}
 					} else if (answer === 'discard' && life) life.discard = edits;
@@ -1293,10 +1293,20 @@ export class EditorController implements FrameListener {
 			return true;
 		} catch (cause) {
 			// An autosave that failed while the page was hidden is unseen: it stays, and lands in the inbox (10.2).
-			const unseen = this.#area.ownerDocument.visibilityState === 'hidden';
-			await this.#kernel.call('toast-show', notSaved(frame.title, cause, unseen));
+			await this.#notSaved(frame, cause, this.#area.ownerDocument.visibilityState === 'hidden');
 			return false;
 		}
+	}
+
+	/**
+	 * A rejected save's `danger` toast, only to its own person. One refused as its person left (`SESSION_CHANGED`, which
+	 * a view's channel carries as JSON-RPC -32603 with no string code) is held for them and saved once they are back:
+	 * no failure of whoever is signed in now, and its title is none of theirs (#3280).
+	 */
+	async #notSaved(frame: LoamEditorFrame, cause: unknown, unseen = false): Promise<void> {
+		while (this.#reading) await this.#personRead;
+		if (this.#theirs(frame))
+			await this.#kernel.call('toast-show', notSaved(frame.title, cause, unseen));
 	}
 
 	/** Mod+S, in the page or inside a view editor's frame (5.5, 5.6): its save, said politely when it lands. */
