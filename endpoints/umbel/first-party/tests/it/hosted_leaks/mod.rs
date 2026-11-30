@@ -32,6 +32,7 @@
 mod absent;
 mod differential;
 mod inputs;
+mod legacy;
 mod oracle;
 mod traces;
 

@@ -3190,6 +3190,34 @@ Made in [#3430](https://github.com/lushly-dev/afd/pull/3430), the fix for [#3406
 - Each batch item and pipeline step gets its own independent id (T2), not `<batch trace>-<index>` or `<pipeline>-step-<i>`, so an item's trace id says nothing of the items before it even where a reader is shown it. When the random source fails, the call fails with `COMMAND_EXECUTION_ERROR` (T1).
 - Umbel's withholding is unchanged: a sealed caller still sees only its own principal's trace ids on events (#3297) and record provenance (#3406). The probes in `hosted_leaks/traces.rs` hold both: what bo is shown of ada's writes has no trace id, and what ada is shown of her own is opaque, and different for each item of one batch.
 
+## Amendments from #3415: events written before #3296's fix
+
+Decided by the owner on 2026-11-29 and 2026-11-30: protect the old events at read time, with an event version bump,
+and rewrite nothing ([#3415](https://github.com/lushly-dev/afd/issues/3415)).
+
+1. **Event version 4** (`schemas/event.v4.json`) is event version 3 written by a host that sets a records-lane plugin's
+   event access from the records its call wrote (item 11 of the [Amendments from step 12](#amendments-from-step-12)).
+   Every field keeps version 3's meaning.
+2. **An old plugin event readable by the space is its writer's alone.** A plugin's event of version 3 whose access
+   is exactly `["space"]` is read as `principal:<its principal>` (`access_of` in `src/events/projection.rs`). That holds
+   on the stored stream and on a rebuild from the journal, whose old entries carry no host-set access. The line cannot
+   tell a records-lane plugin's default `space` from one a plugin meant, nor ideas from another plugin, so the rule
+   covers every plugin's version 3 events. Versions 1 and 2 predate declared records (#1048), so they are read as
+   written. Other plugins' version 3 space-wide events (a sync's, a shared memory record's) lose their other readers
+   too. That is history only: records keep their own access, and every event written from version 4 on is
+   read as written. Its writer reads it through its own principal, and a legacy principal through
+   `principal.equivalents`; an old plugin event with no principal is read by no caller, the operator's
+   included. `event-list` shows the access it is read by in place of the stored `space`. The rule holds in every
+   `auth.mode`, `none` included: a stored line cannot say whether its workspace will be hosted.
+3. **The visibility index is rebuilt.** `events.vis.sqlite3` holds each event's access tokens, so its schema version is
+   now 2, and an index from before is set aside and rebuilt under the rule. A reader checks the version in the same
+   read transaction as the rows it reads, so a host of the old schema rebuilding the file in between is not read.
+4. **What is stricter than needed.** Ideas events of records shared with the space, written between #3446 and this
+   change (event version 3, host-set `space`), are read as their writer's too: #3446 did not bump the event version,
+   so they cannot be told from the events before it.
+5. **For #1931** (one v1 of each pre-release shape): collapsing event versions erases the marker this rule reads. Its
+   migrator must apply the rule as it migrates, writing an old plugin event's `["space"]` as its writer's.
+
 ## Follow-ups
 
 | Date | Follow-up | Owner |
@@ -3252,3 +3280,6 @@ Made in [#3430](https://github.com/lushly-dev/afd/pull/3430), the fix for [#3406
 | 2026-11-29 | The 2026-11-29 row "The 2026-11-08 row "Three `sources-sync` signals …"": the third signal | Accepted by the owner ([#3295](https://github.com/lushly-dev/afd/issues/3295), item 3 of [#3295 and #3297](#amendments-from-3295-and-3297-what-a-sealed-caller-is-shown-of-others-events)); its case asserts the accepted form unignored |
 | 2026-11-29 | The 2026-11-29 row "Phase 5's exit waits for the four leaks …" | All four settled: #3296 fixed (#3446), #3297's two fixed, #3295 accepted by the owner, and #3406 fixed 2026-11-30. The exit still waits on [#3415](https://github.com/lushly-dev/afd/issues/3415) |
 | 2026-11-29 | A stored record's provenance shows its writer's trace id, with a batch item's `-<index>`, through `memory-show`, `knowledge-changes`, `knowledge-describe` and `knowledge-proposal-show` (#3297's review) | Done 2026-11-30 ([#3406](https://github.com/lushly-dev/afd/issues/3406)): sealed callers see only their own principal's trace ids on record provenance and `knowledge-changes` `trace` filter ([Amendments](#amendments-from-3417-3406-3401-and-3298)) |
+| 2026-11-30 | The 2026-11-29 row "#3296's fix bounds events from now on …" | Fixed: an old plugin event readable by the space is read as its writer's ([Amendments from #3415](#amendments-from-3415-events-written-before-3296s-fix)); the hosted case `adas_ideas_events_from_before_the_fix_stay_hers` holds it |
+| 2026-11-30 | #1931's collapse of pre-release versions erases event version 4, which #3415's read rule keys on (item 5 of [Amendments from #3415](#amendments-from-3415-events-written-before-3296s-fix)) | [#1931](https://github.com/lushly-dev/afd/issues/1931)'s migrator |
+| 2026-11-30 | The 2026-11-29 row "The 2026-11-29 row "Phase 5's exit waits for the four leaks …"" ("The exit still waits on #3415"), and item 10's "which the exit also waits for" | #3415 fixed ([Amendments from #3415](#amendments-from-3415-events-written-before-3296s-fix)): nothing the leak probes found is open; the exit is the owner's to confirm |
