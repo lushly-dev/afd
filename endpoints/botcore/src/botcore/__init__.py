@@ -21,6 +21,7 @@ from botcore.host import (
     aggregate_quality,
     build_host,
     create_host_policy_middleware,
+    is_human_confirmed,
 )
 from botcore.host_surfaces import create_host_cli, create_host_mcp_server
 from botcore.plugin import (
@@ -56,6 +57,7 @@ __all__ = [
     "create_host_cli",
     "create_host_mcp_server",
     "create_host_policy_middleware",
+    "is_human_confirmed",
     # Config
     "BotCoreConfig",
     "SkillsConfig",

@@ -1,8 +1,9 @@
 """The factory's dials: defaults, kinds and the range ``dial-set`` accepts.
 
 The lane state keeps only the values someone set; every other dial reads its default. The
-``review.*`` dials belong to the owner: ``dial-set`` on one needs a person's confirmation,
-which botcore's host does not carry yet, so it is refused until it does.
+``review.*`` dials belong to the owner: ``dial-set`` declares a conditional confirmation
+policy on them so MCP callers must confirm through AFD's confirmation gate before changing
+the improvement loop.
 """
 
 from __future__ import annotations

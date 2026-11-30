@@ -48,6 +48,13 @@ from botcore.context import (
     use_call,
     use_context,
 )
+from botcore.host_confirmations import (
+    _bind_handler_human_confirmed,
+    _step_human_confirmed,
+)
+from botcore.host_confirmations import (
+    is_human_confirmed as is_human_confirmed,
+)
 from botcore.host_inputs import check_arguments, describe_inputs, summary, validate_arguments
 
 VERDICTS = {"passed", "failed", "skipped", "unavailable", "error"}
@@ -106,6 +113,10 @@ class CommandPolicy:
     secret: bool = False
     contexts: tuple[str, ...] = ()
     expose: ExposeOptions | None = None
+    confirm: bool | Callable[[dict[str, Any]], bool] = False
+    confirm_prompt: str | None = None
+    require_human: bool = False
+    _confirm_rules: tuple[tuple[bool | Callable[[dict[str, Any]], bool], str | None], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.secret, bool):
@@ -114,6 +125,21 @@ class CommandPolicy:
             raise TypeError(
                 f"expose must be an ExposeOptions or None, got {type(self.expose).__name__}"
             )
+        if not isinstance(self.confirm, bool) and not callable(self.confirm):
+            raise TypeError(
+                f"confirm must be a bool or callable, got {type(self.confirm).__name__}"
+            )
+        if not isinstance(self.require_human, bool):
+            raise TypeError(
+                f"require_human must be a bool, got {type(self.require_human).__name__}"
+            )
+        if self.require_human and self.confirm is False:
+            raise ValueError("require_human=True requires confirm=True or a callable")
+        if self.confirm_prompt is not None:
+            if not isinstance(self.confirm_prompt, str) or not self.confirm_prompt.strip():
+                raise ValueError("confirm_prompt must be a non-empty string when set")
+            if self.confirm is False:
+                raise ValueError("confirm_prompt requires confirm=True or a callable")
 
     def declared(self) -> tuple[str, ...]:
         """Every effect a call may have: the static effects, or possible_effects."""
@@ -131,9 +157,54 @@ class CommandPolicy:
         """Whether this command is exposed to MCP callers (default ``True`` when unset)."""
         return self.expose is None or self.expose.mcp is True
 
+    def requires_confirmation(self) -> bool:
+        """Whether this policy ever requires MCP confirmation (unconditional or conditional)."""
+        return self.confirm is True or callable(self.confirm)
+
+    def needs_confirmation(self, arguments: dict[str, Any] | None = None) -> bool:
+        """Whether a call with ``arguments`` requires MCP confirmation."""
+        if self.confirm is False:
+            return False
+        if self.confirm is True:
+            return True
+        return bool(self.confirm(dict(arguments) if isinstance(arguments, dict) else {}))
+
+    def confirmation_prompt(self, name: str) -> str:
+        """Human-readable confirmation prompt for ``name``."""
+        return self.confirm_prompt or f"Confirm running {name}"
+
+    def triggered_prompt(self, name: str, arguments: dict[str, Any] | None = None) -> str:
+        """Prompt for the specific confirmation rule(s) that fired on ``arguments``.
+
+        Preserves disjoint plugin vs host prompts after :func:`narrow_policy` merges two
+        conditional policies so the user sees the question for the condition that matched.
+        """
+        rules = self._confirm_rules or ((self.confirm, self.confirm_prompt),)
+        arg_dict = dict(arguments) if isinstance(arguments, dict) else {}
+        matched: list[str] = []
+        any_fired = False
+        for condition, prompt in rules:
+            if condition is False:
+                continue
+            fired = True
+            if callable(condition):
+                try:
+                    fired = bool(condition(arg_dict))
+                except Exception:
+                    fired = True
+            if fired:
+                any_fired = True
+                if prompt and prompt not in matched:
+                    matched.append(prompt)
+        if matched:
+            return "; ".join(matched)
+        if any_fired:
+            return f"Confirm running {name}"
+        return self.confirmation_prompt(name)
+
     def extension(self) -> dict[str, Any]:
         """Botcore policy extension carried under :data:`BOTCORE_POLICY_META_KEY`."""
-        return {
+        data: dict[str, Any] = {
             "effects": list(self.declared()),
             "effectsDependOnArguments": callable(self.effects),
             "capabilities": list(self.capabilities),
@@ -141,7 +212,13 @@ class CommandPolicy:
             "quality": self.quality,
             "outputScope": self.output_scope,
             "secret": self.secret,
+            "confirm": "conditional" if callable(self.confirm) else self.confirm,
         }
+        if self.require_human:
+            data["requireHuman"] = True
+        if self.confirm_prompt is not None:
+            data["confirmPrompt"] = self.confirm_prompt
+        return data
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -152,6 +229,9 @@ class CommandPolicy:
             "quality": self.quality,
             "output_scope": self.output_scope,
             "secret": self.secret,
+            "confirm": "conditional" if callable(self.confirm) else self.confirm,
+            "confirm_prompt": self.confirm_prompt,
+            "require_human": self.require_human,
         }
 
 
@@ -384,6 +464,9 @@ class CommandHost:
             tags=[f"effect:{effect}" for effect in policy.declared()],
             contexts=list(policy.contexts),
             tool_meta={BOTCORE_POLICY_META_KEY: policy.extension()},
+            confirm_prompt=(
+                policy.confirmation_prompt(served) if policy.requires_confirmation() else None
+            ),
             secret=policy.secret,
             expose=policy.expose if policy.expose is not None else ExposeOptions(mcp=True),
         )
@@ -599,6 +682,7 @@ class CommandHost:
             return outcome
 
         try:
+            human_confirmed = _step_human_confirmed(served, policy, handler, kwargs)
             # Bind the command's `secret` to the chain's continuation, so AFD's journal behind
             # the host reads the declaration as it does behind AFD's own executor.
             with (
@@ -607,6 +691,7 @@ class CommandHost:
                 serving_host(self.serves_as or self),
                 _not_isolated(),
                 _clear_validated(),
+                _bind_handler_human_confirmed(human_confirmed),
                 open_dispatch(call, secret=policy.secret) as dispatch,
             ):
 
@@ -1110,7 +1195,9 @@ def narrow_policy(name: str, plugin: CommandPolicy, host: CommandPolicy) -> Comm
     the command always has. The plugin's per-argument effects still apply, so a call
     whose effects fall outside the host's set is denied. The host's capabilities,
     quality and output scope replace the plugin's where the host sets them. Either may
-    declare the command secret; the host may not unset the plugin's declaration.
+    declare the command secret or require confirmation (including ``require_human``); the
+    host may only tighten confirmation (composing conditional predicates with logical OR
+    and preserving each triggering policy's prompt) and never relax the plugin's setting.
     """
     plugin_effects, host_effects = set(plugin.declared()), set(host.declared())
     always = set() if callable(plugin.effects) else plugin_effects
@@ -1157,6 +1244,32 @@ def narrow_policy(name: str, plugin: CommandPolicy, host: CommandPolicy) -> Comm
     else:
         effects = plugin.effects
         dynamic = False  # A static plugin set equals the host's here.
+    confirm: bool | Callable[[dict[str, Any]], bool]
+    if plugin.confirm is True or host.confirm is True:
+        confirm = True
+    elif callable(plugin.confirm) and callable(host.confirm):
+        plugin_confirm = plugin.confirm
+        host_confirm = host.confirm
+
+        def per_call_confirm(arguments: dict[str, Any]) -> bool:
+            return bool(plugin_confirm(arguments)) or bool(host_confirm(arguments))
+
+        confirm = per_call_confirm
+    elif callable(plugin.confirm):
+        confirm = plugin.confirm
+    elif callable(host.confirm):
+        confirm = host.confirm
+    else:
+        confirm = False
+    plugin_rules = plugin._confirm_rules or (
+        ((plugin.confirm, plugin.confirm_prompt),) if plugin.requires_confirmation() else ()
+    )
+    host_rules = host._confirm_rules or (
+        ((host.confirm, host.confirm_prompt),) if host.requires_confirmation() else ()
+    )
+    confirm_rules = (*plugin_rules, *host_rules)
+    confirm_prompt = host.confirm_prompt or plugin.confirm_prompt
+    require_human = plugin.require_human or host.require_human
     return CommandPolicy(
         effects,
         host.capabilities or plugin.capabilities,
@@ -1167,6 +1280,10 @@ def narrow_policy(name: str, plugin: CommandPolicy, host: CommandPolicy) -> Comm
         plugin.secret or host.secret,
         host.contexts or plugin.contexts,
         host.expose if host.expose is not None else plugin.expose,
+        confirm,
+        confirm_prompt,
+        require_human,
+        confirm_rules,
     )
 
 

@@ -559,7 +559,6 @@ async def test_dial_set_returns_the_previous_value_and_refuses_out_of_range(make
         ("cells.providers", True, "DIAL_OUT_OF_RANGE"),
         ("cells.claudeOnly", False, "NOT_FOUND"),
         ("fable.ceiling", 50, "NOT_FOUND"),
-        ("review.enabled", False, "CONFIRMATION_REQUIRED"),
         ("no.such", 1, "NOT_FOUND"),
     ],
 )
@@ -569,6 +568,108 @@ async def test_dial_set_refusals_write_nothing(make_run, key, value, code):
     result = await run.call("dial_set", key=key, value=value)
     assert result.error.code == code and result.error.suggestion
     assert run.snapshot() == before
+
+
+async def test_owner_dial_set_requires_human_confirmation_and_rejects_agent_ack(make_run):
+    import json
+
+    import mcp_types as types
+    from botcore.host_surfaces import create_host_mcp_server
+    from mcp import Client
+
+    run = make_run()
+    host = run.host()
+
+    # Fail closed unless confirmations="require-human" is configured for owner-only dials.
+    with pytest.raises(ValueError, match="dial_set"):
+        create_host_mcp_server(host, skills=None)
+    with pytest.raises(ValueError, match="dial_set"):
+        create_host_mcp_server(host, confirmations="enforce", skills=None)
+
+    human_server = create_host_mcp_server(
+        host,
+        confirmations="require-human",
+        confirmation_key=b"factory-confirm-key-32-bytes-000",
+        instances="single",
+        skills=None,
+    )
+
+    def _reply(raw):
+        return json.loads(raw.content[0].text)
+
+    # Non-owner dials proceed without confirmation.
+    ok_non_owner = _reply(
+        await human_server.call_tool(
+            "afd-call",
+            {"command": "dial_set", "input": {"key": "lane.slots", "value": 2}},
+        )
+    )
+    assert ok_non_owner["success"] is True and ok_non_owner["data"]["value"] == 2
+
+    # Agent-supplied confirm: true and _meta["dev.afd/confirm"]: true leave owner-only dials alone.
+    before = run.snapshot()
+    async with Client(human_server, mode="auto") as plain_client:
+        no_elicit_arg = _reply(
+            await plain_client.call_tool(
+                "afd-call",
+                {
+                    "command": "dial_set",
+                    "input": {"key": "review.enabled", "value": False},
+                    "confirm": True,
+                },
+            )
+        )
+        assert no_elicit_arg["success"] is False
+        assert no_elicit_arg["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert no_elicit_arg["error"]["recovery"]["kind"] == "external"
+
+        no_elicit_meta = _reply(
+            await plain_client.call_tool(
+                "afd-call",
+                {"command": "dial_set", "input": {"key": "review.enabled", "value": False}},
+                meta={"dev.afd/confirm": True},
+            )
+        )
+        assert no_elicit_meta["success"] is False
+        assert no_elicit_meta["error"]["code"] == "CONFIRMATION_REQUIRED"
+    assert run.snapshot() == before
+
+    # Declined elicitation returns CONFIRMATION_DECLINED and writes nothing.
+    decline_prompts: list[str] = []
+
+    async def decline(_ctx, params):
+        decline_prompts.append(params.message)
+        return types.ElicitResult(action="decline")
+
+    async with Client(human_server, mode="auto", elicitation_callback=decline) as client:
+        declined = _reply(
+            await client.call_tool(
+                "afd-call",
+                {"command": "dial_set", "input": {"key": "review.enabled", "value": False}},
+            )
+        )
+        assert declined["success"] is False
+        assert declined["error"]["code"] == "CONFIRMATION_DECLINED"
+        assert decline_prompts and "review.*" in decline_prompts[0]
+    assert run.snapshot() == before
+
+    # Accepted human elicitation updates the owner-only dial.
+    accept_prompts: list[str] = []
+
+    async def accept(_ctx, params):
+        accept_prompts.append(params.message)
+        return types.ElicitResult(action="accept", content={"confirm": True})
+
+    async with Client(human_server, mode="auto", elicitation_callback=accept) as elicit_client:
+        accepted = _reply(
+            await elicit_client.call_tool(
+                "afd-call",
+                {"command": "dial_set", "input": {"key": "review.enabled", "value": False}},
+            )
+        )
+        assert accepted["success"] is True and accepted["data"]["value"] is False
+        assert accept_prompts and "review.*" in accept_prompts[0]
+        assert (await run.call("dial_get", key="review.enabled")).data["value"] is False
 
 
 async def test_host_build_dir_takes_an_absolute_directory_or_empty_for_the_default(make_run):

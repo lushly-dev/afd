@@ -271,6 +271,23 @@ A host's profile still decides: an `inspection` host lists its write commands,
 marked destructive, and refuses each call with `EFFECT_DENIED` in
 `create_host_policy_middleware`, as `afd-discover` lists them.
 
+Commands that require explicit user confirmation declare `confirm=True` or a
+predicate `confirm=lambda args: ...` (with optional `confirm_prompt` and
+`require_human=True`) on `CommandPolicy`. `create_host_mcp_server` accepts
+`confirmations` (`"off"`, `"enforce"` or `"require-human"`) and
+`confirmation_key` and refuses to serve any host with confirmation-gated
+commands when `confirmations="off"`, or any host with `require_human=True`
+commands unless `confirmations="require-human"`. Every confirmation-gated
+command publishes `confirm_prompt` on its AFD `CommandDefinition`, and a
+host-bound `ConfirmationGate` evaluates conditional predicates per call on
+validated, default-bound arguments across `afd-call`, `afd-batch`, `afd-pipe`,
+direct tools and grouped tools (failing closed on dynamic pipeline references
+or predicate errors), while trusted-local `<host>-run` refuses
+confirmation-gated calls rather than bypassing them. Handlers that also gate
+non-MCP entry points can check `botcore.is_human_confirmed()`, which is `True`
+only inside a handler whose MCP dispatch was accepted through human
+elicitation.
+
 Managed raw Python requires BOTH `raw_python=True` and an explicit
 `ExecutionContext(..., profile="trusted-local")`. It adds `alfred-run` and is
 absent from inspection hosts. Supplied command functions still dispatch through

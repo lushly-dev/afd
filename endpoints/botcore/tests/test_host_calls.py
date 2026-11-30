@@ -1164,6 +1164,7 @@ async def test_host_definitions_carry_mutation_destructive_and_policy_tool_meta(
             "quality": None,
             "outputScope": None,
             "secret": True,
+            "confirm": False,
         }
     }
     assert defs["code-lint"].tool_meta == {
@@ -1175,6 +1176,7 @@ async def test_host_definitions_carry_mutation_destructive_and_policy_tool_meta(
             "quality": "passed",
             "outputScope": None,
             "secret": False,
+            "confirm": False,
         }
     }
 

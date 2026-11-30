@@ -15,7 +15,7 @@ from typing import Any
 from afd import CommandResult, success
 from botcore.host import CommandPolicy
 
-from botcore_factory import cells, events, foreman, intake, lane_process, queue, status
+from botcore_factory import cells, dials, events, foreman, intake, lane_process, queue, status
 from botcore_factory.runtime import Factory, guarded, paginate
 
 GITHUB = ("gh",)
@@ -37,6 +37,16 @@ POLICIES: dict[str, CommandPolicy] = {
         ),
         capabilities=GITHUB,
         possible_effects=("subprocess", "history-write"),
+        confirm=lambda args: (
+            isinstance(args.get("key"), str)
+            and (dial := dials.DIALS.get(args["key"])) is not None
+            and dial.owner_only
+        ),
+        confirm_prompt=(
+            "Setting an owner-only review.* dial changes the improvement loop; "
+            "confirm the owner intends this."
+        ),
+        require_human=True,
     ),
     # Runs git and the adapter's checks in the worktree, pushes the head to origin.
     "lane_enqueue": CommandPolicy(("subprocess", "service", "history-write"), GIT),

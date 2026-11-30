@@ -137,3 +137,37 @@ def test_the_cell_host_keeps_the_skill_sources(make_run) -> None:
     full, cell = run.host("factory"), run.host("factory-cell")
     assert cell.skills is not None
     assert cell.skills == full.skills
+
+
+async def test_owner_dial_set_blocks_foreman_cli_and_non_human_actors_but_allows_owner_local(
+    make_run,
+) -> None:
+    from afd.core.commands import Actor, CommandContext
+
+    run = make_run()
+    before = run.snapshot()
+
+    # Foreman CLI carries session=... and must be refused on owner-only dials.
+    foreman_refused = await run.call(
+        "dial_set", key="review.enabled", value=False, session="thread-a"
+    )
+    assert foreman_refused.success is False
+    assert foreman_refused.error.code == "CONFIRMATION_REQUIRED"
+    assert run.snapshot() == before
+
+    # HTTP / remote agent and service actors calling host.execute directly must also be refused.
+    host = run.host()
+    for kind in ("agent", "service"):
+        actor_refused = await host.execute(
+            "dial_set",
+            {"key": "review.enabled", "value": False},
+            CommandContext(actor=Actor(kind=kind, id="foreman")),
+        )
+        assert actor_refused.success is False
+        assert actor_refused.error.code == "CONFIRMATION_REQUIRED"
+    assert run.snapshot() == before
+
+    # Trusted local owner CLI (no foreman session, no non-human actor) is allowed.
+    owner_ok = await run.call("dial_set", key="review.enabled", value=False)
+    assert owner_ok.success is True and owner_ok.data["value"] is False
+    assert (await run.call("dial_get", key="review.enabled")).data["value"] is False
