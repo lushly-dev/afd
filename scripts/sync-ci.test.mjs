@@ -201,6 +201,39 @@ test('syncCi detects workflow path drift and suites.generated.mjs drift and repa
 	assert.deepEqual(syncCi(dir, { write: false }).drifted, [
 		'scripts/affected/suites.generated.mjs',
 	]);
+	writeFileSync(cppPath, cppOrig, 'utf8');
+
+	// An unparseable workflow YAML (e.g. #3304's unquoted `exit_hosted:: --skip`) fails syncCi.
+	const umbelPath = join(dir, '.github/workflows/umbel.yml');
+	const umbelOrig = readFileSync(umbelPath, 'utf8');
+	const brokenStep = '      - name: Format\n        run: cargo fmt --all --check\n';
+	assert.ok(umbelOrig.includes(brokenStep), 'fixture has Format step in umbel.yml');
+	writeFileSync(
+		umbelPath,
+		umbelOrig.replace(
+			brokenStep,
+			'      - name: Format\n        run: cargo test -- exit_hosted:: --skip slow\n'
+		),
+		'utf8'
+	);
+	assert.throws(
+		() => syncCi(dir, { write: false }),
+		/invalid workflow YAML:[\s\S]*\.github\/workflows\/umbel\.yml: invalid YAML/
+	);
+	writeFileSync(umbelPath, umbelOrig, 'utf8');
+	assert.deepEqual(syncCi(dir, { write: false }).drifted, []);
+
+	// An unparseable composite action under .github/actions/ also fails syncCi.
+	mkdirSync(join(dir, '.github/actions/broken'), { recursive: true });
+	writeFileSync(
+		join(dir, '.github/actions/broken/action.yml'),
+		'runs:\n  steps:\n    - run: cargo test -- exit_hosted:: --skip slow\n',
+		'utf8'
+	);
+	assert.throws(
+		() => syncCi(dir, { write: false }),
+		/invalid workflow YAML:[\s\S]*\.github\/actions\/broken\/action\.yml: invalid YAML/
+	);
 });
 
 test('parseWorkflow says whether a job has a matrix', () => {

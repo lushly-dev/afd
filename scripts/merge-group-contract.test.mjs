@@ -305,6 +305,27 @@ describe('the merge-group contract', () => {
 		]);
 		assert.deepEqual(problems('on:\n  pull_request:\n'), ['unit.yml: unreadable (no jobs)']);
 		assert.throws(() => readWorkflow('name: x\n'), /`on:` is not a block/);
+
+		// Invalid YAML inside a job step (the #3304 `exit_hosted:: --skip` bug) fails instead of passing.
+		const brokenStep = edit(
+			filtered(),
+			'      - run: make test',
+			'      - run: cargo test -- exit_hosted:: --skip slow'
+		);
+		const yamlErrors = problems(brokenStep);
+		assert.equal(yamlErrors.length, 1);
+		assert.match(yamlErrors[0], /^unit\.yml: invalid YAML \(/);
+		// Control: the same command in a YAML block scalar passes cleanly.
+		assert.deepEqual(
+			problems(
+				edit(
+					filtered(),
+					'      - run: make test',
+					'      - run: |\n          cargo test -- exit_hosted:: --skip slow'
+				)
+			),
+			[]
+		);
 	});
 });
 

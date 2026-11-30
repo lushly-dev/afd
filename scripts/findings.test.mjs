@@ -6,6 +6,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -305,8 +306,10 @@ describe('snapshot', () => {
 		);
 		assert.equal(call('snapshot').out, tree, 'the same tree again');
 		assert.equal(state().snapshots.length, 1, 'is recorded once');
-		const leftovers = execFileSync('ls', [dirname(indexFile)], { encoding: 'utf8' });
-		assert.doesNotMatch(leftovers, /afd-findings-index/);
+		const leftovers = readdirSync(dirname(indexFile)).filter((entry) =>
+			entry.includes('afd-findings-index')
+		);
+		assert.deepEqual(leftovers, []);
 	});
 
 	it('refuses a detached HEAD, since the record is kept for each branch', () => {
