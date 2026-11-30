@@ -72,7 +72,7 @@ libc = "0.2"
 # A copilot provider's key from the macOS keychain (phase 5 specification, 4.2), via Security.framework
 # instead of spawning `/usr/bin/security`, at the exact versions `loam-mail` and `Cargo.lock` already pin.
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
+apple-native-keyring-store = { version = "=1.0.3", default-features = false, features = ["keychain"] }
 keyring-core = "=1.1.0"
 security-framework = "=3.7.0"
 
