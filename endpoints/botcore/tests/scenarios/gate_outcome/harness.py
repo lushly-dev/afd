@@ -59,22 +59,26 @@ def prepare(run_dir: Path, scenario: str) -> None:
         ["remote", "add", "origin", f"https://github.com/{world.REPO}.git"],
     ):
         subprocess.run([*git, *args], check=True, capture_output=True)  # noqa: S603
-    commits = built.get("commits") or [
-        {"files": built["files"], "message": "The default branch's tip", "at": None}
-    ]
-    for commit in commits:
-        _write(repository, commit["files"])
-        moment = {} if commit["at"] is None else {
-            "GIT_AUTHOR_DATE": commit["at"], "GIT_COMMITTER_DATE": commit["at"]
-        }  # fmt: skip
-        subprocess.run([*git, "add", "-A"], check=True, capture_output=True)  # noqa: S603
+    if callable(built.get("prepare_repo")):
+        built = built["prepare_repo"](repository, git)
+    else:
+        commits = built.get("commits") or [
+            {"files": built["files"], "message": "The default branch's tip", "at": None}
+        ]
+        for commit in commits:
+            _write(repository, commit["files"])
+            moment = {} if commit["at"] is None else {
+                "GIT_AUTHOR_DATE": commit["at"], "GIT_COMMITTER_DATE": commit["at"]
+            }  # fmt: skip
+            subprocess.run([*git, "add", "-A"], check=True, capture_output=True)  # noqa: S603
+            subprocess.run(  # noqa: S603
+                [*git, "commit", "-q", "--allow-empty", "-F", "-"], input=commit["message"],
+                text=True, check=True, capture_output=True, env={**os.environ, **moment},
+            )  # fmt: skip
         subprocess.run(  # noqa: S603
-            [*git, "commit", "-q", "--allow-empty", "-F", "-"], input=commit["message"],
-            text=True, check=True, capture_output=True, env={**os.environ, **moment},
+            [*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True,
+            capture_output=True,
         )  # fmt: skip
-    subprocess.run(  # noqa: S603
-        [*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, capture_output=True
-    )
     (run_dir / "github.json").write_text(json.dumps(built["github"]), encoding="utf-8")
     owner, name = world.REPO.split("/")
     for folder, file, lines in (
@@ -110,6 +114,23 @@ class Recorded:
             pulls = sorted(found.get("pull_list", []), key=lambda p: p["updated_at"], reverse=True)
             page, per_page = int(query["page"][0]), int(query["per_page"][0])
             return github.Answer(200, pulls[(page - 1) * per_page : page * per_page])
+        if path.startswith(f"repos/{world.REPO}/pulls/"):
+            pr_num = path.removeprefix(f"repos/{world.REPO}/pulls/")
+            pull_state = (found.get("pull_states") or {}).get(pr_num)
+            if pull_state is None:
+                for item in found.get("pull_list", []):
+                    if str(item.get("number")) == pr_num:
+                        pull_state = item
+                        break
+            if pull_state is None:
+                return github.Answer(404, None, "Not Found (HTTP 404)")
+            return github.Answer(200, pull_state)
+        if path.startswith(f"repos/{world.REPO}/compare/"):
+            spec = path.removeprefix(f"repos/{world.REPO}/compare/")
+            compared = (found.get("compares") or {}).get(spec)
+            if compared is None:
+                return github.Answer(404, None, "Not Found (HTTP 404)")
+            return github.Answer(200, compared)
         prefix = f"repos/{world.REPO}/actions/"
         if path.startswith(prefix + "jobs/") and path.endswith("/logs"):
             log = found["logs"].get(path.split("/")[-2])

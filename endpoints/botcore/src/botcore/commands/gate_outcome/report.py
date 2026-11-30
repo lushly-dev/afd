@@ -706,15 +706,19 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
     machines: dict[str, dict] = {}
     newest: datetime | None = None
     newest_runs: datetime | None = None
+    newest_reviews: datetime | None = None
     for machine, state in sorted(record.states.items()):
         collected = state.get("collected_at")
         ci: dict = state["ci"] if isinstance(state.get("ci"), dict) else {}
         main: dict = state["main"] if isinstance(state.get("main"), dict) else {}
         runs_entry: dict = state["runs"] if isinstance(state.get("runs"), dict) else {}
+        reviews_entry: dict = state["reviews"] if isinstance(state.get("reviews"), dict) else {}
         machines[machine] = {"collected_at": collected, "ci": ci.get("status"),
                              "main": main.get("status")}  # fmt: skip
         if runs_entry:
             machines[machine]["runs"] = runs_entry.get("status")
+        if reviews_entry and by == "check":
+            machines[machine]["reviews"] = reviews_entry.get("status")
         if ci.get("why"):
             machines[machine]["why"] = ci["why"]
         if main.get("why"):
@@ -734,10 +738,24 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
         runs_moment = parse_time(runs_entry.get("at"))
         if runs_moment is not None and (newest_runs is None or runs_moment > newest_runs):
             newest_runs = runs_moment
+        reviews_moment = parse_time(reviews_entry.get("at"))
+        if reviews_moment is not None and (
+            newest_reviews is None or reviews_moment > newest_reviews
+        ):
+            newest_reviews = reviews_moment
         if moment is None or now - moment > STALE_AFTER:
             warnings.append(
                 f"{machine} last collected {source} {when or 'never'}: run gate-outcome-collect "
                 f"with sources: [{source}] for current numbers"
+            )
+        if (
+            by == "check"
+            and reviews_entry
+            and (reviews_moment is None or now - reviews_moment > STALE_AFTER)
+        ):
+            warnings.append(
+                f"{machine} last collected reviews {reviews_entry.get('at') or 'never'}: run "
+                "gate-outcome-collect with sources: [reviews] for current numbers"
             )
     ci_warnings = by != "area" and where != "local"  # a report by area or local rests elsewhere
     hint = ""
@@ -853,8 +871,22 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
                 )
             else:
                 data["totals"] = local_totals(local_finished)
+        if sources["reviews"] != "absent":
+            data["coverage"]["collected"]["reviews"] = {
+                "newest": newest_reviews.isoformat() if newest_reviews else None,
+                "age_hours": round((now - newest_reviews).total_seconds() / 3600, 1)
+                if newest_reviews
+                else None,
+            }
+            if sources["reviews"] == "partly":
+                reach = min((now.date() - first).days + 1, MAX_DAYS)
+                warnings.append(
+                    f"reviews is partly for {first} to {last}: run gate-outcome-collect with "
+                    f"sources: [reviews] and since_days {reach}"
+                )
         by_check(data, record, known, scan, verdicts, where, wanted, check, sort, limit,
-                 status, window=window, runs_status=sources["runs"])  # fmt: skip
+                 status, window=window, runs_status=sources["runs"], root=root,
+                 reviews_status=sources["reviews"])  # fmt: skip
         if where == "local":
             return success(
                 data,

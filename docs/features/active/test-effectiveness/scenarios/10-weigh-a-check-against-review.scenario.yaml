@@ -1,6 +1,8 @@
-# JTBD scenario for the Test effectiveness proposal. The data is invented. Nothing is built, so
-# this file is checked, not run. Once built it runs against a prepared repository, a recorded
-# set of API answers and a record.
+# JTBD scenario for the Test effectiveness proposal. The data is invented. It runs in Botcore's
+# core tests (endpoints/botcore/tests/test_gate_outcome_scenarios.py) through AFD's scenario
+# runner, against a prepared repository, recorded GitHub Actions and pull request answers, local
+# pnpm verify runs, and a temporary record; the world it reads is described in
+# endpoints/botcore/tests/scenarios/gate_outcome/world_pairs.py.
 #
 # Not shown: the reviews themselves. The fixture holds each review's tree and its findings.
 name: Weigh a check by what it caught, what it missed and what review did

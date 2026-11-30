@@ -373,13 +373,14 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
 
 - Reading CI failing test names, computing changed-file diff facts, pairing CI and local
   failure-to-pass streaks, and classifying failure labels in `gate-outcome-collect` (#3488):
-  implemented in `botcore.commands.gate_outcome` (`pairs_schema.py`, `pairs_diff.py`, `pairs.py`,
-  `tests` and `pair` record lines, observed runner image digests, passing-log verification,
-  `runs.jsonl` `failures` + `scope_id` ingestion, and `pairs`/`unresolved`/`superseded` counts).
+  merged in #3566.
 
-- Reporting failure labels, catches, `findings_passed`, and review comparison (`review-reported`,
-  `review-missed`, `not-reviewed`) in `gate-outcome-report --by check`, with scenarios 06 and 10
-  (#3489): not started.
+- Reporting check failure labels, catches, `findings_passed`, review comparison, and pair examples
+  in `gate-outcome-report --by check` (#3489): implemented in `report_pairs.py` and wired into
+  `report_checks.py` and `report.py` (`failures`, `labels`, `catches`, `findings_passed`,
+  `review`, `review_by_model`, `review_rates`, `coverage.named_tests_share`, bounded pair
+  `examples`); scenarios 06 and 10 run in `test_gate_outcome_scenarios.py` with zero `WAITING`
+  entries.
 
 - The exit audit: every fifth pair in a real record read blind from logs and pull requests, with
   per-label agreement reported and any label disagreeing in more than one case in ten narrowed or

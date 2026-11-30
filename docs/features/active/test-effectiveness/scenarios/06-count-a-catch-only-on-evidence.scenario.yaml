@@ -1,6 +1,8 @@
-# JTBD scenario for the Test effectiveness proposal. The data is invented. Nothing is built, so
-# this file is checked, not run. Once built it runs against a prepared repository, a recorded
-# set of API answers and a record.
+# JTBD scenario for the Test effectiveness proposal. The data is invented. It runs in Botcore's
+# core tests (endpoints/botcore/tests/test_gate_outcome_scenarios.py) through AFD's scenario
+# runner, against a prepared repository, recorded GitHub Actions answers, local pnpm verify runs,
+# and a temporary record; the world it reads is described in
+# endpoints/botcore/tests/scenarios/gate_outcome/world_pairs.py.
 #
 # Not shown: time passing between a failure and its pass. The fixture holds both runs.
 name: Count a catch only where the evidence shows one
@@ -66,6 +68,7 @@ steps:
         coverage:
           named_tests_share: { pull_request: 0.8, local: 0.25 }
           not_seen:
+            - { contains: rerun }
             - { contains: before pnpm verify }
   - description: One check's pairs are listed with their runs, so each can be read at its source
     command: gate-outcome-report

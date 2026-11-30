@@ -650,16 +650,32 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   guessed), `passed_on_later_attempt` and `passed_after`, `minutes` (step time; a command's
   only from a summary that was read), `timed` (runs whose time is known), `quiet` (it passed
   and never failed), `local` (on CI rows: `absent` when `runs` is absent, `not-observed`, or a
-  local count summary; local-only rows carry `where: local`), `known` (at the tip) and `rates`
-  as above. Local-only steps from generated suites (`local / <name>`) are in the inventory for
-  `where: local` and unfiltered `by: check`, never listed as not observed by CI events. A
-  check's rows come only from runs whose steps are on record (`coverage.steps_share`), and
-  local rows from finished `verify` runs. `not_observed`: each known check with no row, with
-  `why` (ci or runs absent, no run of its workflow, its job skipped or not run, its steps not
-  read yet, a name the file cannot evaluate), never a row of zeros. With `check`, `examples`
-  are the attempts it failed in, newest first, an earlier attempt of a run included (`latest`
-  says whether it was the run's last). A check that is not known or on record is
-  `INVALID_INPUT` with the closest ids and how many are known.
+  local count summary; local-only rows carry `where: local`), `known` (at the tip), `failures`
+  (deduplicated failure streaks in the window), `labels` (counts across all ten failure-to-pass
+  labels when `failures > 0`, `{}` when `failures == 0`: `confirmed-catch`, `likely-catch`,
+  `tests-changed`, `tests-weakened`, `repeat-passed`, `base-moved`, `mixed`, `unresolved`,
+  `superseded`, `skipped`), `catches` (`{confirmed, likely}`), and `rates` as above. When
+  `reviews` is collected, each row also carries `findings_passed` (per-check count of valid
+  findings in the window whose reviewed state the check ran on and passed — shared across `where`
+  rows of the same check, and `null` when `runs` is absent), `review` (`review-reported`,
+  `review-missed`, `not-reviewed`, plus `unknown` when unreadable or truncated, over confirmed
+  and likely catches on states a review pass read or a later tree differing in no file the check
+  covers), `review_by_model` (top 5 `[{model, read, reported}]`, with `review_by_model_more`
+  when truncated), and `review_rates` (`given` with `review_reported_per_100` on 10 reviewed
+  catches or more, else `too-few`). Local-only steps from generated suites (`local / <name>`) are
+  in the inventory for `where: local` and unfiltered `by: check`, never listed as not observed by
+  CI events. A check's rows come only from runs whose steps are on record
+  (`coverage.steps_share`), and local rows from finished `verify` runs;
+  `coverage.named_tests_share` gives the share of failure streaks per `where` that name failing
+  tests, and `coverage.review_unreadable` counts catches whose review comparison could not be
+  read. `not_observed`: each known check with no row, with `why` (ci or runs absent, no run of
+  its workflow, its job skipped or not run, its steps not read yet, a name the file cannot
+  evaluate), never a row of zeros. With `check`, `examples` lists the check's failure-to-pass
+  pairs newest first (`pull_request`, `failed_run`, `passed_run`, `label`, `tests_failed` capped
+  at 5 with `tests_failed_more`, `tests_passed_later` when checked, `facts`, plus `review`,
+  `reviewed_tree` and `finding` on catches when `reviews` is collected), merged newest first with
+  any genuinely unpaired failed attempts. A check that is
+  not known or on record is `INVALID_INPUT` with the closest ids and how many are known.
 - By area (from the `main` source; a commit is in the window by when it landed). One row for
   each unit (or `repository`) with fix commits, most first, then by name; a commit that touches
   more than one unit counts in each of them: `area` (a unit's folder or `repository`),
