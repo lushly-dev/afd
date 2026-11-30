@@ -893,18 +893,18 @@
     "README.md"
   ],
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
+    "@biomejs/biome": "^2.6.9",
     "@custom-elements-manifest/analyzer": "^0.11.0",
     "@lushly-dev/fast-element": "workspace:*",
     "@lushly-dev/specimen": "workspace:*",
     "@lushly-dev/specimen-fast-af": "workspace:*",
-    "@testing-library/dom": "^10.4.1",
+    "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/user-event": "^14.6.13",
     "@types/chai": "^5.2.2",
     "@typescript/typescript6": "^6.0.2",
-    "@vitest/browser-playwright": "^5.1.1",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/browser-playwright": "^5.1.2",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vitest/expect": "3.2.4",
     "@vitest/spy": "3.2.4",
     "chai": "^5.2.0",
@@ -912,6 +912,6 @@
     "rimraf": "^6.1.4",
     "typescript": "^7.0.2",
     "vite": "8.3.5",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }
