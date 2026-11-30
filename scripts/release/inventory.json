@@ -1345,6 +1345,28 @@
 			]
 		},
 		{
+			"id": "umbel-store-postgres",
+			"family": "umbel",
+			"protocol": "language-tag-v1",
+			"sourceRevision": "083378d5dba3b2dc38a90cb92e756593248d99ad",
+			"authority": "none: new PostgreSQL store backend crate authored in lushly-dev/afd; the crate is publish = false and cannot publish; no route, registry identity or release exists",
+			"state": "quarantined",
+			"maturity": "in-development",
+			"routes": [],
+			"gates": ["umbel.yml", "release-approval"],
+			"fixed": false,
+			"distributions": [
+				{
+					"name": "umbel-store-postgres",
+					"registry": "crates",
+					"manifest": "endpoints/umbel/store-postgres/Cargo.toml",
+					"format": "rust",
+					"initialVersion": "0.1.0",
+					"private": true
+				}
+			]
+		},
+		{
 			"id": "umbel-store-lexical",
 			"family": "umbel",
 			"protocol": "language-tag-v1",

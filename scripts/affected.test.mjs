@@ -1971,7 +1971,10 @@ test('umbel.yml plans backends tests on linux and darwin and fails closed withou
 		false
 	);
 	assert.deepEqual([...plannedTools(winPlan).keys()], ['cargo']);
-	assert.match(suiteRemoteOnly(suite, 'win32'), /umbel-testkit-pg \(linux, darwin only\)/);
+	assert.match(
+		suiteRemoteOnly(suite, 'win32'),
+		/umbel-testkit-pg -p umbel-store-postgres \(linux, darwin only\)/
+	);
 
 	// A loam-os-only change does not require PostgreSQL or SoftHSM binaries.
 	const loamOsScope = resolveScope({

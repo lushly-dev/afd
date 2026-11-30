@@ -200,7 +200,7 @@ Phases 0 to 4 are done: their detail is archived, with phase 5's detail and merg
 
   - 3, test clusters: merged 2026-11-29 in [#3344](https://github.com/lushly-dev/afd/pull/3344) ([#3305](https://github.com/lushly-dev/afd/issues/3305)); see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-3).
 
-  - 4a, PostgreSQL: connections, roles, migration: not started.
+  - 4a, PostgreSQL: connections, roles, migration: merged 2026-11-30 in [#3588](https://github.com/lushly-dev/afd/pull/3588) ([#3306](https://github.com/lushly-dev/afd/issues/3306); [session](sessions/2026-11-30-t3-umbel-postgres-connections-migration.md)): `umbel-store-postgres` implements sections 4.1 to 4.5 and 4.10 with `verify-full` TLS, SCRAM channel binding, Unix-socket wire-level auth guard (`ScramOnly`/`PeerOnly`), runtime/admin separation (`backends.roles`), async-safe blocking guard wrapper, `backends.pooling`, four per-command forced RLS policies per table and idempotent schema v1 migration (`cargo test -p umbel-store-postgres`, 26 tests passing on PostgreSQL 17.11); see the [specification's amendments](phases/6-backends/spec.md#amendments-from-step-4a).
 
   - 4b, PostgreSQL: encryption and the keyring: not started.
 

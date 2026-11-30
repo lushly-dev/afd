@@ -507,7 +507,7 @@ const SUITE_CONFIG = [
 					gate: 'host',
 					tools: ['cargo'],
 					cwd,
-					run: 'cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg',
+					run: 'cargo test --no-fail-fast --locked --workspace --exclude umbel-store-embedded --exclude umbel-testkit-pg --exclude umbel-store-postgres',
 				},
 				{
 					gate: 'host',
