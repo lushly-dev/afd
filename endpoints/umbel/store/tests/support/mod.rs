@@ -43,6 +43,8 @@ pub(crate) enum Fault {
     NodeLeak,
     SubgraphLeak,
     ReplaceKeepsOldEdges,
+    /// Its reads and writes never check the blocking guard (phase 6 section 3.1).
+    IgnoresBlockingGuard,
 }
 
 type RecordKey = (String, String, String);
@@ -96,6 +98,15 @@ impl Fake {
         }
     }
 
+    /// Section 3.1's guard, at each entry point the suite calls from an async task.
+    fn guard(&self) -> Result<(), StoreError> {
+        if self.fault == Fault::IgnoresBlockingGuard {
+            Ok(())
+        } else {
+            umbel_store::blocking::check()
+        }
+    }
+
     fn envelope_ok(&self, envelope: &Envelope) -> Result<(), StoreError> {
         if self.fault == Fault::SkipEnvelopeCheck {
             Ok(())
@@ -132,12 +143,15 @@ pub(crate) fn factory(fault: Fault) -> impl Fn(&Path, &str) -> Result<Stores, St
             memory: None,
             memory_restore: None,
             lane: None,
+            admin: None,
+            hooks: umbel_store::conformance::Hooks::default(),
         })
     }
 }
 
 impl DocumentStore for Fake {
     fn put_document(&self, doc: DocumentWrite, expect: Expect) -> Result<DocMeta, StoreError> {
+        self.guard()?;
         if self.fault == Fault::SkipEnvelopeCheck {
             // Everything but the envelope's own rules.
             let mut sound = doc.clone();
@@ -223,6 +237,7 @@ impl DocumentStore for Fake {
         id: &str,
         reader: &ReaderFilter,
     ) -> Result<Option<Document>, StoreError> {
+        self.guard()?;
         let state = self.lock();
         let Some((rev, doc)) = state.docs.get(id) else {
             return Ok(None);
@@ -768,6 +783,7 @@ impl GraphStore for Fake {
     }
 
     fn subgraph(&self, reader: &ReaderFilter) -> Result<Subgraph, StoreError> {
+        self.guard()?;
         let state = self.lock();
         Ok(Subgraph {
             nodes: self.collect_nodes(&state, reader, |_| true, self.fault == Fault::SubgraphLeak),

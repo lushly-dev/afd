@@ -1,6 +1,6 @@
 //! The access fixture (`fixtures/access/documents.json`): 40 documents with six access shapes,
-//! links and tags, loaded into the stores and mirrored by an independent oracle that says what
-//! each reader may see.
+//! links and tags (four with non-ASCII ids or ids differing from another only in case), loaded
+//! into the stores and mirrored by an independent oracle that says what each reader may see.
 
 use std::collections::{BTreeMap, BTreeSet};
 

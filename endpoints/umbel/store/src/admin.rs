@@ -42,7 +42,7 @@ pub struct IndexShow {
     pub schema: u32,
     /// Live segment count.
     pub segments: usize,
-    /// Total indexed chunks.
+    /// Live (undeleted) search chunks in the index.
     pub chunks: u64,
     /// On-disk or stored byte size.
     pub bytes: u64,

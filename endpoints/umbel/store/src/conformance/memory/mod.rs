@@ -58,6 +58,14 @@ const GROUPS: &[MemoryGroup] = &[
     ("memory_durability", durability::CASES),
 ];
 
+/// Each memory group's case names, in run order.
+pub(super) fn case_names() -> Vec<(&'static str, Vec<&'static str>)> {
+    GROUPS
+        .iter()
+        .map(|(name, cases)| (*name, cases.iter().map(|(case, _)| *case).collect()))
+        .collect()
+}
+
 /// The memory groups' names, in run order.
 pub const MEMORY_GROUPS: [&str; 9] = [
     "memory_write",
@@ -89,9 +97,20 @@ pub fn run_memory_groups(
     spawn_writer: Option<SpawnWriter>,
     only: &[&str],
 ) -> Report {
+    run_groups_with(factory, restore, None, spawn_writer, only)
+}
+
+fn run_groups_with(
+    factory: MemoryFactory<'_>,
+    restore: Option<MemoryRestore>,
+    archive: Option<Factory<'_>>,
+    spawn_writer: Option<SpawnWriter>,
+    only: &[&str],
+) -> Report {
     let env = MemoryEnv {
         factory,
         restore,
+        archive,
         spawn_writer,
     };
     let groups = GROUPS
@@ -145,8 +164,14 @@ pub(super) fn run_through_stores(
         Ok(dir) => dir,
         Err(e) => return every_case(&Outcome::Failed(format!("a temporary directory: {e}"))),
     };
-    let restore = match factory(probe.path(), SPACE) {
-        Ok(stores) if stores.memory.is_some() => stores.memory_restore,
+    let (restore, archive) = match factory(probe.path(), SPACE) {
+        // Through the stores, a backend with an admin and a key step copies by export and
+        // import (phase 6 section 3.1); `memory_restore` is for the memory store alone.
+        Ok(stores) if stores.memory.is_some() => {
+            let archive =
+                (stores.admin.is_some() && stores.hooks.carry_keys.is_some()).then_some(factory);
+            (stores.memory_restore, archive)
+        }
         Ok(_) => {
             return every_case(&Outcome::Skipped(
                 "the backend's stores carry no memory store".to_owned(),
@@ -160,7 +185,7 @@ pub(super) fn run_through_stores(
             .memory
             .ok_or_else(|| StoreError::invalid("the stores carry no memory store"))
     };
-    run_memory_groups(&memory_factory, restore, spawn_writer, &wanted).groups
+    run_groups_with(&memory_factory, restore, archive, spawn_writer, &wanted).groups
 }
 
 /// The base id of a writer child's records: `a` writes from 1000, `b` from 2000, any other name
@@ -218,6 +243,9 @@ pub fn run_memory_child(memory: &dyn MemoryStore) -> Result<(), String> {
 pub(super) struct MemoryEnv<'a> {
     pub(super) factory: MemoryFactory<'a>,
     pub(super) restore: Option<MemoryRestore>,
+    /// The stores' factory, when the erasure group's copy goes through `StoreAdmin`'s export
+    /// and import instead of `restore`.
+    pub(super) archive: Option<Factory<'a>>,
     pub(super) spawn_writer: Option<SpawnWriter>,
 }
 

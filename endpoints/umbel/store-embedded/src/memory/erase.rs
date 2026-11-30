@@ -482,6 +482,8 @@ impl SqliteMemoryStore {
                 erase_prefixes(&tx, &targets, session, req.at, req.trace_id.as_deref())?;
                 tx.commit()?;
                 points::crash("forget-1");
+                // The conformance suite's name for the point before any key is destroyed.
+                points::crash("erasure-before-keys");
                 let erasure = Erasure {
                     at: req.at,
                     trace_id: req.trace_id.as_deref(),
@@ -699,6 +701,8 @@ impl Erasure<'_> {
         let ids: Vec<&str> = targets.iter().map(|r| r.id.as_str()).collect();
         keys::destroy(kc, &ids, self.at, MarkerKind::Forget)?;
         points::crash("forget-2");
+        // The conformance suite's name for the same point (`CRASH_FORGET_KEYS`).
+        points::crash("forget-keys");
         // After the erasure point a removal failure is pending recovery, never a failed erase.
         if self.remove(tx, targets).is_err() {
             return Ok(false);

@@ -100,13 +100,24 @@ impl EmbeddedBackend {
     /// # Errors
     /// `Invalid`, `Retired`, `VersionUnsupported`, `Busy`, `Corrupt`, `Io`.
     pub fn open_space_concrete(&self, space: &str) -> Result<EmbeddedSpace, StoreError> {
+        // The space id is checked before its directory is used.
+        self.open_space_in(&self.space_dir(space), space)
+    }
+
+    /// [`Self::open_space_concrete`] with the space's files in `dir` rather than under
+    /// [`Self::spaces_dir`]: what the conformance suite's factory opens, one directory a space.
+    /// An unfinished retire is rolled forward first, as on every open.
+    ///
+    /// # Errors
+    /// As [`Self::open_space_concrete`].
+    pub fn open_space_in(&self, dir: &Path, space: &str) -> Result<EmbeddedSpace, StoreError> {
         umbel_store::blocking::check()?;
         if !umbel_store::is_slug(space) {
             return Err(StoreError::invalid(
                 "a space id must match ^[a-z][a-z0-9-]{0,62}$",
             ));
         }
-        let dir = self.space_dir(space);
+        let dir = dir.to_path_buf();
         self.finish_pending_retire(&dir)?;
         let sqlite = Arc::new(match &self.limit {
             Some(limit) => SqliteStore::open_with_limit(&dir, space, self.options, limit.clone())?,

@@ -200,6 +200,8 @@ impl SqliteMemoryStore {
                 erase_prefixes(&tx, &rows, false, req.at, req.trace_id.as_deref())?;
                 tx.commit()?;
                 points::crash("erase-1");
+                // The conformance suite's name for the point before any key is destroyed.
+                points::crash("erasure-before-keys");
                 on_plan_commit();
                 let erasure = Erasure {
                     at: req.at,

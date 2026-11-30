@@ -60,6 +60,8 @@ fn reopen(env: &Env<'_>) -> CaseResult {
         memory,
         memory_restore: _,
         lane: _,
+        admin: _,
+        hooks: _,
     } = f.stores.clone();
     drop((documents, graph, index, memory));
     let reopened = (env.factory)(&dir, SPACE).map_err(|e| format!("reopening: {e}"))?;
