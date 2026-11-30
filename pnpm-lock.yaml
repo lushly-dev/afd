@@ -1660,8 +1660,8 @@ importers:
         specifier: ^2.6.9
         version: 2.6.9
       '@neondatabase/serverless':
-        specifier: ^1.1.0
-        version: 1.2.0
+        specifier: ^1.2.2
+        version: 1.2.2
       '@types/better-sqlite3':
         specifier: ^9.6.0
         version: 9.6.0
@@ -1806,8 +1806,8 @@ importers:
         specifier: workspace:^2.2.0 || ^3.0.0
         version: link:../../packages/core
       '@neondatabase/serverless':
-        specifier: ^1.1.0
-        version: 1.2.0
+        specifier: ^1.2.2
+        version: 1.2.2
       nanoid:
         specifier: ^6.0.2
         version: 6.0.2
@@ -3534,8 +3534,8 @@ packages:
       '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
       '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
 
-  '@neondatabase/serverless@1.2.0':
-    resolution: {integrity: sha512-tnaqgixUengZQNd9ZrS3ytQfamJzLKY8QxgqWQTNHHtB+KrFQWk77JTbbpg4RD+J3qE4eO2lVytvGDX5Kj6FdQ==}
+  '@neondatabase/serverless@1.2.2':
+    resolution: {integrity: sha512-Zkq+/V9o34IKntqe8c0JMjxQ+MLF/t695x4IXHMKchHk/rn8rqpC1oZ3qouh1UFMDr/nRlrCtSlcsaxTmeclJg==}
     engines: {node: '>=19.0.0'}
 
   '@noble/ciphers@2.4.0':
@@ -8697,7 +8697,7 @@ snapshots:
       '@tybys/wasm-util': 0.10.5
     optional: true
 
-  '@neondatabase/serverless@1.2.0': {}
+  '@neondatabase/serverless@1.2.2': {}
 
   '@noble/ciphers@2.4.0': {}
 
