@@ -1,5 +1,15 @@
 {
 	"hooks": {
+		"SessionStart": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('session-start')).catch(fail)\""
+					}
+				]
+			}
+		],
 		"PreToolUse": [
 			{
 				"matcher": "Write|Edit",
@@ -7,6 +17,20 @@
 					{
 						"type": "command",
 						"command": "node \"${CLAUDE_PROJECT_DIR}/scripts/components-brief-hook.mjs\" pre"
+					},
+					{
+						"type": "command",
+						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('guard-edit')).catch(fail)\""
+					}
+				]
+			},
+			{
+				"matcher": "Bash|PowerShell",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node -e \"const fs=require('fs'),p=require('path'),u=require('url');let d=process.env.CLAUDE_PROJECT_DIR||process.cwd();while(!fs.existsSync(p.join(d,'.git'))){const n=p.dirname(d);if(n===d){d=null;break}d=n}const fail=()=>{const c=process.env.FACTORY_CELL||process.env.FACTORY_CELL_BRANCH||(d&&fs.existsSync(p.join(d,'.factory','cell.json')));process.exit(c?2:0)};if(!d||!fs.existsSync(p.join(d,'scripts','factory-cell-hook.mjs')))fail();import(u.pathToFileURL(p.join(d,'scripts','factory-cell-hook.mjs')).href).then(m=>m.runCli('claude')).catch(fail)\"",
+						"statusMessage": "Checking cell gh write and git push policy"
 					}
 				]
 			}

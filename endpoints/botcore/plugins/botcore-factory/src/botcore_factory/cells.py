@@ -13,10 +13,10 @@ import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Any, cast
 
-from botcore_factory import change_report, dials, records
+from botcore_factory import cell_env, change_report, dials, records
 from botcore_factory.claims import (
     Claim,
     claim_body,
@@ -527,8 +527,15 @@ def find(state: dict[str, Any], branch: str) -> dict[str, Any]:
     return cast("dict[str, Any]", cell)
 
 
-def attach(factory: Factory, branch: str, thread: str) -> dict[str, Any]:
-    """Record the T3 Code thread delegate_task returned for a registered cell."""
+def attach(
+    factory: Factory, branch: str, thread: str, worktree: str | None = None
+) -> dict[str, Any]:
+    """Record the T3 Code thread (and optionally its worktree) for a registered cell.
+
+    When ``worktree`` is given, records its resolved path in the cell record and writes
+    ``<worktree>/.factory/cell.json`` when the directory exists so cell hooks identify the
+    worktree even across branch switches or detached HEADs.
+    """
     if not thread.strip():
         raise Refusal(
             "VALIDATION_ERROR",
@@ -536,6 +543,9 @@ def attach(factory: Factory, branch: str, thread: str) -> dict[str, Any]:
             "Pass the thread delegate_task returned",
             recovery=fix_input("thread"),
         )
+    resolved_worktree: str | None = None
+    if worktree is not None and worktree.strip():
+        resolved_worktree = str(Path(worktree.strip()).resolve())
     with factory.store.update(f"cell-attach {branch}") as state:
         cell = find(state, branch)
         cell["thread"] = thread
@@ -543,8 +553,12 @@ def attach(factory: Factory, branch: str, thread: str) -> dict[str, Any]:
         # stays unknown, and its fold names nobody rather than only some (lushly-dev/afd#1887).
         if isinstance(cell.get("threads"), list) and thread not in cell["threads"]:
             cell["threads"].append(thread)
+        if resolved_worktree is not None:
+            cell["worktree"] = resolved_worktree
         if cell.get("state") == "registered":
             cell["state"] = "working"
+    if resolved_worktree is not None and Path(resolved_worktree).is_dir():
+        cell_env.write_cell_marker(Path(resolved_worktree), branch)
     return cell
 
 

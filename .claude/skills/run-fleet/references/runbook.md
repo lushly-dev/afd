@@ -30,7 +30,9 @@ Report the branch, the enqueue result, follow-up issues and anything left undone
 
 A cell whose worktree is still being prepared ten minutes after it started never will be:
 `task_cancel` it, `lane-drop` it and start it again. If `delegate_task`'s worktree isolation
-fails, say so in the report; never create a cell's checkout in the shell.
+fails, say so in the report; never create a cell's checkout in the shell. Pass the cell's
+`worktree` path to `cell-attach` once known so the lane records `cell["worktree"]` and writes
+`<worktree>/.factory/cell.json` for the cell hooks.
 
 ## Events
 

@@ -20,6 +20,7 @@ closed ones (``RECENT_CLOSED``), and the repository-wide feeds' latest ``FEED_SI
 from __future__ import annotations
 
 import base64
+import errno
 import os
 import re
 import stat
@@ -57,21 +58,28 @@ _METHODS = {"merge": "MERGE", "squash": "SQUASH", "rebase": "REBASE"}
 _REVERT_BRANCH = re.compile(r"^revert-(\d+)-")
 
 
-def read_private_key_with_mtime(path: Path) -> tuple[str, float]:
-    """The App's private key and its modification time, read from one open descriptor so
-    permissions, contents and mtime describe the same file."""
+def read_private_key_with_mtime(
+    path: Path, *, owner_label: str = "the service user"
+) -> tuple[str, float]:
+    """Read a private secret file and its modification time from one open descriptor so
+    permissions, symlink refusal, contents and mtime describe the same file."""
     if os.name == "nt":
-        return _read_private_key_windows(path)
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(path, flags)
+        return _read_private_key_windows(path, owner_label=owner_label)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == getattr(errno, "ELOOP", None):
+            raise ValueError(f"{path} must be a regular file, not a symlink") from None
+        raise
     try:
         info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path} is not a regular file")
         if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise ValueError(
-                f"{path} is readable by others; chmod 600 it, owned by the service user"
-            )
+            raise ValueError(f"{path} is readable by others; chmod 600 it, owned by {owner_label}")
         if hasattr(os, "getuid") and info.st_uid != os.getuid():
-            raise ValueError(f"{path} belongs to another user; chown it to the service user")
+            raise ValueError(f"{path} belongs to another user; chown it to {owner_label}")
         with os.fdopen(fd, encoding="utf-8") as handle:
             fd = -1  # Ownership transferred to the file object.
             return handle.read(), info.st_mtime
@@ -85,7 +93,21 @@ def read_private_key(path: Path) -> str:
     return read_private_key_with_mtime(path)[0]
 
 
-def _read_private_key_windows(path: Path) -> tuple[str, float]:
+def read_private_file_mtime(path: Path, *, owner_label: str = "the service user") -> float:
+    """Validate a private single-line secret file (such as the cells' read-only token) from one
+    open descriptor and return only its modification time without retaining the secret."""
+    raw, mtime = read_private_key_with_mtime(path, owner_label=owner_label)
+    token = raw.rstrip("\r\n")
+    if not token.strip():
+        raise ValueError(f"{path} is empty")
+    if any(ch in token for ch in ("\n", "\r", "\0")):
+        raise ValueError(f"{path} must contain a single-line token without control characters")
+    return mtime
+
+
+def _read_private_key_windows(
+    path: Path, *, owner_label: str = "the service user"
+) -> tuple[str, float]:
     # Windows reports every writable file as mode 0o666, so judge the ACL instead, by
     # Botcore's token-store rule: owned by and granted only to this user, SYSTEM and
     # Administrators, and not a reparse point. An unreadable ACL is refused.
@@ -95,8 +117,8 @@ def _read_private_key_windows(path: Path) -> tuple[str, float]:
         descriptor = open_private(path)
     except PermissionError as error:
         raise ValueError(
-            f"{path} is not private to the service user ({error}); grant only the service "
-            "user, SYSTEM and Administrators, and make the service user its owner"
+            f"{path} is not private to {owner_label} ({error}); grant only {owner_label}, "
+            "SYSTEM and Administrators, and make it the owner"
         ) from None
     with os.fdopen(descriptor, encoding="utf-8") as key:
         return key.read(), os.fstat(key.fileno()).st_mtime
@@ -117,6 +139,8 @@ class GitHubApp:
         clock: Any = time.time,
         git_url: str = "https://github.com",
         key_mtime: float | None = None,
+        read_only_token_mtime: float | None = None,
+        read_only_token_path: Path | None = None,
     ) -> None:
         self.app_id = app_id
         self.installation_id = installation_id
@@ -124,6 +148,8 @@ class GitHubApp:
         self.data_dir = data_dir
         self._key = private_key
         self._key_mtime = key_mtime
+        self._read_only_token_mtime = read_only_token_mtime
+        self._read_only_token_path = read_only_token_path
         self._clock = clock
         self._git_url = git_url.rstrip("/")
         self._http = httpx.Client(
@@ -179,14 +205,35 @@ class GitHubApp:
         """Seconds since the App's private key file was modified; None when not read from disk."""
         return None if self._key_mtime is None else max(0.0, self._clock() - self._key_mtime)
 
+    def read_only_token_age(self) -> float | None:
+        """Seconds since the cells' read-only token file was modified; None when unconfigured.
+
+        When constructed with ``read_only_token_path``, re-validates the file on one open
+        descriptor on each check so rotating the token updates the reported age without a restart.
+        """
+        mtime = self._read_only_token_mtime
+        if self._read_only_token_path is not None:
+            try:
+                mtime = read_private_file_mtime(self._read_only_token_path)
+            except (OSError, ValueError):
+                return None
+        if mtime is None:
+            return None
+        return float(max(0.0, self._clock() - mtime))
+
     def ages(self) -> dict[str, int | None]:
-        """Credential ages in seconds for gateway-status: key age and token seconds left."""
+        """Credential ages in seconds for gateway-status: key age, token seconds left, and
+        optionally the cells' read-only token age when configured."""
         key = self.key_age()
         token = self.token_age()
-        return {
+        result: dict[str, int | None] = {
             "appKey": None if key is None else int(key),
             "token": None if token is None else max(0, int(token)),
         }
+        read_only = self.read_only_token_age()
+        if read_only is not None:
+            result["readOnlyToken"] = int(read_only)
+        return result
 
     # ── transport ─────────────────────────────────────────────────────────
 

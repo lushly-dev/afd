@@ -74,6 +74,7 @@ export const testFiles = [
 	'scripts/rust-sweep.test.mjs',
 	'scripts/umbel-components.test.mjs',
 	'scripts/factory-gateway-mcp.test.mjs',
+	'scripts/factory-cell-hook.test.mjs',
 	'scripts/ci/check-workflow-yaml.test.mjs',
 	'scripts/ci-verdict.test.mjs',
 	'scripts/check-workflow-inputs.test.mjs',

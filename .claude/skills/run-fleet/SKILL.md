@@ -39,7 +39,7 @@ Run `triage-issues` first, then take work in `issue-check`'s `dispatchable` orde
 
 1. `cell-register {"issues": [n], "branch": "<branch>", "route": "<model/effort>", "session": "<your thread id>"}`. The lane claims the issues and assigns the plan; a refusal costs nothing. Issues that edit the same files go in one cell as a package: list them all, add `"related_because": "<what they share>"`, and raise `cells.issuesMax` to the count first if needed. Separate cells for them would conflict in the queue.
 2. `delegate_task` on the plan `cell-register` returned, on its `planProvider` (the plan can differ from `lane-status`'s if headroom moved), with `isolation: "worktree"` and [the cell brief](references/runbook.md#the-cell-brief).
-3. `cell-attach {"branch": "<branch>", "thread": "<childThreadId>"}`.
+3. `cell-attach {"branch": "<branch>", "thread": "<childThreadId>", "worktree": "<worktree path>"}` (omit `worktree` only if the harness did not report one; passing it records `cell["worktree"]` and writes `<worktree>/.factory/cell.json` for the cell hooks).
 
 Take the route from [model routing](../../../docs/operations/model-routing.md): policy admits `Gemini 4 Neon medium` (Google/Antigravity) and `Opus 5.5 medium` (Claude) for cells, and keeps OpenAI/Codex plans off unattended cells. `cells.providers` (default `claude,antigravity`) keeps Codex plans off cells: on a Claude plan the route is `Opus 5.5 medium`, on an Antigravity plan `Gemini 4 Neon medium` (`cell-register`'s `cell.planProvider` says which). A cell runs wholly on its plan's provider, except that its first review adds a cross-provider second reviewer as `prepare-pr` says.
 

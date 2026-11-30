@@ -278,6 +278,12 @@ class Gateway:
                 "remaining": graphql.get("remaining"),
                 "resetAt": graphql.get("resetAt") or default_reset,
             }
+        reported_ages: dict[str, int | None] = {
+            "appKey": ages.get("appKey"),
+            "token": ages.get("token"),
+        }
+        if ages.get("readOnlyToken") is not None:
+            reported_ages["readOnlyToken"] = ages["readOnlyToken"]
         return success(
             {
                 "host": host,
@@ -286,10 +292,7 @@ class Gateway:
                 "app": self.config.app,
                 "repos": self.config.repositories,
                 "rateLimit": rate_limit,
-                "ages": {
-                    "appKey": ages.get("appKey"),
-                    "token": ages.get("token"),
-                },
+                "ages": reported_ages,
                 "journal": {"bytes": size, "oldest": oldest},
                 "lanes": [self._lane(repo) for repo in self.config.repositories],
             },
