@@ -45,7 +45,7 @@ import hashlib
 import re
 from typing import Any
 
-from botcore_factory import change_report, job, queue
+from botcore_factory import capacity, change_report, job, queue
 from botcore_factory.adapter import matches
 from botcore_factory.cells import disk_short, threads
 from botcore_factory.events import is_open
@@ -139,9 +139,95 @@ class Step(Merging, Coverage):
             self.lane.pop("waitingOnHostLock", None)
             self.trouble(f"{type(exc).__name__}: {exc}")
 
+    def _sample_free_memory(self) -> float | None:
+        """Read current free host memory in GiB, returning None on any platform read error."""
+        try:
+            return round(float(self.world.machine.free_memory_gb()), 2)
+        except (WorldError, OSError, ValueError, KeyError, IndexError):
+            return None
+
+    def _begin_memory_tracking(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Record baseline host memory and flag any overlapping validations or coverage."""
+        baseline_free = self._sample_free_memory()
+        other_validating = [
+            e for e in self.state["queue"] if e is not entry and e.get("state") == "validating"
+        ]
+        for other in other_validating:
+            other["validationConcurrent"] = True
+        concurrent = bool(other_validating) or bool(self.lane.get("coverage"))
+        tracking: dict[str, Any] = {"validationConcurrent": concurrent}
+        if baseline_free is not None:
+            tracking["baselineFreeMemoryGb"] = baseline_free
+            tracking["minFreeMemoryGb"] = baseline_free
+        else:
+            entry.pop("baselineFreeMemoryGb", None)
+            entry.pop("minFreeMemoryGb", None)
+        return tracking
+
+    def _sample_validating_memory(self, validating: list[dict[str, Any]]) -> None:
+        """Sample free host memory and flag overlapping validations or active base coverage."""
+        if not validating:
+            return
+        if len(validating) > 1 or bool(self.lane.get("coverage")):
+            for item in validating:
+                item["validationConcurrent"] = True
+        free_mem = self._sample_free_memory()
+        if free_mem is None:
+            return
+        for item in validating:
+            if item.get("minFreeMemoryGb") is None or free_mem < float(item["minFreeMemoryGb"]):
+                item["minFreeMemoryGb"] = free_mem
+
+    @staticmethod
+    def _finish_memory_tracking(entry: dict[str, Any]) -> float | None:
+        """Compute solo ``peakMemoryGb`` and pop transient memory-tracking keys from ``entry``."""
+        concurrent = bool(entry.pop("validationConcurrent", False))
+        baseline = entry.pop("baselineFreeMemoryGb", None)
+        minimum = entry.pop("minFreeMemoryGb", None)
+        if concurrent or baseline is None or minimum is None:
+            return None
+        return round(max(0.0, float(baseline) - float(minimum)), 2)
+
+    def _record_host_measurement(self, peak_memory_gb: float) -> None:
+        """Update local solo validation measurements and republish ``suggestedSlots`` on change."""
+        try:
+            cores = self.world.machine.cores()
+            memory_gb = round(float(self.world.machine.memory_gb()), 1)
+        except (WorldError, OSError, ValueError, KeyError, IndexError) as exc:
+            self.actions.append(f"host measurement skipped: {exc}")
+            return
+        suggested = capacity.update_measurement(
+            self.lane,
+            cores=cores,
+            memory_gb=memory_gb,
+            min_free_gb=float(self.dial("host.minFreeGb")),
+            peak_memory_gb=peak_memory_gb,
+            at=self.at,
+        )
+        configured_slots = self.dial("lane.slots")
+        if suggested < configured_slots:
+            self.actions.append(
+                f"lane.slots ({configured_slots}) exceeds measured suggestedSlots ({suggested})"
+            )
+        try:
+            outcome = capacity.publish_measurement(
+                self.factory, suggested, cores=cores, memory_gb=memory_gb
+            )
+        except WorldError as exc:
+            self.actions.append(f"host measurement not published yet: {exc}")
+            return
+        if outcome == "published":
+            self.actions.append(f"measured host capacity: suggestedSlots={suggested}")
+        elif outcome == "no-record":
+            self.actions.append(
+                "host measurement not published yet: no readiness record for this host"
+            )
+
     def poll_validations(self) -> None:
+        validating = [e for e in self.state["queue"] if e.get("state") == "validating"]
+        self._sample_validating_memory(validating)
         # In reverse, so entries a restart sends to the front keep their order there.
-        for entry in reversed([e for e in self.state["queue"] if e.get("state") == "validating"]):
+        for entry in reversed(validating):
             try:
                 done = self.world.processes.poll(entry["run"])
             except WorldError:
@@ -178,6 +264,7 @@ class Step(Merging, Coverage):
                 self.eject(entry, "entry-invalid", output, entry.get("logPath"))
                 continue
             passed = done.returncode == 0
+            peak_memory_gb = self._finish_memory_tracking(entry)
             # Suites that passed only on their single retry: recorded, never a silent pass (#2997).
             flaky = list(done.flaky)
             self.record(
@@ -191,6 +278,7 @@ class Step(Merging, Coverage):
                 command=list(self.config.validate_command or []),
                 minutes=self.minutes(entry.get("startedAt")),
                 logPath=entry.get("logPath"),
+                **({"peakMemoryGb": peak_memory_gb} if peak_memory_gb is not None else {}),
                 **({"flaky": flaky} if flaky else {}),
                 **(
                     {"testChanges": entry["testChanges"]}
@@ -208,6 +296,8 @@ class Step(Merging, Coverage):
                 if entry.get("slot"):
                     self.release_host_hold(f"slot:{entry['slot']}")
                 self.actions.append(f"validated {entry['branch']}")
+                if peak_memory_gb is not None:
+                    self._record_host_measurement(peak_memory_gb)
             else:
                 self.eject(entry, "final-failed", output, entry.get("logPath"), done.failures)
 
@@ -431,6 +521,7 @@ class Step(Merging, Coverage):
             if steps is None:
                 return False
             tree = self.world.git.tree(path)
+            tracking = self._begin_memory_tracking(entry)
             handle = self.world.processes.start_job(
                 steps, cwd=path, log=self.absolute(log), label="validate"
             )
@@ -446,6 +537,7 @@ class Step(Merging, Coverage):
                 startedAt=self.at,
                 run=handle,
                 logPath=log,
+                **tracking,
                 **({"testChanges": report} if report is not None else {}),
             )
             if acquired and lock is not None:

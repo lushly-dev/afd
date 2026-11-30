@@ -39,6 +39,7 @@ kind                    required fields                                     writ
                         them), flaky (the suites that passed only on
                         their single retry, from the validate command's
                         ``botcore-factory-flaky:`` lines), logPath,
+                        peakMemoryGb (solo validation host memory drop, GiB),
                         testChanges (authoritative,
                         run from the base's clean checkout on the folded
                         commit, lushly-dev/afd#1387)

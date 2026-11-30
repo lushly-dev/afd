@@ -219,6 +219,9 @@ class Coverage(StepBase):
                 label="coverage",
             )
             started = True
+            for item in self.state["queue"]:
+                if item.get("state") == "validating":
+                    item["validationConcurrent"] = True
             self.lane["coverage"] = {
                 "run": handle,
                 "main": base,

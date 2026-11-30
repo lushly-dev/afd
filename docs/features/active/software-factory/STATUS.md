@@ -347,6 +347,30 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Host validation capacity measurement and `suggestedSlots`, 2026-11-30
+
+Pull request [#3509](https://github.com/lushly-dev/afd/pull/3509), for
+[#3485](https://github.com/lushly-dev/afd/issues/3485) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549), unblocking
+[#3457](https://github.com/lushly-dev/afd/issues/3457)):
+
+- **Solo validation memory tracking:** `Step.start_validation` and `Step.poll_validations` sample
+  host free memory (`baselineFreeMemoryGb` and `minFreeMemoryGb`) before spawning the validation
+  job and while polling, flagging overlapping validations and active base coverage runs
+  (`lane.coverage`) as `validationConcurrent` so multi-slot or coverage runs never skew solo
+  readings, popping the internal tracking keys when validation finishes, and attaching optional
+  `peakMemoryGb` to `validated` records.
+- **Slot sizing and publishing (`capacity.py`):** On each passed solo validation, the lane folds
+  the peak into `lane.hostMeasurement` and computes `suggestedSlots` from logical cores
+  (fixed `4`-cores-per-slot floor; CPU usage is not measured directly yet), total memory minus
+  `host.minFreeGb` (baseline non-validation host usage is not subtracted yet; deferred to Phase 2
+  measurement), and `max(12 GiB, peakMemoryGb)` (capped at `8`). It republishes
+  `refs/factory/hosts/<id>` (`measured: true`) whenever the published record is unmeasured or
+  carries a different `suggestedSlots`, logs when `lane.slots` exceeds a lowered `suggestedSlots`,
+  and logs publish failures or missing host records without pausing the lane. `lane-host-probe`
+  applies saved local `hostMeasurement` on the next probe. Checked with `test_capacity.py`
+  against the fixture world; not yet seen on a live workstation run.
+
 #### Shared host validation lock checked across both lanes (Phase C), 2026-11-26
 
 Pull request [#2697](https://github.com/lushly-dev/afd/pull/2697), for
