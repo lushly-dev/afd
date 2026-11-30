@@ -5,8 +5,8 @@
  * `gate-discipline` skill, with each repository's own scope in a config file.
  *
  * Errors:
- * - Windows drive-letter absolute paths (D:\..., C:\...)
- * - User-home absolute paths (C:\Users\name, /home/name, /Users/name)
+ * - Windows drive-letter absolute paths (D:\..., C:\...) [portability-ok: pattern example]
+ * - User-home absolute paths (C:\Users\name, /home/name, /Users/name) [portability-ok: pattern example]
  * - A package manager started by bare name without a shell (`execFileSync('pnpm', ...)`):
  *   Windows installs it as a `.cmd` shim, so the call fails there with ENOENT.
  *
@@ -35,10 +35,14 @@
  *                    checked for paths
  *   localhostAllowed file names whose localhost URLs are allowed
  *   spawnSuggestion  what the package-manager finding tells the author to use instead
- * Explicit files take the same filters, so a hook can pass its staged files.
+ * Explicit files take the same filters, so a hook can pass its staged files. Only the running
+ * script itself is skipped by real path (not other files with the same name); tracked files
+ * deleted from the working tree (`ENOENT`) are skipped quietly without being counted, an
+ * all-deleted full scan fails as vacuous, and any other read or invalid UTF-8 decode error is
+ * reported as an error finding without counting the file as checked.
  *
  * Needs only Node, and git for the default scan. Exit 0 clean (warnings allowed), 1 an error
- * found, nothing to scan or a work tree git cannot list, 2 a bad argument or config.
+ * found, unreadable file, nothing to scan or a work tree git cannot list, 2 a bad argument or config.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -58,7 +62,8 @@ export const DEFAULT_CONFIG = Object.freeze({
 		"Pass a shell on Windows (`shell: process.platform === 'win32'`) with fixed arguments, or use the repository's spawn helper; a call that already does takes a portability-ok comment.",
 });
 const CONFIG_PATH = 'scripts/policy/portability.json';
-const SELF = 'check-portability.mjs';
+const SELF_PATH = realpathSync(fileURLToPath(import.meta.url));
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 const ESCAPE_HATCH = /portability-ok\s*:/i;
 const SCRIPT_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs']);
@@ -130,7 +135,6 @@ const under = (path, prefix) =>
 
 /** Whether the config scans this root-relative, `/`-separated path. */
 export function isScanned(path, config) {
-	if (basename(path) === SELF) return false;
 	if (!config.extensions.includes(extname(path))) return false;
 	if (config.include.length > 0 && !config.include.some((prefix) => under(path, prefix)))
 		return false;
@@ -139,6 +143,15 @@ export function isScanned(path, config) {
 		.split('/')
 		.slice(0, -1)
 		.some((segment) => config.skipSegments.includes(segment));
+}
+
+/** Whether `path` under `root` resolves to this running script on disk. */
+function isSelfFile(root, path) {
+	try {
+		return realpathSync(join(root, path)) === SELF_PATH;
+	} catch {
+		return false;
+	}
 }
 
 function walk(root, dir = root, out = []) {
@@ -466,20 +479,26 @@ export function main(argv, { log = console.log, warn = console.warn, error = con
 		listed = fromGit.files ?? walk(root);
 	}
 	const paths = listed.filter((path) => !isAbsolute(path) && !path.startsWith('../'));
-	const scanned = paths.filter((path) => isScanned(path, config));
+	const scanned = paths.filter((path) => isScanned(path, config) && !isSelfFile(root, path));
 	if (given.length === 0 && scanned.length === 0) {
 		error(`check-portability: found no file to scan under ${root}; refusing a vacuous pass`);
 		return 1;
 	}
 	let errors = 0;
 	let warnings = 0;
+	let checked = 0;
 	for (const path of scanned) {
 		let content;
 		try {
-			content = readFileSync(join(root, path), 'utf8');
-		} catch {
+			content = UTF8_DECODER.decode(readFileSync(join(root, path)));
+		} catch (problem) {
+			if (problem?.code === 'ENOENT') continue;
+			errors++;
+			const reason = problem?.code || problem?.message || String(problem);
+			error(`  ✘ ${path}  Unable to read file (${reason})`);
 			continue;
 		}
+		checked++;
 		for (const finding of scanText(path, content, config)) {
 			const out = finding.severity === 'error' ? error : warn;
 			if (finding.severity === 'error') errors++;
@@ -491,17 +510,22 @@ export function main(argv, { log = console.log, warn = console.warn, error = con
 			out(`    💡 ${finding.suggestion}\n`);
 		}
 	}
-	if (warnings > 0) warn(`\n⚠  ${warnings} portability warning(s)`);
-	if (errors > 0) {
-		error(`❌ ${errors} portability error(s) across ${scanned.length} file(s) checked`);
+	if (given.length === 0 && checked === 0 && errors === 0) {
+		error(
+			`check-portability: found no readable file to scan under ${root}; refusing a vacuous pass`
+		);
 		return 1;
 	}
-	if (given.length === 0) log(`Portability check passed across ${scanned.length} file(s).`);
+	if (warnings > 0) warn(`\n⚠  ${warnings} portability warning(s)`);
+	if (errors > 0) {
+		error(`❌ ${errors} portability error(s) across ${checked} file(s) checked`);
+		return 1;
+	}
+	if (given.length === 0) log(`Portability check passed across ${checked} file(s).`);
 	return 0;
 }
 
 // Imported with no script path (`node -e`, stdin), argv[1] names no file.
 const entry = process.argv[1] && resolve(process.argv[1]);
 const invoked = entry && existsSync(entry) && realpathSync(entry);
-if (invoked && invoked === realpathSync(fileURLToPath(import.meta.url)))
-	process.exitCode = main(process.argv.slice(2));
+if (invoked && invoked === SELF_PATH) process.exitCode = main(process.argv.slice(2));

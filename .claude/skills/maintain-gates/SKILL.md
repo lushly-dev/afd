@@ -7,7 +7,7 @@ description: >
   diff.
 metadata:
   source: botcore
-  version: 1.3.0
+  version: 1.3.1
   portable: true
 ---
 
@@ -134,13 +134,17 @@ another). A missing register fails, so start one as `{"quarantined": []}`:
 Reconciliation runs both ways: an entry whose file has no unconditional skip left fails
 as recovered, so the spent entry is deleted. A skip that depends on the environment is
 written as a condition instead and needs no entry, because it runs again whenever the
-condition stops holding: `it.skipIf(...)`, `it.runIf(...)` and Playwright's
-`test.skip(condition, reason)`; a condition that always holds (`true`, `!0`) counts as
-none, and a condition covers only itself, so `it.runIf(key).only(...)` still fails. An entry covers its whole file, so a second skip added to a quarantined file needs
-no new entry: review it as you would the first. Not seen, by design: aliases, element
-access (`it['skip']`), option objects (`{ skip: true }`), a test's own context
-(`t.skip()`), a variable title with its body passed by name (`test.skip(title, run)`)
-and other languages' skips. The scan masks comments, strings and regular expressions
+condition stops holding: `it.skipIf(...)`, `it.runIf(...)` and Playwright's bare
+`test.skip(condition, reason)` (when the file does not import `vitest` or `node:test`); a
+condition that always holds (`true`, `!0`) counts as none, and a condition covers only itself,
+so `it.runIf(key).only(...)` still fails. Any called `.skip(...)` on `it`, `describe`, `suite`,
+`bench` or a chained form (`test.describe.skip`), and on `test` in a file that imports `vitest`
+or `node:test` (without Playwright), is unconditional even when both title and body are
+references. An entry covers its whole file, so a second skip added to a quarantined file needs
+no new entry: review it as you would the first. Not seen, by design: aliases, element access
+(`it['skip']`), option objects (`{ skip: true }`), a test's own context (`t.skip()`), a variable
+title with its body passed by name on bare `test.skip(title, run)` in a file that does not
+import `vitest` or `node:test`, and other languages' skips. The scan masks comments, strings and regular expressions
 rather than parsing, so a backtick in JSX text can hide what follows it in that file.
 Paths after the options limit the scan to those directories.
 
@@ -275,8 +279,11 @@ and takes `// portability-ok: <reason>` on the line or the one before. The repos
 scanned, the localhost allowlist, the helper its spawn finding names) lives in
 `scripts/policy/portability.json` (`--config <path>` for another). A full scan that finds no
 file fails, and so does one in a work tree git cannot list: it never falls back to walking the
-folder there, and a hook's `GIT_DIR` and other location variables are ignored. A hook can pass its staged files; a
-named file that is not there is a bad argument.
+folder there, and a hook's `GIT_DIR` and other location variables are ignored. It skips only
+itself by real path (not other files with the same name), skips a tracked file deleted from the
+working tree without counting it, refuses an all-deleted scan as vacuous, and reports any other
+read or UTF-8 decode error as a failure without counting the file as checked. A hook can pass
+its staged files; a named file that is not there is a bad argument.
 
 If a software factory or another agent loop may repair a failing branch, list the
 scripts, the registers and the ratchets config among the paths a repair may not edit, or the repair can pass

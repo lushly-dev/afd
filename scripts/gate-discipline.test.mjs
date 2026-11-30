@@ -335,6 +335,62 @@ test('quarantine: reads a chain on past a condition, so a later .only or .skip s
 	assert.deepEqual(kinds("it.each([1]).only('unsupported terminal order', () => {});"), []);
 });
 
+test('quarantine: finds a skip whose title and body are both references (#3407)', () => {
+	assert.deepEqual(kinds('it.skip(title, runCase);'), ['1:skip']);
+	assert.deepEqual(kinds('describe.skip(name, suiteBody);'), ['1:skip']);
+	assert.deepEqual(kinds('suite.skip(name, suiteBody);'), ['1:skip']);
+	assert.deepEqual(kinds('bench.skip(name, runBench);'), ['1:skip']);
+	assert.deepEqual(kinds('test.describe.skip(name, suiteBody);'), ['1:skip']);
+	assert.deepEqual(kinds('test.describe.fixme(name, suiteBody);'), ['1:fixme']);
+	assert.deepEqual(kinds('test.concurrent.skip(title, runCase);'), ['1:skip']);
+	assert.deepEqual(kinds("it.skip('t', runCase);"), ['1:skip']);
+	assert.deepEqual(kinds('test.skip(name, async () => {});'), ['1:skip']);
+	// Bare `test.skip(name, ref)` counts when the file imports vitest or node:test (not Playwright).
+	assert.deepEqual(kinds("import { test } from 'vitest';\ntest.skip(name, runCase);"), ['2:skip']);
+	assert.deepEqual(kinds("import test from 'node:test';\ntest.skip(name, runCase);"), ['2:skip']);
+	assert.deepEqual(kinds("const { test } = require('vitest');\ntest.skip(name, runCase);"), [
+		'2:skip',
+	]);
+	// Playwright's conditional `test.skip(condition, description)` and `test.fixme(condition, description)`
+	// stay allowed when not a Vitest/node:test-only file, including mixed Playwright + Vitest imports.
+	assert.deepEqual(kinds('test.skip(isCI, skipReason);'), []);
+	assert.deepEqual(kinds('test.fixme(isCI, skipReason);'), []);
+	assert.deepEqual(kinds("import { test } from '@playwright/test';\ntest.skip(isCI, reason);"), []);
+	assert.deepEqual(
+		kinds(
+			"import { expect } from 'vitest';\nimport { test } from '@playwright/test';\ntest.skip(isCI, reason);"
+		),
+		[]
+	);
+	assert.deepEqual(
+		kinds(
+			"import { expect } from 'vitest';\nimport { test } from 'playwright/test';\ntest.skip(isCI, reason);"
+		),
+		[]
+	);
+	// Type-only statement import adds no runtime binding.
+	assert.deepEqual(kinds("import type { Mock } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
+	// Comments and strings mentioning vitest never turn Playwright conditional skips into errors.
+	assert.deepEqual(kinds("// import { test } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
+	assert.deepEqual(kinds('const s = "from \'vitest\'";\ntest.skip(isCI, skipReason);'), []);
+	// Uncalled references still pass.
+	assert.deepEqual(kinds('const s = cond ? it : it.skip;'), []);
+});
+
+test('quarantine: ignores inline type-only specifiers and export type * when checking test.skip', () => {
+	assert.deepEqual(kinds("import { type Mock } from 'vitest';\ntest.skip(isCI, skipReason);"), []);
+	assert.deepEqual(kinds("export type * from 'vitest';\ntest.skip(isCI, skipReason);"), []);
+	assert.deepEqual(
+		kinds(
+			"import { type Page } from '@playwright/test';\nimport { test } from 'vitest';\ntest.skip(name, runCase);"
+		),
+		['3:skip']
+	);
+	assert.deepEqual(kinds("import { type Mock, test } from 'vitest';\ntest.skip(name, runCase);"), [
+		'2:skip',
+	]);
+});
+
 test('quarantine: finds suppressions anywhere in concurrent and parameterized chains', () => {
 	const text = [
 		"it.only.each([1, 2])('focused %s', () => {});",

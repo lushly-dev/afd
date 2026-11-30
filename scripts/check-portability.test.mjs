@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { after } from 'node:test';
@@ -253,6 +253,14 @@ test('refuses a full scan that finds no file, but not a hook call whose files ar
 	assert.equal(runCheck(dir, ['notes.txt']).status, 0);
 });
 
+/** Run git inside a fixture without inherited GIT_* hook variables, failing on non-zero exit. */
+function git(cwd, ...args) {
+	const env = Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
+	);
+	execFileSync('git', args, { cwd, env, stdio: 'pipe' });
+}
+
 /** A git repository with an ignored build file that would fail the check if scanned. */
 function gitFixture() {
 	const dir = makeFixture({
@@ -260,7 +268,7 @@ function gitFixture() {
 		'build/out.json': JSON.stringify({ path: winHome }),
 		'src/ok.ts': 'export const ok = true;\n',
 	});
-	spawnSync('git', ['init', '-q'], { cwd: dir });
+	git(dir, 'init', '-q');
 	return dir;
 }
 
@@ -309,10 +317,103 @@ test('refuses an unknown config key or a bad value with exit 2', () => {
 	}
 });
 
-test('a copy of the script, such as the seeded skill mirror, is never scanned as a violation', () => {
+test('a copy of the script, such as the seeded skill mirror, passes even with comments scanned', () => {
 	const dir = makeFixture({
 		'skills/gate-discipline/scripts/check-portability.mjs': readFileSync(script, 'utf8'),
+		'scripts/policy/portability.json': JSON.stringify({ comments: 'scan' }),
 		'src/ok.ts': 'export const ok = true;\n',
 	});
-	assert.equal(runCheck(dir).status, 0);
+	const result = runCheck(dir);
+	assert.equal(result.status, 0, result.stderr);
+	assert.match(result.stdout, /across 3 file\(s\)/);
+});
+
+test('scans a same-named check-portability.mjs under another folder and skips only itself (#3408)', () => {
+	const planted = `export const home = '${winHome}';\n`;
+	const dir = makeFixture({
+		'scripts/check-portability.mjs': `${readFileSync(script, 'utf8')}\n// ${winHome}\n`,
+		'scripts/policy/portability.json': JSON.stringify({ comments: 'scan' }),
+		'packages/example/check-portability.mjs': planted,
+		'src/ok.ts': 'export const ok = true;\n',
+	});
+	// Run the fixture's own copy: it skips itself by realpath even though its comment carries a
+	// planted path, while still scanning packages/example/check-portability.mjs and failing on it.
+	const runOwn = (cwd, args = []) =>
+		spawnSync(process.execPath, [join(cwd, 'scripts/check-portability.mjs'), ...args], {
+			cwd,
+			encoding: 'utf8',
+		});
+	const failed = runOwn(dir);
+	assert.equal(failed.status, 1, failed.stdout);
+	assert.match(failed.stderr, /packages\/example\/check-portability\.mjs:1/);
+	assert.doesNotMatch(failed.stderr, /scripts\/check-portability\.mjs/);
+	// Remove the violation in the other file: the running script's own planted line still stays skipped.
+	writeFileSync(join(dir, 'packages/example/check-portability.mjs'), 'export const ok = true;\n');
+	const passed = runOwn(dir);
+	assert.equal(passed.status, 0, passed.stderr);
+	assert.match(passed.stdout, /across 3 file\(s\)/);
+});
+
+test('counts only read files: skips deleted tracked files, refuses all-deleted, fails on read errors (#3408)', () => {
+	// Tracked file deleted from working tree (ENOENT): skipped quietly and not counted.
+	const deleted = makeFixture({
+		'src/ok.ts': 'export const ok = true;\n',
+		'src/gone.ts': 'export const gone = true;\n',
+	});
+	git(deleted, 'init', '-q');
+	git(deleted, 'add', 'src/ok.ts', 'src/gone.ts');
+	rmSync(join(deleted, 'src/gone.ts'));
+	const partial = runCheck(deleted);
+	assert.equal(partial.status, 0, partial.stderr);
+	assert.match(partial.stdout, /across 1 file\(s\)/);
+
+	// All tracked files deleted: refuses a vacuous pass.
+	rmSync(join(deleted, 'src/ok.ts'));
+	const allGone = runCheck(deleted);
+	assert.equal(allGone.status, 1, allGone.stdout);
+	assert.match(allGone.stderr, /refusing a vacuous pass/);
+
+	// Unreadable tracked file replaced by a directory (EISDIR on every platform): fails and is not counted.
+	const isDir = makeFixture({
+		'src/ok.ts': 'export const ok = true;\n',
+		'src/unreadable.ts': 'export const x = 1;\n',
+	});
+	git(isDir, 'init', '-q');
+	git(isDir, 'add', 'src/ok.ts', 'src/unreadable.ts');
+	rmSync(join(isDir, 'src/unreadable.ts'));
+	mkdirSync(join(isDir, 'src/unreadable.ts'));
+	const dirErr = runCheck(isDir);
+	assert.equal(dirErr.status, 1, dirErr.stdout);
+	assert.match(dirErr.stderr, /src\/unreadable\.ts {2}Unable to read file \(EISDIR\)/);
+	assert.match(dirErr.stderr, /1 portability error\(s\) across 1 file\(s\) checked/);
+
+	// Broken UTF-8 encoding: fails and is not counted.
+	const badUtf8 = makeFixture({ 'src/ok.ts': 'export const ok = true;\n' });
+	writeFileSync(join(badUtf8, 'src/broken.ts'), Buffer.from([0xff, 0xfe, 0x00]));
+	const utf8Err = runCheck(badUtf8);
+	assert.equal(utf8Err.status, 1, utf8Err.stdout);
+	assert.match(utf8Err.stderr, /src\/broken\.ts {2}Unable to read file/);
+	assert.match(utf8Err.stderr, /1 portability error\(s\) across 1 file\(s\) checked/);
+
+	// Unreadable file permissions (EACCES) on non-root POSIX.
+	if (
+		process.platform !== 'win32' &&
+		typeof process.getuid === 'function' &&
+		process.getuid() !== 0
+	) {
+		const noPerm = makeFixture({
+			'src/ok.ts': 'export const ok = true;\n',
+			'src/secret.ts': 'export const secret = true;\n',
+		});
+		const secretPath = join(noPerm, 'src/secret.ts');
+		chmodSync(secretPath, 0o000);
+		try {
+			const permErr = runCheck(noPerm);
+			assert.equal(permErr.status, 1, permErr.stdout);
+			assert.match(permErr.stderr, /src\/secret\.ts {2}Unable to read file \(EACCES\)/);
+			assert.match(permErr.stderr, /1 portability error\(s\) across 1 file\(s\) checked/);
+		} finally {
+			chmodSync(secretPath, 0o644);
+		}
+	}
 });
