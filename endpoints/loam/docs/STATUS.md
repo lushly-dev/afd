@@ -281,7 +281,7 @@ The design review and phases 0, 1, 2 and 4 are done or exited: their detail is a
 
   - 11d, the desktop's store file ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): merged in [#3518](https://github.com/lushly-dev/afd/pull/3518), 2026-11-30: the Rust store, its lock, lease and four commands, `store backup` and `store path`, the automatic backup at each start (D182), `DesktopStoreAdapter` and `DesktopJournalSink`, and a new profile on the file; a profile whose IndexedDB holds records stays there until 11e ([its record](phases/6-hosts/spec.md#status)).
 
-  - 11e, the move from IndexedDB (10.5, #1928): not started.
+  - 11e, the move from IndexedDB ([10.5](phases/6-hosts/spec.md#105-the-store-and-d52s-measurement), [#1928](https://github.com/lushly-dev/afd/issues/1928)): merged in [#3548](https://github.com/lushly-dev/afd/pull/3548), 2026-11-30: a profile on IndexedDB moves to the store file at its next start, checked before IndexedDB is dropped; D52 on the file; [the guide](guides/desktop-store.md) ([its record](phases/6-hosts/spec.md#status)).
 
   - 13, the exit: not started.
 - **Follow-ups:** in the [specification](phases/6-hosts/spec.md#follow-ups).

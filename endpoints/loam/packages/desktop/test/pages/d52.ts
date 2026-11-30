@@ -1,10 +1,12 @@
 /**
- * D52's measurement (phase 6 specification, 10.5), run in the desktop's webview on the A4 reference workspace:
- * 2,000 documents and 20,000 links in IndexedDB, then S1, listing every document record of one project, 200
- * times, and S2, 1,000 sequential record writes.
+ * D52's measurement (phase 6 specification, 10.5 and section 14), run in the desktop's webview on the A4 reference
+ * workspace (2,000 documents and 20,000 links), from step 11e on the store file through its IPC: S1, listing every
+ * document record of one project, 200 times; S2, 1,000 sequential record writes; and, recorded for #1753, one list of a
+ * table of 10,000 records. Through the kernel's own `DesktopStoreAdapter`, which the shell's journal sink carries, in
+ * tables of its own so the shell's records are not touched.
  */
 import { createReferenceWorkspace, LINK_TABLE } from '@lushly-dev/loam-kernel/testing';
-import { IndexedDbAdapter } from '@lushly-dev/local-db/indexeddb';
+import type { DataAdapter } from '@lushly-dev/local-db';
 
 const percentile = (values: number[], p: number) => {
 	const sorted = [...values].sort((a, b) => a - b);
@@ -12,6 +14,11 @@ const percentile = (values: number[], p: number) => {
 };
 
 async function measure() {
+	const shell = document.querySelector('loam-shell') as unknown as {
+		journal?: { store?: DataAdapter };
+	} | null;
+	const store = shell?.journal?.store;
+	if (!store) throw new Error('The shell is not on the store file');
 	const workspace = createReferenceWorkspace({
 		seed: 'phase-2',
 		size: 1,
@@ -19,16 +26,17 @@ async function measure() {
 		documentType: { type: 'notes', instance: 'notes' },
 		links: 20_000,
 	});
-	const store = new IndexedDbAdapter({ name: `loam-d52-${Date.now()}` });
+	const documents = `d52-document-${Date.now()}`;
 	await store.batch([
+		// `POST` replaces by the body's id and reads nothing first, where a `PUT` reads each row it merges into.
 		...workspace.documents.map((record) => ({
-			method: 'PUT' as const,
-			path: `/document/${record.id}`,
+			method: 'POST' as const,
+			path: `/${documents}`,
 			body: record,
 		})),
 		...workspace.links.map((link) => ({
-			method: 'PUT' as const,
-			path: `/${LINK_TABLE}/${link.id}`,
+			method: 'POST' as const,
+			path: `/d52-${LINK_TABLE}`,
 			body: link,
 		})),
 	]);
@@ -42,7 +50,7 @@ async function measure() {
 	let listed = 0;
 	for (let run = 0; run < 200; run++) {
 		const began = performance.now();
-		const { data } = await store.list('document', { scopeKey: project, limit: 10_000 });
+		const { data } = await store.list(documents, { scopeKey: project, limit: 10_000 });
 		s1.push(performance.now() - began);
 		listed = data.length;
 	}
@@ -50,15 +58,29 @@ async function measure() {
 	const template = workspace.documents[0] as unknown as Record<string, unknown>;
 	const began = performance.now();
 	for (let write = 0; write < 1_000; write++) {
-		await store.create('document', { ...template, id: `doc_d52${write}`, title: `D52 ${write}` });
+		await store.create(documents, { ...template, id: `doc_d52${write}`, title: `D52 ${write}` });
 	}
 	const s2Ms = performance.now() - began;
+
+	// For #1753: one table of 10,000 records, listed whole.
+	const wide = `d52-wide-${Date.now()}`;
+	await store.batch(
+		Array.from({ length: 10_000 }, (_, index) => ({
+			method: 'POST' as const,
+			path: `/${wide}`,
+			body: { id: `r${index}`, title: `Record ${index}`, body: 'x'.repeat(100) },
+		}))
+	);
+	const listedAt = performance.now();
+	const { data: rows } = await store.list(wide);
+	const wideMs = performance.now() - listedAt;
 
 	return {
 		documents: workspace.documents.length,
 		links: workspace.links.length,
 		s1: { runs: s1.length, listed, expected, p95Ms: percentile(s1, 95) },
 		s2: { writes: 1_000, totalMs: s2Ms },
+		wide: { records: rows.length, listMs: wideMs },
 		userAgent: navigator.userAgent,
 	};
 }

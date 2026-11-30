@@ -35,4 +35,31 @@
 export const D115_ENDS_ON = '2026-11-30';
 
 /** @type {readonly import('./ceiling-raises.mjs').CeilingAmendment[]} */
-export const CEILING_AMENDMENTS = Object.freeze([]);
+export const CEILING_AMENDMENTS = Object.freeze([
+	{
+		row: 'desktopStoreMinified',
+		from: 10_000,
+		to: 11_500,
+		measured: 11_196,
+		reason:
+			"Phase 6 step 11e: the desktop boot's choice after the move from IndexedDB, its fallback, notices and the lazy load of the move's chunk",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#141-amended-2026-11-30-step-11es-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/pull/3548#issuecomment-7281301238',
+		approvedOn: '2026-11-30',
+	},
+	{
+		row: 'desktopMoveMinified',
+		from: null,
+		to: 7_000,
+		measured: 6_614,
+		reason:
+			"Phase 6 step 11e: the move from IndexedDB's own chunk, loaded only when IndexedDB holds something, with its synchronous SHA-256 and verified drop",
+		amendment:
+			'endpoints/loam/docs/phases/6-hosts/spec.md#141-amended-2026-11-30-step-11es-ceilings',
+		approvedBy: 'coordinator',
+		approval: 'https://github.com/lushly-dev/afd/pull/3548#issuecomment-7281301238',
+		approvedOn: '2026-11-30',
+	},
+]);
