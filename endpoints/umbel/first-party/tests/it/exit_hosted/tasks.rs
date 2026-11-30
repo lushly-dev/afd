@@ -303,6 +303,138 @@ async fn tasks_through_the_balancer_and_one_usage_record_per_request() {
     reconcile(deployment.dir.path(), &sent).await;
 }
 
+/// Epic #2497 (`umbel-task-document-access`): across two independent `umbel-first-party serve
+/// --http` OS processes sharing `state/shared/tasks.sqlite3`, a caller who keeps space access
+/// but loses claim group `eng` finds both a working task and a finished `knowledge-index` task
+/// unknown on every `tasks/*` method on either process, while a refreshed token retaining `eng`
+/// reads both as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_is_unknown_across_two_os_processes_once_a_claim_group_is_lost() {
+    let deployment = Deployment::start("", &super::documents()).await;
+    let first = deployment.direct(0);
+    let second = deployment.direct(1);
+    let with_eng = deployment
+        .kit
+        .authorization_server()
+        .access_token(PUBLIC_URL)
+        .subject("ada")
+        .client_id(hosted::APP)
+        .scope_text(hosted::ALL_SCOPES)
+        .claim("groups", json!(["eng"]))
+        .sign();
+    let lost_eng = deployment
+        .kit
+        .authorization_server()
+        .access_token(PUBLIC_URL)
+        .subject("ada")
+        .client_id(hosted::APP)
+        .scope_text(hosted::ALL_SCOPES)
+        .claim("groups", json!([]))
+        .sign();
+    let kept_eng = deployment
+        .kit
+        .authorization_server()
+        .access_token(PUBLIC_URL)
+        .subject("ada")
+        .client_id(hosted::APP)
+        .scope_text(hosted::ALL_SCOPES)
+        .claim("groups", json!(["eng"]))
+        .sign();
+
+    async fn call_task(client: &Client, token: &str, tool: &str, arguments: Value) -> Reply {
+        let params = json!({ "name": tool, "arguments": arguments, "_meta": hosted::meta(true) });
+        rpc(client, Some(token), "tools/call", Some(tool), params).await
+    }
+    async fn task_rpc(client: &Client, token: &str, method: &str, id: &str) -> Reply {
+        let mut params = json!({ "taskId": id, "_meta": hosted::meta(true) });
+        if method == "tasks/update" {
+            params["inputResponses"] = json!({});
+        }
+        rpc(client, Some(token), method, Some(id), params).await
+    }
+
+    // Start a finished `knowledge-index` task and a working `hold-wait` task on OS process 0.
+    let indexed_id = task_id(
+        &call_task(
+            &first,
+            &with_eng,
+            "knowledge-index",
+            json!({ "space": "alpha" }),
+        )
+        .await,
+    );
+    let sent = Sent::default();
+    sent.knows(&kept_eng, "human:idp/ada");
+    let settled_index = sent.settled(&second, &kept_eng, &indexed_id, 60).await;
+    assert_eq!(
+        task_result(&settled_index)["success"],
+        json!(true),
+        "{settled_index}"
+    );
+
+    let working_id = task_id(
+        &call_task(
+            &first,
+            &with_eng,
+            "hold-wait",
+            json!({ "space": "alpha", "ms": 120_000 }),
+        )
+        .await,
+    );
+    let check_working = task_rpc(&second, &kept_eng, "tasks/get", &working_id)
+        .await
+        .json();
+    assert_eq!(
+        check_working["result"]["status"],
+        json!("working"),
+        "{check_working}"
+    );
+
+    // Without claim group `eng`, BOTH real OS processes answer every method on both tasks byte
+    // for byte as unknown, and `tasks/cancel` does not cancel the working task.
+    for (proc_idx, proc_client) in [(0, &first), (1, &second)] {
+        for task in [&working_id, &indexed_id] {
+            for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+                let reply = task_rpc(proc_client, &lost_eng, method, task).await;
+                assert_eq!(
+                    reply.status, 200,
+                    "proc {proc_idx} {method}: {}",
+                    reply.text
+                );
+                assert_eq!(
+                    reply.text.trim(),
+                    UNKNOWN,
+                    "proc {proc_idx} {method} must hide task {task}"
+                );
+            }
+        }
+    }
+
+    // With a refreshed token retaining `eng`, both real OS processes still see `hold-wait`
+    // working (un-cancelled) and read the finished `knowledge-index` task.
+    for proc_client in [&first, &second] {
+        let working = task_rpc(proc_client, &kept_eng, "tasks/get", &working_id)
+            .await
+            .json();
+        assert_eq!(working["result"]["status"], json!("working"), "{working}");
+        let done = task_rpc(proc_client, &kept_eng, "tasks/get", &indexed_id)
+            .await
+            .json();
+        assert_eq!(task_result(&done)["success"], json!(true), "{done}");
+    }
+
+    // Cancelling through OS process 1 with `eng` stops the task running on OS process 0.
+    let cancelled = task_rpc(&second, &kept_eng, "tasks/cancel", &working_id).await;
+    assert_eq!(cancelled.status, 200, "{}", cancelled.text);
+    assert!(cancelled.json()["error"].is_null(), "{}", cancelled.text);
+    let final_state = sent.settled(&first, &kept_eng, &working_id, 30).await;
+    assert_eq!(
+        final_state["result"]["status"],
+        json!("cancelled"),
+        "{final_state}"
+    );
+}
+
 /// Wait until the usage store holds a record for every request sent, and hold it to exactly one
 /// each: the same principal, method, and tool (for `tools/call`) or task (for `tasks/get`).
 async fn reconcile(dir: &Path, sent: &Sent) {

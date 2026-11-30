@@ -53,6 +53,20 @@ fn scoped(subject: &str, client: &str, scopes: &[&str]) -> CommandContext {
     context
 }
 
+/// As [`scoped`], with token claim groups set as the auth hook records them.
+fn scoped_with_groups(
+    subject: &str,
+    client: &str,
+    scopes: &[&str],
+    groups: &[&str],
+) -> CommandContext {
+    let mut context = scoped(subject, client, scopes);
+    context
+        .extra
+        .insert(crate::principal::CLAIM_GROUPS_KEY.to_owned(), json!(groups));
+    context
+}
+
 /// `alpha` is ada's, `private` is bo's; `main`, the default, is anyone's.
 const SPACES: &str = r#"
 config_version = 5
@@ -78,6 +92,23 @@ readers = ["human:corp/bo"]
 fn spaces() -> Arc<crate::Config> {
     Arc::new(
         crate::workspace::ConfigFile::parse(SPACES)
+            .and_then(|file| file.into_config(std::path::Path::new("/w")))
+            .expect("a valid configuration"),
+    )
+}
+
+fn spaces_with_groups() -> Arc<crate::Config> {
+    let text = format!(
+        "{SPACES}\n\
+         [access.groups.eng]\n\
+         members = []\n\
+         claim = {{ issuer = \"as\", name = \"groups\", value = \"eng\" }}\n\
+         [access.groups.extra]\n\
+         members = []\n\
+         claim = {{ issuer = \"as\", name = \"groups\", value = \"extra\" }}\n"
+    );
+    Arc::new(
+        crate::workspace::ConfigFile::parse(&text)
             .and_then(|file| file.into_config(std::path::Path::new("/w")))
             .expect("a valid configuration"),
     )
@@ -358,7 +389,7 @@ async fn a_dead_process_s_tasks_hold_no_slot_once_their_lease_ran_out() {
 }
 
 /// The schema version of `tasks.sqlite3`, as the embedded store writes it.
-const TASKS_SCHEMA_VERSION: i64 = 2;
+const TASKS_SCHEMA_VERSION: i64 = 3;
 
 /// Run `work` on a connection of its own to `store`'s file, which the store opens (creating its
 /// schema) first.
@@ -439,7 +470,7 @@ async fn a_caller_who_may_no_longer_read_a_task_s_space_finds_nothing() {
     .unwrap();
     sql(
         &store,
-        "UPDATE tasks2 SET result = ?1 WHERE id = ?2",
+        "UPDATE tasks3 SET result = ?1 WHERE id = ?2",
         vec![Value::Object(raw).to_string(), older.clone()],
     );
     let narrowed = scoped("ada", "app", &["umbel:read:main", "umbel:write:main"]);
@@ -526,7 +557,7 @@ async fn a_task_in_a_space_its_caller_cannot_read_is_refused_before_it_exists() 
     assert_eq!(error.code, TASK_SPACES_UNSUPPORTED);
     assert_eq!(error.retryable, Some(false));
     let rows: i64 = with_db(&store, |connection| {
-        connection.query_row("SELECT COUNT(*) FROM tasks2", [], |row| row.get(0))
+        connection.query_row("SELECT COUNT(*) FROM tasks3", [], |row| row.get(0))
     });
     assert_eq!(rows, 0);
     // A space it reads is a task as before; a store given no configuration checks none.
@@ -630,7 +661,7 @@ async fn a_version_1_store_s_tasks_are_dropped_when_it_is_opened() {
 #[tokio::test]
 async fn a_migrated_store_a_late_version_1_open_marked_again_is_restored_with_its_tasks() {
     // A version 1 host that read version 0 before this host migrated can still set version 1
-    // after it, over `tasks2` and the view. The next open finds the view, restores version 2
+    // after it, over `tasks3` and both views. The next open finds both views, restores version 3
     // and keeps the tasks.
     let fixture = Fixture::new();
     let full = scoped("ada", "app", &["umbel:read", "umbel:write"]);
@@ -667,7 +698,7 @@ async fn a_task_hidden_from_its_caller_is_never_decoded_for_them() {
     );
     sql(
         &store,
-        "UPDATE tasks2 SET status = 'completed', result = ?1 WHERE id = ?2",
+        "UPDATE tasks3 SET status = 'completed', result = ?1 WHERE id = ?2",
         vec![deep, id.clone()],
     );
     assert!(
@@ -783,8 +814,9 @@ async fn the_store_holds_at_most_its_total() {
 
 #[tokio::test]
 async fn a_row_s_old_content_deadline_is_read_by_nothing() {
-    // A row an earlier build wrote kept `content_until_ms` at its token's `exp`, before its
-    // `expires_ms`: the column is read by nothing, so the row lasts to its TTL.
+    // Since D228 (#2506) the old `content_until_ms` deadline is unused; `tasks3` omits the column
+    // altogether (while the empty `tasks2` view still exposes it for version 2 queries), and a
+    // finished row lasts to its TTL past the starting token's `exp`.
     let fixture = Fixture::new();
     let store = fixture.store();
     let ada = context("ada", "app", NOW / 1000 + 60);
@@ -801,13 +833,16 @@ async fn a_row_s_old_content_deadline_is_read_by_nothing() {
         )
         .await
         .unwrap();
-    sql(
-        &store,
-        "UPDATE tasks2 SET content_until_ms = ?1 WHERE id = ?2",
-        vec![(NOW + 60_000).to_string(), id.clone()],
-    );
+    let has_content_until: i64 = with_db(&store, |connection| {
+        connection.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('tasks3') WHERE name = 'content_until_ms'",
+            [],
+            |row| row.get(0),
+        )
+    });
+    assert_eq!(has_content_until, 0, "tasks3 omits content_until_ms");
     fixture.clock.advance(120_000);
-    // Neither a purge nor a read takes the old deadline.
+    // Neither a purge nor a read takes the starting token's exp.
     assert_eq!(store.expire(fixture.clock_now()).await.unwrap(), 0);
     assert!(store.get(&id, &owner(&ada)).await.unwrap().is_some());
     let expires = store
@@ -1699,4 +1734,422 @@ fn the_store_writes_afds_own_task_lost_result() {
         );
         assert_eq!(ours, Value::Object(afd), "mutation: {mutation}");
     }
+}
+
+/// The schema version 2 host's own open, as it ran it.
+const V2_OPEN: &str = "BEGIN IMMEDIATE;
+     CREATE TABLE IF NOT EXISTS tasks2 (
+         id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL, owner_json TEXT NOT NULL,
+         command TEXT NOT NULL, space TEXT NOT NULL, mutation INTEGER NOT NULL,
+         status TEXT NOT NULL, status_message TEXT, created_ms INTEGER NOT NULL,
+         updated_ms INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+         content_until_ms INTEGER NOT NULL, poll_ms INTEGER NOT NULL,
+         cancel_requested INTEGER NOT NULL DEFAULT 0, lease_process TEXT,
+         lease_until_ms INTEGER, result TEXT, error TEXT
+     ) WITHOUT ROWID;
+     CREATE INDEX IF NOT EXISTS tasks2_owner ON tasks2 (owner_key);
+     CREATE INDEX IF NOT EXISTS tasks2_expires ON tasks2 (expires_ms);
+     COMMIT;";
+
+#[tokio::test]
+async fn a_caller_who_lost_a_claim_group_finds_working_and_finished_tasks_unknown() {
+    let fixture = Fixture::new();
+    let store = fixture.store_with(Some(spaces_with_groups()));
+    let with_eng = scoped_with_groups("ada", "app", &["umbel:read", "umbel:write"], &["eng"]);
+    let lost_eng = scoped_with_groups("ada", "app", &["umbel:read", "umbel:write"], &[]);
+    let kept_eng = scoped_with_groups("ada", "app", &["umbel:read:alpha"], &["eng"]);
+    let wider = scoped_with_groups(
+        "ada",
+        "app",
+        &["umbel:read", "umbel:write"],
+        &["eng", "extra"],
+    );
+    assert_eq!(owner(&with_eng), owner(&lost_eng));
+    let in_alpha = || json!({ "space": "alpha" });
+    let working = create(&store, &with_eng, in_alpha(), TTL, true)
+        .await
+        .unwrap();
+    let done = create(&store, &with_eng, in_alpha(), TTL, true)
+        .await
+        .unwrap();
+    let failed = create(&store, &with_eng, in_alpha(), TTL, true)
+        .await
+        .unwrap();
+    let cancelled = create(&store, &with_eng, in_alpha(), TTL, true)
+        .await
+        .unwrap();
+    store
+        .update(
+            &done,
+            &owner(&with_eng),
+            TaskChange::Completed {
+                result: completed(json!({ "documents": ["doc-eng-1"] })),
+                at: NOW,
+                ttl_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .update(
+            &failed,
+            &owner(&with_eng),
+            TaskChange::Failed {
+                error: internal_error_object(),
+                at: NOW,
+                ttl_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .update(
+            &cancelled,
+            &owner(&with_eng),
+            TaskChange::Cancelled {
+                at: NOW,
+                ttl_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Losing claim group `eng` hides every state even though `ada` still reads space `alpha`.
+    for id in [&working, &done, &failed, &cancelled] {
+        assert!(
+            store
+                .get_for(id, &owner(&lost_eng), &lost_eng)
+                .await
+                .unwrap()
+                .is_none(),
+            "lost claim group should hide {id}"
+        );
+        assert!(
+            store
+                .get_for(id, &owner(&kept_eng), &kept_eng)
+                .await
+                .unwrap()
+                .is_some(),
+            "refreshed token keeping `eng` should read {id}"
+        );
+        assert!(
+            store
+                .get_for(id, &owner(&wider), &wider)
+                .await
+                .unwrap()
+                .is_some(),
+            "token holding a superset of groups should read {id}"
+        );
+    }
+
+    // A task hidden by a lost claim group is never decoded and never settled by that caller.
+    let deep_id = create(&store, &with_eng, in_alpha(), TTL, true)
+        .await
+        .unwrap();
+    let deep = format!(
+        "{{\"structuredContent\":{}0{}}}",
+        "[".repeat(300),
+        "]".repeat(300)
+    );
+    sql(
+        &store,
+        "UPDATE tasks3 SET status = 'completed', result = ?1 WHERE id = ?2",
+        vec![deep, deep_id.clone()],
+    );
+    assert!(
+        store
+            .get_for(&deep_id, &owner(&lost_eng), &lost_eng)
+            .await
+            .unwrap()
+            .is_none(),
+        "hidden task is not decoded"
+    );
+    assert!(
+        store
+            .get_for(&deep_id, &owner(&kept_eng), &kept_eng)
+            .await
+            .is_err()
+    );
+
+    let lost_lease_id = create(&store, &with_eng, in_alpha(), TTL, true)
+        .await
+        .unwrap();
+    fixture.clock.advance(LEASE_MS);
+    assert!(
+        store
+            .get_for(&lost_lease_id, &owner(&lost_eng), &lost_eng)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.record_v1(&lost_lease_id).unwrap()["status"],
+        json!("working"),
+        "hidden caller does not settle dead lease"
+    );
+    let settled = store
+        .get_for(&lost_lease_id, &owner(&kept_eng), &kept_eng)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        settled.result.unwrap()["structuredContent"]["error"]["code"],
+        json!(TASK_LOST)
+    );
+
+    // A row with empty or malformed `readers` fails closed as unknown (never a store error) and
+    // leaves a dead lease untouched.
+    for bad_readers in ["[]", "not-json", "[123]", "{}"] {
+        let bad_id = create(&store, &with_eng, in_alpha(), TTL, true)
+            .await
+            .unwrap();
+        sql(
+            &store,
+            "UPDATE tasks3 SET readers = ?1, lease_until_ms = 0 WHERE id = ?2",
+            vec![bad_readers.to_owned(), bad_id.clone()],
+        );
+        for caller in [&with_eng, &lost_eng] {
+            assert!(
+                store
+                    .get_for(&bad_id, &owner(caller), caller)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "readers `{bad_readers}` must answer Ok(None)"
+            );
+        }
+        let status: String = with_db(&store, |connection| {
+            connection.query_row("SELECT status FROM tasks3 WHERE id = ?1", [&bad_id], |r| {
+                r.get(0)
+            })
+        });
+        assert_eq!(
+            status, "working",
+            "dead lease left unsettled for {bad_readers}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_task_s_reader_digests_are_keyed_per_row_and_name_no_principal_or_group() {
+    let fixture = Fixture::new();
+    let store = fixture.store_with(Some(spaces_with_groups()));
+    let with_eng = scoped_with_groups("ada", "app", &["umbel:read", "umbel:write"], &["eng"]);
+    let first = create(&store, &with_eng, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    let second = create(&store, &with_eng, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    let raw = |id: &str| -> String {
+        with_db(&store, |connection| {
+            connection.query_row("SELECT readers FROM tasks3 WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+        })
+    };
+    let raw_first = raw(&first);
+    let raw_second = raw(&second);
+    // Non-hex tokens must never appear verbatim in the stored JSON column.
+    for text in [&raw_first, &raw_second] {
+        for forbidden in ["space", "principal:", "group:", "eng"] {
+            assert!(
+                !text.contains(forbidden),
+                "readers column must not contain `{forbidden}`: {text}"
+            );
+        }
+    }
+    let expected = |id: &str| -> std::collections::HashSet<String> {
+        ["space", "principal:human:corp/ada", "group:eng"]
+            .into_iter()
+            .map(|token| store.0.reader_digest(id, token))
+            .collect()
+    };
+    let set_first: std::collections::HashSet<String> = serde_json::from_str(&raw_first).unwrap();
+    let set_second: std::collections::HashSet<String> = serde_json::from_str(&raw_second).unwrap();
+    assert_eq!(set_first, expected(&first));
+    assert_eq!(set_second, expected(&second));
+    assert!(
+        set_first.is_disjoint(&set_second),
+        "digests must differ per row for the same group and principal"
+    );
+}
+
+#[tokio::test]
+async fn a_version_2_store_s_tasks_are_dropped_when_it_is_opened() {
+    // Version 2's rows carry no reader digests, so opening a version 2 store drops `tasks2` and
+    // replaces it with an empty view that keeps version 2's columns (`content_until_ms` included)
+    // and takes no write or index.
+    let fixture = Fixture::new();
+    let path = fixture.dir.path().join("shared").join("tasks.sqlite3");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let with_eng = scoped_with_groups("ada", "app", &["umbel:read", "umbel:write"], &["eng"]);
+    let ada_owner = owner(&with_eng);
+    let ada_owner_key =
+        crate::shared::keyed_name("task", &[7; 32], &["task-owner", ada_owner.as_str()]);
+    let live_expires = NOW + TTL as i64;
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE tasks2 (
+             id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL, owner_json TEXT NOT NULL,
+             command TEXT NOT NULL, space TEXT NOT NULL, mutation INTEGER NOT NULL,
+             status TEXT NOT NULL, status_message TEXT, created_ms INTEGER NOT NULL,
+             updated_ms INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+             content_until_ms INTEGER NOT NULL, poll_ms INTEGER NOT NULL,
+             cancel_requested INTEGER NOT NULL DEFAULT 0, lease_process TEXT,
+             lease_until_ms INTEGER, result TEXT, error TEXT
+         ) WITHOUT ROWID;
+         CREATE INDEX tasks2_owner ON tasks2 (owner_key);
+         CREATE INDEX tasks2_expires ON tasks2 (expires_ms);
+         CREATE VIEW tasks AS SELECT * FROM tasks2 WHERE 0;
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    old.execute(
+        "INSERT INTO tasks2 VALUES (
+             'old-v2-task', ?1, '{}', 'job-run', 'alpha', 1, 'completed', NULL,
+             ?2, ?2, ?3, ?4, ?4, 1000, 0, NULL, NULL,
+             '{\"canary\":\"old-v2-result\"}', NULL
+         )",
+        rusqlite::params![ada_owner_key, NOW, TTL as i64, live_expires],
+    )
+    .unwrap();
+    // Before upgrade, the live v2 row is found under Ada's real owner digest.
+    let found_before: Option<String> = rusqlite::OptionalExtension::optional(old.query_row(
+        "SELECT id FROM tasks2 WHERE id = 'old-v2-task' AND owner_key = ?1",
+        [&ada_owner_key],
+        |row| row.get(0),
+    ))
+    .unwrap();
+    assert_eq!(found_before.as_deref(), Some("old-v2-task"));
+
+    // Open v3 WITHOUT creating any task first: the live pre-change row is unknown and absent from
+    // `tasks3`.
+    let store = fixture.store_with(Some(spaces_with_groups()));
+    assert_eq!(store.0.owner_key(&ada_owner), ada_owner_key);
+    assert!(
+        store
+            .get_for("old-v2-task", &ada_owner, &with_eng)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.record_v1("old-v2-task").is_none());
+    let tasks3_old: i64 = with_db(&store, |connection| {
+        connection.query_row(
+            "SELECT COUNT(*) FROM tasks3 WHERE id = 'old-v2-task'",
+            [],
+            |row| row.get(0),
+        )
+    });
+    assert_eq!(tasks3_old, 0);
+
+    let kept = create(&store, &with_eng, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    let (version, old_v1_table, old_v2_table): (i64, i64, i64) = with_db(&store, |connection| {
+        let version = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let old_v1_table = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'tasks' AND type = 'table'",
+            [],
+            |row| row.get(0),
+        )?;
+        let old_v2_table = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'tasks2' AND type = 'table'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((version, old_v1_table, old_v2_table))
+    });
+    assert_eq!(
+        (version, old_v1_table, old_v2_table),
+        (TASKS_SCHEMA_VERSION, 0, 0)
+    );
+    // On the version 2 connection held open across the upgrade, both the historical 18-column
+    // version 2 `COLUMNS` projection and a full 19-column query selecting `content_until_ms`
+    // prepare cleanly and return zero rows, and writes fail.
+    let v2_historical: Option<String> = rusqlite::OptionalExtension::optional(old.query_row(
+        "SELECT id, owner_key, owner_json, command, space, mutation, status,
+             status_message, created_ms, updated_ms, ttl_ms, expires_ms,
+             poll_ms, cancel_requested, lease_process, lease_until_ms, result, error
+         FROM tasks2 WHERE id = ?1 AND owner_key = ?2",
+        ["old-v2-task", ada_owner_key.as_str()],
+        |row| row.get(0),
+    ))
+    .unwrap();
+    assert!(v2_historical.is_none());
+    let v2_full_19: Option<String> = rusqlite::OptionalExtension::optional(old.query_row(
+        "SELECT id, owner_key, owner_json, command, space, mutation, status,
+             status_message, created_ms, updated_ms, ttl_ms, expires_ms, content_until_ms,
+             poll_ms, cancel_requested, lease_process, lease_until_ms, result, error
+         FROM tasks2 WHERE id = ?1 AND owner_key = ?2",
+        ["old-v2-task", ada_owner_key.as_str()],
+        |row| row.get(0),
+    ))
+    .unwrap();
+    assert!(v2_full_19.is_none());
+    let seen_v2: i64 = old
+        .query_row("SELECT COUNT(*) FROM tasks2", [], |row| row.get(0))
+        .unwrap();
+    let seen_v1: i64 = old
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!((seen_v2, seen_v1), (0, 0));
+    assert!(
+        old.execute(
+            "INSERT INTO tasks2 (id, owner_key, owner_json, command, space, mutation, status,
+                 created_ms, updated_ms, ttl_ms, expires_ms, content_until_ms, poll_ms)
+             VALUES ('late', 'k', '{}', 'job-run', 'main', 0, 'working', 1, 1, 1, 2, 2, 1)",
+            []
+        )
+        .is_err()
+    );
+    drop(old);
+    // A version 2 host opening the store afresh fails on its own open, leaving `tasks2` a view.
+    let fresh = rusqlite::Connection::open(&path).unwrap();
+    assert!(fresh.execute_batch(V2_OPEN).is_err());
+    let _ = fresh.execute_batch("ROLLBACK");
+    let kind2: String = fresh
+        .query_row(
+            "SELECT type FROM sqlite_master WHERE name = 'tasks2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kind2, "view");
+    drop(fresh);
+    // The new task is kept across opens.
+    let reopened = fixture.store_with(Some(spaces_with_groups()));
+    assert!(
+        reopened
+            .get_for(&kept, &owner(&with_eng), &with_eng)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_migrated_store_a_late_version_2_open_marked_again_is_restored_with_its_tasks() {
+    let fixture = Fixture::new();
+    let with_eng = scoped_with_groups("ada", "app", &["umbel:read", "umbel:write"], &["eng"]);
+    let store = fixture.store_with(Some(spaces_with_groups()));
+    let id = create(&store, &with_eng, json!({ "space": "alpha" }), TTL, true)
+        .await
+        .unwrap();
+    sql(&store, "PRAGMA user_version = 2", vec![]);
+    drop(store);
+    let store = fixture.store_with(Some(spaces_with_groups()));
+    assert!(
+        store
+            .get_for(&id, &owner(&with_eng), &with_eng)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let version: i64 = with_db(&store, |connection| {
+        connection.query_row("PRAGMA user_version", [], |row| row.get(0))
+    });
+    assert_eq!(version, TASKS_SCHEMA_VERSION);
 }
