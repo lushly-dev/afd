@@ -32,7 +32,7 @@ minimumReleaseAgeExclude:
 
 # Bounded fixes for vulnerable transitive ranges. pnpm 11 and later read overrides only here.
 overrides:
-  "@types/node": "^26.6.6"
+  "@types/node": "^26.6.11"
   "@auth/core": "^0.41.3"
   "convex>ws": "^8.21.0"
   "fast-uri@>=3.0.0 <3.1.9": "^3.1.9"
