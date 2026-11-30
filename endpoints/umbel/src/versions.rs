@@ -16,9 +16,11 @@ pub use crate::principal::PRINCIPAL_VERSION;
 /// writing principal's `delegationChain`, and a confirmation's `assurance`. It reads versions 0
 /// to 2 in events and stored rows already written.
 pub const PROVENANCE_VERSION: u32 = 3;
-/// An event this host writes, version 3 (phase 5 section 2.4, from step 5): event version 2 with
-/// envelope version 3. It reads version 0 to 2 lines as written.
-pub const EVENT_VERSION: u32 = 3;
+/// An event this host writes, version 4 (#3415): event version 3 from a host that sets a
+/// records-lane plugin's event access from the records its call wrote (#3296). It reads version 0
+/// to 3 lines as written, a plugin event of version 3 with access `["space"]` as its
+/// writer's alone ([`crate::events::access_of`]).
+pub const EVENT_VERSION: u32 = 4;
 /// A cursor, version 0 (`v0:<space>:<seq>`).
 pub const CURSOR_VERSION: u32 = 0;
 /// The store traits, version 4 (phase 6 step 2, D133 amended under D170). `umbel-store` owns
@@ -59,8 +61,8 @@ pub const PRINCIPAL_VERSIONS: &[u32] = &[0, 1];
 /// 4 is version 3 with the `local` assurance, written only for an envelope that carries one (the
 /// Ideas host-review specification, section 6.4).
 pub const ENVELOPE_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
-/// Every event version (`schemas/event.v0.json` to `event.v3.json`).
-pub const EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3];
+/// Every event version (`schemas/event.v0.json` to `event.v4.json`).
+pub const EVENT_VERSIONS: &[u32] = &[0, 1, 2, 3, 4];
 /// Every memory record version (`schemas/memory-record.v1.json`, `memory-record.v2.json`).
 pub const MEMORY_VERSIONS: &[u32] = &[1, 2];
 /// Every cursor string version (`schemas/cursor.v0.json`, `cursor.v1.json`, phase 5 section 9.3).

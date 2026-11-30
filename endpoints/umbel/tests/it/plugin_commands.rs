@@ -140,7 +140,7 @@ async fn workspace_show_lists_the_plugins_and_the_versions() {
         ("principal", json!([0, 1])),
         // The Ideas host-review specification, section 6.4: envelope version 4.
         ("envelope", json!([0, 1, 2, 3, 4])),
-        ("event", json!([0, 1, 2, 3])),
+        ("event", json!([0, 1, 2, 3, 4])),
         ("proposal", json!([1, 2, 3])),
         ("cursor", json!([0, 1])),
         ("locator", json!([1, 2])),

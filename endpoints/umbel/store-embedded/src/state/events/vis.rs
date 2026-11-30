@@ -56,7 +56,7 @@ mod imp {
     use crate::state::events::stream::parse_line;
 
     /// Schema version stored in `PRAGMA user_version`.
-    const VIS_SCHEMA_VERSION: u32 = 1;
+    const VIS_SCHEMA_VERSION: u32 = 2;
     /// Sentinel token for v0 events whose `access` is `None` (readable by every reader);
     /// `umbel_store::validate_token` rejects empty strings so this never collides.
     const V0_TOKEN: &str = "";
@@ -276,6 +276,15 @@ mod imp {
         required: u64,
         exact_end: Option<u64>,
     ) -> Result<bool, String> {
+        // The schema version, read in the same transaction as the meta row and the visibility
+        // rows after it: a host of another schema (an older one during an upgrade, which stores
+        // other access tokens) may rebuild the file between opening it and reading it (#3415).
+        let version: u32 = tx
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(|e| e.to_string())?;
+        if version != VIS_SCHEMA_VERSION {
+            return Ok(false);
+        }
         let row: Option<MetaRow> = tx
             .query_row(
                 "SELECT seq, end_offset, tail_offset, head_prefix, tail_prefix, dev, ino \
