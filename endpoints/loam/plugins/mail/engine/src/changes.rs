@@ -19,6 +19,11 @@
 //! - A move leaves the copies in the person's sent mailbox, and in Gmail's
 //!   All Mail, unless the selection named that mailbox.
 //! - **Mark** sets or clears the read and flagged flags.
+//!
+//! A change by ids may name one `account` (step F7c, the app's amendment's
+//! 12, point 9): it then acts on that account's copies alone, so a message
+//! two accounts show is changed where the person saw it, and an agent's
+//! change stays within one account (M36).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,8 +81,9 @@ fn invalid(message: impl Into<String>, suggestion: &str) -> Box<CommandError> {
 pub(crate) enum Set {
     /// A selection, and the count the caller states for it.
     Selection { id: i64, expected: i64 },
-    /// Message ids.
-    Messages(Vec<i64>),
+    /// Message ids, and the one account whose copies of them it acts on,
+    /// when it names one.
+    Messages { ids: Vec<i64>, account: Option<i64> },
 }
 
 impl Set {
@@ -86,7 +92,11 @@ impl Set {
             Self::Selection { id, expected } => {
                 json!({ "selection": id, "expectedCount": expected })
             }
-            Self::Messages(ids) => json!({ "messages": ids }),
+            Self::Messages { ids, account: None } => json!({ "messages": ids }),
+            Self::Messages {
+                ids,
+                account: Some(account),
+            } => json!({ "messages": ids, "account": account }),
         }
     }
 }
@@ -94,6 +104,7 @@ impl Set {
 fn set_input(input: &Value) -> Result<Set, Box<CommandError>> {
     let selection = integer(input, "selection")?;
     let expected = integer(input, "expectedCount")?;
+    let account = integer(input, "account")?;
     let messages = match input.get("messages") {
         None | Some(Value::Null) => None,
         Some(Value::Array(items)) => {
@@ -116,6 +127,10 @@ fn set_input(input: &Value) -> Result<Set, Box<CommandError>> {
         }
     };
     match (selection, messages) {
+        (Some(_), None) if account.is_some() => Err(invalid(
+            "`account` goes with `messages`",
+            "A selection names its account when it is made: pass `account` to mail-selection-create.",
+        )),
         (Some(id), None) => {
             let expected = expected.ok_or_else(|| {
                 invalid(
@@ -140,7 +155,7 @@ fn set_input(input: &Value) -> Result<Set, Box<CommandError>> {
                     "Leave it out with `messages`.",
                 ));
             }
-            Ok(Set::Messages(ids))
+            Ok(Set::Messages { ids, account })
         }
         _ => Err(invalid(
             "a change names a selection or messages, not both or neither",
@@ -192,7 +207,11 @@ fn resolve(
                 Some(row.query),
             )))
         }
-        Set::Messages(ids) => {
+        Set::Messages {
+            ids,
+            account: Some(account),
+        } => in_account(store, ids, AccountId(*account)),
+        Set::Messages { ids, account: None } => {
             let items = store.shown_items(ids)?;
             for id in ids {
                 if !items.iter().any(|item| item.message == Some(*id)) {
@@ -208,6 +227,50 @@ fn resolve(
             Ok(Ok((items, ids.len() as u64, None)))
         }
     }
+}
+
+/// The items of `ids` that `account`'s mailboxes show outside junk and
+/// trash, and how many of the ids they are. An id the account shows nowhere
+/// is left out, as a thread's message another account holds: the change is
+/// meant for this account's copies (the app's amendment's 12, point 9).
+fn in_account(
+    store: &Store,
+    ids: &[i64],
+    account: AccountId,
+) -> Result<Result<Resolved, CommandError>, StoreError> {
+    if !store.accounts()?.iter().any(|row| row.id == account) {
+        return Ok(Err(CommandError::new(
+            "ACCOUNT_NOT_FOUND",
+            "no account has that id",
+        )
+        .with_suggestion(
+            "Run `loam-mail mail-status` to see the accounts' ids, or leave out `account`.",
+        )));
+    }
+    let own: Vec<i64> = store
+        .mailboxes(account)?
+        .iter()
+        .map(|row| row.id.0)
+        .collect();
+    let mut items = store.shown_items(ids)?;
+    items.retain(|item| own.contains(&item.mailbox));
+    let found = ids
+        .iter()
+        .filter(|id| items.iter().any(|item| item.message == Some(**id)))
+        .count();
+    if found == 0 {
+        return Ok(Err(CommandError::new(
+            "MESSAGE_NOT_FOUND",
+            format!(
+                "account {} shows none of these messages in a mailbox outside junk and trash",
+                account.0
+            ),
+        )
+        .with_suggestion(
+            "Name the account a list gave with the ids, or leave out `account`; for mail in junk or trash, make a selection that names the mailbox.",
+        )));
+    }
+    Ok(Ok((items, found as u64, None)))
 }
 
 /// Each mailbox by its id, with its account.
@@ -662,7 +725,7 @@ impl CommandHandler for Change {
                     undo_of: None,
                     selection: match set {
                         Set::Selection { id, .. } => Some(id),
-                        Set::Messages(_) => None,
+                        Set::Messages { .. } => None,
                     },
                     query,
                     creator: creator.clone(),
@@ -716,6 +779,12 @@ fn set_parameters() -> Vec<CommandParameter> {
                 false,
             )
         },
+        parameter(
+            "account",
+            JsonSchemaType::Integer,
+            "With `messages`: change only this account's copies of them, leaving out an id it does not show",
+            false,
+        ),
     ]
 }
 
@@ -824,7 +893,25 @@ mod tests {
         );
         assert_eq!(
             set_input(&json!({ "messages": [3, 1, 3] })).unwrap(),
-            Set::Messages(vec![1, 3])
+            Set::Messages {
+                ids: vec![1, 3],
+                account: None
+            }
+        );
+        assert_eq!(
+            set_input(&json!({ "messages": [3], "account": 2 })).unwrap(),
+            Set::Messages {
+                ids: vec![3],
+                account: Some(2)
+            }
+        );
+        assert_eq!(
+            Set::Messages {
+                ids: vec![3],
+                account: Some(2)
+            }
+            .asked(),
+            json!({ "messages": [3], "account": 2 })
         );
         for refused in [
             json!({}),
@@ -834,6 +921,9 @@ mod tests {
             json!({ "messages": (0..201).collect::<Vec<i64>>() }),
             json!({ "messages": [1], "expectedCount": 1 }),
             json!({ "messages": ["1"] }),
+            // A selection names its account when it is made.
+            json!({ "selection": 4, "expectedCount": 1, "account": 1 }),
+            json!({ "messages": [1], "account": "1" }),
         ] {
             assert_eq!(
                 set_input(&refused).unwrap_err().code,

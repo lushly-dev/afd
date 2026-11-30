@@ -5,7 +5,8 @@
 # in INBOX (mailbox 1), mailbox 5 "Archive", and mailbox 9 "Notifications" with 120 messages, and
 # the default policy: an agent changes at most 500 messages a call and trashes at most 50.
 # Its first step reads each hit's account, which the amendment's E6 adds, so the app can group a
-# choice by account. Every step passes against the engine from F7b; it runs in CI from F7c, which
+# choice by account, and its change by ids names that account (F7c, the amendment's 12, point 9), so
+# a message two accounts show is changed only where the person saw it. It runs in CI from F7c, which
 # builds the app's side.
 # What a scenario cannot show: the approval of the change over a limit, confirmed by the person
 # (A-T5); that a choice spanning accounts is split by the app, since the seed has one account
@@ -24,9 +25,9 @@ steps:
       success: true
       data:
         hits: { '0': { message: 7, account: 1 } }
-  - description: One message is marked read, within the limits, at once
+  - description: One message is marked read in the account the hit named, within the limits, at once
     command: mail-mark
-    input: { messages: [7], read: true }
+    input: { messages: [7], account: 1, read: true }
     expect:
       success: true
       data:
@@ -121,6 +122,13 @@ steps:
   - description: An account that does not exist is refused when the selection is made
     command: mail-selection-create
     input: { account: 999999 }
+    expect:
+      success: false
+      error:
+        code: ACCOUNT_NOT_FOUND
+  - description: A change by ids naming an account that does not exist changes nothing
+    command: mail-archive
+    input: { messages: [7], account: 999999 }
     expect:
       success: false
       error:

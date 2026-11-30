@@ -1,15 +1,28 @@
 /**
  * @fileoverview Mail's main surface (the app's amendment, section 4): its routes and navigation, V1 (home and lists),
- * V2 (a thread, read and replied to, F6's slice kept) and V3 (search), and the update loop of M45. Each view's logic
- * lives apart from this element (`lists.ts`, `reading.ts`, `reply.ts`, `search.ts`, `updates.ts`) so a test drives it
- * with a scripted client; this element routes, binds and forwards. The element keeps F6's name, `mail-reply`, and
+ * V2 (a thread, read and replied to, F6's slice kept), V3 (search), V7 (one operation), the changes of 4.1 from V1, V2
+ * and V3, and the update loop of M45. Each view's logic lives apart from this element (`changes.ts`, `lists.ts`,
+ * `operation.ts`, `reading.ts`, `reply.ts`, `search.ts`, `updates.ts`) so a test drives it with a scripted client;
+ * this element routes, binds and forwards. The element keeps F6's name, `mail-reply`, and
  * F6's thread field, reply fields and `phase`, `to` and `noticeText`, which Loam's desktop suite (P5-A9) drives.
  */
 
 import { FASTElement, observable } from '@lushly-dev/fast-element';
 import type { AppContextV1, LoamSurfaceElementV1 } from '@lushly-dev/loam-sdk';
+import {
+	accountOf,
+	type ChangeKind,
+	Changes,
+	type Chosen,
+	choiceAccounts,
+	type Outcome,
+	scopesOf,
+	targetsOf,
+	type Waiting,
+} from './changes.js';
 import type { Explained } from './errors.js';
 import { Lists, type MailboxItem, type ThreadRow } from './lists.js';
+import { type Action, OperationView, POLL_RUNNING_MS } from './operation.js';
 import { type MessageView, Reading } from './reading.js';
 import { type Notice, type Phase, Reply, type ThreadMessage, threadOfRoute } from './reply.js';
 import { pathOf, type Route, routeOf } from './routes.js';
@@ -55,12 +68,28 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	declare hits: HitRow[];
 	declare searchLoading: boolean;
 	declare searchMore: boolean;
+	// The changes of 4.1, and V7.
+	declare chosen: Array<Chosen & { key: string }>;
+	declare chosenAll: number;
+	declare changing: boolean;
+	declare outcomes: Outcome[];
+	declare waiting: Waiting[];
+	declare canUndo: boolean;
+	declare moveTargets: MailboxItem[];
+	declare opLines: string[];
+	declare opAction: Action;
+	declare opNote: string;
+	declare opBusy: boolean;
 
 	#reply: Reply | undefined;
 	#reading: Reading | undefined;
 	#lists: Lists | undefined;
 	#search: Search | undefined;
 	#updates: Updates | undefined;
+	#changes: Changes | undefined;
+	#operation: OperationView | undefined;
+	/** The timer that reads a running operation's progress again. */
+	#poll: ReturnType<typeof setTimeout> | undefined;
 	/** The path last shown, so a route the shell echoes back is not read twice. */
 	#shown: string | null = null;
 	readonly #wake = () => void this.#updates?.wake();
@@ -96,6 +125,17 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.hits = [];
 		this.searchLoading = false;
 		this.searchMore = false;
+		this.chosen = [];
+		this.chosenAll = 0;
+		this.changing = false;
+		this.outcomes = [];
+		this.waiting = [];
+		this.canUndo = false;
+		this.moveTargets = [];
+		this.opLines = [];
+		this.opAction = 'none';
+		this.opNote = '';
+		this.opBusy = false;
 	}
 
 	get busy(): boolean {
@@ -130,6 +170,8 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 			this.#reading = new Reading(client, () => this.#syncReading());
 			this.#lists = new Lists(client, () => this.#syncLists());
 			this.#search = new Search(client, () => this.#syncSearch());
+			this.#changes = new Changes(client, () => this.#syncChanges());
+			this.#operation = new OperationView(client, this.#changes, () => this.#syncOperation());
 			this.#updates = new Updates({
 				client,
 				...(context.events ? { events: context.events } : {}),
@@ -154,6 +196,12 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		window.removeEventListener('focus', this.#wake);
 		document.removeEventListener('visibilitychange', this.#wake);
 		this.#updates?.stop();
+		// Nothing begun for the views writes to a detached element, and a reconnect opens its route afresh.
+		clearTimeout(this.#poll);
+		this.#poll = undefined;
+		this.#operation?.close();
+		this.#reading?.close();
+		this.#shown = null;
 	}
 
 	routeChanged(): void {
@@ -181,9 +229,19 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.#shown = path;
 		this.view = route;
 		this.#say(null);
+		this.#clearChoice();
 		if (route.view !== 'thread') this.#reading?.close();
+		if (route.view !== 'operation') {
+			clearTimeout(this.#poll);
+			this.#poll = undefined;
+			this.#operation?.close();
+		}
+		// Move offers each account's mailboxes from `mail-status`, which only the lists read on their own.
+		if (route.view !== 'inbox' && route.view !== 'mailbox' && !this.#lists?.status)
+			void this.#lists?.readStatus().then(() => this.#syncLists());
 		if (route.view === 'thread') await this.#openThread(route.thread);
 		else if (route.view === 'search') this.#syncSearch();
+		else if (route.view === 'operation') await this.#operation?.open(route.operation);
 		else await this.#lists?.open(route);
 	}
 
@@ -198,7 +256,12 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	/** Reads what is on screen again, as M45's paths ask. The reply is not read again: it would overwrite typing. */
 	async #refresh(): Promise<void> {
+		await this.#changes?.refresh();
 		const route = this.view;
+		if (route.view === 'operation') {
+			await this.#operation?.refresh();
+			return;
+		}
 		if (route.view === 'thread') {
 			// The thread's messages again, for mail that arrived in it; the reply's fields stay as typed.
 			const reply = this.#reply;
@@ -216,6 +279,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.phase = reply.phase;
 		this.notice = reply.notice;
 		this.messages = reply.messages;
+		this.moveTargets = this.#targets();
 		this.cut = reply.cut;
 		this.threadTitle = oneLine(reply.messages[0]?.content.subject) || 'No subject';
 		// Assigned only when they differ, so what the person is typing is never written back under the caret.
@@ -250,6 +314,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.listTitle = lists.title;
 		this.listLoading = lists.loading;
 		this.listMore = lists.more;
+		this.moveTargets = this.#targets();
 		if (this.view.view === 'inbox' || this.view.view === 'mailbox') this.#say(lists.notice);
 	}
 
@@ -268,6 +333,7 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 	retry(): void {
 		this.canRetry = false;
 		if (this.view.view === 'search') void this.#search?.refresh();
+		else if (this.view.view === 'operation') void this.#operation?.refresh();
 		else if (this.view.view !== 'thread') void this.#lists?.open(this.view);
 	}
 
@@ -308,7 +374,9 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 		this.query = value;
 	}
 
+	/** A new search: what was chosen among the last one's hits is forgotten, so no action reaches mail no longer shown. */
 	runSearch(): void {
+		this.#clearChoice();
 		void this.#search?.run(this.query);
 	}
 
@@ -331,6 +399,171 @@ export class MailReply extends FASTElement implements LoamSurfaceElementV1 {
 
 	send(): void {
 		void this.#reply?.send();
+	}
+	// The changes of 4.1.
+
+	/** What is chosen, in words. */
+	get choiceLine(): string {
+		if (this.chosenAll > 0)
+			return `All ${this.chosenAll} ${this.chosenAll === 1 ? 'message' : 'messages'} here are chosen`;
+		const n = this.chosen.length;
+		if (n > 0) return `${n} chosen`;
+		return this.view.view === 'search'
+			? 'Choose messages to change them'
+			: 'Choose threads to change them';
+	}
+
+	get operationTitle(): string {
+		return this.view.view === 'operation' ? `Change ${this.view.operation}` : '';
+	}
+
+	get opActionText(): string {
+		const words: Record<Action, string> = {
+			resume: 'Resume',
+			undo: 'Undo',
+			cancel: 'Cancel',
+			approve: 'Approve',
+			none: '',
+		};
+		return words[this.opAction];
+	}
+
+	isChosen(key: string): boolean {
+		return this.chosen.some((pick) => pick.key === key);
+	}
+
+	/** A thread of a list, chosen or not, under the account of the mailbox that lists it. */
+	chooseThread(row: ThreadRow, on: boolean): void {
+		this.#choose(
+			{ key: `t${row.thread}:${row.account}`, account: row.account, thread: row.thread },
+			on
+		);
+	}
+
+	/** A search hit, chosen or not, under its own account (E6). */
+	chooseHit(hit: HitRow, on: boolean): void {
+		this.#choose({ key: `m${hit.message}`, account: hit.account, message: hit.message }, on);
+	}
+
+	#choose(pick: Chosen & { key: string }, on: boolean): void {
+		this.#changes?.forget();
+		const others = this.chosen.filter((each) => each.key !== pick.key);
+		this.chosen = on ? [...others, pick] : others;
+		this.moveTargets = this.#targets();
+	}
+
+	#clearChoice(): void {
+		this.chosen = [];
+		this.#changes?.forget();
+		this.moveTargets = this.#targets();
+	}
+
+	clearChoice(): void {
+		this.#clearChoice();
+	}
+
+	/** Whether "all of these" can be chosen here: a list of a whole mailbox, or a search, by a selection of its query. */
+	get canChooseAll(): boolean {
+		const view = this.view;
+		if (view.view === 'search') return this.hits.length > 0;
+		return (
+			(view.view === 'inbox' || (view.view === 'mailbox' && !view.snoozed)) && this.rows.length > 0
+		);
+	}
+
+	async chooseAll(): Promise<void> {
+		const changes = this.#changes;
+		if (!changes) return;
+		this.chosen = [];
+		const failed = await changes.selectAll(
+			scopesOf(this.view, this.#lists?.status ?? null, this.#search?.searched ?? '')
+		);
+		if (failed) this.#say(failed);
+		this.moveTargets = this.#targets();
+	}
+
+	/** What the actions act on: the picks, or in V2 the thread on screen, each message under its own account. */
+	#picks(): Chosen[] {
+		const view = this.view;
+		return view.view === 'thread'
+			? [{ account: null, thread: view.thread, each: true }]
+			: this.chosen;
+	}
+
+	/** The choice's accounts, as Move needs them: in V2 those of the thread's messages read so far. */
+	#accounts(): Array<number | null> {
+		return this.view.view === 'thread'
+			? this.messages.map((message) => message.account ?? null)
+			: choiceAccounts(this.#changes?.selected ?? [], this.chosen);
+	}
+
+	/** The mailboxes Move offers, of the one account the choice is in. */
+	#targets(): MailboxItem[] {
+		return targetsOf(this.#lists?.mailboxes ?? [], accountOf(this.#accounts()));
+	}
+
+	/**
+	 * Makes a change of the choice. `Changes.perform` holds one busy guard from reading the picks to the last call, so
+	 * every action is off meanwhile, and a choice changed meanwhile changes nothing.
+	 */
+	async change(kind: ChangeKind, mailbox?: number): Promise<void> {
+		const changes = this.#changes;
+		if (!changes || changes.busy) return;
+		if (this.view.view !== 'thread' && this.chosen.length === 0 && changes.selected.length === 0)
+			return;
+		const account = accountOf(this.#accounts());
+		await changes.perform(
+			kind === 'move' ? { kind, mailbox, ...(account !== null ? { account } : {}) } : { kind },
+			this.#picks()
+		);
+		this.#clearChoice();
+		await this.#refresh();
+	}
+
+	moveChosen(value: string): void {
+		const mailbox = Number(value);
+		if (Number.isInteger(mailbox) && mailbox > 0) void this.change('move', mailbox);
+	}
+
+	async undo(): Promise<void> {
+		await this.#changes?.undo();
+		await this.#refresh();
+	}
+
+	async approve(operation: number): Promise<void> {
+		await this.#changes?.approve(operation);
+		await this.#refresh();
+	}
+
+	#syncChanges(): void {
+		const changes = this.#changes;
+		if (!changes) return;
+		this.changing = changes.busy;
+		this.outcomes = changes.outcomes;
+		this.waiting = changes.waiting;
+		this.canUndo = changes.last.length > 0 && !changes.busy;
+		this.chosenAll = changes.selectedCount;
+		this.moveTargets = this.#targets();
+	}
+
+	// V7.
+
+	actOnOperation(): void {
+		void this.#operation?.act();
+	}
+
+	#syncOperation(): void {
+		const view = this.#operation;
+		if (!view) return;
+		this.opLines = view.lines;
+		this.opAction = view.action;
+		this.opNote = view.note;
+		this.opBusy = view.loading || view.acting;
+		if (this.view.view === 'operation') this.#say(view.notice);
+		clearTimeout(this.#poll);
+		// A change that outlasts its call: its progress is read again every two seconds while it runs.
+		if (this.view.view === 'operation' && view.shouldPoll)
+			this.#poll = setTimeout(() => void this.#operation?.refresh(), POLL_RUNNING_MS);
 	}
 }
 for (const name of [
@@ -364,6 +597,17 @@ for (const name of [
 	'hits',
 	'searchLoading',
 	'searchMore',
+	'chosen',
+	'chosenAll',
+	'changing',
+	'outcomes',
+	'waiting',
+	'canUndo',
+	'moveTargets',
+	'opLines',
+	'opAction',
+	'opNote',
+	'opBusy',
 ])
 	observable(MailReply.prototype, name);
 

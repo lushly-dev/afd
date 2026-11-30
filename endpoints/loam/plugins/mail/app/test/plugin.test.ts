@@ -19,7 +19,7 @@ import {
 	readAppManifest,
 } from '@lushly-dev/loam-cli';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HELD, NEVER, READS, WRITES } from './grant.js';
+import { CHANGES, HELD, NEVER, READS, WRITES } from './grant.js';
 
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MAIL_ROOT = join(APP_ROOT, '..');
@@ -207,7 +207,7 @@ describe('mail loam-plugin.toml', () => {
 		const calls = (appManifest.calls ?? []).flatMap((call) =>
 			call.app === 'mail' ? call.commands : []
 		);
-		expect(calls).toEqual([...READS, ...WRITES, ...HELD]);
+		expect(calls).toEqual([...READS, ...CHANGES, ...WRITES, ...HELD]);
 		for (const command of calls) {
 			expect(mountTools.has(command), `${command} missing from mount/loam-app.toml`).toBe(true);
 			expect(plugin.get(command)?.expose.apps, `${command} needs expose.apps`).toBe(true);
@@ -226,6 +226,9 @@ describe('mail loam-plugin.toml', () => {
 				palette: true,
 				apps: true,
 			});
+		// The changes no job needs the copilot to make: the app's alone, so the copilot is not given them (M49, A11).
+		for (const command of CHANGES)
+			expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
 		// A held command: the copilot may ask, the person confirms with its preview (5.3).
 		for (const command of HELD) {
 			expect(plugin.get(command)?.expose, command).toEqual({ agent: true, apps: true });

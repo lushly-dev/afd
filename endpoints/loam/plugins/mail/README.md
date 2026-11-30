@@ -247,6 +247,31 @@ for the full contract.
    [apps.mail.commands."mail-replyset-preview"]
    expose = { agent = true, palette = true, apps = true }
 
+   # The mail app's changes, for `apps` alone: the copilot is not given them (the amendment's M49).
+   [apps.mail.commands."mail-selection-create"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-archive"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-label"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-mark"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-trash"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-operation-undo"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-operation-resume"]
+   expose = { apps = true }
+
+   [apps.mail.commands."mail-operation-cancel"]
+   expose = { apps = true }
+
    [apps.mail.commands."mail-draft-create"]
    expose = { agent = true, palette = true, apps = true }
 

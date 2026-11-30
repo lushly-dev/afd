@@ -8,7 +8,10 @@ export default defineApp({
 	async activate(context) {
 		await context.kit.define([
 			'violet-button',
+			'violet-checkbox',
 			'violet-empty-state',
+			'violet-option',
+			'violet-select',
 			'violet-text-field',
 			'violet-text-area',
 		]);

@@ -19,6 +19,7 @@ use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension, params};
 
+use super::drafts::SNOOZE_HOLDS;
 use super::read::{LISTED, listed};
 use super::{
     AccountId, Class, MailboxId, MessageListed, Proposer, Store, StoreError,
@@ -52,13 +53,22 @@ pub struct SelectionQuery {
     pub unread: Option<bool>,
     /// Mail whose subject or visible text holds every word of this search.
     pub text: Option<String>,
+    /// Mail of a thread a snooze holds when true, of one it does not when
+    /// false, as `mail-thread-list`'s `snoozed` divides a mailbox (step F7c).
+    /// It narrows a query and is never one alone.
+    pub snoozed: Option<bool>,
 }
 
 impl SelectionQuery {
-    /// Whether it names nothing, which would select everything.
+    /// Whether it names nothing but, at most, snoozing, which would select
+    /// everything or nearly.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        *self
+            == Self {
+                snoozed: self.snoozed,
+                ..Self::default()
+            }
     }
 
     /// Whether it names a whole mailbox and nothing else, an account that
@@ -152,7 +162,7 @@ fn selection_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SelectionRow> {
 
 /// The statement that finds a query's places, with its parameters. Each
 /// condition is a fixed piece of text; only the parameters carry values.
-fn places_sql(query: &SelectionQuery) -> (String, Vec<rusqlite::types::Value>) {
+fn places_sql(query: &SelectionQuery, now: i64) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
     let mut sql = String::from(
         "SELECT observation.mailbox_id, observation.validity, observation.provider_id,
@@ -231,6 +241,18 @@ fn places_sql(query: &SelectionQuery) -> (String, Vec<rusqlite::types::Value>) {
             &mut sql,
         );
     }
+    if let Some(snoozed) = query.snoozed {
+        // The rule `mail-thread-snooze` reads a snooze by (`SNOOZE_HOLDS`),
+        // which `mail-thread-list` repeats in `derived.rs`, for the message's
+        // own thread at `now`. An unreturned message, with no envelope, is in
+        // no snoozed thread.
+        values.push(Value::Integer(now));
+        let holds = SNOOZE_HOLDS
+            .replace("?1", "envelope.thread_id")
+            .replace("?2", &format!("?{}", values.len()));
+        let not = if snoozed { "" } else { "NOT " };
+        sql.push_str(&format!(" AND {not}EXISTS (SELECT 1 FROM snooze {holds})"));
+    }
     (sql, values)
 }
 
@@ -289,7 +311,7 @@ impl Store {
         )?;
         let id = transaction.last_insert_rowid();
         {
-            let (sql, values) = places_sql(query);
+            let (sql, values) = places_sql(query, now);
             let mut find = transaction.prepare(&sql)?;
             let mut keep = transaction.prepare(
                 "INSERT INTO selection_item

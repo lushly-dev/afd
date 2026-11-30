@@ -24,10 +24,18 @@ const base = {
 
 describe('routes', () => {
 	it('names each of F7a’s views, and reads anything else as the inbox', () => {
-		for (const path of ['inbox', 'mailbox/9', 'mailbox/9/snoozed', 'thread/12', 'search'])
+		for (const path of [
+			'inbox',
+			'mailbox/9',
+			'mailbox/9/snoozed',
+			'thread/12',
+			'search',
+			'operation/4',
+		])
 			expect(pathOf(routeOf(path))).toBe(path);
 		expect(routeOf('mailbox/9/snoozed')).toEqual({ view: 'mailbox', mailbox: 9, snoozed: true });
 		expect(routeOf('thread/12')).toEqual({ view: 'thread', thread: 12 });
+		expect(routeOf('operation/4')).toEqual({ view: 'operation', operation: 4 });
 		for (const other of [
 			undefined,
 			'',
@@ -35,6 +43,7 @@ describe('routes', () => {
 			'mailbox/',
 			'story/3',
 			'thread/1234567890123456',
+			'operation/',
 		])
 			expect(routeOf(other)).toEqual({ view: 'inbox' });
 	});

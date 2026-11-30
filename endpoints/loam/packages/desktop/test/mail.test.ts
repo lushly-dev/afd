@@ -71,6 +71,18 @@ const MAIL_APP_READS = [
 	'mail-replyset-preview',
 ];
 
+/** The changes the mail app makes, each exposed to apps alone (its amendment, 5.2 and M49; step F7c). */
+const MAIL_APP_CHANGES = [
+	'mail-selection-create',
+	'mail-archive',
+	'mail-label',
+	'mail-mark',
+	'mail-trash',
+	'mail-operation-undo',
+	'mail-operation-resume',
+	'mail-operation-cancel',
+];
+
 /** The entry the mail README's step 4 gives, with this run's port and token, the mail app beside it, and the model. */
 async function deployment(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), 'loam-desktop-mail-model-'));
@@ -113,6 +125,7 @@ async function deployment(): Promise<string> {
 			...command('mail-replyset-submit', ['expose = { agent = true }']),
 			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
 			...MAIL_APP_READS.flatMap(reachable),
+			...MAIL_APP_CHANGES.flatMap((name) => command(name, ['expose = { apps = true }'])),
 			...reachable('mail-draft-create'),
 			...reachable('mail-draft-update'),
 			'[apps.mailapp]',
