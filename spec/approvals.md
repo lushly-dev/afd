@@ -229,6 +229,15 @@ Some calls fall back to `APPROVAL_REQUIRED` without a token (unless the server o
 - a command run by another command in the same tool call. Only the command the tool call routes to
   may ask, and only once.
 
+A call that becomes an MCP task asks in the task instead, through its `input_required` status, on
+a server that implements [asking a person in a task](./tasks.md#asking-a-person-in-a-task) (the
+`tasks` profile 1.1, pending): the same form under a key of its own, with no `requestState`, since
+the task's record holds what the state binds, the hold's nonce and expiry included. The answer is
+this section's elicitation answer (`via: "elicitation"`), its hold's nonce spent as here (once,
+unless the server allows reuse until expiry) and its question's key once, counted for ten minutes
+from its question, and only the task's owner, still allowed the call, can give it. A question no one
+answers in time ends the task with `APPROVAL_REQUIRED` and `details.reason: "unanswered"`.
+
 ### One approval up front for `afd-batch` and `afd-pipe`
 
 Asking mid-run would run the earlier steps again on the retry, so a batch or pipeline that can
