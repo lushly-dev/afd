@@ -46,6 +46,7 @@ import {
 	globToRegExp,
 	joinPosix,
 	loadPackages,
+	loadRegister,
 	parseCargoToml,
 	parseCmakeTestSources,
 	parseJestConfig,
@@ -61,6 +62,7 @@ import {
 
 export {
 	globToRegExp,
+	loadRegister,
 	parseCargoToml,
 	parseCmakeTestSources,
 	parseJestConfig,
@@ -157,111 +159,28 @@ const CONFIG_NAMES = {
 	],
 };
 
+/**
+ * The files git lists: `files` holds the index and the untracked, non-ignored files, so a new test
+ * is checked before `git add`; `tracked` holds only the index's: what the next commit holds, and so
+ * what CI checks out.
+ */
 function listRepoFiles(root) {
 	const env = { ...process.env };
 	for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
-	const out = execFileSync(
-		'git',
-		['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-		{ cwd: root, encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 }
-	);
-	return out.split('\0').filter((file) => file && existsSync(resolve(root, file)));
-}
-
-export function loadRegister(root, registerPath) {
-	const full = resolve(root, registerPath);
-	if (!existsSync(full)) {
-		return {
-			runners: [],
-			unrun: new Map(),
-			vitestList: new Map(),
-			issues: [
-				`${registerPath} is missing. Create it with {"unrun": []} (and optional "runners": []).`,
-			],
-		};
-	}
-	let parsed;
-	try {
-		parsed = JSON.parse(readFileSync(full, 'utf8'));
-	} catch (cause) {
-		return {
-			runners: [],
-			unrun: new Map(),
-			vitestList: new Map(),
-			issues: [`${registerPath} is not valid JSON: ${cause.message}`],
-		};
-	}
-	const issues = [];
-	const runners = [];
-	const unrun = new Map();
-	const vitestList = new Map();
-	const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
-
-	if (parsed.vitest !== undefined && !Array.isArray(parsed.vitest)) {
-		issues.push(
-			`${registerPath}: "vitest" must be an array of {"config": "<path>", "mode": "list"} entries.`
-		);
-	}
-	for (const entry of Array.isArray(parsed.vitest) ? parsed.vitest : []) {
-		const { config, mode } = entry ?? {};
-		const key = nonEmpty(config) ? gitPath(config) : '';
-		if (!key || key === '.' || mode !== 'list') {
-			issues.push(
-				`${registerPath}: malformed vitest entry ${JSON.stringify(entry)}; it needs config (a Vitest or Vite config path) and "mode": "list".`
-			);
-			continue;
-		}
-		if (vitestList.has(key))
-			issues.push(`${registerPath}: vitest entry ${config} is listed twice.`);
-		vitestList.set(key, entry);
-	}
-
-	for (const entry of parsed.runners ?? []) {
-		const { script, include, exclude } = entry ?? {};
-		if (
-			!nonEmpty(script) ||
-			!Array.isArray(include) ||
-			include.length === 0 ||
-			!include.every(nonEmpty) ||
-			(exclude !== undefined && (!Array.isArray(exclude) || !exclude.every(nonEmpty)))
-		) {
-			issues.push(
-				`${registerPath}: malformed runner entry ${JSON.stringify(entry)}; it needs script and a non-empty include array of globs.`
-			);
-			continue;
-		}
-		runners.push({
-			script: gitPath(script),
-			include: include.map(gitPath),
-			exclude: (exclude ?? []).map(gitPath),
-		});
-	}
-
-	for (const entry of parsed.unrun ?? []) {
-		const { path, owner, reason, issue } = entry ?? {};
-		if (
-			!nonEmpty(path) ||
-			!nonEmpty(owner) ||
-			!nonEmpty(reason) ||
-			reason.trim().length < 20 ||
-			!nonEmpty(issue)
-		) {
-			issues.push(
-				`${registerPath}: malformed unrun entry ${JSON.stringify(entry)}; it needs path, owner, a reason of at least 20 characters and a tracking issue.`
-			);
-			continue;
-		}
-		const key = gitPath(path);
-		if (!key || key === '.') {
-			issues.push(
-				`${registerPath}: unrun path "${path}" normalizes to the repository root; name a specific file or subdirectory.`
-			);
-			continue;
-		}
-		if (unrun.has(key)) issues.push(`${registerPath}: ${path} is listed twice.`);
-		unrun.set(key, entry);
-	}
-	return { runners, unrun, vitestList, issues };
+	const list = (...args) =>
+		execFileSync('git', ['ls-files', '-z', ...args], {
+			cwd: root,
+			encoding: 'utf8',
+			env,
+			maxBuffer: 64 * 1024 * 1024,
+		})
+			.split('\0')
+			.filter((file) => file && existsSync(resolve(root, file)));
+	const tracked = list('--cached');
+	return {
+		files: [...tracked, ...list('--others', '--exclude-standard')],
+		tracked: new Set(tracked),
+	};
 }
 
 /** The `vitest` package the repository installed, found from `dir` up to `root` as Node would. */
@@ -364,6 +283,13 @@ function listVitestFiles(root, invokeDir, configFile, installHint, filters = [],
 /**
  * Checks that every tracked test file is claimed by an active test runner (or registered in
  * `unrun`), and reconciles in both directions.
+ *
+ * CI checks out committed files only, so the reconciliation runs on the index (what the next commit
+ * holds) alone: an untracked file can neither keep a runner or an exemption alive, switch a runner
+ * on, nor claim a committed test through an import or a `mod` (#3168). A second scan that adds the untracked, non-ignored files
+ * reports an untracked test no runner claims, so a new test is checked before `git add`; it also
+ * decides whether the scan saw any test or runner at all and names the untracked files a dead
+ * runner or stale exemption matches.
  */
 export function checkTestDiscovery({
 	root = process.cwd(),
@@ -371,15 +297,44 @@ export function checkTestDiscovery({
 	paths: given = [],
 } = {}) {
 	const scopePaths = given.map(gitPath).filter(Boolean);
-	const listed = listRepoFiles(root);
+	const { files, tracked } = listRepoFiles(root);
+	const vitestLists = new Map();
+	const local = analyzeDiscovery(root, register, scopePaths, files, undefined, vitestLists);
+	if (files.length === tracked.size) return local.result;
+	const committed = analyzeDiscovery(root, register, scopePaths, [...tracked], local, vitestLists);
+	// A runner only untracked files start is not in the committed scan: warn of it dead before
+	// `git add` all the same.
+	const untrackedDead = local.dead.filter(({ id }) => !committed.runners.has(id));
+	const untrackedUnclaimed = local.unclaimed.filter(({ file }) => !tracked.has(file));
+	return {
+		...local.result,
+		issues: [
+			...local.structural,
+			...committed.reconciled,
+			...untrackedDead.map(({ issue }) => issue),
+			...untrackedUnclaimed.map(({ issue }) => issue),
+		],
+	};
+}
+
+/**
+ * One scan over `listed`. `local`, the scan that included untracked files, names the untracked
+ * files a dead runner or stale exemption matches. Returns the `result`, the `structural` issues
+ * (scope, empty scan), the `reconciled` ones, and the `dead` runners' and `unclaimed` test files'
+ * issues. `vitestLists` caches `vitest list` results across the two scans.
+ */
+function analyzeDiscovery(root, register, scopePaths, listed, local, vitestLists) {
 	const listedSet = new Set(listed);
 	const inScope = (file) => scopePaths.length === 0 || scopePaths.some((p) => under(file, p));
 
 	const policy = loadRegister(root, register);
 	const issues = [...policy.issues];
+	const structural = [];
+	const dead = [];
+	const unclaimed = [];
 	for (const path of scopePaths) {
 		if (!listed.some((file) => under(file, path))) {
-			issues.push(`${path}: git lists no file there, so nothing was scanned.`);
+			structural.push(`${path}: git lists no file there, so nothing was scanned.`);
 		}
 	}
 
@@ -1008,7 +963,14 @@ export function checkTestDiscovery({
 				continue;
 			// Vitest reads file arguments as filters on what the config collects, so pass them on.
 			const filters = explicitFiles.map((f) => gitPath(posix.relative(invokeDir, f)));
-			const listing = listVitestFiles(root, invokeDir, configFile, installHint, filters, projects);
+			const key = JSON.stringify([invokeDir, configFile, filters, projects]);
+			if (!vitestLists.has(key)) {
+				vitestLists.set(
+					key,
+					listVitestFiles(root, invokeDir, configFile, installHint, filters, projects)
+				);
+			}
+			const listing = vitestLists.get(key);
 			if (listing.error) {
 				issues.push(listing.error);
 				continue;
@@ -1330,7 +1292,7 @@ export function checkTestDiscovery({
 
 	// 5. Reconcile in both directions.
 	if (scopedTests.length === 0) {
-		issues.push('The scan found no test file: it stopped seeing the suite it guards.');
+		structural.push('The scan found no test file: it stopped seeing the suite it guards.');
 	}
 	const scopedRunners =
 		scopePaths.length === 0
@@ -1341,15 +1303,23 @@ export function checkTestDiscovery({
 						(r.dir !== undefined && scopePaths.some((p) => under(r.dir, p)))
 				);
 	if (scopedRunners.length === 0) {
-		issues.push(
+		structural.push(
 			'No active test runner was discovered: check workflow, hook and runner config parsing.'
 		);
 	}
+	// In the committed scan, a dead runner or stale exemption may still match untracked files.
+	const untrackedNote = (files) => {
+		const extra = files.filter((file) => !listedSet.has(file));
+		if (extra.length === 0) return '';
+		const named = `${extra.slice(0, 3).join(', ')}${extra.length > 3 ? ', ...' : ''}`;
+		return ` (it matches only untracked ${extra.length === 1 ? 'file' : 'files'} ${named}, which CI does not check out; \`git add\` ${extra.length === 1 ? 'it' : 'them'})`;
+	};
 	for (const runner of scopedRunners) {
 		if (runner.claimed.size === 0) {
-			issues.push(
-				`${runner.id}: active test runner matched no tracked test file; fix its include globs or remove the dead runner.`
-			);
+			const seen = local?.runners.get(runner.id) ?? [];
+			const issue = `${runner.id}: active test runner matched no tracked test file${untrackedNote([...seen])}; fix its include globs or remove the dead runner.`;
+			issues.push(issue);
+			dead.push({ id: runner.id, issue });
 		}
 	}
 
@@ -1362,9 +1332,9 @@ export function checkTestDiscovery({
 			exemptedCount += 1;
 			continue;
 		}
-		issues.push(
-			`${file} (${lang}): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under "unrun" in ${register}.`
-		);
+		const issue = `${file} (${lang}): not claimed by any active test runner. Wire it into a runner/workflow, or register {path, owner, reason, issue} under "unrun" in ${register}.`;
+		issues.push(issue);
+		unclaimed.push({ file, issue });
 	}
 
 	for (const [prefix] of unrunEntries) {
@@ -1372,8 +1342,9 @@ export function checkTestDiscovery({
 			continue;
 		const matching = allTestFiles.filter(({ file }) => under(file, prefix)).map(({ file }) => file);
 		if (matching.length === 0) {
+			const seen = (local?.testFiles ?? []).filter((file) => under(file, prefix));
 			issues.push(
-				`${register}: unrun entry "${prefix}" matches no tracked test file; delete or correct the stale entry.`
+				`${register}: unrun entry "${prefix}" matches no tracked test file${untrackedNote(seen)}; delete or correct the stale entry.`
 			);
 			continue;
 		}
@@ -1402,17 +1373,25 @@ export function checkTestDiscovery({
 	}
 
 	return {
-		files: scopedTests.length,
-		claimed: scopedTests.filter(({ file }) => claimedBy.has(file)).length,
-		runners: scopedRunners.length,
-		exempted: exemptedCount,
-		languages: Object.fromEntries(
-			Object.entries(testFilesByLang).map(([lang, files]) => [
-				lang,
-				files.filter((f) => scopedTestSet.has(f)).length,
-			])
-		),
-		issues,
+		result: {
+			files: scopedTests.length,
+			claimed: scopedTests.filter(({ file }) => claimedBy.has(file)).length,
+			runners: scopedRunners.length,
+			exempted: exemptedCount,
+			languages: Object.fromEntries(
+				Object.entries(testFilesByLang).map(([lang, files]) => [
+					lang,
+					files.filter((f) => scopedTestSet.has(f)).length,
+				])
+			),
+			issues: [...structural, ...issues],
+		},
+		structural,
+		reconciled: issues,
+		dead,
+		unclaimed,
+		runners: new Map(activeRunners.map((r) => [r.id, r.claimed])),
+		testFiles: allTestFiles.map(({ file }) => file),
 	};
 }
 

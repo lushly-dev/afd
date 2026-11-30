@@ -5915,10 +5915,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "ee3176890f83e08c571c2382fd514fc2aa1d81f0b4d031f7b798001b6ce242fa",
+      "current_import_sha256": "6acd61564161f42de8ba6f35af80606adbd8c1c9abf3c4423a940bb700bf5810",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Let the discovery check claim a computed Vitest config's files from the installed vitest list, opted in per config (lushly-dev/afd#2928)"
+      "import_reason": "Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Let the discovery check claim a computed Vitest config's files from the installed vitest list, opted in per config (lushly-dev/afd#2928); Reconcile test discovery on the index alone so untracked files cannot keep runners or exemptions alive or claim committed tests, and move the register loader to discovery-parsers.mjs (lushly-dev/afd#3168)"
     },
     {
       "path": "src/botcore/skills/gate-discipline/scripts/check-test-quarantine.mjs",
@@ -5937,10 +5937,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "c1af5d38c956b8d5db79e4e129ecea4e33e5b751befe7717f6a95f61c4063805",
+      "current_import_sha256": "f7678cdf0bd667502a32c7c8aadee750f3808e1f2fc6fb15151caf7b2043531a",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py"
+      "import_reason": "Add test-discovery guard (check-test-discovery.mjs, discovery-parsers.mjs) to gate-discipline skill, re-derived under MIT from the Lushly check-test-discovery.mjs pattern named in lushly-dev/afd#1387 and #1519; report discovery register changes in report-test-changes.mjs; verify wheel ships the new scripts in package_smoke.py; Reconcile test discovery on the index alone so untracked files cannot keep runners or exemptions alive or claim committed tests, and move the register loader to discovery-parsers.mjs (lushly-dev/afd#3168)"
     },
     {
       "path": "src/botcore/skills/gate-discipline/scripts/report-coverage-measures.mjs",

@@ -327,8 +327,12 @@ async def test_direct_client_observer_mutual_exclusion_with_timeout_and_approval
     async def throwing_mw(_name: str, _args: Any, _ctx: Any, _next: Any) -> CommandResult[Any]:
         raise RuntimeError("mw failed fast")
 
+    # The deadline leaves the fast-failing middleware a wide margin under CPU load (#3378),
+    # and on_error outlasts it, so a TIMEOUT here would mean on_error ran inside the deadline.
+    deadline_ms = 250
+
     async def slow_on_error(exc: Exception) -> None:
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(deadline_ms / 1000 + 0.1)
         seen_errors.append(str(exc))
 
     registry = create_direct_registry(
@@ -340,7 +344,7 @@ async def test_direct_client_observer_mutual_exclusion_with_timeout_and_approval
         on_command=lambda name, _inp, res: seen_commands.append((name, res.success)),
         on_error=slow_on_error,
     )
-    res = await client.call("item-get", {"v": 1}, DirectCallContext(timeout=20))
+    res = await client.call("item-get", {"v": 1}, DirectCallContext(timeout=deadline_ms))
     assert res.success is False
     assert res.error is not None
     assert res.error.code == "COMMAND_EXECUTION_ERROR"
