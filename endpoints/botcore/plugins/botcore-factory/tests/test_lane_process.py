@@ -516,11 +516,11 @@ def test_run_loop_waits_out_a_busy_state_lock(make_run, monkeypatch):
     lock_of(run).release(FIXTURE_LANE_PID)
     real, calls = lane_process.step, []
 
-    def busy_once(factory):
+    def busy_once(factory, **kwargs):
         calls.append(1)
         if len(calls) == 1:
             raise StateLocked("a command holds the state lock")
-        return real(factory)
+        return real(factory, **kwargs)
 
     monkeypatch.setattr(lane_process, "step", busy_once)
     slept = []

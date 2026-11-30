@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from botcore_factory.adapter import _slot_clean_path
+from botcore_factory.handoff_git import HandoffGitMixin
 from botcore_factory.real_run import Run, make_runner, parse_json, resolve_program, run_process
 from botcore_factory.real_system import (
     HttpWebhook,
@@ -595,7 +596,7 @@ _PLAIN_DIFF = (
 )
 
 
-class CliGit:
+class CliGit(HandoffGitMixin):
     """git in the target checkout. Host records are fetched from origin's refs/factory/hosts."""
 
     def __init__(self, run: Run, target: str = ".") -> None:

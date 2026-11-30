@@ -831,6 +831,8 @@ def drop(
                 if entry.get("run"):
                     factory.world.processes.kill(entry["run"])
                 factory.world.git.delete_queue_ref(branch, entry["head"])
+        with contextlib.suppress(WorldError):
+            factory.world.git.delete_handoff_ejection(branch)
         released = _release(factory, cell, reason)
         if dropped_slots and factory.world.validation_lock is not None:
             lane_pid = state["lane"].get("pid")

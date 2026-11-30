@@ -44,7 +44,15 @@ def test_the_cell_line_offers_only_the_cell_commands(make_run):
     result = CliRunner().invoke(create_host_cli(host), ["catalog"])
     assert result.exit_code == 0, result.output
     names = {entry["name"] for entry in json.loads(result.output)}
-    assert names == {"issue_check", "lane_enqueue", "lane_status"}
+    assert names == {
+        "issue_check",
+        "lane_enqueue",
+        "lane_handoff",
+        "lane_handoff_status",
+        "lane_handoff_sync",
+        "lane_handoff_watch",
+        "lane_status",
+    }
 
 
 def test_a_refused_call_exits_1_with_the_result(make_run):

@@ -278,6 +278,23 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   command failed or printed invalid JSON), `MERGE_QUEUED` (the branch's pull request is in
   GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the worktree changed while the checks
   ran; they run outside the state lock), `WRITE_FAILED`. A refusal writes nothing.
+- `lane_handoff(worktree, title?, body_file?)` -> as `lane_enqueue`, from a machine that is not
+  the lane host (on the lane host it delegates to `lane_enqueue`). Runs the same local checks,
+  pushes the head to `refs/factory/queue/<branch>` and the request (with bounded PR body text) to
+  `refs/factory/inbox/<id>` on origin so the lane host ingests it without SSH. Refuses
+  `HOST_NOT_SET` when no lane host is configured, plus the `lane_enqueue` refusals (`NOT_FOUND`,
+  `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`, `DIRTY_WORKTREE`, `NOT_CONFIGURED`, `REVIEW_MISSING`,
+  `BODY_INVALID`, `BODY_CHECK_FAILED`, `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`,
+  `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`, `MERGE_QUEUED`, `HEAD_MOVED`, `WRITE_FAILED`).
+- `lane_handoff_status(limit?, cursor?)` -> `host {id, isLaneHost, laneHost}`, `running`, `paused`,
+  `pauseReason`, `draining`, `cellsActive`, `queue[]` and this machine's `cells[]`, read from
+  `refs/factory/handoff/status` on origin (or the shared store when no snapshot ref is published).
+  Refuses `READ_FAILED`.
+- `lane_handoff_watch(consumer, timeout_ms?)` -> as `lane_wait`, filtered to open events for this
+  machine's cells (and marked delivered per consumer). Refuses `VALIDATION_ERROR` and `READ_FAILED`.
+- `lane_handoff_sync(worktree)` -> `branch`, `head`, `logPath`, optional `laneRef`, `cause`,
+  `detail`: fetches the lane's copy of an ejected branch (`refs/factory/lane/<branch>`) and writes
+  its bounded attempt log into `attempts/`. Refuses `NOT_FOUND` and `READ_FAILED`.
 - `lane_wait(consumer, timeout_ms?, session?)` -> `events[] {id, type, branch?, reason?,
   detail?, logPath?, status}` or `{events: [], timedOut: true}`. No limit without `timeout_ms`;
   over MCP pass at most 300000. As `foreman`, refuses `FOREMAN_STALE` for a superseded session
