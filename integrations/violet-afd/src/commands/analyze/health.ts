@@ -697,6 +697,7 @@ export const analyzeHealthCommand: CommandDefinition<typeof InputSchema, Output>
 	description:
 		'Health report per node: customizations by category, drift against a baseline, violations, owner, status, deprecation plans, coupling and risk flags',
 	category: 'analyze',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

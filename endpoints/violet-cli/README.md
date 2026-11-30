@@ -58,7 +58,7 @@ This writes `.github/workflows/tokens-snapshot.yml`. It runs `violet --db "$VIOL
 
 ### File-driven persistence
 
-`violet --from <dir> snapshot` and `violet --from <dir> call analyze.snapshot` fail with `SNAPSHOT_REQUIRES_PERSISTENT_DATABASE`, including when `--db` is also supplied: `--from` takes precedence and creates a disposable in-memory database. File-driven snapshot recording is unsupported. Explicit `--memory` remains for testing and is not durable.
+`--from <dir>` builds a disposable in-memory database from DTCG files and is read-only. Any mutating command (such as `token override`, `node create`, `constraints set`, `import`, `init`, or `demo seed`, whether invoked directly or via `call` / `mcp call`) fails with `MUTATION_REQUIRES_PERSISTENT_DATABASE` without modifying the files in `<dir>`. `violet --from <dir> snapshot` and `violet --from <dir> call analyze.snapshot` fail with `SNAPSHOT_REQUIRES_PERSISTENT_DATABASE`, including when `--db` is also supplied: `--from` takes precedence and creates a disposable in-memory database. Explicit `--memory` remains for testing and is not durable.
 
 To seed a persistent database from files, build the `import.tree` input with one `{ name, content }` entry per DTCG file (`content` is the file's JSON text), then call it **without `--from`**. For example, in a fresh database:
 

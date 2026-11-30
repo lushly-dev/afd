@@ -1381,6 +1381,113 @@ describe('CLI behaviour', () => {
 			expect(logs.join('\n')).toContain('without --from');
 		});
 
+		it('refuses token override under --from and leaves DTCG node files unchanged', async () => {
+			const tokensDir = path.join(tmpDir, 'tokens');
+			fs.mkdirSync(tokensDir, { recursive: true });
+			const baseFile = path.join(tokensDir, 'base.tokens.json');
+			const childFile = path.join(tokensDir, 'afd-touch.tokens.json');
+			const baseContent = JSON.stringify(
+				{
+					radius: { md: { $type: 'dimension', $value: '4px' } },
+				},
+				null,
+				2,
+			);
+			const childContent = JSON.stringify(
+				{
+					$extensions: { 'dev.lushly.violet': { parent: 'base', type: 'theme' } },
+					radius: { md: { $type: 'dimension', $value: '6px' } },
+				},
+				null,
+				2,
+			);
+			fs.writeFileSync(baseFile, baseContent);
+			fs.writeFileSync(childFile, childContent);
+
+			// Mutating command under --from fails with CommandResult error pointing to --db and import.tree.
+			await expect(
+				run(
+					'--json',
+					'--from',
+					tokensDir,
+					'token',
+					'override',
+					'-n',
+					'afd-touch',
+					'-t',
+					'radius.md',
+					'-v',
+					'8px',
+				),
+			).rejects.toThrow('process.exit(1)');
+			const result = JSON.parse(logs.join('\n'));
+			expect(result).toMatchObject({
+				success: false,
+				error: {
+					code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
+					message: expect.stringContaining('token.override'),
+					suggestion: expect.stringContaining('--db'),
+				},
+			});
+			expect(result.error.suggestion).toContain('import.tree');
+			expect(result.error.suggestion).toContain('without --from');
+
+			// The node files on disk must be untouched.
+			expect(fs.readFileSync(baseFile, 'utf-8')).toBe(baseContent);
+			expect(fs.readFileSync(childFile, 'utf-8')).toBe(childContent);
+
+			// Read-only commands under --from continue to succeed against the same tree.
+			logs.length = 0;
+			await run('--json', '--from', tokensDir, 'tokens', 'afd-touch');
+			const resolved = JSON.parse(logs.join('\n'));
+			expect(resolved.success).toBe(true);
+			expect(resolved.data.tokens).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ id: 'radius.md', resolvedValue: '6px' }),
+				]),
+			);
+		});
+
+		it.each([
+			['node', 'create', '-n', 'extra', '-t', 'root'],
+			['constraints', 'set', 'global', '-c', '[]'],
+			['call', 'token.override', '-i', '{"nodeId":"global","tokenId":"t","value":"1"}'],
+			['mcp', 'call', 'token.override', '-a', '{"nodeId":"global","tokenId":"t","value":"1"}'],
+			['init'],
+			['demo', 'seed'],
+		])('refuses mutating command %j under --from before reading files', async (...command) => {
+			await expect(
+				run('--json', '--from', path.join(tmpDir, 'absent'), ...command),
+			).rejects.toThrow('process.exit(1)');
+			const result = JSON.parse(logs.join('\n'));
+			expect(result).toMatchObject({
+				success: false,
+				error: {
+					code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
+					suggestion: expect.stringContaining('import.tree'),
+				},
+			});
+			expect(result.error.suggestion).toContain('--db');
+			expect(result.error.suggestion).toContain('without --from');
+		});
+
+		it('gives a non-redundant suggestion when refusing import.tree under --from', async () => {
+			await expect(
+				run('--json', '--from', path.join(tmpDir, 'absent'), 'call', 'import.tree'),
+			).rejects.toThrow('process.exit(1)');
+			const result = JSON.parse(logs.join('\n'));
+			expect(result).toMatchObject({
+				success: false,
+				error: {
+					code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
+					suggestion: expect.stringContaining('import.tree'),
+				},
+			});
+			expect(result.error.suggestion).toContain('--db');
+			expect(result.error.suggestion).toContain('without --from');
+			expect(result.error.suggestion).not.toContain('then run violet --db <path> import tree');
+		});
+
 		it('maps specimen roles to tokens and shows what draws', async () => {
 			await run('specimen', 'get', 'next');
 			expect(logs.join('\n')).toContain('no map on global: the violet-elements interface ids');

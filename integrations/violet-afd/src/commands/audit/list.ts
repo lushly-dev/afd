@@ -165,6 +165,7 @@ export const auditListCommand: CommandDefinition<typeof InputSchema, Output> = {
 	description:
 		'Query the audit log by node, token, event type, actor and time range, with counts per day',
 	category: 'audit',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

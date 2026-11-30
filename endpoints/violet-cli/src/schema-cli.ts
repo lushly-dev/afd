@@ -109,15 +109,18 @@ export interface CommandCliOverride {
 	formatResult?: (result: CommandResult<unknown>, ctx: ActionResultContext) => void;
 }
 
+export type DatabaseAccess = { access: 'read' } | { access: 'write'; commandName: string };
+
 export interface RegisterCommandsDeps {
 	program: Command;
 	registry: CommandRegistry;
 	overrides: Record<string, CommandCliOverride>;
 	groupDescriptions: Record<string, string>;
-	getDatabase: (opts: GlobalCliOptions) => Promise<Database>;
+	getDatabase: (opts: GlobalCliOptions, request: DatabaseAccess) => Promise<Database | undefined>;
 	createContext: (db: Database) => CommandContext;
 	outputResult: (result: CommandResult<unknown>, opts: GlobalCliOptions) => void;
 	formatError: (msg: string) => string;
+	rejectFileMutation: (commandName: string, opts: GlobalCliOptions) => void;
 }
 
 /** Convert a camelCase schema field name to kebab-case CLI flag name. */
@@ -535,6 +538,12 @@ function registerLeafCommand(
 		const positionalValues = actionArgs.slice(0, -2);
 		const globalOpts = deps.program.opts<GlobalCliOptions>();
 
+		const cmdDef = deps.registry.get(commandName);
+		if (globalOpts.from && cmdDef?.mutation !== false) {
+			deps.rejectFileMutation(commandName, globalOpts);
+			return;
+		}
+
 		let input: Record<string, unknown>;
 		try {
 			const isEnumSubcommand = Boolean(fixedInput && Object.keys(fixedInput).length > 0);
@@ -573,7 +582,12 @@ function registerLeafCommand(
 			if (proceed === false) return;
 		}
 
-		const db = override?.offline ? createMemoryDatabase() : await deps.getDatabase(globalOpts);
+		const access: DatabaseAccess =
+			cmdDef?.mutation === false ? { access: 'read' } : { access: 'write', commandName };
+		const db = override?.offline
+			? createMemoryDatabase()
+			: await deps.getDatabase(globalOpts, access);
+		if (!db) return;
 		const context = deps.createContext(db);
 		const result = await deps.registry.execute(commandName, input, context);
 

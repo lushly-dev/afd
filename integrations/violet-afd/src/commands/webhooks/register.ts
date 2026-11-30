@@ -85,6 +85,7 @@ export const webhooksRegisterCommand: CommandDefinition<typeof InputSchema, Outp
 	name: 'webhooks.register',
 	description: 'Register a new webhook endpoint to receive design system events',
 	category: 'webhook',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

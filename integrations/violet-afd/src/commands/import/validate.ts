@@ -63,6 +63,7 @@ export const importValidateCommand: CommandDefinition<typeof InputSchema, Output
 	name: 'import.validate',
 	description: 'Validate import content and show diff without committing',
 	category: 'import',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

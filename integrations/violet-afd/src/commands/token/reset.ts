@@ -35,6 +35,7 @@ export const tokenResetCommand: CommandDefinition<typeof InputSchema, Output> = 
 	name: 'token.reset',
 	description: "Reset a token to an ancestor's value",
 	category: 'token',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

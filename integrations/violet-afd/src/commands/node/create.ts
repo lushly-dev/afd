@@ -47,6 +47,7 @@ export const nodeCreateCommand: CommandDefinition<typeof InputSchema, Output> = 
 	name: 'node.create',
 	description: 'Create a new node in the design system tree',
 	category: 'node',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

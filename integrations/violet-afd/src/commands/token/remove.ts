@@ -62,6 +62,7 @@ export const tokenRemoveCommand: CommandDefinition<typeof InputSchema, Output> =
 	description:
 		"Remove a node's own operation, by operationId or every one on a tokenId, as if never written (the undo of token.add)",
 	category: 'token',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

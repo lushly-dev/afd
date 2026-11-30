@@ -274,6 +274,7 @@ export const systemValidateCommand: CommandDefinition<typeof ValidateInputSchema
 		name: 'validate',
 		description: 'Run test suite and optionally collect coverage',
 		category: 'system',
+		mutation: false,
 		inputSchema: ValidateInputSchema,
 		outputSchema: ValidateOutputSchema,
 		handler: validateHandler,

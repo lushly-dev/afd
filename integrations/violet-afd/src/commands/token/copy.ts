@@ -39,6 +39,7 @@ export const tokenCopyCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'token.copy',
 	description: "Copy a token's value from another node",
 	category: 'token',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

@@ -62,6 +62,7 @@ export const importJsonCommand: CommandDefinition<typeof InputSchema, Output> = 
 	name: 'import.json',
 	description: 'Import tokens from Style Dictionary or DTCG JSON',
 	category: 'import',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

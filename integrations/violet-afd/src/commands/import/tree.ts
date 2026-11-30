@@ -128,6 +128,7 @@ export const importTreeCommand: CommandDefinition<typeof InputSchema, Output> = 
 	description:
 		'Create a node tree from DTCG token files (one node per file, each naming its parent)',
 	category: 'import',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

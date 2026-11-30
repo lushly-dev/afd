@@ -43,6 +43,7 @@ export const tokenAddCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'token.add',
 	description: 'Add a new token to a node',
 	category: 'token',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

@@ -77,6 +77,7 @@ export const webhooksUpdateCommand: CommandDefinition<typeof InputSchema, Output
 	name: 'webhooks.update',
 	description: "Update a webhook's settings",
 	category: 'webhook',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

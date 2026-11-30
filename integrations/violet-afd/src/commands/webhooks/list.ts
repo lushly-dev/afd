@@ -70,6 +70,7 @@ export const webhooksListCommand: CommandDefinition<typeof InputSchema, Output> 
 	name: 'webhooks.list',
 	description: 'List registered webhooks with optional filtering',
 	category: 'webhook',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

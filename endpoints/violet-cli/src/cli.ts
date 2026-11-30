@@ -43,9 +43,11 @@ import {
 import {
 	type ActionResultContext,
 	type CommandCliOverride,
+	type DatabaseAccess,
 	type GlobalCliOptions,
 	parseJsonOrFile,
 	registerRegistryCommands,
+	resolveCommandCliPath,
 } from './schema-cli.js';
 import { PACKAGE_VERSION } from './version.js';
 
@@ -392,13 +394,6 @@ export const VIOLET_COMMAND_OVERRIDES: Record<string, CommandCliOverride> = {
 		fields: {
 			rootId: { short: '-r', alias: '--root' },
 		},
-		beforeExecute: ({ globalOpts }) => {
-			if (globalOpts.from) {
-				rejectFileSnapshot(globalOpts);
-				return false;
-			}
-			return true;
-		},
 	},
 	'changes.impact': {
 		path: ['impact'],
@@ -569,13 +564,13 @@ export function createCLI(skipInit = false): Command {
 		createContext,
 		outputResult,
 		formatError,
+		rejectFileMutation,
 	});
 
 	addHostCommands(program, {
 		getDatabase,
 		createContext,
 		outputResult,
-		rejectFileSnapshot,
 	});
 
 	return program;
@@ -903,8 +898,17 @@ function formatApiKeyCheckResult(result: CommandResult<unknown>, ctx: ActionResu
 
 const openDatabases = new Set<ReturnType<typeof createSQLiteDatabase>>();
 
-async function getDatabase(options: { db?: string; memory?: boolean; from?: string }) {
-	if (options.from) return loadTreeFromFiles(options.from);
+async function getDatabase(
+	options: GlobalCliOptions,
+	request: DatabaseAccess,
+): Promise<Database | undefined> {
+	if (options.from) {
+		if (request.access === 'write') {
+			rejectFileMutation(request.commandName, options);
+			return undefined;
+		}
+		return loadTreeFromFiles(options.from);
+	}
 	if (options.memory) return createMemoryDatabase();
 
 	const dbPath = options.db || getDefaultDbPath();
@@ -965,6 +969,26 @@ function createContext(db: Database): CommandContext {
 		actor: process.env.USER || 'cli',
 		traceId: nanoid(),
 	};
+}
+
+function rejectFileMutation(commandName: string, options: GlobalCliOptions): void {
+	if (commandName === 'analyze.snapshot') {
+		rejectFileSnapshot(options);
+		return;
+	}
+	const cliPath = resolveCommandCliPath(commandName, VIOLET_COMMAND_OVERRIDES).join(' ');
+	const suggestion =
+		commandName === 'import.tree'
+			? 'Import the DTCG tree into a persistent SQLite database without --from using violet --db <path> call import.tree -i <json>.'
+			: `Import the DTCG tree into a persistent SQLite database with violet --db <path> call import.tree -i <json>, then run violet --db <path> ${cliPath} without --from. Or edit the DTCG JSON files in --from directly.`;
+	outputResult(
+		failure({
+			code: 'MUTATION_REQUIRES_PERSISTENT_DATABASE',
+			message: `Cannot run mutating command '${commandName}' with --from: its in-memory database is discarded when the command exits.`,
+			suggestion,
+		}),
+		options,
+	);
 }
 
 function rejectFileSnapshot(options: GlobalCliOptions): void {

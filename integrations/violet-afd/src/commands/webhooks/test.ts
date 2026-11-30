@@ -38,6 +38,7 @@ export const webhooksTestCommand: CommandDefinition<typeof InputSchema, Output> 
 	name: 'webhooks.test',
 	description: 'Send a test ping to verify webhook connectivity',
 	category: 'webhook',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

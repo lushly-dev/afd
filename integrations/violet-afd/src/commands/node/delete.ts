@@ -33,6 +33,7 @@ export const nodeDeleteCommand: CommandDefinition<typeof InputSchema, Output> = 
 	name: 'node.delete',
 	description: 'Delete a node from the design system tree (soft delete)',
 	category: 'node',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

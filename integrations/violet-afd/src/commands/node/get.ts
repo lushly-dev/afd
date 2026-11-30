@@ -35,6 +35,7 @@ export const nodeGetCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'node.get',
 	description: 'Get a node by ID',
 	category: 'node',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

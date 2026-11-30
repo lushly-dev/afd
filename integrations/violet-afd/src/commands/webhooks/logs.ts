@@ -75,6 +75,7 @@ export const webhooksLogsCommand: CommandDefinition<typeof InputSchema, Output> 
 	name: 'webhooks.logs',
 	description: 'Get delivery logs for a specific webhook',
 	category: 'webhook',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

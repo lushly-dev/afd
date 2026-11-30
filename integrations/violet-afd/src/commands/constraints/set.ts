@@ -210,6 +210,7 @@ export const setCommand: CommandDefinition<typeof InputSchema, Output> = {
 	name: 'constraints.set',
 	description: 'Define constraints for a node',
 	category: 'constraint',
+	mutation: true,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 	handler,

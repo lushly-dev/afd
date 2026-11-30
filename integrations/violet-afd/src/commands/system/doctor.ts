@@ -240,6 +240,7 @@ export const doctorCommand: CommandDefinition<typeof DoctorInputSchema, DoctorOu
 	name: 'doctor',
 	description: 'Check system health and configuration',
 	category: 'system',
+	mutation: false,
 	inputSchema: DoctorInputSchema,
 	outputSchema: DoctorOutputSchema,
 	handler: doctorHandler,

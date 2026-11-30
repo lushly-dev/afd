@@ -107,6 +107,7 @@ export const specimenGetCommand: CommandDefinition<typeof InputSchema, Output> =
 	description:
 		"The specimen role map of a node's tree, and which component roles resolve and draw on the node",
 	category: 'specimen',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 

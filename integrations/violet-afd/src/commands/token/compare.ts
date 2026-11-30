@@ -198,6 +198,7 @@ export const tokensCompareCommand: CommandDefinition<typeof InputSchema, Output>
 	description:
 		'Compare 2–4 nodes token by token: each value, how it got there, and what differs from the first node',
 	category: 'token',
+	mutation: false,
 	inputSchema: InputSchema,
 	outputSchema: OutputSchema,
 
