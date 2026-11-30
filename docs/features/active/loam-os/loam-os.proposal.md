@@ -187,7 +187,7 @@ The first milestone is chosen for what the factory's validation costs today.
   [status](../../active/software-factory/STATUS.md)). A slot is a git worktree beside the
   repository, removed by a detached process, and one development drive held about 611 GiB of
   worktrees, almost all Rust build output
-  ([Disk Hygiene](../../active/disk-hygiene/disk-hygiene.proposal.md)).
+  ([Disk Hygiene](../../complete/disk-hygiene/disk-hygiene.proposal.md)).
 - **Nothing bounds what a validation reaches.** A test can open any connection the host can.
 
 M1 moves the lane's `install` and `validate` steps into a machine, which is where a branch's own
