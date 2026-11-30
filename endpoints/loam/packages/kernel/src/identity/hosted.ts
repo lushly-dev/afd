@@ -29,6 +29,7 @@ import type { PersonSettingsV1, StoredSettingV1 } from '../scope/phase4-records.
 import type { ProjectV1, ScopeV1, WorkspaceAppV1 } from '../scope/records.js';
 import { AGENT_MEMBER_TABLE } from '../scope/tables.js';
 import {
+	canonicalJson,
 	isServerRoutedCall,
 	ROUTED_WRITES,
 	ROUTED_WRITES_V1,
@@ -54,6 +55,12 @@ export interface HostedDeps {
 	agents: { load(store: DataAdapter): Promise<void> };
 	/** The host's transport (6.1); absent in a replay, which never reaches a server. */
 	serverCall?: ServerCallV1 | undefined;
+	/** The host's copilot call transport (`POST <base>api/copilot/call`, phase 5, 10.2.5); absent in a replay. */
+	copilotCall?: ServerCallV1 | undefined;
+	/** Read the copilot session's current taint sources (phase 5, 10.2.5). */
+	taintOf?: ((session: string) => Promise<string[]>) | undefined;
+	/** Mark `inbox: true` on the settle event when `snapshot.confirmations` updates the copy (10.2.5). */
+	noteInbox?: ((context: CommandContext) => void) | undefined;
 	/** Boot's own: never queued, top-level and journaled, which the settle runs as. */
 	runBoot(name: string, input: unknown): Promise<{ success: boolean }>;
 	replaying(): boolean;
@@ -73,13 +80,15 @@ export interface HostedDeps {
 	serializeSettings?: (<T>(work: () => Promise<T>) => Promise<T>) | undefined;
 	/** Called after a step 16 settle updated settings/experiments so limits and experiment gates reload (10.1.2). */
 	onSettled?: (() => Promise<void>) | undefined;
-	/** Called when a settled `sntf_*` confirmation transitioned from `pending` to a terminal state (10.1.2). */
+	/** Called when a settled `sntf_*` confirmation first enters the copy (`asked`) or transitions from `pending` to terminal (10.1.2, 10.2.5). */
 	onConfirmationSettled?:
 		| ((
-				state: 'confirmed' | 'declined' | 'withdrawn' | 'expired',
+				state: 'asked' | 'confirmed' | 'declined' | 'withdrawn' | 'expired',
 				row: NotificationV1
 		  ) => void | Promise<void>)
 		| undefined;
+	/** Called with every refreshed `snapshot.confirmations` slice to wake locally waiting turns across tabs without double-counting health (10.2.5). */
+	onConfirmationsRefreshed?: ((rows: readonly NotificationV1[]) => void) | undefined;
 	kit: Pick<DocumentKit, 'define' | 'success' | 'kernelFailure' | 'z' | 'callNow'>;
 }
 
@@ -94,6 +103,10 @@ export interface HostedParts {
 	routed(name: string, input?: unknown): boolean;
 	/** Whether this hosted kernel currently routes step 16's phase 4 trust records (live, or replay version >= 2). */
 	servesPhase4(): boolean;
+	/** Whether this hosted kernel currently routes browser copilot calls to `api/copilot/call` (live with `copilotCall`, or replay version >= 3). */
+	servesCopilot(): boolean;
+	/** Whether `(name, input, context)` is a browser copilot call deferred to `POST <base>api/copilot/call` (10.2.5). */
+	copilotRouted(name: string, input: unknown, context: CommandContext): boolean;
 	/** A6: an agent's routed write, refused `HUMAN_REQUIRED` before line 0, any gate or any request; else undefined. */
 	agentRefusal(
 		call: CommandContext,
@@ -113,6 +126,70 @@ export interface HostedParts {
 
 const routedAllSet: ReadonlySet<string> = new Set(ROUTED_WRITES);
 const routedV1Set: ReadonlySet<string> = new Set(ROUTED_WRITES_V1);
+
+/**
+ * The thirteen commands a hosted browser's copilot routes to `POST <base>api/copilot/call` (phase 5, 10.2.5):
+ * the four agent-callable server writes, the seven server-authoritative reads, and the two `sntf_*` confirmation commands.
+ */
+export const COPILOT_ROUTED_COMMANDS = Object.freeze([
+	'project-create',
+	'project-update',
+	'project-archive',
+	'project-restore',
+	'project-list',
+	'project-get',
+	'workspace-get',
+	'workspace-app-list',
+	'member-list',
+	'agent-member-list',
+	'agent-member-get',
+	'confirmation-get',
+	'confirmation-withdraw',
+] as const);
+
+const COPILOT_ALWAYS_ROUTED: ReadonlySet<string> = new Set(
+	COPILOT_ROUTED_COMMANDS.filter(
+		(name) => name !== 'confirmation-get' && name !== 'confirmation-withdraw'
+	)
+);
+const COPILOT_ROUTED_SET: ReadonlySet<string> = new Set(COPILOT_ROUTED_COMMANDS);
+const COPILOT_SESSION_ID = /^cps_[0-9a-f]{16}$/;
+const RAISED = Symbol.for('dev.loam/raised');
+
+/** Whether a hosted browser copilot call to `(command, input)` routes to `POST <base>api/copilot/call` (phase 5, 10.2.5). */
+export function isCopilotRoutedCall(command: string, input?: unknown): boolean {
+	if (COPILOT_ALWAYS_ROUTED.has(command)) return true;
+	if (command === 'confirmation-get' || command === 'confirmation-withdraw') {
+		const id =
+			typeof input === 'object' && input !== null
+				? (input as { notification?: unknown }).notification
+				: undefined;
+		return typeof id === 'string' && SERVER_NOTIFICATION_ID.test(id);
+	}
+	return false;
+}
+
+function copilotSessionOf(context: CommandContext): string | undefined {
+	if (context.interface !== 'agent') return undefined;
+	const fields = context as CommandContext & {
+		parent?: unknown;
+		caller?: unknown;
+		confirmation?: unknown;
+		copilotSession?: unknown;
+		trace?: { session?: unknown; delegation?: unknown };
+	};
+	if (
+		fields.parent !== undefined ||
+		fields.caller !== undefined ||
+		fields.confirmation !== undefined ||
+		fields.trace?.delegation !== undefined
+	)
+		return undefined;
+	if (context.actor?.kind !== 'agent' || context.actor.id !== 'copilot') return undefined;
+	const session =
+		typeof fields.copilotSession === 'string' ? fields.copilotSession : fields.trace?.session;
+	return typeof session === 'string' && COPILOT_SESSION_ID.test(session) ? session : undefined;
+}
 
 /**
  * Table names kept as string constants here (never imported as values from first-paint or `late-settings`), so the
@@ -234,11 +311,17 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 	let replayRoutingVersion = 1;
 	const active = () => !deps.replaying() || replayHosted;
 	const servesPhase4 = () => active() && (!deps.replaying() || replayRoutingVersion >= 2);
+	const servesCopilot = () =>
+		active() && (deps.replaying() ? replayRoutingVersion >= 3 : deps.copilotCall !== undefined);
 	const isRoutedNow = (command: string, input?: unknown): boolean => {
 		if (!active()) return false;
 		if (deps.replaying() && replayRoutingVersion < 2) return routedV1Set.has(command);
 		return isServerRoutedCall(command, input);
 	};
+	const isCopilotRoutedNow = (context: CommandContext, command: string, input?: unknown): boolean =>
+		servesCopilot() &&
+		copilotSessionOf(context) !== undefined &&
+		isCopilotRoutedCall(command, input);
 	/** The largest snapshot the copy takes: 2 MiB, or less, so the journal keeps the settle's input whole (6.3, 6.4). */
 	const maxBytes = () =>
 		Math.min(TRUST_RECORDS_MAX_BYTES, (deps.journalBytes?.() ?? Infinity) - ENTRY_MARGIN_BYTES);
@@ -256,7 +339,8 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		person: string | null,
 		migratedPerson: string | undefined,
 		now: number
-	): Promise<{ prevPending: Map<string, NotificationV1> }> {
+	): Promise<{ prevIds: Set<string>; prevPending: Map<string, NotificationV1> }> {
+		const prevIds = new Set<string>();
 		const prevPending = new Map<string, NotificationV1>();
 		const path = (table: string, id: string) => `/${table}/${encodeURIComponent(id)}`;
 		const operations: BatchOperation[] = [];
@@ -333,6 +417,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 					(each.workspace === workspace || each.workspace === undefined) &&
 					SERVER_NOTIFICATION_ID.test(each.id)
 				) {
+					prevIds.add(each.id);
 					if (each.kind === 'confirmation' && each.confirmation?.state === 'pending')
 						prevPending.set(each.id, each);
 					operations.push({ method: 'DELETE', path: path(COPY_TABLES.notification, each.id) });
@@ -432,7 +517,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 
 		const { summary } = await deps.store.batch(operations);
 		if (summary.failed > 0) throw new Error('The store could not replace the copy');
-		return { prevPending };
+		return { prevIds, prevPending };
 	}
 
 	const settleInput = z.strictObject({
@@ -532,7 +617,7 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			}
 			const person = deps.person() ?? null;
 			const now = kit.callNow(context);
-			const { prevPending } = await runSerialized(() =>
+			const { prevIds, prevPending } = await runSerialized(() =>
 				applySettleBatch(snapshot, person, input.migratedPerson, now)
 			);
 			deps.strip?.(null);
@@ -551,19 +636,29 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			) {
 				await deps.onSettled?.();
 			}
-			if (snapshot.confirmations !== undefined && deps.onConfirmationSettled) {
-				for (const nextRow of snapshot.confirmations) {
-					if (!prevPending.has(nextRow.id)) continue;
-					const state = nextRow.confirmation?.state;
-					if (
-						state === 'confirmed' ||
-						state === 'declined' ||
-						state === 'withdrawn' ||
-						state === 'expired'
-					) {
-						await deps.onConfirmationSettled(state, nextRow);
+			if (snapshot.confirmations !== undefined) {
+				deps.noteInbox?.(context);
+				if (deps.onConfirmationSettled) {
+					for (const nextRow of snapshot.confirmations) {
+						const state = nextRow.confirmation?.state;
+						const terminal =
+							state === 'confirmed' ||
+							state === 'declined' ||
+							state === 'withdrawn' ||
+							state === 'expired';
+						if (!prevIds.has(nextRow.id)) {
+							if (nextRow.kind === 'confirmation' && nextRow.confirmation?.asked !== undefined) {
+								await deps.onConfirmationSettled('asked', nextRow);
+							}
+							if (terminal) {
+								await deps.onConfirmationSettled(state, nextRow);
+							}
+						} else if (prevPending.has(nextRow.id) && terminal) {
+							await deps.onConfirmationSettled(state, nextRow);
+						}
 					}
 				}
+				deps.onConfirmationsRefreshed?.(snapshot.confirmations);
 			}
 			// A project the person may no longer see leaves the copy, and the active scope leaves it (6.3).
 			const activeScope = deps.scope.active();
@@ -739,9 +834,24 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		}
 	}
 
+	let refreshing: Promise<void> = Promise.resolve();
+	/**
+	 * Serialize refreshes so a direct copilot `CONFIRMATION_PENDING` settle never races an older `follow` refresh.
+	 * Returns `true` only when a fresh snapshot was verified against or settled into the browser copy.
+	 */
+	function refresh(reason: TrustRecordSettleReasonV1): Promise<boolean> {
+		const run = () => doRefresh(reason);
+		const mine = refreshing.then(run, run);
+		refreshing = mine.then(
+			() => undefined,
+			() => undefined
+		);
+		return mine;
+	}
+
 	/** Settle the copy for `reason` (6.3, 10.1.3): migrate once, fetch snapshot, settle atomically. */
-	async function refresh(reason: TrustRecordSettleReasonV1): Promise<void> {
-		if (stopped || deps.replaying()) return;
+	async function doRefresh(reason: TrustRecordSettleReasonV1): Promise<boolean> {
+		if (stopped || deps.replaying()) return false;
 		await readHolder();
 		const person = deps.person();
 		const another = heldFor !== (person ?? null);
@@ -749,21 +859,21 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		let migratedPerson: string | undefined;
 		if (person !== undefined) {
 			const migrated = await migrateLocalFor(person);
-			if (migrated === 'aborted' || stopped || person !== deps.person()) return;
+			if (migrated === 'aborted' || stopped || person !== deps.person()) return false;
 			if (migrated === 'failed') {
 				// Preserve unmigrated browser-local cap/experiments and leave marker unset so the next refresh retries.
 				// If another person's workspace copy was held, clear only workspace tables (never touching this person's settings).
 				if (another) {
 					await deps.runBoot('trust-record-settle', { reason, snapshot: EMPTY_PRESERVING_PERSON });
 				}
-				return;
+				return false;
 			}
 			if (migrated === 'migrated') migratedPerson = person;
 		}
 
 		// Signed out, nobody's copy is shown: the next person's settle replaces it.
 		let snapshot = person === undefined ? EMPTY : await snapshotNow();
-		if (stopped || person !== deps.person()) return;
+		if (stopped || person !== deps.person()) return false;
 		// A copy held for another person, or for no one known, never stays for this one (6.3): with no snapshot to replace it,
 		// or one too large to keep, it is settled empty rather than kept.
 		const bytes = snapshot ? jsonBytes(snapshot) : 0;
@@ -781,21 +891,26 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 			if (another) {
 				await deps.runBoot('trust-record-settle', { reason, snapshot: EMPTY_PRESERVING_PERSON });
 			}
-			return;
+			return false;
 		}
 		if (
 			!another &&
 			migratedPerson === undefined &&
 			snapshot.generation === generation &&
 			reason !== 'boot'
-		)
-			return;
+		) {
+			if (snapshot.confirmations !== undefined) {
+				deps.onConfirmationsRefreshed?.(snapshot.confirmations);
+			}
+			return true;
+		}
 		const input: TrustRecordSettleInputV1 = {
 			reason,
 			snapshot,
 			...(migratedPerson !== undefined ? { migratedPerson } : {}),
 		};
-		await deps.runBoot('trust-record-settle', input);
+		const settled = await deps.runBoot('trust-record-settle', input);
+		return settled.success === true;
 	}
 
 	/**
@@ -837,13 +952,15 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 		} as ZodCommandDefinition;
 	}
 
-	/** A6: the agent interface's (and any nested agent actor's) routed writes are a person's alone. */
+	/** A6: the agent interface's (and any nested agent actor's) routed writes are a person's alone, except copilot-routed calls (10.2.5). */
 	const agentRefusal = (
 		call: CommandContext,
 		name: string,
 		input?: unknown
 	): CommandResult<never> | undefined =>
-		isRoutedNow(name, input) && (call.interface === 'agent' || call.actor?.kind === 'agent')
+		isRoutedNow(name, input) &&
+		!isCopilotRoutedNow(call, name, input) &&
+		(call.interface === 'agent' || call.actor?.kind === 'agent')
 			? kit.kernelFailure(
 					'HUMAN_REQUIRED',
 					`In a hosted workspace '${name}' is a person's, made in the shell`,
@@ -851,49 +968,148 @@ export function createHostedParts(deps: HostedDeps): HostedParts {
 				)
 			: undefined;
 
+	/**
+	 * Dispatch one browser copilot call to `POST <base>api/copilot/call` (phase 5, 10.2.5): carries the session id and
+	 * non-empty taint sources (1..16 unique); on `CONFIRMATION_PENDING` with an `sntf_*` id, awaits a snapshot refresh
+	 * and sets `RAISED` only once the settled row is verified in the browser store for this workspace, person and session.
+	 */
+	async function dispatchCopilotCall(
+		name: string,
+		input: unknown,
+		context: CommandContext
+	): Promise<CommandResult> {
+		const session = copilotSessionOf(context);
+		if (!deps.copilotCall || session === undefined) {
+			return kit.kernelFailure(
+				'SERVER_UNAVAILABLE',
+				'This page has no connection to the hosted copilot endpoint',
+				'Try again; the hosted server did not answer',
+				{ retryable: true }
+			);
+		}
+		const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
+		const person = deps.person();
+		const rawTaint = (await deps.taintOf?.(session)) ?? [];
+		const sources = [...new Set(rawTaint)].slice(0, 16);
+		const answer = await deps.copilotCall({
+			command: name,
+			input: input ?? {},
+			scope,
+			session,
+			...(person !== undefined ? { person } : {}),
+			...(sources.length > 0 ? { taint: { sources } } : {}),
+		});
+		const pendingId =
+			!answer.result.success && answer.result.error?.code === 'CONFIRMATION_PENDING'
+				? (answer.result.error.details as { notification?: unknown } | undefined)?.notification
+				: undefined;
+		if (typeof pendingId === 'string' && SERVER_NOTIFICATION_ID.test(pendingId)) {
+			const refreshed = await refresh('call');
+			if (refreshed && person !== undefined && person === deps.person()) {
+				const settled = await deps.store.get<NotificationV1>(COPY_TABLES.notification, pendingId);
+				if (
+					settled &&
+					settled.workspace === workspace &&
+					settled.person === person &&
+					settled.kind === 'confirmation' &&
+					settled.confirmation?.command === name &&
+					settled.confirmation.session === session &&
+					settled.confirmation.state === 'pending' &&
+					settled.scope.workspace === scope.workspace &&
+					settled.scope.project === scope.project &&
+					canonicalJson(settled.confirmation.input ?? {}) === canonicalJson(input ?? {})
+				) {
+					(context as unknown as Record<symbol, unknown>)[RAISED] = pendingId;
+				}
+			}
+		} else if (
+			answer.generation !== undefined &&
+			answer.generation !== '' &&
+			answer.generation !== generation
+		) {
+			if (name === 'confirmation-withdraw') {
+				await refresh('call');
+			} else {
+				deps.follow(() => refresh('call'));
+			}
+		}
+		return answer.result;
+	}
+
 	return {
 		settle,
 		agentRefusal,
 		servesPhase4,
+		servesCopilot,
+		copilotRouted: (name, input, context) => isCopilotRoutedNow(context, name, input),
 		route(command) {
-			if (command.name === 'agent-member-list' || command.name === 'agent-member-get')
-				return fromCopy(command);
-			if (!routedAllSet.has(command.name)) return command;
-			return {
-				...command,
-				async handler(input: unknown, context: CommandContext): Promise<CommandResult> {
-					// Browser-local inputs (e.g. person-level settings, `ntf_*` notices, `{ all: true }`) and non-hosted
-					// replay periods run the command's own local handler (A5, 10.1.1).
-					if (!isRoutedNow(command.name, input))
+			if (command.name === 'agent-member-list' || command.name === 'agent-member-get') {
+				const copy = fromCopy(command);
+				return {
+					...copy,
+					async handler(input: unknown, context: CommandContext): Promise<CommandResult> {
+						if (isCopilotRoutedNow(context, command.name, input))
+							return dispatchCopilotCall(command.name, input, context);
+						return copy.handler(input, context) as Promise<CommandResult>;
+					},
+				} as ZodCommandDefinition;
+			}
+			if (routedAllSet.has(command.name)) {
+				return {
+					...command,
+					async handler(input: unknown, context: CommandContext): Promise<CommandResult> {
+						if (isCopilotRoutedNow(context, command.name, input))
+							return dispatchCopilotCall(command.name, input, context);
+						// Browser-local inputs (e.g. person-level settings, `ntf_*` notices, `{ all: true }`) and non-hosted
+						// replay periods run the command's own local handler (A5, 10.1.1).
+						if (!isRoutedNow(command.name, input))
+							return command.handler(input, context) as Promise<CommandResult>;
+						// A6 again, at the handler: no path reaches the server for an agent.
+						const refused = agentRefusal(context, command.name, input);
+						if (refused) return refused;
+						if (!deps.serverCall) {
+							return kit.kernelFailure(
+								'SERVER_UNAVAILABLE',
+								'This page has no connection to the hosted server',
+								'Try again; the hosted server did not answer',
+								{ retryable: true }
+							);
+						}
+						const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
+						// The person the shell made the call as: the server refuses it if the session is now another's (6.2).
+						const person = deps.person();
+						const answer = await deps.serverCall({
+							command: command.name,
+							input,
+							scope,
+							...(person !== undefined ? { person } : {}),
+						});
+						// The copy follows the server's answer, top-level after this call's entry, when it says it changed (6.3).
+						if (
+							answer.generation !== undefined &&
+							answer.generation !== '' &&
+							answer.generation !== generation
+						)
+							deps.follow(() => refresh('call'));
+						return answer.result;
+					},
+				} as ZodCommandDefinition;
+			}
+			if (COPILOT_ROUTED_SET.has(command.name)) {
+				return {
+					...command,
+					async handler(input: unknown, context: CommandContext): Promise<CommandResult> {
+						if (isCopilotRoutedNow(context, command.name, input))
+							return dispatchCopilotCall(command.name, input, context);
 						return command.handler(input, context) as Promise<CommandResult>;
-					// A6 again, at the handler: no path reaches the server for an agent.
-					const refused = agentRefusal(context, command.name, input);
-					if (refused) return refused;
-					if (!deps.serverCall) {
-						return kit.kernelFailure(
-							'SERVER_UNAVAILABLE',
-							'This page has no connection to the hosted server',
-							'Try again; the hosted server did not answer',
-							{ retryable: true }
-						);
-					}
-					const scope = (context.scope as ScopeV1 | undefined) ?? { workspace };
-					// The person the shell made the call as: the server refuses it if the session is now another's (6.2).
-					const person = deps.person();
-					const answer = await deps.serverCall({
-						command: command.name,
-						input,
-						scope,
-						...(person !== undefined ? { person } : {}),
-					});
-					// The copy follows the server's answer, top-level after this call's entry, when it says it changed (6.3).
-					if (answer.generation !== undefined && answer.generation !== generation)
-						deps.follow(() => refresh('call'));
-					return answer.result;
-				},
-			} as ZodCommandDefinition;
+					},
+				} as ZodCommandDefinition;
+			}
+			return command;
 		},
-		recorded: (name, input, _context) => isRoutedNow(name, input),
+		recorded: (name, input, context) =>
+			isRoutedNow(name, input) ||
+			(context !== undefined && isCopilotRoutedNow(context, name, input)),
 		routed: (name, input) => isRoutedNow(name, input),
 		after(name) {
 			if (!begun || stopped || deps.replaying() || name === 'trust-record-settle') return;

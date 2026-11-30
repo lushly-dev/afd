@@ -53,10 +53,13 @@ export interface TrustWiringParts {
 	personKey(actor: AccessActorV1): string | undefined;
 	onConfirmationSettled?:
 		| ((
-				state: 'confirmed' | 'declined' | 'withdrawn' | 'expired',
+				state: 'asked' | 'confirmed' | 'declined' | 'withdrawn' | 'expired',
 				row: NotificationV1
 		  ) => void | Promise<void>)
 		| undefined;
+	onConfirmationsRefreshed?: ((rows: readonly NotificationV1[]) => void) | undefined;
+	taintOf?: ((session: string) => Promise<string[]>) | undefined;
+	noteInbox?: ((context: CommandContext) => void) | undefined;
 	shellPerson(): string | undefined;
 	lateScope: Pick<LateScope, 'applyScopeChange'>;
 	sha256(text: string): Promise<string>;
@@ -65,7 +68,15 @@ export interface TrustWiringParts {
 /** What `late/` asks of the wiring after it has run; absent where nothing is routed. */
 export type TrustWiring = Pick<
 	HostedParts,
-	'recorded' | 'routed' | 'servesPhase4' | 'after' | 'begin' | 'stop' | 'connected'
+	| 'recorded'
+	| 'routed'
+	| 'servesPhase4'
+	| 'servesCopilot'
+	| 'copilotRouted'
+	| 'after'
+	| 'begin'
+	| 'stop'
+	| 'connected'
 >;
 
 /**
@@ -117,6 +128,9 @@ export async function wireTrustRecords(
 		scope: deps.scope,
 		agents: built.agentMembers.cache,
 		serverCall: hostedReplay ? undefined : ports?.serverCall,
+		copilotCall: hostedReplay ? undefined : ports?.copilotCall,
+		taintOf: built.taintOf,
+		noteInbox: built.noteInbox,
 		runBoot: deps.runBoot,
 		replaying: () => deps.internals?.replaying === true,
 		follow: (job) => built.sessions?.follow(job),
@@ -136,6 +150,7 @@ export async function wireTrustRecords(
 			await built.experiments.refresh();
 		},
 		onConfirmationSettled: built.onConfirmationSettled,
+		onConfirmationsRefreshed: built.onConfirmationsRefreshed,
 		kit: DOCUMENT_KIT,
 	});
 	byName.set(parts.settle.name, parts.settle);
@@ -182,7 +197,7 @@ export const withHost = <
 		? {
 				...projection,
 				host: projection.host ?? { kind: 'hosted' as const },
-				hostedRoutingVersion: 2,
+				hostedRoutingVersion: trust.servesCopilot() ? 3 : 2,
 			}
 		: projection;
 

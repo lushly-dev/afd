@@ -466,6 +466,10 @@ export interface CopilotWiringRefs {
 	isDesktop?(): boolean;
 	/** Stage-B agent packs runtime (phase 5 specification, 9.6). */
 	packs?(): import('./packs.js').PacksRuntime;
+	/** Hosted browser: defers confirmation/execution to `POST <base>api/copilot/call` (phase 5, 10.2.5). */
+	deferredToServer?(name: string, input: unknown, context: CommandContext): boolean;
+	/** True only on a live hosted browser with `copilotCall` (false during replay). */
+	canWithdrawServer?(): boolean;
 }
 
 /**
@@ -736,6 +740,8 @@ export function copilotPartsOf(
 				.some((app) => app.instance === instance && app.state === 'ready'),
 		projectSlugOf: (projectId) => deps.scope.projects.get(projectId)?.slug,
 		packSkills: (scope, text) => refs.packs?.().skillsFor(scope, text) ?? [],
+		...(refs.deferredToServer ? { deferredToServer: refs.deferredToServer } : {}),
+		...(refs.canWithdrawServer ? { canWithdrawServer: refs.canWithdrawServer } : {}),
 	});
 }
 

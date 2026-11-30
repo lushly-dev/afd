@@ -254,6 +254,8 @@ export interface RunManagerDeps {
 	stopDelegationRow(session: string, record: CopilotDelegationV1): Promise<void>;
 	/** Read current taint sources for a session when capturing live turn snapshot on `run-stop`. */
 	taintSourcesOf?(session: string): Promise<string[]>;
+	/** Withdraw server-owned `sntf_*` confirmations for a stopped hosted copilot turn (10.2.5). */
+	withdrawServer?(sessionId: string, seq: number, ids: Iterable<string>): Promise<void>;
 }
 
 const runSnapshotChanged = (
@@ -1229,6 +1231,30 @@ export function createRunManager(ctx: RunManagerDeps) {
 						if (fresh && !TERMINAL_STATES.has(fresh.state)) freshChildren.push(fresh);
 					}
 					activeChildren = freshChildren;
+				}
+
+				if (row.kind === 'copilot-turn') {
+					const serverIds = new Set<string>();
+					for (const id of turnSnapshot?.pendingIds ?? []) {
+						if (id.startsWith('sntf_')) serverIds.add(id);
+					}
+					for (const call of turnSnapshot?.calls ?? []) {
+						if (typeof call.notification === 'string' && call.notification.startsWith('sntf_')) {
+							serverIds.add(call.notification);
+						}
+					}
+					const persistedTurn = await store.get<CopilotTurnV1 & { id: string }>(
+						ctx.turnTable,
+						ctx.turnId(row.session, row.turn)
+					);
+					for (const call of persistedTurn?.calls ?? []) {
+						if (typeof call.notification === 'string' && call.notification.startsWith('sntf_')) {
+							serverIds.add(call.notification);
+						}
+					}
+					if (serverIds.size > 0) {
+						await ctx.withdrawServer?.(row.session, row.turn, serverIds);
+					}
 				}
 
 				if (row.kind === 'copilot-turn' && turnSnapshot) {

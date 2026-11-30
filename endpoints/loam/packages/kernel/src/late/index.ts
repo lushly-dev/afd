@@ -3,22 +3,17 @@
  * in a chunk that loads after the first frame: the view-state and auth commands with them, on Zod Mini.
  */
 
-import type { AuthAdapter } from '@lushly-dev/afd-auth';
 import { createAuthMutationCommands } from '@lushly-dev/afd-auth/commands';
-import type { CommandContext, CommandMiddleware, CommandResult } from '@lushly-dev/afd-core';
+import type { CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import type { ZodCommandDefinition } from '@lushly-dev/afd-server/define';
-import type { IdentityV1 } from '@lushly-dev/loam-manifest';
 import { ICONS_V1 } from '@lushly-dev/loam-manifest';
-import type { DataAdapter } from '@lushly-dev/local-db';
 import * as z from 'zod/mini';
 import { APPEARANCE_DENSITIES, APPEARANCE_THEMES } from '../appearance.js';
-import { type AppCommandDeps, createAppCommands } from '../apps/app-commands.js';
+import { createAppCommands } from '../apps/app-commands.js';
 import { appCallable } from '../apps/port-callable.js';
 import { createPortRefusals } from '../apps/port-refusals.js';
 import { BOOT_ONLY, INTERNAL_COMMANDS } from '../commands.js';
-import type { KernelCallFields } from '../context-fields.js';
 import type { CopilotParts } from '../copilot/commands.js';
-import type { CopilotOptionsV1, CopilotTraceV1 } from '../copilot/types.js';
 import { createDocumentCheck, DOCUMENT_TABLE } from '../documents/document-types.js';
 import type { EditorParts } from '../documents/editor-commands.js';
 import type { EditorDraftsV1 } from '../documents/editor-state.js';
@@ -35,21 +30,17 @@ import {
 import { PERSON_SESSION } from '../identity/person-session.js';
 import { personalWrites } from '../identity/personal-writes.js';
 import type { SessionSettle } from '../identity/session-settle.js';
-import type { StoreOrderV1 } from '../journal-order.js';
-import { type JournalFilterContext, journalsCommand } from '../journal-redact.js';
-import { type KeybindingRegistry, SHELL_KEY_ACTIONS, type ShellKeyAction } from '../keybindings.js';
+import { journalsCommand } from '../journal-redact.js';
+import { SHELL_KEY_ACTIONS } from '../keybindings.js';
 import { createDefaultLayout } from '../layout.js';
-import type { KernelLimits } from '../limits.js';
 import { createOverlayCommands, openerOf, ownerTitle } from '../overlays/commands.js';
 import { AGENT_PUSH_RATE, APP_PUSH_RATE, createPushRate } from '../overlays/push-rate.js';
 import { createPaletteIndex } from '../palette-index.js';
 import { type AccessActorV1, decideAccess, personKey, personOf } from '../scope/access.js';
 import { archivedRefusal, canOpen, setMain, writeThrough } from '../scope/main-state.js';
-import { type LateScope, sessionActor } from '../scope/middleware.js';
+import { sessionActor } from '../scope/middleware.js';
 import { isOwner, teamListed } from '../scope/owners.js';
-import type { PersonalStore } from '../scope/personal.js';
-import { createProjectSummaryCommand, type ProjectSummaryDeps } from '../scope/project-summary.js';
-import type { ScopeV1 } from '../scope/records.js';
+import { createProjectSummaryCommand } from '../scope/project-summary.js';
 import type { QueuedTicket } from '../scope/runtime.js';
 import { createScopeCommands, UNAPPLIED } from '../scope/scope-commands.js';
 import { createShellStores } from '../scope/stores.js';
@@ -60,20 +51,13 @@ import type { Settings } from '../settings/settings.js';
 import { type TabSync, wireTabSync } from '../settings/tab-sync.js';
 import { SHELL_COMMAND_NAMES } from '../shell-command-names.js';
 import { canonicalJson } from '../trust-records.js';
-import type {
-	AppSummary,
-	AppsLoad,
-	KernelEvent,
-	KernelMcpOptions,
-	KernelOptions,
-	KernelPorts,
-} from '../types.js';
+import type { AppsLoad } from '../types.js';
 import { type AppliedProjection, applyDeployment } from './apply-deployment.js';
 import { DOCUMENT_KIT } from './command-kit.js';
-import { type Bus, createBus } from './events.js';
+import { createBus } from './events.js';
 import { wirePagehideSaves } from './pagehide-saves.js';
-import { createLateScope, documentChainOf, type LateScopeDeps } from './scope-change.js';
-import { createShellCommands, paletteGroupOf, type ShellCommandDeps } from './shell-commands.js';
+import { createLateScope, documentChainOf } from './scope-change.js';
+import { createShellCommands, paletteGroupOf } from './shell-commands.js';
 import { createShellOpen, type ShellOpenParts } from './shell-open.js';
 import {
 	preparedUnlessRouted,
@@ -104,105 +88,17 @@ import {
 	genericAskedFor,
 	heldByOf,
 } from './copilot-wiring.js';
-import { createJournalWrappers, type JournalWrappers } from './journal-wrappers.js';
+import { createJournalWrappers } from './journal-wrappers.js';
 import { createLocalWorkspaceCommands } from './local-workspace-commands.js';
 import { buildMcpOptions } from './mcp-options.js';
 import { createMountedApprovals } from './mounted-approvals.js';
 import { createPacksRuntime, packPromptBindings } from './packs.js';
 import { createShellKeyCommands } from './shell-key-commands.js';
+import type { LateCommandDeps, LateParts } from './types.js';
 
 export { createOverlayStore } from '../overlays/store.js';
 export { withBootActions } from './boot-actions.js';
-
-export type LateCommandDeps = ShellCommandDeps &
-	AppCommandDeps & {
-		auth: AuthAdapter;
-		/** The limits the kernel enforces from boot, which `late-settings` reads into (phase 4 specification, section 11). */
-		limits?: KernelLimits;
-		/** The kernel's keybindings, which `late-settings` gives the person's overrides (phase 4 specification, 8.3). */
-		keybindings?: KeybindingRegistry;
-		performShellKey?(action: ShellKeyAction): boolean;
-		localWorkspace?: KernelOptions['localWorkspace'];
-		/**
-		 * Whether a command's advertised JSON Schema needs input: first paint's `needsInput`, given here so this chunk
-		 * imports none of it. A mounted command's runtime input is loose, so its advertised schema decides (8.3).
-		 */
-		needsInput?(schema: unknown): boolean;
-		store: DataAdapter;
-		/** The projection's generation this page booted with. */
-		generation(): string;
-		isMutation(name: string): boolean;
-		/** What only a replay sets: its recorded actor by trace ID, and `replaying` (phase 2 specification, 10). */
-		internals?: LateScopeDeps['internals'];
-		/** The kernel's clock, for stage B's trash expiry (documents specification, 4.1). */
-		clock?: { now(): number };
-		/** The deployment's identity (phase 3 specification, 2.1). Absent: `local`. */
-		identity?: IdentityV1;
-		/** A `provider` deployment's view-state store, whose writes this chunk attaches (4.5). */
-		personal?: PersonalStore | undefined;
-		/** Boot's own: never queued, top-level and journaled, which `session-settle` runs as (4.4). */
-		runBoot(name: string, input: unknown): Promise<{ success: boolean }>;
-		/** The host's ports: the expiry timer's `schedule` and `readMembership` (4.4). */
-		ports?: KernelPorts | undefined;
-		/** `run`'s `auth-*` call queued last on each interface, which this chunk clears as it ends (4.4). */
-		pending: Partial<Record<string, QueuedTicket>>;
-		/** The symbol `run` keeps a queued call's ticket under: the kernel's own, so first paint shares no new one. */
-		queued: symbol;
-		/** The actor stage A chose the scope for, undefined in it signed out; none before it has (4.4, B1). */
-		stageA?: [AccessActorV1] | undefined;
-		/** The kernel's map of each person's active persona when not `default` (phase 3 specification, 6.1). */
-		personas?: Map<string, string>;
-		/** The deployment's copilot providers and the host's runner (phase 5 specification, 3.2, 4.1). */
-		copilot?: CopilotOptionsV1 | undefined;
-		/** A registered command's definition, a host's own included (phase 5's 6.1 reads `destructive`). */
-		definitionOf?(name: string): ZodCommandDefinition | undefined;
-		/** The kernel's minted call as `copilot`, with the turn's trace: the only path that sets it (3.2). */
-		callAsCopilot?(
-			name: string,
-			input: unknown,
-			trace: CopilotTraceV1,
-			scope: ScopeV1 | 'workspace',
-			agent?: { id: string; onBehalfOf: string }
-		): Promise<CommandResult>;
-		/** The agent registry's commands, with their input schemas (4.5). */
-		agentCommands?(): Array<{ name: string; description: string; inputSchema?: unknown }>;
-		/** Every registered command's name, the live registry's (phase 4's step 8, R4). */
-		commandNames?(): readonly string[];
-		/** Whether the journal records a call of `command` (`UNJOURNALED_COMMANDS` and per-caller rules; #2105). */
-		journaled?(command: string, context?: JournalFilterContext): boolean;
-		/** The palette registry's commands, with their input schemas: `palette-run`'s prompt (phase 4's 7.1). */
-		paletteCommands?(): Array<{ name: string; inputSchema?: unknown }>;
-		/** The kernel's `execute`, past the queue: a top-level call journaled as its own (phase 4's 7.1, 7.2). */
-		runNow?(
-			iface: 'palette' | 'agent' | 'apps' | 'mcp',
-			name: string,
-			input: unknown,
-			fields: Record<string | symbol, unknown>
-		): Promise<CommandResult>;
-		/** Server-only hook for confirmed MCP runs (`notification-act` on `sntf_*`, phase 5, 10.1.5). */
-		runConfirmed?: import('../kernel.js').RunConfirmedHook;
-		/**
-		 * Whether the kernel is disposed, perhaps before the late load installed its hook: what it makes after stops at
-		 * once (step 7's fifth round, 1).
-		 */
-		disposed?(): boolean;
-		/** An app's experiment gate opened or closed: the kernel registers the apps' commands again (phase 4's 5.3). */
-		regate?(): void;
-		/** The server's kernel (9.5): principalGate, no adapter session, no page-event middleware. */
-		gated?: boolean;
-		/** The symbol `execute` marks the kernel's own calls under, for line 0's exemption on the server (9.5). */
-		own?: symbol;
-		/** `startInstances`' refresh's fields, which the principal gate passes for `app-instance-refresh` alone (9.5). */
-		instanceFields?: KernelCallFields;
-		/** Record-level journal ordering for confirmations, documents and projects (#2117). */
-		recordOrder?(traceId: string, resource: string): StoreOrderV1;
-		/** Drop pre-wait reads when a call suspends for human confirmation (#2117). */
-		suspendOrder?(traceId: string): void;
-		/** Emit a kernel event to subscribers (cross-tab sync, #2108). */
-		emit?(event: KernelEvent): void;
-	} & Pick<ProjectSummaryDeps, 'summaries' | 'run' | 'deadlineMs'> &
-	/** What stage B reads of the apps, from the kernel's options (phase 2 specification, 2.2). */
-	Pick<KernelOptions, 'boot' | 'appsLoader' | 'deployment' | 'identityPorts' | 'overlayAnchors'>;
+export type { LateCommandDeps, LateParts };
 
 export { PERSON_SESSION };
 
@@ -217,76 +113,6 @@ const reportLate = (cause: unknown): void =>
 	(globalThis as { reportError?: (error: unknown) => void }).reportError?.(cause);
 
 export { type AppliedProjection, applyDeployment };
-
-/** What the late chunk gives the kernel (phase 2 specification, 2.2 and 3.4). */
-export interface LateParts {
-	/** The shell commands with `boot`, in the order `SHELL_COMMAND_NAMES` lists. */
-	shell: ZodCommandDefinition[];
-	/** The port's refusals, which `INTERNAL_COMMANDS` keeps out of every list. */
-	internal: ZodCommandDefinition[];
-	/** `BOOT_ONLY`'s commands, in a registry of their own that only `BOOT_FIELDS` reaches. */
-	bootOnly: ZodCommandDefinition[];
-	/** What the scope middleware calls once this chunk has loaded. */
-	lateScope: LateScope;
-	/**
-	 * The kernel's auth gate over `held` (phase 3 specification, 2.1 and 3.2): a new instance each time, as
-	 * afd-auth's middleware closes over its `exclude` list.
-	 */
-	authGate(held: readonly ZodCommandDefinition[]): CommandMiddleware;
-	/** The agent interface's actor for `options.agent`, or its refusal (phase 3 specification, 3.1). */
-	agentActor: typeof agentActor;
-	/**
-	 * The copilot's gate, last in the kernel's chain; its context fields, declared on both registries from stage B; and
-	 * its stop of every running turn (phase 5 specification, 3.2, 6.1).
-	 */
-	copilot: Pick<CopilotParts, 'gate' | 'contextFields' | 'stopAll' | 'onCommitted'>;
-	/** Phase 4's confirmations (its 7.2): the chain's last gate, after the copilot's, and their context fields. */
-	confirmations: Pick<Confirmations, 'gate' | 'contextFields' | 'recorded'>;
-	bus: Bus;
-	/** Injected wrapper provenance and redaction (#2107): loaded with `late/` so first paint stays lean. */
-	wrappers: JournalWrappers;
-	/**
-	 * Right inside the journal, before the scope middleware, whose own changes of person and scope it must see too:
-	 * `loam.apps` and `loam.scope` written through before the journal records the call that changed them (#861).
-	 */
-	writeThrough: CommandMiddleware;
-	/** Phase 6's `createMcpHandler` options (2.3, 3.3, 5.4): filtered commands, middleware chain and `scope`. */
-	mcpOptions(
-		current: {
-			commands: readonly ZodCommandDefinition[];
-			middleware: readonly CommandMiddleware[];
-		},
-		listeners: ReadonlySet<(event: KernelEvent) => void>
-	): KernelMcpOptions;
-	/** A reload, for a replay: forgets session state (10). */
-	reload(): Promise<void>;
-	/** Stage B's first act before queued calls: first `session-settle`, adapter listener and expiry timer (4.4). */
-	begin(): Promise<void>;
-	/** Stage B's app loader (phase 3 spec 13). */
-	readApps(): Promise<AppsLoad | { unavailable: string }>;
-	/** Install stage-B loaded agent packs (phase 5 spec 9.6). */
-	setPacks(items: readonly import('../apps/packs-loader.js').LoadedPackData[]): void;
-	/** `app-instance-refresh` for each mounted instance (13). */
-	startInstances(): Promise<void>;
-	/** Stage B's journaled boot work (deployment apply, trash expiry, settles; skipped in replay). */
-	apply(
-		projection: AppliedProjection,
-		run: (name: string, input: unknown) => Promise<{ success: boolean }>,
-		settle?: boolean
-	): Promise<void>;
-	/** Boot's `app-settle` after hydration/apply; skipped in replay (F3). */
-	settle(run: (name: string, input: unknown) => Promise<{ success: boolean }>): Promise<void>;
-	/** Instances hidden from palette and `listCommands` (11.2). */
-	hidden(apps: readonly AppSummary[]): ReadonlySet<string>;
-	/** Whether an experiment is on for the shell's person (5.3). */
-	experimentOpen(experiment: string): boolean;
-	/** Whether an instance's app gate holds it out (5.3, R14). */
-	appGated(instance: string): boolean;
-	/** Migrate legacy `loam.appearance` into `loam.settings` via `setting-set` (3.6; skipped in replay). */
-	migrate(run: (name: string, input: unknown) => Promise<CommandResult>): Promise<void>;
-	/** Blind-write staging store for dirty editors on `pagehide`, drained on boot (#3399). */
-	pagehideSaves: import('../types.js').PagehideSaveStoreV1;
-}
 
 /**
  * The late parts, once the `late-documents` chunk has loaded: its `document-*` definitions are awaited
@@ -353,6 +179,7 @@ export async function createLateParts(
 	};
 	endIfDisposed();
 	const packs = createPacksRuntime({ scope: deps.scope });
+	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	const copilot: CopilotParts = copilotPartsOf(createCopilotParts, deps, documents, {
 		settings: () => settings,
 		autonomy: () => autonomy,
@@ -368,6 +195,8 @@ export async function createLateParts(
 			typeof (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__
 				?.invoke === 'function',
 		packs: () => packs,
+		deferredToServer: (name, input, context) => trust?.copilotRouted(name, input, context) === true,
+		canWithdrawServer: () => deps.internals?.replaying !== true && trust?.servesCopilot() === true,
 	});
 	/** A command's definition, an app's or the shell's, for 6.1's destructive and approval-held bound. */
 	const definitionOf = (
@@ -491,7 +320,6 @@ export async function createLateParts(
 			(appearance as ZodCommandDefinition).handler(patch, context) as Promise<CommandResult>,
 		kit: DOCUMENT_KIT,
 	});
-	let trust: TrustWiring | undefined; // Phase 6's trust records (6.1, 6.3, A5), wired once the commands are built.
 	const lateScope = createLateScope({
 		...deps,
 		recorded: PROVIDER_COMMANDS,
@@ -1134,13 +962,18 @@ export async function createLateParts(
 		recordId,
 		personKey,
 		onConfirmationSettled: (
-			state: 'confirmed' | 'declined' | 'withdrawn' | 'expired',
+			state: 'asked' | 'confirmed' | 'declined' | 'withdrawn' | 'expired',
 			row: import('@lushly-dev/loam-sdk').NotificationV1
 		) => {
 			if (row.kind === 'confirmation' && row.confirmation) {
 				return copilot.observe(state, row as unknown as Parameters<typeof copilot.observe>[1]);
 			}
 		},
+		onConfirmationsRefreshed: (rows: readonly import('@lushly-dev/loam-sdk').NotificationV1[]) => {
+			copilot.recheck(rows);
+		},
+		taintOf: (session: string) => copilot.taintOf(session),
+		noteInbox: (context: CommandContext) => deps.scope.note(context.traceId, { inbox: true }),
 	};
 	trust = await wireTrustRecords(byName, deps, own);
 	// 8.1's precedence for kernel keybindings and overrides (8.3).

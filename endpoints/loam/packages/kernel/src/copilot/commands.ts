@@ -29,7 +29,10 @@ import {
 	historyOf,
 	makeDirectStartLive,
 	newCopilotSessionId,
+	type CopilotRunning as Running,
 	recordStartOrCleanup,
+	type CopilotSpent as Spent,
+	type CopilotWaiting as Waiting,
 	withdrawalOf,
 } from './copilot-aux.js';
 import { createDelegateCommand, resumeWaitingDelegationForTurn } from './delegate-command.js';
@@ -125,75 +128,6 @@ export const TOOLS_MAX = 128;
 const TEXT_MAX = 32_768;
 const REPLY_MAX = 65_536;
 const SESSION_ID = /^cps_[0-9a-f]{16}$/;
-
-/** One turn while it runs: what 3.4 records, kept in memory until it settles. */
-interface Running {
-	turn: CopilotTurnV1;
-	session: CopilotSessionV1;
-	controller: AbortController;
-	revoked: boolean;
-	settled: Promise<CopilotTurnV1>;
-	resolve(turn: CopilotTurnV1): void;
-	timer?: ReturnType<typeof setTimeout>;
-	/** What the turn spent before this run: a continuation keeps the turn's limits (3.5, 4.4). */
-	spent: Spent;
-	/** Effective `copilot.turn.*` limits snapshotted when the turn started (4.4 / 9.5). */
-	limits: CopilotTurnLimitsV1;
-	/** When this run started, on the kernel's clock. */
-	startedAt: number;
-	/** The confirmations this turn raised that may still wait, with their `expiresAt` (3.5). */
-	pending: Map<string, number>;
-	/** The reply before this run, which a continuation's text follows. */
-	replyBefore: string;
-	/** Count of delegations launched during this turn (enforced against `copilot.turn.delegations`, 9.5). */
-	delegationsStarted: number;
-	/** True when this turn was started directly by `copilot-delegate` (no parent chat loop). */
-	directDelegation?: boolean;
-	/** Durable `RunV1.id` for this `copilot-turn` run (9.8). */
-	runId?: string;
-	/** Initial start timestamp of this durable run (9.8). */
-	runStartedAt?: number;
-	/** Set synchronously when `run-stop` stops this turn directly so `finish` skips duplicate `run-settle`. */
-	stoppedByRunStop?: boolean;
-	/** Synchronous live round/token reader registered by the host runner (`host.ts`, 9.8). */
-	readLiveUsage?(): {
-		rounds: number;
-		usage: { inputTokens: number; outputTokens: number };
-		unitOutput: number;
-	};
-}
-
-/** A turn's spending across its runs (4.4). */
-interface Spent {
-	calls: number;
-	rounds: number;
-	/** Its unit composers' output tokens, within `usage` (7.3). */
-	unitOutput?: number;
-	elapsedMs: number;
-	usage: { inputTokens: number; outputTokens: number };
-}
-
-/** A turn that waits on the person's answers: it continues, once, when every one of them has ended (3.5). */
-interface Waiting {
-	turn: CopilotTurnV1;
-	session: CopilotSessionV1;
-	pending: Map<string, number>;
-	spent: Spent;
-	/** Effective `copilot.turn.*` limits carried across continuations of this turn. */
-	limits: CopilotTurnLimitsV1;
-	timer?: ReturnType<typeof setTimeout>;
-	checking?: Promise<void>;
-	/** The write that made it `waiting`, which an end waits for, so its own write lands last. */
-	settling?: Promise<unknown>;
-	delegationsStarted?: number;
-	directDelegation?: boolean;
-	runId?: string;
-	runStartedAt?: number;
-	stoppedByRunStop?: boolean;
-	stoppedDelegations?: string[];
-	/** Count of child delegation `run-stop` durable writes in flight; blocks timer/observer resumption until 0. */
-	stoppingChildren?: number;
-}
 
 const turnId = (session: string, seq: number) => `${session}~${String(seq).padStart(6, '0')}`;
 
@@ -319,6 +253,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		},
 		kernelFailure: kit.kernelFailure,
 		enterable: (context) => deps.enterable?.(context) ?? true,
+		...(deps.deferredToServer ? { deferredToServer: deps.deferredToServer } : {}),
 		projectNotFound: () => kit.projectNotFound(),
 	});
 
@@ -345,6 +280,12 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		stopDelegationRow: (session, record) =>
 			taint.writeDelegation(session, record).then(() => undefined),
 		taintSourcesOf: (session) => taint.sourcesOf(session),
+		async withdrawServer(sessionId, seq, ids) {
+			if (deps.canWithdrawServer?.() !== true) return;
+			const session = await store.get<CopilotSessionV1>(COPILOT_SESSION_TABLE, sessionId);
+			if (!session) return;
+			await withdrawServer(session, seq, ids);
+		},
 	});
 
 	const delegations = createDelegationManager({
@@ -450,6 +391,38 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 	const copy = (turn: CopilotTurnV1): CopilotTurnV1 => structuredClone(turn);
 	const newSessionId = newCopilotSessionId;
 	const scopeOf = copilotScopeOf;
+	const sessionScopeArg = (session: CopilotSessionV1): ScopeV1 | 'workspace' =>
+		session.scope.project
+			? { workspace: deps.workspace, project: session.scope.project }
+			: 'workspace';
+
+	/**
+	 * Withdraw server-owned `sntf_*` confirmations on the hosted server through `confirmation-withdraw` (10.2.5):
+	 * local `confirmations.withdraw` skips rows stripped of `ckey`/`cbucket`, so stopping/ending a hosted turn must
+	 * withdraw tracked `sntf_*` ids on the server so they cannot subsequently be confirmed.
+	 */
+	async function withdrawServer(
+		session: CopilotSessionV1,
+		seq: number,
+		ids: Iterable<string>
+	): Promise<void> {
+		if (deps.person() !== session.person) return;
+		const scopeArg = sessionScopeArg(session);
+		for (const id of ids) {
+			if (!id.startsWith('sntf_')) continue;
+			reads += 1;
+			try {
+				await deps.callAsCopilot(
+					'confirmation-withdraw',
+					{ notification: id },
+					{ session: session.id, turn: seq, call: `withdraw-${reads}` },
+					scopeArg
+				);
+			} catch {
+				// Best effort: the turn still settles stopped even if the server is unreachable.
+			}
+		}
+	}
 
 	// ─── Settling ─────────────────────────────────────────────────────────────
 
@@ -517,8 +490,9 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				}
 			: undefined;
 		if (held) waiting.set(session, held);
-		// Any other end withdraws the turn's pending confirmations (3.5): a stop, a limit, a failure, a change of person,
-		// in the settle's own journaled entry, so a replay withdraws the same (the re-check's I3).
+		// Any other end withdraws the turn's pending confirmations (3.5): server-owned `sntf_*` rows on the server
+		// first, then local `ntf_*` rows in the settle's own journaled entry so a replay withdraws the same (I3).
+		if (!waits) await withdrawServer(live.session, seq, live.pending.keys());
 		const settling = deps.runBoot(COPILOT_TURN_SETTLE, {
 			turn,
 			...(waits ? {} : { withdraw: withdrawalOf(live.session, live.pending, dlgIds) }),
@@ -627,6 +601,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				held.turn,
 				{ withdraw: false }
 			);
+			await withdrawServer(session, held.turn.seq, held.pending.keys());
 			await deps.runBoot(COPILOT_TURN_SETTLE, {
 				turn: { ...held.turn, state: 'stopped', stoppedBy: 'person' },
 				withdraw: withdrawalOf(session, held.pending, dlgIds),
@@ -834,6 +809,8 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				{ withdraw: false }
 			);
 			const turn: CopilotTurnV1 = { ...held.turn, state, ...(stoppedBy ? { stoppedBy } : {}) };
+			if (state === 'stopped')
+				await withdrawServer(held.session, held.turn.seq, held.pending.keys());
 			await deps.runBoot(COPILOT_TURN_SETTLE, {
 				turn,
 				...(state === 'stopped'
@@ -1002,9 +979,10 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				} else if (
 					notification !== undefined &&
 					// Only one this very call raised, and no live turn of the session holds (re-check 4): a confirmation
-					// found pending on the key may be one another turn waits on.
-					claimed?.raisedBy?.turn === live.turn.seq &&
-					claimed.raisedBy.call === callId &&
+					// found pending on the key may be one another turn waits on. Server `sntf_*` rows carry no `trace`,
+					// so match by session when no live or recorded turn of the session holds the id (10.2.5).
+					((claimed?.raisedBy?.turn === live.turn.seq && claimed.raisedBy.call === callId) ||
+						(notification.startsWith('sntf_') && claimed?.session === session.id)) &&
 					!waiting.get(session.id)?.pending.has(notification) &&
 					!running.get(session.id)?.pending.has(notification) &&
 					![...ending].some(
@@ -1016,13 +994,17 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 						turn.calls.some((each) => each.notification === notification)
 					)
 				) {
-					// The turn ended while this call asked: what it raised goes with the turn (3.5), through the settle's
-					// journaled entry again, with the turn as it was stored, so a replay withdraws it too (re-check 2).
-					// That id alone, and the turn's record left as it is (re-check 3): another of its confirmations may
-					// still be waiting for the person.
-					await deps.runBoot(COPILOT_TURN_SETTLE, {
-						withdraw: { person: session.person, ids: [notification] },
-					});
+					if (notification.startsWith('sntf_')) {
+						await withdrawServer(session, live.turn.seq, [notification]);
+					} else {
+						// The turn ended while this call asked: what it raised goes with the turn (3.5), through the settle's
+						// journaled entry again, with the turn as it was stored, so a replay withdraws it too (re-check 2).
+						// That id alone, and the turn's record left as it is (re-check 3): another of its confirmations may
+						// still be waiting for the person.
+						await deps.runBoot(COPILOT_TURN_SETTLE, {
+							withdraw: { person: session.person, ids: [notification] },
+						});
+					}
 				}
 				return opened ? opened.result : forRuntime(result, labels);
 			},
@@ -1421,6 +1403,21 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 		gate: (name, input, context, next) =>
 			taint.record(name, input, context, () => enforcement.gate(name, input, context, next)),
 		suggestions: { suggestion: enforcement.suggestion, ran: enforcement.ran },
+		taintOf: (session) => taint.sourcesOf(session),
+		recheck(rows) {
+			for (const row of rows) {
+				const session = row.confirmation?.session;
+				const state = row.confirmation?.state;
+				if (
+					session !== undefined &&
+					state !== undefined &&
+					state !== 'pending' &&
+					waiting.get(session)?.pending.has(row.id)
+				) {
+					void check(session);
+				}
+			}
+		},
 		onCommitted: delegations.onCommitted,
 		async observe(event, row, replacedBy) {
 			// A changed preview replaces the confirmation in place (7.2): swap the tracked id before any
