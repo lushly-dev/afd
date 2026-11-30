@@ -108,4 +108,45 @@ mod tests {
         apply_defaults(&schema, &mut given);
         assert_eq!(given["a"], "kept");
     }
+
+    #[test]
+    fn a_closed_table_without_properties_names_every_unexpected_key_at_the_table() {
+        // jsonschema 0.63.2 (#2046 upstream) reports `additionalProperties: false` with neither
+        // `properties` nor `patternProperties` as one error at the table naming every extra key;
+        // 0.61 reported a false-schema error at the first key alone (`config/x`).
+        let schema = json!({ "type": "object", "additionalProperties": false });
+        let error = validate("demo", &schema, &json!({ "x": 1, "y": 2 })).unwrap_err();
+        assert_eq!(error.code(), "PLUGIN_CONFIG_INVALID");
+        assert!(
+            error.message().starts_with("plugins.demo: `config` "),
+            "{}",
+            error.message()
+        );
+        for key in ["'x'", "'y'"] {
+            assert!(error.message().contains(key), "{}", error.message());
+            assert!(error.suggestion().contains(key), "{}", error.suggestion());
+        }
+        assert!(
+            error
+                .suggestion()
+                .starts_with("Fix `config` in the plugins.demo table of umbel.toml: "),
+            "{}",
+            error.suggestion()
+        );
+    }
+
+    #[test]
+    fn a_wrong_value_names_its_own_key() {
+        let schema = json!({
+            "type": "object",
+            "properties": { "port": { "type": "integer" } },
+            "additionalProperties": false
+        });
+        let error = validate("demo", &schema, &json!({ "port": "x" })).unwrap_err();
+        assert!(
+            error.message().starts_with("plugins.demo: `config/port` "),
+            "{}",
+            error.message()
+        );
+    }
 }
