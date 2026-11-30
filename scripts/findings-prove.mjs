@@ -11,7 +11,7 @@
  * proof's own record on the machine (docs/operations/findings-proof.md), and each finding's
  * `proof` slot names that line.
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
 	appendFileSync,
@@ -28,7 +28,7 @@ import {
 	writeSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, posix, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
 	checkPath,
@@ -42,6 +42,22 @@ import {
 import { checkFor, suitesOf } from './findings-checks.mjs';
 import { overlayCppJob, runCppGroup } from './findings-cpp.mjs';
 import {
+	belongsTo,
+	bounded,
+	cargoCasesRun,
+	caseTitle,
+	classifyFailure,
+	commandPaths,
+	commandResult,
+	gitPath,
+	loadFailure,
+	namesFile,
+	pytestErrors,
+	rustOwn,
+	slashed,
+	wasThere,
+} from './findings-prove-classify.mjs';
+import {
 	declaresTestFile,
 	fileCases,
 	moduleCases,
@@ -49,6 +65,22 @@ import {
 	spliceTests,
 	testModule,
 } from './findings-rust.mjs';
+import { toolCommand, windowsCommandLine } from './release/exec-tool.mjs';
+
+export {
+	belongsTo,
+	cargoCasesRun,
+	caseTitle,
+	classifyFailure,
+	commandPaths,
+	commandResult,
+	loadFailure,
+	namesFile,
+	pytestErrors,
+	rustOwn,
+	slashed,
+	wasThere,
+};
 
 /** The version of a line in the proof's record (docs/operations/findings-proof.md). */
 export const PROOF_VERSION = 1;
@@ -61,8 +93,6 @@ export const STATE_ENV = 'BOTCORE_PROOF_STATE';
 /** Overrides the folder the proof's worktrees are made in. */
 export const ROOT_ENV = 'AFD_PROOF_ROOT';
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const MAX_CASES = 50;
-const MAX_NAME = 200;
 
 export const PROVE_USAGE = `  node scripts/findings.mjs prove [--finding <id,id>] [--with <path,path>] [--json]
   node scripts/findings.mjs prove (--commit <rev> | --tree <id>) (--tests <path,path> | --command <command>)
@@ -118,169 +148,6 @@ export function readProofs(file) {
 		});
 }
 
-const bounded = (names) =>
-	[...new Set(names)].slice(0, MAX_CASES).map((name) => name.slice(0, MAX_NAME));
-
-// ---------------------------------------------------------------------------------------------
-// Reading which failures are a job's.
-
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** A path in git's `/` form. */
-const gitPath = (path) => path.replaceAll('\\', '/');
-
-/** The test's own name in a reader's line: what follows `<binary>: ` for cargo. */
-const testName = (name) => {
-	const at = name.indexOf(': ');
-	return at === -1 ? name : name.slice(at + 2);
-};
-
-/** Whether a reader's name is a file that failed to load rather than a case that failed. */
-export function loadFailure(name, rel) {
-	if (/\(the file failed to run\)(?: \[[^\]]*\])?$/.test(name)) return true;
-	// pytest's ERROR row for a file it could not collect names the file alone, with no "::".
-	if (name === rel || name.endsWith(`/${rel}`)) return true;
-	// node:test names a file that would not load by its own path, at its start: "<path>:1:1:
-	// <path>". A case elsewhere titled with that path is a case.
-	const own = new RegExp(`(?:^|/)${escapeRegExp(rel)}:1:1: (?:.*/)?${escapeRegExp(rel)}$`);
-	return own.test(name);
-}
-
-/**
- * Whether a reader's name belongs to a test file: the file's path relative to the check's folder
- * (or the repository) at the start of the name or after a `/` or space, then `:`, ` ` or the end.
- */
-export function belongsTo(name, rels) {
-	return rels.some((rel) => new RegExp(`(?:^|[/ ])${escapeRegExp(rel)}(?::|\\s|$)`).test(name));
-}
-
-/**
- * A case's own title in a reader's name: after the file and node:test's location, the last part of
- * a vitest path (`suite > case`) or a pytest node id (`Class::test`), without a project or
- * parameters.
- */
-export function caseTitle(name, rel) {
-	const at = name.indexOf(rel);
-	const rest = (at === -1 ? name : name.slice(at + rel.length))
-		.replace(/^:\d+:\d+: /, '')
-		.replace(/^::/, '')
-		.replace(/ \[[^\]]*\]$/, '')
-		.trim();
-	return rest
-		.split(/ > |::/)
-		.at(-1)
-		.trim();
-}
-
-/** Whether the reviewed file already held a case of this title: it was there before the fix. */
-export function wasThere(title, reviewed) {
-	if (!reviewed || !title) return false;
-	const plain = title.replace(/\[.*\]$/, '');
-	return [`'${title}'`, `"${title}"`, `\`${title}\``, `def ${plain}(`].some((form) =>
-		reviewed.includes(form)
-	);
-}
-
-/**
- * A job's result from its check's failed test step: `failed-as-expected` when the reader names a
- * case of its own that the reviewed file did not hold, `failed-otherwise` when only its file failed
- * to load, a setup error is named (`errors`) or the step named no test (a setup error, a missing
- * name, a full disk), and `passed-without-the-change` when only other cases failed.
- */
-export function classifyFailure(job, reader, { errors = new Set() } = {}) {
-	// A Rust module's added cases are known by name and crate, so only they count; elsewhere a file's.
-	const own = reader.tests
-		.map(slashed)
-		.filter((name) => (job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)));
-	const setup = [...errors].map(slashed);
-	const loads = job.cases
-		? []
-		: own.filter(
-				(name) =>
-					job.rels.some((rel) => loadFailure(name, rel)) ||
-					setup.some((error) => name === error || name.endsWith(`/${error}`))
-			);
-	const failed = own.filter((name) => !loads.includes(name));
-	// A case the reviewed file held failing shows the check saw it before; it is not the added case.
-	// A covered reason's check is the one already there, so its cases count as they are.
-	const added =
-		job.cases || job.covered
-			? failed
-			: failed.filter((name) => {
-					const pair = job.pairs?.find((entry) => belongsTo(name, entry.rels));
-					if (!pair) return true;
-					const rel = pair.rels.find((candidate) => belongsTo(name, [candidate]));
-					return !wasThere(caseTitle(name, rel), job.reviewed?.get(pair.path));
-				});
-	if (added.length) return { result: 'failed-as-expected', cases: bounded(added) };
-	if (loads.length)
-		return {
-			result: 'failed-otherwise',
-			why: 'a test file did not load or set up on the reviewed state: a name it uses is missing there, or its setup failed',
-		};
-	if (failed.length) {
-		// A case the reviewed file held, in a file the check changed, may be that case made
-		// stricter: which of its assertions failed cannot be told from the fix's.
-		const changed = job.pairs?.some(
-			(pair) =>
-				job.files?.has(pair.path) &&
-				job.reviewed?.get(pair.path) !== job.files.get(pair.path).toString('utf8')
-		);
-		return changed
-			? {
-					result: 'could-not-replay',
-					why: 'only cases the reviewed file already held failed, and the file changed, so a strengthened case cannot be told from one that failed before: give the added check a case of its own',
-				}
-			: {
-					result: 'passed-without-the-change',
-					why: 'only cases the reviewed file already held failed',
-				};
-	}
-	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
-		return { result: 'failed-otherwise', why: 'the disk is full' };
-	if (reader.tests.length === 0)
-		return {
-			result: 'failed-otherwise',
-			why: 'the check failed and named no failing test: a setup error, or a name the cases use that the reviewed state lacks',
-		};
-	return {
-		result: 'passed-without-the-change',
-		why: job.cases
-			? 'its added cases passed; only other cases failed'
-			: "the check failed only in cases that are not this finding's",
-	};
-}
-
-/** Botcore's reader's cargo binary line, which names a binary by its crate and source. */
-const CARGO_RUNNING =
-	/^\s*Running (?:unittests )?(\S+) \((?:.*[/\\])?([^/\\()]+?)(?:-[0-9a-f]{6,})?(?:\.exe)?\)/;
-
-/**
- * The cargo cases a step's log shows as run, passed or failed, each as Botcore's reader names one
- * (`<binary> <source>: <case>`), so a same-named case of another crate is not taken for this one.
- */
-export function cargoCasesRun(log) {
-	const seen = new Set();
-	let binary = null;
-	for (const line of log.split('\n')) {
-		const running = CARGO_RUNNING.exec(line);
-		if (running) binary = `${running[2]} ${gitPath(running[1])}`;
-		else if (/^\s*Doc-tests /.test(line)) binary = null;
-		const ran = /^test (\S+) \.\.\. (?:ok|FAILED)\b/.exec(line);
-		if (ran && binary) seen.add(`${binary}: ${ran[1]}`);
-	}
-	return seen;
-}
-
-/** Whether a reader's cargo name is one of a Rust job's cases, in one of its crate's binaries. */
-export function rustOwn(name, job) {
-	if (!job.cases.includes(testName(name))) return false;
-	const at = name.indexOf(': ');
-	if (at === -1 || !job.binaries?.length) return true;
-	const stem = name.slice(0, at).split(' ')[0].replaceAll('-', '_');
-	return job.binaries.includes(stem);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Running things.
 
@@ -299,8 +166,32 @@ export function stepEnvironment(env = process.env) {
 
 const state = { child: null, interrupted: null };
 
+/**
+ * How `runStep` starts a step on `platform`: `{ command, args, shell }`.
+ * On Windows, `.cmd` shims (`pnpm`, `npm`, `npx`, etc., or explicit `.cmd`/`.bat` paths) must run
+ * through cmd.exe (`shell: true`) with quoted arguments via `windowsCommandLine` rather than
+ * `spawn(file, args)`, which fails with ENOENT/EINVAL.
+ */
+export function stepSpawnSpec(step, platform = process.platform, exists = existsSync) {
+	if (step.shell) return { command: step.shell, args: null, shell: true };
+	const args = step.args ?? [];
+	if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(step.file))
+		return { command: windowsCommandLine(step.file, args), args: null, shell: true };
+	const { file, shell } = toolCommand(step.file, platform, exists);
+	if (shell) return { command: windowsCommandLine(file, args), args: null, shell: true };
+	return { command: file, args, shell: false };
+}
+
+/** The system `taskkill.exe` on Windows, matching `tarCommand` in `scripts/release/exec-tool.mjs`. */
+export function taskkillCommand(platform = process.platform, environment = process.env) {
+	if (platform !== 'win32') return null;
+	const root = environment.SystemRoot ?? environment.windir;
+	return root ? win32.join(root, 'System32', 'taskkill.exe') : 'taskkill.exe';
+}
+
 /** Runs one step with its output to `log`; resolves `{ code, error }`, never rejects. */
 export function runStep(step, { cwd, env, log }) {
+	if (state.interrupted) return Promise.resolve({ code: null, error: state.interrupted });
 	return new Promise((done) => {
 		const fd = openSync(log, 'a');
 		writeSync(fd, `$ ${step.label}\n`);
@@ -312,9 +203,10 @@ export function runStep(step, { cwd, env, log }) {
 		};
 		let child;
 		try {
-			child = step.shell
-				? spawn(step.shell, { ...options, shell: true })
-				: spawn(step.file, step.args, options);
+			const spec = stepSpawnSpec(step);
+			child = spec.shell
+				? spawn(spec.command, { ...options, shell: true })
+				: spawn(spec.command, spec.args, options);
 		} catch (error) {
 			closeSync(fd);
 			done({ code: null, error });
@@ -334,13 +226,48 @@ export function runStep(step, { cwd, env, log }) {
 	});
 }
 
-function stopChild(signal) {
-	const child = state.child;
+/**
+ * Stops a running step and every process it spawned.
+ * On POSIX, steps run in their own process group (`detached: true`), so `-pid` signals the whole
+ * group. On Windows, `child.kill()` only ends `cmd.exe` and leaves its children running with their
+ * working directory inside the proof's worktree, so `taskkill /T /F /PID <pid>` terminates the
+ * whole tree synchronously before cleanup runs.
+ */
+export function stopProcessTree(
+	child,
+	signal,
+	{
+		platform = process.platform,
+		env = process.env,
+		runSync = spawnSync,
+		killGroup = (pid, sig) => process.kill(-pid, sig),
+	} = {}
+) {
 	if (!child?.pid) return;
+	if (platform === 'win32') {
+		let killed = false;
+		try {
+			const res = runSync(taskkillCommand(platform, env), ['/T', '/F', '/PID', String(child.pid)], {
+				stdio: 'ignore',
+				timeout: 15_000,
+				windowsHide: true,
+			});
+			killed = !res?.error && res?.status === 0;
+		} catch {}
+		if (!killed) {
+			try {
+				child.kill(signal);
+			} catch {}
+		}
+		return;
+	}
 	try {
-		if (process.platform === 'win32') child.kill(signal);
-		else process.kill(-child.pid, signal);
+		killGroup(child.pid, signal);
 	} catch {}
+}
+
+function stopChild(signal) {
+	stopProcessTree(state.child, signal);
 }
 
 /**
@@ -793,14 +720,6 @@ function overlay(jobs, { worktree, wtGit, base }) {
 	return { written, refused };
 }
 
-/** The repository paths a command names: words with a folder and an extension. */
-export function commandPaths(command) {
-	return (command ?? '')
-		.split(/\s+/)
-		.map((word) => word.replace(/^["']|["']$/g, '').replace(/^\.\//, ''))
-		.filter((word) => /^[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+$/.test(word) && !checkPath(word));
-}
-
 /** Puts the reviewed state's files back where a group's overlay wrote. */
 function restore(written, { worktree, wtGit, base }) {
 	for (const path of new Set(written)) {
@@ -811,25 +730,6 @@ function restore(written, { worktree, wtGit, base }) {
 			rmSync(join(worktree, path), { force: true });
 		}
 	}
-}
-
-/**
- * Whether a step's output names one of the files, as a whole path and not inside a longer one, read
- * in git's `/` form: on Windows node:test names a file with `\`, and a case that timed out has no
- * stack line to name it otherwise.
- */
-export function namesFile(text, rels) {
-	const named = gitPath(text);
-	return rels.some((rel) =>
-		new RegExp(`(?:^|[\\s/(])${escapeRegExp(rel)}(?=[\\s:)]|$)`, 'm').test(named)
-	);
-}
-
-/** The names pytest's short summary gives an `ERROR` row: a setup or collection error, not a case. */
-export function pytestErrors(log) {
-	return new Set(
-		[...log.matchAll(/^ERROR (\S+?\.py(?:::.+?)?)(?: - .*)?$/gm)].map((match) => match[1])
-	);
 }
 
 /** Runs one check for its jobs and answers each. */
@@ -1042,57 +942,6 @@ async function readFailures(botcore, log, ran) {
 		throw new Error(`Botcore's failing-test reader gave no answer (${why})`);
 	}
 	return parsed.data;
-}
-
-/**
- * A reader's name with its file in git's `/` form, as a finding names it. On Windows node:test
- * names a case's file with `\` (`test at scripts\add.test.mjs:5:1`), and cargo its source
- * (`Running unittests src\lib.rs`), so no case would be the finding's. What changes: node:test's
- * `file:line:column: ` prefix, a title that is that file (a file that did not load:
- * `✖ scripts\missing.test.mjs`), and cargo's `<binary> <source>.rs: `. A case's title keeps its `\`.
- */
-export function slashed(name) {
-	// A file as a name starts with one: no space and no `:` but a drive's (a path may hold
-	// brackets). So a pytest parameter holding `:1:2: ` or `.js`, past the id's `::`, or a vitest
-	// title, is never read as a location.
-	const file = String.raw`((?:[A-Za-z]:)?[^\s:]+?`;
-	// node:test's location, as Botcore's reader takes it (`test at (\S+)`): a script's.
-	const node = new RegExp(String.raw`^${file}\.[cm]?[jt]sx?)(:\d+:\d+: )(.*)$`, 's').exec(name);
-	if (node) {
-		const path = gitPath(node[1]);
-		// A title is a file that did not load only where node:test wrote its location with `\`;
-		// a case's own title (even one that reads as a path) is kept.
-		const title = gitPath(node[3]);
-		const isFile =
-			node[1].includes('\\') &&
-			node[2] === ':1:1: ' &&
-			(title === path || path.endsWith(`/${title}`) || title.endsWith(`/${path}`));
-		return `${path}${node[2]}${isFile ? title : node[3]}`;
-	}
-	// pytest's node id, or a file that did not collect: pytest writes `\` on Windows when it runs
-	// below its root. Only the file changes; the id after `::` keeps its `\`.
-	const pytest = new RegExp(String.raw`^${file}\.py)((?:::.*)?)$`, 's').exec(name);
-	if (pytest) return `${gitPath(pytest[1])}${pytest[2]}`;
-	const cargo = new RegExp(String.raw`^([\w-]+ )${file}\.rs)(: .*)$`, 's').exec(name);
-	return cargo ? `${cargo[1]}${gitPath(cargo[2])}${cargo[3]}` : name;
-}
-
-/** A run that stopped because something it loads is not there, which proves nothing. */
-const MISSING =
-	/\bCannot find module\b|\bERR_MODULE_NOT_FOUND\b|\bENOENT\b|No such file or directory|command not found|\bModuleNotFoundError\b/;
-
-/** A command's result from its exit: it must fail, and not for want of starting. */
-function commandResult(ran, reader, log) {
-	if (ran.code === null || ran.code === 126 || ran.code === 127)
-		return { result: 'failed-otherwise', why: 'the command could not be started or was not found' };
-	if (MISSING.test(log))
-		return {
-			result: 'failed-otherwise',
-			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
-		};
-	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
-		return { result: 'failed-otherwise', why: 'the disk is full' };
-	return { result: 'failed-as-expected' };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1367,7 +1216,7 @@ export async function prove(argv, context) {
 		byTree.get(key).jobs.push(job);
 	}
 	const onSignal = (signal) => {
-		state.interrupted = Object.assign(new Error(`findings: prove was stopped by ${signal}`), {
+		state.interrupted ??= Object.assign(new Error(`findings: prove was stopped by ${signal}`), {
 			signal,
 		});
 		stopChild(signal);

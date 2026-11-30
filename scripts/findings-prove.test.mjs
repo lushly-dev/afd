@@ -26,6 +26,7 @@ import {
 	caseTitle,
 	classifyFailure,
 	commandPaths,
+	commandResult,
 	LEFT,
 	loadFailure,
 	missingObjects,
@@ -41,6 +42,9 @@ import {
 	rustCases,
 	rustOwn,
 	slashed,
+	stepSpawnSpec,
+	stopProcessTree,
+	taskkillCommand,
 	wasThere,
 	writeInside,
 } from './findings-prove.mjs';
@@ -593,6 +597,137 @@ describe("telling a finding's failures apart", () => {
 		assert.deepEqual(commandPaths("bash './scripts/a b.sh'"), []);
 		assert.deepEqual(commandPaths('pnpm check:order'), []);
 		assert.deepEqual(commandPaths('node ../outside/x.mjs'), []);
+		// Windows backslash paths and .\ prefixes normalize to git's `/` form; absolute/UNC/parent paths stay out.
+		assert.deepEqual(commandPaths('call scripts\\missing.cmd'), ['scripts/missing.cmd']);
+		assert.deepEqual(commandPaths('call .\\scripts\\missing.cmd'), ['scripts/missing.cmd']);
+		assert.deepEqual(commandPaths('call "scripts\\sub\\missing.cmd"'), ['scripts/sub/missing.cmd']);
+		assert.deepEqual(commandPaths('node ..\\outside\\x.mjs'), []);
+		const drivePath = ['C:', 'scripts', 'missing.cmd'].join('\\');
+		assert.deepEqual(commandPaths(`call ${drivePath}`), []);
+		assert.deepEqual(commandPaths('call \\\\server\\share\\missing.cmd'), []);
+	});
+
+	it('reads Windows cmd.exe missing-command and missing-file failures in commandResult', () => {
+		const reader = { reasons: [] };
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				reader,
+				"'scripts\\missing.cmd' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n"
+			).result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			commandResult({ code: 1 }, reader, 'The system cannot find the file specified.\r\n').result,
+			'failed-otherwise'
+		);
+		assert.equal(
+			commandResult({ code: 1 }, reader, 'The system cannot find the path specified.\r\n').result,
+			'failed-otherwise'
+		);
+		assert.equal(commandResult({ code: 9009 }, reader, '').result, 'failed-otherwise');
+		assert.equal(
+			commandResult({ code: 1 }, reader, 'gate check failed: 1 violation\n').result,
+			'failed-as-expected'
+		);
+	});
+
+	it('ignores the leading $ command header when checking MISSING in commandResult', () => {
+		const reader = { reasons: [] };
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				reader,
+				'$ node -e "assert(!out.includes(\'ENOENT\'))"\nAssertionError: expected violation\n'
+			).result,
+			'failed-as-expected'
+		);
+		assert.equal(
+			commandResult(
+				{ code: 1 },
+				reader,
+				'$ node -e "check"\nError: ENOENT: no such file or directory\n'
+			).result,
+			'failed-otherwise'
+		);
+	});
+
+	it('spawns Windows .cmd shims through cmd.exe and stops Windows process trees with taskkill', () => {
+		const install = {
+			file: 'pnpm',
+			args: ['install', '--frozen-lockfile', '--prefer-offline', '--ignore-scripts'],
+		};
+		assert.deepEqual(stepSpawnSpec(install, 'win32'), {
+			command: 'pnpm install --frozen-lockfile --prefer-offline --ignore-scripts',
+			args: null,
+			shell: true,
+		});
+		assert.deepEqual(stepSpawnSpec(install, 'linux'), {
+			command: 'pnpm',
+			args: install.args,
+			shell: false,
+		});
+		const explicitCmd = {
+			file: ['C:', 'tools', 'my tool.cmd'].join('\\'),
+			args: ['a b'],
+		};
+		assert.deepEqual(stepSpawnSpec(explicitCmd, 'win32'), {
+			command: `"${explicitCmd.file}" "a b"`,
+			args: null,
+			shell: true,
+		});
+		const nodeExe = ['C:', 'Program Files', 'nodejs', 'node.exe'].join('\\');
+		assert.deepEqual(stepSpawnSpec({ file: nodeExe, args: ['--test'] }, 'win32'), {
+			command: nodeExe,
+			args: ['--test'],
+			shell: false,
+		});
+		assert.deepEqual(stepSpawnSpec({ shell: 'cargo test' }, 'win32'), {
+			command: 'cargo test',
+			args: null,
+			shell: true,
+		});
+
+		const sysRoot = ['C:', 'Windows'].join('\\');
+		const expectedTaskkill = ['C:', 'Windows', 'System32', 'taskkill.exe'].join('\\');
+		assert.equal(taskkillCommand('linux', { SystemRoot: sysRoot }), null);
+		assert.equal(taskkillCommand('win32', { SystemRoot: sysRoot }), expectedTaskkill);
+		assert.equal(taskkillCommand('win32', {}), 'taskkill.exe');
+
+		const calls = [];
+		const killed = [];
+		stopProcessTree({ pid: 4242, kill: (sig) => killed.push(sig) }, 'SIGINT', {
+			platform: 'win32',
+			env: { SystemRoot: sysRoot },
+			runSync: (cmd, args, opts) => {
+				calls.push({ cmd, args, opts });
+				return { status: 0 };
+			},
+		});
+		assert.equal(calls.length, 1);
+		assert.equal(calls[0].cmd, expectedTaskkill);
+		assert.deepEqual(calls[0].args, ['/T', '/F', '/PID', '4242']);
+		assert.equal(calls[0].opts.windowsHide, true);
+		assert.deepEqual(killed, [], 'falls back to child.kill only when taskkill fails');
+
+		stopProcessTree({ pid: 4243, kill: (sig) => killed.push(sig) }, 'SIGINT', {
+			platform: 'win32',
+			env: { SystemRoot: sysRoot },
+			runSync: () => ({ status: 128 }),
+		});
+		assert.deepEqual(killed, ['SIGINT']);
+
+		const groups = [];
+		stopProcessTree(
+			{ pid: 5150, kill: () => assert.fail('POSIX kills the process group') },
+			'SIGTERM',
+			{
+				platform: 'linux',
+				runSync: () => assert.fail('POSIX does not run taskkill'),
+				killGroup: (pid, sig) => groups.push([pid, sig]),
+			}
+		);
+		assert.deepEqual(groups, [[5150, 'SIGTERM']]);
 	});
 
 	it('writes only inside the worktree', () => {
@@ -1100,6 +1235,7 @@ describe('prove', () => {
 				amend: ['--decision', 'check-added', '--tests', 'scripts/unlisted.test.mjs'],
 			},
 			{ amend: ['--decision', 'check-added', '--command', 'node scripts/new-gate.mjs'] },
+			{ amend: ['--decision', 'check-added', '--command', 'call scripts\\missing.cmd'] },
 			{
 				amend: [
 					'--decision',
@@ -1121,8 +1257,62 @@ describe('prove', () => {
 		assert.equal(items['2'].result, 'could-not-replay');
 		assert.match(items['2'].why, /names scripts\/new-gate\.mjs, which the reviewed state lacks/);
 		assert.equal(items['3'].result, 'could-not-replay');
-		assert.match(items['3'].why, /a command is never run from its text/);
+		assert.match(items['3'].why, /names scripts\/missing\.cmd, which the reviewed state lacks/);
+		assert.equal(items['4'].result, 'could-not-replay');
+		assert.match(items['4'].why, /a command is never run from its text/);
 		assert.ok(!calls.some((args) => args[0] === 'failing-tests-read'), 'nothing was run');
+
+		// A command whose missing file is not extracted by commandPaths (e.g. a quoted path with a
+		// space) still reads Windows cmd.exe's not-recognized output as failed-otherwise, never as
+		// failed-as-expected. The phrase is assembled at runtime so the echoed `$ ...` header cannot
+		// match MISSING on its own.
+		const cmdFx = fixture();
+		reviewed(cmdFx, [
+			{
+				amend: [
+					'--decision',
+					'check-added',
+					'--command',
+					`node -e "console.error(\\"'scripts\\\\missing file.cmd' \\" + \\"is not recognized \\" + \\"as an internal or external command,\\"); process.exit(1)"`,
+				],
+			},
+		]);
+		const cmdRes = await proveIn(cmdFx, []);
+		assert.equal(cmdRes.result.code, NOT_PROVEN, cmdRes.result.out);
+		assert.equal(cmdRes.lines[0].items[0].result, 'failed-otherwise');
+		assert.match(cmdRes.lines[0].items[0].why, /want of a module or file/);
+	});
+
+	it('installs dependencies and proves a tooling test when pnpm-lock.yaml is present', async () => {
+		const fx = fixture();
+		writeFileSync(
+			join(fx.root, 'package.json'),
+			`${JSON.stringify({ name: 'proof-lockfile-fixture', private: true }, null, '\t')}\n`
+		);
+		writeFileSync(
+			join(fx.root, 'pnpm-lock.yaml'),
+			"lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n  .:\n    {}\n"
+		);
+		fx.git(['add', 'package.json', 'pnpm-lock.yaml']);
+		fx.git(['commit', '--quiet', '-m', 'add lockfile']);
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds two', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		const { result, lines, untouched } = await proveIn(fx, ['--json']);
+		assert.equal(result.code, 0, result.out);
+		assert.ok(untouched, 'the working tree is not touched');
+		assert.equal(lines[0].items[0].result, 'failed-as-expected');
+		const parsed = JSON.parse(result.out);
+		assert.equal(parsed.logs.length, 1);
+		const installLog = join(parsed.logs[0], 'install.log');
+		assert.ok(existsSync(installLog), 'the lockfile install step ran and wrote install.log');
+		assert.match(
+			readFileSync(installLog, 'utf8'),
+			/^\$ pnpm install --frozen-lockfile --prefer-offline --ignore-scripts\n/
+		);
 	});
 
 	it("names the reader's refusal rather than recording a result", async () => {
@@ -1172,61 +1362,135 @@ describe('prove', () => {
 		gitIn(fx.root)(['worktree', 'remove', '--force', '--force', out.left[0].path]);
 	});
 
-	it('stops on a signal and still removes its worktree', {
-		// Node cannot send a child SIGINT on Windows: `kill('SIGINT')` ends it at once, so no
-		// handler runs. A console's Ctrl+C still reaches the handler there; only this test cannot.
-		skip: process.platform === 'win32' && 'Windows has no signal a parent can send a child',
-	}, async () => {
-		const fx = fixture();
-		reviewed(fx, [
-			{
-				amend: ['--decision', 'check-added', '--command', `node -e "setTimeout(() => {}, 60000)"`],
-			},
-		]);
-		const calls = join(fx.root, '..', `${basename(fx.root)}-calls.jsonl`);
-		temporary.push(calls, `${fx.root}-signal-state`, `${fx.root}-signal-proofs`);
-		const harness = join(fx.root, '..', `${basename(fx.root)}-harness.mjs`);
-		temporary.push(harness);
-		writeFileSync(
-			harness,
-			`import { appendFileSync } from 'node:fs';
+	it('stops on a signal, ends the step process tree and still removes its worktree', async () => {
+		const isAlive = (pid) => {
+			try {
+				process.kill(pid, 0);
+			} catch (error) {
+				return error.code !== 'ESRCH';
+			}
+			// In containers without a reaping PID 1, a killed child lingers as a zombie (`Z`) that
+			// still answers kill(pid, 0). Treat Linux zombies as dead.
+			if (process.platform === 'linux') {
+				try {
+					const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+					if (/\)\s+Z\b/.test(stat)) return false;
+				} catch {}
+			}
+			return true;
+		};
+		// Windows cannot send a child SIGINT from a parent, so an IPC message asks the harness to
+		// emit SIGINT and run the real handler, tree kill and cleanup there; on POSIX we cover both
+		// a real OS SIGINT and the IPC path.
+		const modes = process.platform === 'win32' ? ['ipc'] : ['signal', 'ipc'];
+		for (const mode of modes) {
+			const fx = fixture();
+			const pidFile = join(fx.root, '..', `${basename(fx.root)}-${mode}.pid`);
+			temporary.push(pidFile);
+			// `&& echo done` prevents POSIX sh from exec-replacing itself, so on both POSIX and Windows
+			// the sleeping node process is a true grandchild of the shell step.
+			const sleeper = `node -e "require('node:fs').writeFileSync(process.env.AFD_TEST_PID_FILE, String(process.pid) + String.fromCharCode(10)); setTimeout(() => {}, 60000)" && echo done`;
+			reviewed(fx, [
+				{
+					amend: ['--decision', 'check-added', '--command', sleeper],
+				},
+			]);
+			const calls = join(fx.root, '..', `${basename(fx.root)}-${mode}-calls.jsonl`);
+			temporary.push(calls, `${fx.root}-${mode}-state`, `${fx.root}-${mode}-proofs`);
+			const harness = join(fx.root, '..', `${basename(fx.root)}-${mode}-harness.mjs`);
+			temporary.push(harness);
+			writeFileSync(
+				harness,
+				`import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { prove } from ${JSON.stringify(pathToFileURL(join(repository, 'scripts/findings-prove.mjs')).href)};
 const root = ${JSON.stringify(fx.root)};
+process.on('message', (msg) => {
+	if (msg === 'sigint') {
+		if (process.connected) process.disconnect();
+		process.emit('SIGINT', 'SIGINT');
+	}
+});
 const botcore = async (args) => {
 	appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 	if (args[1] !== '--repo' && args[0] === 'disk-remove-proof')
 		execFileSync('git', ['worktree', 'remove', '--force', '--force', args[1]], { cwd: root });
 	return { code: 0, stdout: JSON.stringify({ success: true, data: { removed: [] } }) };
 };
-const result = await prove([], { root, botcore, stateDir: root + '-signal-state', proofRoot: root + '-signal-proofs', err: (line) => console.error(line) });
+const result = await prove([], { root, botcore, stateDir: root + '-${mode}-state', proofRoot: root + '-${mode}-proofs', err: (line) => console.error(line) });
+if (process.connected) process.disconnect();
 console.log(result.out);
 process.exitCode = result.code;
 `
-		);
-		const child = spawn(process.execPath, [harness], {
-			env: environment,
-			stdio: ['ignore', 'pipe', 'pipe'],
-		});
-		let stderr = '';
-		const ended = new Promise((done) => child.on('close', (code) => done(code)));
-		// Started, or ended before it could be: a harness that does not load fails, never hangs.
-		const running = await new Promise((started) => {
+			);
+			const child = spawn(process.execPath, [harness], {
+				env: { ...environment, AFD_TEST_PID_FILE: pidFile },
+				stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+			});
+			let stderr = '';
 			child.stderr.on('data', (chunk) => {
 				stderr += chunk;
-				if (stderr.includes('finding(s) in one run')) started(true);
 			});
-			child.on('close', () => started(false));
-		});
-		assert.ok(running, `the proof ended before its run started:\n${stderr}`);
-		child.kill('SIGINT');
-		assert.equal(await ended, 130);
-		const made = readFileSync(calls, 'utf8')
-			.trim()
-			.split('\n')
-			.map((line) => JSON.parse(line));
-		assert.ok(made.some((args) => args[0] === 'disk-remove-proof' && args[1] !== '--repo'));
-		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+			let closed = false;
+			const ended = new Promise((done) =>
+				child.on('close', (code) => {
+					closed = true;
+					done(code);
+				})
+			);
+			let grandchildPid = null;
+			try {
+				const deadline = Date.now() + 15_000;
+				while (Date.now() < deadline && !closed) {
+					if (existsSync(pidFile)) {
+						const text = readFileSync(pidFile, 'utf8');
+						if (/^\d+\n$/.test(text)) {
+							grandchildPid = Number(text.trim());
+							break;
+						}
+					}
+					await new Promise((r) => setTimeout(r, 25));
+				}
+				assert.ok(
+					grandchildPid,
+					`the proof step did not start its grandchild (${mode}):\n${stderr}`
+				);
+				assert.ok(
+					isAlive(grandchildPid),
+					`grandchild ${grandchildPid} should be running (${mode})`
+				);
+				if (mode === 'ipc') child.send('sigint');
+				else child.kill('SIGINT');
+				assert.equal(await ended, 130, `mode ${mode}:\n${stderr}`);
+				// The grandchild must be gone once the handler finishes, so nothing locks the worktree.
+				const reapDeadline = Date.now() + 2_000;
+				while (Date.now() < reapDeadline && isAlive(grandchildPid))
+					await new Promise((r) => setTimeout(r, 25));
+				assert.equal(
+					isAlive(grandchildPid),
+					false,
+					`grandchild ${grandchildPid} survived ${mode} stop`
+				);
+				const made = readFileSync(calls, 'utf8')
+					.trim()
+					.split('\n')
+					.map((line) => JSON.parse(line));
+				assert.ok(made.some((args) => args[0] === 'disk-remove-proof' && args[1] !== '--repo'));
+				assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
+			} finally {
+				if (!closed) {
+					if (child.connected) child.disconnect();
+					try {
+						child.kill('SIGKILL');
+					} catch {}
+				}
+				if (grandchildPid && isAlive(grandchildPid)) {
+					try {
+						process.kill(grandchildPid, 'SIGKILL');
+					} catch {}
+				}
+			}
+		}
 	});
 
 	it('reads the names Botcore core’s failing-test reader gives', {
