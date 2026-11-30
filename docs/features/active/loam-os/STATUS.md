@@ -665,18 +665,52 @@ preflight. [#3483](https://github.com/lushly-dev/afd/pull/3483), which added the
 each tool in the build, so the image its container file builds differs from the one measured
 here by that layer: `loam-os-session@sha256:13e25713857204433c62a38ad413b62a8d61da006a68a7feec57146ed63c0a89`,
 built 2026-11-30 07:47 UTC on the same machine, 5.35 GB unpacked, checked by its build and by
-running `initdb`, `postgres` and `psql` in it as `agent` with no network, not yet by a validate run.
+running `initdb`, `postgres` and `psql` in it as `agent` with no network, not yet by a validate run
+(superseded 2026-11-30: validated, [below](#2026-11-30-the-rerun-on-3483s-image)).
 
 The three steps that failed were timing bounds, on a host also running six other sessions'
 gates (load average about 21): violet-data-grid's 10k-row budget (501.5 ms against 500),
 loam-web's `budget.test.ts` (A1 to A4 on the reference workspace), and six Umbel integration
 tests (`shared_nonces` timing out on its shared store as `WORKSPACE_SHARED_TIMEOUT`, a
 projection lock held 1.6 s, `person_page`'s decline racing the command line). A run on a quiet
-host is still to show all 180 passing.
+host is still to show all 180 passing (superseded 2026-11-30: the plan is now 183 steps, and the
+next run's three failing tests are tracked, two already and one filed then, [below](#2026-11-30-the-rerun-on-3483s-image)).
 
 One run before this one, on the same image and head, recorded the validate step as passed in
 227 s: its log ends with `verify`'s plan, with no step's output and no summary. It was not
 reproduced in two more runs; [#3475](https://github.com/lushly-dev/afd/issues/3475) tracks it.
+
+### 2026-11-30: the rerun on #3483's image
+
+The same machine and host, `real_validate` again, on the image
+[#3483](https://github.com/lushly-dev/afd/pull/3483)'s container file builds
+(`loam-os-session@sha256:13e25713857204433c62a38ad413b62a8d61da006a68a7feec57146ed63c0a89`), at
+[#3563](https://github.com/lushly-dev/afd/pull/3563)'s first head, `d4d371b1a` (its commit on
+`main` at `93abc0944`, kept in the pull request's history after a later rebase), which makes a verify that ends before its
+summary fail ([#3475](https://github.com/lushly-dev/afd/issues/3475)); #3563 later merged as
+`866198a5c`.
+
+| | |
+| --- | --- |
+| Install, under `registries` | 59 s, 277 connections, none refused |
+| Validate, under `none` with `UV_OFFLINE=1` | 181 of 183 steps passed in 3 h 17 min; it ended with its summary |
+| Refused under `none` | 30 connections: 1 to `registry.npmjs.org`, the rest to test hosts; no step failed for one |
+| Host load (1 min, 40 samples 5 min apart, the run's own machine included) | median 6.7, peak 22 |
+
+The two that failed held three tests, none a network fault:
+
+- loam-web's `budget.test.ts` A1 to A4: 1,097 ms against 1,000, the A4 slowness
+  [#3371](https://github.com/lushly-dev/afd/issues/3371) tracks.
+- loam-web's `provider-marks.test.ts`, the flake [#3541](https://github.com/lushly-dev/afd/issues/3541)
+  tracks.
+- loam-desktop's `keychain::tests::p5_s9_3_linux_secret_tool_pipes_secret_on_stdin_never_argv`,
+  `Unavailable`. Afterwards, in a container from the same image at `main`'s `74361c8fe` (whose
+  `keychain.rs` is the run's), `cargo test --locked keychain::` passed 5 of 5 runs and
+  `cargo test --locked` (208 tests) 3 of 3; [#3618](https://github.com/lushly-dev/afd/issues/3618)
+  (likely `ETXTBSY` under parallel tests).
+
+So no step fails for the image or the network. A run with every step passing still waits on those
+three tests, or on a host with nothing else running.
 
 ## How the jobs were checked
 
@@ -804,3 +838,4 @@ exception; D208 chose a sink-level write-ahead log for the journal, which M1 bui
 | 2026-11-29 | M1 step 7 session ([#2919](https://github.com/lushly-dev/afd/issues/2919)) | Built the host's rebuild after a restart and while the runtime is away (`host-recover`), the reconciling of the journal's unsettled intents, `host.restartedAt`, and the supervisor's held settles; scenario 10 runs in full in the harness. Marked step 9 merged. Filed [#3262](https://github.com/lushly-dev/afd/issues/3262) (Docker and Podman keep no step's exit code, so a real restart loses every run in flight) |
 | 2026-11-29 | Planned batch ([#3247](https://github.com/lushly-dev/afd/issues/3247), [#3240](https://github.com/lushly-dev/afd/issues/3240), [#3212](https://github.com/lushly-dev/afd/issues/3212)) | Added persisted per-machine run index (`by-machine/<id>.json` and `active/<id>.json`) so `machine-inspect`, `machine-get`, `machine-create`, `machine-destroy` and `run-start` read only that machine's runs (#3247); refused concurrent runs on the same repository under differing network host sets with retryable `POLICY_CONFLICT` (#3240); closed the post-lock-check bearer-token window with a same-connection HMAC-SHA256 loopback challenge, returned retryable `TIMEOUT`/`CONNECTION_ERROR` on lost answers for `forward::READ_ONLY` commands, mapped malformed `server.json` paths to `SERVICE_UNAVAILABLE`, and listed `Loam OS CLI` in `spec/error-codes.md` (#3212). Verified on Windows (`cargo test`, `cargo clippy -D warnings`, `cargo fmt --check`) |
 | 2026-11-30 | Offline validate session ([#3251](https://github.com/lushly-dev/afd/issues/3251)) | Added PostgreSQL 18 and SoftHSM 2 to the session image, built it on a Linux machine and ran `real_validate` on `main` under `none`: the eight registry-fetching suites pass offline; three load-bound timing tests failed ([M1 measurements](#2026-11-30-validate-under-none-on-a-linux-machine)). Saw one false pass of the validate step, not reproduced ([#3475](https://github.com/lushly-dev/afd/issues/3475)) |
+| 2026-11-30 | Offline validate session, the rerun ([#3475](https://github.com/lushly-dev/afd/issues/3475)) | Ran `real_validate` again on #3483's image with #3563: 181 of 183 steps, the three failing tests tracked ([the rerun](#2026-11-30-the-rerun-on-3483s-image)); filed [#3618](https://github.com/lushly-dev/afd/issues/3618) |
