@@ -39,7 +39,7 @@ async function openPalette(page: Page) {
 	await settle(page);
 }
 
-const THEMES = ['light', 'dark', 'high-contrast'] as const;
+const THEMES = ['light', 'dark', 'high-contrast', 'high-contrast-dark'] as const;
 const DENSITIES = ['comfortable', 'compact'] as const;
 
 describe('P2-E13: E4: axe in every theme and density', () => {

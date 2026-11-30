@@ -119,7 +119,7 @@ export async function showMountedView(
 		resource: slot.uri,
 		scope: slot.scope,
 		mounted: true,
-		theme: () => (shell.appearance.resolved === 'dark' ? 'dark' : 'light'),
+		theme: () => (shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light'),
 	});
 	main.append(frame);
 }

@@ -24,10 +24,14 @@ import {
 
 type Density = 'comfortable' | 'compact';
 
-function mediaTheme(): 'light' | 'dark' | 'high-contrast' {
-	if (matchMedia('(forced-colors: active)').matches) return 'high-contrast';
-	if (matchMedia('(prefers-contrast: more)').matches) return 'high-contrast';
-	return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+function mediaTheme(): 'light' | 'dark' | 'high-contrast' | 'high-contrast-dark' {
+	const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+	if (
+		matchMedia('(forced-colors: active)').matches ||
+		matchMedia('(prefers-contrast: more)').matches
+	)
+		return dark ? 'high-contrast-dark' : 'high-contrast';
+	return dark ? 'dark' : 'light';
 }
 
 let themed = false;

@@ -335,7 +335,7 @@ describe('P4-E1: setting-set, setting-get and setting-reset (3.2, 3.3, 3.9)', ()
 		expect(wrong.error).toMatchObject({
 			code: 'VALIDATION_ERROR',
 			message:
-				"The value of 'loam.appearance.theme' must be one of system, light, dark, high-contrast",
+				"The value of 'loam.appearance.theme' must be one of system, light, dark, high-contrast, high-contrast-dark",
 		});
 		const missing = await kernel.call('setting-set', {
 			section: 'loam.appearance',

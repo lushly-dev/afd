@@ -28,7 +28,7 @@ import {
 import type { ResolvedPackEffect } from './pack-check.js';
 import { resolvePackForDeployment } from './pack-resolve.js';
 import { parseManifestToml } from './toml.js';
-import { isWithin, realish } from './tree.js';
+import { isWithin, realish, withoutTrailingSlashes } from './tree.js';
 
 export interface DeploymentFinding {
 	code: string;
@@ -676,7 +676,7 @@ export async function analyzeDeployment(
 				kind,
 				model,
 				// The reader allowed it; stored without a trailing `/`, so the host appends the kind's path once.
-				...(endpoint !== undefined ? { endpoint: endpoint.replace(/\/+$/, '') } : {}),
+				...(endpoint !== undefined ? { endpoint: withoutTrailingSlashes(endpoint) } : {}),
 				...(key === undefined
 					? {}
 					: 'file' in key

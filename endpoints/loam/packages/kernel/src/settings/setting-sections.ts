@@ -16,7 +16,7 @@ import type { KnownSectionV1, ShellKeyCheckV1 } from './setting-rules.js';
  * `APPEARANCE_THEMES` and `APPEARANCE_DENSITIES`, as literals: imported, first paint's `appearance` module would be
  * parted into a chunk of its own, shared with this one (phase 3 specification, 13). A unit holds them equal.
  */
-export const THEMES = ['system', 'light', 'dark', 'high-contrast'];
+export const THEMES = ['system', 'light', 'dark', 'high-contrast', 'high-contrast-dark'];
 export const DENSITIES = ['comfortable', 'compact'];
 
 /** The full ids `setting-*` refuses, since only their own commands write them (`SETTING_USE_AUTONOMY`). */
@@ -38,7 +38,7 @@ export const APPEARANCE_SECTION: SettingSectionV1 = Object.freeze({
 				type: 'string',
 				title: 'Theme',
 				enum: THEMES,
-				enumTitles: ['System', 'Light', 'Dark', 'High contrast'],
+				enumTitles: ['System', 'Light', 'Dark', 'High contrast', 'High contrast dark'],
 				default: 'system',
 			},
 			density: {

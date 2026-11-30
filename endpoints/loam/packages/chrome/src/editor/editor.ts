@@ -609,7 +609,7 @@ export class EditorController implements FrameListener {
 				this.#types,
 				this.#kernel,
 				() => hostOf(this.#shell),
-				() => (this.#shell.appearance.resolved === 'dark' ? 'dark' : 'light')
+				() => (this.#shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light')
 			);
 		}
 		if (record && 'title' in record) frame.title = record.title;

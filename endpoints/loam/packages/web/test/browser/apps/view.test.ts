@@ -1122,6 +1122,15 @@ describe('P2-E13: E2: the host context', () => {
 		await expect
 			.poll(async () => (await changes()).filter((change) => change.theme === 'dark').length)
 			.toBe(1);
+		// #3129: high contrast on black is `dark` on the wire, after a light change between.
+		await agentCall(page, 'appearance-set', { theme: 'light' });
+		await expect
+			.poll(async () => (await changes()).filter((change) => change.theme === 'light').length)
+			.toBeGreaterThan(0);
+		await agentCall(page, 'appearance-set', { theme: 'high-contrast-dark' });
+		await expect
+			.poll(async () => (await changes()).filter((change) => change.theme === 'dark').length)
+			.toBe(2);
 		// A change of route is a property change, told to the same view, which stays (7.6).
 		await agentCall(page, 'app-route-set', { instance: 'fixture', path: 'items/one' });
 		await expect
@@ -1337,7 +1346,7 @@ const FORCED_COLORS_AROUND_THE_FRAME =
 		: [];
 
 describe('P2-E13: E2: accessibility', () => {
-	for (const theme of ['light', 'dark', 'high-contrast'] as const)
+	for (const theme of ['light', 'dark', 'high-contrast', 'high-contrast-dark'] as const)
 		for (const density of ['comfortable', 'compact'] as const)
 			it(`passes axe inside the frame and around it in ${theme}, ${density}`, async () => {
 				const opened = await openShell(browser, site.origin, {

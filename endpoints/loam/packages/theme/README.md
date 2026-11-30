@@ -37,8 +37,9 @@ pnpm -F @lushly-dev/loam-theme lint:tokens    # the lint over this package's sou
 - `loam-theme.css`: `:root, [data-loam-theme="light"]` with every token, then
   `[data-loam-theme="dark"]` and `[data-loam-theme="high-contrast"]` with only
   what differs from light, then `[data-loam-theme="<theme>"][data-loam-density="compact"]`
-  with what compact changes. `high-contrast-dark` is left out (`CSS_THEMES`): Loam's appearance
-  setting cannot select it yet, and it reaches `violet-elements` through the component export. Exported as `@lushly-dev/loam-theme/loam-theme.css`.
+  with what compact changes. `[data-loam-theme="high-contrast-dark"]` is written too (`CSS_THEMES`,
+  every theme in the tree): Loam's appearance setting offers it, and `system` resolves to it under more
+  contrast with a dark color scheme (#3129). Exported as `@lushly-dev/loam-theme/loam-theme.css`.
 - `loam-theme.json`: `{ "contractVersion": 3, "nodes": { "<nodeId>": Token[] } }`
   with resolved `{ id, value }` tokens for every node. Exported as
   `@lushly-dev/loam-theme/loam-theme.json`.

@@ -217,13 +217,13 @@ async function pages(
 	options: BrowserContextOptions,
 	appearance?: { theme: string; density: string }
 ) {
-	const expected = (density: string) => [
-		// Under forced colors, high contrast; else the profile's theme; with none, the system's, as `system` resolves it.
-		options.forcedColors === 'active'
-			? 'high-contrast'
-			: (appearance?.theme ?? (options.colorScheme === 'dark' ? 'dark' : 'light')),
-		density,
-	];
+	const expected = (density: string) => {
+		// The profile's theme; with none, the system's, as `system` resolves it. Under forced colors, high contrast,
+		// on black when that theme is dark (#3129).
+		const theme = appearance?.theme ?? (options.colorScheme === 'dark' ? 'dark' : 'light');
+		if (options.forcedColors !== 'active') return [theme, density];
+		return [theme.endsWith('dark') ? 'high-contrast-dark' : 'high-contrast', density];
+	};
 	const shell = await openShell(browser, site.root, { reducedMotion: 'reduce', ...options });
 	opened.push(shell);
 	await forcedApplies(shell.page, options);
@@ -345,7 +345,7 @@ describe("P3-E11: axe over phase 3's elements and pages", () => {
 		await page.page.emulateMedia({ colorScheme: 'dark' });
 		await expect.poll(() => shown(page.page)).toEqual(['dark', 'comfortable']);
 		await page.page.emulateMedia({ forcedColors: 'active' });
-		await expect.poll(() => shown(page.page)).toEqual(['high-contrast', 'comfortable']);
+		await expect.poll(() => shown(page.page)).toEqual(['high-contrast-dark', 'comfortable']);
 		expect(await axeAtRest(page.page)).toEqual([]);
 		expect([...page.violations, ...page.errors]).toEqual([]);
 		await page.context.close();

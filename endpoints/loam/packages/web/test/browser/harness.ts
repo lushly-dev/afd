@@ -909,7 +909,7 @@ export function kernelCall(page: Page, name: string, input: unknown = {}) {
  */
 export async function setTheme(
 	page: Page,
-	theme: 'light' | 'dark' | 'high-contrast'
+	theme: 'light' | 'dark' | 'high-contrast' | 'high-contrast-dark'
 ): Promise<void> {
 	const result = (await kernelCall(page, 'appearance-set', { theme })) as { success: boolean };
 	if (!result.success) throw new Error(`appearance-set ${theme} failed: ${JSON.stringify(result)}`);

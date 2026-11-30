@@ -299,7 +299,7 @@ export class LoamEmbed extends FASTElement {
 				const { documentView } = await import('../view/view.js');
 				return await documentView(kernel.appPort(type.instance), reference, declared.resource, {
 					hostVersion: String(kernel.version),
-					theme: () => (shell.appearance.resolved === 'dark' ? 'dark' : 'light'),
+					theme: () => (shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light'),
 				});
 			}
 			const host = (shell.apps as { host?(): SurfaceHostV1 } | null)?.host?.();

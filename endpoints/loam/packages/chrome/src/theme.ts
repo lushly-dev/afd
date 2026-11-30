@@ -14,7 +14,8 @@ export const documentStyles = css`
 		background: var(--violet-color-surface-page);
 		color: var(--violet-color-text-primary);
 	}
-	html[data-loam-theme='dark'] {
+	html[data-loam-theme='dark'],
+	html[data-loam-theme='high-contrast-dark'] {
 		color-scheme: dark;
 	}
 	body {
@@ -38,11 +39,13 @@ export function applyThemeStylesheet(doc: Document, themeCss: string): void {
 }
 
 /**
- * The theme the document shows. Under forced colors it is high contrast whatever the setting,
- * and the system colors win (6.3).
+ * The theme the document shows. Under forced colors it is high contrast, and the system colors
+ * win (6.3): drawn on black when the theme resolved is dark, a dark choice or `system` under a dark
+ * color scheme, else on white (#3129).
  */
 export function displayedTheme(appearance: AppearanceV0, forcedColors: boolean): ResolvedThemeV0 {
-	return forcedColors ? 'high-contrast' : appearance.resolved;
+	if (!forcedColors) return appearance.resolved;
+	return appearance.resolved.endsWith('dark') ? 'high-contrast-dark' : 'high-contrast';
 }
 
 /** Set `data-loam-theme` and `data-loam-density` from `appearance-get`'s result. */

@@ -12,8 +12,9 @@ describe('resolveTheme', () => {
 		[[], 'light'],
 		[[APPEARANCE_QUERIES.dark], 'dark'],
 		[[APPEARANCE_QUERIES.moreContrast], 'high-contrast'],
-		[[APPEARANCE_QUERIES.forcedColors, APPEARANCE_QUERIES.dark], 'high-contrast'],
-		[[APPEARANCE_QUERIES.moreContrast, APPEARANCE_QUERIES.dark], 'high-contrast'],
+		[[APPEARANCE_QUERIES.forcedColors], 'high-contrast'],
+		[[APPEARANCE_QUERIES.forcedColors, APPEARANCE_QUERIES.dark], 'high-contrast-dark'],
+		[[APPEARANCE_QUERIES.moreContrast, APPEARANCE_QUERIES.dark], 'high-contrast-dark'],
 	])('resolves system under %j to %s', (matching, resolved) => {
 		expect(resolveTheme('system', createFixedEnvironment(matching))).toBe(resolved);
 	});
@@ -22,6 +23,10 @@ describe('resolveTheme', () => {
 		const environment = createFixedEnvironment([APPEARANCE_QUERIES.forcedColors]);
 		expect(resolveTheme('dark', environment)).toBe('dark');
 		expect(resolveTheme('light', environment)).toBe('light');
+		expect(resolveTheme('high-contrast-dark', environment)).toBe('high-contrast-dark');
+		expect(resolveTheme('high-contrast', createFixedEnvironment([APPEARANCE_QUERIES.dark]))).toBe(
+			'high-contrast'
+		);
 	});
 });
 

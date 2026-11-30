@@ -16,6 +16,16 @@ export const SKIPPED_NAMES: ReadonlySet<string> = new Set(['node_modules', '.git
  */
 export const OUTPUT_MARKER = '.loam-output';
 
+/**
+ * `value` without its trailing `/`s, as `value.replace(/\/+$/, '')` gave it, in linear time: that pattern backtracks
+ * polynomially on a long run of `/` not at the end (#3358, as code scanning #12 found in the manifest's skill rule).
+ */
+export function withoutTrailingSlashes(value: string): string {
+	let end = value.length;
+	while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end--;
+	return value.slice(0, end);
+}
+
 /** Whether `path` is `root` or below it. Both are absolute. */
 export function isWithin(path: string, root: string): boolean {
 	const rel = relative(root, path);

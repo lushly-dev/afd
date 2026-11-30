@@ -943,7 +943,7 @@ export class AppSurfaces implements ShellApps {
 			hostVersion: String(this.#kernel.version),
 			resource,
 			...(command !== undefined ? { command } : {}),
-			theme: () => (this.#shell.appearance.resolved === 'dark' ? 'dark' : 'light'),
+			theme: () => (this.#shell.appearance.resolved.endsWith('dark') ? 'dark' : 'light'),
 			onSettled: (failed) => {
 				if (stale()) return;
 				main.removeAttribute('aria-busy');

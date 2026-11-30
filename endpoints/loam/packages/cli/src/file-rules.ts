@@ -4,6 +4,17 @@
  * `view.handlers` and `ui.resources[].path`. No Node.js builtin.
  */
 
+/**
+ * `value` without its trailing `/`s, as `value.replace(/\/+$/, '')` gave it, in linear time: that pattern backtracks
+ * polynomially on a long run of `/` not at the end (#3358). `@lushly-dev/loam-deployment` keeps the same helper; this
+ * copy keeps the module free of Node.js builtins.
+ */
+export function withoutTrailingSlashes(value: string): string {
+	let end = value.length;
+	while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end--;
+	return value.slice(0, end);
+}
+
 /** A package's files as data. Paths are relative to the root, so `../x` is beside it. */
 export interface AppTree {
 	files: Readonly<Record<string, string>>;
@@ -164,7 +175,7 @@ function readSchema(
 function skillFindings(tree: AppTree, path: string, pointer: string): FileFinding[] {
 	const checked = checkPath(tree, path, pointer);
 	if ('finding' in checked) return [checked.finding];
-	const manifest = resolve(`${path.replace(/\/+$/, '')}/SKILL.md`, tree.symlinks);
+	const manifest = resolve(`${withoutTrailingSlashes(path)}/SKILL.md`, tree.symlinks);
 	if (manifest && !isOutside(manifest.path) && tree.files[manifest.path] !== undefined) return [];
 	return [
 		missingFinding(

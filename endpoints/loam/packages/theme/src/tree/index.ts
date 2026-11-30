@@ -30,12 +30,10 @@ export type ThemeName = (typeof THEMES)[number];
 
 /**
  * The themes Loam's own sheet (`loam-theme.css`) writes: the ones its appearance setting can
- * select. `high-contrast-dark` is in the tree and the component export (#2721), but Loam's
- * `resolveTheme` never gives it yet, so its blocks would only add bytes to first paint.
+ * select, every theme in the tree since `high-contrast-dark` became a choice and what `system`
+ * resolves to under more contrast and a dark color scheme (#3129).
  */
-export const CSS_THEMES: readonly ThemeName[] = THEMES.filter(
-	(theme) => theme !== 'high-contrast-dark'
-);
+export const CSS_THEMES: readonly ThemeName[] = THEMES;
 
 export const ROOT_NODE = 'loam';
 export const themeNode = (theme: ThemeName): string => `${ROOT_NODE}/${theme}`;
