@@ -554,7 +554,7 @@
 					}
 				],
 				"options": {
-					"timeout": 20.5
+					"timeout": 999.5
 				}
 			},
 			"expected": {
@@ -1250,7 +1250,7 @@
 					}
 				],
 				"options": {
-					"timeoutMs": 20.5
+					"timeoutMs": 999.5
 				}
 			},
 			"expected": {
