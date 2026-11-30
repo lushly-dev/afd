@@ -37,6 +37,19 @@ use std::sync::Arc;
 use umbel_store_embedded::{KEYS_FILE, PRE_MIGRATION_SUFFIX};
 
 use crate::versions::WORKSPACE_BACKUP_VERSION;
+use umbel_store_embedded::state::FileEventLog;
+use umbel_store_embedded::state::events::SpaceLock;
+
+/// Take `space`'s projection lock, as `event-rebuild` and every catch-up take it.
+fn lock_space(
+    log: &FileEventLog,
+    space: &SpaceId,
+    timeout_ms: u64,
+) -> Result<SpaceLock, CommandError> {
+    log.lock_space(space.as_str()).map_err(|error| {
+        crate::events::EventsError::from_state(error, timeout_ms).to_command_error()
+    })
+}
 
 /// What a key file holds, and what is lost when it is (the manifest's `keys`).
 fn key_effect(name: &str) -> &'static str {
@@ -223,12 +236,10 @@ fn write_backup(
             .collect();
         sorted_spaces.sort();
         let timeout_ms = workspace.config().journal.lock_timeout_ms;
+        let log = crate::journal::file_log(layout, &workspace.config().journal, None);
         let mut _space_locks = Vec::with_capacity(sorted_spaces.len());
         for space in &sorted_spaces {
-            _space_locks.push(
-                crate::events::lock_space(layout, space, timeout_ms)
-                    .map_err(|e| e.to_command_error())?,
-            );
+            _space_locks.push(lock_space(&log, space, timeout_ms)?);
         }
         walk(&state, &state, &mut everything)?;
         for relative in &everything {
@@ -387,7 +398,8 @@ fn merge_journal(workspace: &Workspace) -> Result<Option<Vec<u8>>, CommandError>
             _ => None,
         };
         let mut bytes = Vec::with_capacity(restored.len());
-        let mut next = crate::journal::closed_segments(layout)
+        let mut next = crate::journal::reader(layout)
+            .closed_segments()
             .map_err(|e| io_error(&layout.journal_segments_dir(), e))?
             .last()
             .map_or(0, |seg| seg.last_seq);
@@ -585,11 +597,10 @@ fn restore(
             lock_ids.insert(space.id.clone());
         }
     }
+    let log = crate::journal::file_log(layout, &workspace.config().journal, None);
     let mut space_locks = Vec::with_capacity(lock_ids.len());
     for id in &lock_ids {
-        space_locks.push(
-            crate::events::lock_space(layout, id, timeout_ms).map_err(|e| e.to_command_error())?,
-        );
+        space_locks.push(lock_space(&log, id, timeout_ms)?);
     }
     // Re-check destination state under lock so a concurrent rotation or store creation cannot slip
     // between pre-flight checks and placement.
@@ -603,7 +614,8 @@ fn restore(
             ));
         }
     }
-    if let Some(present) = crate::journal::closed_segments(layout)
+    if let Some(present) = log
+        .closed_segments()
         .map_err(|e| io_error(&layout.journal_segments_dir(), e))?
         .first()
     {

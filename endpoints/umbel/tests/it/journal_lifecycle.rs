@@ -1278,3 +1278,67 @@ fn copy_tree(from: &Path, to: &Path) {
         }
     }
 }
+
+/// A mutation appended through the public sink marks the declared space its event joins, as the
+/// host's projecting sink does, so the event log's `space` is always the projection's (phase 6
+/// specification, amendments from step 2) and the space's next read catches it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_public_sink_marks_the_declared_space_a_mutation_names_and_no_other() {
+    use afd::{JournalContextDigest, JournalRange, JournalRecord, JournalSink, ResultMetadata};
+
+    let dir = workspace("config_version = 9\ndefault_space = \"main\"\n\n[spaces.main]\n");
+    let workspace = Workspace::open(dir.path()).unwrap();
+    let mutation_in = |space: &str| {
+        let mut result = afd::success(json!({ "ok": true }));
+        let mut metadata = ResultMetadata::default();
+        metadata
+            .extra
+            .insert("dev.umbel/mutation".to_owned(), Value::Bool(true));
+        metadata.extra.insert(
+            "dev.umbel/space".to_owned(),
+            Value::String(space.to_owned()),
+        );
+        result.metadata = Some(metadata);
+        JournalRecord {
+            timestamp: "2026-11-29T00:00:00.000Z".to_owned(),
+            trace_id: None,
+            idempotency_key: None,
+            command: "demo-write".to_owned(),
+            input: json!({}),
+            actor: None,
+            context_digest: JournalContextDigest {
+                hash: "sha256:00".to_owned(),
+                interface: None,
+            },
+            context: None,
+            context_omitted: None,
+            output_budget: None,
+            result,
+            duration_ms: 1.0,
+            tape: None,
+        }
+    };
+    let sink = workspace.journal_sink();
+    let first = sink.append(mutation_in("main")).await.unwrap();
+    let second = sink.append(mutation_in("other")).await.unwrap();
+    assert_eq!((first.seq, second.seq), (1, 2));
+    let marks = |space: &str| -> Vec<String> {
+        fs::read_dir(dir.path().join("state/spaces").join(space).join("pending")).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            },
+        )
+    };
+    assert_eq!(marks("main"), [format!("{:020}", 1)]);
+    assert!(
+        marks("other").is_empty(),
+        "an undeclared space is never marked"
+    );
+    assert_eq!(
+        sink.read(JournalRange::all()).await.unwrap(),
+        [first, second]
+    );
+}

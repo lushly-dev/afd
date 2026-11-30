@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use umbel_store::state::{CursorRecord, CursorStore, StateError, StateResult, StoredCursor};
 
-use super::{check_blocking, state_failed};
+use super::{check_blocking, state_failed, valid_space};
 
 const STORE: &str = "cursors";
 /// The length of a cursor key: a SHA-256 in lowercase hex.
@@ -50,19 +50,6 @@ impl FileCursors {
     pub fn file(&self, space: &str, key: &str) -> StateResult<PathBuf> {
         valid_key(key)?;
         Ok(self.dir(space)?.join(format!("{key}.json")))
-    }
-}
-
-/// A space id: `^[a-z][a-z0-9-]{0,62}$`, never a path.
-fn valid_space(space: &str) -> StateResult<()> {
-    let mut chars = space.chars();
-    let well_formed = chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && space.len() <= 63
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if well_formed {
-        Ok(())
-    } else {
-        Err(StateError::invalid(format!("`{space}` is not a space id")))
     }
 }
 

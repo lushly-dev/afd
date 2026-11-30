@@ -40,12 +40,11 @@ pub(super) struct JournalTraceWindow {
 /// Stream the retained journal segments to gather trace ids and retention floor.
 fn journaled_traces(workspace: &Workspace) -> Result<JournalTraceWindow, String> {
     let mut traces = HashSet::new();
-    let stats = crate::journal::stream_entries_after(
-        workspace.layout(),
+    let stats = crate::journal::reader(workspace.layout()).stream_journal(
         0,
         |entry| {
-            if let Some(trace) = entry.trace_id {
-                traces.insert(trace);
+            if let Some(trace) = entry.trace_id() {
+                traces.insert(trace.to_owned());
             }
             Ok::<(), String>(())
         },

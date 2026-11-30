@@ -7,10 +7,9 @@
 //! can read, and `head` is the cursor version 1 of the last of them, so neither moves with an
 //! event it cannot read.
 
-use super::event_list::admits;
 use super::{Builtin, blocking, empty_input, expose_everywhere_but_the_palette, returns_object};
 use crate::access::{Caller, reader_filter};
-use crate::events::{Cursor, Projector, count_readable};
+use crate::events::{Cursor, Projector};
 use crate::positions::Presenter;
 use crate::workspace::Workspace;
 use afd::{CommandContext, CommandDefinition, CommandHandler, CommandResult, failure, success};
@@ -47,9 +46,8 @@ impl CommandHandler for Handler {
                     let events = projector.tail(&space.id).map_err(events_error)?.seq;
                     let (events, head) = if presenter.seals() {
                         let filter = reader_filter(workspace.config(), space.id.as_str(), &caller)?;
-                        let tokens = filter.token_list().unwrap_or_default();
-                        let path = workspace.layout().events_file(&space.id);
-                        let readable = count_readable(&path, events, |event| admits(tokens, event))
+                        let readable = projector
+                            .count_readable(&space.id, events, &filter)
                             .map_err(|error| error.to_sealed_command_error())?;
                         (readable.count, presenter.cursor(&space.id, readable.head))
                     } else {

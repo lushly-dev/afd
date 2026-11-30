@@ -2,7 +2,7 @@
 
 - Date: 2026-11-29
 - Area: phase 6, backends
-- Pull request: #PR3, on `t3/umbel-store-traits-v4-host-state`
+- Pull request: [#3400](https://github.com/lushly-dev/afd/pull/3400), on `t3/umbel-store-traits-v4-host-state`
 - Issue: [#3284](https://github.com/lushly-dev/afd/issues/3284)
 
 `umbel-store-embedded` now holds the host's task store (`SqliteTasks`, `state/shared/tasks.sqlite3`),

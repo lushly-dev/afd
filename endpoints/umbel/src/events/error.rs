@@ -4,6 +4,7 @@ use crate::host::HostError;
 use crate::workspace::{WorkspaceError, codes};
 use afd::CommandError;
 use std::path::Path;
+use umbel_store::state::StateError;
 
 /// `INVALID_CURSOR`: the cursor is malformed, of another space, or past the head.
 pub const INVALID_CURSOR: &str = "INVALID_CURSOR";
@@ -20,6 +21,9 @@ pub(crate) enum EventsError {
     Damaged(String),
     /// A file cannot be read or written.
     Io(String),
+    /// The log refused the call itself (a space id that is not one, a call from an async task):
+    /// a host defect, not the workspace's.
+    Internal(String),
 }
 
 impl EventsError {
@@ -32,6 +36,21 @@ impl EventsError {
 
     pub(crate) fn damaged(path: &Path, problem: impl std::fmt::Display) -> Self {
         Self::Damaged(format!("{} is damaged: {problem}", path.display()))
+    }
+
+    /// The event log's failure (`umbel-store-embedded`'s `FileEventLog` words its messages as
+    /// this type always has): a lock not taken within `lock_timeout_ms`, damage, or a file that
+    /// cannot be read or written.
+    pub(crate) fn from_state(error: StateError, lock_timeout_ms: u64) -> Self {
+        match error {
+            StateError::Timeout { .. } => Self::Lock(WorkspaceError::lock_timeout(lock_timeout_ms)),
+            StateError::Corrupt { message, .. } => Self::Damaged(message),
+            StateError::Failed { message, .. } | StateError::Unavailable { message, .. } => {
+                Self::Io(message)
+            }
+            StateError::Invalid(message) => Self::Internal(message),
+            other => Self::Damaged(other.to_string()),
+        }
     }
 
     /// The error as a command failure: the lock keeps its own code, damaged state is
@@ -47,6 +66,11 @@ impl EventsError {
                     "Make the workspace's state directory writable by this user, then retry.",
                 )
                 .with_retryable(false),
+            Self::Internal(message) => CommandError::new(afd::error_codes::INTERNAL_ERROR, message)
+                .with_suggestion(
+                    "This is a defect in umbel; report it with the command and its trace id.",
+                )
+                .with_retryable(false),
         }
     }
 
@@ -57,7 +81,7 @@ impl EventsError {
         let message = match self {
             Self::Lock(_) => return error,
             Self::Damaged(_) => "this space's event stream is damaged; the operator repairs it",
-            Self::Io(_) => "this space's event stream could not be read",
+            Self::Io(_) | Self::Internal(_) => "this space's event stream could not be read",
         };
         let mut sealed = CommandError::new(&error.code, message).with_retryable(false);
         if let Some(suggestion) = error.suggestion {
@@ -86,7 +110,9 @@ impl std::fmt::Display for EventsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Lock(error) => write!(f, "{error}"),
-            Self::Damaged(message) | Self::Io(message) => f.write_str(message),
+            Self::Damaged(message) | Self::Io(message) | Self::Internal(message) => {
+                f.write_str(message)
+            }
         }
     }
 }

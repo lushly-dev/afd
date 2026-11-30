@@ -4851,6 +4851,7 @@ dependencies = [
  "serde_json",
  "tantivy",
  "tempfile",
+ "tracing",
  "umbel-process",
  "umbel-store",
  "umbel-store-embedded",

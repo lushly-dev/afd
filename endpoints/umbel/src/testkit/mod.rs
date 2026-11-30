@@ -211,17 +211,23 @@ impl TestHost {
     /// # Panics
     /// When the journal file cannot be parsed.
     pub async fn replay(&self) -> Result<ReplayOutcome, HostError> {
-        let mut entries = Vec::new();
-        crate::journal::stream_entries_after(
-            self.host.workspace().layout(),
-            0,
-            |entry| {
-                entries.push(entry);
-                Ok::<(), String>(())
-            },
-            |path, error| format!("{}: {error}", path.display()),
-            |path, error| format!("{}: {error}", path.display()),
-        )
+        let layout = self.host.workspace().layout().clone();
+        let entries = crate::store::store_blocking(move || {
+            let mut entries = Vec::new();
+            crate::journal::reader(&layout)
+                .stream_journal(
+                    0,
+                    |entry| {
+                        entries.push(crate::events::entry_of(entry)?);
+                        Ok::<(), String>(())
+                    },
+                    |path, error| format!("{}: {error}", path.display()),
+                    |path, error| format!("{}: {error}", path.display()),
+                )
+                .map(|_| entries)
+        })
+        .await
+        .unwrap_or_else(|error| panic!("the journal read did not finish: {error}"))
         .unwrap_or_else(|error| panic!("{error}"));
         let (recorded, replayable): (Vec<JournalEntry>, Vec<JournalEntry>) =
             entries.into_iter().partition(|entry| {
