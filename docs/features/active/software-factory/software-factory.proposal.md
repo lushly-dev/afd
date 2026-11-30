@@ -239,10 +239,12 @@ exact head, never from anything the caller passes.
 
 - A Python plugin cannot read T3 Code's environment links or measure another machine, so
   each candidate machine runs `lane-host-probe` itself (the foreman can start it there
-  through T3 Code). The probe publishes a readiness record to `refs/factory/hosts/<id>` on
-  `origin`: cores, memory and free disk; whether the checkout is there and can fetch
-  `origin`; the pinned toolchains; `gh` sign-in; the adapter's commands; and, on Windows,
-  whether symlinks can be created (AFD keeps `.agents/skills` as a symlink).
+  through T3 Code). The probe publishes a readiness record to `refs/factory/hosts/<alias>`
+  on `origin`, named by the machine's alias since the repository is public (`id` is the
+  alias, and `FACTORY_LANE_HOST` holds one too): cores, memory and free disk; whether the
+  checkout is there and can fetch `origin`; the pinned toolchains; `gh` sign-in; the
+  adapter's commands; and, on Windows, whether symlinks can be created (AFD keeps
+  `.agents/skills` as a symlink).
   `lane-host-list` reads the records; anything missing is named in `missing[]`, and a
   record's age decides `reachable`.
 - `lane-host-set` refuses a machine that is not ready, and refuses an immediate move while

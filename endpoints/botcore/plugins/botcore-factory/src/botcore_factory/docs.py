@@ -341,7 +341,10 @@ The lane never edits code, and nothing is killed unless its pid and start time b
 - `lane_run(steps?)` -> the loop in the foreground, for debugging the lane itself. Refuses as
   `lane_start` does.
 - `lane_host_probe()` -> `record {id, name, cores, memoryGb, freeDiskGb, missing[], measured,
-  suggestedSlots, probedAt}`, published to `refs/factory/hosts/<id>` on origin.
+  suggestedSlots, probedAt}`, published to `refs/factory/hosts/<id>` on origin; `id` is the
+  machine's alias (FACTORY_MACHINE_ALIAS, else ~/.config/factory/machine-alias), never its host
+  name. `moved {records[], laneHost {from, to}}` when the probe moved a record or
+  FACTORY_LANE_HOST off this machine's host name.
 - `lane_host_list()` -> `machines[]` (the records, with `reachable`: probed in the last 24
   hours, and `ready`: reachable and missing nothing).
 - `lane_host_set(id, drain?, recover?)` -> `host`, `previous`; with `drain`, `draining` and

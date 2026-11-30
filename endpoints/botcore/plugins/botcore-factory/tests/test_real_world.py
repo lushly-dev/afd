@@ -29,7 +29,7 @@ from botcore_factory.real_world import (
     resolve_program,
     run_process,
 )
-from botcore_factory.world import World, WorldError
+from botcore_factory.world import HostRecord, World, WorldError
 
 AUTHOR = "The Owner\nowner@example.org\n"
 
@@ -185,6 +185,7 @@ def test_git_reads_host_records_from_origin_refs_and_worktrees():
         "fetch",
         "--quiet",
         "--no-tags",
+        "--prune",
         "origin",
         "+refs/factory/hosts/*:refs/factory/hosts/*",
     ]
@@ -590,6 +591,19 @@ def test_queue_ref_retirement_is_idempotent_and_bound_to_the_enqueued_head():
     absent = FakeRun()
     CliGit(absent).delete_queue_ref("fix/a", "abc")
     assert len(absent.calls) == 1
+
+
+def test_a_host_record_under_an_old_name_is_deleted_once():
+    ref = "refs/factory/hosts/old-name"
+    run = FakeRun({"git ls-remote origin": f"abc\t{ref}\n"})
+    CliGit(run).delete_host_record("old-name")
+    assert [args for args, _ in run.calls[-2:]] == [
+        ["git", "push", "--quiet", "origin", f":{ref}"],
+        ["git", "update-ref", "-d", ref],
+    ]
+    absent = FakeRun()
+    CliGit(absent).delete_host_record("old-name")
+    assert [args[:2] for args, _ in absent.calls] == [["git", "ls-remote"], ["git", "update-ref"]]
 
 
 def test_the_validated_head_is_pushed_from_its_checkout_by_commit_with_a_lease():
@@ -1313,3 +1327,24 @@ def test_clean_slot_paths_with_real_git_enforces_gitignore_and_index(tmp_path):
     assert unignored.exists()
     assert run(["git", "-C", str(slot), "status", "--porcelain", "--untracked-files=no"]) == ""
     assert wait_for(lambda: not list(slot.parent.glob(".removing-*")))
+
+
+def test_a_host_record_deleted_on_origin_leaves_every_machine_s_list(tmp_path):
+    """Real git: the record one clone deletes is gone from the other clone's next list."""
+    origin = tmp_path / "origin.git"
+    make_runner(str(tmp_path))(["git", "init", "--bare", "-q", str(origin)])
+    clones = []
+    for name in ("one", "two"):
+        make_runner(str(tmp_path))(["git", "clone", "-q", str(origin), str(tmp_path / name)])
+        clones.append(CliGit(make_runner(str(tmp_path / name)), str(tmp_path / name)))
+    one, two = clones
+    one.publish_host_record(HostRecord(id="old-name"))
+    one.publish_host_record(HostRecord(id="host-1a2b3c4d"))
+    assert sorted(r.id for r in two.host_records()) == ["host-1a2b3c4d", "old-name"]
+    assert len(one.host_records()) == 2  # fetched here too
+    one.delete_host_record("old-name")
+    local = one.run(["git", "for-each-ref", "--format=%(refname)", "refs/factory/hosts"]).split()
+    assert local == ["refs/factory/hosts/host-1a2b3c4d"]  # gone here before any fetch
+    assert [r.id for r in one.host_records()] == ["host-1a2b3c4d"]
+    assert [r.id for r in two.host_records()] == ["host-1a2b3c4d"]  # pruned on fetch
+    one.delete_host_record("old-name")  # Already gone: nothing to do, no error.

@@ -51,6 +51,17 @@ async def test_lane_start_refuses_with_the_way_forward_and_starts_nothing(
     assert "detached" not in run.world_data().get("processes", {})
 
 
+@pytest.mark.parametrize("lane_host", ["workstation", "host-1a2b3c4d"])
+def test_the_host_check_takes_this_machine_s_old_name_or_its_alias(make_run, lane_host):
+    from botcore_factory.lane_process import require_host
+
+    run = make_run("fresh", machineAlias="host-1a2b3c4d", laneHost=lane_host)
+    assert require_host(run.factory()) == "host-1a2b3c4d"
+    other = make_run("fresh", machineAlias="host-1a2b3c4d", laneHost="mini")
+    with pytest.raises(Refusal, match="mini"):
+        require_host(other.factory())
+
+
 async def test_lane_start_refuses_a_toolchain_off_the_repository_s_pins(
     make_run, tmp_path, example_repo
 ):

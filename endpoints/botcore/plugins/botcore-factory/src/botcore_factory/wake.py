@@ -134,7 +134,7 @@ def body(factory: Factory, event: dict[str, Any], open_count: int, status: dict[
         "kind": KIND,
         "eventId": event["id"],
         "repository": factory.world.github.repository(),
-        "host": factory.world.machine.id(),
+        "host": factory.world.machine.alias(),
         "event": {key: event[key] for key in BODY_FIELDS if event.get(key) is not None},
         "openEvents": open_count,
         "status": bounded(status),

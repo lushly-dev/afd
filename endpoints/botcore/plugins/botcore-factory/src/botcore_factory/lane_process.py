@@ -54,7 +54,7 @@ def host_lock(factory: Factory) -> HostLock:
 
 def require_host(factory: Factory) -> str:
     world = factory.world
-    host, me = world.github.get_variable(LANE_HOST_VARIABLE), world.machine.id()
+    host, me = world.github.get_variable(LANE_HOST_VARIABLE), world.machine.alias()
     if not host:
         raise Refusal(
             "HOST_NOT_SET",
@@ -63,7 +63,7 @@ def require_host(factory: Factory) -> str:
             "lane-host-set",
             recovery=call("lane-host-list"),
         )
-    if host != me:
+    if host not in world.machine.names():
         raise Refusal(
             "NOT_LANE_HOST",
             f"The lane host is {host}, not this machine ({me})",

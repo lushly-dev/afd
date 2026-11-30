@@ -61,8 +61,8 @@ def _worktree(factory: Factory, worktree: str) -> tuple[str, str]:
 
 def _check_host(factory: Factory) -> None:
     world = factory.world
-    lane_host, me = world.github.get_variable(LANE_HOST_VARIABLE), world.machine.id()
-    if lane_host != me:
+    lane_host, me = world.github.get_variable(LANE_HOST_VARIABLE), world.machine.alias()
+    if lane_host not in world.machine.names():
         where = f"the lane host is {lane_host}" if lane_host else "no lane host is set"
         raise Refusal(
             "NOT_LANE_HOST",

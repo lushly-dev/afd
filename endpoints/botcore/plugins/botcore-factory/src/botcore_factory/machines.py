@@ -1,7 +1,8 @@
 """Choosing the lane host: each machine probes itself and publishes a readiness record to
-``refs/factory/hosts/<id>`` on origin; ``lane-host-list`` reads the records, a record's age
-deciding ``reachable``; ``lane-host-set`` writes the host to the repository variable
-``FACTORY_LANE_HOST``, so every machine reads the same answer.
+``refs/factory/hosts/<alias>`` on origin (its public alias, never its host name);
+``lane-host-list`` reads the records, a record's age deciding ``reachable``; ``lane-host-set``
+writes the host to the repository variable ``FACTORY_LANE_HOST``, so every machine reads the
+same answer.
 
 A move is refused while anything is queued or held, a cell is active or the lane runs
 (``LANE_BUSY``), here or (for a machine that is not the host) as origin's queue refs show it. A
@@ -53,12 +54,20 @@ def readiness(factory: Factory) -> list[str]:
 
 
 def probe(factory: Factory) -> dict[str, Any]:
+    """Publish this machine's record under its alias. A record or ``FACTORY_LANE_HOST`` value
+    still under another of its names (its host name from before aliases, or an alias it
+    replaced) moves over: the record
+    is published under the alias before the old one is deleted, and the variable is rewritten
+    only when it already names this machine, so the lane host never goes unset."""
     world = factory.world
-    me = world.machine.id()
-    previous = next((r for r in world.git.host_records() if r.id == me), None)
+    me, names = world.machine.alias(), world.machine.names()
+    mine = sorted((r for r in world.git.host_records() if r.id in names), key=lambda r: r.id != me)
+    previous = mine[0] if mine else None
+    # A name the operator gave stays; one that was only the record's own id is not carried over.
+    kept_name = previous.name if previous and previous.name not in names else None
     record = HostRecord(
         id=me,
-        name=previous.name if previous and previous.name else me,
+        name=kept_name or me,
         cores=world.machine.cores(),
         memory_gb=round(world.machine.memory_gb(), 1),
         free_disk_gb=round(world.machine.free_disk_gb(str(factory.target)), 1),
@@ -69,7 +78,23 @@ def probe(factory: Factory) -> dict[str, Any]:
         probed_at=format_time(world.clock.now()),
     )
     world.git.publish_host_record(record)
-    return {"record": record.describe()}
+    moved: dict[str, Any] = {}
+    # The variable first, so it never names a record already deleted.
+    lane_host = world.github.get_variable(LANE_HOST_VARIABLE)
+    if lane_host and lane_host != me and lane_host in names:
+        world.github.set_variable(LANE_HOST_VARIABLE, me)
+        moved["laneHost"] = {"from": lane_host, "to": me}
+    old = [r.id for r in mine if r.id != me]
+    for host_id in old:
+        world.git.delete_host_record(host_id)
+    if old:
+        moved["records"] = old
+    # Nothing is left under an alias it replaced: it stops answering to them, so another
+    # machine that takes one is not mistaken for this one. Not if the alias changed while it
+    # ran: the next probe moves over to the new one, and forgets then.
+    if world.machine.alias() == me:
+        world.machine.forget_previous_aliases()
+    return {"record": record.describe(), **({"moved": moved} if moved else {})}
 
 
 def view(factory: Factory, record: HostRecord) -> dict[str, Any]:
@@ -127,6 +152,11 @@ def host_set(factory: Factory, host_id: str, drain: bool, recover: bool) -> dict
         )
     current = world.github.get_variable(LANE_HOST_VARIABLE)
     if current == host_id:
+        return {"host": {"id": host_id}, "previous": current}
+    if current in world.machine.names() and host_id == world.machine.alias():
+        # This machine, moving to its alias from an older name: a rename, not a move, so drain
+        # and recover have nothing to do. Never the other way: an old name stays off GitHub.
+        world.github.set_variable(LANE_HOST_VARIABLE, host_id)
         return {"host": {"id": host_id}, "previous": current}
     with factory.store.update(f"lane-host-set {host_id}") as state:
         if recover:

@@ -402,6 +402,12 @@ class FixtureGit:
             machines[index] = record.describe()
         self.store.save()
 
+    def delete_host_record(self, host_id: str) -> None:
+        _fail(self.store, "deleteHostRecord", host_id)
+        machines = self.store.data.get("machines", [])
+        self.store.data["machines"] = [m for m in machines if m.get("id") != host_id]
+        self.store.save()
+
     def origin_reachable(self) -> bool:
         return "origin" not in self.store.this_machine().get("missing", [])
 
@@ -620,7 +626,16 @@ class FixtureMachine:
         return self.store.data.get("thisMachine") or "workstation"
 
     def alias(self) -> str:
-        return str(self.store.data.get("machineAlias") or "host-fixture")
+        # A fixture's machine ids stand for aliases unless it gives the machine a separate one.
+        return str(self.store.data.get("machineAlias") or self.id())
+
+    def names(self) -> frozenset[str]:
+        previous = self.store.data.get("previousAliases", [])
+        return frozenset({self.alias(), *previous, self.id()})
+
+    def forget_previous_aliases(self) -> None:
+        self.store.data.pop("previousAliases", None)
+        self.store.save()
 
     def cores(self) -> int:
         return int(self.store.this_machine().get("cores", 1))

@@ -851,6 +851,27 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     it as a user variable, and the gateway answered through it from there); the old values stay
     in public git history; the factory's host readiness refs on origin are still named after
     each machine ([#3288](https://github.com/lushly-dev/afd/issues/3288)).
+- 2026-11-29: the factory's readiness records and lane host go by alias too
+  ([#3288](https://github.com/lushly-dev/afd/issues/3288), [#3380](https://github.com/lushly-dev/afd/pull/3380)). `lane-host-probe` publishes
+  `refs/factory/hosts/<alias>` (the alias claim comments use), then deletes the machine's
+  record under its host name and, when `FACTORY_LANE_HOST` holds that name, rewrites it to the
+  alias. Until then every lane-host check accepts any name the machine answers to (alias, the
+  alias file, its own name), so the lane host is never unset. A record's `name` carries over
+  only when it differs from the machine's names.
+  `FACTORY_MACHINE_ALIAS`, when set, is also written to the alias file, so a process started
+  without it (the launchd lane) goes by the same alias; the alias it replaces is kept in
+  `machine-alias.previous`, and the machine answers to it until a probe moves its record and
+  the variable off it and forgets it, so another machine may take it later. A host record's fetch prunes, so a
+  record deleted on origin leaves every machine's list. `lane-host-set <alias>` over the same
+  machine's old name is a rename, not a move. The wake webhook names the host by its alias.
+  - **Open:** each machine runs `lane-host-probe` once on a build with this change, to move its
+    own record. On the lane host, restart the lane on that build first: a lane still running
+    older code compares `FACTORY_LANE_HOST` with its host name and stops once the probe
+    rewrites it. A retired machine that will not probe again keeps its record until someone
+    deletes it (`git push origin :refs/factory/hosts/<name>`), and GitHub may keep the deleted
+    refs' commits reachable for a while. A drain set to a machine's host name before it
+    probed writes that name to `FACTORY_LANE_HOST` when it completes; that machine's next
+    probe moves it to the alias.
 
 ## Follow-ups not yet issues
 

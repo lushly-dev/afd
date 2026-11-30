@@ -376,6 +376,10 @@ class Git(Protocol):
         """Publish this machine's readiness record to ``refs/factory/hosts/<id>`` on origin."""
         ...
 
+    def delete_host_record(self, host_id: str) -> None:
+        """Delete ``refs/factory/hosts/<host_id>`` on origin; absent is already done."""
+        ...
+
     def origin_reachable(self) -> bool: ...
 
     def read_file(self, worktree: str, path: str) -> str | None:
@@ -498,7 +502,19 @@ class Machine(Protocol):
         ...
 
     def alias(self) -> str:
-        """The name the machine goes by in public claim comments (``claims.machine_alias``)."""
+        """The name the machine goes by on GitHub and origin (``claims.machine_alias``): in claim
+        comments, its readiness record and ``FACTORY_LANE_HOST``. The repository is public."""
+        ...
+
+    def names(self) -> frozenset[str]:
+        """Every name this machine answers to: its alias, the aliases it went by before (kept
+        beside its alias file) and its own name, which readiness records and
+        ``FACTORY_LANE_HOST`` held before aliases. ``lane-host-probe`` moves them to the alias."""
+        ...
+
+    def forget_previous_aliases(self) -> None:
+        """Stop answering to the aliases this machine went by before (``lane-host-probe``, once
+        it has moved them over), so another machine may take one."""
         ...
 
     def cores(self) -> int: ...

@@ -22,9 +22,11 @@ from typing import Any
 from botcore_factory.claims import (
     ALIAS_VARIABLE,
     alias_file,
+    forget_previous_aliases,
     format_time,
     machine_alias,
     parse_time,
+    previous_aliases,
 )
 from botcore_factory.real_run import Run, make_runner, path_env, resolve_program, run_process
 from botcore_factory.world import TAIL_LINES, Clock, Completed, Plan, WorldError, nvmrc_version
@@ -80,6 +82,14 @@ class LocalMachine:
 
     def alias(self) -> str:
         return machine_alias(os.environ.get(ALIAS_VARIABLE), alias_file())
+
+    def names(self) -> frozenset[str]:
+        # alias() keeps the file in step with FACTORY_MACHINE_ALIAS, so every process agrees;
+        # an alias it replaced is remembered beside it.
+        return frozenset({self.alias(), *previous_aliases(alias_file()), self.id()})
+
+    def forget_previous_aliases(self) -> None:
+        forget_previous_aliases(alias_file())
 
     def cores(self) -> int:
         return os.cpu_count() or 1
