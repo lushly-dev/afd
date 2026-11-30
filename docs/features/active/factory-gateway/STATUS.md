@@ -28,6 +28,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   gateway will run on: botcore's host changes and G1's command skeleton against a fake GitHub, which need
   no GitHub App. The owner's ranking of the jobs, the six questions in
   [For the owner](factory-gateway.proposal.md#for-the-owner) and the App (G0) are still his.
+  Superseded: the App was made on 2026-11-15, and questions 4 (in part), 5 and 6 are answered
+  (Owner decisions, below).
 - **Last verified:** 2026-11-28 (dates in this file are Pacific time): the gateway updated to
   `9488cfc4` and a live `issue-create` and `issue-set` run on two test issues, in the
   2026-11-28 entry below. 2026-11-24: the gateway updated to
@@ -288,17 +290,18 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
   - G2: [#3470](https://github.com/lushly-dev/afd/issues/3470).
 
-  - G3: [#3471](https://github.com/lushly-dev/afd/issues/3471), which also waits on owner question 5.
+  - G3: [#3471](https://github.com/lushly-dev/afd/issues/3471), ~~which also waits on owner question 5~~ (answered 2026-11-30: polling with conditional requests).
 
   - G4: [#3472](https://github.com/lushly-dev/afd/issues/3472).
 
-- **Not done:** every milestone below.
+- **Not done:** every milestone below. Superseded on 2026-11-30: G0 has landed in AFD; each
+  milestone's row below gives its state.
 
 ## Milestones
 
 | Milestone | State | Jobs | Process files changed |
 |---|---|---|---|
-| G0: stand it up | In progress: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
+| G0: stand it up | Landed in AFD 2026-11-30 (`process.json`, [#3529](https://github.com/lushly-dev/afd/pull/3529)); Lushly's half in [lushly#3180](https://github.com/lushly-dev/lushly/issues/3180). Before that: the App created and installed 2026-11-15; the adapter ([#1290](https://github.com/lushly-dev/afd/pull/1290)); the service on the gateway host with its key, service user and start at boot, installed 2026-11-19; test writes for every write permission 2026-11-20 and 2026-11-21; credit settled 2026-11-21 (rebase, done in Lushly; AFD in [#1809](https://github.com/lushly-dev/afd/issues/1809)); the runbook; exit met 2026-11-21 (`gateway-status` on each route from the gateway host, the laptop and the Windows machine after a restart of the gateway host); the rate-limit replay 2026-11-23; ~~open: the two process checks, which G1 builds, so `process.json` keeps G0 unlanded~~ (superseded: both run in both repositories since 2026-11-27, so G0 is marked landed without waiting for G1, by the owner's decision of 2026-11-30) | — | AFD: `docs/operations/factory-gateway.md` and `SETUP.md` ([#1834](https://github.com/lushly-dev/afd/pull/1834)). Lushly: `SETUP.md` ([lushly#2707](https://github.com/lushly-dev/lushly/pull/2707), [lushly#2782](https://github.com/lushly-dev/lushly/pull/2782), [lushly#2809](https://github.com/lushly-dev/lushly/pull/2809), which names `gateway-status`; merged by the gateway by rebase as `482ee117`, the owner its author) |
 | G1: one writer (MVP) | In progress since 2026-11-14: botcore host changes ([#1230](https://github.com/lushly-dev/afd/pull/1230)) and the command skeleton against a fake GitHub ([#1232](https://github.com/lushly-dev/afd/pull/1232)), all fifteen jobs passing, both merged 2026-11-15; job 16 (a stopped lane) added and passing 2026-11-24; job 17 (issue types and parents, `issue-set`) added and passing 2026-11-27; Lushly side tracked in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392); AFD's remaining pieces in [#3464](https://github.com/lushly-dev/afd/issues/3464) to [#3469](https://github.com/lushly-dev/afd/issues/3469) | `mvp` (01–11, 15–17) | — |
 | G2: review as a record | Open ([#3470](https://github.com/lushly-dev/afd/issues/3470)) | `records` (12) | — |
 | G3: events, not polling | Open ([#3471](https://github.com/lushly-dev/afd/issues/3471)) | `events` (13–14) | — |
@@ -316,6 +319,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 | 2026-11-15 | The lane runs on the gateway host beside the gateway: the laptop is not always on. `gateway-status` reports the lane |
 | 2026-11-21 | Factory merges keep the owner as the commit's author by rebase: the gateway rebase-merges one commit he authored, in both repositories, after a squash by the App credited the bot (lushly#2707). He accepted that rebase merging is allowed in both repositories and that AFD's merge queue then rebases every pull request, a session's included, so a branch of several commits is squashed to one before it is queued. Tested in Lushly before anything changed in AFD ([#1809](https://github.com/lushly-dev/afd/issues/1809)) |
 | 2026-11-26 | The gateway sets an issue's type and parent in G1 ([#2515](https://github.com/lushly-dev/afd/issues/2515)): `type` and `parent` on `issue-create`, and `issue-set` to change or clear them, so the foreman's and owner's epic writes in `references/epics.md` move with G1's other triage writes; a session that opens an epic stays on `gh` until G5, by the rule of 2026-11-15. Drafted in the proposal; implementation and its job in [#2729](https://github.com/lushly-dev/afd/issues/2729) |
+| 2026-11-30 | For G3's events, the gateway polls GitHub with conditional requests, not GitHub webhooks through Tailscale Funnel (the proposal's question 5), so the gateway host keeps no public endpoint ([#3471](https://github.com/lushly-dev/afd/issues/3471)). G0 is marked landed in `process.json` now that both repositories' process checks run, without waiting for G1's exit |
 | Open | The six questions in [For the owner](factory-gateway.proposal.md#for-the-owner), the ranking of the jobs first |
 
 ## Session log
@@ -924,6 +928,13 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   [lushly#3164](https://github.com/lushly-dev/lushly/issues/3164). The same day, a dead final's
   exclusive hold ejected lushly#3158 from the merge queue once: filed as
   [lushly#3173](https://github.com/lushly-dev/lushly/issues/3173).
+
+- 2026-11-30: G0 marked landed in AFD's `process.json` ([#3529](https://github.com/lushly-dev/afd/pull/3529)), by
+  the owner's decision of the same day: the two process checks it waited on have run in both
+  repositories since 2026-11-27. `node scripts/check-process.mjs` passed with G0 landed (452
+  files read). Lushly's half is [lushly#3180](https://github.com/lushly-dev/lushly/issues/3180).
+  The owner also answered question 5: G3's events come from polling with conditional requests
+  ([#3471](https://github.com/lushly-dev/afd/issues/3471)).
 
 ## Follow-ups not yet issues
 
