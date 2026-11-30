@@ -217,6 +217,60 @@ never print the token:
   with `details.outcomeKnown` and a `suggestion` so the agent retries once the gateway is back
   instead of writing another way.
 
+## Cells' read-only token and hooks
+
+Factory cells use a read-only fine-grained GitHub token for `gh` reads and never rely on the
+owner's `gh` sign-in for writes. Interactive sessions are unaffected until G5. The shell hook is
+a cooperative G1 denylist guardrail (not an OS sandbox): the read-only token is the real GitHub
+credential control until G4/G5 removes the owner credential from cell hosts.
+
+- **Where the token lives:** store the single-line read-only token in a mode `0600` regular file
+  (not a symlink) outside any checkout, by default `~/.config/factory-gateway/read-only.token`
+  (or point `FACTORY_CELL_READ_ONLY_TOKEN_FILE` at it). Provision this file on every lane host
+  before enabling cell hooks.
+- **Launching cells with clean credentials:** `botcore_factory.cell_env.build_cell_env` clears
+  inherited GitHub enterprise variables and any parent gateway route/bearer, clears any inherited
+  inline token when a token file wins, loads the private read-only token (refusing rather than
+  falling back to the owner's sign-in), and binds `GH_TOKEN`, `GITHUB_TOKEN`, `FACTORY_CELL=1`,
+  `FACTORY_CELL_BRANCH`, and (when given a cell gateway token file) `FACTORY_GATEWAY_ROUTE=cell`.
+  When the foreman calls `cell-attach` with `worktree`, `cells.attach` records `cell["worktree"]`
+  in `state.json` and writes `<worktree>/.factory/cell.json` without following symlinks so the
+  worktree is recognized as a cell across branch switches and rebases. Note: T3 Code's
+  `delegate_task` does not yet expose an `env` parameter to inject `build_cell_env` before child
+  launch; cells without pre-injected env vars rely on `SessionStart` (`CLAUDE_ENV_FILE`) in Claude
+  Bash or use the gateway MCP read commands.
+- **Claude Code hooks (`.claude/settings.json`):**
+  - Wrapped in a fail-closed `node -e` loader that verifies `.git` beside
+    `scripts/factory-cell-hook.mjs` and exits `2` on any load or syntax error.
+  - `SessionStart` validates both the source token file and the destination `CLAUDE_ENV_FILE`
+    descriptor (no symlinks, private permissions/ACL) before writing `GH_TOKEN`, `GITHUB_TOKEN`,
+    and `FACTORY_CELL=1` without printing the secret, and records a session-keyed token-hash
+    proof. When `CLAUDE_ENV_FILE` is absent or refused and `GH_TOKEN` does not already hold the
+    configured token, `SessionStart` reports `configured: false`.
+  - `PreToolUse` on `Bash|PowerShell` reuses `DOOR_PATTERNS` from `scripts/check-process.mjs` to
+    refuse every GitHub write the gateway serves, refuses direct `git push` / `git send-pack` /
+    `git subtree push` / `git config alias.*` pushes, refuses `gh` auth mutations (and
+    `gh auth status -t`/`--show-token`), `gh alias`/`gh extension`, and token tampering, and
+    requires verified read-only token provenance (`SessionStart` proof for Claude Bash; matching
+    process `GH_TOKEN` for PowerShell, which does not source bash `CLAUDE_ENV_FILE`) before
+    allowing remaining `gh` reads.
+  - `PreToolUse` on `Write|Edit` (`guard-edit`) refuses Write/Edit tool changes (not shell edits)
+    to `.claude/settings.json`, `.claude/settings.local.json`, `.codex/hooks.json`,
+    `scripts/factory-cell-*.mjs`, and `.factory/cell.json`.
+- **Codex hooks (`.codex/hooks.json`):**
+  - Walks upward to the trusted git worktree root (`.git` + `scripts/factory-cell-hook.mjs`),
+    exiting `2` if missing or on load error, and runs the same `PreToolUse` `Bash` policy. Because
+    Codex has no `CLAUDE_ENV_FILE`, `codex-session-start` cannot inject environment variables:
+    launch Codex cells with `build_cell_env` so `GH_TOKEN` carries the configured read-only token,
+    and review/trust `.codex/hooks.json` in Codex (`/hooks`) on each host before relying on
+    project hooks.
+- **Age reporting:** pass `--read-only-token <path>` (a mode `0600` regular file owned by the
+  service account) to `factory-gateway-admin serve` so `gateway-status` reports
+  `ages.readOnlyToken` in seconds beside `ages.appKey` and `ages.token`. The gateway reads and
+  validates the file on one open descriptor at startup and on each `gateway-status` call,
+  retaining only its modification time afterward, so rotating the token file atomically updates
+  `ages.readOnlyToken` immediately without a daemon restart.
+
 ## Change the configuration
 
 `gateway.json` names the App, the bot, the owner, the repositories and what the gateway may do

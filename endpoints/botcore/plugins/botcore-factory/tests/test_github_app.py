@@ -1025,3 +1025,154 @@ def test_cli_github_wires_key_file_mtime_into_github_app(tmp_path, key_pair, mon
         loaded_key, loaded_mtime = read_private_key_with_mtime(key)
         assert loaded_key == key_pair[0]
         assert loaded_mtime == pytest.approx(installed_at, abs=2.0)
+
+
+def test_read_only_token_age_reported_when_configured_and_clamped_on_skew(tmp_path, key_pair):
+    from botcore_factory.gateway.config import GatewayConfig
+    from botcore_factory.gateway.service import Gateway
+    from botcore_factory.gateway.state import GatewayState
+
+    clock = Clock()
+    mock = MockGitHub()
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "data",
+        transport=httpx.MockTransport(mock),
+        clock=clock,
+        key_mtime=clock.at - 7200.0,
+        read_only_token_mtime=clock.at - 86400.9,
+    )
+    assert app.ages() == {"appKey": 7200, "token": None, "readOnlyToken": 86400}
+
+    mock.routes[("GET", "/rate_limit")] = httpx.Response(
+        200,
+        json={
+            "resources": {
+                "core": {"limit": 5000, "remaining": 4990, "reset": 1_900_003_600},
+                "graphql": {"limit": 5000, "remaining": 4880, "reset": 1_900_004_200},
+            }
+        },
+    )
+    config = GatewayConfig(bot=BOT, owner="o", ownerEmails=[OWNER], repositories=[REPO])
+    gateway = Gateway(app, config, GatewayState(tmp_path / "state"), "owner")
+    result = gateway.status("gateway-owner", ["pr-merge"])
+    assert result.success
+    assert result.data["ages"] == {"appKey": 7200, "token": 2800, "readOnlyToken": 86400}
+
+    # Clock skew clamps readOnlyToken at 0.
+    skewed = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "skewed",
+        transport=httpx.MockTransport(mock),
+        clock=clock,
+        read_only_token_mtime=clock.at + 45.0,
+    )
+    assert skewed.ages()["readOnlyToken"] == 0
+
+
+def test_cli_github_wires_read_only_token_mtime_and_refuses_bad_files(
+    tmp_path, key_pair, monkeypatch
+):
+    import click
+
+    from botcore_factory.gateway.cli import _github
+    from botcore_factory.gateway.config import GatewayConfig
+    from botcore_factory.gateway.github import FakeGitHub
+
+    key = tmp_path / "app.pem"
+    key.write_text(key_pair[0], encoding="utf-8")
+    share(key, shared=False)
+
+    ro = tmp_path / "read-only.token"
+    secret = "github_pat_never_keep_in_memory"
+    ro.write_text(f"{secret}\n", encoding="utf-8")
+    share(ro, shared=False)
+    ro_installed_at = 1_750_000_000.0
+    os.utime(ro, (ro_installed_at, ro_installed_at))
+
+    config = GatewayConfig(
+        bot=BOT,
+        owner="o",
+        ownerEmails=[OWNER],
+        repositories=[REPO],
+        githubApp={"appId": 5, "installationId": 7},
+    )
+    # Must read permissions, content validation, and mtime from one open fd (no Path.stat).
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda self, *args, **kwargs: (_ for _ in ()).throw(AssertionError("used Path.stat")),
+    )
+    app = _github(config, tmp_path / "data", None, key, read_only_token=ro)
+    assert isinstance(app, GitHubApp)
+    assert app._read_only_token_mtime == pytest.approx(ro_installed_at, abs=2.0)
+    before_age = app.ages()["readOnlyToken"]
+    assert before_age is not None and before_age > 0
+
+    fake_path = tmp_path / "fake.json"
+    fake_path.write_text('{"repo": "o/r", "issues": [], "pullRequests": []}', encoding="utf-8")
+    fake = _github(config, tmp_path / "data", fake_path, None, read_only_token=ro)
+    assert isinstance(fake, FakeGitHub)
+    assert fake.ages()["readOnlyToken"] is not None and fake.ages()["readOnlyToken"] > 0
+
+    # Empty read-only token file is refused without echoing contents.
+    empty = tmp_path / "empty.token"
+    empty.write_text("  \n", encoding="utf-8")
+    share(empty, shared=False)
+    with pytest.raises(click.UsageError, match="empty"):
+        _github(config, tmp_path / "data", None, key, read_only_token=empty)
+
+    # Group/world-readable token file is refused without echoing contents.
+    share(ro, shared=True)
+    with pytest.raises(click.UsageError) as perm_exc:
+        _github(config, tmp_path / "data", None, key, read_only_token=ro)
+    assert secret not in str(perm_exc.value)
+
+
+def test_read_only_token_rotation_updates_age_live_without_restart(tmp_path, key_pair):
+    import time
+
+    from botcore_factory.gateway.cli import _github
+    from botcore_factory.gateway.config import GatewayConfig
+
+    key = tmp_path / "app.pem"
+    key.write_text(key_pair[0], encoding="utf-8")
+    share(key, shared=False)
+
+    ro = tmp_path / "read-only.token"
+    ro.write_text("github_pat_initial_value\n", encoding="utf-8")
+    share(ro, shared=False)
+    old_at = time.time() - 7200.0
+    os.utime(ro, (old_at, old_at))
+
+    config = GatewayConfig(
+        bot=BOT,
+        owner="o",
+        ownerEmails=[OWNER],
+        repositories=[REPO],
+        githubApp={"appId": 5, "installationId": 7},
+    )
+    app = _github(config, tmp_path / "data", None, key, read_only_token=ro)
+    fake_path = tmp_path / "fake.json"
+    fake_path.write_text('{"repo": "o/r", "issues": [], "pullRequests": []}', encoding="utf-8")
+    fake = _github(config, tmp_path / "data", fake_path, None, read_only_token=ro)
+    assert app.ages()["readOnlyToken"] is not None and app.ages()["readOnlyToken"] >= 7000
+    assert fake.ages()["readOnlyToken"] is not None and fake.ages()["readOnlyToken"] >= 7000
+
+    # Rotating the read-only token file atomically updates ages.readOnlyToken live.
+    rotated = tmp_path / "read-only-new.token"
+    rotated.write_text("github_pat_rotated_value\n", encoding="utf-8")
+    share(rotated, shared=False)
+    newer_at = time.time() - 5.0
+    os.utime(rotated, (newer_at, newer_at))
+    os.replace(rotated, ro)
+    after_app_age = app.ages()["readOnlyToken"]
+    after_fake_age = fake.ages()["readOnlyToken"]
+    assert after_app_age is not None and after_app_age < 60
+    assert after_fake_age is not None and after_fake_age < 60

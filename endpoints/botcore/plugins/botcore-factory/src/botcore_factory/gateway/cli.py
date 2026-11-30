@@ -65,6 +65,15 @@ def admin_cli() -> None:
     default=None,
     help="The App's private key (.pem), readable by the service user only",
 )
+@click.option(
+    "--read-only-token",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "The cells' read-only GitHub token file, readable by the service user only "
+        "(reports ages.readOnlyToken)"
+    ),
+)
 @click.option("--allow-any-address", is_flag=True, help="Bind beyond loopback and the tailnet")
 def serve(
     data_dir: Path,
@@ -73,6 +82,7 @@ def serve(
     port: int,
     fake_github: Path | None,
     app_key: Path | None,
+    read_only_token: Path | None,
     allow_any_address: bool,
 ) -> None:
     """Serve every route from one process, as the App named in the configuration."""
@@ -81,7 +91,7 @@ def serve(
     from botcore_factory.gateway.server import build_gateway_app
 
     config = GatewayConfig.model_validate_json(config_file.read_text(encoding="utf-8"))
-    github = _github(config, data_dir, fake_github, app_key)
+    github = _github(config, data_dir, fake_github, app_key, read_only_token=read_only_token)
     _prime_mirrors(github, config)
     app = build_gateway_app(data_dir, config, github)
     try:
@@ -90,14 +100,34 @@ def serve(
         raise click.UsageError(str(exc)) from None
 
 
-def _github(config: GatewayConfig, data_dir: Path, fake: Path | None, key: Path | None) -> GitHub:
+def _github(
+    config: GatewayConfig,
+    data_dir: Path,
+    fake: Path | None,
+    key: Path | None,
+    *,
+    read_only_token: Path | None = None,
+) -> GitHub:
     """The fake GitHub for local testing, or the App with its key; never both, never neither."""
     if fake is not None and key is not None:
         raise click.UsageError("Pass --fake-github or --app-key, not both")
+    read_only_token_mtime: float | None = None
+    if read_only_token is not None:
+        from botcore_factory.gateway.github_app import read_private_file_mtime
+
+        try:
+            read_only_token_mtime = read_private_file_mtime(read_only_token)
+        except (OSError, ValueError) as exc:
+            raise click.UsageError(str(exc)) from None
     if fake is not None:
         from botcore_factory.gateway.github import FakeGitHub
 
-        return FakeGitHub(fake, bot=config.bot)
+        return FakeGitHub(
+            fake,
+            bot=config.bot,
+            read_only_token_mtime=read_only_token_mtime,
+            read_only_token_path=read_only_token,
+        )
     if key is None or config.github_app is None:
         raise click.UsageError(
             "Writing to GitHub needs githubApp {appId, installationId} in the configuration and "
@@ -116,6 +146,8 @@ def _github(config: GatewayConfig, data_dir: Path, fake: Path | None, key: Path 
         bot=config.bot,
         data_dir=data_dir,
         key_mtime=key_mtime,
+        read_only_token_mtime=read_only_token_mtime,
+        read_only_token_path=read_only_token,
     )
 
 

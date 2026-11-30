@@ -16,7 +16,8 @@ import copy
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
@@ -159,7 +160,8 @@ class GitHub(Protocol):
     def rate_limit(self) -> dict[str, Any]: ...
     def ages(self) -> dict[str, int | None]:
         """Credential ages in seconds for gateway-status: ``appKey`` (seconds since the key file
-        was modified) and ``token`` (seconds left on the current installation token)."""
+        was modified), ``token`` (seconds left on the current installation token), and optionally
+        ``readOnlyToken`` (seconds since the cells' read-only token file was modified)."""
         ...
 
     def now(self) -> str | None: ...
@@ -234,9 +236,20 @@ def fake_head(seed: str) -> str:
 class FakeGitHub:
     """One repository's GitHub in a JSON file, written back after each change."""
 
-    def __init__(self, path: Path, *, bot: str) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        bot: str,
+        read_only_token_mtime: float | None = None,
+        read_only_token_path: Path | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.path = path
         self.bot = bot
+        self._read_only_token_mtime = read_only_token_mtime
+        self._read_only_token_path = read_only_token_path
+        self._clock = clock
         self._data = json.loads(path.read_text(encoding="utf-8"))
 
     def refresh(self) -> None:
@@ -368,6 +381,17 @@ class FakeGitHub:
 
     def ages(self) -> dict[str, Any]:
         val: dict[str, Any] = copy.deepcopy(self._data.get("ages") or {"appKey": 0, "token": 3600})
+        if "readOnlyToken" not in val:
+            mtime = self._read_only_token_mtime
+            if self._read_only_token_path is not None:
+                from botcore_factory.gateway.github_app import read_private_file_mtime
+
+                try:
+                    mtime = read_private_file_mtime(self._read_only_token_path)
+                except (OSError, ValueError):
+                    mtime = None
+            if mtime is not None:
+                val["readOnlyToken"] = max(0, int(self._clock() - mtime))
         return val
 
     # ── writes, all as the App's bot ──────────────────────────────────────

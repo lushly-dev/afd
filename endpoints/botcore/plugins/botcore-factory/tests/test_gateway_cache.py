@@ -126,7 +126,7 @@ def test_the_write_list_names_every_write_the_ports_have():
         "rate_limit", "ages", "now", "issue_types",
     }  # fmt: skip
     # Not GitHub writes: the App's credentials and its local mirror, and the fake's file read.
-    local = {"token", "token_age", "key_age", "fetch_main", "refresh"}
+    local = {"token", "token_age", "key_age", "read_only_token_age", "fetch_main", "refresh"}
     for port in (GitHub, GitHubApp, FakeGitHub):
         methods = {name for name in vars(port) if not name.startswith("_")}
         assert methods - reads - local == WRITES, port.__name__

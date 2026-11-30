@@ -253,14 +253,19 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         """
         return await run(lambda: success(events.lane_resume(get(), reason)))
 
-    async def cell_attach(branch: str, thread: str) -> CommandResult[Any]:
-        """Record the T3 Code thread delegate_task returned for a registered cell.
+    async def cell_attach(
+        branch: str, thread: str, worktree: str | None = None
+    ) -> CommandResult[Any]:
+        """Record the T3 Code thread (and optional worktree) delegate_task returned for a cell.
 
         Args:
             branch: The cell's branch.
             thread: The thread delegate_task returned.
+            worktree: Optional path to the cell's worktree; recorded in state and marked with
+                ``.factory/cell.json`` so cell hooks identify it even before branch creation or
+                during rebases.
         """
-        return await run(lambda: success({"cell": cells.attach(get(), branch, thread)}))
+        return await run(lambda: success({"cell": cells.attach(get(), branch, thread, worktree)}))
 
     async def lane_drop(branch: str, reason: str, session: str | None = None) -> CommandResult[Any]:
         """Dequeue a branch, release its issues and forget its cell. A released issue goes back

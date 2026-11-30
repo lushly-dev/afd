@@ -278,7 +278,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
 
   - G1: the factory's GitHub port and claims through the gateway, [#3464](https://github.com/lushly-dev/afd/issues/3464).
 
-  - G1: the cells' read-only token and hooks, [#3465](https://github.com/lushly-dev/afd/issues/3465).
+  - G1: the cells' read-only token and hooks, [#3465](https://github.com/lushly-dev/afd/issues/3465) (merged in [#3557](https://github.com/lushly-dev/afd/pull/3557)).
 
   - G1: the gateway's routes over MCP, [#3466](https://github.com/lushly-dev/afd/issues/3466).
 
@@ -929,8 +929,8 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   exclusive hold ejected lushly#3158 from the merge queue once: filed as
   [lushly#3173](https://github.com/lushly-dev/lushly/issues/3173).
 - 2026-11-30: MCP routes and `.mcp.json` registration
-  ([#3466](https://github.com/lushly-dev/afd/issues/3466), G1, in progress on
-  `lush/gateway-mcp-routes-3466`). `botcore.host_http.create_host_http_app` serves stateless
+  ([#3466](https://github.com/lushly-dev/afd/issues/3466), G1, merged in
+  [#3525](https://github.com/lushly-dev/afd/pull/3525) as `9777aa49`). `botcore.host_http.create_host_http_app` serves stateless
   Streamable HTTP MCP at `/<route>/mcp` behind the same per-caller bearer token and route checks
   as `/<route>/call`, refusing browser `Origin` headers and bodies over `max_call_bytes`,
   listing only that route's admitted commands (plus AFD's meta-tools) and binding every
@@ -951,6 +951,25 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   files read). Lushly's half is [lushly#3180](https://github.com/lushly-dev/lushly/issues/3180).
   The owner also answered question 5: G3's events come from polling with conditional requests
   ([#3471](https://github.com/lushly-dev/afd/issues/3471)).
+- 2026-11-30: Cell read-only token, cell hooks (`.claude/settings.json` and `.codex/hooks.json`),
+  and `ages.readOnlyToken` ([#3465](https://github.com/lushly-dev/afd/issues/3465), G1, merged in
+  [#3557](https://github.com/lushly-dev/afd/pull/3557)). `scripts/factory-cell-hook.mjs` +
+  `scripts/factory-cell-command.mjs` provide a cooperative G1 shell denylist guardrail (reusing
+  `DOOR_PATTERNS` from `scripts/check-process.mjs` for GitHub writes and adding `git push` /
+  `git send-pack` / `git subtree push` / `git config alias.*` rules across Bash and PowerShell),
+  refuse `gh` auth/alias/extension mutations (including `gh auth status -t`/`--show-token`) and
+  token tampering, guard Write/Edit tool changes to hook files (`guard-edit`), and require
+  verified read-only token provenance (`SessionStart` token-hash proof for Claude Bash; matching
+  process `GH_TOKEN` for PowerShell and Codex) while leaving interactive sessions unaffected until
+  G5. Both `.claude/settings.json` and `.codex/hooks.json` resolve from the `.git` worktree root
+  and exit `2` on load failure. `cells.attach` records `worktree` and writes `.factory/cell.json`
+  with `O_NOFOLLOW`; `botcore_factory.cell_env.build_cell_env` strips parent GitHub/gateway
+  credentials and binds the private read-only token; `factory-gateway-admin serve
+  --read-only-token <path>` validates the token file on one descriptor and re-reads its mtime on
+  `gateway-status` so `ages.readOnlyToken` updates on rotation without a restart. Follow-up: T3
+  Code's `delegate_task` does not yet pass custom launch env vars (`build_cell_env`) before a
+  child session starts; provision `~/.config/factory-gateway/read-only.token` (mode `0600`) on
+  lane hosts and trust `.codex/hooks.json` in Codex (`/hooks`) before relying on cell hooks.
 
 ## Follow-ups not yet issues
 

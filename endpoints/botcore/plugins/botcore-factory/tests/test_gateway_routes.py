@@ -1817,3 +1817,11 @@ def test_gateway_status_respects_fixture_ages_and_rate_limit_overrides(run):
     rest_data = rest_only("cell", "gateway-status").data
     assert rest_data["rateLimit"] == {"remaining": 4100, "resetAt": "2030-02-03T10:40:00Z"}
     assert "graphql" not in rest_data["rateLimit"]
+
+
+def test_gateway_status_reports_read_only_token_age_when_present(run):
+    gateway = run(ages={"appKey": 86400, "token": 1800, "readOnlyToken": 43200})
+    for route in ROUTES:
+        result = gateway(route, "gateway-status")
+        assert result.success, result
+        assert result.data["ages"] == {"appKey": 86400, "token": 1800, "readOnlyToken": 43200}
