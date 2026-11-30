@@ -232,6 +232,13 @@ export const CLOCK_SAMPLE_MS = 1000;
 /** A gap between clockWatch readings longer than this cannot tell a drop's slew from a step. */
 export const LONG_GAP_MS = 5000;
 
+/** Calls `sample` each `ms` until the returned function is called, without holding the process open. */
+function intervalTicker(sample, ms) {
+	const ticks = setInterval(sample, ms);
+	ticks.unref?.();
+	return () => clearInterval(ticks);
+}
+
 /**
  * Stamps `paths` past `since` with #3410's ensureNewerMtimes, which waits for the next second
  * (`sleep`, a test's stand-in) and stops for an interrupt.
@@ -1246,7 +1253,8 @@ const describeItem = (item) =>
 
 /**
  * Runs `proveTree` over each entry in `byTree`, handling Botcore bootstrap, cut-off proof sweeping,
- * signals, and clock monitoring. `onTree(lines)` runs after each tree completes.
+ * signals, and clock monitoring. `onTree(lines)` runs after each tree completes. A test may pass
+ * `context.ticker(sample, ms)`, which returns a stop function, in place of the each-second timer.
  */
 export async function executeProofSession(byTree, context, { onTree } = {}) {
 	const { root } = context;
@@ -1318,9 +1326,11 @@ export async function executeProofSession(byTree, context, { onTree } = {}) {
 	process.on('SIGINT', onSignal);
 	process.on('SIGTERM', onSignal);
 	// The clock is read each second for the whole run, so no gap between readings is long enough
-	// for a step back to pass as a slew (clockWatch).
-	const ticks = setInterval(() => state.clock?.sample(), CLOCK_SAMPLE_MS);
-	ticks.unref?.();
+	// for a step back to pass as a slew (clockWatch). A test passes its own `ticker` to fire them.
+	const stopTicks = (context.ticker ?? intervalTicker)(
+		() => state.clock?.sample(),
+		CLOCK_SAMPLE_MS
+	);
 	const allLines = [];
 	try {
 		for (const entry of byTree.values()) {
@@ -1335,7 +1345,7 @@ export async function executeProofSession(byTree, context, { onTree } = {}) {
 	} finally {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);
-		clearInterval(ticks);
+		stopTicks();
 		state.interrupted = null;
 		state.clock = null;
 	}

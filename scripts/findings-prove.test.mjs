@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readState, recordPath, run } from './findings.mjs';
 import { checkFor, pytestRuns, stepKind } from './findings-checks.mjs';
@@ -1064,22 +1065,24 @@ describe('prove', () => {
 
 	it('sees a step forward and back inside one step, which only its each-second samples see', async () => {
 		const fx = fixture();
-		const forward = `${fx.root}-clock-ahead`;
-		const seen = `${fx.root}-clock-seen`;
-		temporary.push(forward, seen);
+		const started = `${fx.root}-command-started`;
+		const release = `${fx.root}-command-release`;
+		const gaveUp = `${fx.root}-command-gave-up`;
+		temporary.push(started, release, gaveUp);
 		reviewed(fx, [
 			{
 				files: {
-					// The clock reads 10 s ahead mid-command until a sample has read it (or 10 s pass),
-					// then is back, and the command ends 1.5 s later.
+					// The command marks that it has started, then ends only when the test releases it.
+					// After ten minutes it gives up, marks that and fails, which the test refuses.
 					'scripts/gate.mjs': [
-						"import { existsSync, rmSync, writeFileSync } from 'node:fs';",
-						`writeFileSync(${JSON.stringify(forward)}, '');`,
-						'const until = Date.now() + 10_000;',
+						"import { existsSync, writeFileSync } from 'node:fs';",
+						`writeFileSync(${JSON.stringify(started)}, '');`,
+						'const until = Date.now() + 600_000;',
 						'const wait = () => {',
-						`	if (!existsSync(${JSON.stringify(seen)}) && Date.now() < until) return setTimeout(wait, 50);`,
-						`	rmSync(${JSON.stringify(forward)});`,
-						'	setTimeout(() => {}, 1500);',
+						`	if (existsSync(${JSON.stringify(release)})) return;`,
+						`	if (Date.now() < until) return setTimeout(wait, 20);`,
+						`	writeFileSync(${JSON.stringify(gaveUp)}, '');`,
+						'	process.exitCode = 1;',
 						'};',
 						'wait();',
 						'',
@@ -1091,21 +1094,70 @@ describe('prove', () => {
 		const state = `${fx.root}-tick-state`;
 		const proofs = `${fx.root}-tick-proofs`;
 		temporary.push(state, proofs);
+		// Both clocks and the each-second timer are the test's, so no scheduling pause can move a
+		// reading: the monotonic clock moves only when a tick is fired, and the wall clock is it plus
+		// `offset`. Every other sample (the stamp, the step's exit) reads them as they stand.
+		let monotonic = 0;
+		let offset = 0;
+		const reads = [];
 		const now = () => {
-			if (!existsSync(forward)) return Date.now();
-			writeFileSync(seen, '');
-			return Date.now() + 10_000;
+			reads.push(offset);
+			return 1_800_000_000_000 + monotonic + offset;
 		};
-		await assert.rejects(
-			prove(['--with', 'scripts/gate.mjs'], {
-				root: fx.root,
-				botcore: fakeBotcore(fx.root, []),
-				stateDir: state,
-				proofRoot: proofs,
-				err: () => {},
-				clock: { now, elapsed: () => performance.now() },
-			}),
-			/wall clock fell \d+ms behind a monotonic one/
+		const tickers = [];
+		const ticker = (sample, ms) => {
+			const entry = { sample, ms, stopped: false };
+			tickers.push(entry);
+			return () => {
+				entry.stopped = true;
+			};
+		};
+		// A tick moves the monotonic clock a second on and returns the wall offsets its sample read.
+		const tick = () => {
+			monotonic += 1000;
+			const from = reads.length;
+			for (const entry of tickers) if (!entry.stopped) entry.sample();
+			return reads.slice(from);
+		};
+		const proving = prove(['--with', 'scripts/gate.mjs'], {
+			root: fx.root,
+			botcore: fakeBotcore(fx.root, []),
+			stateDir: state,
+			proofRoot: proofs,
+			err: () => {},
+			clock: { now, elapsed: () => monotonic },
+			ticker,
+		});
+		const settled = proving.then(
+			() => true,
+			() => true
+		);
+		try {
+			while (!existsSync(started) && !(await Promise.race([settled, delay(20, false)]))) {}
+			assert.ok(existsSync(started), 'the command started before prove ended');
+			// Inside the step: a tick reads the clock, the next reads it 10 s ahead, and the next reads
+			// it back, so the step back is seen by a tick and not only by the step's exit.
+			const seen = [tick()];
+			offset = 10_000;
+			seen.push(tick());
+			offset = 0;
+			seen.push(tick());
+			assert.deepEqual(
+				seen,
+				[[0], [10_000], [0]],
+				'each tick read the clock once, inside the step'
+			);
+			assert.equal(existsSync(gaveUp), false, 'the command was still running at the last tick');
+		} finally {
+			// Released and waited for even when an assertion fails, so no command outlives the test.
+			writeFileSync(release, '');
+			await settled;
+		}
+		await assert.rejects(proving, /wall clock fell \d+ms behind a monotonic one/);
+		assert.deepEqual(
+			tickers.map(({ ms, stopped }) => [ms, stopped]),
+			[[1000, true]],
+			'one each-second timer, stopped when prove ended'
 		);
 		assert.deepEqual(readProofs(proofRecordPath(state, 'fixture/repo')), []);
 	});
