@@ -140,6 +140,9 @@ impl CallServices {
             to,
             count,
         );
+        if count > 0 {
+            self.note_invocation_write();
+        }
     }
 
     fn memory_store(&self, space: &str) -> Result<Arc<dyn MemoryStore>> {

@@ -794,6 +794,7 @@ impl<'a> Plan<'a> {
                         memory_writer: false,
                         store_writer: false,
                         lane_writer: false,
+                        mutation: false,
                         digest: None,
                         authority_prompt: None,
                         steps: Vec::new(),

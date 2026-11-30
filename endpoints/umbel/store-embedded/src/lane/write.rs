@@ -431,6 +431,7 @@ impl SqliteStore {
                     content_hash: hash,
                 },
                 embed,
+                access: tokens,
             })
         })
     }

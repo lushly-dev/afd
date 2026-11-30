@@ -478,6 +478,7 @@ impl CallServices {
             )
             .map_err(|error| lane_error(&decl.kind, error))?;
         self.note_write(done.meta.rev);
+        self.note_record_access(space, &done.access);
         // 8. A vector, after the write (section 4.2, step 8): only when step 7 committed and says
         // one is needed, and the space's model loaded. No failure here fails the put.
         if let (Some(digest), Some(embedder)) = (done.embed, embedder)
@@ -722,6 +723,8 @@ impl CallServices {
         if let Some(rev) = decided.rev {
             self.note_write(rev);
         }
+        // Who may read the record bounds who may read the call's event, written or not.
+        self.note_record_access(space, &decided.access);
         Ok(decided.label)
     }
 

@@ -41,7 +41,7 @@ struct Masks {
 }
 
 /// The events of ada's writes that bo reads in `alpha`, of the commands an issue names: #3295's
-/// `sources-sync` and `knowledge-index`, or #3296's `ideas-capture` and `ideas-review-stage`.
+/// `sources-sync` and `knowledge-index`.
 #[derive(Debug)]
 struct Run {
     /// Their ids, which are also their cursors.
@@ -57,9 +57,7 @@ fn known_signals(writes: Writes) -> Option<(&'static [&'static str], bool)> {
     match writes {
         // #3295: bo_reads_alike_around_adas_hidden_documents_sync_signals.
         Writes::Documents => Some((&["sources-sync", "knowledge-index"], true)),
-        // #3296: bo_reads_alike_around_adas_private_ideas_events.
-        Writes::Ideas => Some((&["ideas-capture", "ideas-review-stage"], false)),
-        Writes::Memory | Writes::Proposal => None,
+        Writes::Ideas | Writes::Memory | Writes::Proposal => None,
     }
 }
 
@@ -282,18 +280,16 @@ async fn bo_reads_alike_around_adas_private_memory() {
     differential(Writes::Memory, &PROBED, false).await;
 }
 
-// Every probe, with #3296's signals masked: the run's own `ideas-capture` and
-// `ideas-review-stage` events, with the `cursor`, `head` and `events` count they move.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bo_reads_alike_around_adas_private_ideas() {
-    differential(Writes::Ideas, &PROBED, true).await;
+    differential(Writes::Ideas, &PROBED, false).await;
 }
 
-// The `ideas-capture` and `ideas-review-stage` events of ada's private idea and review carry
-// `provenance.access = ["space"]`, so bo's `event-list` (its events, `cursor` and `head`) and
-// `space-list` (`events`, `head`) count them.
+// #3296, measured unmasked: the `ideas-capture` and `ideas-review-stage` events of ada's private
+// idea and review carry the records' own access (`principal:<ada>`), not `space`, so bo's
+// `event-list` (its events, `cursor` and `head`) and `space-list` (`events`, `head`) neither show
+// nor count them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "#3296, leak: ada's private ideas-capture and ideas-review-stage events are space-readable, in bo's event-list and space-list"]
 async fn bo_reads_alike_around_adas_private_ideas_events() {
     differential(Writes::Ideas, &IDEAS_EVENTS, false).await;
 }

@@ -173,8 +173,9 @@ pub(crate) fn event_stamp(
 /// The space check (D26): for a command whose input has a `space` or a `spaces` property,
 /// resolves them and refuses an undeclared one with `SPACE_NOT_FOUND` (and `space` together with
 /// `spaces`, an empty list or a repeat with `VALIDATION_ERROR`) before the handler runs; after
-/// the handler, overwrites `dev.umbel/space` with the resolved `space`. For any other command,
-/// and for a command that has only `spaces`, removes the key.
+/// the handler, overwrites `dev.umbel/space` with the resolved `space`, except on the plugin
+/// gate's `LANE_SPACES_REFUSED`, which ran in no space. For any other command, and for a command
+/// that has only `spaces`, removes the key.
 ///
 /// In a hosted mode every caller but the operator gets section 5.4's one answer for an undeclared
 /// space instead of `SPACE_NOT_FOUND` (phase 5 section 5.4), the answer the access check gives a
@@ -256,7 +257,13 @@ pub(crate) fn space_check(
                             .error
                             .as_ref()
                             .is_some_and(|error| error.code == crate::access::SPACE_NOT_READABLE);
-                        if one_answer && refused {
+                        // A lane writer's mutation refused for its spaces (#3296) ran in none, and
+                        // the resolved space may be a default the caller did not name.
+                        let lane_refused = result
+                            .error
+                            .as_ref()
+                            .is_some_and(|error| error.code == LANE_SPACES_REFUSED);
+                        if (one_answer && refused) || lane_refused {
                             // Section 5.4's one answer carries nothing of the space: an
                             // undeclared one never resolved, so a declared one must not say so.
                             remove(&mut result, SPACE_KEY);
@@ -363,7 +370,9 @@ pub(crate) struct LocalArm {
 
 /// The plugin gate (specification section 8.1), between the space check and approvals. For a
 /// plugin command it resolves the space or spaces (the default space for a command with no
-/// space input) and, before the handler runs, refuses one the instance is not enabled for with
+/// space input) and, before the handler runs, refuses a lane writer's mutation whose spaces are
+/// not its event's one space with `LANE_SPACES_REFUSED` (#3296), one the instance is not enabled
+/// for with
 /// `PLUGIN_NOT_ENABLED` (naming to a hosted caller only the instance's spaces it reads), one the
 /// caller may not read with `SPACE_NOT_READABLE`, and a
 /// `confirm = "require-human"` command that no person confirmed at the terminal with
@@ -399,6 +408,21 @@ pub(crate) fn plugin_gate(
                     Ok(spaces) => spaces,
                     Err(error) => return failure(error),
                 };
+                // The space the event is projected into: the `space` the input named, else the
+                // default space (a call with only `spaces` included).
+                let event_space = match (input.get("space"), spaces.as_slice()) {
+                    (Some(named), [space]) if !named.is_null() => space.clone(),
+                    _ => gate.default_space.clone(),
+                };
+                // A lane writer's mutation runs in its event's space alone (#3296): its records
+                // can then be written only there, so the readers its event is bounded by are that
+                // space's, and no record of a space its event's readers may not read is behind it.
+                if entry.lane_writer
+                    && entry.mutation
+                    && spaces.iter().any(|space| *space != event_space)
+                {
+                    return failure(lane_space_refused(&name, entry.space_command));
+                }
                 let config = gate.workspace.config();
                 let caller = Caller::of(config, &context);
                 // For every hosted caller but the operator, and any caller a token narrows, the
@@ -429,6 +453,8 @@ pub(crate) fn plugin_gate(
                     }
                 }
                 let trace = context.trace_id.clone().unwrap_or_default();
+                // Whose call it is, for the event of a lane writer that touched no record.
+                let writer = crate::access::effective_principal_of(&context);
                 // The mark of a call the local arm admitted, held for its handler while it runs.
                 let mut held_mark = None;
                 // Before a command that reads drafts, what another call or process erased is swept
@@ -456,16 +482,30 @@ pub(crate) fn plugin_gate(
                         Ok(held) => held_mark = held,
                     }
                 }
+                // What this dispatch's services note for its event (#3296), under its dispatch id,
+                // which AFD draws afresh for every dispatch and no caller chooses: held while the
+                // handler runs and released however the call ends.
+                let slot = context
+                    .dispatch_id()
+                    .map(|call| gate.ledger.hold_invocation(call.to_owned()));
                 let mut result = next(context).await;
                 // Whatever the handler did not take goes with the call.
                 drop(held_mark);
                 let record = gate.ledger.take(&trace);
+                let invocation = slot
+                    .map(crate::plugins::InvocationSlot::take)
+                    .unwrap_or_default();
                 // After a forget or an erase, every instance that sweeps does so now; one that
                 // fails is swept again before its next call.
                 if record.erased {
                     drain(&gate.erasure, None, &spaces).await;
                 }
-                sanitize(&mut result, &entry, &spaces, record);
+                let lane = LaneCall {
+                    invocation: &invocation,
+                    event_space: &event_space,
+                    writer: writer.as_deref(),
+                };
+                sanitize(&mut result, &entry, &spaces, record, &lane);
                 if caller.seals_positions() {
                     present_sealed(&mut result, &gate, &caller).await;
                 }
@@ -637,6 +677,7 @@ fn sanitize(
     entry: &GateEntry,
     spaces: &[String],
     record: crate::plugins::CallRecord,
+    lane: &LaneCall<'_>,
 ) {
     let mounted = entry.kind == PluginKind::Mounted;
     let success = result.success;
@@ -746,6 +787,9 @@ fn sanitize(
             .extra
             .insert(NO_CHANGE_KEY.to_owned(), Value::Bool(true));
     }
+    if success && !mounted && entry.lane_writer {
+        lane_event_access(metadata, entry, lane);
+    }
     if (entry.memory_writer || entry.lane_writer)
         && let Some(Value::Object(provenance)) = metadata.extra.get_mut(PROVENANCE_KEY)
     {
@@ -765,6 +809,98 @@ fn sanitize(
         metadata
             .extra
             .insert(TRUST_KEY.to_owned(), Value::String("external".to_owned()));
+    }
+}
+
+/// The code of a lane writer's mutation refused for its spaces (#3296).
+pub(crate) const LANE_SPACES_REFUSED: &str = "LANE_SPACES_REFUSED";
+
+/// The refusal of a lane writer's mutation whose spaces are not its event's one space (#3296).
+/// It names no space: the one the event would be in may be a default the caller did not name.
+fn lane_space_refused(command: &str, has_space: bool) -> CommandError {
+    let suggestion = if has_space {
+        "Name one space with `space`, and call it once for each space."
+    } else {
+        "This command runs in the default space only: leave `spaces` out."
+    };
+    CommandError::new(
+        LANE_SPACES_REFUSED,
+        format!("`{command}` writes declared records, so it runs in one space only"),
+    )
+    .with_suggestion(suggestion)
+    .with_retryable(false)
+}
+
+/// What decides the access of a lane writer's event (#3296).
+struct LaneCall<'a> {
+    /// What the call's services noted under its dispatch id.
+    invocation: &'a crate::plugins::Invocation,
+    /// The space the event is projected into.
+    event_space: &'a str,
+    /// The call's effective principal.
+    writer: Option<&'a str>,
+}
+
+/// The access set of a lane writer's event (#3296), which the host owns as it owns the records'
+/// (D169). For a call that put or decided a declared record: who, reading the event's space, may
+/// read every such record ([`Invocation::access`](crate::plugins::Invocation::access): the
+/// [`meet`](crate::plugins::meet) of their stored sets), met with the plugin's own `access` when it
+/// supplied one, so a plugin can narrow its
+/// event's readers and never widen them; with no token left, the writer's principal, who reads
+/// every record it wrote. A mutation that wrote nothing is its writer's too. One that wrote only
+/// what is not a declared record keeps the plugin's access, as before; so does a read, which makes
+/// no event. A call that wrote a record of another space than its event's makes no event at all:
+/// the gate refuses such a call before its handler, so this is a second line that admits no one.
+fn lane_event_access(metadata: &mut ResultMetadata, entry: &GateEntry, lane: &LaneCall<'_>) {
+    if lane.invocation.elsewhere(lane.event_space) {
+        metadata
+            .extra
+            .insert(NO_CHANGE_KEY.to_owned(), Value::Bool(true));
+        return;
+    }
+    let supplied: Option<Vec<String>> = metadata
+        .extra
+        .get(PROVENANCE_KEY)
+        .and_then(|provenance| provenance.get("access"))
+        .and_then(Value::as_array)
+        .map(|tokens| {
+            tokens
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|tokens| !tokens.is_empty());
+    let mut access = match lane.invocation.access(lane.event_space) {
+        Some(records) => match &supplied {
+            Some(supplied) => crate::plugins::meet(&records, supplied),
+            None => records,
+        },
+        None if entry.mutation && !lane.invocation.wrote => Vec::new(),
+        None => return,
+    };
+    if access.is_empty() {
+        // A declared record needs a principal to be put or decided, so only a mutation that
+        // wrote nothing can lack one here; it keeps the plugin's access, as every call did.
+        let Some(writer) = lane.writer else {
+            debug_assert!(
+                lane.invocation.records.is_empty(),
+                "a record put with no principal"
+            );
+            return;
+        };
+        access = vec![format!("principal:{writer}")];
+    }
+    let access = Value::from(access);
+    match metadata.extra.get_mut(PROVENANCE_KEY) {
+        Some(Value::Object(provenance)) => {
+            provenance.insert("access".to_owned(), access);
+        }
+        _ => {
+            metadata
+                .extra
+                .insert(PROVENANCE_KEY.to_owned(), json!({ "access": access }));
+        }
     }
 }
 

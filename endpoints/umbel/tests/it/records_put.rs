@@ -152,6 +152,190 @@ async fn default_access_space_shares_new_records_and_a_later_put_changes_no_read
     assert_eq!(read(&private, agent("bo"), "note", "n2").await, Value::Null);
 }
 
+/// The access set of the last event in the garden.
+fn last_event_access(dir: &Path) -> Value {
+    events(dir, "garden").last().expect("an event")["provenance"]["access"].clone()
+}
+
+// #3296: a lane writer's event is read by no one its record shuts out, whatever the plugin says
+// (the notes plugin's provenance always names `space`), and never by more than the space.
+#[tokio::test]
+async fn a_declared_puts_event_is_read_only_by_its_records_readers() {
+    // Private by default: the event is its writer's, as the record is.
+    let (dir, private) = make(&config("", ""));
+    assert!(
+        put(&private, agent("ada"), note("n1", STATEMENT))
+            .await
+            .success
+    );
+    assert_eq!(
+        last_event_access(dir.path()),
+        json!(["principal:agent:ada"])
+    );
+    // A refused put makes no event.
+    let before = events(dir.path(), "garden").len();
+    assert!(
+        !put(&private, agent("bo"), note("n1", STATEMENT))
+            .await
+            .success
+    );
+    assert_eq!(events(dir.path(), "garden").len(), before);
+    drop(private);
+
+    // `default_access = "space"`: the space reads the record, and so its event, as before.
+    let dir = support::workspace(&config("default_access = \"space\"", ""));
+    let shared = host(dir.path());
+    assert!(
+        put(&shared, agent("ada"), note("n1", STATEMENT))
+            .await
+            .success
+    );
+    assert_eq!(last_event_access(dir.path()), json!(["space"]));
+    drop(shared);
+    // Made private later: a put of the kept record keeps the space's event, and a new record's
+    // event is its writer's.
+    std::fs::write(dir.path().join("umbel.toml"), config("", "")).unwrap();
+    let private = host(dir.path());
+    let again =
+        json!({ "kind": "note", "id": "n1", "body": { "statement": STATEMENT, "bed": "east" } });
+    assert!(put(&private, agent("ada"), again).await.success);
+    assert_eq!(last_event_access(dir.path()), json!(["space"]));
+    assert!(
+        put(&private, agent("ada"), note("n2", "Roses want sun."))
+            .await
+            .success
+    );
+    assert_eq!(
+        last_event_access(dir.path()),
+        json!(["principal:agent:ada"])
+    );
+}
+
+// #3296: the plugin's own `access` narrows a lane writer's event and never widens it; a mutation
+// that wrote nothing is its writer's; one that wrote only an undeclared record keeps the
+// plugin's access, as before.
+#[tokio::test]
+async fn a_lane_writers_event_is_narrowed_by_the_plugin_and_never_widened() {
+    let dir = support::workspace(&config("default_access = \"space\"", ""));
+    let shared = host(dir.path());
+    let with_event = |id: &str, access: Value| {
+        let mut args = note(id, STATEMENT);
+        args["eventAccess"] = access;
+        args
+    };
+    // A space-readable record: the plugin's group bounds its event.
+    let narrowed = put(
+        &shared,
+        agent("ada"),
+        with_event("n1", json!(["group:growers"])),
+    )
+    .await;
+    assert!(narrowed.success, "{narrowed:?}");
+    assert_eq!(last_event_access(dir.path()), json!(["group:growers"]));
+    drop(shared);
+    std::fs::write(dir.path().join("umbel.toml"), config("", "")).unwrap();
+    let private = host(dir.path());
+    // A private record: a group the record does not name leaves the writer alone.
+    let alone = put(
+        &private,
+        agent("ada"),
+        with_event("n2", json!(["group:growers"])),
+    )
+    .await;
+    assert!(alone.success, "{alone:?}");
+    assert_eq!(
+        last_event_access(dir.path()),
+        json!(["principal:agent:ada"])
+    );
+    // A mutation that wrote nothing: its writer's, though the plugin says `space`.
+    let before = events(dir.path(), "garden").len();
+    let nothing = run(&private, agent("ada"), "notes-write", "nothing", json!({})).await;
+    assert!(nothing.success, "{nothing:?}");
+    assert_eq!(
+        events(dir.path(), "garden").len(),
+        before + 1,
+        "it made an event"
+    );
+    assert_eq!(
+        last_event_access(dir.path()),
+        json!(["principal:agent:ada"])
+    );
+    // An undeclared record's write: the plugin's access, as it always was.
+    let log =
+        json!({ "kind": "log", "id": "l1", "access": ["space"], "body": { "line": "Watered." } });
+    assert!(put(&private, agent("ada"), log).await.success);
+    assert_eq!(last_event_access(dir.path()), json!(["space"]));
+}
+
+// #3296: a lane writer's mutation runs in its event's space alone, so no record of another space
+// is behind an event the readers of this one read. A `spaces` call is projected into the default
+// space (the garden): naming the orchard is refused before the handler, naming the garden runs.
+#[tokio::test]
+async fn a_lane_writers_mutation_runs_in_its_events_space_alone() {
+    let (dir, host) = make(&config("default_access = \"space\"", ""));
+    let spread =
+        |spaces: Value| json!({ "spaces": spaces, "op": "put", "args": note("n1", STATEMENT) });
+    let refused = call(
+        &host,
+        agent("ada"),
+        "notes-spread",
+        spread(json!(["orchard"])),
+    )
+    .await;
+    assert_eq!(code(&refused), "LANE_SPACES_REFUSED");
+    assert!(
+        !serde_json::to_string(&refused).unwrap().contains("garden"),
+        "the refusal names no space: {refused:?}"
+    );
+    assert!(
+        message(&refused).contains("one space"),
+        "{}",
+        message(&refused)
+    );
+    assert!(events(dir.path(), "orchard").is_empty());
+    assert!(events(dir.path(), "garden").is_empty());
+    let mixed = call(
+        &host,
+        agent("ada"),
+        "notes-spread",
+        spread(json!(["garden", "orchard"])),
+    )
+    .await;
+    assert_eq!(code(&mixed), "LANE_SPACES_REFUSED");
+    assert!(events(dir.path(), "orchard").is_empty());
+    assert!(events(dir.path(), "garden").is_empty());
+    assert_eq!(
+        read(&host, agent("ada"), "note", "n1").await,
+        Value::Null,
+        "nothing written"
+    );
+    // A command that takes `space` or `spaces`, given only `spaces`: its event would be in the
+    // default space, which the refusal does not name (the space check resolves it all the same).
+    let both = call(
+        &host,
+        agent("ada"),
+        "notes-both",
+        json!({ "spaces": ["orchard"], "op": "put", "args": note("n1", STATEMENT) }),
+    )
+    .await;
+    assert_eq!(code(&both), "LANE_SPACES_REFUSED");
+    let said = serde_json::to_string(&both).unwrap();
+    assert!(
+        !said.contains("garden") && !said.contains("orchard"),
+        "the refusal names no space: {both:?}"
+    );
+    assert!(message(&both).contains("one space"));
+    let ran = call(
+        &host,
+        agent("ada"),
+        "notes-spread",
+        spread(json!(["garden"])),
+    )
+    .await;
+    assert!(ran.success, "{ran:?}");
+    assert_eq!(last_event_access(dir.path()), json!(["space"]));
+}
+
 #[tokio::test]
 async fn a_standing_kind_gets_the_hosts_authority_and_version_whatever_the_plugin_sends() {
     let (dir, host) = make(&config("default_access = \"space\"", ""));

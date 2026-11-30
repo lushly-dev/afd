@@ -2364,6 +2364,7 @@ pub struct LaneWrite {
 pub struct DeclaredPut {
     pub meta: RecordMeta,
     pub embed: Option<[u8; 32]>,                  // the match digest to embed for, when `model` has no vector
+    pub access: Vec<String>,                      // the stored access set, kept for a record that exists ([#3296](https://github.com/lushly-dev/afd/issues/3296))
 }
 
 pub struct OwnCollection { pub id: String, pub speaker: Option<String> }
@@ -2461,7 +2462,7 @@ pub struct MatchPage {
 
 pub enum Decision { Affirm, Withdraw }
 /// What a decision and a mark did (step B3, A24): the host notes for its call only a revision that was taken.
-pub struct Decided { pub label: StandingLabel, pub rev: Option<Rev> }
+pub struct Decided { pub label: StandingLabel, pub rev: Option<Rev>, pub access: Vec<String> } // `access`: the record's ([#3296](https://github.com/lushly-dev/afd/issues/3296))
 pub struct Marked { pub rev: Rev, pub wrote: bool }
 pub struct RecordDecision {
     pub decision: Decision,
@@ -2764,6 +2765,7 @@ The built-ins answer `CommandError`s, with a suggestion as AFD requires:
 | A person's mark is replayed onto other content | A mark names the content hash the person was shown and stops matching when the document changes (6.2) |
 | A reader learns of records it may not read | The reader clause is in every statement; statistics, totals, candidates and the missing-vector check count only the reader's records (5.3, 8.2, 9.4). The suite's differential cases hold it (15.1) |
 | A reader learns of a document it may not read, through a label | When the reader may not read the cited document, the label's source is `basis` alone: no id, hash, date, speaker, unit or rule (6.5). **One bit remains, and is accepted**: whether a record the reader can read is attested by a document it cannot. That bit moves when the unseen document is changed, deleted, marked or unmarked, and moves the record in and out of 6.6's filter and its totals. It says that some own document backs this wording now, and nothing of which. The alternative, reading such a record as unverified for that reader, would make standing differ by reader |
+| A record's event reaches a reader the record shuts out | Prevented since [#3296](https://github.com/lushly-dev/afd/issues/3296): the store answers each put's and decision's stored access set, and the plugin gate gives a lane writer's event no reader outside every record the call put or decided (phase 5 specification, [Amendments from step 12](../../phases/5-auth-hosted/spec.md#amendments-from-step-12), item 11). Before, the event took the plugin's provenance, and ideas supplies none, so it fell back to `space` |
 | Record text reaches the journal or the event log | The host's services write no text to the journal, to an event or into an error. Text-derived envelope fields are removed from the event of a lane writer, as for a memory writer (`middleware.rs:590`, with `GateEntry.lane_writer`). **A command's own input and result are journaled as its manifest declares** (D72): under `digest` no text, under `plain` as they are. The host makes a plugin that declares a kind state a mode on every command (section 2); choosing `digest` for each command that carries record text is the plugin's, and its specification must hold it to that |
 | Stored text carries instructions | Scanned at put and flagged on every read (4.2, step 5). A net, not a guarantee (D75) |
 | Record text leaves the machine | Only through the `http` provider, which the deployer configures by name and the doctor warns about every run (9.2). A put's text is sent only after the record was written, and a match's only after its query passed its checks (4.2, 9.4), so a refused call sends nothing |

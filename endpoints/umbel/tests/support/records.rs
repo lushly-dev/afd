@@ -16,6 +16,10 @@ use umbel_store::conformance::samples;
 use super::plugins::leak;
 
 const INPUT: &str = "{ type = \"object\", properties = { space = { type = \"string\" }, op = { type = \"string\" }, args = { type = \"object\" } }, required = [\"op\"], additionalProperties = false }";
+/// `notes-both`'s input: `space` or `spaces`.
+const BOTH_INPUT: &str = "{ type = \"object\", properties = { space = { type = \"string\" }, spaces = { type = \"array\", items = { type = \"string\" } }, op = { type = \"string\" }, args = { type = \"object\" } }, required = [\"op\"], additionalProperties = false }";
+/// `notes-spread`'s input: `spaces` in place of `space`.
+const SPREAD_INPUT: &str = "{ type = \"object\", properties = { spaces = { type = \"array\", items = { type = \"string\" } }, op = { type = \"string\" }, args = { type = \"object\" } }, required = [\"op\"], additionalProperties = false }";
 
 /// The plugin's manifest: `note` with standing, a statement matched and two keys; `bed` without
 /// standing, two text pointers and one key; and `log`, a kind it writes and does not declare.
@@ -65,6 +69,20 @@ description = "Write a record, journaled as it is."
 effects = ["store-write"]
 input_schema = {INPUT}
 journal = {{ mode = "plain" }}
+
+[[commands]]
+name = "notes-spread"
+description = "Write a record in the first of several spaces."
+effects = ["store-write"]
+input_schema = {SPREAD_INPUT}
+journal = {{ mode = "digest", keep = ["spaces", "op"] }}
+
+[[commands]]
+name = "notes-both"
+description = "Write a record in one space, named by `space` or `spaces`."
+effects = ["store-write"]
+input_schema = {BOTH_INPUT}
+journal = {{ mode = "digest", keep = ["space", "spaces", "op"] }}
 
 [[commands]]
 name = "notes-read"
@@ -298,6 +316,8 @@ fn write(cx: &Cx, space: &str, op: &str, args: &Value) -> Result<Value, HostErro
             )
             .map(|meta| json!({ "rev": meta.rev, "contentHash": meta.content_hash }))
         }
+        // A successful call that writes nothing.
+        "nothing" => Ok(json!({})),
         _ => Err(HostError::Invalid(format!("unknown op {op}"))),
     }
 }
@@ -344,7 +364,9 @@ impl Plugin for Notes {
             .or_else(|| cx.call().spaces.first().cloned())
             .unwrap_or_default();
         let result = match name {
-            "notes-write" | "notes-plain" => write(cx, &space, op, &args),
+            "notes-write" | "notes-plain" | "notes-spread" | "notes-both" => {
+                write(cx, &space, op, &args)
+            }
             "notes-read" => read(cx, &space, op, &args),
             "notes-eval" => cx
                 .as_reader(text(&args, "principal"))
@@ -363,14 +385,15 @@ impl Plugin for Notes {
             other => return failure("NOT_FOUND", other, "Call a notes command."),
         };
         match result {
-            // What a command says about its event: text-derived fields a lane writer's event
+            // What a command says about its event (its access `space` unless the input's
+            // `eventAccess` says otherwise): text-derived fields a lane writer's event
             // must not keep.
             Ok(data) if name != "notes-read" && name != "notes-eval" => {
                 success(json!({ "result": data })).with_metadata(
                     "dev.umbel/provenance",
                     json!({
                         "origin": "user-stated",
-                        "access": ["space"],
+                        "access": args.get("eventAccess").cloned().unwrap_or(json!(["space"])),
                         "sensitivity": "internal",
                         "sources": [{ "uri": "note:canary-source", "title": "canary-title" }],
                         "constraints": ["canary-constraint"],

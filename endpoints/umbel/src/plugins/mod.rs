@@ -55,7 +55,7 @@ pub use files::{AssetFiles, DirFiles, PluginFiles};
 #[cfg(feature = "auth")]
 pub(crate) use grants::TASK_SPACE_UNREADABLE;
 pub use grants::{CallServices, MAX_LOG_BYTES, MAX_PACK_READ_BYTES, Services};
-pub(crate) use ledger::{Assigned, CallRecord, Ledger};
+pub(crate) use ledger::{Assigned, CallRecord, Invocation, InvocationSlot, Ledger, meet};
 #[cfg(feature = "testkit")]
 pub(crate) use loader::embedded_id;
 pub(crate) use loader::{
