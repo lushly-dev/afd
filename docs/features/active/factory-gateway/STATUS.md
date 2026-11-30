@@ -872,6 +872,22 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
     refs' commits reachable for a while. A drain set to a machine's host name before it
     probed writes that name to `FACTORY_LANE_HOST` when it completes; that machine's next
     probe moves it to the alias.
+- 2026-11-29: Lushly's copy of the process check now syncs only from a real AFD checkout
+  ([lushly#3158](https://github.com/lushly-dev/lushly/pull/3158), merged as `4c6827c`).
+  `scripts/process-sync.mjs --from` used to accept any `origin` ending in `lushly-dev/afd`.
+  It now parses the URL the way git does and requires the host `github.com` and the repository
+  `lushly-dev/afd`. That refuses other hosts, look-alike hosts, `http:` and `file:` URLs, extra
+  path segments, queries and fragments. Its error drops the user and token from the URL.
+  Two reviewers (`lushly-reviewer` and `lushly-security-auditor`, Opus 5.5 high) found no
+  blockers on the second pass.
+- 2026-11-29: Lushly's lane heartbeat went stale twice in a day. The lane died minutes after
+  an agent session started it, at 19:33 Pacific on 2026-11-28 and at 10:17 Pacific on
+  2026-11-29, and recorded no event either time. Only `gateway-status`'s `stale: true` for
+  `lushly-dev/lushly` showed it. A lane the owner started from a terminal, at 11:23 Pacific,
+  kept running. The suspected cause, the agent harness ending the lane, is filed as
+  [lushly#3164](https://github.com/lushly-dev/lushly/issues/3164). The same day, a dead final's
+  exclusive hold ejected lushly#3158 from the merge queue once: filed as
+  [lushly#3173](https://github.com/lushly-dev/lushly/issues/3173).
 
 ## Follow-ups not yet issues
 
