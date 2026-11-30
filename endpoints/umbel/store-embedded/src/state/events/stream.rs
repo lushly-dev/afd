@@ -22,10 +22,12 @@ use super::index::{
     record_bytes,
 };
 use super::journal::sync_dir;
+use super::vis::{VisWriter, vis_path};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use umbel_store::state::{
     EventTail as Tail, EventView, LineError, Projection, ReadableCount, ReadableRange, ReadableScan,
 };
@@ -130,11 +132,23 @@ pub(crate) struct StreamWriter {
     len: u64,
     /// `None` when the index could not be opened or written; the next open repairs it.
     index: Option<IndexWriter>,
+    /// `None` when the visibility index is disabled or failed; the next open repairs it.
+    vis: Option<VisWriter>,
 }
 
 impl StreamWriter {
     /// Open (creating when missing) the stream at `path`, cutting off a torn last line.
+    #[cfg(test)]
     pub(crate) fn open(path: &Path) -> Result<Self, EventsError> {
+        Self::open_with(path, None)
+    }
+
+    /// Open (creating when missing) the stream at `path`, cutting off a torn last line and
+    /// bringing both `events.idx` and (when `projection` is given) `events.vis.sqlite3` up to date.
+    pub(crate) fn open_with(
+        path: &Path,
+        projection: Option<&dyn Projection>,
+    ) -> Result<Self, EventsError> {
         let io = |error: std::io::Error| EventsError::io(path, error);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(io)?;
@@ -159,6 +173,16 @@ impl StreamWriter {
                 );
             })
             .ok();
+        let vis = projection.and_then(|proj| {
+            VisWriter::open(path, &mut file, scan.complete_len, tail.seq, proj)
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        "{}: the event visibility index cannot be kept ({error}); reads fall back to the stream until the next append repairs it",
+                        vis_path(path).display()
+                    );
+                })
+                .ok()
+        });
         file.seek(SeekFrom::End(0)).map_err(io)?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -166,6 +190,7 @@ impl StreamWriter {
             tail,
             len: scan.complete_len,
             index,
+            vis,
         })
     }
 
@@ -186,13 +211,39 @@ impl StreamWriter {
         Ok(())
     }
 
+    /// Commit any buffered visibility-index entries for lines appended through this writer.
+    /// Failures are logged and never fail the append (matching `events.idx`, D209).
+    pub(crate) fn flush_vis(&mut self) {
+        if let Some(vis) = &mut self.vis
+            && let Err(error) = vis.flush()
+        {
+            tracing::warn!(
+                "{}: the event visibility index cannot be kept ({error}); reads fall back to the stream until the next append repairs it",
+                vis_path(&self.path).display()
+            );
+            self.vis = None;
+        }
+    }
+
     /// Append event `seq` (which must be `tail().seq + 1`), projecting journal entry
     /// `journal_seq`, as `line`.
+    #[cfg(test)]
     pub(crate) fn append(
         &mut self,
         seq: u64,
         journal_seq: u64,
         line: &str,
+    ) -> Result<(), EventsError> {
+        self.append_with(seq, journal_seq, line, None)
+    }
+
+    /// Append event `seq`, recording its `access` tokens in the derived visibility index when open.
+    pub(crate) fn append_with(
+        &mut self,
+        seq: u64,
+        journal_seq: u64,
+        line: &str,
+        access: Option<&[String]>,
     ) -> Result<(), EventsError> {
         if line.contains('\n') {
             return Err(EventsError::damaged(
@@ -223,6 +274,15 @@ impl StreamWriter {
                 }
             }
         }
+        if let Some(vis) = &mut self.vis
+            && let Err(error) = vis.push(seq, offset, self.len, access)
+        {
+            tracing::warn!(
+                "{}: the event visibility index cannot be kept ({error}); reads fall back to the stream until the next append repairs it",
+                vis_path(&self.path).display()
+            );
+            self.vis = None;
+        }
         Ok(())
     }
 }
@@ -238,6 +298,7 @@ struct Stream<'a> {
     /// The number of the last line read: its event's `seq` in a well-formed stream.
     number: u64,
     line: Vec<u8>,
+    lines_read: Option<&'a AtomicU64>,
 }
 
 /// Why an indexed read stopped: an index record it relied on did not name its line (read the
@@ -256,7 +317,11 @@ impl From<EventsError> for Miss {
 impl<'a> Stream<'a> {
     /// The stream at `path`, or `None` when it does not exist. The index is opened after it, so
     /// each record is checked against this file.
-    fn open(projection: &'a dyn Projection, path: &'a Path) -> Result<Option<Self>, EventsError> {
+    fn open(
+        projection: &'a dyn Projection,
+        path: &'a Path,
+        lines_read: Option<&'a AtomicU64>,
+    ) -> Result<Option<Self>, EventsError> {
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -275,6 +340,7 @@ impl<'a> Stream<'a> {
             index,
             number: 0,
             line: Vec::new(),
+            lines_read,
         }))
     }
 
@@ -348,6 +414,9 @@ impl<'a> Stream<'a> {
                 continue;
             }
             self.number += 1;
+            if let Some(counter) = self.lines_read {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             return Ok(Some((self.number, &self.line)));
         }
     }
@@ -363,7 +432,7 @@ pub(crate) fn read_after(
     limit: usize,
     head: u64,
 ) -> Result<Vec<Box<dyn EventView>>, EventsError> {
-    let Some(mut stream) = Stream::open(projection, path)? else {
+    let Some(mut stream) = Stream::open(projection, path, None)? else {
         return Ok(Vec::new());
     };
     match stream.seek_block(after.saturating_add(1)) {
@@ -392,11 +461,22 @@ pub(crate) fn read_after(
 /// time until one it admits: the cost is the events read and the distance back to the reader's
 /// nearest readable event, not the stream's length. Without a usable index, every event up to
 /// `head` is read.
+#[cfg(test)]
 pub(crate) fn scan_readable(
     projection: &dyn Projection,
     path: &Path,
     range: ReadableRange,
     admits: Admits<'_>,
+) -> Result<ReadableScan, EventsError> {
+    scan_readable_counted(projection, path, range, admits, None)
+}
+
+pub(crate) fn scan_readable_counted(
+    projection: &dyn Projection,
+    path: &Path,
+    range: ReadableRange,
+    admits: Admits<'_>,
+    lines_read: Option<&AtomicU64>,
 ) -> Result<ReadableScan, EventsError> {
     let ReadableRange {
         start,
@@ -404,7 +484,7 @@ pub(crate) fn scan_readable(
         limit,
         head,
     } = range;
-    let Some(mut stream) = Stream::open(projection, path)? else {
+    let Some(mut stream) = Stream::open(projection, path, lines_read)? else {
         return Ok(ReadableScan::default());
     };
     if stream.covers(head) {
@@ -420,13 +500,24 @@ pub(crate) fn scan_readable(
 /// The `seq` of the last event of the stream at `path` at or before `upto` that the reader `admits`
 /// names can read (0 when there is none): `event-ack`'s previous position. With the index it is
 /// read back one block at a time from `upto`; without a usable one, every event up to `upto`.
+#[cfg(test)]
 pub(crate) fn last_readable_at(
     projection: &dyn Projection,
     path: &Path,
     upto: u64,
     admits: Admits<'_>,
 ) -> Result<u64, EventsError> {
-    let Some(mut stream) = Stream::open(projection, path)? else {
+    last_readable_at_counted(projection, path, upto, admits, None)
+}
+
+pub(crate) fn last_readable_at_counted(
+    projection: &dyn Projection,
+    path: &Path,
+    upto: u64,
+    admits: Admits<'_>,
+    lines_read: Option<&AtomicU64>,
+) -> Result<u64, EventsError> {
+    let Some(mut stream) = Stream::open(projection, path, lines_read)? else {
         return Ok(0);
     };
     if stream.covers(upto) {
@@ -440,15 +531,25 @@ pub(crate) fn last_readable_at(
 }
 
 /// How many events of the stream at `path` the reader `admits` names can read, up to event
-/// `head`, and the last of them. Every event up to `head` is read: a count for each reader needs a
-/// cache for each reader, which D209 leaves out.
+/// `head`, and the last of them. Fallback when `events.vis.sqlite3` is absent or behind.
+#[cfg(test)]
 pub(crate) fn count_readable(
     projection: &dyn Projection,
     path: &Path,
     head: u64,
     admits: Admits<'_>,
 ) -> Result<ReadableCount, EventsError> {
-    let Some(mut stream) = Stream::open(projection, path)? else {
+    count_readable_counted(projection, path, head, admits, None)
+}
+
+pub(crate) fn count_readable_counted(
+    projection: &dyn Projection,
+    path: &Path,
+    head: u64,
+    admits: Admits<'_>,
+    lines_read: Option<&AtomicU64>,
+) -> Result<ReadableCount, EventsError> {
+    let Some(mut stream) = Stream::open(projection, path, lines_read)? else {
         return Ok(ReadableCount::default());
     };
     let (scan, count) = scan_linear(&mut stream, 0, 0, 0, head, admits)?;

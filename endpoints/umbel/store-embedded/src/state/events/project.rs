@@ -23,6 +23,7 @@ use super::journal::{
     stream_entries_after, sync_dir,
 };
 use super::stream::{self, StreamWriter};
+use super::vis::{VisBuilder, remove_vis};
 use super::{FileEventLog, JournalSync, LogError as EventsError, temporary_suffix};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -73,7 +74,7 @@ impl FileEventLog {
     pub(crate) fn catch_up_space(&self, space: &str) -> Result<CaughtUp, EventsError> {
         let _space_lock = self.space_lock(space)?;
         let events_path = self.paths().events_file(space);
-        let mut writer = StreamWriter::open(&events_path)?;
+        let mut writer = StreamWriter::open_with(&events_path, Some(self.projection()))?;
         let after = writer.tail().journal_seq;
         let mut projected = 0u64;
         let stats = stream_entries_after(
@@ -89,7 +90,9 @@ impl FileEventLog {
                 }
                 let seq = writer.tail().seq + 1;
                 let line = event_line(&events_path, entry.as_ref(), space, seq)?;
-                writer.append(seq, entry.seq(), &line)?;
+                let event =
+                    stream::parse_line(self.projection(), &events_path, seq, line.as_bytes())?;
+                writer.append_with(seq, entry.seq(), &line, event.access())?;
                 projected += 1;
                 Ok(())
             },
@@ -101,6 +104,7 @@ impl FileEventLog {
         if self.options().sync != JournalSync::None && (projected > 0 || has_pending) {
             writer.sync_data()?;
         }
+        writer.flush_vis();
         if seen_through > 0 {
             clear_pending_through(self.paths(), space, seen_through)
                 .map_err(|error| EventsError::io(&self.paths().pending_dir(space), error))?;
@@ -183,12 +187,16 @@ impl FileEventLog {
             seq: u64,
             last_journal_seq: u64,
             index: Option<IndexBuilder>,
+            vis: Option<VisBuilder>,
         }
 
         let cleanup = |targets: BTreeMap<String, Target>| {
             for (_, target) in targets {
                 drop(target.writer);
                 drop(target.index);
+                if let Some(vis) = target.vis {
+                    vis.abort();
+                }
                 let _ = fs::remove_file(&target.temp_path);
             }
         };
@@ -225,6 +233,14 @@ impl FileEventLog {
                         );
                     })
                     .ok();
+                let vis = VisBuilder::create(&final_path)
+                    .inspect_err(|error| {
+                        tracing::warn!(
+                            "{}: the event visibility index could not be opened ({error}); the next append builds it",
+                            final_path.display()
+                        );
+                    })
+                    .ok();
                 targets.insert(
                     space.clone(),
                     Target {
@@ -235,6 +251,7 @@ impl FileEventLog {
                         seq: 0,
                         last_journal_seq: 0,
                         index,
+                        vis,
                     },
                 );
             }
@@ -254,6 +271,7 @@ impl FileEventLog {
                         &mut target.seq,
                         &mut target.last_journal_seq,
                         target.index.as_mut(),
+                        target.vis.as_mut(),
                     ) {
                         cleanup(targets);
                         return Err(error);
@@ -286,17 +304,31 @@ impl FileEventLog {
                             format!("event {}'s line holds a newline", target.seq + 1),
                         ));
                     }
+                    let event = if target.vis.is_some() {
+                        Some(stream::parse_line(
+                            self.projection(),
+                            &target.final_path,
+                            target.seq + 1,
+                            line.as_bytes(),
+                        )?)
+                    } else {
+                        None
+                    };
                     target.seq += 1;
                     target.last_journal_seq = entry.seq();
                     if let Some(index) = target.index.as_mut() {
                         index.line(target.seq, target.offset);
                     }
+                    let line_offset = target.offset;
                     target
                         .writer
                         .write_all(line.as_bytes())
                         .and_then(|()| target.writer.write_all(b"\n"))
                         .map_err(|error| EventsError::io(&target.temp_path, error))?;
                     target.offset += line.len() as u64 + 1;
+                    if let (Some(vis), Some(event)) = (target.vis.as_mut(), event.as_deref()) {
+                        vis.line(target.seq, line_offset, target.offset, event.access());
+                    }
                     Ok(())
                 },
                 EventsError::io,
@@ -346,6 +378,7 @@ impl FileEventLog {
                 mut writer,
                 seq,
                 index,
+                vis,
                 ..
             } = target;
             let commit = (|| -> Result<(), EventsError> {
@@ -368,6 +401,9 @@ impl FileEventLog {
             })();
             if let Err(error) = commit {
                 drop(index);
+                if let Some(vis) = vis {
+                    vis.abort();
+                }
                 let _ = fs::remove_file(&temp_path);
                 return Err(error);
             }
@@ -384,6 +420,18 @@ impl FileEventLog {
                 None => {
                     let _ = remove_index(&final_path);
                 }
+            }
+            match vis {
+                Some(vis) => {
+                    if let Err(error) = vis.finish(&final_path) {
+                        remove_vis(&final_path);
+                        tracing::warn!(
+                            "{}: the event visibility index was not written ({error}); the next append builds it",
+                            final_path.display()
+                        );
+                    }
+                }
+                None => remove_vis(&final_path),
             }
             if stats.last_seq > 0 {
                 clear_pending_through(self.paths(), &space, stats.last_seq)
@@ -430,6 +478,7 @@ fn copy_preserved_prefix(
     seq: &mut u64,
     last_journal_seq: &mut u64,
     mut index: Option<&mut IndexBuilder>,
+    mut vis: Option<&mut VisBuilder>,
 ) -> Result<(), EventsError> {
     let file = match File::open(final_path) {
         Ok(file) => file,
@@ -486,14 +535,18 @@ fn copy_preserved_prefix(
         }
         *seq = event_seq;
         *last_journal_seq = event_journal_seq;
+        let line_offset = *offset;
         if let Some(builder) = index.as_deref_mut() {
-            builder.line(*seq, *offset);
+            builder.line(*seq, line_offset);
         }
         writer
             .write_all(trimmed)
             .and_then(|()| writer.write_all(b"\n"))
             .map_err(|error| EventsError::io(temp_path, error))?;
         *offset += trimmed.len() as u64 + 1;
+        if let Some(builder) = vis.as_deref_mut() {
+            builder.line(*seq, line_offset, *offset, event.access());
+        }
     }
     Ok(())
 }

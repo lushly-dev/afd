@@ -306,15 +306,42 @@ fn write(cx: &Cx, space: &str, op: &str, args: &Value) -> Result<Value, HostErro
                 "absent" => Expect::Absent,
                 _ => Expect::Any,
             };
-            cx.record_put(
-                space,
-                text(args, "kind"),
-                text(args, "id"),
-                args.get("body").cloned().unwrap_or(json!({})),
-                envelope(space, args),
-                expect,
-            )
-            .map(|meta| json!({ "rev": meta.rev, "contentHash": meta.content_hash }))
+            let targets: Vec<umbel_store::lane::RecordRef> = args
+                .get("inheritAccessFrom")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            Some(umbel_store::lane::RecordRef::new(
+                                item.get("kind")?.as_str()?,
+                                item.get("id")?.as_str()?,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let result = if targets.is_empty() {
+                cx.record_put(
+                    space,
+                    text(args, "kind"),
+                    text(args, "id"),
+                    args.get("body").cloned().unwrap_or(json!({})),
+                    envelope(space, args),
+                    expect,
+                )
+            } else {
+                cx.record_put_with(
+                    space,
+                    text(args, "kind"),
+                    text(args, "id"),
+                    args.get("body").cloned().unwrap_or(json!({})),
+                    envelope(space, args),
+                    expect,
+                    umbel_sdk::RecordPutOptions::default().with_inherit_access_from(targets),
+                )
+            };
+            result.map(|meta| json!({ "rev": meta.rev, "contentHash": meta.content_hash }))
         }
         // A successful call that writes nothing.
         "nothing" => Ok(json!({})),

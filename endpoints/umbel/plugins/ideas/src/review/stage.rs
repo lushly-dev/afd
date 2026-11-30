@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Level, Outcome, success};
 use umbel_store::Origin;
-use umbel_store::lane::{Standing, match_digest};
+use umbel_store::lane::{MAX_ACCESS_REFS, RecordRef, Standing, match_digest};
 
 use super::parts::{Ideas, is_group, listed, split};
 use super::{
@@ -28,8 +28,8 @@ use crate::capture::statement_ok;
 use crate::pack::Pack;
 use crate::pending::{count, key, pending};
 use crate::records::{
-    IDEA_PREFIX, Idea, PROPOSAL, PROPOSAL_PREFIX, REVIEW, REVIEW_PREFIX, WORDING, Wording, now,
-    put_absent, read, read_idea,
+    IDEA, IDEA_PREFIX, Idea, PROPOSAL, PROPOSAL_PREFIX, REVIEW, REVIEW_PREFIX, WORDING, Wording,
+    access_admits_all, now, put_absent_about, read, read_idea, wording_id,
 };
 use crate::{Call, fail, ids, input};
 
@@ -169,17 +169,105 @@ fn shape(index: usize, item: &Value, pack: &Pack) -> Result<Draft, Outcome> {
     Ok(draft)
 }
 
-/// The ideas the checks read, each once.
+/// The records a proposal draft is about (D169, #3417), excluding the review itself.
+fn draft_targets(draft: &Draft) -> Vec<RecordRef> {
+    let mut targets = Vec::new();
+    if let Some(idea) = &draft.idea {
+        targets.push(RecordRef::new(IDEA, idea));
+        if matches!(draft.decide.as_str(), "affirm" | "decline" | "reword")
+            && let Some(version) = draft.version
+        {
+            targets.push(RecordRef::new(WORDING, wording_id(idea, version)));
+        }
+    }
+    if let Some(keep) = &draft.keep {
+        targets.push(RecordRef::new(IDEA, keep));
+    }
+    if let Some(target) = &draft.target {
+        let kind = if ids::is_id(target, PROPOSAL_PREFIX) {
+            PROPOSAL
+        } else {
+            REVIEW
+        };
+        targets.push(RecordRef::new(kind, target));
+    }
+    targets
+}
+
+/// The ideas and targets the checks read, each once, with their stored access sets.
 #[derive(Default)]
-struct Cache(BTreeMap<String, Option<Idea>>);
+struct Cache {
+    ideas: BTreeMap<String, Option<Idea>>,
+    access: BTreeMap<RecordRef, Vec<String>>,
+}
 
 impl Cache {
     fn idea(&mut self, cx: &Cx, call: &Call, id: &str) -> Result<Option<Idea>, HostError> {
-        if !self.0.contains_key(id) {
-            let found = read_idea(cx, call, id)?.map(|stored| stored.idea);
-            self.0.insert(id.to_owned(), found);
+        if !self.ideas.contains_key(id) {
+            let found = read_idea(cx, call, id)?;
+            if let Some(stored) = &found {
+                self.access
+                    .insert(RecordRef::new(IDEA, id), stored.access.clone());
+            }
+            self.ideas
+                .insert(id.to_owned(), found.map(|stored| stored.idea));
         }
-        Ok(self.0[id].clone())
+        Ok(self.ideas[id].clone())
+    }
+
+    fn note_access(&mut self, target: RecordRef, access: Vec<String>) {
+        self.access.entry(target).or_insert(access);
+    }
+
+    /// Minimal exact representative targets for a newly opened review (D169, #3417): greedily
+    /// starts from the smallest non-`space` access set and keeps only targets whose meet strictly
+    /// shrinks the running access set (stopping if empty, which falls back to the writer's
+    /// principal). Fails closed rather than dropping targets if more than `MAX_ACCESS_REFS`
+    /// strictly narrowing targets are required.
+    fn review_targets(&self, drafts: &[Draft]) -> Result<Vec<RecordRef>, Outcome> {
+        let mut private: Vec<(Vec<String>, RecordRef)> = Vec::new();
+        let mut first_space: Option<RecordRef> = None;
+        let mut seen = BTreeSet::new();
+        for draft in drafts {
+            for target in draft_targets(draft) {
+                let Some(access) = self.access.get(&target) else {
+                    continue;
+                };
+                if !seen.insert(access.clone()) {
+                    continue;
+                }
+                if access.iter().any(|token| token == "space") {
+                    if first_space.is_none() {
+                        first_space = Some(target);
+                    }
+                } else {
+                    private.push((access.clone(), target));
+                }
+            }
+        }
+        private.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+        let mut iter = private.into_iter();
+        let Some((mut running, first)) = iter.next() else {
+            return Ok(first_space.into_iter().collect());
+        };
+        let mut chosen = vec![first];
+        for (access, target) in iter {
+            if running.is_empty() {
+                break;
+            }
+            let next = umbel_store::meet_access(&running, &access);
+            if next != running {
+                chosen.push(target);
+                running = next;
+            }
+        }
+        if chosen.len() > MAX_ACCESS_REFS {
+            return Err(fail::invalid(
+                "proposals",
+                "references more narrowing access sets than a single review can inherit",
+            ));
+        }
+        Ok(chosen)
     }
 }
 
@@ -206,49 +294,74 @@ fn check(
             if draft.version != Some(idea.held) {
                 return Err(bad("version", "is not the idea's held wording"));
             }
-            if draft.decide != "decline" {
-                let held = read(cx, call, WORDING, &idea.held_id())
-                    .map_err(host)?
-                    .ok_or_else(|| bad("idea", "must name a live idea you can read"))?;
-                if draft.decide == "affirm"
-                    && held
-                        .label
-                        .as_ref()
-                        .is_some_and(|label| label.standing == Standing::Affirmed)
-                {
-                    return Err(bad("version", "is affirmed already"));
-                }
-                if draft.decide == "reword" {
-                    let old = Wording::parse(&held.record.body)
-                        .and_then(|wording| match_digest(&wording.statement));
-                    if old.is_some() && old == draft.statement.as_deref().and_then(match_digest) {
-                        return Err(bad("statement", "says the same as the held wording"));
-                    }
+            let held = read(cx, call, WORDING, &idea.held_id())
+                .map_err(host)?
+                .ok_or_else(|| bad("idea", "must name a live idea you can read"))?;
+            cache.note_access(
+                RecordRef::new(WORDING, idea.held_id()),
+                held.record.envelope.access.clone(),
+            );
+            if draft.decide == "affirm"
+                && held
+                    .label
+                    .as_ref()
+                    .is_some_and(|label| label.standing == Standing::Affirmed)
+            {
+                return Err(bad("version", "is affirmed already"));
+            }
+            if draft.decide == "reword" {
+                let old = Wording::parse(&held.record.body)
+                    .and_then(|wording| match_digest(&wording.statement));
+                if old.is_some() && old == draft.statement.as_deref().and_then(match_digest) {
+                    return Err(bad("statement", "says the same as the held wording"));
                 }
             }
             Ok(draft.version)
         }
         "duplicate" => {
             let idea = live(cache, "idea", draft.idea.as_deref().unwrap_or_default())?;
-            live(cache, "keep", draft.keep.as_deref().unwrap_or_default())?;
+            let keep = live(cache, "keep", draft.keep.as_deref().unwrap_or_default())?;
+            let idea_access = cache
+                .access
+                .get(&RecordRef::new(IDEA, &idea.id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let keep_access = cache
+                .access
+                .get(&RecordRef::new(IDEA, &keep.id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if !access_admits_all(idea_access, keep_access) {
+                return Err(bad(
+                    "keep",
+                    "cannot fold an idea into a keep idea with narrower access",
+                ));
+            }
             Ok(Some(idea.held))
         }
         _ => {
             let target = draft.target.as_deref().unwrap_or_default();
             let applied = if ids::is_id(target, PROPOSAL_PREFIX) {
-                read_proposal(cx, call, target)
-                    .map_err(host)?
-                    .is_some_and(|stored| stored.proposal.state == "applied")
+                let found = read_proposal(cx, call, target).map_err(host)?;
+                if let Some(stored) = &found {
+                    cache.note_access(RecordRef::new(PROPOSAL, target), stored.access.clone());
+                }
+                found.is_some_and(|stored| stored.proposal.state == "applied")
             } else {
-                count(
-                    cx,
-                    call,
-                    PROPOSAL,
-                    vec![key("/review", &[target]), key("/state", &["applied"])],
-                    Vec::new(),
-                )
-                .map_err(host)?
-                    > 0
+                let review = read_review(cx, call, target).map_err(host)?;
+                if let Some(stored) = &review {
+                    cache.note_access(RecordRef::new(REVIEW, target), stored.access.clone());
+                }
+                review.is_some()
+                    && count(
+                        cx,
+                        call,
+                        PROPOSAL,
+                        vec![key("/review", &[target]), key("/state", &["applied"])],
+                        Vec::new(),
+                    )
+                    .map_err(host)?
+                        > 0
             };
             if !applied {
                 return Err(bad(
@@ -453,7 +566,8 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
                 opened_at: observed_at.clone(),
                 name: name.map(str::to_owned),
             };
-            put_absent(
+            let review_targets = cache.review_targets(&drafts)?;
+            put_absent_about(
                 cx,
                 call,
                 REVIEW,
@@ -461,6 +575,7 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
                 review.to_json(),
                 Origin::AgentInferred,
                 &observed_at,
+                review_targets,
             )
             .map_err(host)?;
         }
@@ -504,7 +619,9 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
                 if !proposal.flags.is_empty() {
                     flagged += 1;
                 }
-                if put_absent(
+                let mut targets = vec![RecordRef::new(REVIEW, &review_id)];
+                targets.extend(draft_targets(draft));
+                if put_absent_about(
                     cx,
                     call,
                     PROPOSAL,
@@ -512,6 +629,7 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
                     proposal.to_json(),
                     Origin::AgentInferred,
                     &observed_at,
+                    targets,
                 )
                 .map_err(host)?
                 {
@@ -582,4 +700,72 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
     } else {
         outcome
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn affirm_draft(idea: &str) -> Draft {
+        Draft {
+            decide: "affirm".to_owned(),
+            idea: Some(idea.to_owned()),
+            version: Some(1),
+            statement: None,
+            keep: None,
+            target: None,
+            group: "garden".to_owned(),
+            reason: "reason".to_owned(),
+            confidence: "medium".to_owned(),
+        }
+    }
+
+    #[test]
+    fn review_targets_meets_more_than_16_distinct_access_sets() {
+        let mut cache = Cache::default();
+        let mut drafts = Vec::new();
+        // 16 distinct sets that all share `group:shared`.
+        for i in 0..16 {
+            let id = format!("ida-{i:02}");
+            cache.note_access(
+                RecordRef::new(IDEA, &id),
+                vec!["group:shared".to_owned(), format!("group:extra-{i:02}")],
+            );
+            drafts.push(affirm_draft(&id));
+        }
+        // A 17th distinct set that excludes `group:shared`.
+        cache.note_access(
+            RecordRef::new(IDEA, "ida-16"),
+            vec!["principal:human:ada".to_owned()],
+        );
+        drafts.push(affirm_draft("ida-16"));
+
+        let chosen = cache
+            .review_targets(&drafts)
+            .expect("minimal narrowing subset");
+        assert!(chosen.len() <= MAX_ACCESS_REFS, "{chosen:?}");
+        // Meeting the chosen targets must exclude `group:shared` (empty meet -> writer-only).
+        let mut meet = cache.access[&chosen[0]].clone();
+        for target in &chosen[1..] {
+            meet = umbel_store::meet_access(&meet, &cache.access[target]);
+        }
+        assert!(
+            !meet.iter().any(|t| t == "group:shared"),
+            "17th distinct target must narrow the meet: chosen={chosen:?} meet={meet:?}"
+        );
+    }
+
+    #[test]
+    fn draft_targets_include_held_wording_for_affirm_decline_and_reword() {
+        for decide in ["affirm", "decline", "reword"] {
+            let mut draft = affirm_draft("ida-01");
+            draft.decide = decide.to_owned();
+            draft.version = Some(2);
+            let targets = draft_targets(&draft);
+            assert!(
+                targets.contains(&RecordRef::new(WORDING, "ida-01.2")),
+                "{decide} must include held wording target: {targets:?}"
+            );
+        }
+    }
 }

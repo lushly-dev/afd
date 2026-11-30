@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde_json::{Value, json};
 
 use super::{
-    CaseResult, Ctx, Env, Fresh, SPACE, conflict, ensure, ensure_eq, everyone, expect_err, invalid,
-    pass, reader, samples, skip,
+    CaseResult, Ctx, Env, Fresh, SPACE, ensure, ensure_eq, everyone, expect_err, invalid, pass,
+    reader, samples, skip,
 };
 use crate::lane::score::{Corpus, Posting, round4, score};
 use crate::lane::{
@@ -40,7 +40,7 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     ),
     (
         "a_later_put_keeps_the_access_set_and_an_unreadable_id_is_taken",
-        access_is_kept,
+        super::lane_access::access_is_kept,
     ),
     (
         "extract_refuses_naming_the_pointer_and_never_the_value",
@@ -98,6 +98,10 @@ pub(super) const CASES: &[(&str, super::CaseFn)] = &[
     (
         "records_a_reader_cannot_read_change_no_read_of_its_own",
         differential,
+    ),
+    (
+        "a_declared_put_inherits_access_from_its_targets",
+        super::lane_access::inherits_access,
     ),
 ];
 
@@ -282,10 +286,9 @@ fn declared_and_undeclared(env: &Env<'_>) -> CaseResult {
             samples::envelope(&["space"], "lane", AT),
             Expect::Absent,
             LaneWrite {
-                evidence: None,
                 flags: vec![MemoryFlag::InstructionLike],
                 model: Some(model),
-                quota: None,
+                ..LaneWrite::default()
             },
             &writer(),
         )
@@ -392,94 +395,6 @@ fn declared_and_undeclared(env: &Env<'_>) -> CaseResult {
         "a derivation writer",
         invalid,
     )?;
-    pass()
-}
-
-fn access_is_kept(env: &Env<'_>) -> CaseResult {
-    let Some((s, _)) = lane(env)? else {
-        return skip(NO_LANE);
-    };
-    let d = &*s.stores.documents;
-    let decl = decl()?;
-    let first = put(
-        d,
-        &decl,
-        "a",
-        note("Prune roses in late winter.", "north", &[]),
-        &["space"],
-    )
-    .ctx("the first put")?;
-    // A later put never changes who reads a declared record, whatever its envelope says.
-    put(
-        d,
-        &decl,
-        "a",
-        note("Prune roses before the buds swell.", "east", &[]),
-        &["group:growers"],
-    )
-    .ctx("a later put")?;
-    let got = d
-        .read_record(NS, &decl, "a", &view(), &everyone())
-        .ctx("read")?
-        .ok_or("the record left its first readers")?;
-    ensure_eq(
-        got.record.envelope.access.clone(),
-        vec!["space".to_owned()],
-        "the stored envelope carries the stored access set",
-    )?;
-    ensure_eq(
-        got.record.body["bed"].clone(),
-        json!("east"),
-        "the body is the later one",
-    )?;
-    ensure_eq(got.created_at.as_str(), AT, "the first put's time is kept")?;
-    ensure(
-        d.read_record(NS, &decl, "a", &view(), &reader(&["group:growers"]))
-            .ctx("read")?
-            .is_none(),
-        "the later envelope's readers gained nothing",
-    )?;
-    // To a writer who may not read it the id is taken, and nothing more is said.
-    let outsider = reader(&["group:other"]);
-    let refused = d.put_declared_record(
-        NS,
-        &decl,
-        "a",
-        note("Roses want sun.", "north", &[]),
-        samples::envelope(&["group:other"], "lane", AT),
-        Expect::Any,
-        write(&[]),
-        &outsider,
-    );
-    ensure_eq(
-        refused.err(),
-        Some(StoreError::Conflict { current: None }),
-        "an existing record the writer may not read",
-    )?;
-    // `expect` is a compare-and-set against the stored content hash.
-    let absent = d.put_declared_record(
-        NS,
-        &decl,
-        "a",
-        note("Roses want sun.", "north", &[]),
-        samples::envelope(&["space"], "lane", AT),
-        Expect::Absent,
-        write(&[]),
-        &writer(),
-    );
-    expect_err(absent, "Absent against a stored record", conflict)?;
-    let stale_hash = d.put_declared_record(
-        NS,
-        &decl,
-        "a",
-        note("Roses want sun.", "north", &[]),
-        samples::envelope(&["space"], "lane", AT),
-        Expect::Hash(first.meta.content_hash),
-        write(&[]),
-        &writer(),
-    );
-    expect_err(stale_hash, "an earlier version's hash", conflict)?;
-    ensure_eq(d.head().ctx("head")?, 2, "refused puts took no revision")?;
     pass()
 }
 

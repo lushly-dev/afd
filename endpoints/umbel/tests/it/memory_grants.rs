@@ -961,3 +961,211 @@ async fn an_embedder_posing_as_the_cli_is_the_library_to_every_plugin() {
         run.stdout
     );
 }
+
+/// #3406: in hosted (sealed) mode, confirming a memory record that an editor invalidated keeps
+/// the owner's confirmation trace attributed to the owner (redacted from the editor) and the
+/// editor's invalidation trace redacted from the owner; `memory_changes` likewise redacts other
+/// writers' trace ids and refuses cross-principal `trace` filtering.
+#[tokio::test]
+async fn sealed_memory_changes_and_confirmation_after_invalidation_redact_other_traces() {
+    use support::oauth::{Setup, config as oauth_config, host_with};
+    use umbel_testkit_idp::TestIdp;
+
+    let kit = TestIdp::start().await.unwrap();
+    let rest = r#"[plugins]
+enabled = ["mem"]
+
+[plugins.mem]
+source = "compiled:mem"
+[plugins.mem.grants.memory_write]
+allow = ["main"]
+"#;
+    let setup = Setup {
+        rest,
+        principal: "local_id = \"corp/ops\"",
+        ..Setup::default()
+    };
+    let dir = support::workspace(&oauth_config(&kit, &setup));
+    let host = host_with(dir.path(), &kit, None, None, |b| {
+        b.with_compiled(sdk(MemoryProbe::new()))
+            .with_clock(afd::fixed_clock(NOW))
+    });
+    let ada = human("corp/ada");
+    let bo = human("corp/bo");
+
+    // 1. Seed a space-readable memory record owned by Ada (v1, trace-ada-create), invalidated by
+    //    editor Bo (v2, trace-bo-inv), and then confirmed by Ada (v3, trace-ada-conf).
+    let spaces_dir = dir.path().join("state/spaces");
+    let id = tokio::task::spawn_blocking(move || {
+        umbel_store::blocking::in_blocking(|| {
+            let backend = umbel_store_embedded::EmbeddedBackend::new(
+                spaces_dir,
+                umbel_store_embedded::StoreOptions::default(),
+            );
+            let stores = umbel_store::Backend::open_space(&backend, "main").unwrap();
+            let mut e1 = umbel_store::conformance::samples::memory_entry(
+                1,
+                "human:corp/ada",
+                &["space"],
+                "deployment",
+                "Shared deployment fact.",
+            );
+            e1.envelope.trace_id = Some("trace-ada-create".to_owned());
+            umbel_store::conformance::samples::agree(&mut e1);
+            let batch = umbel_store::conformance::samples::memory_batch(NOW, vec![e1]);
+            stores.memory.write(batch).unwrap();
+            let id = umbel_store::conformance::samples::memory_id(1);
+            let inv_meta = stores
+                .memory
+                .invalidate(
+                    umbel_store::memory::Invalidate {
+                        id: id.clone(),
+                        at: NOW + 1,
+                        valid_until: NOW + 1,
+                        by: "human:corp/bo".to_owned(),
+                        reason: umbel_store::memory::InvalidationReason::Wrong,
+                        note: None,
+                        expect_version: Some(1),
+                        trace_id: Some("trace-bo-inv".to_owned()),
+                    },
+                    &umbel_store::ReaderFilter::tokens(["space", "principal:human:corp/bo"])
+                        .unwrap(),
+                )
+                .unwrap();
+            assert_eq!(inv_meta.record_version, 2);
+            let history_v2 = stores
+                .memory
+                .history(
+                    &id,
+                    &umbel_store::ReaderFilter::tokens(["space", "principal:human:corp/ada"])
+                        .unwrap(),
+                )
+                .unwrap();
+            let v2_hash = history_v2.last().unwrap().content_hash.to_string();
+            let conf_meta = stores
+                .memory
+                .confirm(
+                    umbel_store::memory::Confirm {
+                        id: id.clone(),
+                        at: NOW + 2,
+                        by: "human:corp/ada".to_owned(),
+                        equivalents: Vec::new(),
+                        content_hash: v2_hash,
+                        trace_id: Some("trace-ada-conf".to_owned()),
+                        assurance: Some(umbel_store::Assurance::terminal()),
+                    },
+                    &umbel_store::ReaderFilter::tokens(["space", "principal:human:corp/ada"])
+                        .unwrap(),
+                )
+                .unwrap();
+            assert_eq!(conf_meta.record_version, 3);
+            id
+        })
+    })
+    .await
+    .unwrap();
+
+    // 3. Bo reads history-traces: sees his own v2 trace, NEVER Ada's v1 create or v3 confirm trace.
+    let bo_history = data(
+        &run(
+            &host,
+            bo.clone(),
+            "mem-read",
+            json!({ "op": "history-traces", "id": id }),
+        )
+        .await,
+    )["result"]
+        .clone();
+    let bo_versions = bo_history.as_array().unwrap();
+    assert_eq!(bo_versions.len(), 3, "{bo_history}");
+    assert_eq!(bo_versions[0]["traceId"], Value::Null, "{bo_history}");
+    assert_eq!(
+        bo_versions[1]["traceId"],
+        json!("trace-bo-inv"),
+        "{bo_history}"
+    );
+    assert_eq!(
+        bo_versions[2]["traceId"],
+        Value::Null,
+        "bo must not see ada's confirmation trace after his invalidation: {bo_history}"
+    );
+
+    // 4. Ada reads history-traces: sees her own v1 and v3 traces, NEVER Bo's v2 invalidation trace.
+    let ada_history = data(
+        &run(
+            &host,
+            ada.clone(),
+            "mem-read",
+            json!({ "op": "history-traces", "id": id }),
+        )
+        .await,
+    )["result"]
+        .clone();
+    let ada_versions = ada_history.as_array().unwrap();
+    assert_eq!(ada_versions.len(), 3, "{ada_history}");
+    assert_eq!(
+        ada_versions[0]["traceId"],
+        json!("trace-ada-create"),
+        "{ada_history}"
+    );
+    assert_eq!(
+        ada_versions[1]["traceId"],
+        Value::Null,
+        "ada must not see bo's invalidation trace: {ada_history}"
+    );
+    assert_eq!(
+        ada_versions[2]["traceId"],
+        json!("trace-ada-conf"),
+        "ada must still see her own confirmation trace: {ada_history}"
+    );
+
+    // 5. Sealed `memory_changes`: Bo sees only his own trace id, and filtering by Ada's trace
+    //    returns 0 rows (no cross-principal trace oracle).
+    let bo_changes = data(
+        &run(
+            &host,
+            bo.clone(),
+            "mem-read",
+            json!({ "op": "changes-traces" }),
+        )
+        .await,
+    )["result"]
+        .clone();
+    let bo_traces: Vec<&str> = bo_changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["traceId"].as_str())
+        .collect();
+    assert_eq!(bo_traces, vec!["trace-bo-inv"], "{bo_changes}");
+    let bo_filtered = data(
+        &run(
+            &host,
+            bo.clone(),
+            "mem-read",
+            json!({ "op": "changes-traces", "trace": "trace-ada-conf" }),
+        )
+        .await,
+    )["result"]
+        .clone();
+    assert_eq!(
+        bo_filtered,
+        json!([]),
+        "bo must not match ada's trace via memory_changes filter: {bo_filtered}"
+    );
+    let ada_filtered = data(
+        &run(
+            &host,
+            ada.clone(),
+            "mem-read",
+            json!({ "op": "changes-traces", "trace": "trace-ada-conf" }),
+        )
+        .await,
+    )["result"]
+        .clone();
+    assert_eq!(
+        ada_filtered.as_array().unwrap().len(),
+        1,
+        "ada must still match her own confirmation trace: {ada_filtered}"
+    );
+}

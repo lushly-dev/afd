@@ -25,7 +25,7 @@ fn the_store_is_wal_full_sync_with_the_default_autocheckpoint() {
     )
     .expect("opening");
     let info = store.info().expect("info");
-    assert_eq!(info.schema_version, 5);
+    assert_eq!(info.schema_version, umbel_store_embedded::SCHEMA_VERSION);
     assert_eq!(info.journal_mode, "wal");
     assert!(
         info.synchronous_full,
@@ -52,8 +52,12 @@ fn a_newer_schema_is_refused_naming_what_this_build_serves() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     drop(open_with(dir.path(), "main", StoreOptions::default()).expect("creating"));
     let raw = Connection::open(database(dir.path())).expect("a raw connection");
-    raw.pragma_update(None, "user_version", 6)
-        .expect("bumping the version");
+    raw.pragma_update(
+        None,
+        "user_version",
+        umbel_store_embedded::SCHEMA_VERSION + 1,
+    )
+    .expect("bumping the version");
     drop(raw);
     let error = SqliteStore::open(dir.path(), "main", StoreOptions::default())
         .err()
@@ -61,12 +65,18 @@ fn a_newer_schema_is_refused_naming_what_this_build_serves() {
     assert_eq!(
         error,
         StoreError::VersionUnsupported {
-            found: 6,
-            supported: 5
+            found: umbel_store_embedded::SCHEMA_VERSION + 1,
+            supported: umbel_store_embedded::SCHEMA_VERSION,
         }
     );
     assert!(
-        error.to_string().contains("version 6") && error.to_string().contains("up to version 5")
+        error.to_string().contains(&format!(
+            "version {}",
+            umbel_store_embedded::SCHEMA_VERSION + 1
+        )) && error.to_string().contains(&format!(
+            "up to version {}",
+            umbel_store_embedded::SCHEMA_VERSION
+        ))
     );
 }
 

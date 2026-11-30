@@ -365,6 +365,38 @@ fn read(cx: &Cx, space: &str, args: &Value) -> Outcome {
         "changes" => cx
             .memory_changes(space, 0, 100, None)
             .map(|changes| json!(changes.iter().map(|c| c.rev).collect::<Vec<_>>())),
+        "changes-traces" => cx
+            .memory_changes(
+                space,
+                args.get("after").and_then(Value::as_u64).unwrap_or(0),
+                args.get("limit").and_then(Value::as_u64).unwrap_or(100) as u32,
+                text(args, "trace"),
+            )
+            .map(|changes| {
+                json!(
+                    changes
+                        .iter()
+                        .map(|c| json!({
+                            "rev": c.rev,
+                            "kind": format!("{:?}", c.kind),
+                            "traceId": c.trace_id,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            }),
+        "history-traces" => cx
+            .memory_history(space, text(args, "id").unwrap_or_default())
+            .map(|history| {
+                json!(
+                    history
+                        .iter()
+                        .map(|r| json!({
+                            "version": r.record_version,
+                            "traceId": r.provenance.trace_id,
+                        }))
+                        .collect::<Vec<_>>()
+                )
+            }),
         other => Err(HostError::Invalid(format!("unknown op {other}"))),
     };
     match result {

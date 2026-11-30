@@ -3,10 +3,12 @@
 
 use rusqlite::{OptionalExtension, Transaction, params, params_from_iter};
 use serde_json::Value as Json;
-use umbel_store::lane::{DeclaredPut, Extracted, LaneWrite, RecordDecl, extract};
+use umbel_store::lane::{
+    DeclaredPut, Extracted, LaneWrite, RecordDecl, RecordRef, check_access_refs, extract,
+};
 use umbel_store::{
-    ContentHash, Envelope, Expect, ReaderFilter, RecordMeta, Rev, StoreError, canonical_json,
-    check_record, record_target,
+    AccessSet, ContentHash, Envelope, Expect, ReaderFilter, RecordMeta, Rev, StoreError,
+    canonical_json, check_record, meet_access, record_target,
 };
 
 use super::charge::{check_quota, set_charge};
@@ -264,6 +266,57 @@ pub(super) fn clear_standing(tx: &Transaction<'_>, lane: i64) -> Result<(), Fail
     Ok(())
 }
 
+/// Resolve the inherited access set for a declared put from `refs` inside the write transaction
+/// (D169, #3417). Every target must exist in `ns` and be readable by `writer`; absent and
+/// unreadable targets answer the same [`StoreError::AccessTargetInvalid`], without saying which.
+fn resolve_inherited_access(
+    tx: &Transaction<'_>,
+    ns: &str,
+    refs: &[RecordRef],
+    writer: &ReaderFilter,
+    writer_principal: Option<&str>,
+) -> Result<Vec<String>, Fail> {
+    let mut select = tx.prepare_cached(
+        "SELECT token FROM record_access WHERE ns = ?1 AND kind = ?2 AND id = ?3 ORDER BY token",
+    )?;
+    let mut combined: Option<Vec<String>> = None;
+    for target in refs {
+        let Some((_, true)) = stored_record(tx, ns, &target.kind, &target.id, writer)? else {
+            return Err(StoreError::AccessTargetInvalid(
+                "target record does not exist or is not readable by the writer".to_owned(),
+            )
+            .into());
+        };
+        let tokens = select
+            .query_map(params![ns, &target.kind, &target.id], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        combined = Some(match combined {
+            None => tokens,
+            Some(current) => meet_access(&current, &tokens),
+        });
+    }
+    let inherited = combined.unwrap_or_default();
+    if let Ok(set) = AccessSet::new(inherited)
+        && set.readable_by(writer)
+    {
+        return Ok(set.tokens().to_vec());
+    }
+    // Empty meet across distinct non-`space` sets, or a meet not readable by `writer`: fall back
+    // to the writer's own effective principal (private to the writer, never wider than any target).
+    if let Some(principal) = writer_principal {
+        let set = AccessSet::new([format!("principal:{principal}")]).map_err(|_| {
+            StoreError::AccessTargetInvalid(
+                "writer principal cannot form a fallback access set".to_owned(),
+            )
+        })?;
+        return Ok(set.tokens().to_vec());
+    }
+    Err(StoreError::AccessTargetInvalid(
+        "targets have no common access set readable by the writer".to_owned(),
+    )
+    .into())
+}
+
 impl SqliteStore {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn lane_put(
@@ -278,6 +331,7 @@ impl SqliteStore {
         writer: &ReaderFilter,
     ) -> Result<DeclaredPut, StoreError> {
         refuse_derivation(writer)?;
+        check_access_refs(&lane.inherit_access_from)?;
         if let Some(evidence) = &lane.evidence {
             // Step 6: evidence is for a standing kind, and its shape is checked before anything
             // is read.
@@ -315,6 +369,19 @@ impl SqliteStore {
             if let Some(evidence) = &lane.evidence {
                 check_evidence(&tx, evidence, writer)?;
             }
+            // Step 7.5b (D169, #3417): access inheritance targets, checked inside this transaction
+            // so existence and readability cannot race the write.
+            let inherited = if !lane.inherit_access_from.is_empty() {
+                Some(resolve_inherited_access(
+                    &tx,
+                    ns,
+                    &lane.inherit_access_from,
+                    writer,
+                    envelope.principal.as_deref(),
+                )?)
+            } else {
+                None
+            };
             // Step 7.5a (D212): the writer's records quota, before anything is written. The
             // record is charged to the principal the host sealed into its envelope, with one
             // posting a term of each text field, which is what `extract` found.
@@ -346,6 +413,8 @@ impl SqliteStore {
             };
             let rev = next_rev(&tx)?;
             // A record that exists keeps its access set, which its stored envelope then carries.
+            // A new record inherits the meet of its `inherit_access_from` targets' access sets
+            // when any were named (D169, #3417), else takes the host's default access set.
             let tokens: Vec<String> = if stored.is_some() {
                 let mut select = tx.prepare_cached(
                     "SELECT token FROM record_access WHERE ns = ?1 AND kind = ?2 AND id = ?3 ORDER BY token",
@@ -355,6 +424,9 @@ impl SqliteStore {
                     .collect::<Result<Vec<String>, _>>()?;
                 envelope.access.clone_from(&tokens);
                 tokens
+            } else if let Some(inherited) = inherited {
+                envelope.access.clone_from(&inherited);
+                inherited
             } else {
                 access.tokens().to_vec()
             };

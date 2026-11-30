@@ -226,3 +226,205 @@ async fn shared_events_count_no_calls_between_them() {
         }
     }
 }
+
+/// #3406: a sealed caller sees a trace id in stored record provenance (and matches a `trace`
+/// filter) only for writes by its own effective principal, across `memory-show` (current and
+/// history), `knowledge-describe`, `knowledge-changes`, and `knowledge-proposal-show`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn record_provenance_shows_bo_no_trace_id_of_adas_batch_writes() {
+    let deployment = deployment().await;
+    let client = deployment.client();
+    let ada = deployment.login_token("ada").await;
+    let bo = deployment.login_token("bo").await;
+
+    // 1. `memory-show` (current + history): ada writes `[private, shared]` in a batch so the
+    //    shared memory record's provenance carries `<batch trace>-1`.
+    let mem_batch = call(
+        &client,
+        &ada,
+        "afd-batch",
+        json!({ "commands": [
+            { "command": "memory-remember", "input": support::fact("Ada hidden batch item", "private item", json!({ "space": "alpha" })) },
+            { "command": "memory-remember", "input": support::fact("Ada shared batch item", "shared item", json!({ "space": "alpha", "share": "space" })) },
+        ] }),
+    )
+    .await;
+    let mem_id = find_key(&hosted::result(&mem_batch), "results")
+        .and_then(|items| find_key(&items[1], "data"))
+        .and_then(|data| data.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{mem_batch}"))
+        .to_owned();
+    let bo_mem = ok(
+        &client,
+        &bo,
+        "memory-show",
+        json!({ "space": "alpha", "id": mem_id, "history": true }),
+    )
+    .await;
+    assert_eq!(
+        traces(&bo_mem),
+        Vec::<String>::new(),
+        "bo's memory-show leaked ada's trace id: {bo_mem}"
+    );
+    let ada_mem = ok(
+        &client,
+        &ada,
+        "memory-show",
+        json!({ "space": "alpha", "id": mem_id, "history": true }),
+    )
+    .await;
+    let ada_mem_traces = traces(&ada_mem);
+    assert!(
+        ada_mem_traces.iter().any(|t| t.ends_with("-1")),
+        "ada must still see her own batch trace id in memory-show: {ada_mem}"
+    );
+
+    // 2. `knowledge-describe` & `knowledge-changes`: ada writes a new shared handbook file and
+    //    runs `[private memory-remember, sources-sync]` in a batch so the document and its change
+    //    row carry `<batch trace>-1`.
+    std::fs::write(
+        deployment
+            .dir
+            .path()
+            .join("spaces/alpha/handbook/batch-shared.md"),
+        hosted::document(
+            "Batch shared note",
+            &[],
+            "A shared handbook document synced inside ada's batch.",
+        ),
+    )
+    .unwrap();
+    let sync_batch = call(
+        &client,
+        &ada,
+        "afd-batch",
+        json!({ "commands": [
+            { "command": "memory-remember", "input": support::fact("Ada before sync", "private before sync", json!({ "space": "alpha" })) },
+            { "command": "sources-sync", "input": json!({ "space": "alpha", "collection": "handbook" }) },
+        ] }),
+    )
+    .await;
+    assert_eq!(
+        hosted::result(&sync_batch)["success"],
+        json!(true),
+        "{sync_batch}"
+    );
+
+    let bo_desc = ok(
+        &client,
+        &bo,
+        "knowledge-describe",
+        json!({ "space": "alpha", "doc": "handbook/batch-shared" }),
+    )
+    .await;
+    assert_eq!(
+        traces(&bo_desc),
+        Vec::<String>::new(),
+        "bo's knowledge-describe leaked ada's trace id: {bo_desc}"
+    );
+    let ada_desc = ok(
+        &client,
+        &ada,
+        "knowledge-describe",
+        json!({ "space": "alpha", "doc": "handbook/batch-shared" }),
+    )
+    .await;
+    let ada_doc_trace = ada_desc["envelope"]["traceId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("ada must see her own envelope.traceId: {ada_desc}"))
+        .to_owned();
+    assert!(
+        ada_doc_trace.ends_with("-1"),
+        "expected batch item -1 trace id: {ada_doc_trace}"
+    );
+
+    let bo_changes = ok(
+        &client,
+        &bo,
+        "knowledge-changes",
+        json!({ "space": "alpha", "limit": 100 }),
+    )
+    .await;
+    assert_eq!(
+        traces(&bo_changes),
+        Vec::<String>::new(),
+        "bo's knowledge-changes leaked ada's trace id: {bo_changes}"
+    );
+    let bo_filtered = ok(
+        &client,
+        &bo,
+        "knowledge-changes",
+        json!({ "space": "alpha", "trace": ada_doc_trace, "limit": 100 }),
+    )
+    .await;
+    assert_eq!(
+        bo_filtered["count"],
+        json!(0),
+        "bo's knowledge-changes trace filter matched ada's trace id: {bo_filtered}"
+    );
+    let ada_filtered = ok(
+        &client,
+        &ada,
+        "knowledge-changes",
+        json!({ "space": "alpha", "trace": ada_doc_trace, "limit": 100 }),
+    )
+    .await;
+    assert!(
+        ada_filtered["count"].as_u64().is_some_and(|n| n >= 1),
+        "ada's own trace filter must still match her change: {ada_filtered}"
+    );
+
+    // 3. `knowledge-proposal-show`: ada proposes a new shared handbook doc as item 1 of a batch;
+    //    bo reads `knowledge-proposal-show` and sees no trace id of hers.
+    let prop_batch = call(
+        &client,
+        &ada,
+        "afd-batch",
+        json!({ "commands": [
+            { "command": "memory-remember", "input": support::fact("Ada before propose", "private before propose", json!({ "space": "alpha" })) },
+            { "command": "knowledge-propose", "input": {
+                "space": "alpha",
+                "idempotency_key": "ada-batch-proposal",
+                "change": {
+                    "op": "create",
+                    "doc": "handbook/batch-proposed",
+                    "content": hosted::document("Batch proposed", &[], "A shared handbook page proposed in a batch."),
+                },
+                "rationale": "Clarify the rollout wording.",
+                "evidence": [{ "kind": "text", "ref": "ada's notes" }],
+            } },
+        ] }),
+    )
+    .await;
+    let prop_id = find_key(&hosted::result(&prop_batch), "results")
+        .and_then(|items| find_key(&items[1], "data"))
+        .and_then(|data| data.get("proposal"))
+        .and_then(|proposal| proposal.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("{prop_batch}"))
+        .to_owned();
+    let bo_prop = ok(
+        &client,
+        &bo,
+        "knowledge-proposal-show",
+        json!({ "space": "alpha", "proposal": prop_id }),
+    )
+    .await;
+    assert_eq!(
+        traces(&bo_prop),
+        Vec::<String>::new(),
+        "bo's knowledge-proposal-show leaked ada's trace id: {bo_prop}"
+    );
+    let ada_prop = ok(
+        &client,
+        &ada,
+        "knowledge-proposal-show",
+        json!({ "space": "alpha", "proposal": prop_id }),
+    )
+    .await;
+    assert!(
+        traces(&ada_prop).iter().any(|t| t.ends_with("-1")),
+        "ada must still see her own proposal trace id: {ada_prop}"
+    );
+}

@@ -230,7 +230,7 @@ fn linear(
     head: u64,
     admits: Admits<'_>,
 ) -> (Vec<u64>, u64, u64, u64) {
-    let mut stream = Stream::open(&TestProjection, path).unwrap().unwrap();
+    let mut stream = Stream::open(&TestProjection, path, None).unwrap().unwrap();
     stream.index = None;
     summary(
         &scan_linear(&mut stream, start, mark, limit, head, admits)
@@ -414,7 +414,8 @@ fn indexed_reads_agree_with_the_linear_scan() {
             for start in (0..=head).step_by(3).chain([head, head + 2]) {
                 for mark in [0, start, start + 2, head, 7] {
                     for limit in [0, 1, 3, 100] {
-                        let mut stream = Stream::open(&TestProjection, &path).unwrap().unwrap();
+                        let mut stream =
+                            Stream::open(&TestProjection, &path, None).unwrap().unwrap();
                         assert!(stream.covers(head) || head < STRIDE);
                         let Ok(indexed) =
                             scan_indexed(&mut stream, start, mark, limit, head, admits)
@@ -541,7 +542,7 @@ fn an_index_far_behind_its_stream_is_not_used_and_reads_agree() {
         .unwrap();
     file.set_len(HEADER_LEN + 2 * RECORD_LEN).unwrap();
     drop(file);
-    let stream = Stream::open(&TestProjection, &path).unwrap().unwrap();
+    let stream = Stream::open(&TestProjection, &path, None).unwrap().unwrap();
     assert!(!stream.covers(41));
     assert!(stream.covers(11));
     let admits: Admits<'_> = &|e: &dyn EventView| e.seq().is_multiple_of(5);
@@ -563,4 +564,282 @@ fn an_index_far_behind_its_stream_is_not_used_and_reads_agree() {
         last_readable_at(&TestProjection, &path, 4, admits).unwrap(),
         0
     );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sealed_event_reads_visit_zero_hidden_lines_and_fall_back_when_vis_is_missing_or_corrupt() {
+    use super::super::test_projection::projection;
+    use super::super::vis::vis_path;
+    use super::super::{FileEventLog, JournalOptions, JournalSync};
+    use umbel_store::ReaderFilter;
+    use umbel_store::state::{EventLog, JournalAppend};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = || JournalOptions {
+        lock_timeout_ms: 5_000,
+        segment_bytes: 64 * 1024 * 1024,
+        max_segments: 0,
+        max_age_days: 0,
+        sync: JournalSync::None,
+    };
+    let open = || FileEventLog::new(dir.path(), opts(), projection(), None);
+    let log = open();
+
+    let push = |access: Option<Vec<&str>>| {
+        let tokens = access.map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        log.append(JournalAppend::new(
+            move |seq| {
+                let mut value = json!({
+                    "seq": seq,
+                    "ms": 1_767_225_600_000_i64,
+                    "space": "main",
+                });
+                if let Some(tokens) = &tokens {
+                    value["access"] = json!(tokens);
+                }
+                value.to_string()
+            },
+            Some("main".to_owned()),
+        ))
+        .unwrap();
+    };
+
+    // 5 readable events for bo: v0 (None), space, principal:human:bo, mixed, principal:human:bo.
+    push(None);
+    push(Some(vec!["space"]));
+    push(Some(vec!["principal:human:bo"]));
+    push(Some(vec!["space", "principal:human:bo"]));
+    push(Some(vec!["principal:human:bo"]));
+    // Followed by 1,000 hidden events for ada.
+    for _ in 0..1_000 {
+        push(Some(vec!["principal:human:ada"]));
+    }
+    let caught = log.catch_up("main").unwrap();
+    assert_eq!(caught.events, 1_005);
+
+    let bo = ReaderFilter::tokens(["space", "principal:human:bo"]).unwrap();
+    let events_path = log.events_file("main").unwrap();
+    let vis = vis_path(&events_path);
+    assert!(vis.exists(), "catch_up creates events.vis.sqlite3");
+
+    // Cold reopen (simulating a fresh process) must still visit 0 hidden lines.
+    let cold = open();
+    cold.reset_lines_read();
+    let at_head = cold
+        .scan_readable("main", range(1_005, 5, 50, 1_005), &bo)
+        .unwrap();
+    assert_eq!(summary(&at_head), (vec![], 5, 5, 5));
+    assert_eq!(
+        cold.lines_read(),
+        0,
+        "at-head sealed event-list must read 0 lines from events.jsonl"
+    );
+
+    cold.reset_lines_read();
+    let page = cold
+        .scan_readable("main", range(0, 2, 3, 1_005), &bo)
+        .unwrap();
+    assert_eq!(summary(&page), (vec![1, 2, 3], 3, 5, 2));
+    assert_eq!(
+        cold.lines_read(),
+        3,
+        "paged sealed event-list must read only the 3 returned lines"
+    );
+
+    cold.reset_lines_read();
+    assert_eq!(cold.last_readable_at("main", 1_005, &bo).unwrap(), 5);
+    assert_eq!(cold.lines_read(), 0, "event-ack must read 0 lines");
+
+    cold.reset_lines_read();
+    let counted = cold.count_readable("main", 1_005, &bo).unwrap();
+    assert_eq!(counted, ReadableCount { count: 5, head: 5 });
+    assert_eq!(cold.lines_read(), 0, "space-list must read 0 lines");
+
+    // Missing visibility index falls back cleanly to stream scan with identical answers.
+    std::fs::remove_file(&vis).unwrap();
+    cold.reset_lines_read();
+    assert_eq!(
+        summary(
+            &cold
+                .scan_readable("main", range(0, 2, 3, 1_005), &bo)
+                .unwrap()
+        ),
+        (vec![1, 2, 3], 3, 5, 2)
+    );
+    assert!(cold.lines_read() > 3, "fallback scans events.jsonl");
+    assert_eq!(
+        cold.count_readable("main", 1_005, &bo).unwrap(),
+        ReadableCount { count: 5, head: 5 }
+    );
+
+    // Corrupt visibility index also falls back cleanly.
+    std::fs::write(&vis, b"not a sqlite database").unwrap();
+    cold.reset_lines_read();
+    assert_eq!(cold.last_readable_at("main", 1_005, &bo).unwrap(), 5);
+    assert!(cold.lines_read() > 0);
+
+    // event-rebuild regenerates events.vis.sqlite3 and restores O(1) line reads.
+    let rebuilt = cold
+        .rebuild(&["main".to_owned()], &["main".to_owned()])
+        .unwrap();
+    assert_eq!(rebuilt, vec![1_005]);
+    assert!(vis.exists(), "rebuild recreates events.vis.sqlite3");
+
+    cold.reset_lines_read();
+    assert_eq!(
+        summary(
+            &cold
+                .scan_readable("main", range(1_005, 5, 50, 1_005), &bo)
+                .unwrap()
+        ),
+        (vec![], 5, 5, 5)
+    );
+    assert_eq!(cold.last_readable_at("main", 1_005, &bo).unwrap(), 5);
+    assert_eq!(
+        cold.count_readable("main", 1_005, &bo).unwrap(),
+        ReadableCount { count: 5, head: 5 }
+    );
+    assert_eq!(
+        cold.lines_read(),
+        0,
+        "after rebuild, sealed reads visit 0 lines again"
+    );
+}
+
+/// #3298 hardening: empty `access: Some([])` is hidden from `space`, multi-token merge respects
+/// limit/order, stale `-journal` sidecars and corrupt visibility DBs self-heal, swapping
+/// `events.jsonl` with another stream at the same `(seq, offset)` invalidates the stale DB, large
+/// (>4096) streaming batches flush cleanly, and `rebuild` with preserved prefix keeps `vis` warm.
+#[test]
+fn visibility_index_handles_empty_access_stale_journal_stream_swap_and_retention() {
+    use super::super::vis::vis_path;
+    use super::super::{FileEventLog, JournalOptions, JournalSync};
+    use std::sync::Arc;
+    use umbel_store::ReaderFilter;
+    use umbel_store::state::{EventLog, JournalAppend};
+
+    let dir = tempfile::tempdir().unwrap();
+    let opts = || JournalOptions {
+        lock_timeout_ms: 5_000,
+        segment_bytes: 64 * 1024 * 1024,
+        max_segments: 0,
+        max_age_days: 0,
+        sync: JournalSync::None,
+    };
+    let open = || FileEventLog::new(dir.path(), opts(), Arc::new(TestProjection), None);
+    let log = open();
+
+    let push_payload = |access: Option<Vec<&str>>, pad: usize| {
+        let tokens = access.map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        log.append(JournalAppend::new(
+            move |seq| {
+                let mut value = json!({
+                    "seq": seq,
+                    "ms": 1_767_225_600_000_i64,
+                    "space": "main",
+                    "pad": "x".repeat(pad),
+                });
+                if let Some(tokens) = &tokens {
+                    value["access"] = json!(tokens);
+                }
+                value.to_string()
+            },
+            Some("main".to_owned()),
+        ))
+        .unwrap();
+    };
+
+    // Mix: empty access (hidden from everyone), space, bo, both, and >4096 hidden events to
+    // exercise bounded streaming batch flushes plus a huge (>256B) hidden tail line.
+    push_payload(Some(vec![]), 0);
+    push_payload(Some(vec!["space"]), 0);
+    push_payload(Some(vec!["principal:human:bo"]), 0);
+    push_payload(Some(vec!["space", "principal:human:bo"]), 0);
+    for seq in 5..=4_200 {
+        push_payload(
+            Some(vec!["principal:human:ada"]),
+            if seq == 4_200 { 512 } else { 0 },
+        );
+    }
+    assert_eq!(log.catch_up("main").unwrap().events, 4_200);
+
+    let bo = ReaderFilter::tokens(["space", "principal:human:bo"]).unwrap();
+    let space_only = ReaderFilter::tokens(["space"]).unwrap();
+    let events_path = log.events_file("main").unwrap();
+    let vis = vis_path(&events_path);
+
+    // 1. Empty `access: Some([])` (seq 1) is NOT readable by `space` or `bo`; multi-token merge
+    //    returns [2, 3] for limit 2 and [2, 3, 4] for limit 10, with 0 hidden lines read even
+    //    with a 512-byte hidden tail line.
+    log.reset_lines_read();
+    let page2 = log
+        .scan_readable("main", range(0, 0, 2, 4_200), &bo)
+        .unwrap();
+    assert_eq!(summary(&page2), (vec![2, 3], 3, 4, 0));
+    assert_eq!(log.lines_read(), 2);
+    log.reset_lines_read();
+    assert_eq!(
+        log.count_readable("main", 4_200, &space_only).unwrap(),
+        ReadableCount { count: 2, head: 4 }
+    );
+    assert_eq!(log.lines_read(), 0);
+
+    // 2. Plant a stale `-journal` sidecar and corrupt DB; `rebuild` clears `-journal` and restores
+    //    0-line reads, and `VisWriter::open` self-heals when catching up after corruption.
+    let journal_sidecar = PathBuf::from(format!("{}-journal", vis.display()));
+    std::fs::write(&vis, b"corrupt vis bytes").unwrap();
+    std::fs::write(&journal_sidecar, b"stale rollback journal").unwrap();
+    push_payload(Some(vec!["space"]), 0);
+    assert_eq!(log.catch_up("main").unwrap().events, 4_201);
+    assert!(!journal_sidecar.exists(), "self-heal must remove -journal");
+    log.reset_lines_read();
+    assert_eq!(
+        log.count_readable("main", 4_201, &bo).unwrap(),
+        ReadableCount {
+            count: 4,
+            head: 4_201
+        }
+    );
+    assert_eq!(log.lines_read(), 0);
+
+    // 3. Replacing `events.jsonl` with a different stream having the EXACT same tail seq/offset
+    //    and file length must invalidate the cached `events.vis.sqlite3` (stream identity check).
+    let original_bytes = std::fs::read(&events_path).unwrap();
+    let swapped_text =
+        String::from_utf8(original_bytes)
+            .unwrap()
+            .replacen("1767225600000", "1767225600001", 1);
+    let tmp_swap = events_path.with_extension("jsonl.swap");
+    std::fs::write(&tmp_swap, swapped_text.as_bytes()).unwrap();
+    std::fs::rename(&tmp_swap, &events_path).unwrap();
+    // Now `open_verified` must reject the stale visibility DB and fall back to scanning the file.
+    log.reset_lines_read();
+    assert_eq!(
+        log.count_readable("main", 4_201, &bo).unwrap(),
+        ReadableCount {
+            count: 4,
+            head: 4_201
+        }
+    );
+    assert!(
+        log.lines_read() > 0,
+        "replaced stream must invalidate stale events.vis.sqlite3 instead of serving cached counts"
+    );
+
+    // 4. `rebuild` restores `events.vis.sqlite3` cleanly (including after journal rotation/retention
+    //    prefix preservation).
+    std::fs::write(&journal_sidecar, b"stale rollback journal 2").unwrap();
+    log.rebuild(&["main".to_owned()], &["main".to_owned()])
+        .unwrap();
+    assert!(!journal_sidecar.exists(), "rebuild must clear -journal");
+    log.reset_lines_read();
+    assert_eq!(
+        log.count_readable("main", 4_201, &bo).unwrap(),
+        ReadableCount {
+            count: 4,
+            head: 4_201
+        }
+    );
+    assert_eq!(log.lines_read(), 0);
 }

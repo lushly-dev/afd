@@ -243,6 +243,7 @@ impl CommandHandler for Handler {
                 .map(|(_, mut record)| {
                     if !everyone {
                         record["trace"] = Value::Null;
+                        record["durationMs"] = Value::Null;
                     }
                     if caller.gets_one_answer() {
                         mask(&mut record, &readable, policy.as_deref());

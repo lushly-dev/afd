@@ -1182,6 +1182,7 @@ One new service carries evidence:
 | --- | --- | --- |
 | `record_put(space, kind, id, body, envelope, expect)` | `records_write`, allowed for the space | Writes the record and its lane rows. Leaves any stored evidence as it is |
 | `record_put_cited(space, kind, id, body, envelope, expect, evidence)` | the same | The same, and replaces the record's evidence. Standing kinds only |
+| `record_put_with(space, kind, id, body, envelope, expect, options)` | the same | The same, carrying optional `evidence` (standing kinds only) and `inherit_access_from` target records ([#3417](https://github.com/lushly-dev/afd/issues/3417)) |
 
 ### 4.2 What the host does, in order
 
@@ -1193,8 +1194,13 @@ One new service carries evidence:
 3. **The envelope.** `seal` as today (`store_services.rs:178`), then:
    - For a new record, `access` becomes `["principal:<effective principal>"]`, or `["space"]` when the
      instance's `default_access` is `space`, whatever the plugin sent. Private by default, as memory's are (D68).
-     For a record that exists the store keeps the stored access set (step 7.6): a later put never changes who
-     reads a declared record, so a change of `default_access` touches only records written after it.
+     When `record_put_with` passes non-empty `inherit_access_from` (at most `MAX_ACCESS_REFS = 16` declared
+     records of the same instance), step 7.5b resolves the new record's access set inside the write transaction as
+     the meet (`meet_access`) of the targets' stored access sets (falling back to `["principal:<effective principal>"]`
+     if the meet is empty or does not admit the writer), never widening past any target even when `default_access`
+     is `space` ([#3417](https://github.com/lushly-dev/afd/issues/3417)). For a record that exists the store keeps
+     the stored access set (step 7.6): a later put never changes who reads a declared record, so a change of
+     `default_access` touches only records written after it.
    - For a standing kind, `version` becomes 3 and the delegation chain is filled, as memory's are
      (`src/plugins/memory_services.rs:412` and `:413`), and `authority` is filled by this table, whatever the
      plugin sent (D71):
@@ -1233,6 +1239,12 @@ One new service carries evidence:
       the envelope's `principal`. It is refused with `StoreError::RecordQuotaExceeded` when the put would leave that
       principal past `limits.kind_records` or `limits.kind_postings` in the kind **and** would add to its use of that
       limit. The use is read in this transaction from `record_charges`.
+   5b. **Inherited access** ([#3417](https://github.com/lushly-dev/afd/issues/3417), D169). When `inherit_access_from`
+      is non-empty, every target `(kind, id)` is checked in `(ns, space)` against the writer's reader filter; any
+      absent or unreadable target fails uniformly with `StoreError::AccessTargetInvalid` (`RECORD_ACCESS_TARGET_INVALID`).
+      For a new record, the resolved access set is the meet of the targets' stored access sets (`meet_access`),
+      falling back to `["principal:<writer>"]` if empty or unreadable by the writer; for an existing record, stored
+      access is kept while target readability is still enforced.
    6. The next revision; the `records` row as today; the `record_access` rows as today for a new record, and left
       as they are for one that exists, whose stored envelope then carries the stored access set; the `record_lane`
       row (kept, with its `lane` and `created_rev`, when it exists; **a record that is stored and has none**,
@@ -2311,6 +2323,7 @@ pub const MAX_LANE_TEXT_BYTES: usize = 16 * 1024;
 pub const MAX_KEY_VALUES: usize = 64;
 pub const MAX_KEY_VALUE_BYTES: usize = 256;
 pub const MAX_EVIDENCE_UNITS: usize = 256;
+pub const MAX_ACCESS_REFS: usize = 16;
 pub const MAX_FIND_LIMIT: u32 = 200;
 pub const MAX_FIND_QUERY_CHARS: usize = 1024;
 pub const MAX_KEY_FILTERS: usize = 8;
@@ -2356,10 +2369,12 @@ pub struct Evidence {
     pub speaker: Option<String>,                  // 1 to 128 characters, no control character
     pub verbatim: bool,
 }
+pub struct RecordRef { pub kind: String, pub id: String }
 pub struct LaneWrite {
     pub evidence: Option<Evidence>,               // None leaves the stored evidence
     pub flags: Vec<MemoryFlag>,
     pub model: Option<ModelId>,                   // the space's loaded model, if any
+    pub inherit_access_from: Vec<RecordRef>,      // at most MAX_ACCESS_REFS declared targets (#3417)
 }
 pub struct DeclaredPut {
     pub meta: RecordMeta,
@@ -2718,6 +2733,7 @@ message, detail or log line holds a record's text or a key's value.
 | `RECORD_WORDING_FIXED` | `Invalid` | 4.3 | `the wording of a standing record never changes; write a new record` | Capture the new wording as a new record |
 | (none) | `Conflict { current: None }` | A put on an existing record the writer may not read (4.2, step 7.2) | | Use another id |
 | `RECORD_EVIDENCE_INVALID` | `Invalid` | The evidence's shape, or its document is absent, unreadable by the writer or has another content hash | `the evidence is not acceptable: <which rule>` | Read the document again and cite its current content |
+| `RECORD_ACCESS_TARGET_INVALID` | `Invalid` | 4.2, step 7.5b (#3417): `inherit_access_from` exceeds `MAX_ACCESS_REFS`, names an undeclared kind, or names a target record that is absent or unreadable by the writer | `the access target is not acceptable: <which rule>` | Ensure each target record exists and is readable by the caller |
 | `RECORD_LANE_STALE` | `Invalid` | Section 2, any of four: the declaration changed; records predate it; a record was written while the kind was undeclared; **a rebuild is under way** | `the lane of <kind> is being rebuilt or must be rebuilt` | Retry once after a few seconds: a rebuild in chunks ends by itself. If it is still refused, ask the operator to run `umbel store-records-reindex`. The plugin's failure is retryable |
 | `RECORD_QUERY_INVALID` | `Invalid` | A find or match query that breaks a rule of section 7 or 8 | `<which rule>` | Fix the field named |
 | `RECORD_QUERY_TOO_BROAD` | `Invalid` | A match, or a find under order `rank`, of a kind that holds more than `MATCH_POSTINGS` postings (8.2, after step B4's reviews): every such call of the kind, whoever asks what. A find by id or by recency is never refused for it. Nothing is returned | `the kind holds more than <limit> postings, past what a match reads` | Find by id or by recency, or tell the operator the kind is past its matching size; a smaller call does not help |

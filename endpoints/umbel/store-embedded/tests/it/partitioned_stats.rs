@@ -60,6 +60,186 @@ fn seen(index: &TantivyIndex, query: &IndexQuery, reader: &ReaderFilter) -> Stri
     serde_json::to_string(&hits).expect("json")
 }
 
+fn visible() -> Vec<(String, Vec<IndexChunk>)> {
+    vec![
+        one(
+            "a/runbook",
+            "Rollout runbook",
+            "The rollout starts with a canary release, then the fleet follows.",
+            &["space"],
+        ),
+        one(
+            "a/plan",
+            "Plan",
+            "A rollout plan for the quarter: canary first, fleet later, rollback ready.",
+            &["principal:human:bo"],
+        ),
+        (
+            "a/long".to_owned(),
+            vec![
+                chunk(
+                    "a/long",
+                    0,
+                    "Fleet notes",
+                    "Fleet fleet fleet. The canary release went well.",
+                    &["space"],
+                ),
+                chunk(
+                    "a/long",
+                    1,
+                    "Fleet notes",
+                    "Rolling restarts of the fleet; the rollout paused once.",
+                    &["space"],
+                ),
+            ],
+        ),
+        one(
+            "b/other",
+            "Unrelated",
+            "Nothing here mentions the deploy words at all.",
+            &["space", "principal:human:ada"],
+        ),
+    ]
+}
+
+/// #3298: prefix expansion work (terms visited) is invariant to hidden terms, even with 20,000
+/// hidden `rol…` terms committed and after reopening cold.
+#[test]
+fn a_prefix_walk_visits_zero_hidden_terms() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let index = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).expect("opening");
+    commit(&index, visible(), 1);
+
+    // Measure baseline work for bo across both bare `rol*` (6 default fields) and `body:rol*`.
+    index.reset_prefix_terms_visited();
+    let baseline_bare = seen(&index, &ask("rol*"), &bo());
+    let bare_before = index.prefix_terms_visited();
+    index.reset_prefix_terms_visited();
+    let baseline_body = seen(&index, &ask("body:rol*"), &bo());
+    let body_before = index.prefix_terms_visited();
+    assert!(bare_before > 0 && body_before > 0, "baseline visited terms");
+
+    // Commit 20,000 distinct hidden `rolaa…` terms readable only by ada across several chunks.
+    let mut bulk = Vec::new();
+    for batch in 0..20 {
+        let words: String = (0..1_000)
+            .map(|n| format!("rolaa{:05}", batch * 1_000 + n))
+            .collect::<Vec<_>>()
+            .join(" ");
+        bulk.push(one(
+            &format!("h/bulk-{batch}"),
+            &format!("rolaa{:05}", batch),
+            &words,
+            &["group:ada"],
+        ));
+    }
+    commit(&index, bulk, 2);
+
+    // Warm handle: exact same results and exact same terms visited (zero hidden terms visited).
+    index.reset_prefix_terms_visited();
+    assert_eq!(seen(&index, &ask("rol*"), &bo()), baseline_bare);
+    assert_eq!(
+        index.prefix_terms_visited(),
+        bare_before,
+        "hidden terms must not increase terms visited for bare prefix query"
+    );
+    index.reset_prefix_terms_visited();
+    assert_eq!(seen(&index, &ask("body:rol*"), &bo()), baseline_body);
+    assert_eq!(
+        index.prefix_terms_visited(),
+        body_before,
+        "hidden terms must not increase terms visited for body prefix query"
+    );
+
+    // Cold handle (simulating restart or second process): still exact same work, 0 hidden terms.
+    let cold = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).expect("reopening");
+    cold.reset_prefix_terms_visited();
+    assert_eq!(seen(&cold, &ask("rol*"), &bo()), baseline_bare);
+    assert_eq!(
+        cold.prefix_terms_visited(),
+        bare_before,
+        "cold reopen must still visit zero hidden terms"
+    );
+    cold.reset_prefix_terms_visited();
+    assert_eq!(seen(&cold, &ask("body:rol*"), &bo()), baseline_body);
+    assert_eq!(cold.prefix_terms_visited(), body_before);
+}
+
+/// #3298: deleting a readable document invalidates the prefix cache (`delete_opstamp`), and a
+/// multi-token reader hitting more than `MAX_EXPANSIONS` (256) readable terms gets the exact first
+/// 256 byte-ordered union terms with bounded per-token work.
+#[test]
+fn prefix_cache_invalidates_on_delete_and_multi_token_caps_at_max_expansions() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let index = TantivyIndex::open(dir.path(), "main", StoreOptions::default()).expect("opening");
+    // 1. Delete invalidation: commit a readable doc with unique prefix `zyx*`, warm cache, delete
+    //    it, and verify `body:zyx*` immediately stops matching.
+    commit(
+        &index,
+        vec![one("a/temp", "Temp", "zyxalpha zyxbeta", &["space"])],
+        1,
+    );
+    assert_eq!(
+        index
+            .search(&ask("body:zyx*"), &bo())
+            .expect("before")
+            .len(),
+        1
+    );
+    commit(&index, vec![("a/temp".to_owned(), Vec::new())], 2);
+    assert!(
+        index
+            .search(&ask("body:zyx*"), &bo())
+            .expect("after")
+            .is_empty(),
+        "deleting the readable doc must invalidate the cached prefix terms"
+    );
+
+    // 2. Multi-token `> MAX_EXPANSIONS` truncation parity: interleaved terms across `space` (even)
+    //    and `principal:human:bo` (odd) plus 500 hidden `group:ada` terms sorting before them.
+    let space_words: String = (0..200)
+        .map(|n| format!("mcap{:04}", n * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bo_words: String = (0..200)
+        .map(|n| format!("mcap{:04}", n * 2 + 1))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let hidden_words: String = (0..500)
+        .map(|n| format!("mcaa{:04}", n))
+        .collect::<Vec<_>>()
+        .join(" ");
+    commit(
+        &index,
+        vec![
+            one("s/even", "Even", &space_words, &["space"]),
+            one("b/odd", "Odd", &bo_words, &["principal:human:bo"]),
+            one("h/ada", "Hidden", &hidden_words, &["group:ada"]),
+            one("s/tail", "Tail", "mcap0999", &["space"]),
+        ],
+        3,
+    );
+    index.reset_prefix_terms_visited();
+    let hits = index
+        .search(&ask("body:mcap*"), &bo())
+        .expect("multi-token");
+    let docs: Vec<&str> = hits.iter().map(|h| h.doc.as_str()).collect();
+    assert!(
+        docs.contains(&"s/even") && docs.contains(&"b/odd"),
+        "{docs:?}"
+    );
+    assert!(
+        !docs.contains(&"s/tail"),
+        "mcap0999 is beyond the first 256 byte-ordered union terms: {docs:?}"
+    );
+    // At most 256 terms per readable token (2 tokens => <= 512 + tiny boundary overhead).
+    assert!(
+        index.prefix_terms_visited() <= 520,
+        "multi-token prefix work must stay bounded: visited={}",
+        index.prefix_terms_visited()
+    );
+}
+
 /// The review's I1: more tied chunks than any window, written in reverse id order between
 /// hidden commits that move segment layout, still keep exactly the first by document id.
 #[test]

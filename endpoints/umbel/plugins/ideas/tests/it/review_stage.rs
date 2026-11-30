@@ -584,3 +584,406 @@ async fn a_flagged_reason_is_marked_and_warned() {
         json!(["instruction-like"])
     );
 }
+
+/// #3417: turning `default_access` to `space` while a private review is open keeps newly staged
+/// proposals (and a newly opened review for a private idea, plus reworded wordings) private so
+/// `bo` cannot read them or their events.
+#[tokio::test]
+async fn staging_into_a_private_review_stays_private_after_default_access_turns_space() {
+    // 1. Start with default private access: ada captures two private ideas and opens a private
+    //    review with one proposal.
+    let mut fx = Fx::with(&config_with(""));
+    let ids = fx.capture(&BEDS[..2]).await;
+    let first_stage = stage(&fx, json!({ "proposals": [affirm(&ids[0])] })).await;
+    assert_eq!(first_stage["success"], true, "{first_stage}");
+    let review_id = str_of(data(&first_stage), "/review").to_owned();
+
+    // 2. Operator turns `default_access` to `space` and reopens the host.
+    std::fs::write(
+        fx.path("umbel.toml"),
+        config_with("default_access = \"space\""),
+    )
+    .unwrap();
+    fx.at(NOW + 1_000);
+
+    // 3. ada stages a second proposal (a reword naming the idea, statement and reason) into her
+    //    open private review, and also opens a new review for her private idea.
+    let staged_into_private = stage(
+        &fx,
+        json!({
+            "review": review_id,
+            "proposals": [{
+                "decide": "reword",
+                "idea": ids[1],
+                "version": 1,
+                "statement": "Water seedlings gently at dawn so the stems stay upright.",
+                "reason": "Private rationale naming the secret seedling idea."
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(
+        staged_into_private["success"], true,
+        "{staged_into_private}"
+    );
+    let new_proposal_id = str_of(data(&staged_into_private), "/proposals/0").to_owned();
+
+    // 4. bo cannot read the private review, the newly staged proposal, the private idea, or the
+    //    `ideas-review-stage` event.
+    let bo = agent_for("other-bot", "bo");
+    let bo_show = fx
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Mcp,
+            "ideas-review-show",
+            json!({ "review": review_id }),
+        )
+        .await;
+    assert_eq!(
+        bo_show["success"], false,
+        "bo must not see private review: {bo_show}"
+    );
+    let bo_export = fx
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Cli,
+            "ideas-export",
+            json!({}),
+        )
+        .await;
+    assert_eq!(bo_export["success"], true, "{bo_export}");
+    let exported = bo_export.to_string();
+    assert!(
+        !exported.contains(&new_proposal_id),
+        "bo must not export newly staged proposal: {bo_export}"
+    );
+    assert!(
+        !exported.contains(&review_id),
+        "bo must not export private review: {bo_export}"
+    );
+    assert!(
+        !exported.contains("secret seedling idea"),
+        "bo must not see proposal reason: {bo_export}"
+    );
+    let bo_events = fx
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Mcp,
+            "event-list",
+            json!({ "space": "main" }),
+        )
+        .await;
+    assert_eq!(bo_events["success"], true, "{bo_events}");
+    assert_eq!(
+        data(&bo_events)["events"],
+        json!([]),
+        "bo must not see ada's ideas-review-stage events: {bo_events}"
+    );
+
+    // 5. ada still reads both proposals in her review, and when she applies the reword under
+    //    `default_access = "space"`, the new wording `<idea>.2` stays private too.
+    let ada_show = show(&fx, json!({ "review": review_id })).await;
+    assert_eq!(ada_show["success"], true, "{ada_show}");
+    assert_eq!(
+        data(&ada_show)["proposals"].as_array().unwrap().len(),
+        2,
+        "{ada_show}"
+    );
+    let part = data(&ada_show)["parts"][0]["part"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let digest = data(&ada_show)["parts"][0]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let applied = fx
+        .person(
+            "ideas-review-apply",
+            json!({ "review": review_id, "part": part, "digest": digest }),
+        )
+        .await;
+    assert_eq!(applied["success"], true, "{applied}");
+    let bo_export_after = fx
+        .call(bo, afd::CommandInterface::Cli, "ideas-export", json!({}))
+        .await;
+    assert_eq!(bo_export_after["success"], true, "{bo_export_after}");
+    assert!(
+        !bo_export_after
+            .to_string()
+            .contains("Water seedlings gently"),
+        "bo must not read reworded wording of ada's private idea: {bo_export_after}"
+    );
+
+    // 6. Opening a brand-new review (`review: "new"`) over a private idea under
+    //    `default_access = "space"` also keeps the new review and its proposal private.
+    let new_review = stage(
+        &fx,
+        json!({
+            "review": "new",
+            "proposals": [{
+                "decide": "decline",
+                "idea": ids[0],
+                "version": 1,
+                "reason": "Private new-review rationale for secret bed."
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(new_review["success"], true, "{new_review}");
+    let new_review_id = str_of(data(&new_review), "/review").to_owned();
+    let bo_new = fx
+        .call(
+            agent_for("other-bot", "bo"),
+            afd::CommandInterface::Mcp,
+            "ideas-review-show",
+            json!({ "review": new_review_id }),
+        )
+        .await;
+    assert_eq!(
+        bo_new["success"], false,
+        "bo must not read newly opened private review: {bo_new}"
+    );
+}
+
+/// #3417 hardening: under `default_access = "space"`, capturing a match against a private wording
+/// keeps `offered` private, folding a space-readable idea into a private `keep` idea is refused,
+/// and `ideas-import` orders child-before-parent items and fails closed on missing parents.
+#[tokio::test]
+async fn capture_duplicate_and_import_never_leak_private_access_under_space_default() {
+    let mut fx = Fx::with(&config_with(""));
+    // 1. Capture one private idea as ada.
+    let private_ids = fx.capture(&BEDS[..1]).await;
+    let private_id = private_ids[0].clone();
+
+    // 2. Turn `default_access` to `space` and capture a distinct space-readable idea.
+    std::fs::write(
+        fx.path("umbel.toml"),
+        config_with("default_access = \"space\""),
+    )
+    .unwrap();
+    fx.at(NOW + 1_000);
+    let space_ids = fx
+        .capture(&["Paint the greenhouse glass with limewash before midsummer heat arrives."])
+        .await;
+    let space_id = space_ids[0].clone();
+
+    // 3. Capturing a statement that matches ada's private wording records `offered` candidates;
+    //    the newly captured idea must inherit the matched wording's private access so `bo` never
+    //    sees the private candidate id via `ideas-open` or `ideas-export`.
+    let matched = fx
+        .capture(&["Mulch the north bed with pine needles in autumn before the first frost."])
+        .await;
+    let matched_id = matched[0].clone();
+    let bo = agent_for("other-bot", "bo");
+    let bo_open_matched = fx
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Mcp,
+            "ideas-open",
+            json!({ "id": matched_id }),
+        )
+        .await;
+    assert_eq!(
+        bo_open_matched["success"], false,
+        "bo's ideas-open must refuse idea carrying private offered candidates: {bo_open_matched}"
+    );
+    let bo_open_space = fx
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Mcp,
+            "ideas-open",
+            json!({ "id": space_id }),
+        )
+        .await;
+    assert_eq!(
+        bo_open_space["success"], true,
+        "bo still opens unrelated space-readable idea: {bo_open_space}"
+    );
+    let bo_export = fx
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Cli,
+            "ideas-export",
+            json!({}),
+        )
+        .await;
+    assert_eq!(bo_export["success"], true, "{bo_export}");
+    let bo_export_text = bo_export.to_string();
+    assert!(
+        !bo_export_text.contains(&private_id),
+        "bo's ideas-export leaked private matched candidate id: {bo_export}"
+    );
+    assert!(
+        !bo_export_text.contains(&matched_id),
+        "bo's ideas-export exposed idea carrying private offered candidates: {bo_export}"
+    );
+    assert!(
+        bo_export_text.contains(&space_id),
+        "bo still exports unrelated space-readable idea: {bo_export}"
+    );
+
+    // 4. Staging a `duplicate` folding a space-readable idea into a private `keep` idea is
+    //    refused so `folded.into` never exposes a private idea id to wider readers.
+    let dup = stage(
+        &fx,
+        json!({
+            "review": "new",
+            "proposals": [{
+                "decide": "duplicate",
+                "idea": space_id,
+                "keep": private_id,
+                "reason": "Fold space idea into private keep."
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(
+        dup["success"], false,
+        "folding wider idea into narrower keep must be refused: {dup}"
+    );
+
+    // 5. Export ada's private records, reverse the order (child before parent), re-import into a
+    //    fresh space-default workspace as ada, and confirm bo still sees none of them; importing
+    //    an orphan child whose parent is absent fails closed instead of defaulting to `space`.
+    let ada_export = fx.person("ideas-export", json!({})).await;
+    assert_eq!(ada_export["success"], true, "{ada_export}");
+    let mut items: Vec<Value> = data(&ada_export)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| {
+            let id = item["id"].as_str().unwrap_or_default();
+            id == private_id || id.starts_with(&format!("{private_id}."))
+        })
+        .cloned()
+        .collect();
+    assert!(items.len() >= 2, "expected idea + wording: {items:?}");
+    items.reverse(); // wording before idea
+
+    let fx2 = Fx::with(&config_with("default_access = \"space\""));
+    // Make the parent idea private by importing it while `default_access` is unset, then switch
+    // to `space` and import its child wording out of order alongside a second private pair.
+    let mut fx_priv = Fx::with(&config_with(""));
+    let first_imp = fx_priv
+        .person(
+            "ideas-import",
+            json!({
+                "items": items.iter().filter(|i| i["kind"] == "idea").cloned().collect::<Vec<_>>()
+            }),
+        )
+        .await;
+    assert_eq!(first_imp["success"], true, "{first_imp}");
+    std::fs::write(
+        fx_priv.path("umbel.toml"),
+        config_with("default_access = \"space\""),
+    )
+    .unwrap();
+    fx_priv.at(NOW + 2_000);
+    let child_imp = fx_priv
+        .person(
+            "ideas-import",
+            json!({
+                "items": items.iter().filter(|i| i["kind"] == "wording").cloned().collect::<Vec<_>>()
+            }),
+        )
+        .await;
+    assert_eq!(child_imp["success"], true, "{child_imp}");
+    let bo_after_imp = fx_priv
+        .call(
+            bo.clone(),
+            afd::CommandInterface::Cli,
+            "ideas-export",
+            json!({}),
+        )
+        .await;
+    assert_eq!(bo_after_imp["success"], true, "{bo_after_imp}");
+    assert!(
+        !bo_after_imp.to_string().contains(&private_id),
+        "imported child wording must inherit parent's private access: {bo_after_imp}"
+    );
+
+    // Orphan child wording whose parent idea is missing must fail closed (never default to space).
+    let orphan = fx2
+        .person(
+            "ideas-import",
+            json!({
+                "items": items.iter().filter(|i| i["kind"] == "wording").cloned().collect::<Vec<_>>()
+            }),
+        )
+        .await;
+    assert_eq!(
+        orphan["success"], false,
+        "importing a child with a missing parent must fail closed: {orphan}"
+    );
+
+    // A crafted 2-item cycle pairing an existing private idea (unreadable by bo) with a new idea
+    // (`into` cycle) must be refused specifically by the cycle check so cyclic references can
+    // never strip inheritance targets and land a new record with `default_access = "space"`.
+    std::fs::write(
+        fx_priv.path("umbel.toml"),
+        config_with("default_access = \"space\"")
+            .replace("local_id = \"ada\"", "local_id = \"bo\""),
+    )
+    .unwrap();
+    fx_priv.at(NOW + 3_000);
+    let crafted_id = "idea-0123456789abcdef01234567";
+    let cyclic = fx_priv
+        .person(
+            "ideas-import",
+            json!({
+                "items": [
+                    {
+                        "kind": "idea",
+                        "id": private_id,
+                        "affirmed": null,
+                        "body": {
+                            "id": private_id,
+                            "held": 1,
+                            "wordings": 1,
+                            "sightings": 1,
+                            "seen": [],
+                            "staged": null,
+                            "state": "folded",
+                            "into": crafted_id,
+                            "createdAt": "2026-01-01T00:00:00.000Z"
+                        }
+                    },
+                    {
+                        "kind": "idea",
+                        "id": crafted_id,
+                        "affirmed": null,
+                        "body": {
+                            "id": crafted_id,
+                            "held": 1,
+                            "wordings": 1,
+                            "sightings": 1,
+                            "seen": [],
+                            "staged": null,
+                            "state": "folded",
+                            "into": private_id,
+                            "createdAt": "2026-01-01T00:00:00.000Z"
+                        }
+                    }
+                ]
+            }),
+        )
+        .await;
+    assert_eq!(
+        cyclic["success"], false,
+        "crafted cyclic import must be refused: {cyclic}"
+    );
+    assert!(
+        cyclic["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("cycle")),
+        "crafted cyclic import must be rejected specifically by the cycle check: {cyclic}"
+    );
+    let bo_after_cycle = fx_priv
+        .call(bo, afd::CommandInterface::Cli, "ideas-export", json!({}))
+        .await;
+    assert!(
+        !bo_after_cycle.to_string().contains(crafted_id),
+        "refused cyclic import must not write any record: {bo_after_cycle}"
+    );
+}

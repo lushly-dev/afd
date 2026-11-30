@@ -215,7 +215,12 @@ fn read(cx: &Cx, space: &str, op: &str, args: &Value) -> Outcome {
             .doc_list(space, &ListQuery::all(500))
             .map(|page| json!(page.items.iter().map(|d| d.id.clone()).collect::<Vec<_>>())),
         "doc-changes" => cx
-            .doc_changes(space, 0, 1000, None)
+            .doc_changes(
+                space,
+                args.get("after").and_then(Value::as_u64).unwrap_or(0),
+                args.get("limit").and_then(Value::as_u64).unwrap_or(1000) as u32,
+                args.get("trace").and_then(Value::as_str),
+            )
             .map(|changes| json!(changes.iter().map(|c| c.target.clone()).collect::<Vec<_>>())),
         "record-get" => cx
             .record_get(space, text(args, "kind"), text(args, "id"))

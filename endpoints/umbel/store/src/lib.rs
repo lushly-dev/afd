@@ -33,7 +33,7 @@ mod traits;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 
-pub use access::{AccessSet, MAX_READER_TOKENS, ReaderFilter, validate_token};
+pub use access::{AccessSet, MAX_READER_TOKENS, ReaderFilter, meet_access, validate_token};
 pub use admin::{
     CheckFinding, CheckReport, CheckSeverity, FreezeMark, IndexShow, KeyAdmin, KeyEpochStatus,
     MemoryChangeTrace, MemoryShow, RetiredMark, RotateStepResult, SpaceCounts, SpaceShow,

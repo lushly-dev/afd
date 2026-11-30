@@ -239,8 +239,8 @@ async fn call_as_task(client: &Client, token: &str, command: &str, input: Value)
     settled(client, token, &id).await
 }
 
-/// #3010: what a task keeps holds no content and no input, read back through `tasks/get` and in
-/// the store's files.
+/// #3010 & #3401: `knowledge-refresh` as a task keeps its sync and index counts (never document
+/// body text or hidden document ids), and a failure keeps only its code, never the call's input.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_task_keeps_no_content_and_no_input() {
     let kit = TestIdp::start().await.unwrap();
@@ -248,8 +248,18 @@ async fn a_task_keeps_no_content_and_no_input() {
     let token = token(&kit, &clock);
     let space = workspace(&kit, &clock, true).await;
 
-    // `knowledge-refresh` runs `sources-sync`, whose result is labelled content: the pipeline's
-    // result carries the label, so the task keeps the host's failure that says it ran, not it.
+    // Add a readable file carrying a body canary so `knowledge-refresh` has fresh work to sync
+    // and index, and verify neither the body canary nor the hidden `salaries` document reaches the
+    // task result or `tasks.sqlite3`.
+    std::fs::write(
+        space.dir.path().join("spaces/alpha/handbook/canary.md"),
+        "# Canary\n\nsecret-refresh-body-canary\n",
+    )
+    .unwrap();
+
+    // `knowledge-refresh` runs `sources-sync` then `knowledge-index`; since #3401 `sources-sync`
+    // carries no content label when returning only counts and readable ids, so the task keeps both
+    // steps' counts.
     let refreshed = call_as_task(
         &space.client,
         &token,
@@ -258,13 +268,71 @@ async fn a_task_keeps_no_content_and_no_input() {
     )
     .await;
     assert_eq!(refreshed["status"], json!("completed"), "{refreshed}");
-    let error = &refreshed["result"]["structuredContent"]["error"];
-    assert_eq!(error["code"], json!("INTERNAL_ERROR"), "{refreshed}");
+    let kept = &refreshed["result"]["structuredContent"];
+    assert_eq!(kept["success"], json!(true), "{refreshed}");
     assert!(
-        error["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("labelled as content")),
-        "{error}"
+        kept["metadata"].get("dev.umbel/trust").is_none(),
+        "refresh task result must not carry content trust label: {kept}"
+    );
+    let steps = kept["data"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{kept}");
+    assert_eq!(steps[0]["command"], json!("sources-sync"));
+    assert_eq!(steps[0]["data"]["totals"]["added"], json!(1), "{kept}");
+    assert_eq!(steps[0]["data"]["remaining"], json!(false), "{kept}");
+    assert_eq!(steps[1]["command"], json!("knowledge-index"));
+    assert!(
+        steps[1]["data"]["documents"]["indexed"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "{kept}"
+    );
+    assert_eq!(steps[1]["data"]["remaining"], json!(false), "{kept}");
+    let refreshed_text = refreshed.to_string();
+    assert!(
+        !refreshed_text.contains("secret-refresh-body-canary"),
+        "task result leaked document body text: {refreshed}"
+    );
+    assert!(
+        !refreshed_text.contains("salaries"),
+        "task result leaked hidden document id: {refreshed}"
+    );
+
+    // A limited `sources-sync` task keeps its counts and omits raw stoppedAfter paths.
+    std::fs::write(
+        space
+            .dir
+            .path()
+            .join("spaces/alpha/handbook/a-secret-stop-path.md"),
+        "# Stop path canary\n\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        space
+            .dir
+            .path()
+            .join("spaces/alpha/handbook/z-after-stop.md"),
+        "# Second file\n\nBody.\n",
+    )
+    .unwrap();
+    let partial = call_as_task(
+        &space.client,
+        &token,
+        "sources-sync",
+        json!({ "space": "alpha", "limit": 1 }),
+    )
+    .await;
+    assert_eq!(partial["status"], json!("completed"), "{partial}");
+    let partial_res = &partial["result"]["structuredContent"];
+    assert_eq!(partial_res["success"], json!(true), "{partial}");
+    assert_eq!(partial_res["data"]["remaining"], json!(true), "{partial}");
+    assert_eq!(
+        partial_res["data"]["collections"][0]["stoppedAfter"],
+        json!(null),
+        "sealed limited sync task must omit raw stoppedAfter path: {partial}"
+    );
+    assert!(
+        !partial.to_string().contains("a-secret-stop-path.md"),
+        "partial sync task leaked raw stoppedAfter filename: {partial}"
     );
 
     // A failure that names the call's input keeps its code, not its words.
@@ -282,14 +350,15 @@ async fn a_task_keeps_no_content_and_no_input() {
         "{missing}"
     );
 
-    // Nothing of either is in the store's files: not the collection asked for, and not the
-    // refresh's steps (its result's `steps`, whose sync step was content).
+    // Nothing of the failure's input, document body content, raw stop paths, or hidden docs is in the store's files.
     let shared = space.dir.path().join("state/shared");
     let database = std::fs::read(shared.join("tasks.sqlite3")).unwrap();
     let log = std::fs::read(shared.join("tasks.sqlite3-wal")).unwrap_or_default();
     for (name, bytes) in [("tasks.sqlite3", database), ("tasks.sqlite3-wal", log)] {
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("canary-collection"), "{name}");
-        assert!(!text.contains("\"steps\""), "{name}");
+        assert!(!text.contains("secret-refresh-body-canary"), "{name}");
+        assert!(!text.contains("a-secret-stop-path.md"), "{name}");
+        assert!(!text.contains("salaries"), "{name}");
     }
 }

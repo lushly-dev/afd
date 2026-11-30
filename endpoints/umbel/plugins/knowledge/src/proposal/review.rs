@@ -135,8 +135,59 @@ pub(crate) fn show(input: &Value, cx: &mut Cx) -> Outcome {
     };
     // The diff holds the change (a create's diff is the whole file), so the stored content is not
     // repeated: the record is shown without `change.content`. An applied proposal's document
-    // revision is shown as the caller may see it (phase 5 section 9.3).
+    // revision is shown as the caller may see it (phase 5 section 9.3), and another principal's
+    // trace ids are withheld from a sealed caller (#3406).
     let mut value = proposal.to_value();
+    if cx.call().sealed_positions {
+        let tokens = match cx.reader_tokens(&caller.space) {
+            Ok(tokens) => tokens,
+            Err(error) => return fail::host(&error),
+        };
+        let owns = |principal: Option<&str>| {
+            principal.is_some_and(|p| {
+                tokens
+                    .iter()
+                    .any(|token| token.strip_prefix("principal:") == Some(p))
+            })
+        };
+        let proposer = value
+            .get("provenance")
+            .and_then(|p| p.get("principal"))
+            .and_then(Value::as_str)
+            .or(Some(proposal.proposer.principal.as_str()));
+        if !owns(proposer) {
+            if let Some(provenance) = value.get_mut("provenance").and_then(Value::as_object_mut) {
+                provenance.insert("traceId".to_owned(), Value::Null);
+            }
+            let drafter_run = value
+                .get("drafter")
+                .and_then(|d| d.get("run"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(run) = drafter_run {
+                if let Some(drafter) = value.get_mut("drafter").and_then(Value::as_object_mut) {
+                    drafter.insert("run".to_owned(), Value::Null);
+                }
+                if let Some(proposer_obj) = value.get_mut("proposer").and_then(Value::as_object_mut)
+                    && proposer_obj.get("run").and_then(Value::as_str) == Some(run.as_str())
+                {
+                    proposer_obj.insert("run".to_owned(), Value::Null);
+                }
+                if let Some(provenance) = value.get_mut("provenance").and_then(Value::as_object_mut)
+                    && provenance.get("session").and_then(Value::as_str) == Some(run.as_str())
+                {
+                    provenance.insert("session".to_owned(), Value::Null);
+                }
+            }
+        }
+        let decider = proposal.decision.as_ref().map(|d| d.principal.as_str());
+        if decider.is_some()
+            && !owns(decider)
+            && let Some(decision) = value.get_mut("decision").and_then(Value::as_object_mut)
+        {
+            decision.insert("traceId".to_owned(), Value::Null);
+        }
+    }
     if let Some(rev) = value
         .get("result")
         .and_then(|result| result.get("rev"))

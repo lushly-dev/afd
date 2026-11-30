@@ -260,6 +260,18 @@ impl RecordRow {
         v: FullVersion,
     ) -> Result<MemoryRecord, Fail> {
         let body = self.body(space, key)?;
+        let trace_principal: Option<String> = conn
+            .query_row(
+                "SELECT ca.actor FROM changes c \
+                 LEFT JOIN change_actor ca ON ca.rev = c.rev \
+                 WHERE c.id = ?1 AND c.record_version = ?2 \
+                   AND c.kind IN ('created', 'invalidated', 'confirmed') \
+                 ORDER BY c.rev DESC LIMIT 1",
+                params![&self.id, v.number],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
         Ok(MemoryRecord {
             id: self.id.clone(),
             record_version: v.number,
@@ -282,6 +294,7 @@ impl RecordRow {
             invalidation: v.invalidation,
             content_hash: body.content_hash,
             provenance: v.envelope,
+            trace_principal,
         })
     }
 
@@ -503,6 +516,7 @@ pub(crate) struct ChangeRow<'a> {
     pub(crate) id: &'a str,
     pub(crate) record_version: u32,
     pub(crate) trace_id: Option<&'a str>,
+    pub(crate) actor: Option<&'a str>,
     pub(crate) at: Millis,
     pub(crate) owner: &'a str,
     pub(crate) agent: Option<&'a str>,
@@ -529,6 +543,12 @@ pub(crate) fn insert_change(conn: &Connection, change: &ChangeRow<'_>) -> Result
             to_i64(change.bytes)?,
         ],
     )?;
+    if let Some(actor) = change.actor.filter(|a| !a.is_empty()) {
+        conn.execute(
+            "INSERT INTO change_actor (rev, actor) VALUES (?1, ?2)",
+            params![rev_i, actor],
+        )?;
+    }
     for token in change.access.tokens() {
         conn.execute(
             "INSERT INTO change_access (rev, token) VALUES (?1, ?2)",

@@ -857,3 +857,19 @@ async fn sealed_event_reads_at_1k_and_1m() {
         );
     }
 }
+
+/// #3406: sealed `doc_changes` with `limit = 0` and a `trace` filter preserves the store's
+/// `limit >= 1` validation error instead of short-circuiting with `Ok([])`.
+#[tokio::test]
+async fn sealed_doc_changes_preserves_limit_validation_when_filtering_by_trace() {
+    let h = hosted("local_id = \"corp/ops\"").await;
+    write(&h.host, ada(), "notes/a", &["space"]).await;
+    let err = refused(
+        &h.host,
+        bo(),
+        "sp-read",
+        json!({ "space": "main", "op": "doc-changes", "args": { "limit": 0, "trace": "t-1" } }),
+    )
+    .await;
+    assert_eq!(err["code"], json!("INVALID"), "{err}");
+}

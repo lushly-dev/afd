@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Level, Outcome, success};
 use umbel_store::Origin;
-use umbel_store::lane::{Decision, Standing};
+use umbel_store::lane::{Decision, RecordRef, Standing};
 
 use super::parts::confirmed;
 use super::preview::decision_input;
@@ -28,7 +28,10 @@ use super::{
 };
 use crate::pack::Pack;
 use crate::pending::{key, pending};
-use crate::records::{WORDING, Wording, now, put_absent, read, read_idea, wording_id};
+use crate::records::{
+    IDEA, PROPOSAL, WORDING, Wording, access_admits_all, now, put_absent_about, read, read_idea,
+    wording_id,
+};
 use crate::{Call, fail};
 
 /// The most characters of a preview the command line shows (`src/cli/preview.rs`,
@@ -69,7 +72,7 @@ pub(super) fn apply_one(
     let Some(stored) = read_idea(cx, call, id)? else {
         return Ok(Err("not-readable"));
     };
-    let idea = stored.idea;
+    let idea = &stored.idea;
     if idea.state != "live" || Some(idea.held) != p.version {
         return Ok(Err("idea-changed"));
     }
@@ -96,8 +99,8 @@ pub(super) fn apply_one(
             })?;
             Ok(Ok(json!({ "wording": held, "withdrew": was_affirmed })))
         }
-        "reword" => reword(cx, call, p, &idea, at),
-        "duplicate" => duplicate(cx, call, p, &idea, was_affirmed, at),
+        "reword" => reword(cx, call, p, idea, at),
+        "duplicate" => duplicate(cx, call, p, &stored, was_affirmed, at),
         _ => Ok(Err("idea-changed")),
     }
 }
@@ -134,7 +137,7 @@ fn reword(
         offered: json!([]),
         proposal: Some(p.id.clone()),
     };
-    let wrote = put_absent(
+    let wrote = put_absent_about(
         cx,
         call,
         WORDING,
@@ -142,6 +145,11 @@ fn reword(
         wording.to_json(),
         Origin::UserStated,
         at,
+        vec![
+            RecordRef::new(IDEA, &idea.id),
+            RecordRef::new(WORDING, &old_id),
+            RecordRef::new(PROPOSAL, &p.id),
+        ],
     )?;
     if !wrote {
         // A run of this apply that stopped part way wrote it; anything else there is not the
@@ -171,16 +179,20 @@ fn duplicate(
     cx: &Cx,
     call: &Call,
     p: &Proposal,
-    idea: &crate::records::Idea,
+    stored: &crate::records::StoredIdea,
     was_affirmed: bool,
     at: &str,
 ) -> Result<Applied, HostError> {
+    let idea = &stored.idea;
     let keep = p.keep.as_deref().unwrap_or_default();
     let Some(kept) = read_idea(cx, call, keep)? else {
         return Ok(Err("not-readable"));
     };
     if kept.idea.state != "live" {
         return Ok(Err("keep-changed"));
+    }
+    if !access_admits_all(&stored.access, &kept.access) {
+        return Ok(Err("keep-narrower"));
     }
     let mut roles: Vec<(u64, String)> =
         find_all(cx, call, WORDING, vec![key("/idea", &[idea.id.as_str()])])?

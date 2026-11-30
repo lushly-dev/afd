@@ -340,7 +340,10 @@ fn the_pragmas_are_read_back_on_each_new_connection() {
     // `info` opens a new connection each time, as the pool does.
     for _ in 0..3 {
         let info = memory.info().expect("info");
-        assert_eq!(info.schema_version, 1);
+        assert_eq!(
+            info.schema_version,
+            umbel_store_embedded::MEMORY_SCHEMA_VERSION
+        );
         assert_eq!(info.journal_mode, "wal");
         assert!(info.synchronous_full, "synchronous=FULL");
         assert!(info.secure_delete, "secure_delete=ON");

@@ -265,6 +265,8 @@ pub struct MemoryRecord {
     pub content_hash: ContentHash,
     /// Envelope version 2 of the write that made this version; `authority` is never `None`.
     pub provenance: Envelope,
+    /// Principal that wrote this version's `provenance.trace_id`, for sealed trace redaction (#3406).
+    pub trace_principal: Option<String>,
 }
 
 impl MemoryRecord {
@@ -1066,6 +1068,8 @@ pub struct MemoryChange {
     pub record_version: u32,
     /// The writing call's trace id.
     pub trace_id: Option<String>,
+    /// Principal that wrote this change (for sealed trace redaction, #3406).
+    pub principal: Option<String>,
     /// When.
     pub at: Millis,
 }

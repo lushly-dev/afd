@@ -144,6 +144,7 @@ impl Rec {
             invalidation: v.invalidation.clone(),
             content_hash: self.content_hash.clone(),
             provenance: v.envelope.clone(),
+            trace_principal: v.envelope.principal.clone(),
         }
     }
 
@@ -244,6 +245,7 @@ impl State {
                 id: rec.id.clone(),
                 record_version: rec.current().number,
                 trace_id: trace,
+                principal: Some(rec.scope.principal.clone()),
                 at,
             },
             access: rec.access.clone(),

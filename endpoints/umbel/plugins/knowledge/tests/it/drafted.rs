@@ -705,12 +705,23 @@ async fn approving_a_draft_of_ones_own_memory_is_self_approval_read_from_the_sto
     );
     let shared = mem::record(&fx, &mem::id(1));
     let own = mem::record(&fx, &mem::id(2));
-    let (result, _) = submit(
-        &fx,
-        json!([drafted(&[shared], &Place::default()), promoted(&[own])]),
-        None,
-    )
-    .await;
+    let context = fx
+        .host
+        .context(human("local"))
+        .with_interface(afd::CommandInterface::Cli);
+    let run = context.trace_id.clone().unwrap();
+    let mut first_draft = drafted(&[shared], &Place::default());
+    first_draft["run"] = json!(run);
+    let result = json_of(
+        fx.host
+            .registry()
+            .execute(
+                "curator-submit",
+                json!({ "proposals": [first_draft, promoted(&[own])] }),
+                Some(context),
+            )
+            .await,
+    );
     let ids: Vec<String> = (0..2)
         .map(|i| {
             let one = item(data(&result), "results", i);
@@ -739,6 +750,31 @@ async fn approving_a_draft_of_ones_own_memory_is_self_approval_read_from_the_sto
     assert_eq!(
         records::read(&fx, &ids[0]).body["exception"],
         "self-approval"
+    );
+    // #3406: applying a drafted proposal must not copy the drafter's pipeline run/trace into the
+    // applied document's `envelope.session` or `dev.umbel/provenance.session`.
+    let applied_doc = data(&approved)["document"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let described = json_of(
+        fx.call(
+            human("bo"),
+            afd::CommandInterface::Mcp,
+            "knowledge-describe",
+            json!({ "doc": applied_doc }),
+        )
+        .await,
+    );
+    assert_eq!(described["success"], true, "{described}");
+    assert_eq!(
+        data(&described)["envelope"]["session"],
+        Value::Null,
+        "applied drafted document must not copy drafter.run into envelope.session: {described}"
+    );
+    assert!(
+        !described.to_string().contains(&run),
+        "knowledge-describe leaked drafter's run trace id `{run}`: {described}"
     );
 
     // The owner promoting and approving their own record, where the area allows it.

@@ -129,15 +129,28 @@ pub(super) fn export_records(
     Ok(())
 }
 
+fn has_table(conn: &Connection, table: &str) -> Result<bool, StoreError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
 pub(super) fn export_changes(
     conn: &Connection,
     sink: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
+    let query = if has_table(conn, "change_principal")? {
+        "SELECT c.rev, c.kind, c.target, c.content_hash, c.trace_id, cp.principal, c.at
+         FROM changes c LEFT JOIN change_principal cp ON cp.rev = c.rev ORDER BY c.rev"
+    } else {
+        "SELECT c.rev, c.kind, c.target, c.content_hash, c.trace_id, NULL, c.at
+         FROM changes c ORDER BY c.rev"
+    };
     let mut stmt = conn
-        .prepare(
-            "SELECT c.rev, c.kind, c.target, c.content_hash, c.trace_id, c.at
-             FROM changes c ORDER BY c.rev",
-        )
+        .prepare(query)
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
     let mut access_stmt = conn
         .prepare("SELECT token FROM change_access WHERE rev = ?1 ORDER BY token")
@@ -151,7 +164,8 @@ pub(super) fn export_changes(
         let content_hash: Option<String> =
             row.get(3).map_err(|e| StoreError::from(Fail::Sql(e)))?;
         let trace_id: Option<String> = row.get(4).map_err(|e| StoreError::from(Fail::Sql(e)))?;
-        let at: String = row.get(5).map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let principal: Option<String> = row.get(5).map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let at: String = row.get(6).map_err(|e| StoreError::from(Fail::Sql(e)))?;
         sink(ArchiveItem::Change {
             rev,
             change,
@@ -160,6 +174,7 @@ pub(super) fn export_changes(
             trace_id,
             at,
             access: Some(change_tokens(&mut access_stmt, raw_rev)?).filter(|t| !t.is_empty()),
+            principal,
         })?;
     }
     Ok(())
@@ -422,11 +437,32 @@ pub(super) fn export_memory_changes(
     conn: &Connection,
     sink: &mut dyn FnMut(ArchiveItem) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
+    let query = if has_table(conn, "change_actor")? {
+        "SELECT c.rev, c.kind, c.id, c.record_version, c.trace_id, c.at, c.owner, c.agent, c.bytes, ca.actor
+         FROM changes c
+         LEFT JOIN change_actor ca ON ca.rev = c.rev
+         ORDER BY c.rev"
+    } else {
+        // Unmigrated or frozen v1 memory.sqlite3: project the same v1 -> v2 actor attribution
+        // without mutating the read-only snapshot connection (#3406).
+        "SELECT c.rev, c.kind, c.id, c.record_version, c.trace_id, c.at, c.owner, c.agent, c.bytes,
+                CASE
+                    WHEN c.kind IN ('created', 'observed') AND c.owner <> '' THEN c.owner
+                    WHEN c.kind = 'invalidated' THEN (
+                        SELECT v.inv_by FROM versions v
+                        WHERE v.id = c.id AND v.record_version = c.record_version
+                    )
+                    WHEN c.kind = 'confirmed' THEN (
+                        SELECT json_extract(v.envelope, '$.confirmation.by') FROM versions v
+                        WHERE v.id = c.id AND v.record_version = c.record_version
+                    )
+                    ELSE NULL
+                END
+         FROM changes c
+         ORDER BY c.rev"
+    };
     let mut stmt = conn
-        .prepare(
-            "SELECT rev, kind, id, record_version, trace_id, at, owner, agent, bytes
-             FROM changes ORDER BY rev",
-        )
+        .prepare(query)
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
     let mut access_stmt = conn
         .prepare("SELECT token FROM change_access WHERE rev = ?1 ORDER BY token")
@@ -443,6 +479,7 @@ pub(super) fn export_memory_changes(
         let owner: String = row.get(6).map_err(sql)?;
         let agent: Option<String> = row.get(7).map_err(sql)?;
         let bytes: i64 = row.get(8).map_err(sql)?;
+        let principal: Option<String> = row.get(9).map_err(sql)?;
         let access = change_tokens(&mut access_stmt, raw_rev)?;
         sink(ArchiveItem::MemoryChange {
             rev,
@@ -455,6 +492,7 @@ pub(super) fn export_memory_changes(
             owner: (!owner.is_empty()).then_some(owner),
             agent,
             bytes: Some(to_u64(bytes)?),
+            principal,
         })?;
     }
     Ok(())

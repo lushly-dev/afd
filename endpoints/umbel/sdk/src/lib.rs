@@ -64,6 +64,7 @@ pub use memory::{
 #[cfg(feature = "mounted")]
 pub use mounted::{mounted_server, serve_mounted};
 pub use outcome::{Outcome, failure, success};
+pub use records::RecordPutOptions;
 pub use services::{
     AllServices, ClockServices, ConfigServices, ContentServices, ContentWriteServices,
     DeriveServices, DocumentServices, DocumentWriteServices, EventServices, GraphServices,

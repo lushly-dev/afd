@@ -145,10 +145,13 @@ pub(crate) fn view(
     if let Some(map) = value.as_object_mut() {
         if !wrote(reader, event) {
             map.remove("traceId");
-            if let Some(provenance) = map.get_mut("provenance").and_then(Value::as_object_mut)
-                && provenance.contains_key("traceId")
-            {
-                provenance.insert("traceId".to_owned(), Value::Null);
+            if let Some(provenance) = map.get_mut("provenance").and_then(Value::as_object_mut) {
+                if provenance.contains_key("traceId") {
+                    provenance.insert("traceId".to_owned(), Value::Null);
+                }
+                if provenance.contains_key("session") {
+                    provenance.insert("session".to_owned(), Value::Null);
+                }
             }
         }
         let cursor = presenter.cursor(space, event.seq);

@@ -307,6 +307,7 @@ mod tests {
                         evidence: None,
                         model: None,
                         quota: None,
+                        ..LaneWrite::default()
                     },
                     &reader,
                 )

@@ -1,7 +1,7 @@
 //! The memory database's schema, version 1 (phase 3 section 5.3).
 
 /// `PRAGMA user_version` of the memory schema this build writes and serves.
-pub const MEMORY_SCHEMA_VERSION: u32 = 1;
+pub const MEMORY_SCHEMA_VERSION: u32 = 2;
 
 /// The tables of section 5.3 that a `store-backup` copy keeps: every one but `record_derived`
 /// ([`DERIVED_SCHEMA`]) and `records_fts` ([`CREATE_FTS`]). Tables are `STRICT`. `sealed`
@@ -92,6 +92,11 @@ CREATE TABLE change_access (
     PRIMARY KEY (rev, token)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE change_actor (
+    rev   INTEGER PRIMARY KEY REFERENCES changes (rev) ON DELETE CASCADE,
+    actor TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE tombstones (
     id        TEXT PRIMARY KEY,
     erased_at INTEGER NOT NULL,
@@ -150,6 +155,32 @@ pub(crate) fn qualified(schema: &str) -> String {
         .collect()
 }
 
+/// Schema v1 -> v2 migration: create `change_actor` and backfill explicit writers (#3406).
+/// Rows whose actor cannot be proven (`erased`, `purged`, or missing join target) remain absent
+/// so sealed callers fail closed and redact their `trace_id`.
+pub(crate) const MEMORY_MIGRATE_V1_TO_V2: &str = "
+CREATE TABLE IF NOT EXISTS change_actor (
+    rev   INTEGER PRIMARY KEY REFERENCES changes (rev) ON DELETE CASCADE,
+    actor TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+INSERT OR IGNORE INTO change_actor (rev, actor)
+SELECT c.rev, c.owner
+FROM changes c
+WHERE c.kind IN ('created', 'observed') AND c.owner != '';
+INSERT OR IGNORE INTO change_actor (rev, actor)
+SELECT c.rev, v.inv_by
+FROM changes c
+JOIN versions v ON v.id = c.id AND v.record_version = c.record_version
+WHERE c.kind = 'invalidated' AND v.inv_by IS NOT NULL AND v.inv_by != '';
+INSERT OR IGNORE INTO change_actor (rev, actor)
+SELECT c.rev, json_extract(v.envelope, '$.confirmation.by')
+FROM changes c
+JOIN versions v ON v.id = c.id AND v.record_version = c.record_version
+WHERE c.kind = 'confirmed'
+  AND json_extract(v.envelope, '$.confirmation.by') IS NOT NULL
+  AND json_extract(v.envelope, '$.confirmation.by') != '';
+";
+
 /// The tables a `store-backup` copy holds, in [`MEMORY_SCHEMA`]'s order, and whether each has
 /// an implicit rowid to carry over.
 pub(crate) const BACKUP_TABLES: &[(&str, bool)] = &[
@@ -160,6 +191,7 @@ pub(crate) const BACKUP_TABLES: &[(&str, bool)] = &[
     ("observations", true),
     ("changes", false),
     ("change_access", false),
+    ("change_actor", false),
     ("tombstones", false),
     ("capture_erasures", false),
     ("idempotency", false),

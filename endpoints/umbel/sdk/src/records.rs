@@ -13,14 +13,65 @@
 use serde_json::Value;
 use umbel_store::lane::{
     Decision, Evidence, FindPage, LaneRecord, MatchPage, OwnInfo, RecordFind, RecordMatch,
-    Standing, StandingLabel,
+    RecordRef, Standing, StandingLabel,
 };
 use umbel_store::{ContentHash, Envelope, Expect, RecordMeta, Rev};
 
 use crate::cx::{Cx, HostError};
 use crate::store::SpaceCx;
 
+/// Options for [`Cx::record_put_with`] on a declared record kind (D169, #3417).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordPutOptions {
+    /// Evidence for a standing kind; `None` leaves stored evidence unchanged.
+    pub evidence: Option<Evidence>,
+    /// Records in the same namespace and space that a newly created record is about. When
+    /// non-empty, the host gives a new record the meet of their stored access sets rather than
+    /// `records_write.default_access`.
+    pub inherit_access_from: Vec<RecordRef>,
+}
+
+impl RecordPutOptions {
+    /// Attach standing evidence.
+    #[must_use]
+    pub fn with_evidence(mut self, evidence: Evidence) -> Self {
+        self.evidence = Some(evidence);
+        self
+    }
+
+    /// Name target records whose stored access sets a newly created record inherits.
+    #[must_use]
+    pub fn with_inherit_access_from(
+        mut self,
+        targets: impl IntoIterator<Item = RecordRef>,
+    ) -> Self {
+        self.inherit_access_from = targets.into_iter().collect();
+        self
+    }
+}
+
 impl Cx {
+    /// Grant `records_write`: write a record of a declared kind with optional evidence and
+    /// record-to-record access inheritance (D169, #3417).
+    ///
+    /// # Errors
+    /// See [`RecordWriteServices::record_put_with`](crate::RecordWriteServices::record_put_with).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_put_with(
+        &self,
+        space: &str,
+        kind: &str,
+        id: &str,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+        options: RecordPutOptions,
+    ) -> Result<RecordMeta, HostError> {
+        self.check_space(space)?;
+        self.host()?
+            .record_put_with(space, kind, id, body, envelope, expect, options)
+    }
+
     /// Grant `records_write`: write a record of a standing kind and replace its evidence.
     ///
     /// # Errors
@@ -93,6 +144,24 @@ impl Cx {
 }
 
 impl SpaceCx<'_> {
+    /// Grant `records_write`: write a record of a declared kind with optional evidence and
+    /// record-to-record access inheritance (D169, #3417).
+    ///
+    /// # Errors
+    /// See [`Cx::record_put_with`].
+    pub fn record_put_with(
+        &self,
+        kind: &str,
+        id: &str,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+        options: RecordPutOptions,
+    ) -> Result<RecordMeta, HostError> {
+        self.cx
+            .record_put_with(&self.space, kind, id, body, envelope, expect, options)
+    }
+
     /// Grant `records_write`: write a record of a standing kind and replace its evidence.
     ///
     /// # Errors

@@ -21,10 +21,12 @@ mod index;
 mod journal;
 mod project;
 mod stream;
+mod vis;
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use umbel_store::ReaderFilter;
@@ -253,6 +255,7 @@ pub(crate) fn temporary_suffix() -> String {
 /// The journal and the event streams of one workspace, as files under its `state/`.
 pub struct FileEventLog {
     journal: SegmentedJournal,
+    lines_read: AtomicU64,
 }
 
 impl std::fmt::Debug for FileEventLog {
@@ -275,7 +278,21 @@ impl FileEventLog {
     ) -> Self {
         Self {
             journal: SegmentedJournal::new(EventPaths::new(state_dir), options, projection, clock),
+            lines_read: AtomicU64::new(0),
         }
+    }
+
+    /// How many event lines `scan_readable`, `last_readable_at`, and `count_readable` have read
+    /// from `events.jsonl` since creation or the last [`reset_lines_read`](Self::reset_lines_read),
+    /// for work-done tests of `events.vis.sqlite3` (#3298).
+    #[must_use]
+    pub fn lines_read(&self) -> u64 {
+        self.lines_read.load(Ordering::Relaxed)
+    }
+
+    /// Zero the [`lines_read`](Self::lines_read) counter.
+    pub fn reset_lines_read(&self) {
+        self.lines_read.store(0, Ordering::Relaxed);
     }
 
     /// Its files.
@@ -482,21 +499,37 @@ impl EventLog for FileEventLog {
         reader: &ReaderFilter,
     ) -> StateResult<ReadableScan> {
         Self::checked(space)?;
-        Ok(stream::scan_readable(
+        let path = self.paths().events_file(space);
+        if let Some(scan) = vis::try_scan_readable(
             self.projection(),
-            &self.paths().events_file(space),
+            &path,
+            range,
+            reader,
+            Some(&self.lines_read),
+        )? {
+            return Ok(scan);
+        }
+        Ok(stream::scan_readable_counted(
+            self.projection(),
+            &path,
             range,
             &|event: &dyn EventView| event_readable(reader, event.access()),
+            Some(&self.lines_read),
         )?)
     }
 
     fn last_readable_at(&self, space: &str, upto: u64, reader: &ReaderFilter) -> StateResult<u64> {
         Self::checked(space)?;
-        Ok(stream::last_readable_at(
+        let path = self.paths().events_file(space);
+        if let Some(seq) = vis::try_last_readable_at(&path, upto, reader)? {
+            return Ok(seq);
+        }
+        Ok(stream::last_readable_at_counted(
             self.projection(),
-            &self.paths().events_file(space),
+            &path,
             upto,
             &|event: &dyn EventView| event_readable(reader, event.access()),
+            Some(&self.lines_read),
         )?)
     }
 
@@ -507,11 +540,16 @@ impl EventLog for FileEventLog {
         reader: &ReaderFilter,
     ) -> StateResult<ReadableCount> {
         Self::checked(space)?;
-        Ok(stream::count_readable(
+        let path = self.paths().events_file(space);
+        if let Some(count) = vis::try_count_readable(&path, head, reader)? {
+            return Ok(count);
+        }
+        Ok(stream::count_readable_counted(
             self.projection(),
-            &self.paths().events_file(space),
+            &path,
             head,
             &|event: &dyn EventView| event_readable(reader, event.access()),
+            Some(&self.lines_read),
         )?)
     }
 }

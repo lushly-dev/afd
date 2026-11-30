@@ -387,6 +387,19 @@ pub trait DocumentStore: Send + Sync {
         reader: &ReaderFilter,
     ) -> Result<Rev>;
 
+    /// Like [`unmark_document_own`](Self::unmark_document_own), recording the explicit effective
+    /// principal `by` that authored the standing change (#3406).
+    fn unmark_document_own_by(
+        &self,
+        doc: &str,
+        at: &str,
+        trace_id: Option<&str>,
+        _by: Option<&str>,
+        reader: &ReaderFilter,
+    ) -> Result<Rev> {
+        self.unmark_document_own(doc, at, trace_id, reader)
+    }
+
     /// How a document is the person's own now (section 6.2), or `None` when it is absent, not
     /// readable by `reader` or not the person's own: by `collection` when `view.own` names its
     /// collection and the host held its current content to its file

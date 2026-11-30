@@ -85,8 +85,18 @@ enum Kind {
 pub(crate) struct Expansion<'a> {
     /// The searcher the query runs on.
     pub(crate) searcher: &'a Searcher,
+    /// Schema field handles.
+    pub(crate) fields: &'a Fields,
+    /// Index tokenizers for building per-token vocabularies.
+    pub(crate) tokenizers: &'a tantivy::tokenizer::TokenizerManager,
+    /// The caller's reader filter.
+    pub(crate) reader: &'a ReaderFilter,
     /// The reader's readable live chunks in it.
     pub(crate) readable: &'a Readable,
+    /// Per-segment, per-access-token term list cache (#3298).
+    pub(crate) prefixes: &'a super::prefix::Cache,
+    /// Work-done counter incremented per term inspected (#3298).
+    pub(crate) terms_visited: &'a std::sync::atomic::AtomicU64,
 }
 
 /// The first byte string after every string starting with `prefix`, or `None` when there is none.
@@ -106,6 +116,41 @@ impl Expansion<'_> {
     /// that a readable live chunk holds.
     fn terms(&self, field: Field, prefix: &str) -> Result<Vec<Term>, StoreError> {
         let cap = MAX_EXPANSIONS as usize;
+        // Filtered readers expand strictly over per-(segment, access_token) term lists built from
+        // their own live readable chunks, visiting zero hidden terms (#3298, phase 6 section 4.8).
+        if let Some(tokens) = self.reader.token_list() {
+            let mut found: BTreeSet<String> = BTreeSet::new();
+            for segment in self.searcher.segment_readers() {
+                for token in tokens {
+                    let Some(vocab) = self.prefixes.vocab(
+                        self.searcher,
+                        segment,
+                        self.fields,
+                        self.tokenizers,
+                        token,
+                    )?
+                    else {
+                        continue;
+                    };
+                    let terms = vocab.terms(field);
+                    let lo = terms.partition_point(|t| t.as_str() < prefix);
+                    for term in terms[lo..].iter().take(cap) {
+                        if !term.starts_with(prefix) {
+                            break;
+                        }
+                        self.terms_visited
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        found.insert(term.clone());
+                    }
+                }
+            }
+            return Ok(found
+                .into_iter()
+                .take(cap)
+                .map(|text| Term::from_field_text(field, &text))
+                .collect());
+        }
+        // Derivation read: nothing is hidden, so walk each segment's dictionary directly.
         let start = prefix.as_bytes();
         let end = prefix_end(start);
         let mut found: BTreeSet<Vec<u8>> = BTreeSet::new();
@@ -121,6 +166,8 @@ impl Expansion<'_> {
             // The global first `cap` are among the union of each segment's first `cap`.
             let mut here = 0;
             while here < cap && stream.advance() {
+                self.terms_visited
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut postings = inverted
                     .read_postings_from_terminfo(stream.value(), IndexRecordOption::Basic)
                     .map_err(|e| StoreError::Io(e.to_string()))?;

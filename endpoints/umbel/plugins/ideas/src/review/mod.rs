@@ -139,12 +139,14 @@ impl Proposal {
     }
 }
 
-/// A proposal as read: its body, the hash a compare-and-set write names, and who staged it.
+/// A proposal as read: its body, the hash a compare-and-set write names, who staged it, and its
+/// stored access set.
 #[derive(Debug, Clone)]
 pub(crate) struct Stored {
     pub(crate) proposal: Proposal,
     pub(crate) hash: ContentHash,
     pub(crate) by: Value,
+    pub(crate) access: Vec<String>,
 }
 
 impl Stored {
@@ -160,6 +162,7 @@ impl Stored {
                     .as_ref()
                     .and_then(|agent| serde_json::to_value(agent).ok()),
             }),
+            access: envelope.access.clone(),
         })
     }
 }
@@ -197,11 +200,12 @@ impl Review {
     }
 }
 
-/// A review as read, with its hash.
+/// A review as read, with its hash and stored access set.
 #[derive(Debug, Clone)]
 pub(crate) struct StoredReview {
     pub(crate) review: Review,
     pub(crate) hash: ContentHash,
+    pub(crate) access: Vec<String>,
 }
 
 /// Every record of `kind` that passes `keys`, by id, in pages.
@@ -291,6 +295,7 @@ pub(crate) fn read_review(
         Review::parse(&record.record.body).map(|review| StoredReview {
             review,
             hash: record.record.content_hash,
+            access: record.record.envelope.access,
         })
     }))
 }
@@ -321,6 +326,7 @@ pub(crate) fn newest_open(cx: &Cx, call: &Call) -> Result<Option<StoredReview>, 
         Review::parse(&record.record.body).map(|review| StoredReview {
             review,
             hash: record.record.content_hash.clone(),
+            access: record.record.envelope.access.clone(),
         })
     }))
 }
@@ -434,7 +440,7 @@ pub(crate) fn update_idea(
     change: impl Fn(&mut Idea) -> bool,
 ) -> Result<Option<Idea>, HostError> {
     for _ in 0..CAS_TRIES {
-        let Some(StoredIdea { idea, hash }) = read_idea(cx, call, id)? else {
+        let Some(StoredIdea { idea, hash, .. }) = read_idea(cx, call, id)? else {
             return Ok(None);
         };
         let mut changed = idea.clone();

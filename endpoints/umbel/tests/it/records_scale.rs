@@ -416,6 +416,7 @@ fn run_scale_suite(count: usize) {
                     model: None,
                     // The production path: the check reads the writer's use (D212).
                     quota: Some(umbel_store::lane::RecordQuota::unlimited()),
+                    ..LaneWrite::default()
                 },
                 &reader_all,
             )
@@ -562,6 +563,7 @@ fn run_scale_suite(count: usize) {
                     model: Some(model.clone()),
                     // The production path: the check reads the writer's use (D212).
                     quota: Some(umbel_store::lane::RecordQuota::unlimited()),
+                    ..LaneWrite::default()
                 },
                 &reader_all,
             )

@@ -3,8 +3,8 @@
 //! standing (D161); the plugin writes roles and states, which are its own facts.
 
 use serde_json::{Value, json};
-use umbel_sdk::{Cx, HostError, Outcome};
-use umbel_store::lane::LaneRecord;
+use umbel_sdk::{Cx, HostError, Outcome, RecordPutOptions};
+use umbel_store::lane::{LaneRecord, RecordRef};
 use umbel_store::memory::format_instant;
 use umbel_store::{
     ContentHash, ENVELOPE_VERSION, Envelope, Expect, Origin, RecordMeta, Sensitivity,
@@ -202,11 +202,12 @@ impl Idea {
     }
 }
 
-/// An idea record as read: its body and the hash a compare-and-set write names.
+/// An idea record as read: its body, the hash a compare-and-set write names, and its access set.
 #[derive(Debug, Clone)]
 pub(crate) struct StoredIdea {
     pub(crate) idea: Idea,
     pub(crate) hash: ContentHash,
+    pub(crate) access: Vec<String>,
 }
 
 /// Read an idea record; `None` when absent, unreadable or not an idea body.
@@ -215,6 +216,7 @@ pub(crate) fn read_idea(cx: &Cx, call: &Call, id: &str) -> Result<Option<StoredI
         Idea::parse(&found.record.body).map(|idea| StoredIdea {
             idea,
             hash: found.record.content_hash,
+            access: found.record.envelope.access,
         })
     }))
 }
@@ -306,6 +308,49 @@ pub(crate) fn put_absent(
         Expect::Absent,
         origin,
         observed_at,
+    ) {
+        Ok(_) => Ok(true),
+        Err(HostError::Conflict { .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether every reader admitted by `audience` is also admitted by `target` (D169, #3417).
+pub(crate) fn access_admits_all(audience: &[String], target: &[String]) -> bool {
+    if target.iter().any(|token| token == "space") {
+        return true;
+    }
+    if audience.iter().any(|token| token == "space") {
+        return false;
+    }
+    audience
+        .iter()
+        .all(|token| target.iter().any(|other| other == token))
+}
+
+/// Like [`put_absent`], inheriting access from `inherit_access_from` when non-empty (D169, #3417).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn put_absent_about(
+    cx: &Cx,
+    call: &Call,
+    kind: &str,
+    id: &str,
+    body: Value,
+    origin: Origin,
+    observed_at: &str,
+    inherit_access_from: Vec<RecordRef>,
+) -> Result<bool, HostError> {
+    if inherit_access_from.is_empty() {
+        return put_absent(cx, call, kind, id, body, origin, observed_at);
+    }
+    match cx.record_put_with(
+        &call.space,
+        kind,
+        id,
+        body,
+        envelope(&call.space, observed_at, origin),
+        Expect::Absent,
+        RecordPutOptions::default().with_inherit_access_from(inherit_access_from),
     ) {
         Ok(_) => Ok(true),
         Err(HostError::Conflict { .. }) => Ok(false),

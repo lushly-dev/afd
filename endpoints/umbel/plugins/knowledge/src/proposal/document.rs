@@ -105,7 +105,14 @@ pub(crate) fn build(
         plugin: None,
         agent: None,
         principal: None,
-        session: proposal.proposer.run.clone(),
+        // Never copy a host-attested pipeline trace id (`drafter.run`) into the applied
+        // document's `envelope.session`, where sealed readers of `knowledge-describe` could
+        // correlate another principal's batch writes (#3406).
+        session: if proposal.drafter.is_some() {
+            None
+        } else {
+            proposal.proposer.run.clone()
+        },
         trace_id: None,
         observed_at: proposal.updated_at.clone(),
         valid_from: None,

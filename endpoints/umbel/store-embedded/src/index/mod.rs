@@ -216,6 +216,17 @@ impl TantivyIndex {
         self.inner.count_readable(reader)
     }
 
+    /// Total term entries inspected by prefix expansion since open or reset (#3298).
+    #[must_use]
+    pub fn prefix_terms_visited(&self) -> u64 {
+        self.inner.prefix_terms_visited()
+    }
+
+    /// Reset the prefix-expansion work counter (#3298).
+    pub fn reset_prefix_terms_visited(&self) {
+        self.inner.reset_prefix_terms_visited();
+    }
+
     /// Validate the checksum of every file of every live segment (`store-check`).
     ///
     /// # Errors

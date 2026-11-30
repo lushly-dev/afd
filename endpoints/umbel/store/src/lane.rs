@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::canonical::{ContentHash, canonical_json};
-use crate::document::{DocId, Record, RecordMeta, Rev, is_slug};
+use crate::document::{DocId, Record, RecordMeta, Rev, check_identifier, is_slug};
 use crate::embed::ModelId;
 use crate::envelope::Assurance;
 use crate::error::{Result, StoreError};
@@ -44,6 +44,8 @@ pub const MAX_KEY_VALUES: usize = 64;
 pub const MAX_KEY_VALUE_BYTES: usize = 256;
 /// The most unit numbers an evidence names.
 pub const MAX_EVIDENCE_UNITS: usize = 256;
+/// The most target records a declared put may inherit access from (D169, #3417).
+pub const MAX_ACCESS_REFS: usize = 16;
 /// The most records a find returns in one page.
 pub const MAX_FIND_LIMIT: u32 = 200;
 /// The longest text query of a find, in characters.
@@ -427,8 +429,61 @@ impl Evidence {
     }
 }
 
+/// A reference to another record in the same namespace and space from which a newly put declared
+/// record inherits its access set (D169, #3417).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RecordRef {
+    /// The target record's kind.
+    pub kind: String,
+    /// The target record's id.
+    pub id: String,
+}
+
+impl RecordRef {
+    /// Build a record reference.
+    #[must_use]
+    pub fn new(kind: impl Into<String>, id: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            id: id.into(),
+        }
+    }
+
+    /// Check the reference's shape without reading a store.
+    ///
+    /// # Errors
+    /// [`StoreError::AccessTargetInvalid`] naming the rule, never a value.
+    pub fn check(&self) -> Result<()> {
+        if !is_slug(&self.kind) {
+            return Err(StoreError::AccessTargetInvalid(
+                "target kind must be a valid slug".to_owned(),
+            ));
+        }
+        check_identifier("a record id", &self.id).map_err(|_| {
+            StoreError::AccessTargetInvalid("target id is not a valid record id".to_owned())
+        })?;
+        Ok(())
+    }
+}
+
+/// Check a list of access-inheritance targets' shape and bound without reading a store.
+///
+/// # Errors
+/// [`StoreError::AccessTargetInvalid`] naming the rule, never a value.
+pub fn check_access_refs(refs: &[RecordRef]) -> Result<()> {
+    if refs.len() > MAX_ACCESS_REFS {
+        return Err(StoreError::AccessTargetInvalid(format!(
+            "at most {MAX_ACCESS_REFS} access targets may be named"
+        )));
+    }
+    for target in refs {
+        target.check()?;
+    }
+    Ok(())
+}
+
 /// What the host adds to a declared put. The default is none of it: no evidence, no flag, no
-/// model and no quota.
+/// model, no quota and no access-inheritance targets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaneWrite {
     /// The record's evidence; `None` leaves the stored evidence.
@@ -440,6 +495,12 @@ pub struct LaneWrite {
     /// The writer's records quota (D212), which the host always passes; `None` checks no limit,
     /// for tools and tests. The record is charged to its envelope's `principal` either way.
     pub quota: Option<RecordQuota>,
+    /// Records in the same namespace and space that a newly created record is about (D169,
+    /// #3417). When non-empty, the store verifies every target exists and is readable by the
+    /// writer inside the write transaction, and gives a new record the meet of their stored
+    /// access sets (falling back to the writer's principal when empty or unreadable by the
+    /// writer). An existing record keeps its stored access set unchanged.
+    pub inherit_access_from: Vec<RecordRef>,
 }
 
 /// The records write quota of one principal in one declared kind (records host specification,

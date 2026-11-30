@@ -211,6 +211,45 @@ async fn a_declared_puts_event_is_read_only_by_its_records_readers() {
     );
 }
 
+// #3417: a declared record put about a private record inherits that target's private access even
+// after `default_access` turns `space`, and its event inherits the same access too (#3296).
+#[tokio::test]
+async fn a_declared_put_about_a_private_record_stays_private_after_default_access_turns_space() {
+    let dir = support::workspace(&config("", ""));
+    let private = host(dir.path());
+    assert!(
+        put(&private, agent("ada"), note("parent", STATEMENT))
+            .await
+            .success
+    );
+    drop(private);
+
+    std::fs::write(
+        dir.path().join("umbel.toml"),
+        config("default_access = \"space\"", ""),
+    )
+    .unwrap();
+    let shared = host(dir.path());
+    let mut child = note("child", "Prune the roses before spring.");
+    child["inheritAccessFrom"] = json!([{ "kind": "note", "id": "parent" }]);
+    let placed = put(&shared, agent("ada"), child).await;
+    assert!(placed.success, "{placed:?}");
+    assert_eq!(
+        last_event_access(dir.path()),
+        json!(["principal:agent:ada"])
+    );
+    assert_ne!(
+        read(&shared, agent("ada"), "note", "child").await,
+        Value::Null,
+        "ada reads her inherited child"
+    );
+    assert_eq!(
+        read(&shared, agent("bo"), "note", "child").await,
+        Value::Null,
+        "bo cannot read a child inheriting from ada's private parent"
+    );
+}
+
 // #3296: the plugin's own `access` narrows a lane writer's event and never widens it; a mutation
 // that wrote nothing is its writer's; one that wrote only an undeclared record keeps the
 // plugin's access, as before.

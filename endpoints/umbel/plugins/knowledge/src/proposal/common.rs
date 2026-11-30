@@ -190,6 +190,7 @@ pub(crate) fn record_provenance_meta(proposal: &Proposal, envelope: &Envelope) -
         && let Some(map) = meta.as_object_mut()
     {
         map.remove("contentHash");
+        map.remove("session");
     }
     meta
 }

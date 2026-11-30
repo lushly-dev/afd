@@ -592,6 +592,7 @@ impl SqliteStore {
                     rev,
                     &record_target(ns, kind, id),
                     decision.trace_id.as_deref(),
+                    Some(&decision.by),
                     &decision.at,
                     &tokens,
                 )?;
@@ -679,6 +680,7 @@ impl SqliteStore {
                 rev,
                 &mark.doc,
                 mark.trace_id.as_deref(),
+                Some(&mark.by),
                 &mark.at,
                 &tokens,
             )?;
@@ -693,6 +695,7 @@ impl SqliteStore {
         doc: &str,
         at: &str,
         trace_id: Option<&str>,
+        by: Option<&str>,
         reader: &ReaderFilter,
     ) -> Result<Rev, StoreError> {
         refuse_derivation(reader)?;
@@ -707,7 +710,7 @@ impl SqliteStore {
             }
             let rev = next_rev(&tx)?;
             let tokens = document_tokens(&tx, doc)?;
-            insert_standing_change(&tx, rev, doc, trace_id, at, &tokens)?;
+            insert_standing_change(&tx, rev, doc, trace_id, by, at, &tokens)?;
             tx.commit()?;
             Ok(rev)
         })

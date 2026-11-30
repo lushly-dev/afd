@@ -866,6 +866,7 @@ fn render(
     let mut warn_failed = Vec::new();
     let mut revs: Vec<u64> = Vec::new();
     let mut any_remaining = false;
+    let mut has_raw_paths = false;
     for (name, report) in reports {
         let report = match report {
             Ok(report) => report,
@@ -941,6 +942,9 @@ fn render(
                 "changedMore": more,
             })
         } else {
+            if report.stopped_after.is_some() {
+                has_raw_paths = true;
+            }
             json!({
                 "collection": name,
                 "added": report.added,
@@ -963,8 +967,15 @@ fn render(
             map.insert("limited".to_owned(), Value::Bool(true));
         }
         if person && let Some(map) = entry.as_object_mut() {
-            map.insert("skippedPaths".to_owned(), json!(report.skips.paths()));
+            let skipped_paths = report.skips.paths();
+            if !skipped_paths.is_empty() {
+                has_raw_paths = true;
+            }
+            map.insert("skippedPaths".to_owned(), json!(skipped_paths));
             if dry_run {
+                if !report.new_paths.is_empty() {
+                    has_raw_paths = true;
+                }
                 map.insert("newPaths".to_owned(), json!(report.new_paths));
             }
         }
@@ -985,7 +996,6 @@ fn render(
         "remaining": any_remaining,
     });
     let mut outcome = success(data)
-        .with_metadata("dev.umbel/trust", json!("content"))
         .with_metadata("dev.umbel/record", {
             let mut record = json!({
                 "kind": "sync",
@@ -1002,6 +1012,11 @@ fn render(
             "dev.umbel/provenance",
             json!({ "origin": "document-derived", "access": ["space"], "sensitivity": "internal" }),
         );
+    // Counts and validated document ids carry no document content (#3401), so only results that
+    // include raw filesystem paths (CLI-only `skippedPaths` or dry-run `newPaths`) are labelled.
+    if has_raw_paths {
+        outcome = outcome.with_metadata("dev.umbel/trust", json!("content"));
+    }
     for (code, message) in SKIP_MESSAGES {
         if let Some(found) = warn_skips.get(*code) {
             let count: usize = found.iter().map(|(_, count, _)| count).sum();

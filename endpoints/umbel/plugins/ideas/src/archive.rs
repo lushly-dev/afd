@@ -6,9 +6,11 @@
 //! `restored` member left out. The import puts each item with `Expect::Absent`, never overwrites,
 //! and affirms again, inside its own gated call, every wording the archive marks affirmed.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{Map, Value, json};
 use umbel_sdk::{Cx, HostError, Level, Outcome, success};
-use umbel_store::lane::{Decision, FindOrder, LaneRecord, MAX_FIND_LIMIT, RecordFind};
+use umbel_store::lane::{Decision, FindOrder, LaneRecord, MAX_FIND_LIMIT, RecordFind, RecordRef};
 use umbel_store::{ContentHash, Origin, canonical_json};
 
 use crate::capture::{MAX_TAGS, is_tag, statement_ok};
@@ -16,7 +18,7 @@ use crate::pack::Pack;
 use crate::pending::pending;
 use crate::records::{
     IDEA, IDEA_PREFIX, Idea, MAX_WORDINGS, PROPOSAL, PROPOSAL_PREFIX, REVIEW, REVIEW_PREFIX,
-    SEEN_MAX, WORDING, Wording, origin_of, put_absent, read,
+    SEEN_MAX, WORDING, Wording, origin_of, put_absent_about, read, wording_id,
 };
 use crate::{Call, budget, fail, ids, input};
 
@@ -418,7 +420,23 @@ pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
     let mut affirmed = 0u64;
     let mut unaffirmed: Vec<String> = Vec::new();
     let mut unaffirmed_count = 0u64;
-    for item in &items {
+    let raw_targets: Vec<Vec<RecordRef>> = items
+        .iter()
+        .map(|item| {
+            let body = as_imported(item.kind, &item.body);
+            import_targets(item.kind, &item.id, &body)
+        })
+        .collect();
+    let components = import_components(&items, &raw_targets);
+    if components.iter().any(|comp| comp.len() > 1) {
+        return Err(fail::invalid(
+            "items",
+            "contains a cycle of record references",
+        ));
+    }
+    let mut access_cache: BTreeMap<RecordRef, Option<Vec<String>>> = BTreeMap::new();
+    for idx in components.into_iter().flatten() {
+        let item = &items[idx];
         let mut body = as_imported(item.kind, &item.body);
         let wanted = without_restored(&body);
         if let (Some((at, level)), Some(map)) = (&item.affirmed, body.as_object_mut())
@@ -440,8 +458,21 @@ pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
         } else {
             Origin::UserStated
         };
-        let wrote =
-            put_absent(cx, call, item.kind, &item.id, body, origin, &observed_at).map_err(host)?;
+        let targets = reduce_import_targets(cx, call, raw_targets[idx].clone(), &mut access_cache)?;
+        let wrote = put_absent_about(
+            cx,
+            call,
+            item.kind,
+            &item.id,
+            body,
+            origin,
+            &observed_at,
+            targets,
+        )
+        .map_err(host)?;
+        if wrote {
+            access_cache.remove(&RecordRef::new(item.kind, &item.id));
+        }
         // An existing wording is affirmed only when an import wrote it with this affirmation:
         // a run of this import that a refusal stopped. A seed the import did not write, or one
         // that differs, is never affirmed by an archive's say-so (section 13).
@@ -503,4 +534,224 @@ pub(crate) fn import(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Out
         "matches": matches,
         "pending": pending,
     })))
+}
+
+/// All parent records that an imported item is about (D169, #3417), passed directly to the host's
+/// transactional inheritance check (never silently dropped when absent or unreadable).
+fn import_targets(kind: &str, id: &str, body: &Value) -> Vec<RecordRef> {
+    let mut targets = Vec::new();
+    let mut push = |target: RecordRef| {
+        if (target.kind != kind || target.id != id) && !targets.contains(&target) {
+            targets.push(target);
+        }
+    };
+    match kind {
+        IDEA => {
+            if let Some(into) = body.get("into").and_then(Value::as_str) {
+                push(RecordRef::new(IDEA, into));
+            }
+        }
+        WORDING => {
+            if let Some(idea) = body.get("idea").and_then(Value::as_str) {
+                push(RecordRef::new(IDEA, idea));
+            }
+            if let Some(proposal) = body.get("proposal").and_then(Value::as_str) {
+                push(RecordRef::new(PROPOSAL, proposal));
+            }
+            if let Some(offered) = body.get("offered").and_then(Value::as_array) {
+                for cand in offered {
+                    if let (Some(cand_idea), Some(cand_n)) = (
+                        cand.get("idea").and_then(Value::as_str),
+                        cand.get("n").and_then(Value::as_u64),
+                    ) {
+                        push(RecordRef::new(WORDING, wording_id(cand_idea, cand_n)));
+                    }
+                }
+            }
+        }
+        PROPOSAL => {
+            if let Some(review) = body.get("review").and_then(Value::as_str) {
+                push(RecordRef::new(REVIEW, review));
+            }
+            if let Some(idea) = body.get("idea").and_then(Value::as_str) {
+                push(RecordRef::new(IDEA, idea));
+                let decide = body.get("decide").and_then(Value::as_str).unwrap_or("");
+                if matches!(decide, "affirm" | "decline" | "reword")
+                    && let Some(version) = body.get("version").and_then(Value::as_u64)
+                {
+                    push(RecordRef::new(WORDING, wording_id(idea, version)));
+                }
+            }
+            if let Some(keep) = body.get("keep").and_then(Value::as_str) {
+                push(RecordRef::new(IDEA, keep));
+            }
+            if let Some(target) = body.get("target").and_then(Value::as_str) {
+                let target_kind = if ids::is_id(target, PROPOSAL_PREFIX) {
+                    PROPOSAL
+                } else {
+                    REVIEW
+                };
+                push(RecordRef::new(target_kind, target));
+            }
+        }
+        _ => {}
+    }
+    targets
+}
+
+/// Partition `items` into strongly connected components in parent-before-child topological order
+/// (Tarjan's algorithm) so parents present in the archive batch are always inserted before their
+/// children, and the caller can reject any component with `comp.len() > 1` (cyclic references).
+fn import_components(items: &[Item], raw_targets: &[Vec<RecordRef>]) -> Vec<Vec<usize>> {
+    let mut by_ref: BTreeMap<RecordRef, usize> = BTreeMap::new();
+    for (idx, item) in items.iter().enumerate() {
+        by_ref
+            .entry(RecordRef::new(item.kind, &item.id))
+            .or_insert(idx);
+    }
+    let deps: Vec<Vec<usize>> = raw_targets
+        .iter()
+        .enumerate()
+        .map(|(idx, targets)| {
+            let mut out = Vec::new();
+            for target in targets {
+                if let Some(&parent) = by_ref.get(target)
+                    && parent != idx
+                    && !out.contains(&parent)
+                {
+                    out.push(parent);
+                }
+            }
+            out
+        })
+        .collect();
+
+    struct Tarjan<'a> {
+        deps: &'a [Vec<usize>],
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        components: Vec<Vec<usize>>,
+    }
+    impl Tarjan<'_> {
+        fn visit(&mut self, v: usize) {
+            self.indices[v] = Some(self.index);
+            self.lowlink[v] = self.index;
+            self.index += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for &w in &self.deps[v] {
+                if self.indices[w].is_none() {
+                    self.visit(w);
+                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+                } else if self.on_stack[w] {
+                    self.lowlink[v] = self.lowlink[v].min(self.indices[w].unwrap_or(usize::MAX));
+                }
+            }
+            if Some(self.lowlink[v]) == self.indices[v] {
+                let mut comp = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                comp.sort_unstable();
+                self.components.push(comp);
+            }
+        }
+    }
+
+    let n = items.len();
+    let mut state = Tarjan {
+        deps: &deps,
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        components: Vec::new(),
+    };
+    for v in 0..n {
+        if state.indices[v].is_none() {
+            state.visit(v);
+        }
+    }
+    state.components
+}
+
+fn read_cached_access(
+    cx: &Cx,
+    call: &Call,
+    target: &RecordRef,
+    cache: &mut BTreeMap<RecordRef, Option<Vec<String>>>,
+) -> Result<Option<Vec<String>>, HostError> {
+    if let Some(found) = cache.get(target) {
+        return Ok(found.clone());
+    }
+    let access = read(cx, call, &target.kind, &target.id)?.map(|r| r.record.envelope.access);
+    cache.insert(target.clone(), access.clone());
+    Ok(access)
+}
+
+/// Keep all targets when `targets.len() <= MAX_ACCESS_REFS`; otherwise compute an exact minimal
+/// narrowing subset over the targets' stored access sets (preserving any missing/unreadable target
+/// so the host fails closed with `RECORD_ACCESS_TARGET_INVALID`).
+fn reduce_import_targets(
+    cx: &Cx,
+    call: &Call,
+    targets: Vec<RecordRef>,
+    cache: &mut BTreeMap<RecordRef, Option<Vec<String>>>,
+) -> Result<Vec<RecordRef>, Outcome> {
+    if targets.len() <= umbel_store::lane::MAX_ACCESS_REFS {
+        return Ok(targets);
+    }
+    let mut private: Vec<(Vec<String>, RecordRef)> = Vec::new();
+    let mut first_space: Option<RecordRef> = None;
+    let mut seen = BTreeSet::new();
+    for target in targets {
+        let Some(access) =
+            read_cached_access(cx, call, &target, cache).map_err(|e| fail::host(&e))?
+        else {
+            // Missing or unreadable target: hand it directly to `put_absent_about` so the host
+            // fails closed uniformly with `RECORD_ACCESS_TARGET_INVALID`.
+            return Ok(vec![target]);
+        };
+        if !seen.insert(access.clone()) {
+            continue;
+        }
+        if access.iter().any(|token| token == "space") {
+            if first_space.is_none() {
+                first_space = Some(target);
+            }
+        } else {
+            private.push((access, target));
+        }
+    }
+    private.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+    let mut iter = private.into_iter();
+    let Some((mut running, first)) = iter.next() else {
+        return Ok(first_space.into_iter().collect());
+    };
+    let mut chosen = vec![first];
+    for (access, target) in iter {
+        if running.is_empty() {
+            break;
+        }
+        let next = umbel_store::meet_access(&running, &access);
+        if next != running {
+            chosen.push(target);
+            running = next;
+        }
+    }
+    if chosen.len() > umbel_store::lane::MAX_ACCESS_REFS {
+        return Err(fail::invalid(
+            "items",
+            "references more narrowing access sets than a single imported record can inherit",
+        ));
+    }
+    Ok(chosen)
 }

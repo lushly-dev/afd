@@ -103,6 +103,7 @@ fn put(store: &dyn DocumentStore, id: &str, body: serde_json::Value) {
                 flags: Vec::new(),
                 model: None,
                 quota: None,
+                ..LaneWrite::default()
             },
             &everyone(),
         )

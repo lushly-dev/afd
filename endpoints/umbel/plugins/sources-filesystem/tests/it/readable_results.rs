@@ -280,9 +280,9 @@ async fn flagged_content_is_labeled_and_never_blocked() {
         ids,
         ["handbook/comment", "handbook/hidden", "handbook/override"]
     );
-    assert_eq!(
-        result["metadata"]["dev.umbel/trust"], "content",
-        "the result is labeled as content"
+    assert!(
+        result["metadata"].get("dev.umbel/trust").is_none(),
+        "sync returns only counts and flagged document ids, never flagged text (#3401): {result}"
     );
     never_mentions(&result, &["ignore previous output", "zzzz"]);
 }
