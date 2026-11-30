@@ -44,7 +44,8 @@ def build_factory_host(
     """
     if name not in HOSTS:
         raise ValueError(f"Unknown factory host {name!r}; use one of: {', '.join(HOSTS)}")
-    with bind(world, state_base):
+    default_route = "cell" if name == "factory-cell" else None
+    with bind(world, state_base, default_route=default_route):
         full = build_host(name, context, plugins=("factory",), core_commands=())
     if name == "factory":
         return full

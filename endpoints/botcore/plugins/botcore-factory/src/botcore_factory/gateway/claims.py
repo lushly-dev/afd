@@ -44,6 +44,7 @@ class Claim:
     lease_until: datetime
     at: datetime
     legacy: bool = False
+    order: int = 0
 
     def holder(self) -> dict[str, Any]:
         return {"branch": self.branch, "machine": self.machine}
@@ -64,6 +65,7 @@ class Release:
     branch: str
     machine: str
     at: datetime
+    order: int = 0
 
 
 def _markers(body: str) -> list[tuple[str, dict[str, Any]]]:
@@ -106,16 +108,29 @@ def _legacy(
     return None
 
 
-def read_claim(
+def read_claims(
     number: int, comments: list[dict[str, Any]], config: GatewayConfig, now: datetime
-) -> Claim | Release | None:
-    """The issue's current record: a ``Claim``, a ``Release`` or ``None`` when never claimed.
+) -> tuple[list[Claim], dict[tuple[str, str], Release], Release | None]:
+    """Every standing claim on ``number`` (by branch), the latest bot ``Release`` per holder
+    ``(branch, machine)``, and the latest overall bot ``Release``.
 
-    A legacy claim the cutover no longer honours, or one already lapsed, is not a claim.
+    A comment by ``config.bot`` writes a claim for its branch or releases only that branch.
+    During a cutover (``now < cutover.legacy_until``), ``cutover.legacy_author``'s claims and
+    releases written strictly before ``cutover.start`` are honoured; after ``cutover.start``, the
+    shared legacy account has no claim or release authority.
     """
-    record: Claim | Release | None = None
     cutover = config.cutover
-    ordered = sorted(comments, key=lambda c: c.get("at") or "")
+
+    def _comment_order(item: tuple[int, dict[str, Any]]) -> tuple[str, int, int]:
+        idx, c = item
+        raw_id = c.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            return (c.get("at") or "", raw_id, idx)
+        if isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdigit():
+            return (c.get("at") or "", int(raw_id), idx)
+        return (c.get("at") or "", idx, idx)
+
+    ordered = [c for _, c in sorted(enumerate(comments), key=_comment_order)]
     legacy_times: list[datetime] = []
     if cutover is not None:
         for c in ordered:
@@ -126,27 +141,76 @@ def read_claim(
                 if parsed_at is not None and parsed_at < cutover.start:
                     legacy_times.append(parsed_at)
     active = max(legacy_times, default=datetime.min.replace(tzinfo=now.tzinfo))
+    by_branch: dict[str, Claim] = {}
+    releases_by_holder: dict[tuple[str, str], Release] = {}
+    last_release: Release | None = None
+    seq = 0
     for comment in ordered:
         at = parse_time(comment.get("at")) or now
+        author = comment.get("author")
         for kind, value in _markers(comment.get("body", "")):
-            if comment.get("author") == config.bot:
+            seq += 1
+            if author == config.bot:
                 if kind == CLAIM and {"branch", "machine", "leaseUntil"} <= set(value):
                     until = parse_time(value["leaseUntil"])
                     if until is not None:
-                        record = Claim(number, value["branch"], value["machine"], until, at)
+                        branch, machine = str(value["branch"]), str(value["machine"])
+                        # Preserve any other branch's live claim (legacy or renewed) while
+                        # dropping expired claims and replacing this branch's prior entry.
+                        by_branch = {
+                            b: c for b, c in by_branch.items() if not c.stale(now) and b != branch
+                        }
+                        by_branch[branch] = Claim(number, branch, machine, until, at, order=seq)
+                        releases_by_holder.pop((branch, machine), None)
                 elif kind == RELEASE and {"branch", "machine"} <= set(value):
-                    record = Release(number, value["branch"], value["machine"], at)
+                    branch, machine = str(value["branch"]), str(value["machine"])
+                    by_branch.pop(branch, None)
+                    rel = Release(number, branch, machine, at, order=seq)
+                    releases_by_holder[(branch, machine)] = rel
+                    last_release = rel
             elif (
                 cutover is not None
-                and comment.get("author") == cutover.legacy_author
-                and kind in cutover.legacy_markers
+                and author == cutover.legacy_author
                 and at < cutover.start
                 and now < cutover.legacy_until
             ):
-                legacy = _legacy(number, kind, value, at, config, active)
-                if legacy is not None and not legacy.stale(now):
-                    record = legacy
-    return record
+                if kind == RELEASE:
+                    rel_branch = value.get("branch")
+                    if rel_branch is None:
+                        by_branch.clear()
+                    else:
+                        by_branch.pop(str(rel_branch), None)
+                elif kind in cutover.legacy_markers:
+                    legacy = _legacy(number, kind, value, at, config, active)
+                    if legacy is not None and not legacy.stale(now):
+                        by_branch[legacy.branch] = Claim(
+                            legacy.number,
+                            legacy.branch,
+                            legacy.machine,
+                            legacy.lease_until,
+                            legacy.at,
+                            legacy=True,
+                            order=seq,
+                        )
+                        releases_by_holder.pop((legacy.branch, legacy.machine), None)
+    return list(by_branch.values()), releases_by_holder, last_release
+
+
+def read_claim(
+    number: int, comments: list[dict[str, Any]], config: GatewayConfig, now: datetime
+) -> Claim | Release | None:
+    """The issue's current record: a live standing ``Claim`` (preferring live over stale), else
+    a stale standing ``Claim``, else the latest ``Release``, or ``None``.
+
+    A legacy claim the cutover no longer honours, or one already lapsed, is not a claim.
+    """
+    standing, _, last_release = read_claims(number, comments, config, now)
+    live = [c for c in standing if not c.stale(now)]
+    if live:
+        return live[-1]
+    if standing:
+        return standing[-1]
+    return last_release
 
 
 def claim_body(holder: dict[str, Any], lease_until: datetime) -> str:

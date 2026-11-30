@@ -67,6 +67,10 @@ def _targets(entry: JournalEntry, heads: dict[str, int]) -> list[str]:
     if "numbers" in data:
         return [f"issue#{n}" for n in data["numbers"]]
     if "number" in data:
+        if command == "issue-comment" and (
+            result.get("targetKind") == "pr" or "/pull/" in str(result.get("url") or "")
+        ):
+            return [f"pr#{data['number']}"]
         return [f"issue#{data['number']}"]
     return []
 
@@ -117,6 +121,13 @@ def audit_record(record: JournalRecord) -> JournalRecord:
             **(
                 {"dequeued": outcome["dequeued"]}
                 if isinstance(outcome.get("dequeued"), bool)
+                else {}
+            ),
+            **(
+                {"targetKind": "pr"}
+                if record.command == "issue-comment"
+                and isinstance(outcome.get("url"), str)
+                and "/pull/" in outcome["url"]
                 else {}
             ),
         }

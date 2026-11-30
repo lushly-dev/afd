@@ -19,7 +19,7 @@ from afd import CommandError, CommandResult, Recovery, error, failure
 from botcore_factory.adapter import FactoryConfig
 from botcore_factory.labels import DefinitionsError, load_definitions
 from botcore_factory.state import StateError, StateLocked, StateStore
-from botcore_factory.world import World, WorldError
+from botcore_factory.world import GatewayUnavailable, World, WorldError
 
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
@@ -29,6 +29,7 @@ MAX_LIMIT = 500
 class Bindings:
     world: World | None = None
     state_base: Path | None = None
+    default_route: str | None = None
 
 
 _NONE = Bindings()
@@ -36,9 +37,14 @@ _bindings: ContextVar[Bindings | None] = ContextVar("botcore_factory_bindings", 
 
 
 @contextlib.contextmanager
-def bind(world: World | None = None, state_base: Path | None = None) -> Iterator[None]:
+def bind(
+    world: World | None = None,
+    state_base: Path | None = None,
+    *,
+    default_route: str | None = None,
+) -> Iterator[None]:
     """Build hosts inside this block to give their commands ``world`` and a state directory."""
-    token = _bindings.set(Bindings(world, state_base))
+    token = _bindings.set(Bindings(world, state_base, default_route))
     try:
         yield
     finally:
@@ -76,6 +82,7 @@ class Refusal(Exception):
                 code=self.code,
                 message=self.message,
                 suggestion=self.suggestion,
+                retryable=True if self.code == "GATEWAY_UNAVAILABLE" else None,
                 recovery=self.recovery,
                 details=self.details or None,
             )
@@ -156,6 +163,17 @@ def guarded(run: Callable[[], CommandResult[Any]]) -> CommandResult[Any]:
         return run()
     except Refusal as refusal:
         return refusal.result()
+    except GatewayUnavailable as exc:
+        return error(
+            "GATEWAY_UNAVAILABLE",
+            str(exc),
+            suggestion=exc.suggestion
+            or "Start or check the factory gateway (docs/operations/factory-gateway.md) and "
+            "retry; do not write through gh",
+            retryable=True,
+            recovery=RETRY,
+            details=exc.details or None,
+        )
     except WorldError as exc:
         return error(
             "READ_FAILED",

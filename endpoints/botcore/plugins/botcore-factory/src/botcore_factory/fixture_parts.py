@@ -80,6 +80,27 @@ class FixtureGitHub:
             for c in self.store.issue_data(number).get("comments", [])
         ]
 
+    def list_claims(self, stale: bool | None = None) -> dict[int, Any] | None:
+        return None
+
+    def claim_issues(
+        self,
+        numbers: Sequence[int],
+        branch: str,
+        machine: str,
+        lease_hours: float | None = None,
+    ) -> bool:
+        return False
+
+    def release_issue(self, number: int, branch: str, machine: str, reason: str) -> bool:
+        return False
+
+    def gateway_ready(self) -> bool:
+        return True
+
+    def finalize_merged_pr(self, pr: int, head: str) -> None:
+        return None
+
     def edit_labels(self, number: int, add: Sequence[str] = (), remove: Sequence[str] = ()) -> None:
         issue = self.store.issue_data(number)
         labels = [label for label in issue.get("labels", []) if label not in set(remove)]
@@ -153,7 +174,15 @@ class FixtureGitHub:
         found.setdefault("comments", []).append({"body": body})
         self.store.save()
 
-    def set_open_pr_body(self, branch: str, body: str, base: str = "main") -> int | None:
+    def set_open_pr_body(
+        self,
+        branch: str,
+        body: str,
+        base: str = "main",
+        *,
+        title: str | None = None,
+        closes: Sequence[int] = (),
+    ) -> int | None:
         _fail(self.store, "prBody", branch)
         for number, pr in self._prs().items():
             if pr["branch"] == branch and pr["state"] == "OPEN" and pr.get("base", "main") == base:
@@ -164,7 +193,14 @@ class FixtureGitHub:
                 return int(number)
         return None
 
-    def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
+    def open_pr(
+        self,
+        branch: str,
+        title: str,
+        body: str,
+        base: str = "main",
+        closes: Sequence[int] | None = None,
+    ) -> int:
         _fail(self.store, "pr", branch)
         for number, pr in self._prs().items():
             if pr["branch"] == branch and pr["state"] == "OPEN" and pr.get("base", "main") == base:
@@ -182,6 +218,14 @@ class FixtureGitHub:
         }
         self.store.save()
         return next_num
+
+    def record_verification(self, head: str, passed: bool, summary: str) -> None:
+        _fail(self.store, "verification", head)
+        self.store.data.setdefault("verifications", {})[head] = {
+            "passed": passed,
+            "summary": summary,
+        }
+        self.store.save()
 
     def check_status(self, pr: int, name: str, head: str) -> str:
         """Bound to ``head``: a check reported for another head of the PR is not this one's.

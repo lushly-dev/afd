@@ -55,9 +55,14 @@ stop, and let the foreman lane-drop the branch.
 
 issue-create takes type (a type the organization defines, by name: Epic, Task) and parent
 (an issue in this repository, open or closed; the new issue is filed as its sub-issue).
-issue-set {number, type?, parent?} changes either on an existing issue: null clears the type
-or detaches the parent, a new parent replaces the old, a field left out is unchanged; it
-answers type, parent, previous {type, parent} and changed. Both check first, so a refusal
+issue-set {number, type?, parent?, assignees?, add_assignees?} changes any of those on an existing
+issue: null clears the type or detaches the parent, a new parent replaces the old, assignees
+replaces the assignee list (`@me` resolves to config.owner; empty or null clears), add_assignees
+adds logins atomically without removing existing assignees (backed by GitHub's add-assignees
+endpoint), and a field left out is unchanged; it answers type, parent, assignees (when passed),
+addedAssignees (when add_assignees is passed), previous {type, parent, assignees?} and changed.
+issue-comment posts on an issue or an open pull request (returning `/pull/` in the url for a pull
+request so gateway-audit indexes it under `pr#<n>`). Both check first, so a refusal
 files and changes nothing: TYPE_UNKNOWN (its suggestion lists the types), PARENT_NOT_FOUND (a
 pull request is not a parent), NOT_FOUND. A parent in another repository is shown as
 owner/name#number; issue-set can replace it but not detach it (PARENT_IN_OTHER_REPO).
@@ -75,23 +80,30 @@ is triage's rule, not the gateway's.
    It returns an id valid an hour. The gateway reads the commits and their authors from the
    bundle itself; BUNDLE_INVALID means it could not (fetch main first, or bundle the whole
    branch).
-2. branch-push {ref, head, bundle}: head is the full 40-character SHA. Every commit the push
-   adds must be authored by the owner (COMMIT_AUTHOR_NOT_OWNER): an agent that helped is an
-   `Assisted-by:` trailer, never the author. This keeps credit honest; it is not a permission
-   check. (A `Co-authored-by:` naming an agent is refused by the repository's ci-ok, not
-   here.) An upload is pushed by the caller that made it.
-3. pr-open {branch, title, body, closes[]}: write no closing keywords (CLOSING_KEYWORD_IN_BODY);
-   the gateway writes them. A retry returns the same pull request; a new title or body updates
+2. branch-push {ref, head, bundle, expected_head?}: head is the full 40-character SHA. Every commit
+   the push adds must be authored by the owner (COMMIT_AUTHOR_NOT_OWNER): an agent that helped is
+   an `Assisted-by:` trailer, never the author. This keeps credit honest; it is not a permission
+   check. (A `Co-authored-by:` naming an agent is refused by the repository's ci-ok, not here.) An
+   upload is pushed by the caller that made it, and completed uploads stop counting against the
+   live-upload quota while staying readable for retries until expiry. On `/lane` and `/owner`,
+   `expected_head` leases a folded repair replace of a `refs/heads/<branch>` the gateway itself
+   pushed (or has an open gateway-authored PR on); any other current ref or a deleted ref is
+   refused HEAD_MOVED, and an unowned branch stays fast-forward only.
+3. pr-open {branch, title, body, closes[], base?}: write no closing keywords
+   (CLOSING_KEYWORD_IN_BODY); the gateway writes them. `base` defaults to `main` and binds both
+   open-PR lookup and creation. A retry returns the same pull request; a new title or body updates
    it. A pull request on the branch the gateway did not open is NOT_GATEWAY_PR.
 4. verification-record {head, result, summary}: publishes the factory/verification check.
-5. pr-merge {number, head}: refused VALIDATION_MISSING without a passed record for that exact
-   head, HEAD_MOVED for any other head. It merges at once when clean and green, or queues
-   auto-merge bound to the head, by the repository's merge method (a merge commit unless
-   the configuration says squash or rebase). A closed pull request is PR_CLOSED. pr-merge with
-   cancel turns auto-merge off, whatever the head is now.
+5. pr-merge {number, head, cancel?, enqueue_only?}: refused VALIDATION_MISSING without a passed
+   record for that exact head, HEAD_MOVED for any other head. It merges at once when clean and
+   green, or queues auto-merge bound to the head, by the repository's merge method (a merge commit
+   unless the configuration says squash or rebase). Passing `enqueue_only: true` behind a merge
+   queue enqueues only when the required check has passed and refuses CHECKS_NOT_PASSED instead of
+   enabling auto-merge. A closed pull request is PR_CLOSED. pr-merge with cancel turns auto-merge
+   off, whatever the head is now.
    Where main takes merges only through a merge queue (GitHub says so on the pull request;
    nothing is configured), nothing merges at once: the answer is state queued with
-   mergeQueue {required, queued, state?, position?}. A pull request whose required check
+   mergeQueue {required, queued, state?, position?, groupHead?}. A pull request whose required check
    passed is added to the queue bound to the head (queued true); one whose check still runs
    gets auto-merge bound to the head, and GitHub queues it when the check passes (queued
    false until then). GitHub locks a queued pull request's branch: branch-push to it is
@@ -99,8 +111,8 @@ is triage's rule, not the gateway's.
    lands each of the pull request's own commits as it is; a squash's message the queue writes
    itself, with a Co-authored-by line for every commit author who is not the pull request's.
    It merges minutes later, or leaves the queue unmerged: poll pr-status, which carries the
-   same mergeQueue while the pull request is open, with removed {at, reason} once a queue let
-   it go (failed_checks: the queue's run of the checks failed, so the same head will fail
+   same mergeQueue while the pull request is open, with removed {at, reason, commit?} once a queue
+   let it go (failed_checks: the queue's run of the checks failed, so the same head will fail
    again; merged: GitHub logs a merge so too, a second before state reads merged). Open,
    queued false and autoMerge false on two reads a minute apart means it left the queue.
    cancel takes it out of the queue too (turning auto-merge off alone leaves a queued pull

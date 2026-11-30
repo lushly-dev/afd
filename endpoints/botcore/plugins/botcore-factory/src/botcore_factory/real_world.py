@@ -1,10 +1,14 @@
-"""The world as it is: GitHub through ``gh``, git, the system clock, this machine, T3 Code's
-plan caches and the operating system's processes.
+"""The world as it is: GitHub through the factory gateway (and read-only ``gh`` where no
+gateway read exists yet), git, the system clock, this machine, T3 Code's plan caches and
+the operating system's processes.
 
 This is the only module that starts processes. Every command is an argument list, never a
 shell string, and on Windows the program is started by its resolved path (``shutil.which``),
-so ``gh`` is found without a shell. Each class takes a ``run`` callable so tests can answer
-for ``gh`` and ``git`` without calling them.
+so ``gh`` is found without a shell. Issue, pull-request, verification, variable writes and
+branch/queue-ref pushes go through the factory gateway client (``real_gateway.GatewayBridge``);
+nothing falls back to ``gh`` or ``git push`` for those writes. (Host-record refs move to
+``lane-heartbeat`` in #3467; queue-ref deletion and handoff refs are tracked in #3608; Actions
+reruns in #3609.)
 """
 
 from __future__ import annotations
@@ -22,8 +26,21 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from botcore_factory.adapter import _slot_clean_path
-from botcore_factory.github_rerun import GitHubRerunMixin, _latest_check_run
 from botcore_factory.handoff_git import HandoffGitMixin
+from botcore_factory.real_gateway import GatewayBridge, GatewayClient
+from botcore_factory.real_github import (
+    _GITHUB_ORIGIN,
+    ISSUE_FIELDS,
+    READ_LIMIT,
+    GhGitHub,
+    _gateway_check_state,
+    _issue,
+    _origin_repo,
+    _origin_url,
+    _parse_github_origin,
+    _run_state,
+    _worst,
+)
 from botcore_factory.real_run import Run, make_runner, parse_json, resolve_program, run_process
 from botcore_factory.real_system import (
     HttpWebhook,
@@ -36,480 +53,42 @@ from botcore_factory.squash import (
     clean_message,
     fold_message,
     found_by_refusal,
-    squash_body,
     with_sessions,
 )
 from botcore_factory.validation_lock import ValidationLock
 from botcore_factory.world import (
-    Comment,
     FoldOutcome,
     HostRecord,
-    Issue,
     MergeOutcome,
-    MergeProgress,
-    PullRequest,
     World,
     WorldError,
 )
 
-READ_LIMIT = 2000  # Issues or PRs per read; a read that reaches it may be cut short.
-ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt"
 __all__ = [
     "CliGit",
+    "GatewayBridge",
+    "GatewayClient",
     "GhGitHub",
+    "ISSUE_FIELDS",
     "LocalMachine",
     "OsProcesses",
+    "READ_LIMIT",
     "Run",
     "SystemClock",
     "T3Plans",
+    "_GITHUB_ORIGIN",
+    "_gateway_check_state",
+    "_issue",
+    "_origin_repo",
+    "_origin_url",
+    "_parse_github_origin",
+    "_run_state",
+    "_worst",
     "make_runner",
     "real_world",
     "resolve_program",
     "run_process",
 ]
-
-
-def _issue(raw: dict[str, Any]) -> Issue:
-    return Issue(
-        number=raw["number"],
-        title=raw.get("title", ""),
-        labels=tuple(label["name"] for label in raw.get("labels") or []),
-        assignees=tuple(person["login"] for person in raw.get("assignees") or []),
-        created_at=raw.get("createdAt", ""),
-        state=raw.get("state", "OPEN"),
-    )
-
-
-class GhGitHub(GitHubRerunMixin):
-    """GitHub through the ``gh`` CLI, run in the target checkout."""
-
-    def __init__(self, run: Run) -> None:
-        self.run = run
-        self._repository: str | None = None
-
-    def repository(self) -> str:
-        if self._repository is None:
-            data = parse_json(
-                self.run(["gh", "repo", "view", "--json", "nameWithOwner"]), "gh repo"
-            )
-            self._repository = data["nameWithOwner"]
-        return self._repository
-
-    def list_issues(self) -> list[Issue]:
-        rows = parse_json(
-            self.run(
-                [
-                    "gh",
-                    "issue",
-                    "list",
-                    "--state",
-                    "open",
-                    "--limit",
-                    str(READ_LIMIT),
-                    "--json",
-                    ISSUE_FIELDS,
-                ]
-            ),
-            "gh issue list",
-        )
-        if len(rows) >= READ_LIMIT:
-            raise WorldError(f"gh returned {len(rows)} issues, the read limit; the list may be cut")
-        return [_issue(row) for row in rows]
-
-    def get_issue(self, number: int) -> Issue:
-        raw = self.run(["gh", "issue", "view", str(number), "--json", ISSUE_FIELDS])
-        return _issue(parse_json(raw, "gh issue view"))
-
-    def comments(self, number: int) -> list[Comment]:
-        data = parse_json(
-            self.run(["gh", "issue", "view", str(number), "--json", "comments"]), "gh"
-        )
-        return [
-            Comment(
-                str(item.get("id", "")),
-                item.get("body", ""),
-                (item.get("author") or {}).get("login", ""),
-                item.get("createdAt", ""),
-            )
-            for item in data.get("comments", [])
-        ]
-
-    def edit_labels(self, number: int, add: Sequence[str] = (), remove: Sequence[str] = ()) -> None:
-        args = ["gh", "issue", "edit", str(number)]
-        for label in add:
-            args += ["--add-label", label]
-        for label in remove:
-            args += ["--remove-label", label]
-        self.run(args)
-
-    def assign_issue(self, number: int, assignee: str = "@me") -> None:
-        self.run(["gh", "issue", "edit", str(number), "--add-assignee", assignee])
-
-    def add_comment(self, number: int, body: str) -> Comment:
-        url = self.run(["gh", "issue", "comment", str(number), "--body-file", "-"], body).strip()
-        return Comment(url.rsplit("#issuecomment-", 1)[-1], body, "", "")
-
-    def open_pull_requests(self) -> list[PullRequest]:
-        rows = parse_json(
-            self.run(
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--state",
-                    "open",
-                    "--limit",
-                    str(READ_LIMIT),
-                    "--json",
-                    "number,headRefName,closingIssuesReferences",
-                ]
-            ),
-            "gh pr list",
-        )
-        if len(rows) >= READ_LIMIT:
-            raise WorldError(f"gh returned {len(rows)} PRs, the read limit; the list may be cut")
-        return [
-            PullRequest(
-                row["number"],
-                row.get("headRefName", ""),
-                tuple(ref["number"] for ref in row.get("closingIssuesReferences") or []),
-            )
-            for row in rows
-        ]
-
-    def get_variable(self, name: str) -> str | None:
-        try:
-            return self.run(["gh", "variable", "get", name]).strip()
-        except WorldError as exc:
-            if "not found" in str(exc).lower():
-                return None
-            raise
-
-    def set_variable(self, name: str, value: str) -> None:
-        self.run(["gh", "variable", "set", name, "--body", value])
-
-    def signed_in(self) -> bool:
-        try:
-            self.run(["gh", "auth", "status"])
-        except WorldError:
-            return False
-        return True
-
-    def required_checks(self, branch: str) -> list[str]:
-        """Required status checks from branch protection and from rulesets, together."""
-        repository = self.repository()
-        checks: set[str] = set()
-        try:
-            raw = self.run(
-                [
-                    "gh",
-                    "api",
-                    f"repos/{repository}/branches/{branch}/protection/required_status_checks",
-                ]
-            )
-            checks |= set(parse_json(raw, "gh api").get("contexts") or [])
-        except WorldError as exc:
-            if "404" not in str(exc) and "not protected" not in str(exc).lower():
-                raise
-        rules = parse_json(
-            self.run(["gh", "api", f"repos/{repository}/rules/branches/{branch}"]), "gh"
-        )
-        for rule in rules:
-            if rule.get("type") == "required_status_checks":
-                for check in (rule.get("parameters") or {}).get("required_status_checks", []):
-                    checks.add(check.get("context", ""))
-        return sorted(name for name in checks if name)
-
-    def comment_pr(self, pr: int, body: str) -> None:
-        self.run(["gh", "pr", "comment", str(pr), "--body-file", "-"], body)
-
-    def _open_pr_number(self, branch: str, base: str) -> int | None:
-        found = parse_json(
-            self.run(
-                [
-                    "gh",
-                    "pr",
-                    "list",
-                    "--head",
-                    branch,
-                    "--base",
-                    base,
-                    "--state",
-                    "open",
-                    "--json",
-                    "number,isCrossRepository",
-                ]
-            ),
-            "gh pr list",
-        )
-        # A fork's branch of the same name is not the lane's.
-        own = [pr for pr in found if not pr.get("isCrossRepository")]
-        return int(own[0]["number"]) if own else None
-
-    def set_open_pr_body(self, branch: str, body: str, base: str = "main") -> int | None:
-        number = self._open_pr_number(branch, base)
-        if number is not None:
-            self.run(["gh", "pr", "edit", str(number), "--body-file", "-"], body)
-        return number
-
-    def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
-        number = self._open_pr_number(branch, base)
-        if number is not None:
-            return number
-        url = self.run(
-            [
-                "gh",
-                "pr",
-                "create",
-                "--head",
-                branch,
-                "--base",
-                base,
-                "--title",
-                title,
-                "--body-file",
-                "-",
-            ],
-            body,
-        ).strip()
-        return int(url.rstrip("/").rsplit("/", 1)[-1])
-
-    def check_status(self, pr: int, name: str, head: str) -> str:
-        """The check run (else the commit status) called ``name`` on ``head`` itself."""
-        repository = self.repository()
-        runs = parse_json(
-            self.run(["gh", "api", f"repos/{repository}/commits/{head}/check-runs?per_page=100"]),
-            "gh api check-runs",
-        ).get("check_runs", [])
-        mine = [run for run in runs if run.get("name") == name]
-        if mine:
-            latest = _latest_check_run(mine)
-            if latest.get("status") != "completed":
-                return "pending"
-            conclusion = latest.get("conclusion")
-            if conclusion == "success":
-                return "success"
-            return "cancelled" if conclusion in ("cancelled", "stale", "skipped") else "failure"
-        statuses = parse_json(
-            self.run(["gh", "api", f"repos/{repository}/commits/{head}/status"]), "gh api status"
-        ).get("statuses", [])
-        for status in statuses:
-            if status.get("context") == name:
-                state = status.get("state")
-                return {"success": "success", "pending": "pending"}.get(state, "failure")
-        return "missing"
-
-    def merge_pr(self, pr: int, head: str) -> None:
-        """A squash bound to ``head``, with the branch's messages as its body (``squash_body``).
-
-        Behind a merge queue ``gh`` exits 0 once the pull request is queued (or set to join the
-        queue when its requirements pass), bound to the same head; the queue writes the squash
-        message itself, so the body is not used there. ``merge_progress`` says which happened.
-        """
-        body = squash_body(self._commits(pr))
-        self.run(
-            ["gh", "pr", "merge", str(pr), "--squash", "--match-head-commit", head]
-            + ["--body-file", "-"],
-            body,
-        )
-
-    def _commits(self, pr: int) -> list[dict[str, Any]]:
-        """A pull request's commits, which GitHub lists up to 250 of, 100 to a page."""
-        commits: list[dict[str, Any]] = []
-        path = f"repos/{self.repository()}/pulls/{pr}/commits"
-        for page in range(1, 4):
-            batch = parse_json(
-                self.run(["gh", "api", f"{path}?per_page=100&page={page}"]), "gh api commits"
-            )
-            commits += batch
-            if len(batch) < 100:
-                break
-        return commits
-
-    def pr_state(self, pr: int) -> str:
-        data = parse_json(self.run(["gh", "pr", "view", str(pr), "--json", "state"]), "gh pr")
-        return str(data.get("state", "OPEN"))
-
-    def enqueue_pr(self, pr: int, head: str) -> None:
-        node = parse_json(self.run(["gh", "pr", "view", str(pr), "--json", "id"]), "gh pr")
-        if not node.get("id"):
-            raise WorldError(f"GitHub gave no id for PR {pr}")
-        raw = self.run(
-            ["gh", "api", "graphql", "-f", f"query={_ENQUEUE}"]
-            + ["-f", f"id={node['id']}", "-f", f"head={head}"]
-        )
-        found = parse_json(raw, "gh api graphql")
-        if found.get("errors") or not (found.get("data") or {}).get("enqueuePullRequest"):
-            raise WorldError(f"GitHub did not queue PR {pr}: {raw.strip()[:300]}")
-
-    def merge_progress(self, pr: int) -> MergeProgress:
-        """One GraphQL read: ``gh pr view`` has no field for the merge queue's entry."""
-        owner, _, name = self.repository().partition("/")
-        raw = self.run(
-            ["gh", "api", "graphql", "-f", f"query={_MERGE_PROGRESS}"]
-            + ["-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={pr}"]
-        )
-        found = parse_json(raw, "gh api graphql")
-        node = ((found.get("data") or {}).get("repository") or {}).get("pullRequest")
-        if not isinstance(node, dict) or not node.get("state"):
-            raise WorldError(f"GitHub returned no pull request {pr}: {raw.strip()[:200]}")
-        entry = node.get("mergeQueueEntry") or {}
-        removed = ((node.get("timelineItems") or {}).get("nodes") or [{}])[-1] or {}
-        return MergeProgress(
-            state=str(node["state"]),
-            head=str(node.get("headRefOid") or ""),
-            queue_required=bool(node.get("isMergeQueueEnabled")),
-            queued=bool(node.get("isInMergeQueue") or entry),
-            waiting=node.get("autoMergeRequest") is not None,
-            queue_state=str(entry.get("state") or ""),
-            position=entry.get("position"),
-            group_head=str((entry.get("headCommit") or {}).get("oid") or ""),
-            removed_at=str(removed.get("createdAt") or ""),
-            removal_reason=str(removed.get("reason") or ""),
-            removed_commit=str((removed.get("beforeCommit") or {}).get("oid") or ""),
-        )
-
-    def commit_message(self, commit: str) -> str:
-        path = f"repos/{self.repository()}/commits/{commit}"
-        data = parse_json(self.run(["gh", "api", path]), "gh api commit")
-        return str((data.get("commit") or {}).get("message") or "")
-
-    def merge_commit(self, pr: int) -> str | None:
-        data = parse_json(self.run(["gh", "pr", "view", str(pr), "--json", "mergeCommit"]), "gh pr")
-        return (data.get("mergeCommit") or {}).get("oid") or None
-
-    def commit_checks(self, commit: str) -> dict[str, str]:
-        """Each check run name's worst state across the workflows (check suites) that ran it,
-        the latest run of each within a suite; then each workflow run, as ``workflow: <name>``,
-        so a job GitHub has not created yet still holds the answer at ``pending``."""
-        repository = self.repository()
-        runs = self._pages(f"repos/{repository}/commits/{commit}/check-runs", "check_runs")
-        latest: dict[tuple[Any, str], dict[str, Any]] = {}
-        for run in runs:
-            key = ((run.get("check_suite") or {}).get("id"), run.get("name", ""))
-            if (run.get("started_at") or "") >= (latest.get(key, {}).get("started_at") or ""):
-                latest[key] = run
-        checks: dict[str, str] = {}
-        for (_, name), run in latest.items():
-            _worst(checks, name, _run_state(run))
-        statuses = parse_json(
-            self.run(["gh", "api", f"repos/{repository}/commits/{commit}/status"]),
-            "gh api status",
-        ).get("statuses", [])
-        seen = set()
-        for status in statuses:  # Newest first: the first of each context is its state.
-            name = status.get("context", "")
-            if name not in seen:
-                seen.add(name)
-                state = {"success": "success", "pending": "pending"}.get(status.get("state"))
-                _worst(checks, name, state or "failure")
-        workflows = self._pages(
-            f"repos/{repository}/actions/runs?head_sha={commit}", "workflow_runs"
-        )
-        for run in workflows:
-            _worst(checks, f"workflow: {run.get('name', '')}", _run_state(run))
-        return checks
-
-    def _pages(self, path: str, key: str) -> list[dict[str, Any]]:
-        """Every item of a paged list; a read that stops short raises."""
-        items: list[dict[str, Any]] = []
-        separator = "&" if "?" in path else "?"
-        for page in range(1, 11):
-            found = parse_json(
-                self.run(["gh", "api", f"{path}{separator}per_page=100&page={page}"]),
-                f"gh api {key}",
-            )
-            batch = found.get(key, [])
-            items += batch
-            if len(items) >= found.get("total_count", len(items)) or not batch:
-                break
-        if len(items) < found.get("total_count", len(items)):
-            raise WorldError(f"{path} lists more {key} than were read")
-        return items
-
-    def create_issue(self, title: str, body: str, labels: Sequence[str] = ()) -> int:
-        args = ["gh", "issue", "create", "--title", title, "--body-file", "-"]
-        for label in labels:
-            args += ["--label", label]
-        url = self.run(args, body).strip()
-        return int(url.rstrip("/").rsplit("/", 1)[-1])
-
-    def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
-        import contextlib
-        import tempfile
-
-        branch = f"revert/pr-{pr}"
-        existing = self._open_pr_number(branch, base)
-        if existing is not None:
-            return existing
-        commit = self.merge_commit(pr)
-        if not commit:
-            raise WorldError(f"PR #{pr} has no merge commit to revert")
-        self.run(["git", "fetch", "origin", base])
-        with tempfile.TemporaryDirectory(prefix="factory-revert-") as tmp:
-            try:
-                self.run(["git", "worktree", "add", "--detach", tmp, f"origin/{base}"])
-                parents = self.run(["git", "-C", tmp, "rev-list", "--parents", "-n", "1", commit])
-                revert_args = ["git", "-C", tmp, "revert", "--no-edit"]
-                if len(parents.strip().split()) > 2:
-                    revert_args += ["-m", "1"]
-                revert_args.append(commit)
-                self.run(revert_args)
-                # No open PR exists for this revert branch (checked above); force-pushing
-                # recovers cleanly if an earlier attempt pushed the branch before open_pr failed.
-                self.run(
-                    ["git", "-C", tmp, "push", "--force", "origin", f"HEAD:refs/heads/{branch}"]
-                )
-            finally:
-                with contextlib.suppress(WorldError):
-                    self.run(["git", "worktree", "remove", "--force", tmp])
-        return self.open_pr(
-            branch,
-            f"Revert PR #{pr}",
-            f"Reverts #{pr}.\n\n{note}\n",
-            base,
-        )
-
-
-#: Into the merge queue, bound to the head: GitHub answers a head that moved with "expected
-#: head oid does not match the current head oid" and changes nothing.
-_ENQUEUE = """mutation($id: ID!, $head: GitObjectID!) {
-  enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) {
-    mergeQueueEntry { state position }
-  }
-}"""
-
-#: A pull request's merge state, its merge queue entry and the last time a queue let it go.
-_MERGE_PROGRESS = """query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    state headRefOid isMergeQueueEnabled isInMergeQueue
-    autoMergeRequest { enabledAt }
-    mergeQueueEntry { state position headCommit { oid } }
-    timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-      nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
-    }
-  } }
-}"""
-
-#: A state's weight: the worst of several runs of one name is what that name is.
-_WEIGHT = {"success": 0, "skipped": 1, "cancelled": 2, "pending": 3, "failure": 4}
-
-
-def _worst(checks: dict[str, str], name: str, state: str) -> None:
-    if _WEIGHT[state] >= _WEIGHT.get(checks.get(name, "success"), 0):
-        checks[name] = state
-
-
-def _run_state(run: dict[str, Any]) -> str:
-    """A check run's or workflow run's state."""
-    if run.get("status") != "completed":
-        return "pending"
-    conclusion = run.get("conclusion")
-    if conclusion in ("success", "neutral"):
-        return "success"
-    if conclusion == "skipped":
-        return "skipped"
-    return "cancelled" if conclusion in ("cancelled", "stale") else "failure"
 
 
 #: ``git diff`` as plain patch text whatever the repository's config says, which a cell's
@@ -531,12 +110,115 @@ _PLAIN_DIFF = (
 )
 
 
-class CliGit(HandoffGitMixin):
-    """git in the target checkout. Host records are fetched from origin's refs/factory/hosts."""
+_WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+_SCP_REMOTE = re.compile(r"^[^/\\]+:")
 
-    def __init__(self, run: Run, target: str = ".") -> None:
+
+def _is_remote_url(url: str) -> bool:
+    """True for URLs with a scheme (``https://``, ``ssh://``) or Git SCP-style remotes
+    (``host:org/repo.git``, ``user@host:org/repo.git``), excluding Windows drives on Windows."""
+    if "://" in url:
+        return True
+    if os.name == "nt" and _WINDOWS_DRIVE.match(url):
+        return False
+    return bool(_SCP_REMOTE.match(url))
+
+
+def _safe_origin_host(url: str) -> str:
+    """Return only a sanitized host label (never credentials, tokens, paths, or query strings)."""
+    if "://" in url:
+        from urllib.parse import urlsplit
+
+        host = urlsplit(url).hostname
+        return host or "non-github remote"
+    if _is_remote_url(url):
+        authority = url.split(":", 1)[0]
+        return authority.rsplit("@", 1)[-1] or "non-github remote"
+    return "local remote"
+
+
+def _resolve_local_origin(raw_url: str, checkout: str) -> Path:
+    path = Path(raw_url)
+    return path.resolve() if path.is_absolute() else (Path(checkout) / path).resolve()
+
+
+class CliGit(HandoffGitMixin):
+    """git in the target checkout. Branch and queue-ref pushes go through the factory gateway;
+    host records are fetched from origin's refs/factory/hosts."""
+
+    def __init__(
+        self,
+        run: Run,
+        target: str = ".",
+        *,
+        gateway: GatewayBridge | GatewayClient | None = None,
+        repository: Callable[[], str] | str | None = None,
+        base_branch: str = "main",
+    ) -> None:
         self.run = run
         self.target = target
+        self._gateway = gateway if isinstance(gateway, GatewayBridge) else GatewayBridge(gateway)
+        self._repository = repository
+        self._base_branch = base_branch
+
+    def _repo(self, worktree: str) -> str:
+        configured = (
+            self._repository()
+            if callable(self._repository)
+            else (self._repository if isinstance(self._repository, str) else "")
+        )
+        wt_url = _origin_url(self.run, worktree)
+        wt_repo = _parse_github_origin(wt_url)
+        if wt_url is not None:
+            if wt_repo is not None:
+                if configured and wt_repo.lower() != configured.lower():
+                    raise WorldError(
+                        f"Worktree origin is {wt_repo}, not configured repository "
+                        f"{configured}; refusing gateway branch-push"
+                    )
+                return configured or wt_repo
+            if _is_remote_url(wt_url):
+                host = _safe_origin_host(wt_url)
+                raise WorldError(
+                    f"Worktree origin host ({host}) is not github.com; refusing gateway branch-push"
+                )
+            # Local filesystem bare origin (used in local tests): accept only when a repository
+            # was explicitly configured AND the target checkout's origin is also a local path
+            # resolving (relative to its own checkout) to the exact same bare repository.
+            if configured:
+                target_url = _origin_url(self.run, self.target)
+                if (
+                    target_url is None
+                    or _parse_github_origin(target_url) is not None
+                    or _is_remote_url(target_url)
+                ):
+                    raise WorldError(
+                        "Worktree local origin could not be verified against target repository "
+                        f"{configured}; refusing gateway branch-push"
+                    )
+                if _resolve_local_origin(wt_url, worktree) != _resolve_local_origin(
+                    target_url, self.target
+                ):
+                    raise WorldError(
+                        "Worktree local origin does not match target checkout's origin; "
+                        "refusing gateway branch-push"
+                    )
+                return configured
+            raise WorldError(
+                "Could not determine verified github.com owner/name repository from origin for "
+                "gateway branch-push"
+            )
+        if configured:
+            if Path(worktree).is_dir():
+                raise WorldError(
+                    f"Worktree has no origin remote matching {configured}; "
+                    "refusing gateway branch-push"
+                )
+            return configured
+        raise WorldError(
+            "Could not determine verified github.com owner/name repository from origin for "
+            "gateway branch-push"
+        )
 
     def host_records(self) -> list[HostRecord]:
         self.run(
@@ -627,17 +309,13 @@ class CliGit(HandoffGitMixin):
         return out[0]
 
     def push_queue_ref(self, worktree: str, branch: str, head: str) -> None:
-        self.run(
-            [
-                "git",
-                "-C",
-                worktree,
-                "push",
-                "--force",
-                "--quiet",
-                "origin",
-                f"{head}:refs/factory/queue/{branch}",
-            ]
+        self._gateway.push_bundle(
+            self.run,
+            worktree,
+            self._repo(worktree),
+            f"refs/factory/queue/{branch}",
+            head,
+            base=self._base_branch,
         )
 
     def queue_refs(self) -> list[dict[str, Any]]:
@@ -1091,21 +769,26 @@ class CliGit(HandoffGitMixin):
     def push_head(
         self, path: str, branch: str, head: str, lease: str | None, *, no_verify: bool = False
     ) -> None:
-        """Use the validated checkout's pre-push record and push its exact commit.
+        """Push the validated checkout's exact commit to ``refs/heads/<branch>`` through the
+        factory gateway (``POST /uploads`` + ``branch-push``). Never falls back to ``git push``.
 
-        A slot stays reserved until pushed. Refuse unexpected reuse, and keep the explicit
-        refspec so even a concurrent checkout change cannot substitute another commit.
-        With ``no_verify=True``, pass ``--no-verify`` after the lane's two-part machine
-        verification check so the branch's own pre-push hook never runs on the lane host.
+        A slot stays reserved until pushed. Refuse unexpected reuse, and pass the exact head
+        SHA so even a concurrent checkout change cannot substitute another commit. Because
+        pushes travel as bundles through the gateway, the branch's local ``pre-push`` hook
+        never runs on the lane host (satisfying ``no_verify=True`` inherently).
         """
+        _ = no_verify
         if self.head(path) != head:
             raise WorldError(f"Validation checkout {path} no longer holds {head}; validate again")
-        args = ["git", "-C", path, "push", "--quiet", "--porcelain"]
-        if no_verify:
-            args.append("--no-verify")
-        if lease:
-            args.append(f"--force-with-lease=refs/heads/{branch}:{lease}")
-        self.run([*args, "origin", f"{head}:refs/heads/{branch}"])
+        self._gateway.push_bundle(
+            self.run,
+            path,
+            self._repo(path),
+            f"refs/heads/{branch}",
+            head,
+            base=self._base_branch,
+            expected_head=lease,
+        )
 
 
 #: Windows ``FILE_ATTRIBUTE_REPARSE_POINT`` flag: identifies NTFS junctions and symlinks on 3.11+.
@@ -1322,21 +1005,42 @@ def _remove_detached(repository: str, path: Path, *, checkout: bool = True) -> N
         raise WorldError(f"Cannot start removing {path}: {exc}") from exc
 
 
-def real_world(target: Path, *, caches: Path | None = None, config: Any | None = None) -> World:
+def real_world(
+    target: Path,
+    *,
+    caches: Path | None = None,
+    config: Any | None = None,
+    gateway: GatewayClient | None = None,
+    default_route: str | None = None,
+    base_branch: str | None = None,
+) -> World:
     """The world for a repository checked out at ``target``."""
     from botcore_factory.loam_os import HttpLoamOsHost, default_workspace
 
     run = make_runner(str(target))
     clock = SystemClock()
     processes = OsProcesses()
+    resolved_base = (
+        base_branch
+        if base_branch is not None
+        else str(getattr(config, "base_branch", "main") or "main")
+    )
+    bridge = GatewayBridge(gateway, default_route=default_route)
+    github = GhGitHub(run, gateway=bridge)
     loam_os = None
     if config is not None and getattr(config, "validate_in", "slot") == "machine":
         loam_os = HttpLoamOsHost(
             default_workspace(config), explicit_url=getattr(config, "machine_url", None)
         )
     return World(
-        github=GhGitHub(run),
-        git=CliGit(run, str(target)),
+        github=github,
+        git=CliGit(
+            run,
+            str(target),
+            gateway=bridge,
+            repository=github.repository,
+            base_branch=resolved_base,
+        ),
         clock=clock,
         machine=LocalMachine(run),
         plans=T3Plans(clock, caches),

@@ -276,7 +276,7 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   each. Lushly's side of G1 stays in [lushly#2392](https://github.com/lushly-dev/lushly/issues/2392),
   and G5 is specified when G4 exits unless the owner ranks it earlier.
 
-  - G1: the factory's GitHub port and claims through the gateway, [#3464](https://github.com/lushly-dev/afd/issues/3464).
+  - G1: the factory's GitHub port and claims through the gateway, [#3464](https://github.com/lushly-dev/afd/issues/3464) (merged in [#3645](https://github.com/lushly-dev/afd/pull/3645)).
 
   - G1: the cells' read-only token and hooks, [#3465](https://github.com/lushly-dev/afd/issues/3465) (merged in [#3557](https://github.com/lushly-dev/afd/pull/3557)).
 
@@ -970,6 +970,38 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   Code's `delegate_task` does not yet pass custom launch env vars (`build_cell_env`) before a
   child session starts; provision `~/.config/factory-gateway/read-only.token` (mode `0600`) on
   lane hosts and trust `.codex/hooks.json` in Codex (`/hooks`) before relying on cell hooks.
+- 2026-11-30: Factory plugin GitHub port (`real_world.py`) routed through the factory gateway
+  ([#3464](https://github.com/lushly-dev/afd/issues/3464), G1, merged in
+  [#3645](https://github.com/lushly-dev/afd/pull/3645)). Added `real_gateway.GatewayBridge` (using public
+  `botcore.host_client.resolve_remote_client`) for lazy fail-closed `HostClient` resolution on
+  each caller's route (`factory-cell` defaults to `cell`; `lane_main` binds `lane` via
+  `FACTORY_GATEWAY_LANE_TOKEN_FILE` or `~/.config/factory-gateway/lane.token` when launched from a
+  foreman env; `FACTORY_GATEWAY_ROUTE` overrides default route), bundle upload with detached-HEAD
+  temporary ref cleanup, consumed-upload quota reconciliation and one-shot full-bundle fallback,
+  and authoritative `strip_closing_lines`. Routed issue/PR/verification/variable writes
+  (`issue-claim`, `issue-release`, `issue-label`, additive `issue-set` assignees, `issue-comment`
+  on issues and PRs with `/pull/` audit URLs, `issue-create`, `pr-open` with `base`,
+  `verification-record`, `pr-merge` with `enqueue_only` and async post-merge cleanup, `pr-revert`,
+  `variable-set`) and branch/queue-ref pushes (`branch-push` with gateway-owned `expected_head`
+  lease on `/lane` and `/owner` for `#1809` folded repairs) through the gateway; routed
+  `cells._claim` through one multi-issue `issue-claim` (resumable after partial failure),
+  `cells._park_issues` through `issue-claim` + plain park comment (with `is_factory_comment`
+  recognizing gateway claim/release markers) + additive `issue-set` + `issue-label`,
+  `lane_merge.push_and_open` through `branch-push` + `verification-record` + `pr-open`,
+  `lane_coverage.queue_empty` drain cleanly on `/lane`, and reads through `claim-list`,
+  `issue-get`, paged `comment-list` and `pr-status` (falling back to check-runs API when `checks`
+  is absent on merged PRs). Unreachable or unconfigured gateway surfaces `GATEWAY_UNAVAILABLE`
+  (`retryable=True`) across commands (`cell-register`, `lane-drop`, `cell-park`, `lane-enqueue`,
+  `lane-handoff`, `lane-host-set`, `lane-revert`) with zero `gh` or `git push` write fallback;
+  `machines.readiness` checks both `gh` sign-in (for remaining reads) and gateway reachability.
+  Removed `real_world.py` from `door.allow` in `process.json`. Fixed `GitHubApp.check_runs`
+  sorting so a newly queued re-run with `started_at: None` is not shadowed by an older cancelled
+  run (`#3292`). Follow-ups filed under `#1550`: queue-ref deletion and handoff inbox/ejection
+  refs ([#3608](https://github.com/lushly-dev/afd/issues/3608); host-record refs move to
+  `lane-heartbeat` in [#3467](https://github.com/lushly-dev/afd/issues/3467)) and Actions
+  workflow reruns ([#3609](https://github.com/lushly-dev/afd/issues/3609), `needs:decision` on
+  `actions: write` App permission). Note: deploy the updated gateway code to the gateway host
+  before running the live factory lane on this port.
 
 ## Follow-ups not yet issues
 

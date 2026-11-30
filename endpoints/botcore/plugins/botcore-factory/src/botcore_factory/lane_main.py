@@ -26,9 +26,11 @@ import sys
 from pathlib import Path
 
 from botcore.context import ExecutionContext
+from botcore.host_client import load_token
 
 from botcore_factory.hosts import build_factory_host
 from botcore_factory.lane_process import LANE_LOG_ENV
+from botcore_factory.world import GatewayUnavailable
 
 #: Console control events the lane's handler answers, by type: CTRL_BREAK_EVENT, and
 #: CTRL_CLOSE_EVENT, which Windows ends the process after anyway (the note says it came).
@@ -81,6 +83,62 @@ def log_to(path: Path) -> None:
     os.environ[LANE_LOG_ENV] = str(path)
 
 
+def bind_lane_gateway_env(
+    env: dict[str, str] | os._Environ[str] | None = None,
+    *,
+    home: Path | None = None,
+) -> None:
+    """Bind the detached lane process to the ``lane`` gateway route unless already running on
+    ``lane`` or ``owner`` with a usable credential.
+
+    Validates token files and inline tokens with ``botcore.host_client.load_token`` (expanding
+    ``~``, rejecting empty/unreadable/unsafe tokens) before the lane loop starts.
+    """
+    target_env = os.environ if env is None else env
+    lane_token_file = (target_env.get("FACTORY_GATEWAY_LANE_TOKEN_FILE") or "").strip()
+    if lane_token_file:
+        target_env["FACTORY_GATEWAY_ROUTE"] = "lane"
+        target_env.pop("FACTORY_GATEWAY_TOKEN", None)
+        target_env.pop("FACTORY_GATEWAY_TOKEN_FILE", None)
+        token_val, _, err, expanded = load_token(token_file=lane_token_file)
+        if token_val is None or expanded is None:
+            raise GatewayUnavailable(
+                f"Configured FACTORY_GATEWAY_LANE_TOKEN_FILE is not usable ({err}): "
+                f"{lane_token_file}"
+            )
+        target_env["FACTORY_GATEWAY_TOKEN_FILE"] = expanded
+        return
+    current_route = (target_env.get("FACTORY_GATEWAY_ROUTE") or "").strip().strip("/")
+    if current_route in ("lane", "owner"):
+        token_val, _, err, _ = load_token(
+            token=target_env.get("FACTORY_GATEWAY_TOKEN"),
+            token_file=target_env.get("FACTORY_GATEWAY_TOKEN_FILE"),
+        )
+        if token_val is not None:
+            return
+        if current_route == "owner":
+            raise GatewayUnavailable(
+                f"FACTORY_GATEWAY_ROUTE is 'owner' but credential is not usable ({err})"
+            )
+    target_env["FACTORY_GATEWAY_ROUTE"] = "lane"
+    target_env.pop("FACTORY_GATEWAY_TOKEN", None)
+    target_env.pop("FACTORY_GATEWAY_TOKEN_FILE", None)
+    default_lane_path = (
+        str(home / ".config" / "factory-gateway" / "lane.token")
+        if home is not None
+        else "~/.config/factory-gateway/lane.token"
+    )
+    token_val, _, err, expanded = load_token(token_file=default_lane_path)
+    if token_val is not None and expanded is not None:
+        target_env["FACTORY_GATEWAY_TOKEN_FILE"] = expanded
+        return
+    raise GatewayUnavailable(
+        f"Lane gateway credential at {default_lane_path} is not usable ({err}) "
+        "(and FACTORY_GATEWAY_LANE_TOKEN_FILE is unset); inherited credentials were cleared "
+        "when selecting route 'lane'"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m botcore_factory.lane_main")
     parser.add_argument("--target", required=True, help="The repository checkout")
@@ -91,6 +149,23 @@ def main(argv: list[str] | None = None) -> int:
         log_to(Path(options.log).resolve())
     else:
         os.environ.pop(LANE_LOG_ENV, None)
+    try:
+        bind_lane_gateway_env()
+    except GatewayUnavailable as exc:
+        payload = {
+            "success": False,
+            "error": {
+                "code": "GATEWAY_UNAVAILABLE",
+                "message": str(exc),
+                "suggestion": (
+                    "Set FACTORY_GATEWAY_LANE_TOKEN_FILE or place the lane route token at "
+                    "~/.config/factory-gateway/lane.token, then retry lane-start"
+                ),
+                "retryable": True,
+            },
+        }
+        sys.stdout.write(json.dumps(payload) + "\n")
+        return 1
     host = build_factory_host(
         "factory", ExecutionContext(Path(options.target).resolve(), profile="trusted-local")
     )

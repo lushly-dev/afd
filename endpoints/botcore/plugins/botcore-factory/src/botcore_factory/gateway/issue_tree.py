@@ -178,25 +178,67 @@ def _complete(  # noqa: PLR0913 - a retried filing's inputs
     )
 
 
-def issue_set(
-    gateway: Gateway, repo: str, number: int, type: Any, parent: Any
+def _resolve_assignees(gateway: Gateway, raw: Any) -> list[str]:
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for login in [] if raw is None else list(raw):
+        actual = gateway.config.owner if login == "@me" else str(login)
+        gateway.text(assignee=actual)
+        if actual.lower() not in seen:
+            resolved.append(actual)
+            seen.add(actual.lower())
+    return resolved
+
+
+def issue_set(  # noqa: PLR0913 - the command's inputs
+    gateway: Gateway,
+    repo: str,
+    number: int,
+    type: Any,
+    parent: Any,
+    assignees: Any = KEEP,
+    add_assignees: Any = KEEP,
 ) -> CommandResult[Any]:
-    """Change or clear an issue's type and parent; ``KEEP`` leaves a field as it is."""
+    """Change or clear an issue's type, parent or assignees; ``KEEP`` leaves a field as it is."""
     gateway.repo(repo)
-    if type is KEEP and parent is KEEP:
+    if type is KEEP and parent is KEEP and assignees is KEEP and add_assignees is KEEP:
         raise refuse(
             "VALIDATION_ERROR",
-            "issue-set was given neither type nor parent",
-            "Pass type (null clears it), parent (null detaches it), or both",
+            "issue-set was given neither type, parent, assignees nor add_assignees",
+            "Pass type (null clears it), parent (null detaches it), assignees (empty clears), "
+            "add_assignees (additive), or a combination",
+        )
+    if assignees is not KEEP and add_assignees is not KEEP:
+        raise refuse(
+            "VALIDATION_ERROR",
+            "issue-set cannot combine assignees and add_assignees in one call",
+            "Pass assignees to replace the full list, or add_assignees to add without replacing",
         )
     issue = gateway.issue_or_refuse(repo, number)
-    previous = {"type": issue.get("type"), "parent": issue.get("parent")}
+    previous: dict[str, Any] = {"type": issue.get("type"), "parent": issue.get("parent")}
     kind = previous["type"] if type is KEEP else type
     if kind is not None and type is not KEEP:
         kind = known_type(gateway, repo, kind)
     above = previous["parent"] if parent is KEEP else parent
     if above is not None and parent is not KEEP:
         parent_or_refuse(gateway, repo, above)
+    prev_assignees = list(issue.get("assignees", []))
+    target_assignees = prev_assignees
+    to_add: list[str] = []
+    added_assignees: list[str] = []
+    new_assignees = False
+    new_add_assignees = False
+    if assignees is not KEEP:
+        target_assignees = _resolve_assignees(gateway, assignees)
+        new_assignees = target_assignees != prev_assignees
+        previous["assignees"] = prev_assignees
+    elif add_assignees is not KEEP:
+        requested_add = _resolve_assignees(gateway, add_assignees)
+        prev_lower = {login.lower() for login in prev_assignees}
+        to_add = [login for login in requested_add if login.lower() not in prev_lower]
+        new_add_assignees = bool(to_add)
+        previous["assignees"] = prev_assignees
+        target_assignees = list(prev_assignees)
     new_type, new_parent = kind != previous["type"], above != previous["parent"]
     if new_parent and above is None and isinstance(previous["parent"], str):
         raise refuse(
@@ -205,19 +247,46 @@ def issue_set(
             "Detach it on GitHub, or set a parent in this repository, which replaces it",
             parent=previous["parent"],
         )
-    if new_type or new_parent:
-        gateway.spend("issue-set", int(new_type) + int(new_parent))
+    writes = int(new_type) + int(new_parent) + int(new_assignees) + int(new_add_assignees)
+    if writes:
+        gateway.spend("issue-set", writes)
     # The parent first: it is the write GitHub may refuse (a cycle, 100 sub-issues), so a
-    # refusal leaves the type as it was too.
+    # refusal leaves the type and assignees as they were too.
     if new_parent and above is not None:
         gateway.github.add_sub_issue(repo, above, number)  # Replaces the parent it had.
     elif new_parent and isinstance(previous["parent"], int):
         gateway.github.remove_sub_issue(repo, previous["parent"], number)
     if new_type:
         gateway.github.set_issue_type(repo, number, kind)
-    changed = new_type or new_parent
+    if new_assignees:
+        gateway.github.set_assignees(repo, number, target_assignees)
+    elif new_add_assignees:
+        target_assignees = gateway.github.add_assignees(repo, number, to_add)
+        to_add_lower = {login.lower() for login in to_add}
+        prev_lower = {login.lower() for login in prev_assignees}
+        added_assignees = [
+            login
+            for login in target_assignees
+            if login.lower() in to_add_lower and login.lower() not in prev_lower
+        ]
+    changed = new_type or new_parent or new_assignees or bool(added_assignees)
+    data: dict[str, Any] = {
+        "type": kind,
+        "parent": above,
+        "previous": previous,
+        "changed": changed,
+    }
+    if assignees is not KEEP or add_assignees is not KEEP:
+        data["assignees"] = target_assignees
+    if add_assignees is not KEEP:
+        data["addedAssignees"] = added_assignees
     return success(
-        {"type": kind, "parent": above, "previous": previous, "changed": changed},
+        data,
         reasoning=f"Issue {number}: type {kind or 'none'}, parent {above or 'none'}"
+        + (
+            f", assignees {', '.join(target_assignees) or 'none'}"
+            if (assignees is not KEEP or add_assignees is not KEEP)
+            else ""
+        )
         + ("" if changed else ", as it was"),
     )

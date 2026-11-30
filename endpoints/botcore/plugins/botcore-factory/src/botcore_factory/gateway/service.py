@@ -17,16 +17,15 @@ from afd import CommandResult, error, success
 from botcore.context import current_call
 
 from botcore_factory.gateway import claims as claim_rules
+from botcore_factory.gateway import service_merge
 from botcore_factory.gateway.cache import CachedGitHub
 from botcore_factory.gateway.claims import IN_PROGRESS, PLANNED, Claim, Release, iso, parse_time
 from botcore_factory.gateway.config import GatewayConfig
 from botcore_factory.gateway.github import (
-    AlreadyMergeable,
     GitHub,
     GitHubRefused,
     GitHubUnavailable,
     HeadMoved,
-    MergeMethodNotAllowed,
     comment_url,
 )
 from botcore_factory.gateway.secrets import CLOSING_KEYWORD, check_text, ref_is_well_formed
@@ -407,7 +406,7 @@ class Gateway:
             "linkedPrs": pulls,
             "subIssues": {"total": int(issue.get("subIssues") or 0)},
         }
-        for key in ("type", "parent"):
+        for key in ("type", "parent", "createdAt"):
             if issue.get(key) is not None:
                 data[key] = issue[key]
         if isinstance(record, Claim):
@@ -471,18 +470,39 @@ class Gateway:
         return success({"claims": rows}, reasoning=f"{len(rows)} claims, {lapsed} lapsed")
 
     def required_check(
-        self, repo: str, pull: dict[str, Any], runs: list[dict[str, Any]] | None = None
+        self,
+        repo: str,
+        pull: dict[str, Any],
+        runs: list[dict[str, Any]] | None = None,
+        *,
+        strict: bool = False,
     ) -> dict[str, Any]:
-        """The required check on ``pull``'s head, from ``runs`` when the caller has read them."""
+        """The required check on ``pull``'s head, from ``runs`` when the caller has read them.
+
+        When ``strict`` is true (used by ``pr-merge``'s ``enqueue_only``), applies the lane's exact
+        rules: only ``conclusion == "success"`` passes (``neutral`` and ``skipped`` do not), and
+        legacy commit statuses stand in when no check run matches ``name``.
+        """
         name = self.config.required_check.name
         if runs is None:
             runs = self.github.check_runs(repo, pull["head"])
         runs = [run for run in runs if run["name"] == name]
         if not runs:
+            if strict:
+                statuses = self.github.commit_statuses(repo, pull["head"])
+                for status in statuses:
+                    if status.get("context") == name:
+                        raw = status.get("state")
+                        if raw == "success":
+                            return {"name": name, "state": "passed"}
+                        if raw == "pending":
+                            return {"name": name, "state": "running"}
+                        return {"name": name, "state": "failed"}
             return {"name": name, "state": "missing"}
         run = runs[-1]
         if run.get("status") == "completed":
-            passed = run.get("conclusion") in {"success", "neutral", "skipped"}
+            passing = {"success"} if strict else {"success", "neutral", "skipped"}
+            passed = run.get("conclusion") in passing
             return {"name": name, "state": "passed" if passed else "failed"}
         queued = parse_time(run.get("queuedAt"))
         if run.get("status") == "queued" and queued and not run.get("runner"):
@@ -551,21 +571,29 @@ class Gateway:
                     "Call issue-get to check each issue's state, and claim the open ones",
                     number=number,
                 )
-            record = self.claim(repo, number)
-            live = isinstance(record, Claim) and not record.stale(now)
-            if (
-                isinstance(record, Claim)
-                and live
-                and not record.held_by(holder["branch"], holder["machine"])
-            ):
+            standing, _, _ = claim_rules.read_claims(
+                number, self.github.comments(repo, number), self.config, now
+            )
+            live_claims = [c for c in standing if not c.stale(now)]
+            own_live = next(
+                (c for c in live_claims if c.held_by(holder["branch"], holder["machine"])), None
+            )
+            if own_live is not None:
+                record: Claim | Release | None = own_live
+                live = True
+            elif live_claims:
+                other = live_claims[-1]
                 raise refuse(
                     "ALREADY_CLAIMED",
-                    f"Issue {number} is held by {record.describe()}; nothing was claimed",
+                    f"Issue {number} is held by {other.describe()}; nothing was claimed",
                     "Call claim-list for what is held, and claim a free issue",
                     number=number,
-                    holder=record.holder(),
-                    leaseUntil=iso(record.lease_until),
+                    holder=other.holder(),
+                    leaseUntil=iso(other.lease_until),
                 )
+            else:
+                record = standing[-1] if standing else None
+                live = False
             plan.append((issue, record, live))
         until = now + timedelta(hours=lease_hours or self.config.lease_hours)
         self.spend("issue-claim", len(plan))
@@ -595,53 +623,101 @@ class Gateway:
         self.repo(repo)
         self.text(reason=reason, **{f"holder.{key}": value for key, value in holder.items()})
         issue = self.issue_or_refuse(repo, number)
-        record = self.claim(repo, number)
+        raw_comments = self.github.comments(repo, number)
+        now = self.now()
+        standing, releases_by_holder, last_release = claim_rules.read_claims(
+            number, raw_comments, self.config, now
+        )
+        live_standing = [c for c in standing if not c.stale(now)]
         same = (holder["branch"], holder["machine"])
-        is_open = issue["state"] == "open"
-        target_label = PLANNED if is_open else None
-        has_in_progress = IN_PROGRESS in issue.get("labels", [])
-        if isinstance(record, Release) and (
-            (record.branch, record.machine) == same or (force and has_in_progress)
-        ):
+        labels = list(issue.get("labels", []))
+        has_in_progress = IN_PROGRESS in labels
+        retained_status = next((lbl for lbl in labels if lbl.startswith("status:")), None)
+
+        requested = next((c for c in standing if c.branch == holder["branch"]), None)
+        target_claim: Claim | None = None
+        if requested is not None:
+            if not requested.held_by(*same) and not force:
+                if same in releases_by_holder:
+                    return success(
+                        {"released": True, "changed": False, "record": {"label": retained_status}},
+                        reasoning=(
+                            f"Issue {number} was already released by {holder['branch']} on "
+                            f"{holder['machine']}"
+                        ),
+                    )
+                raise refuse(
+                    "NOT_HOLDER",
+                    f"Issue {number} is held by {requested.describe()}, not by "
+                    f"{holder['branch']} on {holder['machine']}",
+                    "Call claim-list to see the holder; only the holder, or the owner with force, "
+                    "releases a claim",
+                    holder=requested.holder(),
+                )
+            target_claim = requested
+        elif force and standing:
+            target_claim = live_standing[-1] if live_standing else standing[-1]
+        elif same in releases_by_holder:
+            rel = releases_by_holder[same]
+            superseded = any((c.at, c.order) > (rel.at, rel.order) for c in standing)
+            if live_standing or superseded:
+                return success(
+                    {"released": True, "changed": False, "record": {"label": retained_status}},
+                    reasoning=(
+                        f"Issue {number} was already released by {holder['branch']}; "
+                        "a later or surviving claim now holds the issue"
+                    ),
+                )
             if has_in_progress:
                 self.spend("issue-release")
-                self._release_labels(repo, issue)
+                final_label = self._release_labels(repo, issue)
                 return success(
-                    {"released": True, "changed": True, "record": {"label": target_label}},
+                    {"released": True, "changed": True, "record": {"label": final_label}},
                     reasoning=f"Cleared {IN_PROGRESS} on already-released issue {number}",
                 )
             return success(
-                {"released": True, "changed": False, "record": {"label": target_label}},
+                {"released": True, "changed": False, "record": {"label": retained_status}},
                 reasoning=f"Issue {number} was already released by {holder['branch']}",
             )
-        if not isinstance(record, Claim):
+        elif standing:
+            other = live_standing[-1] if live_standing else standing[-1]
+            raise refuse(
+                "NOT_HOLDER",
+                f"Issue {number} is held by {other.describe()}, not by {holder['branch']} on "
+                f"{holder['machine']}",
+                "Call claim-list to see the holder; only the holder, or the owner with force, "
+                "releases a claim",
+                holder=other.holder(),
+            )
+        else:
+            if isinstance(last_release, Release) and force and has_in_progress:
+                self.spend("issue-release")
+                final_label = self._release_labels(repo, issue)
+                return success(
+                    {"released": True, "changed": True, "record": {"label": final_label}},
+                    reasoning=f"Cleared {IN_PROGRESS} on already-released issue {number}",
+                )
             raise refuse(
                 "NOT_CLAIMED",
                 f"Issue {number} is not claimed",
                 "Call claim-list to see what is held; there is nothing to release",
                 number=number,
             )
-        if not record.held_by(*same) and not force:
-            raise refuse(
-                "NOT_HOLDER",
-                f"Issue {number} is held by {record.describe()}, not by {holder['branch']} on "
-                f"{holder['machine']}",
-                "Call claim-list to see the holder; only the holder, or the owner with force, "
-                "releases a claim",
-                holder=record.holder(),
-            )
+
         self.spend("issue-release")
-        released = record.holder() if force else holder
+        released = target_claim.holder() if force else holder
         self.github.add_comment(repo, number, claim_rules.release_body(released, reason))
-        self._release_labels(repo, issue)
+        surviving = [c for c in live_standing if c.branch != target_claim.branch]
+        kept = retained_status if surviving else self._release_labels(repo, issue)
         return success(
-            {"released": True, "changed": True, "record": {"label": target_label}},
+            {"released": True, "changed": True, "record": {"label": kept}},
             reasoning=f"Released issue {number}" + (" by force" if force else ""),
         )
 
-    def _release_labels(self, repo: str, issue: dict[str, Any]) -> None:
+    def _release_labels(self, repo: str, issue: dict[str, Any]) -> str | None:
         """Restore ``status:planned`` on an open issue; on a closed one, only drop
-        ``status:in-progress`` so a closed issue never reads as in progress or planned."""
+        ``status:in-progress`` so a closed issue never reads as in progress or planned.
+        Returns the status label remaining on the issue afterward (or ``None``)."""
         previous = list(issue.get("labels", []))
         if issue["state"] == "open":
             labels = [label for label in previous if not label.startswith("status:")]
@@ -650,6 +726,7 @@ class Gateway:
             labels = [label for label in previous if label != IN_PROGRESS]
         if labels != previous:
             self.github.set_labels(repo, issue["number"], labels)
+        return next((lbl for lbl in labels if lbl.startswith("status:")), None)
 
     # ── issues and comments ──────────────────────────────────────────────
 
@@ -675,13 +752,19 @@ class Gateway:
     ) -> CommandResult[Any]:
         self.repo(repo)
         self.text(body=body, dedupe_key=dedupe_key)
-        self.issue_or_refuse(repo, number)
+        is_issue = self.github.issue(repo, number) is not None
+        if not is_issue and self.github.pull(repo, number) is None:
+            self.issue_or_refuse(repo, number)
+        url_kind = "issues" if is_issue else "pull"
         if dedupe_key:
             tag = f"<!-- {DEDUPE} {dedupe_key} -->"
             for comment in self.github.comments(repo, number):
                 if comment.get("author") == self.config.bot and tag in comment.get("body", ""):
                     return success(
-                        {"url": comment_url(repo, number, comment["id"]), "deduplicated": True},
+                        {
+                            "url": comment_url(repo, number, comment["id"], kind=url_kind),
+                            "deduplicated": True,
+                        },
                         reasoning=f"Already posted under {dedupe_key}",
                     )
             body = f"{body}\n\n{tag}"
@@ -695,13 +778,23 @@ class Gateway:
                 f"read issue {number}'s comments with comment-list; post only if it is missing",
             )
         return success(
-            {"url": comment_url(repo, number, comment["id"]), "deduplicated": False},
+            {
+                "url": comment_url(repo, number, comment["id"], kind=url_kind),
+                "deduplicated": False,
+            },
             reasoning=f"Commented on {number}",
         )
 
     # ── pushes and pull requests ─────────────────────────────────────────
 
-    def branch_push(self, repo: str, ref: str, head: str, bundle: str) -> CommandResult[Any]:
+    def branch_push(
+        self,
+        repo: str,
+        ref: str,
+        head: str,
+        bundle: str,
+        expected_head: str | None = None,
+    ) -> CommandResult[Any]:
         self.repo(repo)
         self.text(ref=ref)
         if not ref_is_well_formed(ref):
@@ -757,9 +850,69 @@ class Gateway:
             )
         self._credit(repo, bundle, upload, head)
         current = self.github.ref(repo, ref)
+        ref_key = f"{repo}:{ref}"
+        pushed_refs = dict(self.state.get("pushedRefs", {}))
+        recorded = pushed_refs.get(ref_key)
+        pushed_head = recorded.get("head") if isinstance(recorded, dict) else recorded
+        pushed_prev = recorded.get("previous") if isinstance(recorded, dict) else None
+        pending_entry = (
+            recorded.get("pending")
+            if isinstance(recorded, dict) and isinstance(recorded.get("pending"), dict)
+            else None
+        )
+        replayed_confirmed = (
+            expected_head is not None
+            and current is not None
+            and current == head
+            and pushed_head == head
+            and pushed_prev == expected_head
+        )
+        replayed_pending = (
+            expected_head is not None
+            and current is not None
+            and pending_entry is not None
+            and current == head
+            and pending_entry.get("head") == head
+            and pending_entry.get("previous") == expected_head
+        )
+        pending_matched = (
+            current is not None
+            and pending_entry is not None
+            and current == head
+            and pending_entry.get("head") == head
+            and (expected_head is None or pending_entry.get("previous") == expected_head)
+        )
+        replayed_lease = replayed_confirmed or replayed_pending
+        if expected_head is not None and current != expected_head and not replayed_lease:
+            raise refuse(
+                "HEAD_MOVED",
+                f"{ref} is at {current or 'nothing'}, not expected {expected_head}; "
+                "nothing was pushed",
+                "Read the ref again (fetch it), rebuild the bundle on it and push again",
+                head=current,
+            )
+        branch_name = ref.removeprefix(HEADS_PREFIX)
+        owned_for_lease = expected_head is not None and (
+            pushed_head == expected_head
+            or any(
+                p.get("branch") == branch_name
+                and self.pull_state(p) == "open"
+                and p.get("author") == self.config.bot
+                and p.get("head") == expected_head
+                for p in self.github.pulls(repo)
+            )
+        )
+        leased_replace = (
+            expected_head is not None
+            and self.route in ("lane", "owner")
+            and ref.startswith(HEADS_PREFIX)
+            and current == expected_head
+            and owned_for_lease
+        )
         if (
             ref.startswith(HEADS_PREFIX)
             and current not in (None, head)
+            and not leased_replace
             and not self._fast_forward(repo, upload, current, head)
         ):
             raise refuse(
@@ -771,16 +924,26 @@ class Gateway:
         published = []
         if changed:
             self.spend("branch-push")
-            try:
-                self.github.update_ref(repo, ref, head, current)
-            except HeadMoved as moved:
-                raise refuse(
-                    "HEAD_MOVED",
-                    f"{ref} moved to {moved.head or 'nothing'} during the push; nothing was pushed",
-                    "Read the ref again (fetch it), rebuild the bundle on it and push again",
-                    head=moved.head,
-                ) from None
+            self._update_ref_with_pending(
+                repo, ref, head, current, ref_key, pushed_refs, pushed_head, pushed_prev
+            )
             published = self._publish_review(repo, head)
+        else:
+            if ref.startswith(HEADS_PREFIX) and pending_matched and pending_entry is not None:
+                pushed_refs[ref_key] = {
+                    "head": head,
+                    "previous": pending_entry.get("previous"),
+                    "pending": None,
+                }
+                self.state.put("pushedRefs", pushed_refs)
+            # Reconcile any recorded review check whose publication failed on an earlier try.
+            published = self._publish_review(repo, head, reconcile=True)
+        # Mark the upload consumed so completed pushes do not exhaust MAX_LIVE_UPLOADS while
+        # keeping the upload record readable for idempotent retries until expiry.
+        uploads_map = dict(self.state.get("uploads", {}))
+        if bundle in uploads_map and not uploads_map[bundle].get("consumed"):
+            uploads_map[bundle] = {**uploads_map[bundle], "consumed": True}
+            self.state.put("uploads", uploads_map)
         return success(
             {
                 "ref": ref,
@@ -792,27 +955,110 @@ class Gateway:
             reasoning=f"{ref} {'is now' if changed else 'was already'} {head[:12]}",
         )
 
-    def _publish_review(self, repo: str, head: str) -> list[dict[str, Any]]:
+    def _update_ref_with_pending(  # noqa: PLR0913 - ref update state from branch_push
+        self,
+        repo: str,
+        ref: str,
+        head: str,
+        current: str | None,
+        ref_key: str,
+        pushed_refs: dict[str, Any],
+        pushed_head: str | None,
+        pushed_prev: str | None,
+    ) -> None:
+        """Persist a pending transition separately from the last confirmed head, apply the ref
+        update, and restore the prior record on any definitive rejection (reserving pending
+        reconciliation strictly for post-send ambiguous failures)."""
+        prior_pushed = pushed_refs.get(ref_key)
+
+        def _restore() -> None:
+            if not ref.startswith(HEADS_PREFIX):
+                return
+            if prior_pushed is None:
+                pushed_refs.pop(ref_key, None)
+            else:
+                pushed_refs[ref_key] = prior_pushed
+            self.state.put("pushedRefs", pushed_refs)
+
+        if ref.startswith(HEADS_PREFIX):
+            pushed_refs[ref_key] = {
+                "head": pushed_head,
+                "previous": pushed_prev,
+                "pending": {"head": head, "previous": current},
+            }
+            self.state.put("pushedRefs", pushed_refs)
+        try:
+            self.github.update_ref(repo, ref, head, current)
+        except HeadMoved as moved:
+            _restore()
+            raise refuse(
+                "HEAD_MOVED",
+                f"{ref} moved to {moved.head or 'nothing'} during the push; nothing was pushed",
+                "Read the ref again (fetch it), rebuild the bundle on it and push again",
+                head=moved.head,
+            ) from None
+        except GitHubRefused:
+            _restore()
+            raise
+        except GitHubUnavailable as exc:
+            if not exc.sent:
+                _restore()
+            raise
+        if ref.startswith(HEADS_PREFIX):
+            pushed_refs[ref_key] = {"head": head, "previous": current, "pending": None}
+            self.state.put("pushedRefs", pushed_refs)
+
+    def _publish_review(
+        self, repo: str, head: str, *, reconcile: bool = False
+    ) -> list[dict[str, Any]]:
         record = self.state.get("reviews", {}).get(head)
         if record is None:
             return []
         conclusion = "success" if record["verdict"] == "pass" else "failure"
+        if reconcile:
+            existing = self.github.check_runs(repo, head)
+            mine = [
+                run
+                for run in existing
+                if run.get("name") == REVIEW and run.get("app") == self.config.bot
+            ]
+            if (
+                mine
+                and mine[-1].get("status") == "completed"
+                and mine[-1].get("conclusion") == conclusion
+            ):
+                return []
+            self.spend("branch-push")
         self.github.create_check_run(
             repo, head, {"name": REVIEW, "conclusion": conclusion, "summary": record["verdict"]}
         )
         return [{"name": REVIEW, "conclusion": conclusion}]
 
     def pr_open(
-        self, repo: str, branch: str, title: str, body: str, closes: list[int]
+        self,
+        repo: str,
+        branch: str,
+        title: str,
+        body: str,
+        closes: list[int],
+        base: str = "main",
     ) -> CommandResult[Any]:
         self.repo(repo)
-        self.text(branch=branch, title=title, body=body)
+        self.text(branch=branch, base=base, title=title, body=body)
         if not ref_is_well_formed(f"{HEADS_PREFIX}{branch}"):
             raise refuse(
                 "REF_NOT_ALLOWED",
                 f"{branch} is not a well-formed branch name",
                 "Pass the branch's name as git spells it, without '..', '//', '#', '%' or spaces",
                 branch=branch,
+            )
+        if not ref_is_well_formed(f"{HEADS_PREFIX}{base}"):
+            raise refuse(
+                "REF_NOT_ALLOWED",
+                f"{base} is not a well-formed base branch name",
+                "Pass the base branch name as git spells it, without '..', '//', '#', '%' "
+                "or spaces",
+                base=base,
             )
         if CLOSING_KEYWORD.search(body):
             raise refuse(
@@ -834,7 +1080,9 @@ class Gateway:
             (
                 p
                 for p in self.github.pulls(repo)
-                if p.get("branch") == branch and self.pull_state(p) == "open"
+                if p.get("branch") == branch
+                and p.get("base", "main") == base
+                and self.pull_state(p) == "open"
             ),
             None,
         )
@@ -857,7 +1105,7 @@ class Gateway:
                 f"{'updated' if changed else 'already open'}",
             )
         self.spend("pr-open")
-        number = self.github.create_pull(repo, branch, title, full)
+        number = self.github.create_pull(repo, branch, title, full, base=base)
         return success(self._opened(number, True, False, closes), reasoning=f"Opened {number}")
 
     def _opened(
@@ -927,281 +1175,13 @@ class Gateway:
         ]
         return bool(runs) and runs[-1].get("conclusion") == "success"
 
-    def pr_merge(self, repo: str, number: int, head: str, cancel: bool) -> CommandResult[Any]:
-        self.repo(repo)
-        pull = self.pull_or_refuse(repo, number)
-        state = self.pull_state(pull)
-        if state == "merged":
-            cleaned = False if cancel else self._release_on_merge(repo, pull, spend=True)
-            return success(
-                {
-                    "state": "merged",
-                    "autoMerge": False,
-                    "changed": cleaned,
-                    # A cancel answers dequeued whatever it found, so its callers read one shape.
-                    **({"dequeued": False} if cancel else {}),
-                },
-                reasoning=(
-                    f"Finished releasing claims for merged pull request {number}"
-                    if cleaned
-                    else f"Pull request {number} already merged"
-                ),
-            )
-        if state == "closed":
-            raise refuse(
-                "PR_CLOSED",
-                f"Pull request {number} is closed without merging",
-                "Call pr-status; reopen it on GitHub, or open a new one with pr-open",
-                number=number,
-            )
-        if cancel:
-            return self._cancel(repo, pull)
-        if pull["head"] != head:
-            raise refuse(
-                "HEAD_MOVED",
-                f"Pull request {number}'s head is {pull['head']}, not {head}",
-                "The branch moved: validate its current head, record it, and merge that head",
-                head=pull["head"],
-            )
-        return self._merge(repo, pull)
-
-    def _cancel(self, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
-        """Turn auto-merge off and take the pull request out of the merge queue, then say what
-        GitHub shows, never what was asked: auto-merge can become a queue entry between the
-        read and the write, so it is read again and cancelled once more before answering.
-        Turning auto-merge off leaves a queued pull request in the queue (#2809), so a queued
-        one is dequeued too, and the answer's ``dequeued`` records which of the two ran."""
-        number = pull["number"]
-        changed = dequeued = disabled = False
-        refused = ""  # What GitHub said when it would not turn auto-merge off.
-        for _ in range(2):
-            queued = bool((pull.get("mergeQueue") or {}).get("queued"))
-            if not pull.get("autoMerge") and not queued:
-                break
-            if not changed:
-                self.spend("pr-merge")
-            changed = True
-            if pull.get("autoMerge"):
-                # Refused when it is no longer set (it became a queue entry): the next read
-                # says whether that was why. Any other refusal is reported below.
-                try:
-                    self.github.disable_auto_merge(repo, number)
-                    disabled = True
-                except GitHubRefused as exc:
-                    refused = exc.message
-            if queued:
-                self.github.dequeue_pull(repo, number)
-                dequeued = True
-            pull = self.pull_or_refuse(repo, number)
-        state = self.pull_state(pull)
-        if state == "merged":
-            return success(
-                {"state": "merged", "autoMerge": False, "changed": False, "dequeued": dequeued},
-                reasoning=f"Pull request {number} merged before it could be cancelled",
-            )
-        queue = self._queued(pull, changed=changed).get("mergeQueue")
-        data: dict[str, Any] = {
-            "state": state,
-            "autoMerge": bool(pull.get("autoMerge")),
-            "changed": changed,
-            "dequeued": dequeued,
-            **({"mergeQueue": queue} if queue else {}),
-        }
-        if data["autoMerge"] or (queue or {}).get("queued"):
-            # GitHub's refusal explains it only while auto-merge is what is still set.
-            if refused and data["autoMerge"]:
-                raise refuse(
-                    "STILL_QUEUED",
-                    f"Pull request {number} is still set to merge: GitHub refused to turn "
-                    f"auto-merge off ({refused})",
-                    "Read GitHub's answer: a permission the gateway lacks is the owner's to "
-                    "grant; otherwise call pr-status, then pr-merge with cancel again",
-                    number=number,
-                    refused=refused,
-                    dequeued=dequeued,
-                )
-            raise refuse(
-                "STILL_QUEUED",
-                f"Pull request {number} is still set to merge after cancelling twice",
-                "Call pr-status, then pr-merge with cancel again; GitHub may be re-queueing it",
-                number=number,
-                dequeued=dequeued,
-                **({"refused": refused} if refused else {}),
-            )
-        done = [  # In the order they ran.
-            *(["turned auto-merge off"] if disabled else []),
-            *(["took it out of the merge queue"] if dequeued else []),
-        ]
-        if done:
-            reasoning = f"Pull request {number}: {' and '.join(done)}"
-        else:
-            was = "is no longer" if changed else "was not"
-            reasoning = f"Pull request {number} {was} set to merge"
-        return success(data, reasoning=reasoning)
-
-    def _merge(self, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
-        number, head = pull["number"], pull["head"]
-        if not self.validated(repo, head):
-            raise refuse(
-                "VALIDATION_MISSING",
-                f"No passed validation is recorded for {head}",
-                "Validate this head in the lane and record it with verification-record, then merge",
-                head=head,
-            )
-        self.claim_lost(repo, pull.get("closes", []), pull.get("branch"))
-        if not self.config.required_check.required_on_main:
-            raise refuse(
-                "CHECK_NOT_REQUIRED",
-                f"{self.config.required_check.name} is not required on main, so auto-merge "
-                "would not wait for it",
-                "Ask the owner to require the check in main's branch protection",
-            )
-        if pull.get("mergeable") == "CONFLICTING":
-            raise refuse(
-                "NOT_MERGEABLE",
-                f"Pull request {number} conflicts with main",
-                "Merge main into the branch, validate again and push the new head",
-            )
-        queue = pull.get("mergeQueue") or {}
-        if queue.get("queued") or pull.get("autoMerge"):
-            where = "in the merge queue" if queue.get("queued") else "queued to merge"
-            return success(
-                self._queued(pull, changed=False),
-                reasoning=f"Pull request {number} is already {where}",
-            )
-        self.spend("pr-merge")
-        if queue.get("required"):
-            return self._enqueue(repo, pull)
-        clean = pull.get("mergeable") == "MERGEABLE"
-        if clean and self.required_check(repo, pull)["state"] == "passed":
-            return self._merge_now(repo, pull)
-        method = self.config.merge_method(repo)
-        try:
-            self.github.enable_auto_merge(repo, number, head, method)
-        except MergeMethodNotAllowed:
-            raise self._merge_method_refusal(repo, method) from None
-        except HeadMoved as moved:
-            raise refuse(
-                "HEAD_MOVED",
-                f"Pull request {number}'s head moved to {moved.head} before auto-merge was set",
-                "The branch moved: validate its current head, record it, and merge that head",
-                head=moved.head,
-            ) from None
-        except AlreadyMergeable:
-            # GitHub settled mergeability after the read: nothing to wait for, so merge now.
-            return self._merge_now(repo, pull)
-        return success(
-            {"state": "queued", "autoMerge": True, "changed": True},
-            reasoning=f"Queued {number} to {method}-merge at {head[:12]} once its checks pass",
-        )
+    def pr_merge(
+        self, repo: str, number: int, head: str, cancel: bool, *, enqueue_only: bool = False
+    ) -> CommandResult[Any]:
+        return service_merge.pr_merge(self, repo, number, head, cancel, enqueue_only=enqueue_only)
 
     def _queued(self, pull: dict[str, Any], *, changed: bool) -> dict[str, Any]:
-        """pr-merge's answer for a pull request GitHub holds to merge later: ``state`` is
-        ``queued``. ``mergeQueue`` is there only where the base has a merge queue: ``queued``
-        says whether the pull request is in it yet (``state`` and ``position`` as GitHub gives
-        them) or waits on auto-merge to join it. The caller waits on pr-status."""
-        data: dict[str, Any] = {
-            "state": "queued",
-            "autoMerge": bool(pull.get("autoMerge")),
-            "changed": changed,
-        }
-        queue = pull.get("mergeQueue")
-        if queue:
-            data["mergeQueue"] = {
-                key: queue[key]
-                for key in ("required", "queued", "state", "position", "removed")
-                if queue.get(key) is not None
-            }
-            data["mergeQueue"].setdefault("required", False)
-            data["mergeQueue"].setdefault("queued", False)
-        return data
-
-    def _enqueue(self, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
-        """The base takes merges only through a merge queue, which refuses a direct merge.
-
-        A pull request whose required check passed is added to the queue itself, bound to the
-        head (``enqueuePullRequest``): GitHub answers a head that moved with an error and
-        changes nothing, and sets no auto-merge. One whose check still runs gets auto-merge
-        bound to the head, which GitHub turns into a queue entry when its requirements pass;
-        where GitHub answers that nothing is left to wait for, it is added to the queue. The
-        queue merges by its own method (AFD's rebases), so the configured method matters only
-        because GitHub refuses one the repository does not allow.
-        """
-        number, head = pull["number"], pull["head"]
-        method = self.config.merge_method(repo)
-        entry: dict[str, Any] | None = (
-            None  # GitHub's own answer to the enqueue, when one was made.
-        )
-        try:
-            if self.required_check(repo, pull)["state"] == "passed":
-                entry = self.github.enqueue_pull(repo, number, head)
-            else:
-                try:
-                    self.github.enable_auto_merge(repo, number, head, method)
-                except AlreadyMergeable:
-                    entry = self.github.enqueue_pull(repo, number, head)
-        except MergeMethodNotAllowed:
-            raise self._merge_method_refusal(repo, method) from None
-        except HeadMoved as moved:
-            raise refuse(
-                "HEAD_MOVED",
-                f"Pull request {number}'s head moved to {moved.head} before it was queued",
-                "The branch moved: validate its current head, record it, and merge that head",
-                head=moved.head,
-            ) from None
-        now = self.pull_or_refuse(repo, number)
-        state = self.pull_state(now)
-        if state == "merged":
-            self._release_on_merge(repo, pull)
-            return success(
-                {"state": "merged", "autoMerge": False, "changed": True},
-                reasoning=f"Merged {number} at {head[:12]}",
-            )
-        if state == "closed":
-            raise refuse(
-                "PR_CLOSED",
-                f"Pull request {number} was closed as it was queued",
-                "Call pr-status; reopen it on GitHub, or open a new one with pr-open",
-                number=number,
-            )
-        data = self._queued(now, changed=True)
-        queue = data.setdefault("mergeQueue", {"required": True, "queued": False})
-        if entry is not None and not queue.get("queued"):
-            # GitHub took it into the queue; the read after it trails or already shows it gone.
-            # What GitHub answered is reported, and pr-status says what became of it.
-            queue.update(queued=True, **{k: v for k, v in entry.items() if v is not None})
-        if queue.get("queued"):
-            said = f"Added {number} to the merge queue at {head[:12]}"
-        elif data["autoMerge"]:
-            said = f"Set {number} to join the merge queue at {head[:12]} once its checks pass"
-        else:
-            raise refuse(
-                "NOT_QUEUED",
-                f"GitHub took the request, but pull request {number} shows neither a queue "
-                "entry nor auto-merge",
-                "Call pr-status: if it is open and not queued, call pr-merge again",
-                number=number,
-            )
-        return success(data, reasoning=f"{said}; pr-status says when it merged or left the queue")
-
-    def _merge_now(self, repo: str, pull: dict[str, Any]) -> CommandResult[Any]:
-        number, head = pull["number"], pull["head"]
-        try:
-            self.github.merge_pull(repo, number, head, self.config.merge_method(repo))
-        except MergeMethodNotAllowed as refused:
-            raise self._merge_method_refusal(repo, refused.method) from None
-        except HeadMoved as moved:
-            raise refuse(
-                "HEAD_MOVED",
-                f"Pull request {number}'s head moved to {moved.head} during the merge",
-                "The branch moved: validate its current head, record it, and merge that head",
-                head=moved.head,
-            ) from None
-        self._release_on_merge(repo, pull)
-        return success(
-            {"state": "merged", "autoMerge": False, "changed": True},
-            reasoning=f"Merged {number} at {head[:12]}",
-        )
+        return service_merge.queued(pull, changed=changed)
 
     def _fast_forward(self, repo: str, upload: dict[str, Any], current: str, head: str) -> bool:
         """Whether ``head`` contains ``current``, so the push only moves the branch forward.
@@ -1256,80 +1236,8 @@ class Gateway:
                 sha=commit["sha"],
             )
 
-    def _merge_method_refusal(self, repo: str, method: str) -> Refusal:
-        return refuse(
-            "MERGE_METHOD_NOT_ALLOWED",
-            f"{repo} does not allow {method} merges; nothing was merged",
-            f"Set mergeMethods[{repo!r}] in the gateway's configuration to a method the "
-            "repository allows (the only one, for a repository that allows one) and merge again",
-            method=method,
-        )
-
-    def _release_on_merge(self, repo: str, pull: dict[str, Any], *, spend: bool = False) -> bool:
-        """Post the release comment (if still claimed) and drop ``status:in-progress`` for every
-        issue this pull request closes. Idempotent, so retrying ``pr-merge`` after a partial write
-        finishes any leftover label cleanup without re-posting the release comment."""
-        branch = pull.get("branch")
-        changed = False
-        for number in pull.get("closes", []):
-            record = self.claim(repo, number)
-            if isinstance(record, Claim) and record.branch == branch:
-                if spend and not changed:
-                    self.spend("pr-merge")
-                changed = True
-                reason = f"merged in #{pull['number']}"
-                self.github.add_comment(
-                    repo, number, claim_rules.release_body(record.holder(), reason)
-                )
-                issue = self.github.issue(repo, number)
-                if issue is not None and IN_PROGRESS in issue.get("labels", []):
-                    labels = [label for label in issue["labels"] if label != IN_PROGRESS]
-                    self.github.set_labels(repo, number, labels)
-            elif isinstance(record, Release) and record.branch == branch:
-                issue = self.github.issue(repo, number)
-                if issue is not None and IN_PROGRESS in issue.get("labels", []):
-                    if spend and not changed:
-                        self.spend("pr-merge")
-                    changed = True
-                    labels = [label for label in issue["labels"] if label != IN_PROGRESS]
-                    self.github.set_labels(repo, number, labels)
-        return changed
-
     def pr_revert(self, repo: str, numbers: list[int], reason: str) -> CommandResult[Any]:
-        self.repo(repo)
-        self.text(reason=reason)
-        pulls = self.github.pulls(repo)
-        targets = []
-        for number in dict.fromkeys(numbers):
-            pull = self.pull_or_refuse(repo, number)
-            if self.pull_state(pull) != "merged":
-                raise refuse(
-                    "NOT_MERGED",
-                    f"Pull request {number} never merged; nothing was reverted",
-                    "Call pr-status: only a merged pull request can be reverted",
-                    number=number,
-                )
-            targets.append(pull)
-        rows = []
-        for pull in targets:
-            existing = next(
-                (p for p in pulls if p.get("revertOf") == pull["number"] and p["state"] == "open"),
-                None,
-            )
-            if existing:
-                rows.append(
-                    {"reverts": pull["number"], "number": existing["number"], "created": False}
-                )
-                continue
-            self.spend("pr-revert")
-            created = self.github.create_revert(
-                repo,
-                pull["number"],
-                f"Revert #{pull['number']}",
-                f"Reverts #{pull['number']}.\n\n{reason}",
-            )
-            rows.append({"reverts": pull["number"], "number": created, "created": True})
-        return success({"revertPrs": rows}, reasoning=f"{len(rows)} revert pull requests")
+        return service_merge.pr_revert(self, repo, numbers, reason)
 
     def variable_set(self, repo: str, name: str, value: str) -> CommandResult[Any]:
         self.repo(repo)

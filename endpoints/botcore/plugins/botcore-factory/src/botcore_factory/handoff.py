@@ -39,7 +39,7 @@ from botcore_factory.events import POLL_SECONDS, answer, emit, is_open, view
 from botcore_factory.lane_base import MERGE_QUEUED, log_path
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call, fix_input, paginate
 from botcore_factory.status import _cell_view
-from botcore_factory.world import LANE_HOST_VARIABLE, WorldError
+from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, WorldError
 
 #: Bound embedded PR body text, review records and synced attempt logs on origin.
 MAX_HANDOFF_BODY_BYTES = 256 * 1024
@@ -686,6 +686,8 @@ def _push_remote_handoff(
         factory.world.git.push_handoff_inbox(
             item.worktree or "", req_id, item.branch, item.head, payload
         )
+    except GatewayUnavailable:
+        raise
     except WorldError as exc:
         raise Refusal(
             "WRITE_FAILED",
@@ -753,6 +755,8 @@ def _push_shared_handoff(
             )
         try:
             world.git.push_handoff_inbox(worktree, req_id, item.branch, item.head, payload)
+        except GatewayUnavailable:
+            raise
         except WorldError as exc:
             raise Refusal(
                 "WRITE_FAILED",

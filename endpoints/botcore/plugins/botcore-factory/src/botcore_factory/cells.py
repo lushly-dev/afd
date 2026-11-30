@@ -23,6 +23,7 @@ from botcore_factory.claims import (
     format_time,
     live_claim_beside,
     park_body,
+    park_comment_body,
     parse_park_question,
     parse_time,
     release_body,
@@ -32,8 +33,8 @@ from botcore_factory.intake import Backlog, not_dispatchable_reasons, read_backl
 from botcore_factory.labels import IN_PROGRESS, NEEDS_DECISION, NOT_PLANNABLE, PLANNED, TRIAGE
 from botcore_factory.lane_base import MERGE_QUEUED, counted_ejections
 from botcore_factory.lock import HostLock
-from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
-from botcore_factory.world import Plan, WorldError
+from botcore_factory.runtime import EXTERNAL, RETRY, STOP, Factory, Refusal, call, fix_input
+from botcore_factory.world import GatewayError, GatewayUnavailable, Plan, WorldError
 
 #: Cell states that hold a seat; a parked cell (waiting on the owner) frees its seat, and so
 #: does an ejected one that waits on the owner toward ``cells.max`` (``holding_seats``).
@@ -346,28 +347,47 @@ def _check_issue_count(
         )
 
 
-def _check_issues(factory: Factory, issues: list[int]) -> Backlog:
+def _check_issues(
+    factory: Factory,
+    issues: list[int],
+    *,
+    branch: str | None = None,
+    machine: str | None = None,
+) -> Backlog:
     backlog = read_backlog(factory, issues)
     by_number = {issue.number: issue for issue in backlog.issues}
     for number in issues:
         issue = by_number[number]
+        own_partial = False
         if number in backlog.claims:
             claim = backlog.claims[number]
-            holder = (
-                f"{claim.branch} ({claim.machine}, lease until {claim.lease_until}"
-                f"{', expired' if claim.expired(backlog.now) else ''})"
-                if claim
-                else "an unknown holder (status:in-progress without a claim comment)"
-            )
-            raise Refusal(
-                "ALREADY_CLAIMED",
-                f"Issue #{number} is claimed by {holder}",
-                "Take another issue from issue-check's dispatchable list; an expired or "
-                "unrecorded claim shows in issue-check's staleClaims for the foreman to release",
-                recovery=call("issue-check"),
-                holder=claim.describe() if claim else None,
-            )
-        reasons = not_dispatchable_reasons(backlog, issue)
+            if (
+                claim is not None
+                and branch is not None
+                and machine is not None
+                and claim.branch == branch
+                and claim.machine == machine
+                and not claim.expired(backlog.now)
+            ):
+                # Resuming our own interrupted/partial claim (the gateway allows retrying
+                # issue-claim as the same holder after an upstream outage).
+                own_partial = True
+            else:
+                holder = (
+                    f"{claim.branch} ({claim.machine}, lease until {claim.lease_until}"
+                    f"{', expired' if claim.expired(backlog.now) else ''})"
+                    if claim
+                    else "an unknown holder (status:in-progress without a claim comment)"
+                )
+                raise Refusal(
+                    "ALREADY_CLAIMED",
+                    f"Issue #{number} is claimed by {holder}",
+                    "Take another issue from issue-check's dispatchable list; an expired or "
+                    "unrecorded claim shows in issue-check's staleClaims to release",
+                    recovery=call("issue-check"),
+                    holder=claim.describe() if claim else None,
+                )
+        reasons = not_dispatchable_reasons(backlog, issue, allow_own_claim=own_partial)
         if reasons:
             raise Refusal(
                 "NOT_DISPATCHABLE",
@@ -452,12 +472,13 @@ def register(
         choice = _check_capacity(factory, state)
         if choice.plan is None:
             raise RuntimeError("capacity check returned without a selected plan")
-        backlog = _check_issues(factory, issues)
         world = factory.world
+        alias = world.machine.alias()
+        backlog = _check_issues(factory, issues, branch=branch, machine=alias)
         now = world.clock.now()
         hours = dials.value(state["dials"], "claims.leaseHours")
-        claim = Claim(branch, world.machine.alias(), format_time(now + timedelta(hours=hours)))
-        _claim(factory, issues, claim)
+        claim = Claim(branch, alias, format_time(now + timedelta(hours=hours)))
+        _claim(factory, issues, claim, lease_hours=hours)
         cell = {
             "branch": branch,
             "issues": list(issues),
@@ -475,6 +496,7 @@ def register(
             "leaseUntil": claim.lease_until,
             # The cell's own record keeps the machine's name; only the public claim uses the alias.
             "machine": world.machine.id(),
+            "claimMachine": alias,
         }
         package = {"relatedBecause": (related_because or "").strip()} if len(issues) > 1 else {}
         cell.update(package)
@@ -914,35 +936,93 @@ def _has_park_comment(comments: list[Any], branch: str, question: str) -> bool:
     return False
 
 
-def _park_issues(factory: Factory, cell: dict[str, Any], claim: Claim, question: str) -> list[int]:
+def _park_issues(
+    factory: Factory,
+    cell: dict[str, Any],
+    claim: Claim,
+    question: str,
+    lease_hours: int,
+) -> list[int]:
     """Post one comment with the extended lease and question, assign the owner, and add
     ``needs:decision`` on each issue. Fails before state mutation if GitHub refuses a write.
 
-    Order: comment first (skipping duplicates on retry), then assign, then ``needs:decision``
-    so a failed comment never leaves an empty decision label and the issue never exists as
-    ``needs:decision unassigned``.
+    Order: renew lease (when using gateway ``issue-claim``) and post question comment first
+    (skipping duplicates on retry), then assign, then ``needs:decision`` so a failed comment
+    never leaves an empty decision label and the issue never exists as ``needs:decision
+    unassigned``.
     """
     parked: list[int] = []
     github = factory.world.github
-    body = park_body(claim, question)
-    for number in cell.get("issues", []):
+    issues = list(cell.get("issues", []))
+    gateway_claimed = False
+    if issues:
+        try:
+            gateway_claimed = github.claim_issues(
+                issues, cell["branch"], claim.machine, lease_hours=lease_hours
+            )
+        except GatewayUnavailable as exc:
+            raise Refusal(
+                "GATEWAY_UNAVAILABLE",
+                f"Parking {cell['branch']} failed: {exc}",
+                "Start or check the factory gateway (docs/operations/factory-gateway.md) and "
+                "retry cell-park; do not write through gh",
+                recovery=RETRY,
+                parked=parked,
+                **exc.details,
+            ) from exc
+        except WorldError as exc:
+            raise Refusal(
+                "WRITE_FAILED",
+                f"Renewing lease for {cell['branch']} failed: {exc}. Parked before it: none",
+                "The cell was kept active. Check gateway status, then cell-park again",
+                recovery=EXTERNAL,
+                parked=parked,
+            ) from exc
+    body = park_comment_body(claim, question) if gateway_claimed else park_body(claim, question)
+    for number in issues:
         try:
             existing = github.comments(number)
             if not _has_park_comment(existing, cell["branch"], question):
                 github.add_comment(number, body)
             github.assign_issue(number)
             github.edit_labels(number, add=[NEEDS_DECISION])
+        except GatewayUnavailable as exc:
+            raise Refusal(
+                "GATEWAY_UNAVAILABLE",
+                f"Parking #{number} for {cell['branch']} failed: {exc}. Parked before it: "
+                f"{', '.join(f'#{n}' for n in parked) or 'none'}",
+                "Start or check the factory gateway (docs/operations/factory-gateway.md) and "
+                "retry cell-park; do not write through gh",
+                recovery=RETRY,
+                parked=parked,
+                **exc.details,
+            ) from exc
         except WorldError as exc:
             raise Refusal(
                 "WRITE_FAILED",
                 f"Parking #{number} for {cell['branch']} failed: {exc}. Parked before it: "
                 f"{', '.join(f'#{n}' for n in parked) or 'none'}",
-                "The cell was kept active. Check `gh auth status`, then cell-park again",
+                "The cell was kept active. Check gateway status, then cell-park again",
                 recovery=EXTERNAL,
                 parked=parked,
             ) from exc
         parked.append(number)
     return parked
+
+
+def _holder_machine(factory: Factory, cell: dict[str, Any]) -> str:
+    """Resolve the public machine alias that holds ``cell``'s GitHub claims.
+
+    Uses ``claimMachine`` when saved, ``machine`` on older recovered cells (which stored the
+    public claim alias there), and otherwise this machine's alias — never a raw hostname from
+    ``cell['machine']`` and never adopting another machine's claim.
+    """
+    saved = cell.get("claimMachine")
+    if saved:
+        return str(saved)
+    if cell.get("recovered") and cell.get("machine"):
+        return str(cell["machine"])
+    return factory.world.machine.alias()
 
 
 def park(
@@ -979,8 +1059,9 @@ def park(
         now = format_time(now_dt)
         lease_hours = max(int(dials.value(state["dials"], "claims.leaseHours")), PARK_LEASE_HOURS)
         lease_until = format_time(now_dt + timedelta(hours=lease_hours))
-        claim = Claim(branch, factory.world.machine.alias(), lease_until)
-        issues = _park_issues(factory, cell, claim, cleaned)
+        holder_machine = _holder_machine(factory, cell)
+        claim = Claim(branch, holder_machine, lease_until)
+        issues = _park_issues(factory, cell, claim, cleaned, lease_hours)
         _dequeue_branch(factory, state, branch)
         cell["state"] = "parked"
         cell["question"] = cleaned
@@ -1025,32 +1106,82 @@ def _held_beside(factory: Factory, number: int, branch: str, with_pr: frozenset[
 
 
 def _release(factory: Factory, cell: dict[str, Any], reason: str) -> list[int]:
-    """Release each issue the cell claimed: one release comment, and status:planned again
+    """Release each issue the cell claimed: via gateway ``issue-release`` when supported, else
+    one release comment and ``status:planned`` (or ``status:triage`` when blocked/parked)
     unless another branch's live claim still holds the issue."""
     released: list[int] = []
     github = factory.world.github
+    machine = _holder_machine(factory, cell)
     with_pr: frozenset[str] | None = None
     for number in cell.get("issues", []):
         try:
-            # The comment first: a label taken off while the claim still stands would let the
-            # issue be dispatched with this cell's claim still ahead of the next one.
-            github.add_comment(number, release_body(cell["branch"], reason))
-            if with_pr is None:
-                with_pr = _open_pr_branches(factory)
-            if not _held_beside(factory, number, cell["branch"], with_pr):
+            not_claimed = False
+            try:
+                handled = github.release_issue(number, cell["branch"], machine, reason)
+            except GatewayError as exc:
+                if exc.code == "NOT_CLAIMED":
+                    # Already released, or a pre-cutover owner gh claim the gateway does not see.
+                    handled = True
+                    not_claimed = True
+                elif exc.code == "NOT_HOLDER":
+                    holder = exc.details.get("holder")
+                    holder_branch = holder.get("branch") if isinstance(holder, dict) else None
+                    if holder_branch == cell["branch"]:
+                        # Same branch held under a different machine alias: never swallow and
+                        # leave the claim dangling until its lease expires.
+                        raise
+                    # Superseded by another branch's live claim; leave its label intact.
+                    handled = True
+                else:
+                    raise
+            if handled:
                 issue = github.get_issue(number)
-                # Never pair status:planned with needs:decision / needs:operator / blocked:
-                # restore status:triage so triage re-plans it once the blocker is answered.
-                target_status = (
-                    TRIAGE if any(label in NOT_PLANNABLE for label in issue.labels) else PLANNED
-                )
-                github.edit_labels(number, add=[target_status], remove=[IN_PROGRESS])
+                if not_claimed and issue.state == "OPEN" and IN_PROGRESS in issue.labels:
+                    if with_pr is None:
+                        with_pr = _open_pr_branches(factory)
+                    if not _held_beside(factory, number, cell["branch"], with_pr):
+                        target_status = (
+                            TRIAGE
+                            if any(label in NOT_PLANNABLE for label in issue.labels)
+                            else PLANNED
+                        )
+                        github.edit_labels(number, add=[target_status], remove=[IN_PROGRESS])
+                elif (
+                    issue.state == "OPEN"
+                    and PLANNED in issue.labels
+                    and any(label in NOT_PLANNABLE for label in issue.labels)
+                ):
+                    github.edit_labels(number, add=[TRIAGE], remove=[PLANNED])
+            else:
+                # Fixture world path: comment first, then restore label unless another branch holds.
+                github.add_comment(number, release_body(cell["branch"], reason))
+                if with_pr is None:
+                    with_pr = _open_pr_branches(factory)
+                if not _held_beside(factory, number, cell["branch"], with_pr):
+                    issue = github.get_issue(number)
+                    # Never pair status:planned with needs:decision / needs:operator / blocked:
+                    # restore status:triage so triage re-plans it once the blocker is answered.
+                    target_status = (
+                        TRIAGE if any(label in NOT_PLANNABLE for label in issue.labels) else PLANNED
+                    )
+                    github.edit_labels(number, add=[target_status], remove=[IN_PROGRESS])
+        except GatewayUnavailable as exc:
+            raise Refusal(
+                "GATEWAY_UNAVAILABLE",
+                f"Releasing #{number} from {cell['branch']} failed: {exc}. Released before it: "
+                f"{', '.join(f'#{n}' for n in released) or 'none'}",
+                "Start or check the factory gateway (docs/operations/factory-gateway.md) and "
+                "retry lane-drop; do not write through gh",
+                recovery=RETRY,
+                released=released,
+                **exc.details,
+            ) from exc
         except WorldError as exc:
             raise Refusal(
                 "WRITE_FAILED",
                 f"Releasing #{number} from {cell['branch']} failed: {exc}. Released before it: "
                 f"{', '.join(f'#{n}' for n in released) or 'none'}",
-                "The cell was kept. Check `gh auth status`, then lane-drop again",
+                "The cell was kept. Check gateway status, then lane-drop again",
                 recovery=EXTERNAL,
                 released=released,
             ) from exc
@@ -1058,13 +1189,47 @@ def _release(factory: Factory, cell: dict[str, Any], reason: str) -> list[int]:
     return released
 
 
-def _claim(factory: Factory, issues: list[int], claim: Claim) -> None:
-    """Label each issue and post its claim comment.
-
-    A failed write puts back what this call wrote, so a package that failed on its second issue
-    leaves no live claim on the first; the refusal names anything it could not put back.
-    """
+def _claim(
+    factory: Factory, issues: list[int], claim: Claim, lease_hours: float | None = None
+) -> None:
+    """Claim all of a cell's ``issues`` at once through gateway ``issue-claim`` when supported,
+    or label and comment each issue with rollback in fixture worlds."""
     github = factory.world.github
+    try:
+        if github.claim_issues(issues, claim.branch, claim.machine, lease_hours=lease_hours):
+            return
+    except GatewayUnavailable as exc:
+        raise Refusal(
+            "GATEWAY_UNAVAILABLE",
+            f"Claiming {', '.join(f'#{n}' for n in issues)} for {claim.branch} failed: {exc}",
+            "Start or check the factory gateway (docs/operations/factory-gateway.md) and "
+            "retry cell-register; do not write through gh",
+            recovery=RETRY,
+            **exc.details,
+        ) from exc
+    except GatewayError as exc:
+        if exc.code == "ALREADY_CLAIMED":
+            raise Refusal(
+                "ALREADY_CLAIMED",
+                exc.error_message,
+                "Take another issue from issue-check's dispatchable list; an expired or "
+                "unrecorded claim shows in issue-check's staleClaims for the foreman to release",
+                recovery=call("issue-check"),
+                holder=exc.details.get("holder"),
+            ) from exc
+        raise Refusal(
+            "WRITE_FAILED",
+            f"Claiming {', '.join(f'#{n}' for n in issues)} for {claim.branch} failed: {exc}",
+            "No cell was recorded. Check gateway status, then register again",
+            recovery=EXTERNAL,
+        ) from exc
+    except WorldError as exc:
+        raise Refusal(
+            "WRITE_FAILED",
+            f"Claiming {', '.join(f'#{n}' for n in issues)} for {claim.branch} failed: {exc}",
+            "No cell was recorded. Check gateway status, then register again",
+            recovery=EXTERNAL,
+        ) from exc
     labelled: list[int] = []
     commented: list[int] = []
     for number in issues:
@@ -1084,7 +1249,7 @@ def _claim(factory: Factory, issues: list[int], claim: Claim) -> None:
                     if left
                     else "Every claim it wrote was put back"
                 ),
-                "No cell was recorded. Check `gh auth status`, then register again"
+                "No cell was recorded. Check gateway status, then register again"
                 + (
                     "; issue-check lists what was left claimed in staleClaims once its lease "
                     "runs out, or release it by hand"

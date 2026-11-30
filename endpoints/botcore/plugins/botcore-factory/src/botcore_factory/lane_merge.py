@@ -117,11 +117,15 @@ class Merging(Advancing):
         body = self.pr_body(entry)
         if not self.body_accepted(entry, body):
             return
+        title = entry.get("title") or branch
+        closes = list(entry.get("issues", []))
         try:
             # A repair's pull request stays open: it gets the body checked now, before the push,
             # so the run the edit starts is on the older head and the push's run supersedes it
             # (an edit after the push would cancel the push's run on the same head).
-            edited_pr = self.world.github.set_open_pr_body(branch, body, self.config.base_branch)
+            edited_pr = self.world.github.set_open_pr_body(
+                branch, body, self.config.base_branch, title=title, closes=closes
+            )
         except WorldError as exc:
             if PR_REFUSED.search(str(exc)):
                 self.eject(entry, "pr-failed", str(exc))
@@ -158,8 +162,14 @@ class Merging(Advancing):
         if cell:
             cell["pushedHead"] = head
         try:
+            self.world.github.record_verification(head, True, self._verification_summary(entry))
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Recording verification for {branch} at {head} failed: {exc}"
+            ) from exc
+        try:
             entry["pr"] = self.world.github.open_pr(
-                branch, entry.get("title") or branch, body, self.config.base_branch
+                branch, title, body, self.config.base_branch, closes=closes
             )
         except WorldError as exc:
             if PR_REFUSED.search(str(exc)):
@@ -306,16 +316,7 @@ class Merging(Advancing):
             )
         return True
 
-    def pr_body(self, entry: dict[str, Any]) -> str:
-        cell = self.cell(entry["branch"]) or {}
-        text = ""
-        if entry.get("bodyText") is not None:
-            text = str(entry["bodyText"])
-        elif cell.get("bodyText") is not None:
-            text = str(cell["bodyText"])
-        elif cell.get("worktree") and entry.get("bodyFile"):
-            text = self.world.git.read_file(cell["worktree"], entry["bodyFile"]) or ""
-        closes = "\n".join(f"Closes #{n}" for n in entry.get("issues", []))
+    def _verification_summary(self, entry: dict[str, Any]) -> str:
         verified = (
             f"`{' '.join(self.config.validate_command or [])}` passed on {entry['validatedHead']} "
             f"(base {entry.get('validatedBase', entry['base'])}, tree {entry.get('tree')})."
@@ -334,6 +335,19 @@ class Merging(Advancing):
                 f" Advanced to base {entry['base']} without a new validation: main's changes "
                 "touched none of its units or shared inputs."
             )
+        return verified
+
+    def pr_body(self, entry: dict[str, Any]) -> str:
+        cell = self.cell(entry["branch"]) or {}
+        text = ""
+        if entry.get("bodyText") is not None:
+            text = str(entry["bodyText"])
+        elif cell.get("bodyText") is not None:
+            text = str(cell["bodyText"])
+        elif cell.get("worktree") and entry.get("bodyFile"):
+            text = self.world.git.read_file(cell["worktree"], entry["bodyFile"]) or ""
+        closes = "\n".join(f"Closes #{n}" for n in entry.get("issues", []))
+        verified = self._verification_summary(entry)
         screens_md = experience.format_screens_section(entry)
         extra = f"\n{screens_md}" if screens_md else ""
         return f"{text.strip()}\n\n{closes}\n\n## Verification\n\n{verified}\n{extra}".lstrip()
@@ -753,6 +767,14 @@ class Merging(Advancing):
         validated = entry.get("pushedHead")
         moved = bool(merged_head and validated and merged_head != validated)
         without_check = without_check or moved
+        # Finalize gateway claims/labels idempotently BEFORE retiring the local entry so a
+        # transient gateway outage keeps the retry record intact for the next tick or restart.
+        try:
+            self.world.github.finalize_merged_pr(pr, merged_head or validated or entry["head"])
+        except WorldError as exc:
+            raise LaneTrouble(
+                f"Finalizing merged PR {pr} through the gateway failed: {exc}"
+            ) from exc
         # Through a queue only if GitHub showed one: a read that trailed a direct merge also
         # waits a step in ``merge-queued``.
         waited = entry.get("mergeQueue") if (entry.get("mergeQueue") or {}).get("queue") else None

@@ -1022,8 +1022,20 @@ def test_real_verify_record_and_hook_free_push_integration(tmp_path: Path):
     """M1 step 11 required integration tests: mismatch on each of state, head, tree and base,
     refusal from main's acceptRecord with otherwise matching host result, and clean hook-free push.
     """
+    from gateway_test_helper import FakeGatewayHarness
+
     env = _setup_real_git_repo(tmp_path)
-    git = CliGit(make_runner(str(env["slot"])), str(env["slot"]))
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        origin=env["origin"],
+        owner_emails=["test@example.com"],
+    )
+    git = CliGit(
+        make_runner(str(env["slot"])),
+        str(env["slot"]),
+        gateway=gw.client("lane"),
+        repository=gw.repo,
+    )
     procs = OsProcesses()
     config = FactoryConfig(
         validate_in="machine",
@@ -1165,9 +1177,19 @@ def test_real_verify_record_and_hook_free_push_integration(tmp_path: Path):
     git.push_head(str(env["slot"]), "feat/demo", env["head"], None, no_verify=True)
     assert _git(env["origin"], "rev-parse", "refs/heads/feat/demo") == env["head"]
     assert not env["hook_marker"].exists()
-    # Confirm normal push WITH hooks WOULD have triggered the hook (proves test isn't vacuous).
+    # Confirm normal direct git push WITH hooks WOULD have triggered the hook (proves test isn't
+    # vacuous; CliGit.push_head always routes through the gateway so local hooks never run).
     with pytest.raises(WorldError):
-        git.push_head(str(env["slot"]), "feat/demo-hook-check", env["head"], None, no_verify=False)
+        git.run(
+            [
+                "git",
+                "-C",
+                str(env["slot"]),
+                "push",
+                "origin",
+                f"{env['head']}:refs/heads/feat/demo-hook-check",
+            ]
+        )
     assert env["hook_marker"].exists()
 
 

@@ -49,10 +49,20 @@ _SUMMARY_FAIL = re.compile(r"^\s*FAIL\s+\d+s\s+\S")
 #: failure"), so it is never taken for the failure (lushly-dev/afd#1373).
 _PASSED_MARK = re.compile(_PREFIX + r"\s*(?:[✔✓√]|ok\b|PASS\b|pass\b|PASSED\b)")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-NON_FAST_FORWARD = re.compile(r"rejected|non-fast-forward|stale info|fetch first", re.I)
-HEAD_MISMATCH = re.compile(r"head branch was modified|head commit|match-head|expected head", re.I)
-PR_REFUSED = re.compile(r"No commits between|Validation Failed|\b422\b", re.I)
-NOT_MERGEABLE = re.compile(r"not mergeable|merge conflict", re.I)
+NON_FAST_FORWARD = re.compile(
+    r"rejected|non-fast-forward|stale info|fetch first|NOT_FAST_FORWARD|HEAD_MOVED|"
+    r"COMMIT_AUTHOR_NOT_OWNER|PROTECTED_REF|REF_NOT_ALLOWED",
+    re.I,
+)
+HEAD_MISMATCH = re.compile(
+    r"head branch was modified|head commit|match-head|expected head|HEAD_MOVED", re.I
+)
+PR_REFUSED = re.compile(
+    r"No commits between|Validation Failed|\b422\b|NO_BRANCH|CLOSING_KEYWORD_IN_BODY|"
+    r"SECRET_IN_BODY|BODY_TOO_LARGE|NOT_GATEWAY_PR|CLAIM_LOST",
+    re.I,
+)
+NOT_MERGEABLE = re.compile(r"not mergeable|merge conflict|NOT_MERGEABLE", re.I)
 BAD_REVISION = re.compile(
     r"unknown revision|not a valid object|couldn't find remote ref|bad object|invalid reference",
     re.I,

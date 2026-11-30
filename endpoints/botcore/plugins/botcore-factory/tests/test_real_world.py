@@ -100,57 +100,71 @@ def test_a_failed_or_garbled_read_raises():
         GhGitHub(FakeRun({"gh issue list": "<html>"})).list_issues()
 
 
-def test_gh_issue_view_comments_and_prs():
-    run = FakeRun(
-        {
-            "gh issue view": json.dumps(
+def test_gh_issue_view_comments_and_prs(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="lushly-dev/afd",
+        fixture={
+            "issues": [
                 {
-                    **issue_row(7),
+                    "number": 7,
+                    "title": "Issue 7",
+                    "state": "open",
                     "comments": [
-                        {"id": "IC_1", "body": "hi", "author": {"login": "jason"}, "createdAt": "t"}
+                        {"id": 1, "body": "hi", "author": "jason", "at": "2030-01-01T09:00:00Z"}
                     ],
                 }
-            ),
+            ]
+        },
+    )
+    run = FakeRun(
+        {
             "gh pr list": json.dumps(
                 [{"number": 9, "headRefName": "fix/a", "closingIssuesReferences": [{"number": 7}]}]
             ),
             "gh repo view": json.dumps({"nameWithOwner": "lushly-dev/afd"}),
         }
     )
-    github = GhGitHub(run)
+    github = GhGitHub(run, gateway=gw.client("lane"))
     assert github.get_issue(7).number == 7
     assert github.comments(7)[0].author == "jason"
     assert github.open_pull_requests()[0].closes == (7,)
     assert github.repository() == "lushly-dev/afd" == github.repository()
     assert [args[:3] for args, _ in run.calls].count(["gh", "repo", "view"]) == 1
+    assert [cmd for _, cmd, _ in gw.calls] == ["issue-get", "comment-list"]
 
 
-def test_gh_writes_labels_comments_and_variables():
-    run = FakeRun({"gh issue comment": "https://github.com/o/r/issues/7#issuecomment-123\n"})
-    github = GhGitHub(run)
+def test_gh_writes_labels_comments_and_variables(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "issues": [
+                {
+                    "number": 7,
+                    "title": "Issue 7",
+                    "state": "open",
+                    "labels": ["status:planned", "status:triage"],
+                }
+            ]
+        },
+    )
+    run = FakeRun()
+    github = GhGitHub(run, gateway=gw.client("owner"), repository="o/r")
     github.edit_labels(7, add=["status:in-progress"], remove=["status:planned", "status:triage"])
     comment = github.add_comment(7, "body text")
     github.set_variable("FACTORY_LANE_HOST", "workstation")
-    assert comment.id == "123"
-    assert run.calls == [
-        (
-            [
-                "gh",
-                "issue",
-                "edit",
-                "7",
-                "--add-label",
-                "status:in-progress",
-                "--remove-label",
-                "status:planned",
-                "--remove-label",
-                "status:triage",
-            ],
-            None,
-        ),
-        (["gh", "issue", "comment", "7", "--body-file", "-"], "body text"),
-        (["gh", "variable", "set", "FACTORY_LANE_HOST", "--body", "workstation"], None),
-    ]
+    assert comment.id
+    assert run.calls == []
+    assert [cmd for _, cmd, _ in gw.calls] == ["issue-label", "issue-comment", "variable-set"]
+    issue = gw.raw_github.issue("o/r", 7)
+    assert issue is not None and issue["labels"] == ["status:in-progress"]
+    assert any(c["body"] == "body text" for c in issue["comments"])
+    assert gw.raw_github.variable("o/r", "FACTORY_LANE_HOST") == "workstation"
 
 
 def test_an_unset_variable_is_none_but_a_failed_read_raises():
@@ -193,26 +207,39 @@ def test_git_reads_host_records_from_origin_refs_and_worktrees():
     assert CliGit(FakeRun(fail={"git -C wt": "detached"})).branch("wt") is None
 
 
-def test_git_diffs_and_pushes_the_queue_ref_as_argument_lists():
+def test_git_diffs_and_pushes_the_queue_ref_as_argument_lists(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
     run = FakeRun({"git -C wt": "lefthook.yml\nsrc/a.ts\n"})
     git = CliGit(run)
     assert git.changed_files("wt", "abc123") == ["lefthook.yml", "src/a.ts"]
     git.changed_files("wt")
-    git.push_queue_ref("wt", "fix/a", "abc123")
     assert [args for args, _ in run.calls] == [
         ["git", "-C", "wt", *_PLAIN_DIFF, "--name-only", "abc123...HEAD"],
         ["git", "-C", "wt", *_PLAIN_DIFF, "--name-only", "origin/HEAD...HEAD"],
-        [
-            "git",
-            "-C",
-            "wt",
-            "push",
-            "--force",
-            "--quiet",
-            "origin",
-            "abc123:refs/factory/queue/fix/a",
-        ],
     ]
+
+    # Queue-ref pushes go through gateway branch-push on the cell route, never git push.
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "cell"
+    repo.mkdir()
+    real = make_runner(str(repo))
+    real(["git", "init", "--bare", "-q", str(origin)])
+    real(["git", "init", "-q", "--initial-branch=main"])
+    real(["git", "config", "user.name", "Owner"])
+    real(["git", "config", "user.email", "owner@example.org"])
+    (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+    real(["git", "add", "a.txt"])
+    real(["git", "commit", "-q", "-m", "fix: a"])
+    head = real(["git", "rev-parse", "HEAD"]).strip()
+    real(["git", "remote", "add", "origin", str(origin)])
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin)
+    cell_git = CliGit(real, str(repo), gateway=gw.client("cell"), repository=gw.repo)
+    cell_git.push_queue_ref(str(repo), "fix/a", head)
+    assert gw.raw_github.ref(gw.repo, "refs/factory/queue/fix/a") == head
+    assert gw.calls[-1][0] == "cell" and gw.calls[-1][1] == "branch-push"
+    assert gw.calls[-1][2]["ref"] == "refs/factory/queue/fix/a"
 
 
 def test_the_system_clock_is_utc():
@@ -261,19 +288,45 @@ def test_a_missing_program_is_a_world_error():
         run_process(["botcore-factory-no-such-program"])
 
 
-def test_a_squash_body_reads_every_page_of_commits():
+def test_a_squash_body_reads_every_page_of_commits(tmp_path):
+    """Merge runs through gateway pr-merge (which builds the squash body across every page of
+    commits in ``GitHubApp._squash_body``)."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.squash import squash_body
+
     page = [{"parents": [{"sha": "p"}], "commit": {"message": f"fix: {n}"}} for n in range(100)]
-    path = "gh api repos/o/r/pulls/7/commits?per_page=100"
-    run = FakeRun(
-        {
-            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
-            f"{path}&page=1": json.dumps(page),
-            f"{path}&page=2": json.dumps(page[:1]),
-        }
-    )
-    GhGitHub(run).merge_pr(7, "abc")
-    body = run.calls[-1][1]
+    body = squash_body([*page, page[0]])
     assert body.count("fix: ") == 101 and body.endswith("fix: 99\n\nfix: 0")
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "pullRequests": [
+                {
+                    "number": 7,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "author": "factory-bot[bot]",
+                    "mergeable": "MERGEABLE",
+                }
+            ],
+            "checkRuns": {
+                head: [{"name": "ci-ok", "status": "completed", "conclusion": "success"}]
+            },
+        },
+    )
+    run = FakeRun()
+    github = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    github.record_verification(head, True, "pnpm verify passed")
+    github.merge_pr(7, head)
+    assert run.calls == []
+    assert gw.calls[-1] == ("lane", "pr-merge", {"repo": "o/r", "number": 7, "head": head})
+    assert github.pr_state(7) == "MERGED"
 
 
 def test_stdin_arrives_as_written_and_output_reads_as_text():
@@ -431,7 +484,20 @@ def test_the_real_world_is_assembled_for_a_target(tmp_path):
     assert isinstance(world, World) and isinstance(world.plans, T3Plans)
 
 
-def test_gh_signs_in_reads_required_checks_and_drives_a_pr():
+def test_gh_signs_in_reads_required_checks_and_drives_a_pr(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "checkRuns": {
+                head: [{"name": "ci-ok", "status": "completed", "conclusion": "success"}]
+            },
+        },
+    )
     rules = json.dumps(
         [
             {
@@ -444,51 +510,37 @@ def test_gh_signs_in_reads_required_checks_and_drives_a_pr():
         {
             "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
             "gh api repos/o/r/rules/branches/main": rules,
-            "gh pr list": "[]",
-            "gh pr create": "https://github.com/o/r/pull/612\n",
-            "gh pr view": json.dumps({"state": "MERGED"}),
-            "gh api repos/o/r/pulls/612/commits?per_page=100&page=1": json.dumps(
-                [{"parents": [{"sha": "p"}], "commit": {"message": "fix: a\n\nAssisted-by: Codex"}}]
-            ),
         },
         fail={"gh api repos/o/r/branches/main/protection/required_status_checks": "HTTP 404"},
     )
-    github = GhGitHub(run)
+    github = GhGitHub(run, gateway=gw.client("lane"))
     assert github.signed_in() is True
+    assert github.gateway_ready() is True
     assert github.required_checks("main") == ["ci-ok"]
-    assert github.open_pr("fix/a", "Fix a", "Body") == 612
-    github.merge_pr(612, "abc")
-    assert github.pr_state(612) == "MERGED"
-    calls = [args for args, _ in run.calls]
-    assert [
-        "gh",
-        "pr",
-        "list",
-        "--head",
-        "fix/a",
-        "--base",
-        "main",
-        "--state",
-        "open",
-        "--json",
-        "number,isCrossRepository",
-    ] in calls
-    assert [
-        "gh",
-        "pr",
-        "create",
-        "--head",
-        "fix/a",
-        "--base",
-        "main",
-        "--title",
-        "Fix a",
-        "--body-file",
-        "-",
-    ] in calls
-    merge = ["gh", "pr", "merge", "612", "--squash", "--match-head-commit", "abc"]
-    assert (merge + ["--body-file", "-"], "fix: a\n\nAssisted-by: Codex") in run.calls
+    pr = github.open_pr("fix/a", "Fix a", "Body")
+    assert pr >= 1
+    gw.edit_world(lambda d: d["pullRequests"][-1].update(mergeable="MERGEABLE"))
+    github.record_verification(head, True, "pnpm verify passed")
+    github.merge_pr(pr, head)
+    assert github.pr_state(pr) == "MERGED"
+    assert [cmd for _, cmd, _ in gw.calls] == [
+        "gateway-status",
+        "pr-open",
+        "verification-record",
+        "pr-merge",
+        "pr-status",
+    ]
+    assert not any(args[:2] == ["gh", "pr"] for args, _ in run.calls)
     assert GhGitHub(FakeRun(fail={"gh auth status": "not logged in"})).signed_in() is False
+
+    class DownGateway:
+        def call(self, command, arguments=None, *, on_behalf_of=None):
+            return {"success": False, "error": {"code": "GATEWAY_UNAVAILABLE", "message": "down"}}
+
+        def upload(self, data, params=None):
+            return {"success": False, "error": {"code": "GATEWAY_UNAVAILABLE", "message": "down"}}
+
+    assert GhGitHub(FakeRun(), gateway=DownGateway()).gateway_ready() is False
 
 
 def check_run(conclusion=None, started="2030-01-01T09:00:00Z", name="ci-ok"):
@@ -510,40 +562,123 @@ CHECK_RUNS = [
 @pytest.mark.parametrize(
     "runs,expected", CHECK_RUNS, ids=[f"{c[1]}{i}" for i, c in enumerate(CHECK_RUNS)]
 )
-def test_a_check_is_read_on_the_head_itself(runs, expected):
+def test_a_check_is_read_on_the_head_itself(tmp_path, runs, expected):
     """B1: a check is the head's own, never the PR's latest whatever its head."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "same",
+        repo="o/r",
+        fixture={
+            "pullRequests": [{"number": 612, "state": "open", "branch": "fix/a", "head": head}],
+            "checkRuns": {head: runs},
+        },
+    )
     run = FakeRun(
         {
-            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
-            "gh api repos/o/r/commits/abc/check-runs?per_page=100": json.dumps(
-                {"check_runs": runs}
-            ),
-            "gh api repos/o/r/commits/abc/status": json.dumps({"statuses": []}),
+            "gh api repos/o/r/commits/" + head + "/status": json.dumps({"statuses": []}),
         }
     )
-    assert GhGitHub(run).check_status(612, "ci-ok", "abc") == expected
+    assert (
+        GhGitHub(run, gateway=gw.client("lane"), repository="o/r").check_status(612, "ci-ok", head)
+        == expected
+    )
+
+    # A different head (e.g. a merge-queue group commit) never reads the PR head's checks.
+    group_head = "b" * 40
+    other_run = FakeRun(
+        {
+            f"gh api repos/o/r/commits/{group_head}/check-runs?per_page=100": json.dumps(
+                {"check_runs": runs}
+            ),
+            f"gh api repos/o/r/commits/{group_head}/status": json.dumps({"statuses": []}),
+        }
+    )
+    gw_other = FakeGatewayHarness(
+        tmp_path / "other",
+        repo="o/r",
+        fixture={
+            "pullRequests": [{"number": 612, "state": "open", "branch": "fix/a", "head": head}],
+            "checkRuns": {head: [check_run("failure")]},
+        },
+    )
+    assert (
+        GhGitHub(other_run, gateway=gw_other.client("lane"), repository="o/r").check_status(
+            612, "ci-ok", group_head
+        )
+        == expected
+    )
 
 
-def test_a_commit_status_stands_in_for_a_missing_check_run():
+def test_a_commit_status_stands_in_for_a_missing_check_run(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "pullRequests": [{"number": 612, "state": "open", "branch": "fix/a", "head": head}],
+            "checkRuns": {head: []},
+        },
+    )
     run = FakeRun(
         {
-            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
-            "gh api repos/o/r/commits/abc/check-runs?per_page=100": json.dumps({"check_runs": []}),
-            "gh api repos/o/r/commits/abc/status": json.dumps(
+            f"gh api repos/o/r/commits/{head}/status": json.dumps(
                 {"statuses": [{"context": "ci-ok", "state": "pending"}]}
             ),
         }
     )
-    assert GhGitHub(run).check_status(612, "ci-ok", "abc") == "pending"
+    assert (
+        GhGitHub(run, gateway=gw.client("lane"), repository="o/r").check_status(612, "ci-ok", head)
+        == "pending"
+    )
 
 
-def test_check_status_prefers_queued_run_with_no_started_at_over_older_cancelled():
+def test_check_status_prefers_queued_run_with_no_started_at_over_older_cancelled(tmp_path):
     """After a re-run, attempt 2's queued check run has started_at=None; it must not be shadowed
     by attempt 1's completed/cancelled check run."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "pullRequests": [{"number": 612, "state": "open", "branch": "fix/a", "head": head}],
+            "checkRuns": {
+                head: [
+                    {
+                        "id": 10,
+                        "name": "ci-ok",
+                        "status": "completed",
+                        "conclusion": "cancelled",
+                        "queuedAt": "2030-01-01T09:00:00Z",
+                    },
+                    {
+                        "id": 11,
+                        "name": "ci-ok",
+                        "status": "queued",
+                        "conclusion": None,
+                        "queuedAt": None,
+                    },
+                ]
+            },
+        },
+    )
+    assert (
+        GhGitHub(FakeRun(), gateway=gw.client("lane"), repository="o/r").check_status(
+            612, "ci-ok", head
+        )
+        == "pending"
+    )
+
+    # Fallback path on a merge-queue group commit (head != PR head) also prefers queued.
+    group_head = "b" * 40
     run = FakeRun(
         {
-            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
-            "gh api repos/o/r/commits/abc/check-runs?per_page=100": json.dumps(
+            f"gh api repos/o/r/commits/{group_head}/check-runs?per_page=100": json.dumps(
                 {
                     "check_runs": [
                         {
@@ -563,10 +698,15 @@ def test_check_status_prefers_queued_run_with_no_started_at_over_older_cancelled
                     ]
                 }
             ),
-            "gh api repos/o/r/commits/abc/status": json.dumps({"statuses": []}),
+            f"gh api repos/o/r/commits/{group_head}/status": json.dumps({"statuses": []}),
         }
     )
-    assert GhGitHub(run).check_status(612, "ci-ok", "abc") == "pending"
+    assert (
+        GhGitHub(run, gateway=gw.client("lane"), repository="o/r").check_status(
+            612, "ci-ok", group_head
+        )
+        == "pending"
+    )
 
 
 def test_rerun_check_reruns_other_cancelled_pr_workflows_before_the_required_check():
@@ -1520,43 +1660,175 @@ def test_rerun_check_if_cancelled_siblings_edge_cases():
         GhGitHub(target_succeeded).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc")
 
 
-def test_an_open_pr_for_the_branch_is_reused_but_never_a_fork_s():
-    run = FakeRun({"gh pr list": json.dumps([{"number": 77, "isCrossRepository": False}])})
-    assert GhGitHub(run).open_pr("fix/a", "t", "b") == 77
-    assert all(args[:3] != ["gh", "pr", "create"] for args, _ in run.calls)
-    fork = FakeRun(
-        {
-            "gh pr list": json.dumps([{"number": 78, "isCrossRepository": True}]),
-            "gh pr create": "https://github.com/o/r/pull/79\n",
-        }
+def test_an_open_pr_for_the_branch_is_reused_but_never_a_fork_s(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "own",
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "pullRequests": [
+                {
+                    "number": 77,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "title": "t",
+                    "body": "b",
+                    "author": "factory-bot[bot]",
+                }
+            ],
+        },
     )
-    assert GhGitHub(fork).open_pr("fix/a", "t", "b") == 79
+    run = FakeRun()
+    assert (
+        GhGitHub(run, gateway=gw.client("lane"), repository="o/r").open_pr("fix/a", "t", "b") == 77
+    )
+    assert run.calls == []
+
+    # A fork's branch is recorded as ``fork:<branch>`` by GitHubApp and is never reused.
+    fork_gw = FakeGatewayHarness(
+        tmp_path / "fork",
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "pullRequests": [
+                {
+                    "number": 78,
+                    "state": "open",
+                    "branch": "fork:fix/a",
+                    "head": head,
+                    "title": "t",
+                    "body": "b",
+                    "author": "outsider",
+                }
+            ],
+        },
+    )
+    opened = GhGitHub(FakeRun(), gateway=fork_gw.client("lane"), repository="o/r").open_pr(
+        "fix/a", "t", "b"
+    )
+    assert opened != 78
 
 
-def test_set_open_pr_body_gives_only_the_branch_s_own_open_pr_the_body():
+def test_set_open_pr_body_gives_only_the_branch_s_own_open_pr_the_body(tmp_path):
     """A repair's pull request is never left with an older body (lushly-dev/afd#3187); a branch
     with no open pull request of its own, or only a fork's, is given none."""
-    run = FakeRun({"gh pr list": json.dumps([{"number": 77, "isCrossRepository": False}])})
-    assert GhGitHub(run).set_open_pr_body("fix/a", "## Review\n\nnew\n") == 77
-    assert run.calls[-1] == (["gh", "pr", "edit", "77", "--body-file", "-"], "## Review\n\nnew\n")
-    for listed in ([], [{"number": 78, "isCrossRepository": True}]):
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path / "own",
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "pullRequests": [
+                {
+                    "number": 77,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "title": "Fix a",
+                    "body": "old",
+                    "author": "factory-bot[bot]",
+                }
+            ],
+        },
+    )
+    run = FakeRun(
+        {"gh pr list": json.dumps([{"number": 77, "title": "Fix a", "isCrossRepository": False}])}
+    )
+    github = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    assert github.set_open_pr_body("fix/a", "## Review\n\nnew\n") == 77
+    assert gw.calls[-1][1] == "pr-open"
+    pull = gw.raw_github.pull("o/r", 77)
+    assert pull is not None and pull["body"] == "## Review\n\nnew"
+    assert not any(args[:3] == ["gh", "pr", "edit"] for args, _ in run.calls)
+
+    for idx, listed in enumerate(([], [{"number": 78, "isCrossRepository": True}])):
+        none_gw = FakeGatewayHarness(tmp_path / f"none-{idx}", repo="o/r")
         none = FakeRun({"gh pr list": json.dumps(listed)})
-        assert GhGitHub(none).set_open_pr_body("fix/a", "b") is None
-        assert all(args[:3] != ["gh", "pr", "edit"] for args, _ in none.calls)
+        assert (
+            GhGitHub(none, gateway=none_gw.client("lane"), repository="o/r").set_open_pr_body(
+                "fix/a", "b"
+            )
+            is None
+        )
+        assert none_gw.calls == []
 
 
-def test_opening_a_pr_never_edits_an_open_one():
-    """The body is given before the push; an edit after it would cancel the push's run."""
-    run = FakeRun({"gh pr list": json.dumps([{"number": 77, "isCrossRepository": False}])})
-    assert GhGitHub(run).open_pr("fix/a", "t", "b") == 77
-    assert [args[:3] for args, _ in run.calls] == [["gh", "pr", "list"]]
+def test_opening_a_pr_never_edits_an_open_one(tmp_path):
+    """The body is given before the push; an identical open_pr after it does not edit the PR."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "pullRequests": [
+                {
+                    "number": 77,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "title": "t",
+                    "body": "b",
+                    "author": "factory-bot[bot]",
+                }
+            ],
+        },
+    )
+    edits: list[int] = []
+    original_update = gw.raw_github.update_pull
+
+    def record_update(repo, number, *, title, body):
+        edits.append(number)
+        original_update(repo, number, title=title, body=body)
+
+    gw.raw_github.update_pull = record_update  # type: ignore[method-assign]
+    assert (
+        GhGitHub(FakeRun(), gateway=gw.client("lane"), repository="o/r").open_pr("fix/a", "t", "b")
+        == 77
+    )
+    assert edits == []
 
 
-def test_a_nondefault_base_is_bound_to_pr_lookup_and_creation():
-    run = FakeRun({"gh pr list": "[]", "gh pr create": "https://github.com/o/r/pull/80\n"})
-    assert GhGitHub(run).open_pr("fix/a", "t", "b", "develop") == 80
-    for args, _ in run.calls:
-        assert args[args.index("--base") + 1] == "develop"
+def test_a_nondefault_base_is_bound_to_pr_lookup_and_creation(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "refs": {"refs/heads/fix/a": head},
+            "pullRequests": [
+                {
+                    "number": 79,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "base": "main",
+                    "head": head,
+                    "title": "main pr",
+                    "body": "old",
+                    "author": "factory-bot[bot]",
+                }
+            ],
+        },
+    )
+    run = FakeRun({"gh pr list": "[]"})
+    github = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    assert github.set_open_pr_body("fix/a", "b", "develop", title="t") is None
+    assert run.calls[0][0][run.calls[0][0].index("--base") + 1] == "develop"
+    # Creating on base="develop" opens a new PR targeting "develop" instead of reusing #79 on main.
+    created = github.open_pr("fix/a", "t", "b", "develop")
+    assert created != 79
+    pull = gw.raw_github.pull("o/r", created)
+    assert pull is not None and pull["base"] == "develop"
 
 
 def test_queue_ref_retirement_is_idempotent_and_bound_to_the_enqueued_head():
@@ -1589,43 +1861,53 @@ def test_a_host_record_under_an_old_name_is_deleted_once():
     assert [args[:2] for args, _ in absent.calls] == [["git", "ls-remote"], ["git", "update-ref"]]
 
 
-def test_the_validated_head_is_pushed_from_its_checkout_by_commit_with_a_lease():
+def test_the_validated_head_is_pushed_from_its_checkout_by_commit_with_a_lease(tmp_path):
     """B1 and S1: the head pushed is the validated commit, over the lane's own last push."""
-    run = FakeRun({"git -C slot-a": "merge1\n", "git -C slot-b": "merge2\n"})
-    git = CliGit(run)
-    git.push_head("slot-a", "fix/a", "merge1", "merge0")
-    git.push_head("slot-b", "fix/b", "merge2", None)
-    assert [args for args, _ in run.calls] == [
-        [
-            "git",
-            "-C",
-            "slot-a",
-            "rev-parse",
-            "HEAD",
-        ],
-        [
-            "git",
-            "-C",
-            "slot-a",
-            "push",
-            "--quiet",
-            "--porcelain",
-            "--force-with-lease=refs/heads/fix/a:merge0",
-            "origin",
-            "merge1:refs/heads/fix/a",
-        ],
-        ["git", "-C", "slot-b", "rev-parse", "HEAD"],
-        [
-            "git",
-            "-C",
-            "slot-b",
-            "push",
-            "--quiet",
-            "--porcelain",
-            "origin",
-            "merge2:refs/heads/fix/b",
-        ],
-    ]
+    from gateway_test_helper import FakeGatewayHarness
+
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    real = make_runner(str(repo))
+    real(["git", "init", "--bare", "-q", str(origin)])
+    real(["git", "init", "-q", "--initial-branch=main"])
+    real(["git", "config", "user.name", "Owner"])
+    real(["git", "config", "user.email", "owner@example.org"])
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    real(["git", "add", "base.txt"])
+    real(["git", "commit", "-q", "-m", "base"])
+    base = real(["git", "rev-parse", "HEAD"]).strip()
+    real(["git", "remote", "add", "origin", str(origin)])
+    real(["git", "push", "-q", "origin", "main"])
+
+    # Sibling folded commits on base: head1 (first fold) and head2 (repaired fold).
+    real(["git", "checkout", "-q", "--detach", base])
+    (repo / "a.txt").write_text("v1\n", encoding="utf-8")
+    real(["git", "add", "a.txt"])
+    real(["git", "commit", "-q", "-m", "fix: a v1"])
+    head1 = real(["git", "rev-parse", "HEAD"]).strip()
+
+    real(["git", "checkout", "-q", "--detach", base])
+    (repo / "a.txt").write_text("v2\n", encoding="utf-8")
+    real(["git", "add", "a.txt"])
+    real(["git", "commit", "-q", "-m", "fix: a v2"])
+    head2 = real(["git", "rev-parse", "HEAD"]).strip()
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin)
+    git = CliGit(real, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+
+    real(["git", "checkout", "-q", "--detach", head1])
+    git.push_head(str(repo), "fix/a", head1, None)
+    assert gw.calls[-1][2].get("expected_head") is None
+    assert gw.raw_github.ref(gw.repo, "refs/heads/fix/a") == head1
+
+    real(["git", "checkout", "-q", "--detach", head2])
+    git.push_head(str(repo), "fix/a", head2, head1)
+    assert gw.calls[-1][2]["expected_head"] == head1
+    assert gw.raw_github.ref(gw.repo, "refs/heads/fix/a") == head2
+
+    with pytest.raises(WorldError, match="HEAD_MOVED"):
+        git.push_head(str(repo), "fix/a", head2, "0" * 40)
 
 
 def test_a_reused_checkout_is_refused_before_pushing():
@@ -2333,51 +2615,59 @@ def test_a_host_record_deleted_on_origin_leaves_every_machine_s_list(tmp_path):
     one.delete_host_record("old-name")  # Already gone: nothing to do, no error.
 
 
-def test_gh_assign_issue_calls_gh_issue_edit():
-    run = FakeRun({})
-    GhGitHub(run).assign_issue(205)
-    assert run.calls[-1][0] == ["gh", "issue", "edit", "205", "--add-assignee", "@me"]
+def test_gh_assign_issue_calls_gh_issue_edit(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
 
-
-def test_gh_revert_pr_handles_merge_commits_and_idempotency():
-    # Idempotent reuse: an already-open revert PR returns immediately with no git/push calls.
-    reuse_run = FakeRun({"gh pr list": json.dumps([{"number": 601, "isCrossRepository": False}])})
-    assert GhGitHub(reuse_run).revert_pr(512, "Broke sorting", base="main") == 601
-    assert len(reuse_run.calls) == 1
-
-    class RevertRun(FakeRun):
-        def __init__(self, parents_line: str, pr_url: str):
-            super().__init__(
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        owner="Falkicon",
+        fixture={
+            "issues": [
                 {
-                    "gh pr list": "[]",
-                    "gh pr view": json.dumps({"mergeCommit": {"oid": parents_line.split()[0]}}),
-                    "gh pr create": f"{pr_url}\n",
+                    "number": 205,
+                    "title": "Need decision",
+                    "state": "open",
+                    "assignees": ["alice"],
                 }
-            )
-            self.parents_line = parents_line
-
-        def __call__(self, args, stdin=None, check=True):
-            if "rev-list" in args:
-                self.calls.append((list(args), stdin))
-                return self.parents_line + "\n"
-            return super().__call__(args, stdin=stdin, check=check)
-
-    # Single-parent commit uses general body (no Experience review header) and --force push.
-    single_run = RevertRun("abc123 parent1", "https://github.com/o/r/pull/602")
-    assert GhGitHub(single_run).revert_pr(512, "Broke sorting", base="main") == 602
-    cmds = [call[0] for call in single_run.calls]
-    assert any(cmd[-3:] == ["revert", "--no-edit", "abc123"] for cmd in cmds)
-    assert any(
-        cmd[-4:] == ["push", "--force", "origin", "HEAD:refs/heads/revert/pr-512"] for cmd in cmds
+            ]
+        },
     )
-    create_stdin = next(
-        call[1] for call in single_run.calls if call[0][:3] == ["gh", "pr", "create"]
+    run = FakeRun({})
+    GhGitHub(run, gateway=gw.client("foreman"), repository="o/r").assign_issue(205)
+    assert run.calls == []
+    assert gw.calls[-1] == (
+        "foreman",
+        "issue-set",
+        {"repo": "o/r", "number": 205, "add_assignees": ["@me"]},
     )
-    assert create_stdin == "Reverts #512.\n\nBroke sorting\n"
+    issue = gw.raw_github.issue("o/r", 205)
+    assert issue is not None and issue["assignees"] == ["alice", "Falkicon"]
 
-    # Two-parent merge commit passes -m 1 to git revert.
-    merge_run = RevertRun("mrg999 parent1 parent2", "https://github.com/o/r/pull/603")
-    assert GhGitHub(merge_run).revert_pr(512, "Broke sorting", base="main") == 603
-    assert any(
-        call[0][-5:] == ["revert", "--no-edit", "-m", "1", "mrg999"] for call in merge_run.calls
+
+def test_gh_revert_pr_handles_merge_commits_and_idempotency(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 512,
+                    "state": "merged",
+                    "branch": "fix/sort",
+                    "head": "a" * 40,
+                    "mergedAt": "2030-01-01T10:00:00Z",
+                    "author": "factory-bot[bot]",
+                }
+            ]
+        },
     )
+    run = FakeRun({})
+    github = GhGitHub(run, gateway=gw.client("lane"), repository="o/r")
+    first = github.revert_pr(512, "Broke sorting", base="main")
+    second = github.revert_pr(512, "Broke sorting", base="main")
+    assert first == second and first != 512
+    assert run.calls == []
+    assert [cmd for _, cmd, _ in gw.calls] == ["pr-revert", "pr-revert"]

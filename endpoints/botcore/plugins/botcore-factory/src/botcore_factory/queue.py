@@ -28,7 +28,7 @@ from botcore_factory.claims import format_time
 from botcore_factory.events import answer, emit
 from botcore_factory.lane_base import MERGE_QUEUED, open_index
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
-from botcore_factory.world import LANE_HOST_VARIABLE, Issue, WorldError
+from botcore_factory.world import LANE_HOST_VARIABLE, GatewayUnavailable, Issue, WorldError
 
 FIRST_LINES = 20
 REVIEW_TIMEOUT = 120  # Seconds; the verifier only reads a record.
@@ -448,6 +448,8 @@ def enqueue(
             )
         try:
             factory.world.git.push_queue_ref(worktree, branch, head)
+        except GatewayUnavailable:
+            raise
         except WorldError as exc:
             raise Refusal(
                 "WRITE_FAILED",

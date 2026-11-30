@@ -150,12 +150,6 @@
 				"issue": "https://github.com/lushly-dev/afd/issues/1550"
 			},
 			{
-				"path": "endpoints/botcore/plugins/botcore-factory/src/botcore_factory/real_world.py",
-				"until": "G1",
-				"reason": "The factory's GitHub port writes through gh until G1 routes it through the gateway.",
-				"issue": "https://github.com/lushly-dev/afd/issues/1550"
-			},
-			{
 				"path": ".claude/skills/triage-issues/SKILL.md",
 				"until": "G1",
 				"reason": "Labels and comments on issues with gh until G1's issue-label and issue-comment.",

@@ -44,6 +44,58 @@ def _is_token_safe(value: str) -> bool:
     return bool(value) and all(33 <= ord(ch) < 127 for ch in value)
 
 
+def load_token(
+    token: str | None = None, token_file: str | None = None
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Load and validate a bearer token from an inline value or regular file (with ``~`` expansion).
+
+    Returns ``(token, error_code, detail, expanded_path)``. Rejects non-regular files (such as
+    FIFOs or directories) before reading so startup never blocks, and catches ``RuntimeError`` when
+    expanding ``~unknownuser``.
+    """
+    import os
+    import stat
+    from pathlib import Path
+
+    resolved = (token or "").strip()
+    if resolved:
+        if not _is_token_safe(resolved):
+            return None, "INVALID_CONFIG", "contains whitespace or non-ASCII characters", None
+        return resolved, None, None, None
+    path_str = (token_file or "").strip()
+    if not path_str:
+        return None, "MISSING_CONFIG", "missing", None
+    try:
+        expanded = Path(path_str).expanduser()
+    except (RuntimeError, OSError) as exc:
+        return None, "TOKEN_UNREADABLE", f"unreadable ({type(exc).__name__})", None
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(expanded, flags)
+    except OSError as exc:
+        return None, "TOKEN_UNREADABLE", f"unreadable ({type(exc).__name__})", None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "TOKEN_UNREADABLE", "not a regular file", None
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        resolved = b"".join(chunks).decode("utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, "TOKEN_UNREADABLE", f"unreadable ({type(exc).__name__})", None
+    finally:
+        os.close(fd)
+    if not resolved:
+        return None, "TOKEN_UNREADABLE", "is empty", None
+    if not _is_token_safe(resolved):
+        return None, "INVALID_CONFIG", "contains whitespace or non-ASCII characters", None
+    return resolved, None, None, str(expanded)
+
+
 def _error(code: str, message: str, suggestion: str, **details: Any) -> dict[str, Any]:
     body: dict[str, Any] = {"code": code, "message": message, "suggestion": suggestion}
     if details:
@@ -193,7 +245,7 @@ class HostClient:
             return self._unavailable("an answer that is not JSON", reached=True)
 
 
-def _resolve_remote_client(
+def resolve_remote_client(
     name: str,
     env_prefix: str,
     unavailable_code: str,
@@ -204,36 +256,34 @@ def _resolve_remote_client(
 ) -> HostClient | dict[str, Any]:
     """Resolve URL, route and token from CLI options or environment variables."""
     import os
-    from pathlib import Path
 
     doc_hint = f" See {setup_doc}." if setup_doc else ""
     resolved_url = (url or os.environ.get(f"{env_prefix}_URL") or "").strip()
     resolved_route = (route or os.environ.get(f"{env_prefix}_ROUTE") or "").strip().strip("/")
-    resolved_token = (token or os.environ.get(f"{env_prefix}_TOKEN") or "").strip()
+    inline_token = (token or os.environ.get(f"{env_prefix}_TOKEN") or "").strip()
     token_file = (os.environ.get(f"{env_prefix}_TOKEN_FILE") or "").strip()
-    if not resolved_token and token_file:
-        try:
-            resolved_token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError) as exc:
-            return _error(
-                "TOKEN_UNREADABLE",
-                f"Could not read {env_prefix}_TOKEN_FILE ({type(exc).__name__})",
-                f"Check the path and permissions of {env_prefix}_TOKEN_FILE, or set "
-                f"{env_prefix}_TOKEN.{doc_hint}",
-            )
-        if not resolved_token:
+    loaded_token, token_err_code, token_err_detail, _ = load_token(inline_token, token_file)
+    if token_err_code == "TOKEN_UNREADABLE":
+        if token_err_detail == "is empty":
             return _error(
                 "TOKEN_UNREADABLE",
                 f"{env_prefix}_TOKEN_FILE is empty",
                 f"Write the route's token to {env_prefix}_TOKEN_FILE, or set "
                 f"{env_prefix}_TOKEN.{doc_hint}",
             )
+        return _error(
+            "TOKEN_UNREADABLE",
+            f"Could not read {env_prefix}_TOKEN_FILE ({token_err_detail})",
+            f"Check the path and permissions of {env_prefix}_TOKEN_FILE, or set "
+            f"{env_prefix}_TOKEN.{doc_hint}",
+        )
+    resolved_token = loaded_token or (inline_token if token_err_code == "INVALID_CONFIG" else "")
     missing = [
         label
         for label, value in (
             ("URL", resolved_url),
             ("ROUTE", resolved_route),
-            ("TOKEN", resolved_token),
+            ("TOKEN", resolved_token if token_err_code != "INVALID_CONFIG" else "invalid"),
         )
         if not value
     ]
@@ -256,7 +306,7 @@ def _resolve_remote_client(
             f"Set {names} in your environment or pass the matching option.{doc_hint}",
             missing=missing_vars,
         )
-    if not _is_token_safe(resolved_token):
+    if token_err_code == "INVALID_CONFIG" or not loaded_token:
         return _error(
             "INVALID_CONFIG",
             f"{env_prefix}_TOKEN contains whitespace or non-ASCII characters",
@@ -267,7 +317,7 @@ def _resolve_remote_client(
         return HostClient(
             resolved_url,
             resolved_route,
-            resolved_token,
+            loaded_token,
             unavailable_code=unavailable_code,
         )
     except ValueError:
@@ -278,6 +328,9 @@ def _resolve_remote_client(
             f"credentials, query, or fragment, and {env_prefix}_ROUTE to a single route name."
             f"{doc_hint}",
         )
+
+
+_resolve_remote_client = resolve_remote_client
 
 
 def create_remote_cli(

@@ -805,7 +805,10 @@ def test_a_pull_request_says_whether_its_base_has_a_merge_queue(github):
         "position": 2,
     }
     query = json.loads(mock.requests[-1].content)["query"]
-    assert "isMergeQueueEnabled isInMergeQueue mergeQueueEntry { state position }" in query
+    assert (
+        "isMergeQueueEnabled isInMergeQueue mergeQueueEntry { state position headCommit { oid } }"
+        in query
+    )
     assert "REMOVED_FROM_MERGE_QUEUE_EVENT" in query
     gone = {"nodes": [{"createdAt": "2030-02-03T10:01:00Z", "reason": "failed_checks"}]}
     mock.graphql.append(
@@ -1176,3 +1179,392 @@ def test_read_only_token_rotation_updates_age_live_without_restart(tmp_path, key
     after_fake_age = fake.ages()["readOnlyToken"]
     assert after_app_age is not None and after_app_age < 60
     assert after_fake_age is not None and after_fake_age < 60
+
+
+def test_set_assignees_and_queued_check_run_sorting(tmp_path, key_pair):
+    """set_assignees sends PATCH /repos/.../issues/N; check_runs sorts a queued run with
+    started_at=None after an older completed/cancelled run (#3292)."""
+    sent: list[tuple[str, str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        if request.method == "PATCH" and request.url.path == f"/repos/{REPO}/issues/42":
+            sent.append((request.method, request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={"number": 42})
+        if request.url.path == f"/repos/{REPO}/commits/{'a' * 40}/check-runs":
+            return httpx.Response(
+                200,
+                json={
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "completed_at": "2030-01-01T09:00:10Z",
+                            "app": {"slug": "github-actions"},
+                        },
+                        {
+                            "id": 11,
+                            "name": "ci-ok",
+                            "status": "queued",
+                            "conclusion": None,
+                            "started_at": None,
+                            "completed_at": None,
+                            "app": {"slug": "github-actions"},
+                        },
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    app.set_assignees(REPO, 42, ["Falkicon"])
+    assert sent == [("PATCH", f"/repos/{REPO}/issues/42", {"assignees": ["Falkicon"]})]
+
+    runs = app.check_runs(REPO, "a" * 40)
+    assert [r["id"] for r in runs] == [10, 11]
+    assert runs[-1]["status"] == "queued"
+
+
+def test_create_pull_forwards_custom_base_branch(tmp_path, key_pair):
+    posted: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        if request.method == "POST" and request.url.path == f"/repos/{REPO}/pulls":
+            posted.append(json.loads(request.content))
+            return httpx.Response(201, json={"number": 99})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    assert app.create_pull(REPO, "fix/a", "Fix a", "Body", base="develop") == 99
+    assert posted == [{"head": "fix/a", "base": "develop", "title": "Fix a", "body": "Body"}]
+
+
+def test_commit_statuses_surfaces_permission_denial_distinctly(tmp_path, key_pair):
+    """Astra Pass 3 B11: a 403 on GET /commits/<sha>/status raises GitHubRefused naming
+    'Commit statuses: read' (never silently returning empty/missing), and the operations guide
+    documents the permission."""
+    from botcore_factory.gateway.github import GitHubRefused
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        if request.url.path == f"/repos/{REPO}/commits/{'a' * 40}/status":
+            return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    with pytest.raises(GitHubRefused, match="Commit statuses: read"):
+        app.commit_statuses(REPO, "a" * 40)
+
+    ops_doc = (
+        Path(__file__).resolve().parents[5] / "docs" / "operations" / "factory-gateway.md"
+    ).read_text(encoding="utf-8")
+    assert "commit statuses" in ops_doc.lower()
+
+
+def test_commit_statuses_follows_pagination_in_app_and_gh_fallback(tmp_path, key_pair):
+    """Astra Pass 3 B12: both GitHubApp.commit_statuses and GhGitHub._commit_status_only follow
+    pagination so a passing required context beyond page 1 is found."""
+    from botcore_factory.real_world import GhGitHub
+
+    sha = "b" * 40
+    next_url = f"https://api.github.com/repos/{REPO}/commits/{sha}/status?page=2&per_page=100"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        if request.url.path == f"/repos/{REPO}/commits/{sha}/status":
+            if request.url.params.get("page") == "2":
+                return httpx.Response(
+                    200, json={"statuses": [{"context": "ci-ok", "state": "success"}]}
+                )
+            return httpx.Response(
+                200,
+                json={"statuses": [{"context": "other", "state": "success"}]},
+                headers={"Link": f'<{next_url}>; rel="next"'},
+            )
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler),
+    )
+    statuses = app.commit_statuses(REPO, sha)
+    assert statuses == [
+        {"context": "other", "state": "success"},
+        {"context": "ci-ok", "state": "success"},
+    ]
+
+    # Lane gh fallback passes --paginate --slurp and scans every page.
+    seen_args: list[list[str]] = []
+
+    def fake_run(args: list[str], stdin: str | None = None, check: bool = True) -> str:
+        seen_args.append(list(args))
+        return json.dumps(
+            [
+                {"statuses": [{"context": "other", "state": "success"}]},
+                {"statuses": [{"context": "ci-ok", "state": "success"}]},
+            ]
+        )
+
+    gh = GhGitHub(fake_run, repository=REPO)
+    assert gh._commit_status_only(sha, "ci-ok") == "success"
+    assert "--paginate" in seen_args[0] and "--slurp" in seen_args[0]
+
+
+def test_update_ref_classifies_token_and_dns_failures_as_unsent(tmp_path, key_pair, monkeypatch):
+    """Astra Pass 7 B1: installation-token 503 and DNS resolution errors in GitHubApp.update_ref
+    raise GitHubUnavailable(sent=False) so pending ownership records are restored."""
+    from botcore_factory.gateway import uploads
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    def handler_503(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(503, json={"message": "Service Unavailable"})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    mirror_503 = uploads.mirror_path(tmp_path / "t503", REPO)
+    mirror_503.mkdir(parents=True, exist_ok=True)
+    (mirror_503 / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    app_503 = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "t503",
+        transport=httpx.MockTransport(handler_503),
+    )
+    git_called = False
+
+    def spy_git(*args, **kwargs):
+        nonlocal git_called
+        git_called = True
+        return ""
+
+    monkeypatch.setattr(uploads, "git", spy_git)
+    with pytest.raises(GitHubUnavailable) as exc_503:
+        app_503.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+    assert exc_503.value.sent is False and not git_called
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    mirror_dns = uploads.mirror_path(tmp_path / "tdns", REPO)
+    mirror_dns.mkdir(parents=True, exist_ok=True)
+    (mirror_dns / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    app_dns = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "tdns",
+        transport=httpx.MockTransport(handler_ok),
+    )
+
+    def fail_dns(*args, **kwargs):
+        raise uploads.GitError(
+            "git push failed",
+            "fatal: unable to access 'https://github.com/o/r.git/': "
+            "Could not resolve host: github.com",
+        )
+
+    monkeypatch.setattr(uploads, "git", fail_dns)
+    with pytest.raises(GitHubUnavailable) as exc_dns:
+        app_dns.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+    assert exc_dns.value.sent is False
+
+
+def test_update_ref_classifies_send_pack_disconnect_as_ambiguous_unavailable(
+    tmp_path, key_pair, monkeypatch
+):
+    """Astra Pass 7 B2: a send-pack disconnect while reading the remote response raises
+    GitHubUnavailable(sent=True) so pending ownership stays intact for lost-ack reconciliation,
+    while confirmed remote rejections still raise GitHubRefused."""
+    from botcore_factory.gateway import uploads
+    from botcore_factory.gateway.github import GitHubRefused, GitHubUnavailable
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    mirror = uploads.mirror_path(tmp_path, REPO)
+    mirror.mkdir(parents=True, exist_ok=True)
+    (mirror / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler_ok),
+    )
+
+    def fail_disconnect(*args, **kwargs):
+        raise uploads.GitError(
+            "git push failed",
+            "send-pack: unexpected disconnect while reading sideband packet\n"
+            "fatal: the remote end hung up unexpectedly",
+        )
+
+    monkeypatch.setattr(uploads, "git", fail_disconnect)
+    with pytest.raises(GitHubUnavailable) as exc_disc:
+        app.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+    assert exc_disc.value.sent is True
+
+    def fail_rejected(*args, **kwargs):
+        raise uploads.GitError(
+            "git push failed",
+            "! [remote rejected] fix/a -> fix/a (protected branch hook declined)",
+        )
+
+    monkeypatch.setattr(uploads, "git", fail_rejected)
+    with pytest.raises(GitHubRefused):
+        app.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+
+
+def test_update_ref_classifies_missing_mirror_as_unsent(tmp_path, key_pair):
+    """Astra Pass 8 B1: when the local mirror is missing, update_ref fails before contacting any
+    remote and raises GitHubUnavailable(sent=False) so pending ownership is restored."""
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path / "empty-mirror-dir",
+        transport=httpx.MockTransport(handler_ok),
+    )
+    with pytest.raises(GitHubUnavailable) as exc_info:
+        app.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+    assert exc_info.value.sent is False
+
+
+def test_update_ref_disconnect_after_pr_hint_with_protected_branch_name_stays_ambiguous(
+    tmp_path, key_pair, monkeypatch
+):
+    """Astra Pass 8 B2: a disconnect preceded by GitHub's pull-request hint for a branch named
+    'fix/protected-mode' stays GitHubUnavailable(sent=True) instead of GitHubRefused."""
+    from botcore_factory.gateway import uploads
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/app/installations/7/access_tokens":
+            return httpx.Response(201, json={"token": "tok", "expires_at": "2030-01-01T13:00:00Z"})
+        raise AssertionError(f"Unexpected request {request.method} {request.url}")
+
+    mirror = uploads.mirror_path(tmp_path, REPO)
+    mirror.mkdir(parents=True, exist_ok=True)
+    (mirror / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler_ok),
+    )
+
+    def fail_with_hint(*args, **kwargs):
+        raise uploads.GitError(
+            "git push failed",
+            "remote: Create a pull request for 'fix/protected-mode' on GitHub by visiting:\n"
+            "remote:   https://github.com/o/r/pull/new/fix/protected-mode\n"
+            "send-pack: unexpected disconnect while reading sideband packet",
+        )
+
+    monkeypatch.setattr(uploads, "git", fail_with_hint)
+    with pytest.raises(GitHubUnavailable) as exc_info:
+        app.update_ref(REPO, "refs/heads/fix/protected-mode", "a" * 40, None)
+    assert exc_info.value.sent is True
+
+
+def test_update_ref_classifies_unreadable_mirror_probe_oserror_as_unsent(
+    tmp_path, key_pair, monkeypatch
+):
+    """Astra Pass 9 B1: an OSError (e.g. PermissionError on Python 3.12 when probing HEAD inside
+    an unsearchable mirror directory) raises GitHubUnavailable(sent=False) before Git runs."""
+    import errno
+
+    from botcore_factory.gateway import uploads
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    def handler_unexpected(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Should not contact GitHub before mirror probe: {request.url}")
+
+    mirror = uploads.mirror_path(tmp_path, REPO)
+    mirror.mkdir(parents=True, exist_ok=True)
+    head_file = mirror / "HEAD"
+    head_file.write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    app = GitHubApp(
+        app_id=5,
+        installation_id=7,
+        private_key=key_pair[0],
+        bot=BOT,
+        data_dir=tmp_path,
+        transport=httpx.MockTransport(handler_unexpected),
+    )
+
+    real_is_file = Path.is_file
+
+    def raise_perm_error(self: Path) -> bool:
+        if self == head_file:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", raise_perm_error)
+    with pytest.raises(GitHubUnavailable) as exc_info:
+        app.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+    assert exc_info.value.sent is False
+
+    # Also verify an actual unsearchable mirror directory on POSIX raises unsent unavailable.
+    monkeypatch.undo()
+    if os.name != "nt" and os.geteuid() != 0:
+        os.chmod(mirror, 0o600)
+        try:
+            with pytest.raises(GitHubUnavailable) as exc_chmod:
+                app.update_ref(REPO, "refs/heads/fix/a", "a" * 40, None)
+            assert exc_chmod.value.sent is False
+        finally:
+            os.chmod(mirror, 0o700)
