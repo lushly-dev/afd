@@ -1,0 +1,11 @@
+{
+  "cores": 32,
+  "freeDiskGb": 2579.6,
+  "id": "host-5a3b5793",
+  "measured": false,
+  "memoryGb": 63.6,
+  "missing": [],
+  "name": "host-5a3b5793",
+  "probedAt": "2026-11-30T04:12:10.494573Z",
+  "suggestedSlots": 1
+}
