@@ -1,6 +1,6 @@
 name: Loam desktop
 
-# Loam's desktop lane (phase 6 specification, 10.7, 11.3, P6-D1 to P6-D7): the web shell in Tauri 2's webview,
+# Loam's desktop lane (phase 6 specification, 10.7, 11.3, P6-D1 to P6-D8): the web shell in Tauri 2's webview,
 # its Rust host, the WebDriver suite under `tauri-driver` on Linux (PRs, daily, manual) and Windows (daily, manual),
 # WKWebView frame-to-IPC barrier checks on macOS (#1400, #1779), and unsigned installers with SHA-256 sums and
 # P6-D5 HTTPS updater checks on all three operating systems (step 12).
@@ -160,6 +160,10 @@ jobs:
       - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo test --locked
+      # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
+      # Rust store through `store_harness`, which the suite builds; no WebDriver.
+      - name: The store file against the Rust store (P6-D8)
+        run: pnpm -F @lushly-dev/loam-desktop test:store
       - name: Build the app
         run: pnpm -F @lushly-dev/loam-desktop build:app
       # P5-A9 mounts the real engine, a test build with its scripted IMAP and SMTP servers (the mail plugin's
@@ -282,6 +286,10 @@ jobs:
       - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo test --locked
+      # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
+      # Rust store through `store_harness`, which the suite builds; no WebDriver.
+      - name: The store file against the Rust store (P6-D8)
+        run: pnpm -F @lushly-dev/loam-desktop test:store
       - name: Build the app
         run: pnpm -F @lushly-dev/loam-desktop build:app
       # WebView2 Runtime 150+ ignores `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (which `msedgedriver`
@@ -505,6 +513,10 @@ jobs:
       - name: Rust tests, with P6-D4's pin on Tauri's ACL exemptions
         working-directory: endpoints/loam/packages/desktop/src-tauri
         run: cargo test --locked
+      # P6-D8's contract, differential and journal cases (phase 6 specification, 10.5): the adapter against the real
+      # Rust store through `store_harness`, which the suite builds; no WebDriver.
+      - name: The store file against the Rust store (P6-D8)
+        run: pnpm -F @lushly-dev/loam-desktop test:store
       - name: Build the app
         run: pnpm -F @lushly-dev/loam-desktop build:app
       - name: WKWebView frame-to-IPC barrier (D153 and P6-D4)

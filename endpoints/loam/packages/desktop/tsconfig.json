@@ -15,7 +15,8 @@
 		"test/**/*",
 		"vitest.desktop.config.ts",
 		"vitest.installers.config.ts",
-		"vitest.macos.config.ts"
+		"vitest.macos.config.ts",
+		"vitest.store.config.ts"
 	],
 	"exclude": ["node_modules", "dist", "src-tauri"]
 }

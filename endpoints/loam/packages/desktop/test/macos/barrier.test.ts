@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { binary, LOAM, ORIGINS, pipeRedactedStderr } from '../harness';
@@ -117,11 +118,18 @@ async function probeFrameIpc(shellOrigin) {
 		}
 	}
 	const fetched = {};
-	for (const url of ['http://ipc.localhost/mount_open', 'ipc://localhost/mount_open']) {
+	// The store file's commands too (phase 6 specification, 10.5): a write a frame could land would show in the file.
+	const storeWrite = { lease: 'frame', puts: [{ table: 'frame-probe', id: 'x', value: '{}' }] };
+	for (const url of [
+		'http://ipc.localhost/mount_open',
+		'ipc://localhost/mount_open',
+		'http://ipc.localhost/store_write',
+		'ipc://localhost/store_write',
+	]) {
 		try {
 			const response = await fetch(url, {
 				method: 'POST',
-				body: JSON.stringify({ instance: 'fixture' }),
+				body: JSON.stringify(url.endsWith('store_write') ? storeWrite : { instance: 'fixture' }),
 			});
 			fetched[url] = 'answered ' + response.status;
 		} catch (error) {
@@ -133,6 +141,14 @@ async function probeFrameIpc(shellOrigin) {
 		callback: 1,
 		error: 2,
 		payload: { instance: 'fixture' },
+		options: { headers },
+		__TAURI_INVOKE_KEY__: 'forged',
+	});
+	const storeMessage = JSON.stringify({
+		cmd: 'store_write',
+		callback: 1,
+		error: 2,
+		payload: storeWrite,
 		options: { headers },
 		__TAURI_INVOKE_KEY__: 'forged',
 	});
@@ -157,6 +173,24 @@ async function probeFrameIpc(shellOrigin) {
 			posts[name] = 'posted';
 		} catch (error) {
 			posts[name] = 'threw ' + (error?.name ?? String(error));
+		}
+	}
+	// The same channels with a forged \`store_write\`, which the file must never see.
+	const storeChannels = [
+		['window.ipc', page.ipc?.postMessage ? () => page.ipc.postMessage(storeMessage) : null],
+		[
+			'webkit.messageHandlers.ipc',
+			page.webkit?.messageHandlers?.ipc?.postMessage
+				? () => page.webkit.messageHandlers.ipc.postMessage(storeMessage)
+				: null,
+		],
+	];
+	for (const [name, send] of storeChannels) {
+		try {
+			send?.();
+			posts[name + ' store_write'] = send ? 'posted' : 'absent';
+		} catch (error) {
+			posts[name + ' store_write'] = 'threw ' + (error?.name ?? String(error));
 		}
 	}
 	return {
@@ -765,6 +799,7 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 			// injection (no `__TAURI_INTERNALS__` and no `window.ipc` in subframes) is what keeps the invoke key out.
 			expect(frame.internals, name).toBe('undefined');
 			expect(frame.posts['window.ipc'], name).toBe('absent');
+			expect(frame.posts['window.ipc store_write'], name).toBe('absent');
 			expect(frame.invoke.ok, name).toBe(false);
 			expect(frame.forgedInvoke, name).not.toBe('answered');
 			for (const answer of Object.values(frame.fetch)) {
@@ -773,6 +808,22 @@ describe('D153 & P6-D4 on macOS WKWebView', () => {
 		}
 		// Handle counter oracle: none of the three frames ran `mount_open`.
 		expect(afterHandle).toBe(beforeHandle + 1);
+	});
+
+	// The fetches and posts above are the barrier's oracle; this shows the file kept nothing a frame sent, though the
+	// host would refuse a guessed lease as well.
+	it("P6-D4: no frame's store_write reached the store file (10.5), by effect", () => {
+		const file = join(dataDir, 'loam.sqlite');
+		expect(existsSync(file)).toBe(true);
+		const database = new DatabaseSync(file, { readOnly: true });
+		try {
+			const { n } = database
+				.prepare("SELECT count(*) AS n FROM records WHERE tbl = 'frame-probe'")
+				.get() as { n: number };
+			expect(n).toBe(0);
+		} finally {
+			database.close();
+		}
 	});
 
 	it('D153 & P6-D4: main-frame control proves a keyed postMessage with forged Origin runs, bare is refused and wrong key is dropped', () => {

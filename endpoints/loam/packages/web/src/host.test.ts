@@ -102,6 +102,32 @@ describe('the browser host kernel', () => {
 		}
 	});
 
+	it('asks for no persistent storage in a provider deployment, which has no local workspace export', async () => {
+		const { MockAuthAdapter } = await import('@lushly-dev/afd-auth');
+		let asked = 0;
+		const host = await createHostKernel({
+			environment,
+			indexedDB: new IDBFactory(),
+			locks: fakeLocks(),
+			auth: new MockAuthAdapter(),
+			localWorkspace: {
+				storage: {
+					persist: async () => {
+						asked++;
+						return true;
+					},
+				},
+			},
+		});
+		if (host.kind !== 'ready') throw new Error('expected a kernel');
+		try {
+			expect(asked).toBe(0);
+		} finally {
+			await host.kernel.dispose();
+			await host.journal.close();
+		}
+	});
+
 	it('persists layout through IndexedDB and journals every call', async () => {
 		const indexedDB = new IDBFactory();
 		const locks = fakeLocks();

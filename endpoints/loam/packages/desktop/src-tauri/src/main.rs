@@ -5,8 +5,8 @@ fn main() {
     // Subcommands dispatched BEFORE Tauri or the single-instance plugin starts:
     // - `loam-desktop engine-run ...` (phase 5 amendment, 6.2/6.3): runs windowless WITHOUT
     //   `attach_console()` so Windows logon launches produce zero console flash.
-    // - `loam-desktop mcp` (phase 6, 10.8) and `loam-desktop plugin` (phase 5 amendment, 10):
-    //   attach to their parent console on Windows.
+    // - `loam-desktop mcp` (phase 6, 10.8), `loam-desktop plugin` (phase 5 amendment, 10) and
+    //   `loam-desktop store` (phase 6, 10.5): attach to their parent console on Windows.
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("engine-run") => {
@@ -19,6 +19,10 @@ fn main() {
         Some("plugin") => {
             attach_console();
             std::process::exit(loam_desktop::plugins_cli::run(&args[1..]));
+        }
+        Some("store") => {
+            attach_console();
+            std::process::exit(loam_desktop::store_backup::run(&args[1..]));
         }
         _ => {}
     }

@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { appPack } from '@lushly-dev/loam-cli';
 import { writeDeployment } from '@lushly-dev/loam-cli/deployment';
@@ -336,6 +337,7 @@ export async function openDesktop(options: OpenOptions = {}): Promise<Desktop> {
 	});
 
 	const { browser, stderr, data, began, getAppPid, close } = started;
+	dataOf.set(browser, data);
 	const ready = async () => {
 		await browser.waitUntil(
 			async () =>
@@ -489,8 +491,48 @@ export function pageText(browser: Browser): Promise<string> {
 	});
 }
 
-/** Every record of every IndexedDB database, and `localStorage`, as JSON. */
-export function storedText(browser: Browser, options: CallOptions = {}): Promise<string> {
+/** Each session's data directory, so `storedText` reads the store file beside the webview's own storage. */
+const dataOf = new WeakMap<Browser, string>();
+
+/**
+ * The store file's records and journal (phase 6 specification, 10.5), read as a tool outside the app reads them, in
+ * `storedText`'s shape: what the kernel stores on the desktop from step 11d lives there, not in IndexedDB.
+ */
+function storeFileRows(data: string | undefined): unknown[] {
+	const path = data && join(data, 'loam.sqlite');
+	if (!path || !existsSync(path)) return [];
+	const database = new DatabaseSync(path, { readOnly: true });
+	try {
+		const read = (sql: string) =>
+			(database.prepare(sql).all() as Array<{ value: string }>).map(({ value }) =>
+				JSON.parse(value)
+			);
+		return [
+			{
+				name: 'loam.sqlite',
+				store: 'records',
+				rows: read('SELECT value FROM records ORDER BY tbl, id'),
+			},
+			{
+				name: 'loam.sqlite',
+				store: 'journal',
+				rows: read('SELECT entry AS value FROM journal ORDER BY seq'),
+			},
+		];
+	} finally {
+		database.close();
+	}
+}
+
+/** Every record of every IndexedDB database, `localStorage`, and the store file's records and journal, as JSON. */
+export async function storedText(browser: Browser, options: CallOptions = {}): Promise<string> {
+	const text = await webviewStoredText(browser, options);
+	const file = storeFileRows(dataOf.get(browser));
+	return file.length === 0 ? text : JSON.stringify([...(JSON.parse(text) as unknown[]), ...file]);
+}
+
+/** What the webview itself stores: every IndexedDB database's object stores, and `localStorage`. */
+function webviewStoredText(browser: Browser, options: CallOptions = {}): Promise<string> {
 	return pollPageJob(
 		browser,
 		() =>

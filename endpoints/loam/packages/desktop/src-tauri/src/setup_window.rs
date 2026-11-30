@@ -350,6 +350,11 @@ pub fn open_or_focus_host_setup<R: Runtime>(
     app: &AppHandle<R>,
     section: SetupSection,
 ) -> tauri::Result<()> {
+    // A process that lost `store.lock` opens no `host-setup` window: it would write the running process's state (10.5).
+    if crate::store_ipc::store_locked(app) {
+        eprintln!("loam-desktop: store.lock is held by another process; host-setup stays closed");
+        return Ok(());
+    }
     let setup_state = app.state::<Arc<SetupState>>();
     if let Some(window) = app.get_webview_window(HOST_SETUP) {
         let _ = window.unminimize();

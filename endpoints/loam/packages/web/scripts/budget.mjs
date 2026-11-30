@@ -34,8 +34,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
  * recorded in `ceiling-amendments.mjs` (D161), which `ceiling-raises.mjs` checks.
  */
 export const CEILINGS = Object.freeze({
-	jsMinified: 364_000, // D115: shell keys (348,039, 5ade6c0f4); #2645 (348,354, 871c1a98a); step 10's 9.1; its 9.2, 348,711; #2846's journal seams, 349,276 (55548acc8); #2675's idempotency keys, 352,572 (7f994c7e4); #2786's sign-on URL cut, 353,363; #2890's per-dispatch journal sources, 355,499 with #2786 merged (5d9fcf79f); #2883's switcher press, 353,241 before #2786, and 356,008 beside #2890; #3093's engine off-tape step for `secret` commands, 356,948 with `main` at `a19b708e1` merged (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 357,747 (ef6d0b0b7); phase 5 step 11a rebased onto #3174 (`5eb5a944a`), 358,219. #3215's create-only batch `POST` in local-db's memory and IndexedDB adapters, 358,634 (`290311c32`); phase 5 step 12 `readBoot` `hasPacks` flag, `UNJOURNALED_COMMANDS` `pack-list`/`pack-get`, and stage-B pack trigger (measured 359,145); phase 5 step 14 `run-settle`/`run-list`/`run-get` combined (measured 359,156); #3109 `palette-loader` retry clearing and `shell.ts` idle/unload guards (359,500 → 360,200, measured 359,699). #660's blind-write IndexedDB batch and view-state's batched flush (360,200 → 361,300, measured 360,821). #3129's `high-contrast-dark` blocks in `loam-theme.css`, which first paint carries as text, 359,427 to 361,982 against `main` at `accbe180a`; with `main` at `41b3298c0` (#660 in), 361,300 → 364,000, measured 363,435.
-	jsGzip: 108_900, // D115: local workspace export and shell key commands (103,742 on 5ade6c0f4); #2846's journal seams, 104,017 to 104,223 (55548acc8); #2675's idempotency keys, 105,362 (7f994c7e4); #2890's per-dispatch journal sources, 106,217 (a6c86277e); #2883, #2727 and #2843, 105,757 beside #2786; #3093's engine off-tape step, 106,876 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 107,125 (ef6d0b0b7); phase 5 step 12 + step 14 combined `UNJOURNALED_COMMANDS` & `BOOT_ONLY` `run-settle` (measured 107,609). #660's blind-write IndexedDB batch and view-state's batched flush (107,800 → 108,500, measured 108,134). #3129's `high-contrast-dark` blocks, 107,690 to 108,070 against `main` at `accbe180a`; with `main` at `41b3298c0` (#660 in), 108,500 → 108,900, measured 108,526.
+	jsMinified: 364_600, // D115: shell keys (348,039, 5ade6c0f4); #2645 (348,354, 871c1a98a); step 10's 9.1; its 9.2, 348,711; #2846's journal seams, 349,276 (55548acc8); #2675's idempotency keys, 352,572 (7f994c7e4); #2786's sign-on URL cut, 353,363; #2890's per-dispatch journal sources, 355,499 with #2786 merged (5d9fcf79f); #2883's switcher press, 353,241 before #2786, and 356,008 beside #2890; #3093's engine off-tape step for `secret` commands, 356,948 with `main` at `a19b708e1` merged (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 357,747 (ef6d0b0b7); phase 5 step 11a rebased onto #3174 (`5eb5a944a`), 358,219. #3215's create-only batch `POST` in local-db's memory and IndexedDB adapters, 358,634 (`290311c32`); phase 5 step 12 `readBoot` `hasPacks` flag, `UNJOURNALED_COMMANDS` `pack-list`/`pack-get`, and stage-B pack trigger (measured 359,145); phase 5 step 14 `run-settle`/`run-list`/`run-get` combined (measured 359,156); #3109 `palette-loader` retry clearing and `shell.ts` idle/unload guards (359,500 → 360,200, measured 359,699). #660's blind-write IndexedDB batch and view-state's batched flush (360,200 → 361,300, measured 360,821). #3129's `high-contrast-dark` blocks in `loam-theme.css`, which first paint carries as text, 359,427 to 361,982 against `main` at `accbe180a`; with `main` at `41b3298c0` (#660 in), 361,300 → 364,000, measured 363,435. Phase 6 step 11d's hook for the desktop's store file (10.5): `desktop-store`'s dynamic import, `ready` shared with it, the store's notice and the bindings first paint exports to it (measured 364,167 with `main` at `16ce99a33` merged, over its 364,000).
+	jsGzip: 108_900, // D115: local workspace export and shell key commands (103,742 on 5ade6c0f4); #2846's journal seams, 104,017 to 104,223 (55548acc8); #2675's idempotency keys, 105,362 (7f994c7e4); #2890's per-dispatch journal sources, 106,217 (a6c86277e); #2883, #2727 and #2843, 105,757 beside #2786; #3093's engine off-tape step, 106,876 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 107,125 (ef6d0b0b7); phase 5 step 12 + step 14 combined `UNJOURNALED_COMMANDS` & `BOOT_ONLY` `run-settle` (measured 107,609). #660's blind-write IndexedDB batch and view-state's batched flush (107,800 → 108,500, measured 108,134). #3129's `high-contrast-dark` blocks, 107,690 to 108,070 against `main` at `accbe180a`; with `main` at `41b3298c0` (#660 in), 108,500 → 108,900, measured 108,526. Phase 6 step 11d's hook for the desktop's store file (10.5), 108,752 with `main` at `16ce99a33` merged.
 	cssMinified: 15_000, // D115: #3129's `high-contrast-dark` blocks in `loam-theme.css`, 11,780 to 14,238 against `main` at `accbe180a`.
 	fontsBytes: 116_000,
 	kernelMinified: 175_500, // D115: #2675's idempotency keys through the direct registry (164,943, 7f994c7e4); #2786's sign-on URL cut, 165,516; #2890's per-dispatch journal sources (168,380 with #2786 merged, 5d9fcf79f; #2727's nested reads and recorded commands, 165,353 before #2786); #2784's command name in the shell's list, 168,789 to 168,810 (`main` at `f166dd38f`); #2781's `agent-member-withdraw`, 168,858 merged with acd726d0c; #3093's engine off-tape step through the direct registry, 170,039 (c232c84d6); #2612's structured engine error recoveries and #1927's contract helpers, 171,071 (ef6d0b0b7); #3140's canonical JSON in the journal's context digest and #3054's whole-millisecond approval times, 171,585 (7f7224619); phase 5 step 11b `copilot-delegate` shell command, delegated agent actor & live revocation hook; #3360's field-by-field actor copy in `withContextDefaults` (a getter-backed `id` kept), 172,320 (6637fa0a5); phase 5 step 16 input-dependent `trust-records.ts` predicates, expanded `SERVER_COMMANDS`/`ROUTED_WRITES`, and server-gated `registries.mcp`. Phase 5 step 17c1's server copilot principal, taint and A6 refusal (measured 175,380 with `main` at `4218c6dfc`, 2026-11-30).
@@ -60,6 +60,7 @@ export const CEILINGS = Object.freeze({
 	viewMinified: 30_100,
 	consoleMinified: 130_000, // D115: phase 5 step 13a console complete — depth-3 nested objects, array add/remove/reorder + keyboard focus/defaults, `oneOf`/`anyOf`, JSON fallback with best-effort preservation, history & activity, capabilities/specialists/`ui://` views, and persistent confirmation/status live regions (measured 127,782).
 	inboundMinified: 44_300, // D115: #2675's idempotency keys in the router and engine (43,977, 7f994c7e4).
+	desktopStoreMinified: 10_000, // D115: phase 6 step 11d's new row (10.5), measured 8,962; 9,325 with `main` at `16ce99a33` merged.
 	mountMinified: 238_268,
 	switcherMinified: 12_100,
 	switcherColdMinified: 45_163,
@@ -290,6 +291,12 @@ async function measurePage() {
 	// charged after `apps`, with the direct registry's tool surface it adds.
 	const inbound = closure(/^assets\/inbound-/, afterApps);
 	if (inbound.size === 0) throw new Error('budget: the build has no `inbound` chunk to measure');
+	// The desktop's store file (phase 6 specification, 10.5): `DesktopStoreAdapter`, `DesktopJournalSink` and the boot's
+	// choice, on the desktop alone and on its first render's path: `createHostKernel` awaits it before the kernel exists,
+	// so it is charged after `initial`.
+	const desktopStore = closure(/^assets\/desktop-store-/, initial);
+	if (desktopStore.size === 0)
+		throw new Error('budget: the build has no `desktop-store` chunk to measure');
 	// The project switcher's list, loaded on its first press (phase 2 specification, 7.2): in "the rest" of
 	// 2.4's load order, so charged after the surfaces.
 	const switcher = closure(/^assets\/switcher-/, afterSurfaces);
@@ -402,6 +409,7 @@ async function measurePage() {
 		consoleMinified: sizeOf(consoleFiles),
 		mountMinified: sizeOf(mount),
 		inboundMinified: sizeOf(inbound),
+		desktopStoreMinified: sizeOf(desktopStore),
 		switcherMinified: sizeOf(switcher),
 		switcherColdMinified: sizeOf(switcherCold),
 		tooltipMinified: sizeOf(tooltip),
@@ -508,6 +516,7 @@ const ROWS = [
 	['consoleMinified', 'The `console` chunk and its imports, minified'],
 	['mountMinified', 'The `mount` chunk and its imports, minified: the MCP client'],
 	['inboundMinified', "The desktop's `inbound` chunk and its imports, minified"],
+	['desktopStoreMinified', "The desktop's `desktop-store` chunk and its imports, minified"],
 	['switcherMinified', "The chrome's `switcher` chunk and its imports, minified"],
 	['switcherColdMinified', 'The `switcher` chunk on an empty shell, with the listbox, minified'],
 	['tooltipMinified', "The chrome's `tooltip` chunk and its imports, minified"],

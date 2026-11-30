@@ -4,11 +4,13 @@
 //! registered, so Tauri's ACL decides as it does in the app: it lets the sandbox's origin through, as a local
 //! one, and only the check refuses it. Phase 5's step 2 adds `model_send` and `model_cancel` (its 4.2 and
 //! P5-A3: "from the sandbox proxy and a view it is refused"), and step 11b `inbound_reply` (10.8 and P6-D6: "from the
-//! proxy frame or a view is refused").
+//! proxy frame or a view is refused"). Step 11d adds the store file's four commands (10.5): refused from each frame,
+//! by effect, since a count read from the shell before and after shows nothing written.
 use loam_desktop::models::{Models, PROVIDER_UNKNOWN};
 use loam_desktop::mounts::{INSTANCE_UNKNOWN, Mounts};
 use loam_desktop::setup_window::{SetupState, host_setup_origin};
 use loam_desktop::site::{self, sandbox_origin, shell_origin};
+use loam_desktop::store;
 use loam_desktop::{DataDirectory, InboundState, MAIN, ORIGIN_REFUSED, SiteState, handler};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -36,6 +38,7 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
         .manage(Arc::new(Mounts::new(Ok(Vec::new()))))
         .manage(Arc::new(Models::new(Ok(Vec::new()))))
         .manage(InboundState::default())
+        .manage(Arc::new(store::start(data.path(), false, false)))
         .manage(DataDirectory(data.path().to_path_buf()))
         .manage(Arc::new(SetupState::new(bundled_factory, None)))
         .build(tauri::generate_context!("tauri.conf.json", test = true))
@@ -77,7 +80,65 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
         ),
         ("inbound_reply", json!({ "ready": true })),
         ("setup_open", json!({ "section": "models" })),
+        ("store_open", json!({})),
+        ("store_read", json!({ "lease": "x", "op": { "count": {} } })),
+        (
+            "store_write",
+            json!({ "lease": "x", "puts": [{ "table": "t", "id": "x", "value": "{}" }] }),
+        ),
+        (
+            "store_move",
+            json!({ "lease": "x", "step": { "begin": {} } }),
+        ),
     ];
+
+    // The shell opens the store, makes the new profile's file `ready` and reads its count: the baseline every refused
+    // frame's write is measured against.
+    let opened = call(
+        "store_open",
+        shell_origin(),
+        Some(shell_origin()),
+        json!({}),
+    )
+    .unwrap()
+    .deserialize::<Value>()
+    .unwrap();
+    let lease = opened["lease"].as_str().expect("a lease").to_string();
+    assert_eq!(opened["state"], "empty");
+    call(
+        "store_move",
+        shell_origin(),
+        Some(shell_origin()),
+        json!({ "lease": lease, "step": { "commit": { "counts": { "records": {}, "journal": 0 } } } }),
+    )
+    .unwrap();
+    let count = || {
+        call(
+            "store_read",
+            shell_origin(),
+            Some(shell_origin()),
+            json!({ "lease": lease, "op": { "count": {} } }),
+        )
+        .unwrap()
+        .deserialize::<Value>()
+        .unwrap()
+    };
+    let before = count();
+    assert_eq!(before, json!({ "records": {}, "journal": 0 }));
+    // A second `store_open` in the page load is refused: no frame ends the kernel's lease.
+    assert_eq!(
+        call(
+            "store_open",
+            shell_origin(),
+            Some(shell_origin()),
+            json!({})
+        )
+        .unwrap_err()["code"],
+        json!(store::STALE)
+    );
+    // A frame holding the shell's own lease is still refused, and writes nothing.
+    let leased_write =
+        json!({ "lease": lease, "puts": [{ "table": "t", "id": "frame", "value": "{}" }] });
 
     // The shell passes the ACL and the check, and the command answers.
     let shell = call(
@@ -120,6 +181,16 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
     }
 
     // The sandbox proxy frame: a local origin to Tauri, so its ACL admits the call, and the check refuses it.
+    assert_eq!(
+        call(
+            "store_write",
+            sandbox_origin(),
+            Some(sandbox_origin()),
+            leased_write.clone()
+        )
+        .unwrap_err(),
+        json!(ORIGIN_REFUSED)
+    );
     for (command, body) in &commands {
         assert_eq!(
             call(
@@ -137,6 +208,10 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
     // The opaque view frame's `null`, a missing `Origin`, and another site's header on the shell's URL: each
     // refused by the check.
     for origin in [Some("null"), None, Some("https://example.com")] {
+        assert_eq!(
+            call("store_write", shell_origin(), origin, leased_write.clone()).unwrap_err(),
+            json!(ORIGIN_REFUSED)
+        );
         for (command, body) in &commands {
             assert_eq!(
                 call(command, shell_origin(), origin, body.clone()).unwrap_err(),
@@ -145,6 +220,9 @@ fn p6_d4_an_invoke_from_a_frame_is_refused_by_the_origin_check_itself() {
             );
         }
     }
+
+    // By effect: nothing a frame sent reached the file.
+    assert_eq!(count(), before);
 
     // `tauri-plugin-updater` is registered for Rust-only updates (10.6), with zero JavaScript permissions in
     // `capabilities/main.json`: even the main webview with the shell's origin is refused every updater command.

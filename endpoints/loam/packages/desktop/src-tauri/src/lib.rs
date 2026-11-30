@@ -1,8 +1,9 @@
 //! Loam's desktop host (phase 6 specification, section 10): the same `web` build in Tauri 2's webview, as a
 //! personal shell. The Rust side serves the site over two custom protocols, keeps one window, builds the
 //! menus, and carries mounted instances' messages over three commands, the copilot's model requests over two more
-//! (phase 5 specification, 4.2), and the kernel's answers to the inbound endpoint over a sixth (10.8), the only IPC
-//! the webview is granted. `loam-desktop mcp` is the stdio bridge to that endpoint (`bridge`).
+//! (phase 5 specification, 4.2), the kernel's answers to the inbound endpoint over a sixth (10.8), and the store file
+//! over four more (10.5, `store`), the only IPC the webview is granted. `loam-desktop mcp` is the stdio bridge to that
+//! endpoint (`bridge`); `loam-desktop store` copies the store file or names it (`store_backup`).
 pub mod bridge;
 pub mod connection;
 pub mod desktop_state;
@@ -32,6 +33,11 @@ pub mod setup_ipc;
 pub mod setup_models;
 pub mod setup_window;
 pub mod site;
+pub mod store;
+pub mod store_backup;
+pub mod store_ipc;
+pub mod store_json;
+pub mod store_query;
 pub mod updater;
 
 use models::{Emit, Models};
@@ -297,7 +303,7 @@ fn emitter<R: Runtime>(app: AppHandle<R>) -> Emit {
     })
 }
 
-/// The 7 `main` commands (`mount_*`, `model_*`, `inbound_reply`, `setup_open`) and the 13
+/// The 11 `main` commands (`mount_*`, `model_*`, `inbound_reply`, `setup_open`, `store_*`) and the 13
 /// `host-setup` commands (`setup_*`, granted exclusively in `capabilities/host-setup.json`).
 pub fn handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
@@ -307,6 +313,10 @@ pub fn handler<R: Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + 
         model_send,
         model_cancel,
         inbound_reply,
+        store_ipc::store_open,
+        store_ipc::store_read,
+        store_ipc::store_write,
+        store_ipc::store_move,
         setup_ipc::setup_open,
         setup_ipc::setup_state_get,
         setup_ipc::setup_plugin_pick,
@@ -710,8 +720,20 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let data = data_directory(&handle);
-            // Sweep any stale ephemeral `host-setup` webview directories from prior runs (§3.1).
-            setup_window::sweep_setup_webview_dirs(&data);
+            // The store's lock first (10.5), after the single-instance plugin, so a process that loses it sweeps,
+            // reconciles and writes nothing, serves no inbound endpoint and checks for no update: it serves only the
+            // bundled shell, whose `store_open` answers `DESKTOP_STORE_LOCKED`.
+            let store_dir = store_ipc::store_directory(&handle);
+            let data_dir_set = std::env::var_os(DATA_DIRECTORY).is_some();
+            let shared_webview_store = store_backup::shared_webview_store(data_dir_set);
+            let lock = store::StoreLock::acquire(&store_dir);
+            let store = match &lock {
+                Ok(_) => store::start(&store_dir, true, shared_webview_store),
+                Err(code) => store::StoreHandle::failed(code),
+            };
+            let locked = lock.is_err();
+            app.manage(store_ipc::StoreLockState(std::sync::Mutex::new(lock.ok())));
+            app.manage(Arc::new(store));
             let assets_for_factory = embedded_assets.clone();
             let bundled_factory: Arc<dyn Fn() -> site::Lookup + Send + Sync> =
                 Arc::new(move || bundled_lookup(assets_for_factory.clone()));
@@ -722,7 +744,16 @@ pub fn run() {
                 sandbox_origin: site::sandbox_origin(),
                 mount_keychain: &mount_keychain,
             };
-            let startup = startup_prepare(&data, &profile, materialize::SHELL_BUILD_ID, bundled);
+            let startup = if locked {
+                eprintln!(
+                    "loam-desktop: store.lock is held by another process; serving only the shell"
+                );
+                store_ipc::locked_startup(bundled)
+            } else {
+                // Sweep any stale ephemeral `host-setup` webview directories from prior runs (§3.1).
+                setup_window::sweep_setup_webview_dirs(&data);
+                startup_prepare(&data, &profile, materialize::SHELL_BUILD_ID, bundled)
+            };
             let failed_closed = match startup.mode {
                 StartupMode::FailedClosed(code) => Some(code),
                 _ => None,
@@ -749,7 +780,7 @@ pub fn run() {
                         let _ = window.eval(reload_script());
                     }
                 }
-                "setup-plugins" => {
+                "setup-plugins" if !store_ipc::store_locked(app) => {
                     // Spawn off the menu event handler to avoid WebView2 synchronous-creation
                     // deadlocks on Windows (Tauri 2.12 WebviewWindowBuilder::new documented rule).
                     let handle = app.clone();
@@ -760,7 +791,7 @@ pub fn run() {
                         );
                     });
                 }
-                "setup-models" => {
+                "setup-models" if !store_ipc::store_locked(app) => {
                     let handle = app.clone();
                     std::thread::spawn(move || {
                         let _ = setup_window::open_or_focus_host_setup(
@@ -791,16 +822,26 @@ pub fn run() {
                 *app.state::<InboundState>().0.lock().expect("inbound state") =
                     start_inbound(&handle, &data);
             }
-            updater::start(&handle);
+            if !locked {
+                updater::start(&handle);
+            }
             let url = format!("{}/", site::shell_origin())
                 .parse()
                 .expect("the shell's origin");
-            WebviewWindowBuilder::new(app, MAIN, WebviewUrl::CustomProtocol(url))
+            let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::CustomProtocol(url))
                 .title("Loam")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(360.0, 480.0)
                 // IndexedDB and the rest of the webview's profile live beside the site, per data directory.
-                .data_directory(data.join("webview"))
+                .data_directory(data.join("webview"));
+            // WKWebView ignores `data_directory`: from macOS 14, a store per data directory when one is set (10.5).
+            #[cfg(target_os = "macos")]
+            let builder = if data_dir_set && !shared_webview_store {
+                builder.data_store_identifier(store_backup::data_store_identifier(&data))
+            } else {
+                builder
+            };
+            builder
                 .on_navigation(may_navigate)
                 .initialization_script(scoped_registry_script())
                 // A reload or a navigation leaves the page that asked for each model stream: none outlives it (phase 5's
@@ -808,6 +849,8 @@ pub fn run() {
                 .on_page_load(|window, payload| {
                     let setup_state = window.state::<Arc<setup_window::SetupState>>();
                     if payload.event() == tauri::webview::PageLoadEvent::Started {
+                        // The page load's lease ends: a reloading page's late writes never land (10.5).
+                        window.state::<Arc<store::StoreHandle>>().page_started();
                         setup_state.note_main_load_started();
                         let models = window.state::<Arc<Models>>().inner().clone();
                         models.leave_page();
@@ -829,6 +872,7 @@ pub fn run() {
             let launch_cwd = std::env::current_dir().ok();
             if let Some(plugin_path) =
                 setup_window::first_plugin_arg(&launch_args, launch_cwd.as_deref())
+                && !locked
             {
                 setup_ipc::handle_os_plugin_open(&handle, plugin_path);
             }
@@ -870,12 +914,22 @@ pub fn run() {
             if let Some(setup_state) = app.try_state::<Arc<setup_window::SetupState>>() {
                 setup_state.on_host_setup_closed();
             }
+            let holds_lock = app
+                .try_state::<store_ipc::StoreLockState>()
+                .is_some_and(|lock| lock.holds());
             if let (Some(inbound), Some(data)) = (
                 app.try_state::<InboundState>(),
                 app.try_state::<DataDirectory>(),
             ) {
                 inbound.stop(&data.0);
-                setup_window::sweep_setup_webview_dirs(&data.0);
+                // Another process's `host-setup` directories are its own: only the lock's holder sweeps them.
+                if holds_lock {
+                    setup_window::sweep_setup_webview_dirs(&data.0);
+                }
+            }
+            // The exit checkpoint (10.5): the WAL folded into the file, so a cleanly closed file is whole without it.
+            if let Some(store) = app.try_state::<Arc<store::StoreHandle>>() {
+                store.close();
             }
             let mounts = app.state::<Arc<Mounts>>().inner().clone();
             let models = app.state::<Arc<Models>>().inner().clone();
@@ -955,7 +1009,11 @@ mod tests {
                 "allow-model-send",
                 "allow-model-cancel",
                 "allow-inbound-reply",
-                "allow-setup-open"
+                "allow-setup-open",
+                "allow-store-open",
+                "allow-store-read",
+                "allow-store-write",
+                "allow-store-move"
             ])
         );
 
