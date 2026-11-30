@@ -22,12 +22,14 @@ from botcore_factory.claims import (
     claim_body,
     format_time,
     live_claim_beside,
+    park_body,
+    parse_park_question,
     parse_time,
     release_body,
 )
 from botcore_factory.events import answer, emit
 from botcore_factory.intake import Backlog, not_dispatchable_reasons, read_backlog
-from botcore_factory.labels import IN_PROGRESS, PLANNED
+from botcore_factory.labels import IN_PROGRESS, NEEDS_DECISION, NOT_PLANNABLE, PLANNED, TRIAGE
 from botcore_factory.lane_base import MERGE_QUEUED, counted_ejections
 from botcore_factory.lock import HostLock
 from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
@@ -741,6 +743,100 @@ def ejection_excuse(
     }
 
 
+#: Minimum lease kept for a parked cell waiting on the owner (7 days).
+PARK_LEASE_HOURS = 168
+
+
+def _ensure_not_merge_queued(
+    factory: Factory, state: dict[str, Any], branch: str, action: str
+) -> None:
+    """Refuse ``MERGE_QUEUED`` when ``branch`` is already in GitHub's merge queue, has
+    auto-merge enabled, or is settling as merged."""
+    for entry in state["queue"]:
+        if entry["branch"] != branch:
+            continue
+        entry_state = entry.get("state")
+        if entry_state == MERGE_QUEUED:
+            raise Refusal(
+                "MERGE_QUEUED",
+                f"{branch} is in GitHub's merge queue as PR {entry.get('pr')}: it would "
+                f"merge there after {action}",
+                "Wait: the lane lands it when it merges and ejects it when it leaves the "
+                "queue. To stop it, remove the pull request from the merge queue on "
+                "GitHub, lane-resume if the lane is paused, wait for its `ejected` event "
+                f"(a minute or two), then {action}",
+                recovery=EXTERNAL,
+            )
+        if entry_state == "merging" and entry.get("pr"):
+            pr = entry["pr"]
+            progress = factory.world.github.merge_progress(pr)
+            settling_merged = (
+                progress.state == "OPEN" and progress.removal_reason.strip().lower() == "merged"
+            )
+            if progress.state == "MERGED" or settling_merged:
+                raise Refusal(
+                    "MERGE_QUEUED",
+                    f"{branch} has already merged (or is settling as merged) on GitHub as "
+                    f"PR {pr}: {action} would lose its landing record",
+                    f"Wait for the lane to land it (lane-resume if paused); do not {action} a "
+                    "merged pull request",
+                    recovery=EXTERNAL,
+                )
+            if progress.pending:
+                if progress.queued:
+                    why = (
+                        f"{branch} is in GitHub's merge queue as PR {pr}: it would merge "
+                        f"there after {action}"
+                    )
+                    hint = (
+                        "Wait: the lane lands it when it merges and ejects it when it "
+                        "leaves the queue. To stop it, remove the pull request from the "
+                        "merge queue on GitHub, lane-resume if the lane is paused, wait "
+                        f"for its `ejected` event (a minute or two), then {action}"
+                    )
+                else:
+                    why = (
+                        f"{branch} has auto-merge enabled on GitHub as PR {pr}: GitHub "
+                        f"could merge it after {action}"
+                    )
+                    hint = (
+                        "Wait for the lane to track it, or disable auto-merge on GitHub "
+                        f"first, then {action}"
+                    )
+                raise Refusal("MERGE_QUEUED", why, hint, recovery=EXTERNAL)
+
+
+def _dequeue_branch(factory: Factory, state: dict[str, Any], branch: str) -> None:
+    """Stop any running validation for ``branch``, delete its queue refs, release its validation
+    lock slots and remove it from ``queue`` and ``held``."""
+    dropped_slots = [
+        entry["slot"]
+        for entry in state["queue"]
+        if entry["branch"] == branch and entry.get("state") == "validating" and entry.get("slot")
+    ]
+    for entry in [*state["queue"], *state["held"]]:
+        if entry["branch"] == branch:
+            if entry.get("run"):
+                factory.world.processes.kill(entry["run"])
+            factory.world.git.delete_queue_ref(branch, entry["head"])
+    if dropped_slots and factory.world.validation_lock is not None:
+        lane_pid = state["lane"].get("pid")
+        if lane_pid is None:
+            holder = HostLock(
+                factory.store.root.parent / "lane.lock", factory.world.processes
+            ).live_holder()
+            repo = factory.world.github.repository()
+            if holder is not None and holder.get("repository") in (None, repo):
+                lane_pid = holder.get("pid")
+        if isinstance(lane_pid, int) and not isinstance(lane_pid, bool):
+            with contextlib.suppress(WorldError):
+                repo = factory.world.github.repository()
+                for slot in dropped_slots:
+                    factory.world.validation_lock.release(f"slot:{slot}", repo, lane_pid)
+    for listing in (state["queue"], state["held"]):
+        listing[:] = [entry for entry in listing if entry.get("branch") != branch]
+
+
 def drop(
     factory: Factory,
     branch: str,
@@ -764,94 +860,15 @@ def drop(
         if guard is not None:
             guard(state)
         cell = find(state, branch)
-        for entry in state["queue"]:
-            if entry["branch"] != branch:
-                continue
-            entry_state = entry.get("state")
-            if entry_state == MERGE_QUEUED:
-                raise Refusal(
-                    "MERGE_QUEUED",
-                    f"{branch} is in GitHub's merge queue as PR {entry.get('pr')}: it would "
-                    "merge there after the lane forgot it",
-                    "Wait: the lane lands it when it merges and ejects it when it leaves the "
-                    "queue. To stop it, remove the pull request from the merge queue on "
-                    "GitHub, lane-resume if the lane is paused, wait for its `ejected` event "
-                    "(a minute or two), then lane-drop",
-                    recovery=EXTERNAL,
-                )
-            if entry_state == "merging" and entry.get("pr"):
-                pr = entry["pr"]
-                progress = factory.world.github.merge_progress(pr)
-                settling_merged = (
-                    progress.state == "OPEN" and progress.removal_reason.strip().lower() == "merged"
-                )
-                if progress.state == "MERGED" or settling_merged:
-                    raise Refusal(
-                        "MERGE_QUEUED",
-                        f"{branch} has already merged (or is settling as merged) on GitHub as "
-                        f"PR {pr}: dropping it would lose its landing record and reopen its "
-                        "issues",
-                        "Wait for the lane to land it (lane-resume if paused); do not drop a "
-                        "merged pull request",
-                        recovery=EXTERNAL,
-                    )
-                if progress.pending:
-                    if progress.queued:
-                        why = (
-                            f"{branch} is in GitHub's merge queue as PR {pr}: it would merge "
-                            "there after the lane forgot it"
-                        )
-                        hint = (
-                            "Wait: the lane lands it when it merges and ejects it when it "
-                            "leaves the queue. To stop it, remove the pull request from the "
-                            "merge queue on GitHub, lane-resume if the lane is paused, wait "
-                            "for its `ejected` event (a minute or two), then lane-drop"
-                        )
-                    else:
-                        why = (
-                            f"{branch} has auto-merge enabled on GitHub as PR {pr}: GitHub "
-                            "could merge it after the lane forgot it"
-                        )
-                        hint = (
-                            "Wait for the lane to track it, or disable auto-merge on GitHub "
-                            "first, then lane-drop"
-                        )
-                    raise Refusal("MERGE_QUEUED", why, hint, recovery=EXTERNAL)
+        _ensure_not_merge_queued(factory, state, branch, "lane-drop")
         was_full = len(holding_seats(state)) >= dials.value(state["dials"], "cells.max")
         held_seat = cell in holding_seats(state)
-        dropped_slots = [
-            entry["slot"]
-            for entry in state["queue"]
-            if entry["branch"] == branch
-            and entry.get("state") == "validating"
-            and entry.get("slot")
-        ]
-        for entry in [*state["queue"], *state["held"]]:
-            if entry["branch"] == branch:
-                if entry.get("run"):
-                    factory.world.processes.kill(entry["run"])
-                factory.world.git.delete_queue_ref(branch, entry["head"])
+        released = _release(factory, cell, reason)
+        _dequeue_branch(factory, state, branch)
         with contextlib.suppress(WorldError):
             factory.world.git.delete_handoff_ejection(branch)
-        released = _release(factory, cell, reason)
-        if dropped_slots and factory.world.validation_lock is not None:
-            lane_pid = state["lane"].get("pid")
-            if lane_pid is None:
-                holder = HostLock(
-                    factory.store.root.parent / "lane.lock", factory.world.processes
-                ).live_holder()
-                repo = factory.world.github.repository()
-                if holder is not None and holder.get("repository") in (None, repo):
-                    lane_pid = holder.get("pid")
-            if isinstance(lane_pid, int) and not isinstance(lane_pid, bool):
-                with contextlib.suppress(WorldError):
-                    repo = factory.world.github.repository()
-                    for slot in dropped_slots:
-                        factory.world.validation_lock.release(f"slot:{slot}", repo, lane_pid)
         now = format_time(factory.world.clock.now())
         state["cells"].remove(cell)
-        for listing in (state["queue"], state["held"]):
-            listing[:] = [entry for entry in listing if entry.get("branch") != branch]
         answered = answer(state, "lane-drop", now, branch=branch)
         if was_full and held_seat:
             emit(
@@ -861,6 +878,110 @@ def drop(
             records.make("dropped", now, state["lane"].get("runId"), branch=branch, reason=reason)
         )
     return {"dropped": True, "released": released, "answered": answered}
+
+
+def _has_park_comment(comments: list[Any], branch: str, question: str) -> bool:
+    """True when the latest park comment on the issue already matches ``(branch, question)``."""
+    for comment in reversed(comments):
+        parsed = parse_park_question(comment.body)
+        if parsed is not None:
+            return parsed == (branch, question)
+    return False
+
+
+def _park_issues(factory: Factory, cell: dict[str, Any], claim: Claim, question: str) -> list[int]:
+    """Post one comment with the extended lease and question, assign the owner, and add
+    ``needs:decision`` on each issue. Fails before state mutation if GitHub refuses a write.
+
+    Order: comment first (skipping duplicates on retry), then assign, then ``needs:decision``
+    so a failed comment never leaves an empty decision label and the issue never exists as
+    ``needs:decision unassigned``.
+    """
+    parked: list[int] = []
+    github = factory.world.github
+    body = park_body(claim, question)
+    for number in cell.get("issues", []):
+        try:
+            existing = github.comments(number)
+            if not _has_park_comment(existing, cell["branch"], question):
+                github.add_comment(number, body)
+            github.assign_issue(number)
+            github.edit_labels(number, add=[NEEDS_DECISION])
+        except WorldError as exc:
+            raise Refusal(
+                "WRITE_FAILED",
+                f"Parking #{number} for {cell['branch']} failed: {exc}. Parked before it: "
+                f"{', '.join(f'#{n}' for n in parked) or 'none'}",
+                "The cell was kept active. Check `gh auth status`, then cell-park again",
+                recovery=EXTERNAL,
+                parked=parked,
+            ) from exc
+        parked.append(number)
+    return parked
+
+
+def park(
+    factory: Factory,
+    branch: str,
+    question: str,
+    guard: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Park a cell waiting on an owner decision: label its issue ``needs:decision``, post the
+    question with a long claim lease, free its seat, and keep its worktree."""
+    cleaned = question.strip()
+    if not cleaned:
+        raise Refusal(
+            "VALIDATION_ERROR",
+            "question is empty",
+            "Pass the decision question the owner needs to answer",
+            recovery=fix_input("question"),
+        )
+    with factory.store.update(f"cell-park {branch}") as state:
+        if guard is not None:
+            guard(state)
+        cell = find(state, branch)
+        if cell.get("state") == "parked":
+            raise Refusal(
+                "ALREADY_PARKED",
+                f"{branch} is already parked",
+                "owner-queue lists parked questions waiting on the owner",
+                recovery=call("owner-queue"),
+            )
+        _ensure_not_merge_queued(factory, state, branch, "cell-park")
+        was_full = len(holding_seats(state)) >= dials.value(state["dials"], "cells.max")
+        held_seat = cell in holding_seats(state)
+        now_dt = factory.world.clock.now()
+        now = format_time(now_dt)
+        lease_hours = max(int(dials.value(state["dials"], "claims.leaseHours")), PARK_LEASE_HOURS)
+        lease_until = format_time(now_dt + timedelta(hours=lease_hours))
+        claim = Claim(branch, factory.world.machine.alias(), lease_until)
+        issues = _park_issues(factory, cell, claim, cleaned)
+        _dequeue_branch(factory, state, branch)
+        cell["state"] = "parked"
+        cell["question"] = cleaned
+        cell["parkedAt"] = now
+        cell["leaseUntil"] = lease_until
+        answered = answer(state, "cell-park", now, branch=branch)
+        if was_full and held_seat:
+            emit(state, now, "queue-room", branch=branch, detail=f"A seat is free: {branch} parked")
+        factory.store.append_record(
+            records.make(
+                "parked",
+                now,
+                state["lane"].get("runId"),
+                branch=branch,
+                question=cleaned,
+                issues=issues,
+                leaseUntil=lease_until,
+            )
+        )
+    return {
+        "parked": True,
+        "branch": branch,
+        "issues": issues,
+        "leaseUntil": lease_until,
+        "answered": answered,
+    }
 
 
 def _open_pr_branches(factory: Factory) -> frozenset[str]:
@@ -892,7 +1013,13 @@ def _release(factory: Factory, cell: dict[str, Any], reason: str) -> list[int]:
             if with_pr is None:
                 with_pr = _open_pr_branches(factory)
             if not _held_beside(factory, number, cell["branch"], with_pr):
-                github.edit_labels(number, add=[PLANNED], remove=[IN_PROGRESS])
+                issue = github.get_issue(number)
+                # Never pair status:planned with needs:decision / needs:operator / blocked:
+                # restore status:triage so triage re-plans it once the blocker is answered.
+                target_status = (
+                    TRIAGE if any(label in NOT_PLANNABLE for label in issue.labels) else PLANNED
+                )
+                github.edit_labels(number, add=[target_status], remove=[IN_PROGRESS])
         except WorldError as exc:
             raise Refusal(
                 "WRITE_FAILED",

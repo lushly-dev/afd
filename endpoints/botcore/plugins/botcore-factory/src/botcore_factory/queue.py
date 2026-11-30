@@ -463,6 +463,8 @@ def enqueue(
             state, entry, repaired, hold_reason=gate_hold, hold_reasons=hold_reasons
         )
         cell.update(state=placed, head=head, title=title, bodyFile=body_file, worktree=worktree)
+        cell.pop("question", None)
+        cell.pop("parkedAt", None)
         if report is not None:
             cell["testChanges"] = report
         answered = answer(state, "lane-enqueue", now, branch=branch)

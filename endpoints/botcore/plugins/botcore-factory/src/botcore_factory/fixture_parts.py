@@ -87,6 +87,16 @@ class FixtureGitHub:
         issue["labels"] = labels
         self.store.save()
 
+    def assign_issue(self, number: int, assignee: str = "@me") -> None:
+        _fail(self.store, "assignIssue", str(number))
+        issue = self.store.issue_data(number)
+        resolved = "owner" if assignee == "@me" else assignee
+        assignees = list(issue.get("assignees", []))
+        if resolved and resolved not in assignees:
+            assignees.append(resolved)
+        issue["assignees"] = assignees
+        self.store.save()
+
     def add_comment(self, number: int, body: str) -> Comment:
         issue = self.store.issue_data(number)
         comments = issue.setdefault("comments", [])
@@ -344,6 +354,7 @@ class FixtureGitHub:
         return next_num
 
     def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
+        _fail(self.store, "revertPr", str(pr))
         next_num = int(self.store.data.get("nextPr", 600))
         self.store.data["nextPr"] = next_num + 1
         self._prs()[str(next_num)] = {

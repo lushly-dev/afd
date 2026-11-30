@@ -34,11 +34,13 @@ JOBS = [
     "08-return-an-ejected-branch",
     "09-no-loosened-gate-in-a-repair",
     "10-merge-more-in-parallel",
+    "11-take-back-and-free-work",
     "12-finish-and-judge-the-dials",
     "13-hand-off-from-another-machine",
     "14-triage-the-backlog",
     "14b-identify-the-standing-claimant",
     "15-judge-an-experience",
+    "16-see-what-waits-on-me",
     "17-replace-an-offline-host",
 ]
 

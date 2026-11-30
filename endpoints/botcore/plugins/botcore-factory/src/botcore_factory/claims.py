@@ -32,6 +32,9 @@ ALIAS_VARIABLE = "FACTORY_MACHINE_ALIAS"
 # ".lock" ending, and it starts with a letter or digit.
 _ALIAS = re.compile(r"^(?!.*\.\.)(?!.*\.lock$)[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", re.ASCII)
 _MARKER = re.compile(r"<!--\s*botcore-factory:(claim|release)\s+(\{.*?\})\s*-->", re.DOTALL)
+_PARK_HEADER = re.compile(
+    r"Parked `([^`]+)` \(lease extended until [^)]+\):\s*\n\s*\n(.*)", re.DOTALL
+)
 
 
 @dataclass(frozen=True)
@@ -170,6 +173,34 @@ def claim_body(claim: Claim) -> str:
 def release_body(branch: str, reason: str) -> str:
     marker = json.dumps({"branch": branch}, sort_keys=True)
     return f"<!-- botcore-factory:release {marker} -->\nReleased `{branch}`: {reason}"
+
+
+def park_body(claim: Claim, question: str) -> str:
+    """One comment that renews a parked cell's claim lease and poses its question to the owner."""
+    marker = json.dumps(claim.describe(), sort_keys=True)
+    return (
+        f"<!-- botcore-factory:claim {marker} -->\n"
+        f"Parked `{claim.branch}` (lease extended until {claim.lease_until}):\n\n"
+        f"{question}"
+    )
+
+
+def is_factory_comment(body: str) -> bool:
+    """True when ``body`` begins with a botcore-factory claim or release marker."""
+    return _MARKER.match(body.lstrip()) is not None
+
+
+def parse_park_question(body: str) -> tuple[str, str] | None:
+    """Extract ``(branch, question)`` from a comment written by ``park_body``, else None."""
+    if not is_factory_comment(body):
+        return None
+    parsed = _parse(body)
+    if parsed is None or parsed[0] != "claim":
+        return None
+    match = _PARK_HEADER.search(body)
+    if not match:
+        return None
+    return match[1], match[2].strip()
 
 
 def _parse(body: str) -> tuple[str, dict[str, Any]] | None:

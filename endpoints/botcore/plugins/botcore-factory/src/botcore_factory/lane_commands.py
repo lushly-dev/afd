@@ -11,7 +11,16 @@ from typing import Any
 from afd import CommandResult, success
 from botcore.host import CommandPolicy
 
-from botcore_factory import cells, experience, foreman, handoff, lane_process, machines, report
+from botcore_factory import (
+    cells,
+    experience,
+    foreman,
+    handoff,
+    lane_process,
+    machines,
+    report,
+    revert,
+)
 from botcore_factory.commands import GIT, GITHUB, executor
 from botcore_factory.runtime import Factory
 
@@ -26,6 +35,10 @@ LANE_POLICIES: dict[str, CommandPolicy] = {
     # Writes the FACTORY_LANE_HOST variable; recover rebuilds the lane state.
     "lane_host_set": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     "lane_report": CommandPolicy(("inspect",)),
+    # Opens revert PRs for factory-merged PRs.
+    "lane_revert": CommandPolicy(("subprocess", "service", "history-write"), GIT),
+    # Parks a cell waiting on an owner decision, freeing its seat.
+    "cell_park": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     # Frees the lane's foreman lease (lushly-dev/afd#1432).
     "foreman_handoff": CommandPolicy(("history-write",)),
     # Stops counting an ejection that was not the branch's fault.
@@ -96,6 +109,43 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             compare: Another run to give each number's change from.
         """
         return await execute(lambda: success(report.lane_report(get(), run, compare)))
+
+    async def lane_revert(
+        prs: list[int], reason: str, session: str | None = None
+    ) -> CommandResult[Any]:
+        """Revert pull requests the factory merged, opening one revert PR for each.
+
+        Args:
+            prs: Pull request numbers the factory merged (as lane-report lists them).
+            reason: Why the merges are being reverted.
+            session: The foreman's own session (its T3 Code thread id); the owner names none.
+        """
+        return await execute(
+            lambda: success(
+                revert.lane_revert(
+                    get(), prs, reason, foreman.acting(get(), session, "lane-revert", True)
+                )
+            )
+        )
+
+    async def cell_park(
+        branch: str, question: str, session: str | None = None
+    ) -> CommandResult[Any]:
+        """Park a cell waiting on an owner decision: label its issue needs:decision, post the
+        question with a long claim lease, free its seat, and keep its worktree.
+
+        Args:
+            branch: The cell's branch.
+            question: The decision question the owner needs to answer.
+            session: The foreman's own session (its T3 Code thread id); the owner names none.
+        """
+        return await execute(
+            lambda: success(
+                cells.park(
+                    get(), branch, question, foreman.acting(get(), session, "cell-park", True)
+                )
+            )
+        )
 
     async def foreman_handoff(session: str) -> CommandResult[Any]:
         """Free the lane for another foreman session: the holder's own, or once its lease ran out.
@@ -172,6 +222,8 @@ def make_lane_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         lane_host_list,
         lane_host_set,
         lane_report,
+        lane_revert,
+        cell_park,
         foreman_handoff,
         ejection_excuse,
         measure_approve,

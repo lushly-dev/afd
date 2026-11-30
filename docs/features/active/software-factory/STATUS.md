@@ -29,6 +29,38 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### `lane-revert` and `cell-park` complete all Phase 1 `slice` scenarios, 2026-11-30
+
+Pull request [#3526](https://github.com/lushly-dev/afd/pull/3526), for
+[#3508](https://github.com/lushly-dev/afd/issues/3508) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- **`lane-revert` (Job 11):** Implemented `botcore_factory.revert.lane_revert` and registered it on
+  the `factory` host (never `factory-cell`). Validates all requested PR numbers before opening any
+  revert PR, refusing `NOT_FOUND` (pointing to `lane-report`) for PRs the factory never handled,
+  `NOT_MERGED` for unmerged factory PRs, and `ALREADY_REVERTED` for PRs already reverted by the
+  lane; opens one revert PR per merged PR via `world.github.revert_pr` (idempotent on existing open
+  revert PRs, handling merge commits with `-m 1`), records `reverted` facts (`records.SCHEMA`
+  raised to 6), and preserves already-opened revert PRs on partial `WRITE_FAILED`. Automated
+  lane-queueing of opened revert PRs is deferred: opened revert PRs land through GitHub's merge
+  queue once checks pass.
+- **`cell-park` (Job 16):** Implemented `cells.park` and registered it on the `factory` host.
+  Posts one comment carrying both the question and an extended lease (at least 7 days), assigns
+  the owner (`@me`) and adds `needs:decision` on each issue (keeping `issue-check` violation-free),
+  frees the cell seat (emitting `queue-room` when freeing a full ceiling), keeps the worktree
+  intact, answers open `ejected`, `ejection-limit` and `gate-change-held` events for the branch,
+  and refuses `ALREADY_PARKED` and `MERGE_QUEUED`. Dropping a parked cell restores `status:triage`
+  instead of `status:planned` whenever a `NOT_PLANNABLE` label (`needs:decision`, `needs:operator`,
+  `blocked`) is present.
+- **`owner-queue` accuracy:** Deduplicates parked cells whose issues already appear as
+  `needs:decision` items (including `branch` on the item), surfaces the parked question and
+  post-question reply status for both same-account GitHub replies and quote-replies (and when no
+  parked cell remains in local state), and sorts timestamped items oldest-first ahead of items
+  with no timestamp.
+- **Jobs & runbook:** Added `11-take-back-and-free-work` and `16-see-what-waits-on-me` to `JOBS` in
+  `test_scenarios.py` (all 12 Phase 1 `slice` jobs passing), added unit tests in
+  `test_revert_and_park.py`, and updated `.claude/skills/run-fleet/references/runbook.md`.
+
 #### Re-run a repair's required check cancelled by a body-edit race, 2026-11-30
 
 Pull request [#3505](https://github.com/lushly-dev/afd/pull/3505), for
@@ -890,6 +922,8 @@ conflict when two branches change adjacent lines.
 - The webhook wake (#3277): built, not yet proven live. With the `foreman.webhook` dial on, the lane posts each open event after every step to the T3 Code webhook in `webhook.json`, in the lane's state directory and never in the repository. The post is signed with HMAC-SHA256 in `X-Factory-Signature` and carries a compact body (no details or log paths). It is retried with backoff while the event is open, and `lane-status` reports it as `webhook`. `run-fleet` states the switch: with the dial off (the default), the `lane-wait` fallback stays. A woken session reads `lane-status`, takes the lane with a zero-timeout `lane-wait` before acting (stopping on `FOREMAN_BUSY` or `FOREMAN_STALE`) and ends with `foreman-handoff`. Evidence: the plugin's `test_wake.py` against the fixture world, including the lane loop. No scenario job runs the lane loop with a webhook, so none gained a step. Not done: the live proof. The owner creates the T3 webhook task and the secret on the lane host ([runbook](../../../../.claude/skills/run-fleet/references/runbook.md#the-webhook-wake)) and records the first woken session here. Follow-up, if wanted: re-posting an event that was posted but never answered; the next event's wake reads it today.
 
 - Experience review (`pr-preview`, `experience-accept`, `experience-reject`, `owner-queue`, before-and-after screens and HTML run digest, with AFD `site/` adapter and job 15): merged in #3287 for #3278 (not yet run on a live lane UI PR).
+
+- Revert and park (`lane-revert`, `cell-park`, `owner-queue` parked-question tracking, jobs 11 and 16): pull request #3526 for #3508 (completes all Phase 1 `slice` jobs).
 
 - One measured AFD fleet run on the workstation, with its numbers reported, after the webhook wake and experience review: not done.
 

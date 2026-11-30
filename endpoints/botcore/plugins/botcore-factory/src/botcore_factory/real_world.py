@@ -141,6 +141,9 @@ class GhGitHub:
             args += ["--remove-label", label]
         self.run(args)
 
+    def assign_issue(self, number: int, assignee: str = "@me") -> None:
+        self.run(["gh", "issue", "edit", str(number), "--add-assignee", assignee])
+
     def add_comment(self, number: int, body: str) -> Comment:
         url = self.run(["gh", "issue", "comment", str(number), "--body-file", "-"], body).strip()
         return Comment(url.rsplit("#issuecomment-", 1)[-1], body, "", "")
@@ -502,23 +505,35 @@ class GhGitHub:
         import contextlib
         import tempfile
 
+        branch = f"revert/pr-{pr}"
+        existing = self._open_pr_number(branch, base)
+        if existing is not None:
+            return existing
         commit = self.merge_commit(pr)
         if not commit:
             raise WorldError(f"PR #{pr} has no merge commit to revert")
-        branch = f"revert/pr-{pr}"
         self.run(["git", "fetch", "origin", base])
         with tempfile.TemporaryDirectory(prefix="factory-revert-") as tmp:
             try:
                 self.run(["git", "worktree", "add", "--detach", tmp, f"origin/{base}"])
-                self.run(["git", "-C", tmp, "revert", "--no-edit", commit])
-                self.run(["git", "-C", tmp, "push", "origin", f"HEAD:refs/heads/{branch}"])
+                parents = self.run(["git", "-C", tmp, "rev-list", "--parents", "-n", "1", commit])
+                revert_args = ["git", "-C", tmp, "revert", "--no-edit"]
+                if len(parents.strip().split()) > 2:
+                    revert_args += ["-m", "1"]
+                revert_args.append(commit)
+                self.run(revert_args)
+                # No open PR exists for this revert branch (checked above); force-pushing
+                # recovers cleanly if an earlier attempt pushed the branch before open_pr failed.
+                self.run(
+                    ["git", "-C", tmp, "push", "--force", "origin", f"HEAD:refs/heads/{branch}"]
+                )
             finally:
                 with contextlib.suppress(WorldError):
                     self.run(["git", "worktree", "remove", "--force", tmp])
         return self.open_pr(
             branch,
             f"Revert PR #{pr}",
-            f"Reverts #{pr}.\n\nExperience review note:\n\n{note}\n",
+            f"Reverts #{pr}.\n\n{note}\n",
             base,
         )
 

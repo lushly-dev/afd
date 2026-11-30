@@ -24,7 +24,12 @@ from typing import Any
 
 from botcore_factory import cells, dials, records
 from botcore_factory.adapter import matches
-from botcore_factory.claims import format_time, parse_time
+from botcore_factory.claims import (
+    format_time,
+    is_factory_comment,
+    parse_park_question,
+    parse_time,
+)
 from botcore_factory.events import open_events
 from botcore_factory.intake import read_backlog
 from botcore_factory.labels import NEEDS_OWNER
@@ -781,7 +786,9 @@ def experience_reject(factory: Factory, pr: int, note: str) -> dict[str, Any]:
     )
 
     if merged:
-        revert_pr = factory.world.github.revert_pr(pr, note, base=factory.config.base_branch)
+        revert_pr = factory.world.github.revert_pr(
+            pr, f"Experience review note:\n\n{note}", base=factory.config.base_branch
+        )
         result: dict[str, Any] = {"rejected": True, "pr": pr, "revertPr": revert_pr}
     else:
         # Remove from queue/held first (via cells.drop when a cell exists so claims/issues/queue
@@ -996,6 +1003,51 @@ def pr_preview(factory: Factory, pr: int) -> dict[str, Any]:
     }
 
 
+def _issue_question_and_answered(
+    issue: Any, comments: list[Any], parked_cell: dict[str, Any] | None
+) -> tuple[str, bool]:
+    """Extract the owner-facing question and whether an answer has been posted after it."""
+    if parked_cell is not None:
+        parked_q = str(parked_cell.get("question") or parked_cell.get("parkReason") or "").strip()
+        branch = str(parked_cell.get("branch") or "")
+        ask_idx = -1
+        fallback_idx = -1
+        for idx, comment in enumerate(comments):
+            parsed = parse_park_question(comment.body)
+            if parsed is None:
+                continue
+            fallback_idx = idx
+            if (not branch or parsed[0] == branch) and (not parked_q or parsed[1] == parked_q):
+                ask_idx = idx
+        chosen = ask_idx if ask_idx >= 0 else fallback_idx
+        after = comments[chosen + 1 :] if chosen >= 0 else []
+        # On real GitHub the factory comments through the owner's own gh login, so author
+        # comparison cannot distinguish a reply from the park comment: any later comment
+        # without a botcore-factory claim/release marker is a reply.
+        answered = any(not is_factory_comment(c.body) for c in after)
+        return parked_q or issue.title, answered
+
+    park_idx = -1
+    park_q = ""
+    for idx, comment in enumerate(comments):
+        parsed = parse_park_question(comment.body)
+        if parsed is not None:
+            park_idx = idx
+            park_q = parsed[1]
+    if park_idx >= 0:
+        after = comments[park_idx + 1 :]
+        answered = any(not is_factory_comment(c.body) for c in after)
+        return park_q or issue.title, answered
+
+    non_claim = [c for c in comments if not is_factory_comment(c.body)]
+    relevant = non_claim or comments
+    question = relevant[0].body if relevant else issue.title
+    answered = any(c.author == "owner" for c in relevant) or (
+        len(relevant) >= 2 and relevant[-1].author != relevant[0].author
+    )
+    return question, answered
+
+
 def owner_queue(factory: Factory) -> dict[str, Any]:
     """Items waiting on the owner, oldest first: decisions, operator issues, sign-ins, parked
     cells, and UI PRs held as ``look`` items by ``experience.hold``."""
@@ -1003,25 +1055,36 @@ def owner_queue(factory: Factory) -> dict[str, Any]:
     backlog = read_backlog(factory)
     items: list[dict[str, Any]] = []
 
+    parked_by_issue: dict[int, dict[str, Any]] = {}
+    for cell in state.get("cells", []):
+        if cell.get("state") != "parked":
+            continue
+        for num in cell.get("issues", []):
+            parked_by_issue[int(num)] = cell
+
+    seen_owner_issues: set[int] = set()
     for issue in backlog.open_issues():
         owner_labels = [label for label in NEEDS_OWNER if label in issue.labels]
         if not owner_labels:
             continue
+        seen_owner_issues.add(issue.number)
         kind = "decision" if "needs:decision" in owner_labels else "operator"
         comments = factory.world.github.comments(issue.number)
-        question = comments[0].body if comments else issue.title
-        answered = any(c.author == "owner" for c in comments) or (
-            len(comments) >= 2 and comments[-1].author != comments[0].author
-        )
-        items.append(
-            {
-                "kind": kind,
-                "ref": str(issue.number),
-                "question": question,
-                "since": issue.created_at,
-                "answered": answered,
-            }
-        )
+        parked_cell = parked_by_issue.get(issue.number)
+        question, answered = _issue_question_and_answered(issue, comments, parked_cell)
+        since = (
+            str(parked_cell.get("parkedAt") or "") if parked_cell is not None else ""
+        ) or issue.created_at
+        item: dict[str, Any] = {
+            "kind": kind,
+            "ref": str(issue.number),
+            "question": question,
+            "since": since,
+            "answered": answered,
+        }
+        if parked_cell is not None and parked_cell.get("branch"):
+            item["branch"] = str(parked_cell["branch"])
+        items.append(item)
 
     for event in open_events(state):
         if not event.get("needsOwner"):
@@ -1039,6 +1102,9 @@ def owner_queue(factory: Factory) -> dict[str, Any]:
 
     for cell in state.get("cells", []):
         if cell.get("state") != "parked":
+            continue
+        cell_issues = [int(n) for n in cell.get("issues", [])]
+        if cell_issues and all(n in seen_owner_issues for n in cell_issues):
             continue
         items.append(
             {
@@ -1093,7 +1159,7 @@ def owner_queue(factory: Factory) -> dict[str, Any]:
                 }
             )
 
-    items.sort(key=lambda item: item.get("since") or "")
+    items.sort(key=lambda item: (not item.get("since"), item.get("since") or ""))
     return {"items": items}
 
 

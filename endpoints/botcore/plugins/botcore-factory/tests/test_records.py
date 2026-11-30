@@ -22,13 +22,18 @@ ENQUEUE = {
 def test_a_record_carries_schema_kind_time_and_run():
     record = rec("dropped", "t", branch="b", reason="gone")
     assert record == {
-        "schema": 5,
+        "schema": records.SCHEMA,
         "kind": "dropped",
         "at": "t",
         "runId": "run-1",
         "branch": "b",
         "reason": "gone",
     }
+    assert records.SCHEMA == 6
+    parked = rec("parked", "t", branch="b", question="Which way?")
+    assert parked["kind"] == "parked" and parked["schema"] == records.SCHEMA
+    reverted = rec("reverted", "t", pr=512, revertPr=600, reason="broke")
+    assert reverted["kind"] == "reverted" and reverted["schema"] == records.SCHEMA
 
 
 @pytest.mark.parametrize(
@@ -37,6 +42,8 @@ def test_a_record_carries_schema_kind_time_and_run():
         ("nonsense", {}, "Unknown"),
         ("ejected", {"branch": "b", "attempt": 1}, "cause"),
         ("provenance-rerecorded", {"branch": "b", "attempt": 1, "base": "m1"}, "names, paths"),
+        ("parked", {"branch": "b"}, "question"),
+        ("reverted", {"pr": 512, "reason": "broke"}, "revertPr"),
     ],
 )
 def test_a_record_off_the_schema_is_refused(kind, fields, message):

@@ -22,8 +22,9 @@ STATUSES = (TRIAGE, PLANNED, IN_PROGRESS, DEFERRED)
 P0 = "priority:0"
 P1 = "priority:1"
 EXPERT = "execution:expert-escalation"
-NEEDS_OWNER = ("needs:decision", "needs:operator")
-NOT_PLANNABLE = ("needs:decision", "needs:operator", "blocked")
+NEEDS_DECISION = "needs:decision"
+NEEDS_OWNER = (NEEDS_DECISION, "needs:operator")
+NOT_PLANNABLE = (NEEDS_DECISION, "needs:operator", "blocked")
 
 #: Every label a rule names; the tests keep each one defined and current in the file.
 RULE_LABELS = (*STATUSES, P0, P1, "risk:high", "risk:medium", EXPERT, *NOT_PLANNABLE)
