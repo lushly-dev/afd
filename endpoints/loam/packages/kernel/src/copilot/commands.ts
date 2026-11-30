@@ -295,6 +295,7 @@ export function createCopilotParts(deps: CopilotDeps): CopilotParts {
 				: undefined;
 		},
 		declares: (name) => deps.declares?.(name) === true,
+		refusesAgent: (name) => deps.humanOnly(name),
 		exempt,
 		instanceOf: deps.instanceOf,
 		taintOf: (session) => taint.sourcesOf(session),

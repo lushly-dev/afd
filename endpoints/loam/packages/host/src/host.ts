@@ -604,6 +604,8 @@ async function construct(
 				const tables = server.copilot ?? {};
 				const keys = memory.secrets?.copilot ?? {};
 				const copilot = createCopilotModule({
+					// The deployment's instances, the sources a call's taint may name besides the kernel's own (10.2.4).
+					instances: (checked.analysis?.instances ?? []).map(({ id }) => id),
 					providers: deployed.map(({ id, kind, model }) => {
 						const table = Object.hasOwn(tables, id) ? tables[id] : undefined;
 						const key = Object.hasOwn(keys, id) ? keys[id] : undefined;
@@ -617,7 +619,8 @@ async function construct(
 					}),
 				});
 				registered.push(copilot);
-				routes.set('copilot', copilot.register(mcp.modules.services));
+				// Its own services, with `callAsCopilot` (10.2.4): never a caller's module's.
+				routes.set('copilot', copilot.register(mcp.modules.copilot ?? mcp.modules.services));
 			}
 		}
 		origin = server.origin;

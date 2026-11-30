@@ -16,6 +16,8 @@ import { membershipOf } from '@lushly-dev/loam-identity';
 import { isServerCommandCall, type ServerCallAnswerV1 } from '@lushly-dev/loam-kernel';
 import type { ServerLimitsV1 } from '@lushly-dev/loam-manifest/server';
 import {
+	type CopilotCall,
+	type CopilotCallOptions,
 	PERSON_HEADER,
 	type PersonCall,
 	sameOriginJson,
@@ -66,6 +68,24 @@ export interface HostServicesOptions {
 	provider: HostProvider;
 	/** Runs one command as a person through the kernel's principal chain: `runAsPerson` over the open server kernel. */
 	run: PersonCall;
+	/** Runs one command as the hosted copilot for a person: `runAsCopilot` over the open server kernel (10.2.4). */
+	runCopilot?: CopilotCall;
+	/** The only commands `callAsCopilot` runs: `COPILOT_SERVER_COMMANDS` (10.2.4 step 3). */
+	copilotCommands?: ReadonlySet<string>;
+}
+
+/**
+ * The services the host's own copilot module alone is given (10.2.4): `callAsCopilot` runs as
+ * `{ kind: 'agent', id: 'copilot', onBehalfOf: person }` on `interface: 'agent'`. Never handed to a caller's module.
+ */
+export interface CopilotModuleServices extends HostServices {
+	callAsCopilot(
+		principal: ModulePrincipal,
+		command: string,
+		input: unknown,
+		scope: { workspace: string; project?: string },
+		options: CopilotCallOptions
+	): Promise<ServerCallAnswerV1>;
 }
 
 /** The services and the host's own check of what they minted, which only the host's built-in modules are given. */
@@ -75,6 +95,8 @@ export interface MintedServices {
 	minted(principal: unknown): principal is ModulePrincipal;
 	/** Reads the person's live membership again, as `callAs` does, or `undefined` when the read failed. */
 	standing(person: string): Promise<{ role: ModulePrincipal['role']; digest: string } | undefined>;
+	/** The host's own copilot module's services: `services` with `callAsCopilot`, when the kernel can run one. */
+	readonly copilot?: CopilotModuleServices;
 }
 
 /** Builds one host's services, with the `WeakMap` that every principal it mints is recorded in. */
@@ -94,6 +116,61 @@ export function createHostServices(options: HostServicesOptions): MintedServices
 		} catch {
 			return undefined;
 		}
+	};
+	/**
+	 * What `callAs` and `callAsCopilot` share: a principal this host minted, its own copies of the scope and the input,
+	 * the command `allowed`, the session it was minted from read again, and the person's standing now.
+	 */
+	const verified = async (
+		principal: ModulePrincipal,
+		command: string,
+		input: unknown,
+		scope: { workspace: string; project?: string },
+		allowed: (name: string, input: unknown) => boolean
+	): Promise<
+		| ServerCallAnswerV1
+		| {
+				who: Parameters<PersonCall>[0];
+				name: string;
+				input: unknown;
+				scope: { workspace: string; project?: string };
+		  }
+	> => {
+		const headers = minted(principal) ? issued.get(principal) : undefined;
+		if (!headers)
+			throw Object.assign(new TypeError('This principal was not minted by this host'), {
+				code: 'UNAUTHORIZED',
+			});
+		// The host's own copies, read once: what is checked is what runs.
+		const person = principal.person;
+		const label = principal.label;
+		const name = typeof command === 'string' ? command : '';
+		const ownScope = scopeOf(scope);
+		if (!ownScope)
+			return { result: invalid('The scope is not { workspace, project? }'), generation: '' };
+		if (ownScope.workspace !== workspace) return { result: foreignWorkspace(), generation: '' };
+		const ownInput = jsonCopy(input);
+		if (!ownInput.ok) return { result: invalid('The input is not JSON'), generation: '' };
+		if (!allowed(name, ownInput.value)) return { result: notServed(), generation: '' };
+		// The session the principal came from, read again from the database: a sign-out ends it.
+		const session = await sessionOf(provider, { headers } as unknown as IncomingMessage);
+		if (session === 'unavailable') return { result: unavailable(), generation: '' };
+		if (session === 'none' || session === 'agent' || session.user.id !== person)
+			return { result: signedOut(), generation: '' };
+		// The person's standing now, never the one the principal was minted with.
+		const live = await standing(person);
+		if (!live) return { result: unavailable(), generation: '' };
+		return {
+			who: {
+				person,
+				role: live.role,
+				digest: live.digest,
+				...(label !== undefined ? { label } : {}),
+			},
+			name,
+			input: ownInput.value,
+			scope: ownScope,
+		};
 	};
 	const services: HostServices = Object.freeze<HostServices>({
 		origin,
@@ -123,45 +200,32 @@ export function createHostServices(options: HostServicesOptions): MintedServices
 			return { ok: true, principal };
 		},
 		async callAs(principal, command, input, scope): Promise<ServerCallAnswerV1> {
-			const headers = minted(principal) ? issued.get(principal) : undefined;
-			if (!headers)
-				throw Object.assign(new TypeError('This principal was not minted by this host'), {
-					code: 'UNAUTHORIZED',
-				});
-			// The host's own copies, read once: what is checked is what runs.
-			const person = principal.person;
-			const label = principal.label;
-			const name = typeof command === 'string' ? command : '';
-			const ownScope = scopeOf(scope);
-			if (!ownScope)
-				return { result: invalid('The scope is not { workspace, project? }'), generation: '' };
-			if (ownScope.workspace !== workspace) return { result: foreignWorkspace(), generation: '' };
-			const ownInput = jsonCopy(input);
-			if (!ownInput.ok) return { result: invalid('The input is not JSON'), generation: '' };
-			if (!isServerCommandCall(name, ownInput.value))
-				return { result: notServed(), generation: '' };
-			// The session the principal came from, read again from the database: a sign-out ends it.
-			const session = await sessionOf(provider, { headers } as unknown as IncomingMessage);
-			if (session === 'unavailable') return { result: unavailable(), generation: '' };
-			if (session === 'none' || session === 'agent' || session.user.id !== person)
-				return { result: signedOut(), generation: '' };
-			// The person's standing now, never the one the principal was minted with.
-			const live = await standing(person);
-			if (!live) return { result: unavailable(), generation: '' };
-			return run(
-				{
-					person,
-					role: live.role,
-					digest: live.digest,
-					...(label !== undefined ? { label } : {}),
-				},
-				name,
-				ownInput.value,
-				ownScope
+			const checked = await verified(principal, command, input, scope, (name, value) =>
+				isServerCommandCall(name, value)
 			);
+			if ('result' in checked) return checked;
+			return run(checked.who, checked.name, checked.input, checked.scope);
 		},
 	});
-	return { services, minted, standing };
+	const runCopilot = options.runCopilot;
+	const copilotCommands = options.copilotCommands;
+	const copilot: CopilotModuleServices | undefined =
+		runCopilot && copilotCommands
+			? Object.freeze<CopilotModuleServices>({
+					...services,
+					async callAsCopilot(principal, command, input, scope, call) {
+						const checked = await verified(principal, command, input, scope, (name) =>
+							copilotCommands.has(name)
+						);
+						if ('result' in checked) return checked;
+						return runCopilot(checked.who, checked.name, checked.input, checked.scope, {
+							copilotSession: call.copilotSession,
+							...(call.taint ? { taint: { sources: [...call.taint.sources] } } : {}),
+						});
+					},
+				})
+			: undefined;
+	return { services, minted, standing, ...(copilot ? { copilot } : {}) };
 }
 
 /** The request's string headers, as `sessionOf` reads them, copied: the session is read again from these. */

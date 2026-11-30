@@ -34,6 +34,7 @@ import {
 	KERNEL_ONLY_FIELDS,
 	listedPreviewOf,
 	ownedBy,
+	sessionOfCall,
 	stateNow,
 	summaryOf,
 } from './confirmations.js';
@@ -739,7 +740,7 @@ export function createNotifications(deps: NotificationDeps): Notifications {
 			const reader = {
 				one: input.notification !== undefined,
 				human: deps.humanGesture(context),
-				session: (context as { trace?: { session?: unknown } }).trace?.session,
+				session: sessionOfCall(context),
 				...((b) => (b === undefined ? {} : { bucket: b }))(deps.bucketOf?.(context)),
 			};
 			const page: NotificationV1[] = [];

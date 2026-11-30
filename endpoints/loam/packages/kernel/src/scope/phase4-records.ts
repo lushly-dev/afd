@@ -91,6 +91,8 @@ export type StoredConfirmation = NotificationV1 & {
 	confirmation: ConfirmationRecordV1;
 	/** The key (F4): the caller, the command, the input's digest and the scope, of one person in one workspace. */
 	ckey: string;
+	/** The copilot's key without its session (phase 5's 10.2.4, T11): the decline window holds across its sessions. */
+	cdkey?: string;
 	/** The actor that asked, and the interface it asked through: the shell's run is the same call (7.2). */
 	cactor?: Actor;
 	ciface: 'palette' | 'agent' | 'apps' | 'mcp';
@@ -111,6 +113,7 @@ export type StoredConfirmation = NotificationV1 & {
 /** The fields a confirmation row carries that no list shows (phase 4, 10.2). */
 export const KERNEL_ONLY_FIELDS = [
 	'ckey',
+	'cdkey',
 	'cactor',
 	'ciface',
 	'cbucket',

@@ -67,8 +67,19 @@ export const ownedBy = (
 	bucket !== 'person' &&
 	row.cslot === undefined &&
 	row.cbucket === bucket &&
-	// The copilot's own session's alone (phase 5's 6.2, T19): every session of a person shares its bucket.
-	(row.confirmation?.session === undefined || row.confirmation.session === session);
+	// The copilot's own session's alone (phase 5's 6.2, T19): every session of a person shares its bucket, so a copilot
+	// row with no session is no session's (10.2.4), never every session's.
+	(row.confirmation?.session === undefined
+		? !bucket.startsWith('copilot:')
+		: row.confirmation.session === session);
+
+/**
+ * The copilot session a call is made in (phase 5's 6.2, T19): its trace's in the browser, and on the server the hosted
+ * copilot's `copilotSession` field (10.2.4), which the kernel sets with the trace wherever there is one.
+ */
+export const sessionOfCall = (context: object): unknown =>
+	(context as { copilotSession?: unknown }).copilotSession ??
+	(context as { trace?: { session?: unknown } }).trace?.session;
 
 /** What a command's `confirm_prompt` asks, as the gate needs it. */
 export interface AskedFor {

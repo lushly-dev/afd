@@ -254,6 +254,77 @@ export function runAsPerson(kernel: ServerKernel): PersonCall {
 	};
 }
 
+/** What the hosted copilot's call carries beyond a person's (phase 5's 10.2.4): its session and the main frame's taint. */
+export interface CopilotCallOptions {
+	readonly copilotSession: string;
+	readonly taint?: { readonly sources: readonly string[] };
+}
+
+/** Runs one command as the hosted copilot for a person (10.2.4). */
+export type CopilotCall = (
+	who: PersonStanding,
+	command: string,
+	input: unknown,
+	scope: { workspace: string; project?: string },
+	options: CopilotCallOptions
+) => Promise<ServerCallAnswerV1>;
+
+/**
+ * 10.2.4's step 4 over the open server kernel: a fresh `{ kind: 'agent', id: 'copilot', onBehalfOf: person }` principal,
+ * the call on `interface: 'agent'` under the server's enforcement with the copilot's session and taint, journaled so;
+ * then the person's snapshot digest under a fresh human principal, so the shell settles what the call changed or raised.
+ * Both principals are retired whatever happened.
+ */
+export function runAsCopilot(kernel: ServerKernel): CopilotCall {
+	const { parts } = kernel;
+	return async (who, command, input, scope, options) => {
+		const admit = parts.admitPrincipal;
+		const callAs = parts.callAs;
+		if (!admit || !callAs) throw new Error('The server kernel has no principal gate');
+		const copilot = admit({
+			actor: { kind: 'agent', id: 'copilot', onBehalfOf: who.person },
+			person: who.person,
+			role: who.role,
+			digest: who.digest,
+			copilot: true,
+		});
+		let result: CommandResult;
+		try {
+			result = await callAs(copilot, command, input, scope, {
+				copilotSession: options.copilotSession,
+				...(options.taint ? { taint: { sources: [...options.taint.sources] } } : {}),
+			});
+		} finally {
+			parts.retirePrincipal?.(copilot);
+		}
+		const person = admit({
+			actor: {
+				kind: 'human',
+				id: who.person,
+				...(typeof who.label === 'string' && who.label !== '' ? { label: who.label } : {}),
+			},
+			person: who.person,
+			role: who.role,
+			digest: who.digest,
+		});
+		let generation = '';
+		try {
+			const snapshot = await callAs(
+				person,
+				'trust-record-snapshot',
+				{},
+				{ workspace: scope.workspace }
+			).catch(() => undefined);
+			generation = snapshot?.success
+				? String((snapshot.data as { generation?: unknown }).generation ?? '')
+				: '';
+		} finally {
+			parts.retirePrincipal?.(person);
+		}
+		return { result: withoutSeq(result), generation };
+	};
+}
+
 export interface KernelCallOptions {
 	/** `origin` of `loam.server.toml`. */
 	origin: string;

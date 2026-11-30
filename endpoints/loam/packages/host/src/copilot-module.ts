@@ -21,8 +21,10 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { checkedModelBody, type ModelKind } from './copilot-body.js';
 import { readBody } from './kernel-call.js';
+import { COPILOT_SERVER_COMMANDS } from './mcp.js';
 import type { HostModule, HostServices, ModuleRouteHandler } from './module.js';
 import { SESSION_REFUSALS } from './module.js';
+import type { CopilotModuleServices } from './module-services.js';
 import { deeperThan } from './relay/message.js';
 
 /** One of the deployment's providers, as the server holds it: its key and endpoint are `loam.server.toml`'s. */
@@ -79,7 +81,9 @@ const SUGGESTIONS: Readonly<Record<string, string>> = {
 	RATE_LIMITED: 'Wait a moment, then try again',
 	MODEL_UNREACHABLE: 'Try again; the model provider did not answer',
 	MODEL_REFUSED: "Ask the deployer to check the provider's key and model",
-	NOT_FOUND: 'None: the copilot serves `model` here',
+	NOT_FOUND: 'None: the copilot serves `model` and `call` here',
+	SERVER_COMMAND_NOT_SERVED:
+		'None: the copilot calls only what a connected agent may, and a person does the rest in the shell',
 };
 
 function answer(outgoing: ServerResponse, status: number, body: Record<string, unknown>): void {
@@ -93,6 +97,21 @@ function answer(outgoing: ServerResponse, status: number, body: Record<string, u
 	outgoing.end(text);
 }
 
+/** The call route's `200`: its result and the person's digest, as `api/kernel/call` answers. */
+function answer200(outgoing: ServerResponse, body: Record<string, unknown>): void {
+	answer(outgoing, 200, body);
+}
+
+/** `api/copilot/call`'s own suggestions, where its limit and envelope are not the model route's. */
+const CALL_SUGGESTIONS: Readonly<Record<string, string>> = {
+	REQUEST_TOO_LARGE: 'Send a smaller input; the server takes at most `request_body_bytes`',
+	REQUEST_INVALID:
+		'Send exactly { command, input, scope: { workspace, project? }, session: "cps_…", taint?: { sources } } for this workspace',
+};
+
+/** The responses the call route answers, so a refusal names the call route's own limit and envelope. */
+const CALL_ROUTE = new WeakSet<ServerResponse>();
+
 function refuse(
 	outgoing: ServerResponse,
 	status: number,
@@ -103,7 +122,10 @@ function refuse(
 	answer(outgoing, status, {
 		code,
 		message,
-		suggestion: SUGGESTIONS[code] ?? 'Try again',
+		suggestion:
+			(CALL_ROUTE.has(outgoing) ? CALL_SUGGESTIONS[code] : undefined) ??
+			SUGGESTIONS[code] ??
+			'Try again',
 		...extra,
 		...(status === 429 || status === 503 ? { retryable: true } : {}),
 	});
@@ -126,6 +148,64 @@ export function modelRequestOf(
 	if (typeof provider !== 'string' || provider === '' || provider.length > 64) return undefined;
 	if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined;
 	return { provider, body: body as Record<string, unknown> };
+}
+
+/** A copilot session's id, as `copilot/commands.ts` makes them (10.2.4 step 2, T19). */
+const SESSION_ID = /^cps_[0-9a-f]{16}$/;
+
+/** Sources a call's taint may name beside the deployment's instances (10.2.4 step 2). */
+const KERNEL_SOURCES: readonly string[] = Object.freeze(['attachment', 'confirmation', 'shell']);
+
+/** What `api/copilot/call` takes (10.2.4 step 2). */
+export interface CopilotCallRequestV1 {
+	command: string;
+	input: unknown;
+	scope: { workspace: string; project?: string };
+	session: string;
+	taint?: { sources: string[] };
+}
+
+/**
+ * Step 2's shape: exactly `{ command, input, scope, session, taint? }`, `session` a `cps_` id, and `taint.sources` 1 to
+ * 16 unique sources, each one of `sources`, failing closed: an unknown source refuses the call, never filtered away.
+ */
+export function copilotCallOf(
+	text: string,
+	sources: ReadonlySet<string>
+): CopilotCallRequestV1 | undefined {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+	const body = parsed as Record<string, unknown>;
+	const { command, input, scope, session, taint, ...rest } = body;
+	if (Object.keys(rest).length > 0 || !Object.hasOwn(body, 'input')) return undefined;
+	if (typeof command !== 'string' || command === '' || command.length > 64) return undefined;
+	if (typeof session !== 'string' || !SESSION_ID.test(session)) return undefined;
+	if (typeof scope !== 'object' || scope === null || Array.isArray(scope)) return undefined;
+	const { workspace, project, ...more } = scope as Record<string, unknown>;
+	if (Object.keys(more).length > 0 || typeof workspace !== 'string') return undefined;
+	if (project !== undefined && (typeof project !== 'string' || project === '')) return undefined;
+	let named: string[] | undefined;
+	if (taint !== undefined) {
+		if (typeof taint !== 'object' || taint === null || Array.isArray(taint)) return undefined;
+		const { sources: list, ...extra } = taint as Record<string, unknown>;
+		if (Object.keys(extra).length > 0 || !Array.isArray(list)) return undefined;
+		if (list.length < 1 || list.length > 16 || new Set(list).size !== list.length) return undefined;
+		if (!list.every((source) => typeof source === 'string' && sources.has(source)))
+			return undefined;
+		named = [...(list as string[])];
+	}
+	return {
+		command,
+		input,
+		scope: project === undefined ? { workspace } : { workspace, project },
+		session,
+		...(named ? { taint: { sources: named } } : {}),
+	};
 }
 
 /** The provider's URL and headers (10.2.3 step 3): built from the kind alone, never from the request. */
@@ -318,13 +398,15 @@ function drained(outgoing: ServerResponse, signal: AbortSignal): Promise<void> {
 
 export interface CopilotModuleOptions {
 	providers: readonly CopilotProviderConfig[];
+	/** The deployment's instance ids: with `attachment`, `confirmation` and `shell`, every source a taint may name. */
+	instances?: readonly string[];
 	/** Tests only: the clock the rate limit reads. */
 	now?: () => number;
 	/** Tests only: how long the provider has to answer with its headers. */
 	headersTimeoutMs?: number;
 }
 
-/** The built-in copilot module: `api/copilot/model` (17b); `api/copilot/call` arrives in 17c and is 404 until then. */
+/** The built-in copilot module: `api/copilot/model` (10.2.3) and `api/copilot/call` (10.2.4). */
 export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 	const providers = new Map(
 		options.providers
@@ -336,6 +418,63 @@ export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 	const limits = new PersonLimits();
 	const streams = new Set<AbortController>();
 	let closing = false;
+	const taintSources: ReadonlySet<string> = new Set([
+		...KERNEL_SOURCES,
+		...(options.instances ?? []),
+	]);
+	const served: ReadonlySet<string> = new Set(COPILOT_SERVER_COMMANDS);
+
+	/** `POST <base>api/copilot/call` (10.2.4): one server command as the copilot, for the session's person. */
+	const call = async (
+		services: CopilotModuleServices,
+		incoming: IncomingMessage,
+		outgoing: ServerResponse
+	): Promise<void> => {
+		CALL_ROUTE.add(outgoing);
+		// 1. The origin, the session and the person, before anything of the body is read.
+		const read = await services.sessionPrincipal(incoming);
+		if (!read.ok) {
+			const refusal = SESSION_REFUSALS[read.reason];
+			return refuse(outgoing, refusal.status, refusal.code, refusal.message);
+		}
+		// 2. The body and its strict shape.
+		const raw = await readBody(incoming, services.limits.request_body_bytes);
+		if (raw === undefined)
+			return refuse(outgoing, 413, 'REQUEST_TOO_LARGE', 'The request is over the body limit');
+		const request = copilotCallOf(raw.toString('utf8'), taintSources);
+		if (!request)
+			return refuse(outgoing, 400, 'REQUEST_INVALID', 'The request is not a copilot call');
+		// 3. Only what a connected agent may call, in this server's workspace, before any kernel principal.
+		if (!served.has(request.command))
+			return refuse(
+				outgoing,
+				404,
+				'SERVER_COMMAND_NOT_SERVED',
+				'The copilot does not run this command here'
+			);
+		if (request.scope.workspace !== services.workspace)
+			return refuse(
+				outgoing,
+				400,
+				'REQUEST_INVALID',
+				"The scope names another workspace than this server's"
+			);
+		if (closing)
+			return refuse(outgoing, 503, 'SERVER_UNAVAILABLE', 'The hosted server is stopping');
+		// 4. The call as `{ kind: 'agent', id: 'copilot', onBehalfOf: person }`, under the server's enforcement.
+		const answer = await services.callAsCopilot(
+			read.principal,
+			request.command,
+			request.input,
+			request.scope,
+			{
+				copilotSession: request.session,
+				...(request.taint ? { taint: request.taint } : {}),
+			}
+		);
+		// 5. `{ result, generation }`, a refusal included.
+		answer200(outgoing, { result: answer.result, generation: answer.generation ?? '' });
+	};
 
 	const model = async (
 		services: HostServices,
@@ -501,6 +640,9 @@ export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 				if (closing)
 					return refuse(outgoing, 503, 'SERVER_UNAVAILABLE', 'The hosted server is stopping');
 				if (subpath === '/model') return model(services, incoming, outgoing);
+				// The call route needs the host's own services; a module registered with a caller's would answer none.
+				if (subpath === '/call' && 'callAsCopilot' in services)
+					return call(services as CopilotModuleServices, incoming, outgoing);
 				refuse(outgoing, 404, 'NOT_FOUND', 'Not Found');
 			};
 		},

@@ -251,4 +251,12 @@ describe('P5-C5: the key, its shape and its forms (10.2.3 step 6)', () => {
 			expect(out, form).toBe(`x ${KEY_REDACTED} y`);
 		}
 	});
+
+	it("P5-C6: `api/copilot/call` answers 404 when the module holds only a caller's services, with no `callAsCopilot`", async () => {
+		const module = createCopilotModule({ providers: [] });
+		const handler = module.register(services());
+		const base = await listen((incoming, outgoing) => void handler(incoming, outgoing, '/call'));
+		const answer = await fetch(`${base}/`, { method: 'POST', body: '{}' });
+		expect(answer.status).toBe(404);
+	});
 });

@@ -184,6 +184,22 @@ export async function createServerKernel(options: ServerKernelOptions): Promise<
 				}),
 			};
 		}
+		// The hosted copilot's confirmation (phase 5's 10.2.4): the person's live membership is its whole standing, and it
+		// runs again as the reserved `copilot` principal, never a connected agent's.
+		if (agentId === 'copilot') {
+			const principal = admitNow({
+				actor: { kind: 'agent', id: 'copilot', onBehalfOf: person },
+				person,
+				role: membership.role,
+				digest: membership.digest,
+				copilot: true,
+			});
+			try {
+				return { result: await dispatch(principal) };
+			} finally {
+				heldParts?.retirePrincipal?.(principal);
+			}
+		}
 		const row = await connectedAgentById(adapter, provider.workspace, agentId);
 		if (!row || row.status !== 'active' || row.sponsor !== person) {
 			return {

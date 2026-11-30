@@ -43,7 +43,13 @@ import { readManifest } from '@lushly-dev/loam-manifest/validate';
 import { SqliteAdapter } from '@lushly-dev/local-db/sqlite';
 import { originAllowed } from './gate.js';
 import { INERT_POLICY } from './headers.js';
-import { createKernelCall, createRemovalHook, runAsPerson, sessionOf } from './kernel-call.js';
+import {
+	createKernelCall,
+	createRemovalHook,
+	runAsCopilot,
+	runAsPerson,
+	sessionOf,
+} from './kernel-call.js';
 import type { ModuleRouteHandler } from './module.js';
 import { createHostServices, type MintedServices } from './module-services.js';
 import type { HostProvider } from './provider.js';
@@ -79,6 +85,13 @@ export const HOSTED_MCP_COMMANDS = Object.freeze([
 ] as const);
 
 export type HostedMcpCommand = (typeof HOSTED_MCP_COMMANDS)[number];
+
+/**
+ * What the hosted copilot may run on `<base>api/copilot/call` (phase 5's 10.2.4 step 3): exactly what a connected agent
+ * may call over `<base>mcp`. Everything else, a human's or an owner's command included, is `404 SERVER_COMMAND_NOT_SERVED`
+ * before any principal is minted.
+ */
+export const COPILOT_SERVER_COMMANDS: readonly HostedMcpCommand[] = HOSTED_MCP_COMMANDS;
 
 /** The server kernel's workspace store and journal in the data directory (section 4). */
 export const KERNEL_DATABASE = 'loam.sqlite';
@@ -445,6 +458,8 @@ export async function openHostedMcp(options: {
 			limits: options.limits,
 			provider,
 			run: runAsPerson(held),
+			runCopilot: runAsCopilot(held),
+			copilotCommands: new Set<string>(COPILOT_SERVER_COMMANDS),
 		});
 		// The removal hook's work is tracked as a request is, so `close()` waits for it before the store closes (A4).
 		const removal = createRemovalHook(held, store);

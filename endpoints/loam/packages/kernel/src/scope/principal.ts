@@ -30,6 +30,12 @@ export interface PrincipalInputV1 {
 	/** The provider's digest of the person's membership, or empty. */
 	digest?: string;
 	agent?: AgentMemberV1;
+	/**
+	 * The hosted copilot acting for `person` (phase 5 specification, 10.2.4): `actor` is exactly
+	 * `{ kind: 'agent', id: 'copilot', onBehalfOf: person }` with no `agent` record. Only the host's built-in copilot
+	 * module mints one.
+	 */
+	copilot?: true;
 }
 
 /**
