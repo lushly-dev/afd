@@ -245,21 +245,135 @@ export function createDesktopModelTransport(
 	};
 }
 
+/** What the hosted model transport is given by `main.ts`: the route, the person and the session's one refresh. */
+export interface HostedModelOptions {
+	/** `<base>api/copilot/model`. */
+	url: string;
+	/** The person the shell is signed in as, sent as `Loam-Person`; undefined when no one is. */
+	person(): string | undefined;
+	/** Phase 3's 4.3 refresh, run at once after a `401` or a `409`. */
+	refreshSession(): void;
+	fetch?: typeof globalThis.fetch;
+}
+
 /**
- * The transport of a host (4.2): the test provider for `kind = "test"`, in the page, and every other kind through the
- * desktop's Rust host when the page is the desktop's, else refused, as a static page can name only `test`.
+ * The host's own last frame on a stream it ended (10.2.3 step 6), its `id` the response's `Loam-Stream` nonce: a
+ * provider's event, which cannot know the nonce, never passes for it.
+ */
+const LOAM_ERROR =
+	/(?:^|\n)\n?event: loam-error\nid: ([0-9a-f]{24})\ndata: \{"code":"([A-Z][A-Z0-9_]{0,63})"\}\n\n$/;
+/** Held back until the stream ends, so the host's last frame is seen whole: longer than the longest the pattern takes (132). */
+const TAIL = 160;
+
+/**
+ * The hosted model transport (10.2.5): `<base>api/copilot/model`, where the hosted server holds the key. A `401` or a
+ * `409` runs the session's refresh and throws its code; a provider's refusal (`502 MODEL_REFUSED`) is its upstream
+ * status with an empty body, as the desktop's is; any other refusal throws its code; a `200` stream is passed on, and
+ * the host's terminal `loam-error` frame throws its code. Aborting `signal` aborts the request, which closes the
+ * response on the host and ends the provider's generation there.
+ */
+export function createHostedModelTransport(options: HostedModelOptions): ModelTransportV1 {
+	const send = options.fetch ?? globalThis.fetch.bind(globalThis);
+	return {
+		async send(provider, body, signal) {
+			const person = options.person();
+			let response: Response;
+			try {
+				response = await send(options.url, {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: {
+						'content-type': 'application/json',
+						...(person ? { 'loam-person': person } : {}),
+					},
+					body: JSON.stringify({ provider: provider.id, body }),
+					signal,
+				});
+			} catch {
+				throw modelFailure('MODEL_UNREACHABLE');
+			}
+			if (response.status !== 200) {
+				const answer = (await response.json().catch(() => undefined)) as
+					| { code?: unknown; upstreamStatus?: unknown }
+					| undefined;
+				const code =
+					typeof answer?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(answer.code)
+						? answer.code
+						: 'MODEL_UNREACHABLE';
+				if (response.status === 401 || response.status === 409) {
+					options.refreshSession();
+					throw modelFailure(code);
+				}
+				const upstream = answer?.upstreamStatus;
+				if (
+					response.status === 502 &&
+					code === 'MODEL_REFUSED' &&
+					Number.isSafeInteger(upstream) &&
+					(upstream as number) >= 400 &&
+					(upstream as number) <= 499
+				)
+					return { status: upstream as number, body: (async function* () {})() };
+				throw modelFailure(code);
+			}
+			const nonce = response.headers.get('loam-stream');
+			const reader = response.body?.getReader();
+			const decoder = new TextDecoder();
+			const encoder = new TextEncoder();
+			return {
+				status: 200,
+				body: (async function* () {
+					let held = '';
+					try {
+						while (reader) {
+							const { done, value } = await reader.read();
+							if (done) break;
+							held += decoder.decode(value, { stream: true });
+							let cut = held.length - TAIL;
+							// Never between the two halves of a surrogate pair, which would each become U+FFFD.
+							if (cut > 0 && /[\uD800-\uDBFF]/.test(held.charAt(cut - 1))) cut -= 1;
+							if (cut > 0) {
+								yield encoder.encode(held.slice(0, cut));
+								held = held.slice(cut);
+							}
+						}
+					} catch {
+						throw modelFailure('MODEL_UNREACHABLE');
+					} finally {
+						void reader?.cancel().catch(() => undefined);
+					}
+					held += decoder.decode();
+					const ended = LOAM_ERROR.exec(held);
+					if (ended && nonce !== null && ended[1] === nonce) {
+						const before = held.slice(0, ended.index);
+						if (before) yield encoder.encode(before);
+						throw modelFailure(ended[2] as string);
+					}
+					if (held) yield encoder.encode(held);
+				})(),
+			};
+		},
+	};
+}
+
+/**
+ * The transport of a host (4.2): the test provider for `kind = "test"`, in the page; every other kind through the
+ * desktop's Rust host when the page is the desktop's, through the hosted server's model route on a hosted `provider`
+ * deployment (10.2.5), else refused, as a static page can name only `test`.
  */
 export function createHostTransport(
 	target: Window = window,
 	scripts: Readonly<Record<string, ModelScriptV1>> = {},
-	invoke: DesktopInvoke | null = captureDesktopInvoke(target)
+	invoke: DesktopInvoke | null = captureDesktopInvoke(target),
+	hosted?: HostedModelOptions
 ): ModelTransportV1 {
 	const page = createPageTransport(scripts);
 	const desktop = invoke ? createDesktopModelTransport(target, invoke) : undefined;
+	const server = !desktop && hosted ? createHostedModelTransport(hosted) : undefined;
 	return {
 		send(provider, body, signal) {
-			if (provider.kind === 'test' || !desktop) return page.send(provider, body, signal);
-			return desktop.send(provider, body, signal);
+			if (provider.kind !== 'test' && desktop) return desktop.send(provider, body, signal);
+			if (provider.kind !== 'test' && server) return server.send(provider, body, signal);
+			return page.send(provider, body, signal);
 		},
 	};
 }

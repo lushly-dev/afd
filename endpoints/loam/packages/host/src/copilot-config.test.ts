@@ -125,14 +125,14 @@ describe('P5-C4: hosted copilot configuration and secrets (10.2.2)', () => {
 			const checked = await check(
 				ctx,
 				{ claude: table },
-				{ environment: { LOAM_TEST_SET_KEY: 'k' } }
+				{ environment: { LOAM_TEST_SET_KEY: 'sk-test-key-0123' } }
 			);
 			expect(codes(checked.refusals), JSON.stringify(table)).toEqual([expected]);
 		}
 	});
 
 	it('P5-C4: cross-checks the deployment against the tables as HOST_COPILOT_INVALID', async () => {
-		const env = { environment: { LOAM_TEST_KEY: 'k' } };
+		const env = { environment: { LOAM_TEST_KEY: 'sk-test-key-0123' } };
 		const cases: Array<[string, ServerConfigV1['copilot'], string[]]> = [
 			// A real provider with no table.
 			[provider('claude', 'anthropic'), {}, ['HOST_COPILOT_INVALID copilot.claude']],
@@ -190,7 +190,7 @@ describe('P5-C4: hosted copilot configuration and secrets (10.2.2)', () => {
 			deployment: await deploymentFile(root),
 			dist: await fixtureDist(root),
 			purpose: 'serve',
-			environment: { LOAM_TEST_KEY: 'k' },
+			environment: { LOAM_TEST_KEY: 'sk-test-key-0123' },
 		});
 		expect(codes(checked.refusals)).toEqual(['HOST_COPILOT_INVALID copilot.claude']);
 	});
@@ -228,5 +228,20 @@ describe('P5-C4: hosted copilot configuration and secrets (10.2.2)', () => {
 			claude: { key_file: resolve('/etc/loam', 'keys/claude.key') },
 			gpt: { key_env: 'K' },
 		});
+	});
+
+	it('P5-C4/P5-C5: refuses a key the stream redactor could miss as HOST_COPILOT_INVALID, never naming it', async () => {
+		const ctx = await setup(provider('claude', 'anthropic'));
+		for (const key of ['short', 'has a space in it', 'quote"in-key', 'caf\u00e9-key-x']) {
+			const checked = await check(
+				ctx,
+				{ claude: { key_env: 'LOAM_TEST_ODD_KEY' } },
+				{
+					environment: { LOAM_TEST_ODD_KEY: key },
+				}
+			);
+			expect(codes(checked.refusals), key).toEqual(['HOST_COPILOT_INVALID copilot.claude']);
+			expect(JSON.stringify(checked.refusals)).not.toContain(key);
+		}
 	});
 });
