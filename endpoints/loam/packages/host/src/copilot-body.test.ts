@@ -6,13 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { checkedModelBody, HOSTED_OUTPUT_TOKENS, OUTPUT_TOKENS_MAX } from './copilot-body.js';
-import {
-	KEY_REDACTED,
-	KeyRedactor,
-	modelRequestOf,
-	upstreamRequest,
-	withoutTrailingSlashes,
-} from './copilot-module.js';
+import { modelRequestOf, upstreamRequest, withoutTrailingSlashes } from './copilot-module.js';
+import { ModelStreamGuard } from './copilot-stream-guard.js';
 
 const ANTHROPIC = {
 	model: 'whatever-the-runtime-said',
@@ -201,7 +196,7 @@ describe('P5-C5: the upstream request (10.2.3 step 3)', () => {
 	});
 });
 
-describe('P5-C5: the stream key redactor (10.2.3 step 6)', () => {
+describe('P5-C5: the stream key guard (10.2.3 step 6)', () => {
 	const KEY = 'sk-test/AB<C>&D-0123456789';
 	const forms = [
 		KEY,
@@ -209,32 +204,39 @@ describe('P5-C5: the stream key redactor (10.2.3 step 6)', () => {
 		KEY.replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026'),
 	];
 	const run = (chunks: string[]) => {
-		const redactor = new KeyRedactor(KEY);
-		return chunks.map((chunk) => redactor.take(chunk)).join('') + redactor.finish();
+		const guard = new ModelStreamGuard(KEY);
+		let out = '';
+		for (const chunk of chunks) {
+			const step = guard.take(chunk);
+			if (step.kind !== 'emit') return { outcome: step.kind, out };
+			out += step.text;
+		}
+		const fin = guard.finish('');
+		if (fin.kind !== 'emit') return { outcome: fin.kind, out };
+		return { outcome: 'ok' as const, out: out + fin.text };
 	};
 
-	it('P5-C5: removes the key, raw and JSON-escaped, split at every offset across two chunks', () => {
+	it('P5-C5: refuses the key, raw and JSON-escaped, split at every offset across two chunks with zero leakage', () => {
 		for (const form of forms) {
 			const text = `data: {"x":"before ${form} after"}\n\n`;
 			for (let at = 0; at <= text.length; at += 1) {
-				const out = run([text.slice(0, at), text.slice(at)]);
-				expect(out, `${form} at ${at}`).not.toContain(form);
-				expect(out).toContain(KEY_REDACTED);
-				expect(out).toContain('before ');
-				expect(out).toContain(' after');
+				const res = run([text.slice(0, at), text.slice(at)]);
+				expect(res.outcome, `${form} at ${at}`).toBe('refused');
+				expect(res.out, `${form} at ${at}`).toBe('');
 			}
 		}
 	});
 
-	it('P5-C5: removes the key arriving one character at a time, and keeps every other character', () => {
+	it('P5-C5: refuses the key arriving one character at a time with zero prefix leakage', () => {
 		const text = `a ${KEY} b ${KEY} c`;
-		const out = run([...text]);
-		expect(out).toBe(`a ${KEY_REDACTED} b ${KEY_REDACTED} c`);
+		const res = run([...text]);
+		expect(res.outcome).toBe('refused');
+		expect(res.out).toBe('');
 	});
 
 	it('passes text through unchanged when there is no key', () => {
-		const redactor = new KeyRedactor(undefined);
-		expect(redactor.take('abc')).toBe('abc');
-		expect(redactor.finish()).toBe('');
+		const guard = new ModelStreamGuard(undefined);
+		expect(guard.take('abc')).toEqual({ kind: 'emit', text: 'abc' });
+		expect(guard.finish('')).toEqual({ kind: 'emit', text: '' });
 	});
 });

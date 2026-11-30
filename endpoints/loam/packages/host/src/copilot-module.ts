@@ -21,6 +21,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readBody, tooLarge } from './body.js';
 import { checkedModelBody, type ModelKind } from './copilot-body.js';
+import { ModelStreamGuard } from './copilot-stream-guard.js';
 import { COPILOT_SERVER_COMMANDS } from './mcp.js';
 import type { HostModule, HostServices, ModuleRouteHandler } from './module.js';
 import { SESSION_REFUSALS } from './module.js';
@@ -59,9 +60,6 @@ const LIMITS = new WeakMap<HostModule, PersonLimits>();
 export function copilotLimitsOf(module: HostModule): PersonLimits | undefined {
 	return LIMITS.get(module);
 }
-
-/** The text a key quoted in a stream becomes (10.2.3 step 6). */
-export const KEY_REDACTED = '[REDACTED]';
 
 /** Depth of the request's JSON past which it is refused (10.2.3 step 2). */
 const DEPTH_MAX = 32;
@@ -232,73 +230,6 @@ export function withoutTrailingSlashes(text: string): string {
 	let end = text.length;
 	while (end > 0 && text.charCodeAt(end - 1) === 0x2f) end -= 1;
 	return text.slice(0, end);
-}
-
-/**
- * A stream's text with the key removed, as `models.rs`' `Redactor`: the key as written and as JSON may escape it, the
- * last `longest - 1` characters held back so no key is split across what is written and what comes next, and each clean
- * piece written one step late, so the last write is never the tail alone.
- */
-export class KeyRedactor {
-	private readonly forms: string[];
-	private held = '';
-	private ready = '';
-
-	constructor(key: string | undefined) {
-		const forms = new Set<string>();
-		if (key) {
-			// A key is `keyShaped` (the check refuses any other): `/` as is or escaped, and `<`, `>` and `&` as they are or
-			// as `\u` escapes in either case, the forms the common JSON encoders write. JSON may `\u`-escape any character,
-			// which matching the wire cannot follow: content-level redaction is #3440.
-			const slashed = key.replaceAll('/', '\\/');
-			const unicode = (text: string, upper: boolean) =>
-				text
-					.replaceAll('<', upper ? '\\u003C' : '\\u003c')
-					.replaceAll('>', upper ? '\\u003E' : '\\u003e')
-					.replaceAll('&', '\\u0026');
-			for (const base of [key, slashed])
-				for (const form of [base, unicode(base, false), unicode(base, true)]) forms.add(form);
-		}
-		// The longest first, so a shorter form inside a longer one is not cut first.
-		this.forms = [...forms].sort((a, b) => b.length - a.length);
-	}
-
-	private clean(text: string): string {
-		return this.forms.reduce((out, form) => out.replaceAll(form, KEY_REDACTED), text);
-	}
-
-	/** What may be written now. */
-	take(text: string): string {
-		this.held += text;
-		if (this.forms.length === 0) {
-			const out = this.held;
-			this.held = '';
-			return out;
-		}
-		const longest = this.forms[0]?.length ?? 0;
-		const clean = this.clean(this.held);
-		let keep = Math.max(0, clean.length - (longest - 1));
-		// Never split a surrogate pair.
-		if (keep > 0 && keep < clean.length) {
-			const code = clean.charCodeAt(keep - 1);
-			if (code >= 0xd800 && code <= 0xdbff) keep -= 1;
-		}
-		this.held = clean.slice(keep);
-		if (keep === 0) return '';
-		const out = this.ready;
-		this.ready = clean.slice(0, keep);
-		return out;
-	}
-
-	/** The rest: the last clean piece and the tail, as one. */
-	finish(text = ''): string {
-		this.held += text;
-		const tail = this.clean(this.held);
-		const out = this.ready + tail;
-		this.held = '';
-		this.ready = '';
-		return out;
-	}
 }
 
 /** A per-person sliding minute and count of streams in flight (10.2.3 step 4). */
@@ -580,16 +511,16 @@ export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 					});
 				return refuse(outgoing, 502, 'MODEL_UNREACHABLE', 'The model provider did not answer');
 			}
-			// 6. The stream, the key redacted, its bytes counted, the browser's pace kept.
+			// 6. The stream, guarded against raw/escaped/split-delta key echoes, its bytes counted, the browser's pace kept.
 			const nonce = randomBytes(12).toString('hex');
 			outgoing.writeHead(200, {
 				'content-type': 'text/event-stream; charset=utf-8',
 				'x-accel-buffering': 'no',
 				[STREAM_HEADER]: nonce,
 			});
-			// The status reaches the browser at once, before any text the redactor holds back.
+			// The status reaches the browser at once, before any frames the guard holds back.
 			outgoing.flushHeaders();
-			const redactor = new KeyRedactor(provider.key);
+			const guard = new ModelStreamGuard(provider.key);
 			const decoder = new TextDecoder('utf-8');
 			let total = 0;
 			const max = services.limits.copilot_stream_bytes;
@@ -604,8 +535,16 @@ export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 						ended = 'MODEL_STREAM_LIMIT';
 						break;
 					}
-					const text = redactor.take(decoder.decode(value, { stream: true }));
-					if (text && !outgoing.write(text)) await drained(outgoing, controller.signal);
+					const step = guard.take(decoder.decode(value, { stream: true }));
+					if (step.kind === 'refused') {
+						ended = 'MODEL_STREAM_REFUSED';
+						break;
+					}
+					if (step.kind === 'limit') {
+						ended = 'MODEL_STREAM_LIMIT';
+						break;
+					}
+					if (step.text && !outgoing.write(step.text)) await drained(outgoing, controller.signal);
 					if (outgoing.destroyed) break;
 					if (controller.signal.aborted) {
 						ended = reason === 'deadline' ? 'MODEL_STREAM_LIMIT' : 'MODEL_UNREACHABLE';
@@ -615,11 +554,17 @@ export function createCopilotModule(options: CopilotModuleOptions): HostModule {
 			} catch {
 				ended = reason === 'deadline' ? 'MODEL_STREAM_LIMIT' : 'MODEL_UNREACHABLE';
 			}
+			if (!ended && !outgoing.destroyed) {
+				const final = guard.finish(decoder.decode());
+				if (final.kind === 'refused') ended = 'MODEL_STREAM_REFUSED';
+				else if (final.kind === 'limit') ended = 'MODEL_STREAM_LIMIT';
+				else outgoing.end(final.text);
+			}
 			if (ended || outgoing.destroyed) {
 				// Not awaited: nothing after it needs the cancel to finish, and `finally` aborts the request in any case.
 				void reader?.cancel().catch(() => {});
 				if (ended && !outgoing.destroyed) outgoing.end(errorFrame(ended, nonce));
-			} else outgoing.end(redactor.finish(decoder.decode()));
+			}
 			// The slot is the person's until the browser has the whole answer, or has gone.
 			await gone(outgoing, controller.signal);
 		} finally {

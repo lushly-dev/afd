@@ -564,49 +564,234 @@ fn p5_a3_every_request_streams_and_a_chat_completion_reports_its_usage() {
 }
 
 #[test]
-fn p5_a3_a_key_quoted_in_an_accepted_stream_is_removed_across_chunks() {
+fn p5_a3_a_key_quoted_in_an_accepted_stream_is_refused_across_chunks() {
     let key = "sk-test-0123456789abcdef";
-    let mut redactor = Redactor::new(Some(key));
+    let mut guard = ModelStreamGuard::new(Some(key));
     let mut out = String::new();
-    // The key split across three chunks, and quoted twice.
+    let mut refused = false;
+    // The key split across three chunks inside one SSE frame.
     for part in [
         "data: {\"error\":\"bad sk-test-01",
         "23456789ab",
-        "cdef\"} and sk-test-0123456789abcdef é",
+        "cdef\"}\n\n",
     ] {
-        out.push_str(&redactor.take(part));
+        match guard.take(part) {
+            StreamGuardStep::Emit(text) => out.push_str(&text),
+            StreamGuardStep::Refused => {
+                refused = true;
+                break;
+            }
+            StreamGuardStep::Limit => panic!("unexpected limit"),
+        }
     }
-    out.push_str(&redactor.finish(""));
-    assert!(!out.contains(key), "{out}");
-    assert!(!out.contains("0123456789"), "{out}");
-    assert_eq!(out.matches(KEY_REMOVED).count(), 2);
-    assert!(out.ends_with(" é"));
-    let mut plain = Redactor::new(None);
-    let mut both = plain.take("as ");
-    both.push_str(&plain.take("is"));
-    both.push_str(&plain.finish(""));
+    assert!(refused, "expected refusal, emitted: {out}");
+    assert!(out.is_empty(), "expected zero leaked prefix, got: {out}");
+
+    let mut plain = ModelStreamGuard::new(None);
+    let mut both = String::new();
+    for part in ["as ", "is"] {
+        match plain.take(part) {
+            StreamGuardStep::Emit(text) => both.push_str(&text),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    match plain.finish("") {
+        StreamGuardStep::Emit(text) => both.push_str(&text),
+        other => panic!("unexpected {other:?}"),
+    }
     assert_eq!(both, "as is");
 }
 
 #[test]
-fn p5_a3_a_key_is_removed_as_json_may_escape_it_and_no_chunk_measures_it() {
+fn p5_a3_a_key_is_refused_as_json_may_escape_it_with_zero_prefix_leakage() {
     let key = "sk/test&0123456789<x>";
-    let mut redactor = Redactor::new(Some(key));
-    let mut chunks = Vec::new();
-    for part in [
-        "quoted sk\\/test\\u00260123456789\\u003cx\\u003e and ",
-        "sk/test&0123456789<x>",
-        " and sk\\/test&0123456789<x> done, with more text after it",
+    for payload in [
+        "data: {\"m\":\"sk\\/test\\u00260123456789\\u003cx\\u003e\"}\n\n",
+        "data: {\"m\":\"sk\\/test\\u00260123456789\\u003Cx\\u003E\"}\n\n",
+        "data: {\"m\":\"\\u0073k/test&0123456789<x>\"}\n\n",
+        "data: {\"m\":\"sk/test&0123456789<x>\"}\n\n",
     ] {
-        chunks.push(redactor.take(part));
+        let mut guard = ModelStreamGuard::new(Some(key));
+        let mut out = String::new();
+        let mut refused = false;
+        for ch in payload.chars() {
+            let s = ch.to_string();
+            match guard.take(&s) {
+                StreamGuardStep::Emit(text) => out.push_str(&text),
+                StreamGuardStep::Refused => {
+                    refused = true;
+                    break;
+                }
+                StreamGuardStep::Limit => panic!("unexpected limit"),
+            }
+        }
+        assert!(refused, "{payload}");
+        assert!(out.is_empty(), "leaked prefix on {payload}: {out}");
     }
-    // As `run` ends: `finish` with the stream's last undecoded bytes, which are none here.
-    chunks.push(redactor.finish(""));
-    let out = chunks.concat();
-    assert!(!out.contains("0123456789"), "{out}");
-    assert_eq!(out.matches(KEY_REMOVED).count(), 3);
-    // The last chunk is the last clean piece and the tail together, not a tail the key's length long.
-    assert_ne!(chunks.last().map(String::len), Some(key.len() - 1));
+}
+
+#[test]
+fn p5_a3_model_stream_guard_matches_shared_cross_language_fixture() {
+    #[derive(Deserialize)]
+    struct StepCheck {
+        #[serde(rename = "afterChunk")]
+        after_chunk: usize,
+        contains: String,
+    }
+    #[derive(Deserialize)]
+    struct Expected {
+        outcome: String,
+        output: Option<String>,
+        #[serde(rename = "emittedBeforeError")]
+        emitted_before_error: Option<String>,
+        #[serde(rename = "emittedAfterStep")]
+        emitted_after_step: Option<Vec<StepCheck>>,
+    }
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        key: Option<String>,
+        #[serde(rename = "maxHoldBytes")]
+        max_hold_bytes: Option<usize>,
+        chunks: Vec<String>,
+        expect: Expected,
+    }
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../manifest/test/fixtures/model-stream-redaction-cases.json");
+    let raw = std::fs::read_to_string(&path).expect("read model-stream-redaction-cases.json");
+    let fixture: Fixture =
+        serde_json::from_str(&raw).expect("parse model-stream-redaction-cases.json");
+    assert!(
+        fixture.cases.len() >= 45,
+        "expected full fixture suite, got {}",
+        fixture.cases.len()
+    );
+
+    for tc in &fixture.cases {
+        let mut guard = match tc.max_hold_bytes {
+            Some(cap) => ModelStreamGuard::with_max_hold_bytes(tc.key.as_deref(), cap),
+            None => ModelStreamGuard::new(tc.key.as_deref()),
+        };
+        let mut emitted = String::new();
+        let mut outcome = "ok";
+        for (idx, chunk) in tc.chunks.iter().enumerate() {
+            match guard.take(chunk) {
+                StreamGuardStep::Emit(text) => {
+                    emitted.push_str(&text);
+                    if let Some(checks) = &tc.expect.emitted_after_step {
+                        for check in checks {
+                            if check.after_chunk == idx {
+                                assert!(
+                                    emitted.contains(&check.contains),
+                                    "case {} afterChunk {idx}: expected `{}` in `{emitted}`",
+                                    tc.name,
+                                    check.contains
+                                );
+                            }
+                        }
+                    }
+                }
+                StreamGuardStep::Refused => {
+                    outcome = "refused";
+                    break;
+                }
+                StreamGuardStep::Limit => {
+                    outcome = "limit";
+                    break;
+                }
+            }
+        }
+        if outcome == "ok" {
+            match guard.finish("") {
+                StreamGuardStep::Emit(text) => emitted.push_str(&text),
+                StreamGuardStep::Refused => outcome = "refused",
+                StreamGuardStep::Limit => outcome = "limit",
+            }
+        }
+        assert_eq!(outcome, tc.expect.outcome, "case {}", tc.name);
+        if let Some(expected_out) = &tc.expect.output {
+            assert_eq!(&emitted, expected_out, "case {}", tc.name);
+        }
+        if let Some(expected_before) = &tc.expect.emitted_before_error {
+            assert_eq!(&emitted, expected_before, "case {}", tc.name);
+        }
+        if tc.expect.outcome == "refused"
+            && let Some(key) = &tc.key
+        {
+            assert!(
+                !emitted.contains(key.as_str()),
+                "case {} leaked key in `{emitted}`",
+                tc.name
+            );
+        }
+    }
+}
+
+#[test]
+fn p5_a3_model_stream_guard_caps_channel_count() {
+    let mut guard =
+        ModelStreamGuard::with_max_hold_bytes(Some("sk-ant-0123456789"), 16 * 1024 * 1024);
+    let mut outcome = "ok";
+    for idx in 0..1_100 {
+        let frame = format!(
+            "data: {{\"type\":\"content_block_delta\",\"index\":{idx},\"delta\":{{\"type\":\"text_delta\",\"text\":\"x\"}}}}\n\n"
+        );
+        match guard.take(&frame) {
+            StreamGuardStep::Emit(_) => {}
+            StreamGuardStep::Refused => {
+                outcome = "refused";
+                break;
+            }
+            StreamGuardStep::Limit => {
+                outcome = "limit";
+                break;
+            }
+        }
+    }
+    assert_eq!(outcome, "limit");
+
+    // Stop-only block IDs are charged to the same MAX_CHANNELS budget.
+    let mut stop_guard =
+        ModelStreamGuard::with_max_hold_bytes(Some("sk-ant-0123456789"), 16 * 1024 * 1024);
+    let mut stop_outcome = "ok";
+    for idx in 0..1_100 {
+        let frame = format!("data: {{\"type\":\"content_block_stop\",\"index\":{idx}}}\n\n");
+        match stop_guard.take(&frame) {
+            StreamGuardStep::Emit(_) => {}
+            StreamGuardStep::Refused => {
+                stop_outcome = "refused";
+                break;
+            }
+            StreamGuardStep::Limit => {
+                stop_outcome = "limit";
+                break;
+            }
+        }
+    }
+    assert_eq!(stop_outcome, "limit");
+
+    // Hold-back cap is invariant to chunk partitioning and enforced on finish(tail).
+    let key = "sk-ant-0123456789abcdef";
+    let stream = concat!(
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"b\"}}\n\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"c\"}}\n\n",
+    );
+    let mut whole_guard = ModelStreamGuard::with_max_hold_bytes(Some(key), 200);
+    assert_eq!(whole_guard.take(stream), StreamGuardStep::Limit);
+
+    let mut tail_guard = ModelStreamGuard::with_max_hold_bytes(Some(key), 64);
+    assert!(matches!(
+        tail_guard.take("data: {\"a\":\"1234567890\"}\n\n"),
+        StreamGuardStep::Emit(_)
+    ));
+    let long_tail = format!("data: {{\"b\":\"{}\"}}\n\n", "x".repeat(80));
+    assert_eq!(tail_guard.finish(&long_tail), StreamGuardStep::Limit);
 }
 
 #[tokio::test]
@@ -707,50 +892,71 @@ async fn p5_a3_an_id_in_use_is_refused_and_the_bound_counts_held_slots() {
 }
 
 #[test]
-fn p5_a3_an_empty_last_chunk_keeps_the_stream_from_ending_on_the_tail_alone() {
-    // HTTP/2 commonly closes a stream with an empty DATA frame: \`run\` then takes "" before it finishes.
+fn p5_a3_an_empty_last_chunk_keeps_the_stream_intact() {
+    // HTTP/2 commonly closes a stream with an empty DATA frame: `run` then takes "" before it finishes.
     let key = "sk-ant-api03-abcdefghijklmnop";
-    let mut redactor = Redactor::new(Some(key));
-    let mut chunks = vec![
-        redactor.take("data: {\"text\":\"a long enough answer, well past the key\"}\n\n"),
-        redactor.take(""),
-    ];
-    chunks.push(redactor.finish(""));
+    let mut guard = ModelStreamGuard::new(Some(key));
+    let mut out = String::new();
+    for step in [
+        guard.take("data: {\"text\":\"a long enough answer, well past the key\"}\n\n"),
+        guard.take(""),
+        guard.finish(""),
+    ] {
+        match step {
+            StreamGuardStep::Emit(text) => out.push_str(&text),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
     assert_eq!(
-        chunks.concat(),
+        out,
         "data: {\"text\":\"a long enough answer, well past the key\"}\n\n"
     );
-    assert_ne!(chunks.last().map(String::len), Some(key.len() - 1));
 }
 
 #[tokio::test]
-async fn p5_a3_run_removes_a_quoted_key_and_ends_on_no_chunk_the_tail_alone() {
-    // A provider that accepts the request, quotes the key, and ends; as `run` streams it, not the redactor alone.
+async fn p5_a3_run_refuses_a_quoted_or_split_key_with_model_stream_refused() {
+    // Both a single-frame quoted key and a 1-char-per-delta split key abort fail-closed with zero leaked bytes.
     let key = "sk-ant-api03-abcdefghijklmnop";
-    let body = "data: {\"type\":\"error\",\"message\":\"key sk-ant-api03-abcdefghijklmnop refused\"}\n\ndata: [DONE]\n\n";
-    let response: &'static str = Box::leak(
-        format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .into_boxed_str(),
-    );
-    let port = provider_answering(response).await;
-    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = events.clone();
-    let emit: Emit = Arc::new(move |event| seen.lock().unwrap().push(event));
-    let request =
-        reqwest::Client::new().post(format!("http://127.0.0.1:{port}/v1/chat/completions"));
-    run(3, request, &emit, Some(key)).await;
-    let events = events.lock().unwrap();
-    let chunks: Vec<&str> = events
-        .iter()
-        .filter_map(|event| event["chunk"].as_str())
+    let quoted_body =
+        "data: {\"type\":\"error\",\"message\":\"key sk-ant-api03-abcdefghijklmnop refused\"}\n\ndata: [DONE]\n\n"
+            .to_owned();
+    let split_body: String = key
+        .chars()
+        .map(|ch| {
+            format!(
+                "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":{}}}}}]}}\n\n",
+                serde_json::to_string(&ch.to_string()).unwrap()
+            )
+        })
         .collect();
-    let text = chunks.concat();
-    assert_eq!(text, body.replace(key, KEY_REMOVED));
-    assert_ne!(chunks.last().map(|chunk| chunk.len()), Some(key.len() - 1));
-    assert_eq!(events.last().unwrap()["done"], true);
+
+    for body in [quoted_body, split_body] {
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_boxed_str(),
+        );
+        let port = provider_answering(response).await;
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let emit: Emit = Arc::new(move |event| seen.lock().unwrap().push(event));
+        let request =
+            reqwest::Client::new().post(format!("http://127.0.0.1:{port}/v1/chat/completions"));
+        run(3, request, &emit, Some(key)).await;
+        let events = events.lock().unwrap();
+        let chunks: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event["chunk"].as_str())
+            .collect();
+        let text = chunks.concat();
+        assert!(text.is_empty(), "expected zero leaked prefix, got: {text}");
+        let last = events.last().unwrap();
+        assert_eq!(last["done"], true);
+        assert_eq!(last["status"], 502);
+        assert_eq!(last["code"], STREAM_REFUSED);
+    }
 }
 
 #[test]

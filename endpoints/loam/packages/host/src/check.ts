@@ -163,8 +163,8 @@ function copilotFindings(server: ServerConfigV1, analysis: DeploymentAnalysis): 
 }
 
 /**
- * A key the hosted copilot can redact (`models.rs`' `key_shaped`): 8 to 4,096 printable ASCII characters, no `"` or `\`,
- * so JSON can write it only in the forms the copilot module's `KeyRedactor` matches. `checkHost` refuses any other (`HOST_COPILOT_INVALID`).
+ * A key shape matching `models.rs`'s `key_shaped` (8 to 4,096 printable ASCII chars without spaces, quotes or
+ * backslashes). `checkHost` refuses any other (`HOST_COPILOT_INVALID`).
  */
 export function keyShaped(value: string): boolean {
 	if (value.length < 8 || value.length > 4096) return false;

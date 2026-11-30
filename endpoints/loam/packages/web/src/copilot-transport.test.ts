@@ -117,6 +117,29 @@ describe('the desktop model transport (4.2)', () => {
 		expect(cancels([...refused.calls, ...fake.calls])).toEqual([]);
 	});
 
+	it('throws MODEL_STREAM_REFUSED when a 200 stream aborts on a key echo (#3440)', async () => {
+		const fake = fakeWindow();
+		const sent = createDesktopModelTransport(fake.page).send(
+			LOCAL,
+			{},
+			new AbortController().signal
+		);
+		await tick();
+		const stream = fake.stream();
+		fake.emit({ stream, status: 200 });
+		fake.emit({ stream, done: true, status: 502, code: 'MODEL_STREAM_REFUSED' });
+		fake.answer();
+		const response = await sent;
+		expect(response.status).toBe(200);
+		await expect(
+			(async () => {
+				for await (const _chunk of response.body) {
+					// consume
+				}
+			})()
+		).rejects.toMatchObject({ code: 'MODEL_STREAM_REFUSED' });
+	});
+
 	it('reads exactly the three shapes of an event, and drops anything else', () => {
 		expect(modelEventOf({ stream: 1, status: 200 })).toEqual({ stream: 1, status: 200 });
 		expect(modelEventOf({ stream: 1, chunk: 'x' })).toEqual({ stream: 1, chunk: 'x' });
