@@ -518,3 +518,264 @@ describe('DebouncedPersistence batched flushes (#660)', () => {
 		);
 	});
 });
+
+describe('DebouncedPersistence ordered overlapping flushes (#3403)', () => {
+	it('starts a second flush immediately while an earlier flush is in flight on an orderedWrites adapter', async () => {
+		const adapter = mockAdapter();
+		Object.assign(adapter, { orderedWrites: true });
+		const firstBatch = deferred();
+		const secondBatch = deferred();
+		const batches: Array<{ ops: unknown[]; settle: Deferred }> = [];
+		(adapter.batch as ReturnType<typeof vi.fn>).mockImplementation(async (ops: unknown[]) => {
+			const settle = batches.length === 0 ? firstBatch : secondBatch;
+			batches.push({ ops, settle });
+			await settle.promise;
+			return {
+				results: ops.map(() => ({ status: 201 })),
+				summary: { total: ops.length, success: ops.length, failed: 0 },
+			};
+		});
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+		dp.schedule('panel', { width: 1 });
+		const flush1 = dp.flush();
+		// Flush 1 is in flight (has not settled); state changes and pagehide calls flush() again.
+		expect(batches).toHaveLength(1);
+		dp.schedule('panel', { width: 2 });
+		const flush2 = dp.flush();
+		// Flush 2 requested its batch synchronously without waiting for flush 1 to finish.
+		expect(batches).toHaveLength(2);
+		expect(batches[1]?.ops).toEqual([
+			{
+				method: 'POST',
+				path: '/settings',
+				body: expect.objectContaining({ id: 'panel', value: { width: 2 } }),
+			},
+		]);
+
+		// Flush 2 does not resolve before flush 1 settles.
+		let flush2Done = false;
+		void flush2.then(() => {
+			flush2Done = true;
+		});
+		secondBatch.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(flush2Done).toBe(false);
+
+		firstBatch.resolve();
+		expect(await flush1).toEqual({ failed: [] });
+		expect(await flush2).toEqual({ failed: [] });
+		expect(flush2Done).toBe(true);
+	});
+
+	it('keeps flushes single-flight on adapters without orderedWrites', async () => {
+		const adapter = mockAdapter();
+		const firstBatch = deferred();
+		const batch = adapter.batch as ReturnType<typeof vi.fn>;
+		batch.mockImplementationOnce(async (ops: unknown[]) => {
+			await firstBatch.promise;
+			return {
+				results: ops.map(() => ({ status: 201 })),
+				summary: { total: ops.length, success: ops.length, failed: 0 },
+			};
+		});
+		batch.mockImplementationOnce(async (ops: unknown[]) => ({
+			results: ops.map(() => ({ status: 201 })),
+			summary: { total: ops.length, success: ops.length, failed: 0 },
+		}));
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+		dp.schedule('panel', { width: 1 });
+		const flush1 = dp.flush();
+		await Promise.resolve();
+		dp.schedule('panel', { width: 2 });
+		const flush2 = dp.flush();
+		await Promise.resolve();
+		// Without orderedWrites, flush 2 waits for flush 1 before calling batch.
+		expect(batch).toHaveBeenCalledTimes(1);
+
+		firstBatch.resolve();
+		await flush1;
+		await flush2;
+		expect(batch).toHaveBeenCalledTimes(2);
+	});
+
+	it('never overwrites a newer overlapping batch when an earlier batch fails and falls back', async () => {
+		const adapter = mockAdapter();
+		Object.assign(adapter, { orderedWrites: true });
+		const firstBatch = deferred();
+		const batch = adapter.batch as ReturnType<typeof vi.fn>;
+		batch
+			.mockImplementationOnce(async () => {
+				await firstBatch.promise;
+				return { results: [], summary: { total: 2, success: 0, failed: 2 } };
+			})
+			.mockImplementationOnce(async (ops: unknown[]) => ({
+				results: ops.map(() => ({ status: 201 })),
+				summary: { total: ops.length, success: ops.length, failed: 0 },
+			}));
+		const update = adapter.update as ReturnType<typeof vi.fn>;
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+		dp.schedule('a', { v: 1 });
+		dp.schedule('b', { v: 1 });
+		const flush1 = dp.flush();
+		// Newer state for 'a' flushed immediately while flush 1 is in flight.
+		dp.schedule('a', { v: 2 });
+		const flush2 = dp.flush();
+
+		firstBatch.resolve();
+		expect(await flush1).toEqual({ failed: [] });
+		expect(await flush2).toEqual({ failed: [] });
+		// Fallback wrote only 'b' (still current), never overwriting 'a' with stale v: 1.
+		expect(update).toHaveBeenCalledTimes(1);
+		expect(update).toHaveBeenCalledWith(
+			'settings',
+			'b',
+			expect.objectContaining({ value: { v: 1 } })
+		);
+	});
+
+	it('holds new flushes behind an active fallback so per-record writes never race a later batch', async () => {
+		const adapter = mockAdapter();
+		Object.assign(adapter, { orderedWrites: true });
+		const batch = adapter.batch as ReturnType<typeof vi.fn>;
+		batch.mockResolvedValueOnce({ results: [], summary: { total: 1, success: 0, failed: 1 } });
+		batch.mockImplementationOnce(async (ops: unknown[]) => ({
+			results: ops.map(() => ({ status: 201 })),
+			summary: { total: ops.length, success: ops.length, failed: 0 },
+		}));
+		const fallbackUpdate = deferred();
+		(adapter.update as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+			await fallbackUpdate.promise;
+			return {};
+		});
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+		dp.schedule('a', { v: 1 });
+		const flush1 = dp.flush();
+		// Wait until flush 1 enters fallback and awaits adapter.update.
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+		expect(adapter.update).toHaveBeenCalledTimes(1);
+
+		dp.schedule('a', { v: 2 });
+		const flush2 = dp.flush();
+		await Promise.resolve();
+		// While fallback is active, flush 2 must wait instead of calling batch concurrently.
+		expect(batch).toHaveBeenCalledTimes(1);
+
+		fallbackUpdate.resolve();
+		expect(await flush1).toEqual({ failed: [] });
+		expect(await flush2).toEqual({ failed: [] });
+		expect(batch).toHaveBeenCalledTimes(2);
+	});
+
+	it('still runs fallback and reports failure when a later schedule arrived without a flush', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const adapter = mockAdapter();
+			Object.assign(adapter, { orderedWrites: true });
+			const refuse = new Error('HTTP 500: storage refused');
+			(adapter.batch as ReturnType<typeof vi.fn>).mockRejectedValue(refuse);
+			(adapter.update as ReturnType<typeof vi.fn>).mockRejectedValue(refuse);
+			(adapter.create as ReturnType<typeof vi.fn>).mockRejectedValue(refuse);
+			const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+			dp.schedule('a', { v: 1 });
+			const flush1 = dp.flush();
+			// A second schedule arrives without flushing (e.g. debounced write-through); flush 1 must not skip fallback.
+			dp.schedule('a', { v: 2 });
+
+			expect(await flush1).toEqual({ failed: ['a'] });
+			expect(adapter.update).toHaveBeenCalledTimes(1);
+			await dp.destroy();
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it('retries and reports records left unsaved by a preceding failed ordered flush', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const adapter = mockAdapter();
+			Object.assign(adapter, { orderedWrites: true });
+			const firstBatch = deferred();
+			const refuse = new Error('HTTP 500: storage refused');
+			const batch = adapter.batch as ReturnType<typeof vi.fn>;
+			batch
+				.mockImplementationOnce(async () => {
+					await firstBatch.promise;
+					throw refuse;
+				})
+				.mockImplementationOnce(async (ops: unknown[]) => ({
+					results: ops.map(() => ({ status: 201 })),
+					summary: { total: ops.length, success: ops.length, failed: 0 },
+				}))
+				.mockRejectedValue(refuse);
+			(adapter.update as ReturnType<typeof vi.fn>).mockImplementation(
+				async (_table: string, id: string) => {
+					if (id === 'a') throw refuse;
+					return {};
+				}
+			);
+			(adapter.create as ReturnType<typeof vi.fn>).mockImplementation(
+				async (_table: string, data: { id?: string }) => {
+					if (data.id === 'a') throw refuse;
+					return {};
+				}
+			);
+			const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+			dp.schedule('a', { v: 1 });
+			const flush1 = dp.flush();
+			dp.schedule('b', { v: 1 });
+			const flush2 = dp.flush();
+
+			firstBatch.resolve();
+			expect(await flush1).toEqual({ failed: ['a'] });
+			expect(await flush2).toEqual({ failed: ['a'] });
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it('starts a pagehide flush immediately even after an empty flush ran while an ordered batch was in flight', async () => {
+		const adapter = mockAdapter();
+		Object.assign(adapter, { orderedWrites: true });
+		const firstBatch = deferred();
+		const batch = adapter.batch as ReturnType<typeof vi.fn>;
+		batch
+			.mockImplementationOnce(async (ops: unknown[]) => {
+				await firstBatch.promise;
+				return {
+					results: ops.map(() => ({ status: 201 })),
+					summary: { total: ops.length, success: ops.length, failed: 0 },
+				};
+			})
+			.mockImplementationOnce(async (ops: unknown[]) => ({
+				results: ops.map(() => ({ status: 201 })),
+				summary: { total: ops.length, success: ops.length, failed: 0 },
+			}));
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 5000);
+
+		dp.schedule('a', { v: 1 });
+		const flush1 = dp.flush();
+		expect(batch).toHaveBeenCalledTimes(1);
+
+		// Simulates a visibilitychange flush with nothing pending arriving before pagehide.
+		const emptyFlush = dp.flush();
+		expect(batch).toHaveBeenCalledTimes(1);
+
+		// New change arrives and pagehide flushes while flush1 is still awaiting completion.
+		dp.schedule('b', { v: 2 });
+		const pagehideFlush = dp.flush();
+		// Must start immediately without waiting for flush1 or emptyFlush.
+		expect(batch).toHaveBeenCalledTimes(2);
+
+		firstBatch.resolve();
+		expect(await flush1).toEqual({ failed: [] });
+		expect(await emptyFlush).toEqual({ failed: [] });
+		expect(await pagehideFlush).toEqual({ failed: [] });
+	});
+});

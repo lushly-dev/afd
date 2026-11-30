@@ -112,7 +112,10 @@ export {
 } from './scope/access.js';
 export { MCP_CONTEXT_FIELDS, SCOPE_V1 } from './scope/field.js';
 export { personalRecordId } from './scope/personal.js';
-export type { KernelPrincipalV1, PrincipalInputV1 } from './scope/principal.js';
+export type {
+	KernelPrincipalV1,
+	PrincipalInputV1,
+} from './scope/principal.js';
 export { SHELL_COMMAND_NAMES } from './shell-command-names.js';
 export { APPS_VIEW_STATE_ID, type MainStateV2, SCOPE_VIEW_STATE_ID } from './shell-state.js';
 // Phase 6's trust records: the routed list and the transport's shapes, for the hosts.
@@ -177,6 +180,7 @@ export {
 	type MountedUiSlotV1,
 	type MountTransport,
 	type OverlayAnchors,
+	type PagehideSaveStoreV1,
 	type PersonaV1,
 	type ProjectAccessV1,
 	type ProjectSummaryResult,
@@ -196,6 +200,7 @@ export {
 	type ScopeV1,
 	type ShellInfo,
 	type ShellInfoV7,
+	type StageEditorSaveInputV1,
 	type SurfaceOptions,
 	type SurfacePort,
 	type ViewBroker,

@@ -71,6 +71,17 @@ export interface HealthStatus {
  * whose `status` follows HTTP.
  */
 export interface DataAdapter {
+	/**
+	 * Whether concurrent `batch()` calls are applied in the order they were called, so a caller
+	 * (such as a `pagehide` view-state flush) may start a new batch while an earlier one is still
+	 * awaiting completion without risking out-of-order writes (#3403).
+	 *
+	 * True on `IndexedDbAdapter` and `SqliteAdapter`; absent or false on `HttpAdapter`,
+	 * `MemoryAdapter` (which test subclasses may wrap with async gates) and adapters whose writes
+	 * can complete out of order.
+	 */
+	readonly orderedWrites?: boolean;
+
 	/** Get a single record by ID. Returns null if not found. */
 	get<T>(table: string, id: string): Promise<T | null>;
 

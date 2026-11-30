@@ -4,6 +4,7 @@
  * the controller passes. In the `editor` chunk.
  */
 
+import type { PagehideSaveStoreV1, StageEditorSaveInputV1 } from '@lushly-dev/loam-kernel';
 import { type AskedClose, hearAnswers } from '../elements/events.js';
 import type { LoamShell } from '../elements/shell.js';
 import { LoamEditorFrame } from './editor-frame.js';
@@ -28,9 +29,38 @@ export function saveFrame(
 	return frame?.state === 'ready' && frames.get(frame.tab) === frame ? frame : undefined;
 }
 
+/** Synchronously stage every dirty editor's pending save for `pagehide` (#3399). */
+export function stageAll(
+	frames: LoamEditorFrame[],
+	store: PagehideSaveStoreV1 | undefined,
+	person: string | undefined
+): string[] {
+	if (!store) return [];
+	const entries: StageEditorSaveInputV1[] = [];
+	for (const frame of frames) {
+		if (!frame.dirty) continue;
+		const pending = frame.pendingSave();
+		if (!pending) continue;
+		entries.push(person !== undefined ? { ...pending, person } : pending);
+	}
+	if (entries.length > 0) void store.stage(entries);
+	return entries.map((entry) => entry.document);
+}
+
 /** Every dirty editor's `save()`, not waited for, as on `pagehide` (5.5). */
-export function saveAll(frames: LoamEditorFrame[]): void {
-	for (const frame of frames) if (frame.dirty) void frame.save().catch(reportError);
+export function saveAll(
+	frames: LoamEditorFrame[],
+	onSaved?: (frame: LoamEditorFrame) => void
+): void {
+	for (const frame of frames) {
+		if (!frame.dirty) continue;
+		void frame
+			.save()
+			.then(() => {
+				if (!frame.dirty && frame.pendingSave() === null) onSaved?.(frame);
+			})
+			.catch((cause) => globalThis.reportError?.(cause));
+	}
 }
 
 /** A person who asked to save hears that it did, politely, through the shell's live region. */

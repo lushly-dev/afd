@@ -81,6 +81,30 @@ export type {
 	ScopeV1,
 };
 
+/** Input to {@link PagehideSaveStoreV1.stage} for one dirty editor on `pagehide` (#3399). */
+export interface StageEditorSaveInputV1 {
+	readonly document: string;
+	readonly scope: ScopeV1;
+	readonly instance: string;
+	readonly command: string;
+	readonly input: Record<string, unknown>;
+	/** In `provider` mode, the signed-in person who owned the draft (#3157). */
+	readonly person?: string;
+}
+
+/**
+ * Blind-write staging store for dirty editors on `pagehide`, replayed through the real command
+ * pipeline on the next boot (#3399). Lives in `late/` so first paint carries no staging logic.
+ */
+export interface PagehideSaveStoreV1 {
+	/** Synchronously request and commit blind-write POSTs for dirty editors on `pagehide`. */
+	stage(entries: readonly StageEditorSaveInputV1[]): Promise<void>;
+	/** Delete staged saves once a live save succeeds, on `pageshow`, or on explicit discard. */
+	clear(documents: readonly string[], person?: string): Promise<void>;
+	/** Replay any staged saves for the current workspace and signed-in person through the command pipeline. */
+	drain(): Promise<void>;
+}
+
 /** Current kernel interface version reported by `kernel.version` and `shell-info-get`. */
 export const KERNEL_INTERFACE_VERSION = 7;
 
@@ -124,6 +148,11 @@ export interface LoamKernel {
 	 * on `pagehide` and `visibilitychange` to hidden.
 	 */
 	flush(): Promise<void>;
+	/**
+	 * Stage dirty editors' pending saves synchronously on `pagehide` and clear/drain them (#3399).
+	 * Available once stage B has loaded `late/`.
+	 */
+	readonly pagehideSaves?: PagehideSaveStoreV1;
 	dispose(): Promise<void>;
 }
 

@@ -21,6 +21,7 @@ export interface ViewStateFlushResult {
 export interface ViewStateRegistryOptions {
 	/** Optional persistence adapter. Structurally compatible with @lushly-dev/local-db DataAdapter. */
 	adapter?: {
+		readonly orderedWrites?: boolean;
 		get<T>(table: string, id: string): Promise<T | null>;
 		list<T>(
 			table: string,

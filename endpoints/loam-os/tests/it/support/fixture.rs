@@ -456,6 +456,7 @@ fn head_steps(head: &Value, allowed_host: Option<&str>) -> BTreeMap<String, Step
                 until_stopped: step["exceeds"] == json!("disk"),
                 requests: requests(&step["connections"], allowed_host),
                 ends_relay: false,
+                stall_relay: None,
             };
             (text(&step["label"]).unwrap(), script)
         })

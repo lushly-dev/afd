@@ -2689,3 +2689,60 @@ describe('P2-D7: one model, many editors', () => {
 		await opened.context.close();
 	});
 });
+
+describe('pagehide reload save persistence (#3399)', () => {
+	it('preserves an unsaved note draft across a real reload inside autosave_ms under IndexedDB, with zero replay differences', async () => {
+		const opened = await openShell(browser, site.root);
+		const { page } = opened;
+		const alpha = await createNote(page, 'Pagehide Note');
+		await open(page, alpha);
+		await editorIdle(page);
+		// Flush view-state so the tab layout is restored on reload.
+		await page.evaluate(async () => {
+			const shell = document.querySelector('loam-shell') as unknown as {
+				kernel: { flush(): Promise<void> };
+			};
+			await shell.kernel.flush();
+		});
+		// Type inside autosave_ms (2,000 ms) without pressing Mod+S.
+		await typeInto(page, 't1', 'Saved across real pagehide reload');
+		await expect
+			.poll(async () => (await editorView(page))?.[0]?.editors.find((each) => !each.hidden)?.text)
+			.toBe('Saved across real pagehide reload');
+		expect(await stored(page, alpha)).toBe('');
+		const beforeReload = await entriesOf(page);
+		expect(beforeReload.some((entry) => entry.command === 'notes-content-set')).toBe(false);
+
+		// Immediately reload: the browser fires `pagehide` and tears down the page before async save() finishes.
+		await page.reload();
+		await page.waitForFunction(() => document.documentElement.dataset.loamHost === 'web');
+		await page.waitForFunction(
+			() =>
+				document
+					.querySelector('loam-shell')
+					?.shadowRoot?.querySelector('loam-main')
+					?.querySelectorAll('loam-editor-frame notes-editor, loam-editor-frame loam-mount')
+					.length !== 0
+		);
+		await editorIdle(page);
+
+		// The staged pagehide save drained through notes-content-set on boot and shows in the reopened editor.
+		await expect.poll(() => stored(page, alpha)).toBe('Saved across real pagehide reload');
+		await expect
+			.poll(async () => (await editorView(page))?.[0]?.editors.find((each) => !each.hidden)?.text)
+			.toBe('Saved across real pagehide reload');
+		const entries = await entriesOf(page);
+		expect(
+			entries.some(
+				(entry) =>
+					entry.command === 'notes-content-set' &&
+					(entry.input as { document?: string; text?: string })?.document === alpha &&
+					(entry.input as { document?: string; text?: string })?.text ===
+						'Saved across real pagehide reload'
+			)
+		).toBe(true);
+		expect(opened.errors).toEqual([]);
+		await opened.context.close();
+		expect(await replayDifferences(site, entries)).toEqual([]);
+	}, 90_000);
+});

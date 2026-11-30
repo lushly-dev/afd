@@ -16,7 +16,14 @@ import type { KernelEvent, LoamKernel } from '@lushly-dev/loam-kernel';
 import type { DocumentTypeV1 } from '@lushly-dev/loam-sdk';
 import type { AskedClose } from '../elements/events.js';
 import type { LoamShell } from '../elements/shell.js';
-import { hearModals, saveAll, saveFrame, saveOnce, settleFocus } from './editor-actions.js';
+import {
+	hearModals,
+	saveAll,
+	saveFrame,
+	saveOnce,
+	settleFocus,
+	stageAll,
+} from './editor-actions.js';
 import { editorAreaDefinition, type LoamEditorArea } from './editor-area.js';
 import { editorFrameDefinition, type FrameListener, type LoamEditorFrame } from './editor-frame.js';
 import {
@@ -152,6 +159,8 @@ export class EditorController implements FrameListener {
 	readonly #adopt = new Map<string, LoamEditorFrame>();
 	/** The groups kept, hidden, while a view editor in them still saves (5.6). */
 	readonly #holding = new Set<LoamEditorGroup>();
+	/** Documents staged by `pagehide` on this page (`doc -> person`), cleared once a live save or discard settles (#3399). */
+	readonly #staged = new Map<string, string | undefined>();
 	/** The tab the person's own move names, until the render that moves it. */
 	#moved = false;
 	/** A render once the app surfaces have registered `ICONS_V1`, when one ran before them. */
@@ -167,7 +176,21 @@ export class EditorController implements FrameListener {
 		view.addEventListener('pagehide', () => {
 			// Nor while who is signed in is being read again: the person last read may not be the one now.
 			if (this.#reading) return;
-			saveAll([...this.#frames.values(), ...this.#kept].filter((frame) => this.#theirs(frame)));
+			const frames = [...this.#frames.values(), ...this.#kept].filter((frame) =>
+				this.#theirs(frame)
+			);
+			const person = this.#shell.identity ? (this.#person ?? undefined) : undefined;
+			for (const doc of stageAll(frames, this.#kernel.pagehideSaves, person)) {
+				this.#staged.set(doc, person);
+			}
+			saveAll(frames, (frame) => this.#clearStaged(frame.documentId, frame));
+		});
+		view.addEventListener('pageshow', () => {
+			if (this.#staged.size === 0) return;
+			for (const [doc, person] of [...this.#staged]) {
+				this.#staged.delete(doc);
+				void this.#kernel.pagehideSaves?.clear([doc], person);
+			}
 		});
 		shell.addEventListener(
 			EDITOR_GROUP_EVENT,
@@ -754,6 +777,7 @@ export class EditorController implements FrameListener {
 				if (answered === undefined && frame?.autosaveMs !== undefined) {
 					try {
 						await frame.save();
+						this.#clearStaged(frame.documentId, frame);
 						saved = true;
 					} catch {
 						saved = false;
@@ -774,11 +798,15 @@ export class EditorController implements FrameListener {
 						if (!frame) return false;
 						try {
 							await frame.save();
+							this.#clearStaged(frame.documentId, frame);
 						} catch (cause) {
 							await this.#notSaved(frame, cause);
 							return false;
 						}
-					} else if (answer === 'discard' && life) life.discard = edits;
+					} else if (answer === 'discard' && life) {
+						life.discard = edits;
+						this.#clearStaged(frame?.documentId);
+					}
 				}
 			} finally {
 				this.#asking.delete(asking);
@@ -1281,6 +1309,15 @@ export class EditorController implements FrameListener {
 		this.#timers.delete(frame);
 	}
 
+	#clearStaged(document: string | undefined, frame?: LoamEditorFrame): void {
+		if (!document || !this.#staged.has(document)) return;
+		// Do not drop a newer staged draft if an earlier save settled while the editor is still dirty.
+		if (frame && (frame.dirty || frame.pendingSave() !== null)) return;
+		const person = this.#staged.get(document);
+		this.#staged.delete(document);
+		void this.#kernel.pagehideSaves?.clear([document], person);
+	}
+
 	/** An editor's `save()`; a rejection keeps the tab dirty and is a `danger` toast with its code (5.5). */
 	async #save(frame: LoamEditorFrame): Promise<boolean> {
 		this.#stopTimer(frame);
@@ -1290,6 +1327,7 @@ export class EditorController implements FrameListener {
 		if (!this.#theirs(frame)) return false;
 		try {
 			await frame.save();
+			this.#clearStaged(frame.documentId, frame);
 			return true;
 		} catch (cause) {
 			// An autosave that failed while the page was hidden is unseen: it stays, and lands in the inbox (10.2).

@@ -283,6 +283,31 @@ describe('IndexedDbAdapter', () => {
 		});
 	});
 
+	it('requests and commits overlapping blind-write batches synchronously in call order once open (#3403)', async () => {
+		const factory = new IDBFactory();
+		const adapter = new IndexedDbAdapter({ name: 'ordered-overlap', indexedDB: factory });
+		expect(adapter.orderedWrites).toBe(true);
+		await adapter.create('settings', { id: 'a', value: 0 });
+		const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+		const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+		try {
+			const first = adapter.batch([
+				{ method: 'POST', path: '/settings', body: { id: 'a', value: 1 } },
+			]);
+			const second = adapter.batch([
+				{ method: 'POST', path: '/settings', body: { id: 'a', value: 2 } },
+			]);
+			// Synchronously before any microtask or IndexedDB event.
+			expect(put).toHaveBeenCalledTimes(2);
+			expect(commit).toHaveBeenCalledTimes(2);
+			expect((await first).summary.failed).toBe(0);
+			expect((await second).summary.failed).toBe(0);
+		} finally {
+			vi.restoreAllMocks();
+		}
+		expect(await adapter.get('settings', 'a')).toEqual({ id: 'a', value: 2 });
+	});
+
 	it('needs a database name', () => {
 		expect(() => new IndexedDbAdapter({ name: '' })).toThrow(DataAdapterError);
 		expect(() => new IndexedDbAdapter(undefined as never)).toThrow(/nonempty database name/);

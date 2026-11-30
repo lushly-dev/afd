@@ -878,6 +878,15 @@ export interface DocumentChangeV1 {
 }
 
 /**
+ * A document-instance mutation command the shell can stage synchronously on `pagehide` so an
+ * IndexedDB reload does not lose unsaved edits before the async `save()` finishes (#3399).
+ */
+export interface EditorPendingSaveV1 {
+	readonly command: string;
+	readonly input: Record<string, unknown>;
+}
+
+/**
  * A document type's native editor (documents specification, 5.6). Every hook is optional, and all are called
  * by the shell. Its `context.client` is a surface port created with the document's scope.
  */
@@ -885,6 +894,11 @@ export interface LoamEditorElementV1 extends LoamSurfaceElementV1 {
 	document?: DocumentRefV1;
 	/** Write through the type's own commands. Rejecting keeps the tab dirty. */
 	save?(): Promise<void>;
+	/**
+	 * Synchronous snapshot of the save command to stage on `pagehide`, or `null` when clean or
+	 * nothing can be staged yet (#3399).
+	 */
+	pendingSave?(): EditorPendingSaveV1 | null;
 	/** Called before the element is dropped. Not given a time limit. */
 	dispose?(): void | Promise<void>;
 	/**

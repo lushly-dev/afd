@@ -1285,8 +1285,13 @@ fn run_metered(job: &Job, supervision: &Supervision, meter: &mut Meter, observed
         supervision.set_step_log(&job.run.id, &step.label, start, None);
         let (exit, polled) = watched(job, supervision, meter, spec, &observed.log);
         // Whether the step lost its network, as things stood when its end was seen: a relay that
-        // ends after it is not the step's (#3285).
-        let lost = tunnel.lost_at_step_end();
+        // ends after it is not the step's (#3285). Asked only for a step that failed, so a passing
+        // step that hit queue backpressure never pays an extra process listing (#3374).
+        let lost = if matches!(&exit, Ok(exit) if !exit.timed_out && exit.code != Some(0)) {
+            tunnel.lost_at_step_end(Some((job.runtime.as_ref(), &container)))
+        } else {
+            None
+        };
         // The step has ended: until the next one starts (after the container's restart and its
         // relay's start, which can take a while), a look finds the run in no step.
         supervision.set_step(&job.run.id, None);

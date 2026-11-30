@@ -373,6 +373,82 @@ async fn a_step_whose_relay_ended_under_it_is_the_hosts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_relay_that_ended_while_reader_waits_on_a_full_queue_is_the_hosts() {
+    let seeded = seeded();
+    let id = machine(&seeded, "fix/stalled-relay").await;
+    let container = container_name(&id);
+    let dialer = Arc::clone(&seeded.dialer);
+    seeded
+        .runtime
+        .on_relay_stop(Arc::new(move || dialer.release_dials()));
+    let dialer_wait_1 = Arc::clone(&seeded.dialer);
+    seeded
+        .runtime
+        .on_relay_stall_wait(Arc::new(move || dialer_wait_1.wait_for_dials(1)));
+
+    // Carrier stays alive on undrained output (`ends_relay: false`), reader blocks on full queue,
+    // and the container's process listing has no relay -> host fault (#3374).
+    seeded.dialer.hold_dials();
+    let stalled_dead = StepScript {
+        code: Some(1),
+        stall_relay: Some(connect("registry.npmjs.org", 443)),
+        ..StepScript::default()
+    };
+    let run = run(
+        &seeded,
+        &id,
+        vec![stalled_dead],
+        json!([step("install", "registries")]),
+    )
+    .await;
+    assert_eq!(run["state"], "failed", "{run:#}");
+    assert_eq!(run["fault"], "host", "{run:#}");
+    assert!(
+        run["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("lost its network")
+                && reason.contains("waited on a full connection")),
+        "{run:#}"
+    );
+
+    // Control: the same stalled queue, but the relay process is still running in the machine ->
+    // not lost, blamed on the branch.
+    seeded.runtime.set_processes(
+        &container,
+        vec![loam_os_host::runtime::Process {
+            pid: 77,
+            command: format!(
+                "{} {}",
+                loam_os_host::runtime::NODE,
+                loam_os_host::runtime::RELAY
+            ),
+            cpu_percent: 0.1,
+            memory_bytes: 1024,
+            elapsed_seconds: Some(1),
+        }],
+    );
+    let dialer_wait_2 = Arc::clone(&seeded.dialer);
+    seeded
+        .runtime
+        .on_relay_stall_wait(Arc::new(move || dialer_wait_2.wait_for_dials(2)));
+    seeded.dialer.hold_dials();
+    let stalled_alive = StepScript {
+        code: Some(1),
+        stall_relay: Some(connect("registry.npmjs.org", 443)),
+        ..StepScript::default()
+    };
+    let run = self::run(
+        &seeded,
+        &id,
+        vec![stalled_alive],
+        json!([step("install", "registries")]),
+    )
+    .await;
+    assert_eq!(run["state"], "failed", "{run:#}");
+    assert_eq!(run["fault"], "branch", "{run:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_step_given_no_relay_is_not_run_and_is_the_hosts() {
     let seeded = seeded();
     seeded.runtime.fail_relays(Some("exec failed"));

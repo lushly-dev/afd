@@ -381,7 +381,10 @@ reaches the network only through the host's proxy (`src/network.rs`), whatever i
   of them. A step can fail to reach a host on purpose, so the lane takes that as its own side
   once (the proposal's How the lane uses it). A step that timed out is not judged this way. A
   relay that does not start, or that ends while its step runs and the step then fails, is the
-  host's fault; in the first case the step does not run.
+  host's fault (including when the host's reader was waiting on a full connection queue so the
+  carrier's output stayed undrained: `lost_at_step_end` probes `Runtime::processes` on that path
+  and fails closed if the probe errors, [#3374](https://github.com/lushly-dev/afd/issues/3374));
+  in the first case the step does not run.
 
 What it does not stop: a step can send what it likes to a host its policy allows, such as a
 package registry's publish endpoint with a token of its own, or another site served by the same

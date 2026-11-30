@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::io::{self, PipeReader, PipeWriter, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use loam_os_host::network::{Dialer, encode, frame, read_frame};
 use loam_os_host::runtime::{RelayIo, RuntimeError};
@@ -97,6 +97,34 @@ pub(crate) fn attempt(relay: &Relay, request: &str) -> Option<u16> {
     status
 }
 
+/// Open a connection, wait for `on_connect_sent` (confirming the worker entered `dial`), then
+/// flood 17 DATA frames so the 16-frame queue fills and the relay's reader blocks behind it while
+/// the carrier stays alive on undrained output (#3374).
+pub(crate) fn flood_stalled(
+    relay: &Relay,
+    request: &str,
+    on_connect_sent: Option<&(dyn Fn() + Send + Sync)>,
+) {
+    let mut guard = locked(relay);
+    let Some(end) = guard.as_mut() else {
+        return;
+    };
+    let id = end.next;
+    end.next += 1;
+    let _ = end.to_host.write_all(&encode(frame::OPEN, id, &[]));
+    let _ = end
+        .to_host
+        .write_all(&encode(frame::DATA, id, request.as_bytes()));
+    let _ = end.to_host.flush();
+    if let Some(wait) = on_connect_sent {
+        wait();
+    }
+    for _ in 0..17 {
+        let _ = end.to_host.write_all(&encode(frame::DATA, id, b"x"));
+    }
+    let _ = end.to_host.flush();
+}
+
 /// A dialer that reaches a listener of its own on loopback for every host, except those it is
 /// told cannot be reached, and remembers what it was asked for.
 #[derive(Debug)]
@@ -104,6 +132,9 @@ pub(crate) struct FakeDialer {
     address: SocketAddr,
     unreachable: Mutex<BTreeSet<String>>,
     dialed: Mutex<Vec<(String, u16)>>,
+    dialed_wake: Condvar,
+    hold: Mutex<bool>,
+    wake: Condvar,
 }
 
 impl FakeDialer {
@@ -122,7 +153,32 @@ impl FakeDialer {
             address,
             unreachable: Mutex::new(BTreeSet::new()),
             dialed: Mutex::new(Vec::new()),
+            dialed_wake: Condvar::new(),
+            hold: Mutex::new(false),
+            wake: Condvar::new(),
         })
+    }
+
+    /// Hold every subsequent `dial` until [`Self::release_dials`] is called (#3374).
+    pub(crate) fn hold_dials(&self) {
+        *locked(&self.hold) = true;
+    }
+
+    /// Wait until at least `min_count` dial attempts have entered [`Dialer::dial`] (#3374).
+    pub(crate) fn wait_for_dials(&self, min_count: usize) {
+        let mut dialed = locked(&self.dialed);
+        while dialed.len() < min_count {
+            dialed = self
+                .dialed_wake
+                .wait(dialed)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Release held `dial` calls.
+    pub(crate) fn release_dials(&self) {
+        *locked(&self.hold) = false;
+        self.wake.notify_all();
     }
 
     /// Make `host` one the host cannot reach.
@@ -138,7 +194,19 @@ impl FakeDialer {
 
 impl Dialer for FakeDialer {
     fn dial(&self, host: &str, port: u16) -> io::Result<TcpStream> {
-        locked(&self.dialed).push((host.to_owned(), port));
+        {
+            locked(&self.dialed).push((host.to_owned(), port));
+            self.dialed_wake.notify_all();
+        }
+        {
+            let mut held = locked(&self.hold);
+            while *held {
+                held = self
+                    .wake
+                    .wait(held)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
         if locked(&self.unreachable).contains(host) {
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionRefused,

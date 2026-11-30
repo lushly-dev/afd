@@ -54,6 +54,7 @@ export function personalWrites(
 	const key = (id: string) => queued.get(id) ?? keyOf(id);
 	Object.assign(personal, {
 		key: keyOf,
+		orderedWrites: store.orderedWrites,
 		get: async (table: string, id: string) => {
 			const row = await store.get<object>(table, keyOf(id));
 			return row && { ...row, id };
