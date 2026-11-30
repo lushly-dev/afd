@@ -27,6 +27,7 @@ import { promisify } from 'node:util';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
 import { SMTPServer } from 'smtp-server';
 import { afterEach, describe, expect, it } from 'vitest';
+import { restrictAcls } from './acl.js';
 import { runBootstrap } from './bootstrap.js';
 import { runHostCli } from './cli.js';
 import { doctorReport } from './doctor.js';
@@ -37,7 +38,7 @@ import { HOST_INTERNALS } from './internal.js';
 import { classifyRoute, logRequest, type RequestLogEntry } from './log.js';
 import { createSmtpMailer, validateSmtpUrl } from './mail.js';
 import type { HostModule } from './module.js';
-import { fixtureDist, temporaryDirectory } from './test-support.js';
+import { fixtureDist, loosen, temporaryDirectory } from './test-support.js';
 
 const execFileAsync = promisify(execFile);
 const SECRET = 'a'.repeat(48);
@@ -756,11 +757,14 @@ describe('TLS reload, graceful drain, health, and complete read-only doctor (3.8
 		expect(second.status).toBe(200);
 		expect(second.serial).toBe(leafB.serial);
 
-		// Loose key permissions refused on reload; server keeps serving leafB.
-		await chmod(liveKey, 0o644);
+		// Loose key permissions refused on reload; server keeps serving leafB. Windows judges the key's ACL, not its mode
+		// (`acl.ts`), so there the key is loosened and restored by its ACL (#3552).
+		if (process.platform === 'win32') loosen(liveKey);
+		else await chmod(liveKey, 0o644);
 		const badPerm = await host.reloadTls();
 		expect(badPerm).toMatchObject({ ok: false, code: 'HOST_SECRET_PERMISSIONS' });
-		await chmod(liveKey, 0o600);
+		if (process.platform === 'win32') restrictAcls([liveKey]);
+		else await chmod(liveKey, 0o600);
 		expect((await probeHttps('/loam/api/health')).serial).toBe(leafB.serial);
 
 		// Mismatched cert/key (leafA cert + leafB key) fails reload atomically and keeps leafB serving.
