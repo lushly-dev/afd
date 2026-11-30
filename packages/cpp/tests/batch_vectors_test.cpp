@@ -6,14 +6,13 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 // Helpers live in a named namespace so a unity build cannot mix them up with another test file's.
@@ -24,14 +23,6 @@ namespace {
 // after this many steps so a missing deadline cannot hang the test.
 constexpr double cancel_step_ms = 1;
 constexpr int max_cancel_steps = 100000;
-
-afd::Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 bool flag(const afd::Json& spec, const char* key) {
     const auto it = spec.find(key);
@@ -208,7 +199,7 @@ afd::Json outcome_of(const afd::Json& expected) {
 } // namespace batch_vectors
 
 TEST_CASE("batch execution matches the TypeScript vectors") {
-    const afd::Json vectors = batch_vectors::load("batch-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("batch-controls.json");
     REQUIRE(vectors.at("batch").size() >= 20);
     for (const auto& vector : vectors.at("batch")) {
         const std::string name = vector.at("name").get<std::string>();
@@ -235,7 +226,7 @@ TEST_CASE("batch execution matches the TypeScript vectors") {
 }
 
 TEST_CASE("pipeline execution matches the TypeScript vectors") {
-    const afd::Json vectors = batch_vectors::load("batch-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("batch-controls.json");
     REQUIRE(vectors.at("pipeline").size() >= 20);
     for (const auto& vector : vectors.at("pipeline")) {
         const std::string name = vector.at("name").get<std::string>();

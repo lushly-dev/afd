@@ -3,8 +3,6 @@
 #include "afd/afd.hpp"
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -12,17 +10,10 @@
 #include <type_traits>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 namespace app_calls {
-
-afd::Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 afd::Interface parse_interface(const std::string& name) {
     if (name == "palette") {
@@ -145,18 +136,18 @@ void check_result(const std::string& label, const afd::CommandResult& result,
         CHECK_MESSAGE(actual.at("error") == refusal, label);
         CHECK_MESSAGE(!actual.contains("data"), label);
     } else if (expected.contains("code")) {
-        CHECK_MESSAGE(actual.at("success") == false, label);
-        CHECK_MESSAGE(actual.at("error").at("code") == expected.at("code"), label);
+        afd_test::expect_result(actual, {{"success", false}, {"code", expected.at("code")}},
+                                afd_test::DataMatch::exact, label);
     } else {
-        CHECK_MESSAGE(actual.at("success") == true, label);
-        CHECK_MESSAGE(actual.at("data") == expected.at("data"), label);
+        afd_test::expect_result(actual, {{"success", true}, {"data", expected.at("data")}},
+                                afd_test::DataMatch::exact, label);
     }
 }
 
 } // namespace app_calls
 
 TEST_CASE("app-calls.json: refusal code and no language gaps") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     CHECK(vectors.at("gaps").empty());
     CHECK(vectors.at("refusal").at("code").get<std::string>() ==
           afd::error_codes::CALL_NOT_GRANTED);
@@ -166,7 +157,7 @@ TEST_CASE("app-calls.json: refusal code and no language gaps") {
 }
 
 TEST_CASE("app-calls.json: exposure cases") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     for (const auto& item : vectors.at("exposure")) {
         const std::string label = item.at("description").get<std::string>();
         const afd::ExposeOptions expose = app_calls::parse_expose(item.at("expose"));
@@ -179,7 +170,7 @@ TEST_CASE("app-calls.json: exposure cases") {
 }
 
 TEST_CASE("app-calls.json: call cases") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     std::size_t checked = 0;
     for (const auto& item : vectors.at("calls")) {
         const std::string label = item.at("description").get<std::string>();
@@ -194,7 +185,7 @@ TEST_CASE("app-calls.json: call cases") {
 }
 
 TEST_CASE("app-calls.json: batch cases") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     for (const auto& item : vectors.at("batches")) {
         const std::string label = item.at("description").get<std::string>();
         auto registry = app_calls::build_registry(vectors, item.at("grant").get<std::string>());
@@ -218,7 +209,7 @@ TEST_CASE("app-calls.json: batch cases") {
 }
 
 TEST_CASE("app-calls: list_by_exposure, middleware ordering, DirectClient refusal and replay") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     auto registry = app_calls::build_registry(vectors, "grants");
 
     const auto exposed = registry->list_by_exposure(afd::Interface::apps);
@@ -337,7 +328,7 @@ TEST_CASE("app-calls: list_by_exposure, middleware ordering, DirectClient refusa
 }
 
 TEST_CASE("app-calls: default DirectClient refuses incoming Interface::apps without downgrade") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     int runs = 0;
     auto registry = afd::CommandRegistry::create(
         {.call_grant = [](std::string_view, const afd::CommandContext&) { return true; }});
@@ -372,7 +363,7 @@ TEST_CASE("app-calls: default DirectClient refuses incoming Interface::apps with
 }
 
 TEST_CASE("app-calls: CallGrant requires strict bool, shares state, and avoids lock re-entrancy") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
 
     auto returns_int = [](std::string_view, const afd::CommandContext&) -> int { return 1; };
     auto returns_cstr = [](std::string_view, const afd::CommandContext&) -> const char* {
@@ -444,7 +435,7 @@ TEST_CASE("app-calls: CallGrant requires strict bool, shares state, and avoids l
 }
 
 TEST_CASE("app-calls: ungranted refusal precedes registry configuration diagnostics") {
-    const auto vectors = app_calls::load("app-calls.json");
+    const auto vectors = afd_test::load_vectors("app-calls.json");
     // Construct directly with an invalid context_fields declaration (empty name).
     afd::CommandRegistry bad_registry(
         {.context_fields = {{.name = "", .meta = "dev.example/x", .schema = {{"type", "string"}}}},

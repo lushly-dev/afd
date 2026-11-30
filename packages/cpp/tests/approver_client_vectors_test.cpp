@@ -16,8 +16,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -29,28 +27,17 @@
 
 #include "detail/exceptions.hpp"
 #include "detail/hmac.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
-namespace approver_client {
-
-afd::Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
-
-} // namespace approver_client
-
 TEST_CASE("approver-client.json: C++ is no longer a documented gap") {
-    const auto vectors = approver_client::load("approver-client.json");
-    CHECK_FALSE(vectors.at("gaps").contains("cpp"));
+    const auto vectors = afd_test::load_vectors("approver-client.json");
+    afd_test::expect_no_gap(vectors);
     CHECK(vectors.at("gaps").empty());
 }
 
 TEST_CASE("approver-client.json: approval display limits and verdicts match") {
-    const auto vectors = approver_client::load("approver-client.json");
+    const auto vectors = afd_test::load_vectors("approver-client.json");
     const auto& limits = vectors.at("display").at("limits");
     CHECK(limits.at("maxSerializedLength").get<std::size_t>() ==
           afd::approval_display_limits.max_serialized_length);
@@ -121,26 +108,6 @@ afd::Json decode_token_payload(const std::string& token) {
         std::string_view(token).substr(first + 1, second - first - 1));
     REQUIRE(decoded.has_value());
     auto parsed = afd::parse_bounded(*decoded);
-    REQUIRE(parsed.has_value());
-    return *parsed;
-}
-
-afd::Json send_rpc(afd::mcp::StdioServer& server, const afd::Json& message,
-                   const afd::mcp::ClientRequester& ask = {}) {
-    const auto out = server.handle_message(afd::wire::serialize(message), ask);
-    REQUIRE(out.has_value());
-    auto parsed = afd::parse_bounded(*out);
-    REQUIRE(parsed.has_value());
-    return *parsed;
-}
-
-afd::Json tool_body(const afd::Json& response) {
-    REQUIRE(response.contains("result"));
-    const auto& result = response.at("result");
-    REQUIRE(result.contains("content"));
-    REQUIRE(result.at("content").is_array());
-    REQUIRE_FALSE(result.at("content").empty());
-    auto parsed = afd::parse_bounded(result.at("content").at(0).at("text").get<std::string>());
     REQUIRE(parsed.has_value());
     return *parsed;
 }
@@ -249,7 +216,7 @@ CarrierFixture make_carrier_fixture(const afd::Json& carrier) {
 
 TEST_CASE("approver-client.json: carrier cases match") {
     using namespace approver_client;
-    const auto vectors = approver_client::load("approver-client.json");
+    const auto vectors = afd_test::load_vectors("approver-client.json");
     const auto& carrier = vectors.at("carrier");
     const auto& cases = carrier.at("cases");
     REQUIRE_FALSE(cases.empty());
@@ -298,8 +265,8 @@ TEST_CASE("approver-client.json: carrier cases match") {
                 {"params",
                  {{"name", step.at("tool")}, {"arguments", step.at("arguments")}, {"_meta", meta}}},
             };
-            const auto resp = send_rpc(*fixture.server, req);
-            const auto result = tool_body(resp);
+            const auto resp = afd_test::send_rpc(*fixture.server, req);
+            const auto result = afd_test::tool_text(resp);
 
             std::optional<std::string> token;
             if (result.contains("error") && result.at("error").contains("details") &&
@@ -404,13 +371,13 @@ TEST_CASE(
         REQUIRE(server);
 
         // Initialize a 2025 connection with elicitation capability.
-        const auto init =
-            send_rpc(**server, {{"jsonrpc", "2.0"},
-                                {"id", 1},
-                                {"method", "initialize"},
-                                {"params",
-                                 {{"protocolVersion", "2025-06-18"},
-                                  {"capabilities", {{"elicitation", afd::Json::object()}}}}}});
+        const auto init = afd_test::send_rpc(
+            **server, {{"jsonrpc", "2.0"},
+                       {"id", 1},
+                       {"method", "initialize"},
+                       {"params",
+                        {{"protocolVersion", "2025-06-18"},
+                         {"capabilities", {{"elicitation", afd::Json::object()}}}}}});
         REQUIRE(init.contains("result"));
 
         // First call: approver gets token, never elicits.
@@ -420,30 +387,30 @@ TEST_CASE(
             return afd::Json{{"action", "accept"}, {"content", {{"approved", true}}}};
         };
         const auto held_rpc =
-            send_rpc(**server,
-                     {{"jsonrpc", "2.0"},
-                      {"id", 2},
-                      {"method", "tools/call"},
-                      {"params", {{"name", "todo-delete"}, {"arguments", {{"id", 7}}}}}},
-                     ask);
+            afd_test::send_rpc(**server,
+                               {{"jsonrpc", "2.0"},
+                                {"id", 2},
+                                {"method", "tools/call"},
+                                {"params", {{"name", "todo-delete"}, {"arguments", {{"id", 7}}}}}},
+                               ask);
         CHECK_FALSE(elicited);
-        const auto held = tool_body(held_rpc);
+        const auto held = afd_test::tool_text(held_rpc);
         CHECK(held.at("error").at("code") == "APPROVAL_REQUIRED");
         REQUIRE(held.at("error").at("details").contains("approvalToken"));
         const auto token = held.at("error").at("details").at("approvalToken").get<std::string>();
 
         // Retry carrying the key over 2025 is refused without consuming the token.
         const auto refused_rpc =
-            send_rpc(**server,
-                     {{"jsonrpc", "2.0"},
-                      {"id", 3},
-                      {"method", "tools/call"},
-                      {"params",
-                       {{"name", "todo-delete"},
-                        {"arguments", {{"id", 7}}},
-                        {"_meta", {{std::string(afd::mcp::approval_meta_key), token}}}}}},
-                     ask);
-        const auto refused = tool_body(refused_rpc);
+            afd_test::send_rpc(**server,
+                               {{"jsonrpc", "2.0"},
+                                {"id", 3},
+                                {"method", "tools/call"},
+                                {"params",
+                                 {{"name", "todo-delete"},
+                                  {"arguments", {{"id", 7}}},
+                                  {"_meta", {{std::string(afd::mcp::approval_meta_key), token}}}}}},
+                               ask);
+        const auto refused = afd_test::tool_text(refused_rpc);
         CHECK(refused.at("error").at("code") == "APPROVAL_REQUIRED");
         CHECK(refused.at("error").at("retryable") == false);
         CHECK_FALSE(refused.at("error").contains("recovery"));
@@ -482,17 +449,17 @@ TEST_CASE(
                        .approver = [](const afd::CommandContext&) { return true; }});
         REQUIRE(server);
 
-        const auto resp =
-            send_rpc(**server,
-                     {{"jsonrpc", "2.0"},
-                      {"id", 1},
-                      {"method", "tools/call"},
-                      {"params",
-                       {{"name", "todo-delete"},
-                        {"arguments", afd::Json::object()},
-                        {"_meta",
-                         {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
-                          {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()}}}}}});
+        const auto resp = afd_test::send_rpc(
+            **server,
+            {{"jsonrpc", "2.0"},
+             {"id", 1},
+             {"method", "tools/call"},
+             {"params",
+              {{"name", "todo-delete"},
+               {"arguments", afd::Json::object()},
+               {"_meta",
+                {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
+                 {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()}}}}}});
         REQUIRE(resp.contains("error"));
         CHECK(resp.at("error").at("code") == -32603);
         CHECK(resp.at("error").at("message") == "Internal error");
@@ -527,17 +494,17 @@ TEST_CASE(
                        }});
         REQUIRE(server);
 
-        const auto resp =
-            send_rpc(**server,
-                     {{"jsonrpc", "2.0"},
-                      {"id", 1},
-                      {"method", "tools/call"},
-                      {"params",
-                       {{"name", "todo-delete"},
-                        {"arguments", afd::Json::object()},
-                        {"_meta",
-                         {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
-                          {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()}}}}}});
+        const auto resp = afd_test::send_rpc(
+            **server,
+            {{"jsonrpc", "2.0"},
+             {"id", 1},
+             {"method", "tools/call"},
+             {"params",
+              {{"name", "todo-delete"},
+               {"arguments", afd::Json::object()},
+               {"_meta",
+                {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
+                 {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()}}}}}});
         REQUIRE(resp.contains("error"));
         CHECK(resp.at("error").at("code") == -32603);
         CHECK(resp.at("error").at("message") == "Internal error");
@@ -617,20 +584,20 @@ TEST_CASE(
             if (tok) {
                 meta[std::string(afd::mcp::approval_meta_key)] = *tok;
             }
-            return send_rpc(**server,
-                            {{"jsonrpc", "2.0"},
-                             {"id", 1},
-                             {"method", "tools/call"},
-                             {"params", {{"name", tool}, {"arguments", args}, {"_meta", meta}}}});
+            return afd_test::send_rpc(
+                **server, {{"jsonrpc", "2.0"},
+                           {"id", 1},
+                           {"method", "tools/call"},
+                           {"params", {{"name", tool}, {"arguments", args}, {"_meta", meta}}}});
         };
 
         // Grouped tool hold + redeem.
         const auto held =
-            tool_body(call_2026("todo", {{"action", "delete"}, {"params", {{"id", 7}}}}));
+            afd_test::tool_text(call_2026("todo", {{"action", "delete"}, {"params", {{"id", 7}}}}));
         CHECK(held.at("error").at("code") == "APPROVAL_REQUIRED");
         const auto tok = held.at("error").at("details").at("approvalToken").get<std::string>();
-        const auto ok =
-            tool_body(call_2026("todo", {{"action", "delete"}, {"params", {{"id", 7}}}}, tok));
+        const auto ok = afd_test::tool_text(
+            call_2026("todo", {{"action", "delete"}, {"params", {{"id", 7}}}}, tok));
         CHECK(ok.at("success") == true);
         REQUIRE(seen->size() == 1);
         CHECK(seen->at(0).via == afd::ApprovalVia::token);
@@ -642,7 +609,7 @@ TEST_CASE(
             {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()},
             {std::string(afd::mcp::approval_meta_key), 123},
         };
-        const auto malformed = tool_body(send_rpc(
+        const auto malformed = afd_test::tool_text(afd_test::send_rpc(
             **server,
             {{"jsonrpc", "2.0"},
              {"id", 2},
@@ -655,14 +622,15 @@ TEST_CASE(
         // Nested call: carrying a token on `todo-nested` (which needs no approval) consumes the
         // carried evidence on `todo-nested`'s middleware pass so it never leaks into `todo-delete`,
         // while leaving the token itself unspent for a direct retry of `todo-delete`.
-        const auto nested_held = tool_body(call_2026("todo-nested", {{"id", 9}}));
+        const auto nested_held = afd_test::tool_text(call_2026("todo-nested", {{"id", 9}}));
         CHECK(nested_held.at("error").at("code") == "APPROVAL_REQUIRED");
         const auto nested_tok =
             nested_held.at("error").at("details").at("approvalToken").get<std::string>();
-        const auto nested_retry = tool_body(call_2026("todo-nested", {{"id", 9}}, nested_tok));
+        const auto nested_retry =
+            afd_test::tool_text(call_2026("todo-nested", {{"id", 9}}, nested_tok));
         CHECK(nested_retry.at("error").at("code") == "APPROVAL_REQUIRED");
         CHECK_FALSE(nested_retry.at("error").at("details").contains("reason"));
-        const auto direct_retry = tool_body(
+        const auto direct_retry = afd_test::tool_text(
             call_2026("todo", {{"action", "delete"}, {"params", {{"id", 9}}}}, nested_tok));
         CHECK(direct_retry.at("success") == true);
 
@@ -674,7 +642,7 @@ TEST_CASE(
         // Another caller with different credentials (same actor) cannot open that requestState.
         const auto state = elicited.at("result").at("requestState").get<std::string>();
         active->credentials.client_id = "other-agent";
-        const auto cross_client = send_rpc(
+        const auto cross_client = afd_test::send_rpc(
             **server, {{"jsonrpc", "2.0"},
                        {"id", 3},
                        {"method", "tools/call"},
@@ -692,7 +660,7 @@ TEST_CASE(
         CHECK(cross_client.at("result").at("resultType") == "input_required");
         // The original caller opens its own requestState and runs the command.
         active->credentials.client_id = agent.credentials.client_id;
-        const auto same_client = send_rpc(
+        const auto same_client = afd_test::send_rpc(
             **server, {{"jsonrpc", "2.0"},
                        {"id", 4},
                        {"method", "tools/call"},
@@ -706,7 +674,7 @@ TEST_CASE(
                           {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
                            {"io.modelcontextprotocol/clientCapabilities",
                             {{"elicitation", {{"form", afd::Json::object()}}}}}}}}}});
-        CHECK(tool_body(same_client).at("success") == true);
+        CHECK(afd_test::tool_text(same_client).at("success") == true);
     }
 
     SUBCASE("DirectClient::call strips approver_call when forwarded from an approver MCP handler") {
@@ -771,7 +739,7 @@ TEST_CASE(
                             }});
         REQUIRE(server);
 
-        const auto resp = send_rpc(
+        const auto resp = afd_test::send_rpc(
             **server, {{"jsonrpc", "2.0"},
                        {"id", 1},
                        {"method", "tools/call"},
@@ -782,7 +750,7 @@ TEST_CASE(
                           {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
                            {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()},
                            {std::string(afd::mcp::approval_meta_key), "afdap1.not-a-token"}}}}}});
-        const auto res = tool_body(resp);
+        const auto res = afd_test::tool_text(resp);
         CHECK(res.at("success") == false);
         CHECK(res.at("error").at("code") == "APPROVAL_REQUIRED");
         CHECK_FALSE(res.at("error").at("details").contains("approvalToken"));

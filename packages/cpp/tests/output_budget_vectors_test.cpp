@@ -11,8 +11,6 @@
 #endif
 
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -21,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 // Named, not anonymous: unity builds share translation units across test files.
@@ -33,18 +32,8 @@ void register_ok(afd::CommandRegistry& registry, afd::CommandDefinition def) {
     REQUIRE_MESSAGE(!error, error.value_or(""));
 }
 
-Json load_vectors(const char* name) {
-    const std::string path = std::string(AFD_VECTORS_DIR) + "/" + name;
-    std::ifstream in(path, std::ios::binary);
-    REQUIRE_MESSAGE(in.good(), "could not open " << path);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error().message);
-    return std::move(*parsed);
-}
-
 const Json& cases() {
-    static const Json data = load_vectors("output-budgets.json");
+    static const Json data = afd_test::load_vectors("output-budgets.json");
     return data;
 }
 
@@ -1085,19 +1074,13 @@ struct McpClient {
     Json raw_request(std::string_view method, Json params, const Json& extra_meta) {
         Json meta = extra_meta.is_object() ? extra_meta : Json::object();
         if (modern) {
-            meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28";
-            meta["io.modelcontextprotocol/clientCapabilities"] = Json::object();
+            meta.update(afd_test::modern_meta());
         }
         if (!meta.empty()) {
             params["_meta"] = std::move(meta);
         }
-        const Json message{
-            {"jsonrpc", "2.0"}, {"id", next_id++}, {"method", method}, {"params", params}};
-        const auto reply = server->handle_message(afd::wire::serialize(message));
-        REQUIRE(reply.has_value());
-        const auto parsed = afd::parse_bounded(*reply);
-        REQUIRE_MESSAGE(parsed.has_value(), parsed.error().message);
-        return *parsed;
+        return afd_test::send_rpc(*server,
+                                  afd_test::rpc_request(method, std::move(params), next_id++));
     }
 
     Json call_response(std::string_view tool, Json arguments, const Json& meta = Json::object()) {
@@ -1107,15 +1090,9 @@ struct McpClient {
 
     Json call(std::string_view tool, Json arguments, const Json& meta = Json::object()) {
         const Json response = call_response(tool, std::move(arguments), meta);
-        REQUIRE_MESSAGE(response.contains("result"), afd::wire::serialize(response));
-        const Json& res = response["result"];
-        REQUIRE(res.contains("content"));
-        REQUIRE(res["content"].is_array());
-        REQUIRE_FALSE(res["content"].empty());
-        const auto text_parsed = afd::parse_bounded(res["content"][0]["text"].get<std::string>());
-        REQUIRE_MESSAGE(text_parsed.has_value(), text_parsed.error().message);
-        CHECK(res["structuredContent"] == *text_parsed);
-        return *text_parsed;
+        const Json text = afd_test::tool_text(response);
+        CHECK(afd_test::member(response, {"result", "structuredContent"}) == text);
+        return text;
     }
 
     Json tools(const Json& meta = Json::object()) {
@@ -1215,14 +1192,12 @@ TEST_CASE("output budgets (MCP stdio): every check case in both eras") {
                 McpClient::connect(registry, modern, {.tool_strategy = ToolStrategy::individual});
             const Json response =
                 client.call_response("doc-search", Json::object(), ask_meta(item));
-            REQUIRE(response.contains("result"));
-            const Json& res = response["result"];
-            const Json result = res["structuredContent"];
-            const auto text_parsed =
-                afd::parse_bounded(res["content"][0]["text"].get<std::string>());
-            REQUIRE(text_parsed.has_value());
-            CHECK_MESSAGE(*text_parsed == result, label);
-            CHECK_MESSAGE(res["isError"] == (result["success"] == false), label);
+            const Json res = afd_test::rpc_result(response);
+            const Json result = afd_test::member(res, {"structuredContent"});
+            CHECK_MESSAGE(afd_test::tool_text(response) == result, label);
+            CHECK_MESSAGE(afd_test::member(res, {"isError"}) ==
+                              (afd_test::member(result, {"success"}) == false),
+                          label);
             assert_same_result(result, item["expected"], label);
         }
     }

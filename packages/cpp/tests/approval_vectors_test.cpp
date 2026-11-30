@@ -4,8 +4,6 @@
 #include "afd/afd.hpp"
 
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <utility>
@@ -13,17 +11,10 @@
 
 #include "detail/hmac.hpp"
 #include "detail/sha256.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 namespace {
-
-afd::Json load_vectors(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 /// One middleware, as a case configures it: `secrets` (the first signs), `now`, `replay`, and
 /// `nonce` as the random source when given.
@@ -105,7 +96,7 @@ std::string outcome(const afd::CommandResult& result) {
 } // namespace
 
 TEST_CASE("approval token bindings canonicalize, issue and verify as the vectors do") {
-    const auto vectors = load_vectors("approval-tokens.json");
+    const auto vectors = afd_test::load_vectors("approval-tokens.json");
     for (const auto& binding : vectors.at("bindings")) {
         CAPTURE(binding.at("description").get<std::string>());
         const auto canonical = afd::canonical_json(binding.at("input"));
@@ -131,7 +122,7 @@ TEST_CASE("each binding's input digest and approval id, and the relay's, are the
     // spec/approvals.md, "The approval summary": `inputDigest` is the unpadded base64url
     // SHA-256 of the canonical input, and `approvalId` that of `approval`, a zero byte and the
     // single-use key: the token's nonce, or `relay:<decisionId>` for relay evidence.
-    const auto vectors = load_vectors("approval-tokens.json");
+    const auto vectors = afd_test::load_vectors("approval-tokens.json");
     for (const auto& binding : vectors.at("bindings")) {
         CAPTURE(binding.at("description").get<std::string>());
         const auto canonical = afd::canonical_json(binding.at("input"));
@@ -154,7 +145,7 @@ TEST_CASE("each binding's input digest and approval id, and the relay's, are the
 }
 
 TEST_CASE("approval tokens verify as the vectors expect") {
-    const auto vectors = load_vectors("approval-tokens.json");
+    const auto vectors = afd_test::load_vectors("approval-tokens.json");
     for (const auto& vector : vectors.at("verify")) {
         CAPTURE(vector.at("description").get<std::string>());
         const auto middleware = gate(vectors, vector);
@@ -170,7 +161,7 @@ TEST_CASE("approval tokens verify as the vectors expect") {
 }
 
 TEST_CASE("approval token delivery follows rule 6 as the vectors expect") {
-    const auto vectors = load_vectors("approval-tokens.json");
+    const auto vectors = afd_test::load_vectors("approval-tokens.json");
     for (const auto& vector : vectors.at("tokenDelivery")) {
         CAPTURE(vector.at("description").get<std::string>());
         const auto middleware = gate(vectors, vector);

@@ -8,8 +8,6 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -18,6 +16,7 @@
 
 #include "detail/base64.hpp"
 #include "detail/sha256.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 // Named, not anonymous: unity builds combine test translation units.
@@ -36,21 +35,10 @@ using afd::mcp::StdioServer;
 using afd::mcp::StdioServerOptions;
 using afd::mcp::ToolStrategy;
 
-constexpr const char* modern_ver = "2026-07-28";
 constexpr const char* legacy_ver = "2025-11-25";
 
-Json load_vectors(const char* name) {
-    const std::string path = std::string(AFD_VECTORS_DIR) + "/" + name;
-    std::ifstream in(path, std::ios::binary);
-    REQUIRE_MESSAGE(in.good(), "could not open " << path);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error().message);
-    return std::move(*parsed);
-}
-
 const Json& spec_cases() {
-    static const Json data = load_vectors("mcp-resources.json");
+    static const Json data = afd_test::load_vectors("mcp-resources.json");
     return data;
 }
 
@@ -61,19 +49,10 @@ Json send_rpc(StdioServer& server, std::string_view method, Json params, bool mo
         }
         Json meta = params.contains("_meta") && params["_meta"].is_object() ? params["_meta"]
                                                                             : Json::object();
-        meta["io.modelcontextprotocol/protocolVersion"] = modern_ver;
-        meta["io.modelcontextprotocol/clientCapabilities"] = Json::object();
+        meta.update(afd_test::modern_meta());
         params["_meta"] = std::move(meta);
     }
-    const Json req{{"jsonrpc", "2.0"},
-                   {"id", id},
-                   {"method", std::string(method)},
-                   {"params", std::move(params)}};
-    const auto reply = server.handle_message(afd::wire::serialize(req));
-    REQUIRE(reply.has_value());
-    const auto parsed = afd::parse_bounded(*reply);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error().message);
-    return *parsed;
+    return afd_test::send_rpc(server, afd_test::rpc_request(method, std::move(params), id));
 }
 
 void init_legacy(StdioServer& server) {

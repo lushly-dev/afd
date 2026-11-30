@@ -3,22 +3,13 @@
 #include "afd/afd.hpp"
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 namespace {
-
-afd::Json load_vectors(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 afd::PipelineContext context_from(const afd::Json& spec) {
     afd::PipelineContext context;
@@ -43,7 +34,7 @@ afd::PipelineContext context_from(const afd::Json& spec) {
 } // namespace
 
 TEST_CASE("pipeline references and conditions match the TypeScript vectors") {
-    const afd::Json vectors = load_vectors("pipeline-variables.json");
+    const afd::Json vectors = afd_test::load_vectors("pipeline-variables.json");
     const afd::PipelineContext context = context_from(vectors.at("context"));
 
     REQUIRE(vectors.at("references").size() >= 40);
@@ -75,7 +66,7 @@ TEST_CASE("error_codes is the shared catalog in spec/vectors/error-codes.json") 
     for (const auto& info : afd::error_code_catalog) {
         catalog.emplace_back(info.code);
     }
-    const afd::Json vectors = load_vectors("error-codes.json");
+    const afd::Json vectors = afd_test::load_vectors("error-codes.json");
     const auto& entries = vectors.at("codes");
     REQUIRE(entries.is_array());
     std::vector<std::string> expected_codes;
@@ -185,7 +176,7 @@ std::string validation_suggestion(const afd::Json& details) {
 } // namespace
 
 TEST_CASE("command validation matches every supported shared validation vector") {
-    const afd::Json vectors = load_vectors("validation.json");
+    const afd::Json vectors = afd_test::load_vectors("validation.json");
     std::size_t executed = 0;
     std::size_t rejected_optional = 0;
     for (const auto& entry : vectors.at("cases")) {
@@ -257,7 +248,7 @@ TEST_CASE("command validation matches every supported shared validation vector")
 // spec/vectors/output-schema.json: the CommandResult envelope a command tool advertises as its
 // top-level outputSchema (spec/command-metadata.md, "Structured results"; #1910).
 TEST_CASE("vectors: output-schema.json") {
-    const afd::Json vectors = load_vectors("output-schema.json");
+    const afd::Json vectors = afd_test::load_vectors("output-schema.json");
     REQUIRE(vectors["cases"].size() == 11);
     for (const auto& vector : vectors["cases"]) {
         CAPTURE(vector["description"].get<std::string>());

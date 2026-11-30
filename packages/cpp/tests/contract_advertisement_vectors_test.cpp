@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "detail/exceptions.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 namespace contract_advertisement_test {
@@ -39,20 +40,6 @@ afd::Json load_json_file(const std::filesystem::path& path) {
     return std::move(*parsed);
 }
 
-afd::Json load_vectors(const char* filename) {
-    return load_json_file(std::filesystem::path(AFD_VECTORS_DIR) / filename);
-}
-
-#ifdef AFD_HAS_MCP_STDIO
-afd::Json send_message(afd::mcp::StdioServer& server, const afd::Json& request) {
-    const auto out = server.handle_message(afd::wire::serialize(request));
-    REQUIRE(out.has_value());
-    auto parsed = afd::parse_bounded(*out);
-    REQUIRE(parsed.has_value());
-    return std::move(*parsed);
-}
-#endif
-
 } // namespace contract_advertisement_test
 
 TEST_CASE("contract-advertisement registry sync (#1927)") {
@@ -60,7 +47,7 @@ TEST_CASE("contract-advertisement registry sync (#1927)") {
         contract_advertisement_test::read_text_file(AFD_SPEC_VERSION_FILE));
     CHECK(afd::contract_version == spec_version);
 
-    const auto vectors = contract_advertisement_test::load_vectors("contract-advertisement.json");
+    const auto vectors = afd_test::load_vectors("contract-advertisement.json");
     CHECK(vectors.at("coreVersion").get<std::string>() == spec_version);
 
     const auto registry = contract_advertisement_test::load_json_file(AFD_SPEC_REGISTRY_FILE);
@@ -97,7 +84,7 @@ TEST_CASE("contract-advertisement registry sync (#1927)") {
 }
 
 TEST_CASE("contract-advertisement builder vectors (#1927)") {
-    const auto vectors = contract_advertisement_test::load_vectors("contract-advertisement.json");
+    const auto vectors = afd_test::load_vectors("contract-advertisement.json");
     for (const auto& tc : vectors.at("builder")) {
         const std::string id = tc.at("id").get<std::string>();
         CAPTURE(id);
@@ -123,7 +110,7 @@ TEST_CASE("contract-advertisement builder vectors (#1927)") {
 }
 
 TEST_CASE("contract-advertisement client parser vectors (#1927)") {
-    const auto vectors = contract_advertisement_test::load_vectors("contract-advertisement.json");
+    const auto vectors = afd_test::load_vectors("contract-advertisement.json");
     for (const auto& tc : vectors.at("client")) {
         const std::string id = tc.at("id").get<std::string>();
         CAPTURE(id);
@@ -146,7 +133,7 @@ TEST_CASE("contract-advertisement client parser vectors (#1927)") {
 
 #ifdef AFD_HAS_MCP_STDIO
 TEST_CASE("contract-advertisement server and ignored vectors over stdio (#1927)") {
-    const auto vectors = contract_advertisement_test::load_vectors("contract-advertisement.json");
+    const auto vectors = afd_test::load_vectors("contract-advertisement.json");
     const std::string spec_version = contract_advertisement_test::trim_copy(
         contract_advertisement_test::read_text_file(AFD_SPEC_VERSION_FILE));
 
@@ -234,7 +221,7 @@ TEST_CASE("contract-advertisement server and ignored vectors over stdio (#1927)"
                                   {"capabilities", afd::Json::object()},
                                   {"clientInfo", {{"name", "test"}, {"version", "0"}}}}}};
 
-            const auto response = contract_advertisement_test::send_message(**server, req);
+            const auto response = afd_test::send_rpc(**server, req);
             const auto& meta = response.at("result").at("_meta");
             REQUIRE(meta.contains(std::string(afd::contract_meta_key)));
             const auto& contract = meta.at(std::string(afd::contract_meta_key));
@@ -308,33 +295,28 @@ TEST_CASE("contract-advertisement server and ignored vectors over stdio (#1927)"
                 {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()},
                 {"io.modelcontextprotocol/clientInfo", {{"name", "plain"}, {"version", "0"}}},
             };
-            const auto r1 = contract_advertisement_test::send_message(
-                **server, {{"jsonrpc", "2.0"},
-                           {"id", 1},
-                           {"method", "server/discover"},
-                           {"params", {{"_meta", env_meta}}}});
+            const auto r1 = afd_test::send_rpc(**server, {{"jsonrpc", "2.0"},
+                                                          {"id", 1},
+                                                          {"method", "server/discover"},
+                                                          {"params", {{"_meta", env_meta}}}});
             CHECK(r1.at("result").at("_meta").contains(std::string(afd::contract_meta_key)));
-            const auto r2 = contract_advertisement_test::send_message(
-                **server, {{"jsonrpc", "2.0"},
-                           {"id", 2},
-                           {"method", "tools/list"},
-                           {"params", {{"_meta", env_meta}}}});
+            const auto r2 = afd_test::send_rpc(**server, {{"jsonrpc", "2.0"},
+                                                          {"id", 2},
+                                                          {"method", "tools/list"},
+                                                          {"params", {{"_meta", env_meta}}}});
             CHECK(r2.at("result").at("tools").is_array());
-            const auto r3 = contract_advertisement_test::send_message(
-                **server, {{"jsonrpc", "2.0"},
-                           {"id", 3},
-                           {"method", "tools/call"},
-                           {"params",
-                            {{"name", "item-echo"},
-                             {"arguments", {{"value", "hello"}}},
-                             {"_meta", env_meta}}}});
-            const auto text = r3.at("result").at("content")[0].at("text").get<std::string>();
-            const auto cmd_res = afd::parse_bounded(text);
-            REQUIRE(cmd_res.has_value());
-            CHECK(cmd_res->at("success").get<bool>() == true);
-            CHECK(cmd_res->at("data").at("value").get<std::string>() == "hello");
+            const auto r3 = afd_test::send_rpc(**server, {{"jsonrpc", "2.0"},
+                                                          {"id", 3},
+                                                          {"method", "tools/call"},
+                                                          {"params",
+                                                           {{"name", "item-echo"},
+                                                            {"arguments", {{"value", "hello"}}},
+                                                            {"_meta", env_meta}}}});
+            afd_test::expect_result(afd_test::tool_text(r3),
+                                    {{"success", true}, {"data", {{"value", "hello"}}}},
+                                    afd_test::DataMatch::subset);
         } else {
-            const auto r1 = contract_advertisement_test::send_message(
+            const auto r1 = afd_test::send_rpc(
                 **server, {{"jsonrpc", "2.0"},
                            {"id", 1},
                            {"method", "initialize"},
@@ -345,23 +327,20 @@ TEST_CASE("contract-advertisement server and ignored vectors over stdio (#1927)"
             CHECK(r1.at("result").at("_meta").contains(std::string(afd::contract_meta_key)));
             (void)(*server)->handle_message(afd::wire::serialize(
                 afd::Json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}));
-            const auto r2 = contract_advertisement_test::send_message(
-                **server, {{"jsonrpc", "2.0"},
-                           {"id", 2},
-                           {"method", "tools/list"},
-                           {"params", afd::Json::object()}});
+            const auto r2 = afd_test::send_rpc(**server, {{"jsonrpc", "2.0"},
+                                                          {"id", 2},
+                                                          {"method", "tools/list"},
+                                                          {"params", afd::Json::object()}});
             CHECK(r2.at("result").at("tools").is_array());
-            const auto r3 = contract_advertisement_test::send_message(
+            const auto r3 = afd_test::send_rpc(
                 **server,
                 {{"jsonrpc", "2.0"},
                  {"id", 3},
                  {"method", "tools/call"},
                  {"params", {{"name", "item-echo"}, {"arguments", {{"value", "hello"}}}}}});
-            const auto text = r3.at("result").at("content")[0].at("text").get<std::string>();
-            const auto cmd_res = afd::parse_bounded(text);
-            REQUIRE(cmd_res.has_value());
-            CHECK(cmd_res->at("success").get<bool>() == true);
-            CHECK(cmd_res->at("data").at("value").get<std::string>() == "hello");
+            afd_test::expect_result(afd_test::tool_text(r3),
+                                    {{"success", true}, {"data", {{"value", "hello"}}}},
+                                    afd_test::DataMatch::subset);
         }
     }
 }
@@ -393,14 +372,14 @@ TEST_CASE("contract advertisement: throwing middleware copy ctor never terminate
 
     auto server = afd::mcp::StdioServer::create(**reg, {.name = "throw-mw", .version = "1.0.0"});
     REQUIRE(server.has_value());
-    const auto resp = contract_advertisement_test::send_message(
-        **server, {{"jsonrpc", "2.0"},
-                   {"id", 1},
-                   {"method", "initialize"},
-                   {"params",
-                    {{"protocolVersion", "2025-11-25"},
-                     {"capabilities", afd::Json::object()},
-                     {"clientInfo", {{"name", "test"}, {"version", "0"}}}}}});
+    const auto resp =
+        afd_test::send_rpc(**server, {{"jsonrpc", "2.0"},
+                                      {"id", 1},
+                                      {"method", "initialize"},
+                                      {"params",
+                                       {{"protocolVersion", "2025-11-25"},
+                                        {"capabilities", afd::Json::object()},
+                                        {"clientInfo", {{"name", "test"}, {"version", "0"}}}}}});
     const auto& profiles =
         resp.at("result").at("_meta").at(std::string(afd::contract_meta_key)).at("profiles");
     CHECK_FALSE(profiles.contains("approvals"));

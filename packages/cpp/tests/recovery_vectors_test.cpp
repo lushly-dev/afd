@@ -5,22 +5,13 @@
 // (rule 7).
 #include "afd/afd.hpp"
 
-#include <fstream>
-#include <iterator>
 #include <string>
 
 #include "json_schema_validator.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 namespace recovery_vectors {
-
-afd::Json load_vectors(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 afd::CommandError parse_error(const afd::Json& value) {
     auto parsed = afd::CommandError::from_json(value);
@@ -59,7 +50,7 @@ afd::Json error_with(afd::Json recovery) {
 } // namespace recovery_vectors
 
 TEST_CASE("recovery vectors: every valid error passes the schema and round-trips") {
-    const afd::Json vectors = recovery_vectors::load_vectors("recovery.json");
+    const afd::Json vectors = afd_test::load_vectors("recovery.json");
     const auto schemas = afd_test::SchemaRegistry::load();
     REQUIRE(vectors.at("valid").is_array());
     REQUIRE_FALSE(vectors.at("valid").empty());
@@ -81,7 +72,7 @@ TEST_CASE("recovery vectors: every valid error passes the schema and round-trips
 }
 
 TEST_CASE("recovery vectors: a normalizes case passes the schema and reads to its readsAs") {
-    const afd::Json vectors = recovery_vectors::load_vectors("recovery.json");
+    const afd::Json vectors = afd_test::load_vectors("recovery.json");
     const auto schemas = afd_test::SchemaRegistry::load();
     REQUIRE(vectors.at("normalizes").is_array());
     REQUIRE_FALSE(vectors.at("normalizes").empty());
@@ -100,7 +91,7 @@ TEST_CASE("recovery vectors: a normalizes case passes the schema and reads to it
 }
 
 TEST_CASE("recovery vectors: every invalid error fails the schema and reads to its readsAs") {
-    const afd::Json vectors = recovery_vectors::load_vectors("recovery.json");
+    const afd::Json vectors = afd_test::load_vectors("recovery.json");
     const auto schemas = afd_test::SchemaRegistry::load();
     REQUIRE(vectors.at("invalid").is_array());
     REQUIRE_FALSE(vectors.at("invalid").empty());

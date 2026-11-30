@@ -6,14 +6,14 @@
 #include "afd/mcp_stdio.hpp"
 
 #include <algorithm>
-#include <fstream>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 using afd::Json;
@@ -25,18 +25,8 @@ using afd::mcp::ToolStrategy;
 // Named, not anonymous: a unity build can put this file in one unit with any other test file.
 namespace hybrid_test {
 
-Json load_vectors(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    REQUIRE(in);
-    std::stringstream text;
-    text << in.rdbuf();
-    auto parsed = afd::parse_bounded(text.str());
-    REQUIRE(parsed);
-    return *parsed;
-}
-
 Json vectors() {
-    return load_vectors("tool-strategies.json");
+    return afd_test::load_vectors("tool-strategies.json");
 }
 
 std::optional<ToolStrategy> strategy_named(const std::string& name) {
@@ -120,22 +110,13 @@ StdioServerOptions options_for(const Json& config, std::vector<afd::ContextConfi
 
 /// A modern-era (MCP 2026-07-28) request's `_meta`, with the active context when given.
 Json modern_meta(const Json& context) {
-    Json meta{{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
-              {"io.modelcontextprotocol/clientCapabilities", Json::object()}};
-    if (context.is_string()) {
-        meta["dev.afd/context"] = context;
-    }
-    return meta;
+    return context.is_string() ? afd_test::modern_meta({{"dev.afd/context", context}})
+                               : afd_test::modern_meta();
 }
 
-Json send(StdioServer& server, std::string method, Json params) {
-    const Json message{
-        {"jsonrpc", "2.0"}, {"id", 1}, {"method", std::move(method)}, {"params", params}};
-    const auto out = server.handle_message(afd::wire::serialize(message));
-    REQUIRE(out.has_value());
-    const Json response = Json::parse(*out);
-    REQUIRE(response.contains("result"));
-    return response["result"];
+Json send(StdioServer& server, std::string_view method, Json params) {
+    return afd_test::rpc_result(
+        afd_test::send_rpc(server, afd_test::rpc_request(method, std::move(params))));
 }
 
 Json list(StdioServer& server, const Json& context = nullptr) {
@@ -144,10 +125,10 @@ Json list(StdioServer& server, const Json& context = nullptr) {
 
 Json call(StdioServer& server, const std::string& tool, const Json& arguments,
           const Json& context = nullptr) {
-    const Json result =
-        send(server, "tools/call",
-             {{"name", tool}, {"arguments", arguments}, {"_meta", modern_meta(context)}});
-    return Json::parse(result["content"][0]["text"].get<std::string>());
+    return afd_test::tool_text(afd_test::send_rpc(
+        server, afd_test::rpc_request(
+                    "tools/call",
+                    {{"name", tool}, {"arguments", arguments}, {"_meta", modern_meta(context)}})));
 }
 
 std::vector<std::string> names(const Json& tools) {
@@ -323,14 +304,12 @@ TEST_CASE("H4 on 2025: a session's context stack does not change the hybrid list
     const Json file = vectors();
     const Json& entry = file["servers"][0];
     auto built = build(file, entry["config"]);
-    const auto legacy = [&](int id, std::string method, Json params) {
-        const Json message{
-            {"jsonrpc", "2.0"}, {"id", id}, {"method", std::move(method)}, {"params", params}};
-        const auto out = built.server->handle_message(afd::wire::serialize(message));
-        REQUIRE(out.has_value());
-        const Json response = Json::parse(*out);
-        REQUIRE(response.contains("result"));
-        return response["result"];
+    const auto legacy_response = [&](int id, std::string_view method, Json params) {
+        return afd_test::send_rpc(*built.server,
+                                  afd_test::rpc_request(method, std::move(params), id));
+    };
+    const auto legacy = [&](int id, std::string_view method, Json params) {
+        return afd_test::rpc_result(legacy_response(id, method, std::move(params)));
     };
     legacy(0, "initialize", {{"protocolVersion", "2025-06-18"}, {"capabilities", Json::object()}});
     const auto expected = strings(entry["lists"][0]["tools"]);
@@ -341,10 +320,9 @@ TEST_CASE("H4 on 2025: a session's context stack does not change the hybrid list
     REQUIRE(entered["isError"] == false);
     CHECK(names(legacy(3, "tools/list", Json::object())["tools"]) == expected);
     // The first-class plan-draft stays listed but is outside the session's context.
-    const Json refused =
-        legacy(4, "tools/call", {{"name", "plan-draft"}, {"arguments", Json::object()}});
-    const Json result = Json::parse(refused["content"][0]["text"].get<std::string>());
-    CHECK(result["error"]["code"] == "COMMAND_NOT_IN_CONTEXT");
+    const Json result = afd_test::tool_text(
+        legacy_response(4, "tools/call", {{"name", "plan-draft"}, {"arguments", Json::object()}}));
+    CHECK(afd_test::member(result, {"error", "code"}) == "COMMAND_NOT_IN_CONTEXT");
 }
 
 TEST_CASE("the hybrid strategy is named hybrid") {

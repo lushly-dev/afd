@@ -3,14 +3,13 @@
 #include "afd/afd.hpp"
 
 #include <cmath>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "detail/meta_keys.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 // Named, not anonymous: unity builds combine test translation units.
@@ -22,18 +21,8 @@ afd::CommandResult ok_handler(const Json& input, afd::CommandContext&) {
     return afd::success(input);
 }
 
-Json load_vectors(const char* name) {
-    const std::string path = std::string(AFD_VECTORS_DIR) + "/" + name;
-    std::ifstream in(path, std::ios::binary);
-    REQUIRE_MESSAGE(in.good(), "could not open " << path);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), parsed.error().message);
-    return std::move(*parsed);
-}
-
 const Json& spec_cases() {
-    static const Json data = load_vectors("mcp-resources.json");
+    static const Json data = afd_test::load_vectors("mcp-resources.json");
     return data;
 }
 

@@ -13,10 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <limits>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,20 +25,13 @@
 
 #include "detail/context_fields.hpp"
 #include "detail/sha256.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 // Named, so a unity build does not merge these helpers with another test file's.
 namespace journal_seams {
 
 using afd::Json;
-
-Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 /// The format's pattern, checked by hand: 21 base64url characters, then one of `AQgw`.
 bool well_formed(const std::string& id) {
@@ -487,25 +477,20 @@ struct ApprovingClient {
         const afd::mcp::ClientRequester approve = [](const Json&) -> std::optional<Json> {
             return Json{{"action", "accept"}, {"content", {{"approve", true}}}};
         };
-        const auto out = server->handle_message(afd::wire::serialize(message), approve);
-        REQUIRE(out.has_value());
-        return Json::parse(*out);
+        return afd_test::send_rpc(*server, message, approve);
     }
 
     /// The CommandResult (or BatchResult) a `tools/call` returns.
     Json call(const std::string& tool, const Json& arguments) {
-        const Json reply = send(Json{{"jsonrpc", "2.0"},
-                                     {"id", 1},
-                                     {"method", "tools/call"},
-                                     {"params", {{"name", tool}, {"arguments", arguments}}}});
-        return Json::parse(reply.at("result").at("content").at(0).at("text").get<std::string>());
+        return afd_test::tool_text(
+            send(afd_test::rpc_request("tools/call", {{"name", tool}, {"arguments", arguments}})));
     }
 };
 #endif
 
 /// Cases whose surface C++ lacks, by description, with the reason.
-const std::map<std::string, std::string>& skipped_summary_cases() {
-    static const std::map<std::string, std::string> skipped{
+const afd_test::SkippedCases& skipped_summary_cases() {
+    static const afd_test::SkippedCases skipped{
         {"relay evidence gives an id from relay:<decisionId>, no times and no decision id",
          "C++ has no HumanRelay, so no call is admitted on relay evidence"}};
     return skipped;
@@ -693,15 +678,15 @@ void run_summary_case(const Json& tokens, const Json& item) {
 } // namespace journal_seams
 
 TEST_CASE("journal-seams.json: C++ is not a documented gap") {
-    const auto vectors = journal_seams::load("journal-seams.json");
-    CHECK_FALSE(vectors.at("gaps").contains("cpp"));
+    const auto vectors = afd_test::load_vectors("journal-seams.json");
+    afd_test::expect_no_gap(vectors);
     const auto& format = vectors.at("dispatchId").at("format");
     CHECK(format.at("length").get<int>() == 22);
     CHECK(format.at("pattern").get<std::string>() == "^[A-Za-z0-9_-]{21}[AQgw]$");
 }
 
 TEST_CASE("journal-seams.json: the dispatch id cases") {
-    const auto vectors = journal_seams::load("journal-seams.json");
+    const auto vectors = afd_test::load_vectors("journal-seams.json");
     const auto& cases = vectors.at("dispatchId").at("cases");
     REQUIRE_FALSE(cases.empty());
     for (const auto& item : cases) {
@@ -714,7 +699,7 @@ TEST_CASE(
     "journal-seams.json: the overwrite case, journaled, keeps the id's names out of the digest") {
     // A middleware can put a value under either spelling of the id's name after the registry
     // removed the caller's; the journal's digest still leaves both names out of `keys` (I4).
-    const auto vectors = journal_seams::load("journal-seams.json");
+    const auto vectors = afd_test::load_vectors("journal-seams.json");
     const auto& cases = vectors.at("dispatchId").at("cases");
     const auto found = std::find_if(cases.begin(), cases.end(), [](const afd::Json& item) {
         return item.at("run").value("middleware", "") == "overwrite";
@@ -729,28 +714,18 @@ TEST_CASE(
 }
 
 TEST_CASE("journal-seams.json: the approval summary cases") {
-    const auto vectors = journal_seams::load("journal-seams.json");
-    const auto tokens = journal_seams::load("approval-tokens.json");
+    const auto vectors = afd_test::load_vectors("journal-seams.json");
+    const auto tokens = afd_test::load_vectors("approval-tokens.json");
     const auto& cases = vectors.at("approvalSummary").at("cases");
     REQUIRE_FALSE(cases.empty());
-    std::size_t skipped = 0;
-    for (const auto& item : cases) {
-        const auto description = item.at("description").get<std::string>();
-        CAPTURE(description);
-        const auto& skip = journal_seams::skipped_summary_cases();
-        if (const auto it = skip.find(description); it != skip.end()) {
-            MESSAGE("skipped \"" << description << "\": " << it->second);
-            ++skipped;
-            continue;
-        }
-        journal_seams::run_summary_case(tokens, item);
-    }
-    // Every case skipped by name is still in the file.
-    CHECK(skipped == journal_seams::skipped_summary_cases().size());
+    // Every case skipped by name must still be in the file.
+    afd_test::for_each_case(
+        cases, "description", journal_seams::skipped_summary_cases(),
+        [&](const afd::Json& item) { journal_seams::run_summary_case(tokens, item); });
 }
 
 TEST_CASE("journal-seams.json: the context digest cases") {
-    const auto vectors = journal_seams::load("journal-seams.json");
+    const auto vectors = afd_test::load_vectors("journal-seams.json");
     const auto& cases = vectors.at("contextDigest").at("cases");
     REQUIRE_FALSE(cases.empty());
     for (const auto& vector : cases) {
