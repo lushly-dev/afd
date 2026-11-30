@@ -29,6 +29,27 @@ plugin's tests.
 
 The queue, validation, base moves, merges, ejections and repairs.
 
+#### Re-run cancelled sibling workflows when a body edit makes `ci-ok` fail, 2026-11-30
+
+Pull request [#3549](https://github.com/lushly-dev/afd/pull/3549), for
+[#3501](https://github.com/lushly-dev/afd/issues/3501) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549), resolving the follow-up filed from
+[#3505](https://github.com/lushly-dev/afd/pull/3505)):
+
+- `GitHub.rerun_check_if_cancelled_siblings` checks whether a failed required check on a
+  body-edited repair head has at least one cancelled sibling `pull_request` workflow and zero
+  real failures across all sibling workflows and other check runs on that head (including
+  fail-fast jobs inside a cancelled workflow). When confirmed, `GhGitHub` re-runs the cancelled
+  sibling workflows before the required check's workflow (skipping a newer live target run), and
+  returns `False` without posting any rerun when any real failure is present or no sibling was
+  cancelled.
+- `Merging.await_check` invokes `rerun_check_if_cancelled_siblings` once per head when
+  `status == "failure"` and `bodyEditedHead == head`, records `cancelledRerunPending = "failure"`
+  so stale failure reads wait inside `RERUN_GRACE_MINUTES`, and ejects immediately as `ci-failed`
+  for genuine failures, fresh PRs, expired grace windows, or failures after leaving `failure`.
+  API errors or raced check states raise `LaneTrouble` instead of falsely ejecting. Covered by
+  fixture tests in `test_body_check.py` and `GhGitHub` unit tests in `test_real_world.py`.
+
 #### `lane-revert` and `cell-park` complete all Phase 1 `slice` scenarios, 2026-11-30
 
 Pull request [#3526](https://github.com/lushly-dev/afd/pull/3526), for

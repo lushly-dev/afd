@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from botcore_factory.adapter import _slot_clean_path
+from botcore_factory.github_rerun import GitHubRerunMixin, _latest_check_run
 from botcore_factory.handoff_git import HandoffGitMixin
 from botcore_factory.real_run import Run, make_runner, parse_json, resolve_program, run_process
 from botcore_factory.real_system import (
@@ -79,7 +80,7 @@ def _issue(raw: dict[str, Any]) -> Issue:
     )
 
 
-class GhGitHub:
+class GhGitHub(GitHubRerunMixin):
     """GitHub through the ``gh`` CLI, run in the target checkout."""
 
     def __init__(self, run: Run) -> None:
@@ -298,74 +299,6 @@ class GhGitHub:
                 return {"success": "success", "pending": "pending"}.get(state, "failure")
         return "missing"
 
-    def rerun_check(self, pr: int, name: str, head: str) -> None:
-        """Re-run a cancelled GitHub Actions required check on ``head`` (lushly-dev/afd#3292).
-
-        Both ``ci.yml`` and ``ci-ok.yml`` trigger on pull-request body edits, so an ``edited``
-        event arriving after ``synchronize`` can cancel both on ``head``. Re-running other
-        cancelled ``pull_request`` workflow runs on ``head`` before ``name``'s workflow run keeps
-        ``ci-ok`` from failing on a still-cancelled sibling workflow.
-        """
-        repository = self.repository()
-        check_runs = self._pages(f"repos/{repository}/commits/{head}/check-runs", "check_runs")
-        mine = [run for run in check_runs if run.get("name") == name]
-        if not mine:
-            raise WorldError(f"No cancelled check run named {name} on PR {pr} at {head}")
-        latest = _latest_check_run(mine)
-        if latest.get("status") != "completed" or latest.get("conclusion") != "cancelled":
-            state = latest.get("conclusion") or latest.get("status")
-            raise WorldError(f"{name} on PR {pr} at {head} is {state}, not cancelled")
-        url = str(latest.get("details_url") or latest.get("html_url") or "")
-        matched = re.search(r"/actions/runs/(\d+)(?:/|$)", url)
-        if not matched:
-            raise WorldError(
-                f"Check run {name} on PR {pr} at {head} has no GitHub Actions workflow run"
-            )
-        target_run_id = int(matched.group(1))
-        workflow_runs = self._pages(
-            f"repos/{repository}/actions/runs?head_sha={head}&event=pull_request",
-            "workflow_runs",
-        )
-        latest_by_workflow: dict[Any, dict[str, Any]] = {}
-        target_key: Any = None
-        for wf_run in workflow_runs:
-            prs_on_run = wf_run.get("pull_requests") or []
-            if prs_on_run and not any(item.get("number") == pr for item in prs_on_run):
-                continue
-            key = wf_run.get("workflow_id") or wf_run.get("path") or wf_run.get("id")
-            if int(wf_run["id"]) == target_run_id:
-                target_key = key
-            prev = latest_by_workflow.get(key)
-            if prev is None or int(wf_run["id"]) > int(prev["id"]):
-                latest_by_workflow[key] = wf_run
-        other_cancelled = sorted(
-            int(wf_run["id"])
-            for key, wf_run in latest_by_workflow.items()
-            if wf_run.get("status") == "completed"
-            and wf_run.get("conclusion") == "cancelled"
-            and int(wf_run["id"]) != target_run_id
-            and (target_key is None or key != target_key)
-        )
-        target_to_rerun: int | None = target_run_id
-        if target_key is not None and target_key in latest_by_workflow:
-            latest_target = latest_by_workflow[target_key]
-            if latest_target.get("status") != "completed":
-                # A newer run of this workflow (or this run's retry) is already live; never
-                # cancel it by re-running an older run in the same concurrency group.
-                target_to_rerun = None
-            elif latest_target.get("conclusion") == "cancelled":
-                target_to_rerun = int(latest_target["id"])
-            else:
-                raise WorldError(
-                    f"{name} workflow on PR {pr} at {head} already completed as "
-                    f"{latest_target.get('conclusion')}, not cancelled"
-                )
-        run_ids = [*other_cancelled, *([target_to_rerun] if target_to_rerun is not None else [])]
-        for run_id in run_ids:
-            self.run(
-                ["gh", "api", "--method", "POST", f"repos/{repository}/actions/runs/{run_id}/rerun"]
-            )
-
     def merge_pr(self, pr: int, head: str) -> None:
         """A squash bound to ``head``, with the branch's messages as its body (``squash_body``).
 
@@ -565,19 +498,6 @@ _WEIGHT = {"success": 0, "skipped": 1, "cancelled": 2, "pending": 3, "failure": 
 def _worst(checks: dict[str, str], name: str, state: str) -> None:
     if _WEIGHT[state] >= _WEIGHT.get(checks.get(name, "success"), 0):
         checks[name] = state
-
-
-def _latest_check_run(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Newest check run of one name: a queued run with ``started_at: None`` is never shadowed by
-    an older completed run."""
-    return max(
-        runs,
-        key=lambda run: (
-            run.get("status") != "completed" and not run.get("started_at"),
-            run.get("started_at") or "",
-            int(run.get("id") or 0),
-        ),
-    )
 
 
 def _run_state(run: dict[str, Any]) -> str:

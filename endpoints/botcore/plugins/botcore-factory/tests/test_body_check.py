@@ -461,3 +461,211 @@ def test_a_fresh_pr_whose_check_is_cancelled_still_pauses_without_rerunning(lane
     assert state["lane"]["paused"] is True and "cancelled" in state["lane"]["pauseReason"]
     assert "already re-ran" not in state["lane"]["pauseReason"]
     assert lane.world_data().get("reranChecks", []) == []
+
+
+def test_a_repair_whose_check_fails_from_cancelled_siblings_reruns_once_and_merges(lane):
+    """lushly-dev/afd#3501: if a pre-push body edit cancels ci.yml while ci-ok survives and
+    concludes failure, the lane re-runs the cancelled siblings and ci-ok once, waits through stale
+    failure reads inside RERUN_GRACE_MINUTES, then merges once the new attempt passes."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": True},
+            "checksAfterRerun": {"feat/export-csv": ["failure", "pending", "success"]},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 2, body_check=CHECK)  # validate, edit body & push
+    actions = run_steps(lane, body_check=CHECK)  # failure + cancelled sibling -> re-run once
+    assert any("re-ran cancelled sibling workflows and ci-ok on PR 600" in a for a in actions)
+    assert lane.state()["lane"]["paused"] is False
+    assert not events(lane, "ejected")
+    assert lane.world_data()["reranChecks"] == [
+        {"pr": 600, "name": "ci-ok", "head": "b2c3d4e+main-0"}
+    ]
+    advance(lane, 0.5)
+    run_steps(lane, body_check=CHECK)  # stale failure inside grace -> wait, no eject
+    assert not events(lane, "ejected")
+    assert len(lane.world_data()["reranChecks"]) == 1
+    run_steps(lane, body_check=CHECK)  # pending clears cancelledRerunPending
+    merge_actions = run_steps(lane, body_check=CHECK)  # success -> merge
+    assert "merged feat/export-csv (PR 600)" in merge_actions
+    assert len(lane.world_data()["reranChecks"]) == 1
+
+
+def test_a_repair_whose_check_fails_without_cancelled_siblings_ejects_immediately(lane):
+    """A genuine CI failure on a repair PR (no cancelled sibling workflows) still ejects at once."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={"checks": {"feat/export-csv": "failure"}},
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)
+    ejected = events(lane, "ejected")
+    assert len(ejected) == 1 and ejected[0]["reason"] == "ci-failed"
+    assert lane.world_data().get("reranChecks", []) == []
+
+
+def test_a_fresh_pr_whose_check_fails_with_cancelled_siblings_ejects_without_rerunning(lane):
+    """Without a pre-push body edit, a failing check is never treated as the #3501 race."""
+    lane.change_world(
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": True},
+        }
+    )
+    run_steps(lane, 3, body_check=CHECK)
+    ejected = events(lane, "ejected")
+    assert len(ejected) == 1 and ejected[0]["reason"] == "ci-failed"
+    assert lane.world_data().get("reranChecks", []) == []
+
+
+def test_a_repair_failing_again_after_grace_expires_ejects_without_second_rerun(lane):
+    """If ci-ok is still failing after RERUN_GRACE_MINUTES, eject once without re-running again."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": True},
+            "checksAfterRerun": {"feat/export-csv": "failure"},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)  # validate, push, re-run once
+    assert len(lane.world_data()["reranChecks"]) == 1
+    assert not events(lane, "ejected")
+    advance(lane, 3)  # past RERUN_GRACE_MINUTES
+    run_steps(lane, body_check=CHECK)
+    ejected = events(lane, "ejected")
+    assert len(ejected) == 1 and ejected[0]["reason"] == "ci-failed"
+    assert len(lane.world_data()["reranChecks"]) == 1
+
+
+def test_a_repair_failing_again_after_leaving_failure_ejects_immediately(lane):
+    """Once the re-run moves to pending, a later failure is real and ejects even inside grace."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": True},
+            "checksAfterRerun": {"feat/export-csv": ["pending", "failure"]},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)  # validate, push, re-run once
+    run_steps(lane, body_check=CHECK)  # pending clears cancelledRerunPending
+    assert not events(lane, "ejected")
+    run_steps(lane, body_check=CHECK)  # real failure -> eject immediately
+    ejected = events(lane, "ejected")
+    assert len(ejected) == 1 and ejected[0]["reason"] == "ci-failed"
+    assert len(lane.world_data()["reranChecks"]) == 1
+
+
+def test_a_failed_cancelled_sibling_rerun_pauses_the_lane_instead_of_ejecting(lane):
+    """API failures while inspecting/re-running cancelled siblings pause the lane, not eject."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": "fail: HTTP 502 Bad Gateway"},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)
+    state = lane.state()
+    assert state["lane"]["paused"] is True
+    assert "cancelled sibling workflows failed" in state["lane"]["pauseReason"]
+    assert not events(lane, "ejected")
+
+
+def test_cancelled_path_rerun_followed_by_failure_ejects_without_second_rerun(lane):
+    """Cross-path single-retry bound: a head re-run on cancelled that later fails ejects at once."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "cancelled"},
+            "cancelledSiblings": {"feat/export-csv": True},
+            "checksAfterRerun": {"feat/export-csv": "failure"},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)  # validate, push, re-run via cancelled path
+    assert len(lane.world_data()["reranChecks"]) == 1
+    run_steps(lane, body_check=CHECK)  # failure -> clears cancelled pending, ejects immediately
+    ejected = events(lane, "ejected")
+    assert len(ejected) == 1 and ejected[0]["reason"] == "ci-failed"
+    assert len(lane.world_data()["reranChecks"]) == 1
+
+
+def test_failure_path_rerun_followed_by_cancelled_pauses_without_second_rerun(lane):
+    """Cross-path single-retry bound: a head re-run on failure that later cancels pauses at once."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": True},
+            "checksAfterRerun": {"feat/export-csv": "cancelled"},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)  # validate, push, re-run via failure path
+    assert len(lane.world_data()["reranChecks"]) == 1
+    run_steps(lane, body_check=CHECK)  # cancelled -> pauses with already re-ran once
+    state = lane.state()
+    assert state["lane"]["paused"] is True
+    assert "already re-ran it once" in state["lane"]["pauseReason"]
+    assert len(lane.world_data()["reranChecks"]) == 1
+
+
+def test_legacy_boolean_cancelled_rerun_pending_ejects_on_failure(lane):
+    """Legacy state.json with cancelledRerunPending=True maps to 'cancelled' and never waits on
+    failure."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "cancelled"},
+            "checksAfterRerun": {"feat/export-csv": "failure"},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)  # validate, push, re-run once
+    with lane.store.update("simulate legacy boolean cancelledRerunPending") as state:
+        state["queue"][0]["cancelledRerunPending"] = True
+    run_steps(lane, body_check=CHECK)  # failure does not wait on legacy cancelled pending
+    ejected = events(lane, "ejected")
+    assert len(ejected) == 1 and ejected[0]["reason"] == "ci-failed"
+
+
+def test_a_repair_revalidated_onto_a_new_head_gets_a_fresh_cancelled_sibling_rerun(lane):
+    """After a failure-path rerun on H1, revalidating onto H2 clears cancelledRerunHead for H2."""
+    lane.change_world(
+        prs={"600": {"branch": "feat/export-csv", "state": "OPEN", "body": "old"}},
+        pushed={"feat/export-csv": "b2c3d4e-old"},
+        outcomes={
+            "checks": {"feat/export-csv": "failure"},
+            "cancelledSiblings": {"feat/export-csv": True},
+            "checksAfterRerun": {"feat/export-csv": "success"},
+        },
+    )
+    pushed_before(lane)
+    run_steps(lane, 3, body_check=CHECK)  # validate H1, push H1, re-run H1
+    lane.change_world(main={"head": "main-1"})
+    actions = run_steps(lane, body_check=CHECK)  # H1 passes -> main moved -> requeue
+    assert "rerun feat/export-csv (main-moved)" in actions
+    run_steps(lane, body_check=CHECK)  # finish H2 validation, edit body & push H2
+    assert "cancelledRerunHead" not in entry_of(lane, "feat/export-csv")
+    run_steps(lane, body_check=CHECK)  # H2 failure + cancelled sibling -> fresh rerun
+    assert [r["head"] for r in lane.world_data()["reranChecks"]] == [
+        "b2c3d4e+main-0",
+        "b2c3d4e+main-1",
+    ]
+    assert "merged feat/export-csv (PR 600)" in run_steps(lane, body_check=CHECK)

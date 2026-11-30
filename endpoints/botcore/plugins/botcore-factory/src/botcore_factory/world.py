@@ -291,6 +291,14 @@ class GitHub(Protocol):
         request fails."""
         ...
 
+    def rerun_check_if_cancelled_siblings(self, pr: int, name: str, head: str) -> bool:
+        """When required check ``name`` failed on ``head`` after a body edit, check whether at
+        least one sibling ``pull_request`` workflow run on ``head`` for ``pr`` concluded
+        ``cancelled`` and no sibling workflow or non-target check run had a real failure. If so,
+        re-run the cancelled sibling workflows followed by ``name``'s workflow run and return
+        True; otherwise re-run nothing and return False. Raises WorldError on API failure."""
+        ...
+
     def merge_pr(self, pr: int, head: str) -> None:
         """Ask GitHub to squash-merge the PR, only if its head is still ``head``. Returning
         does not mean it merged: a base behind a merge queue queues it instead, and a failure
