@@ -25,7 +25,7 @@ import {
 	splitListen,
 } from '@lushly-dev/loam-manifest/server';
 import { Hono } from 'hono';
-import { checkHost } from './check.js';
+import { checkHost, copilotProvidersOf } from './check.js';
 import { ensureDataDirectory, writeSite } from './data.js';
 import { HostError, type HostFinding } from './errors.js';
 import { authorityOf, gate, type NodeListener, originAllowed } from './gate.js';
@@ -591,6 +591,33 @@ async function construct(
 			for (const { module, name } of modules) {
 				registered.push(module);
 				routes.set(name, module.register(mcp.modules.services));
+			}
+			// The host's own copilot module (10.2.3), only for a deployment with `[copilot]`: it alone is given the resolved
+			// keys, and its name is the reserved `copilot`, which no caller's module may take.
+			const deployed = copilotProvidersOf(checked.analysis as never) as ReadonlyArray<{
+				id: string;
+				kind: string;
+				model: string;
+			}>;
+			if (deployed.length > 0) {
+				const { createCopilotModule } = await import('./copilot-module.js');
+				const tables = server.copilot ?? {};
+				const keys = memory.secrets?.copilot ?? {};
+				const copilot = createCopilotModule({
+					providers: deployed.map(({ id, kind, model }) => {
+						const table = Object.hasOwn(tables, id) ? tables[id] : undefined;
+						const key = Object.hasOwn(keys, id) ? keys[id] : undefined;
+						return {
+							id,
+							kind: kind as 'anthropic' | 'openai' | 'openai-compatible' | 'test',
+							model,
+							...(table?.endpoint !== undefined ? { endpoint: table.endpoint } : {}),
+							...(key !== undefined ? { key } : {}),
+						};
+					}),
+				});
+				registered.push(copilot);
+				routes.set('copilot', copilot.register(mcp.modules.services));
 			}
 		}
 		origin = server.origin;

@@ -194,7 +194,8 @@ async function boot(): Promise<void> {
 	const { workspace, project } = parseRoute(location.href, base) as Partial<Record<string, string>>;
 	// The copilot, when the deployment names a provider (phase 5 specification, 3.2 and 4.1): its chunk, frame and
 	// transport load the first time a turn starts or the panel opens, never in first paint. A provider but `test`
-	// reaches a model through the desktop's Rust host, the only host that holds a key until milestone C.
+	// reaches a model through the desktop's Rust host, or a hosted `provider` deployment's model route (10.2.5).
+	const hosted = (raw as { host?: { kind?: unknown } } | undefined)?.host?.kind === 'hosted';
 	const named = read.copilot;
 	const copilot = named
 		? lazyCopilot(named.projection, async () => {
@@ -202,7 +203,14 @@ async function boot(): Promise<void> {
 				return createWebCopilot({
 					document,
 					sandboxOrigin: named.sandboxOrigin,
-					transport: createHostTransport(window, undefined, desktopInvoke),
+					transport: createHostTransport(
+						window,
+						undefined,
+						desktopInvoke,
+						hosted && provider
+							? session.modelRoute(() => provider.last().state.user?.id)
+							: undefined
+					),
 				}).host;
 			})
 		: undefined;
@@ -210,7 +218,6 @@ async function boot(): Promise<void> {
 	const overlayAnchors = {};
 	// A hosted `provider` deployment runs its trust-record commands on the server (phase 6 specification, 6.1): the
 	// transport's port, its mapping loaded on the first routed call. Stage B's reader checks the projection's `host`.
-	const hosted = (raw as { host?: { kind?: unknown } } | undefined)?.host?.kind === 'hosted';
 	if (provider) session.use(provider);
 	const identityPorts = provider && session.identityPorts(provider.ports, hosted);
 	let host = await createHostKernel({

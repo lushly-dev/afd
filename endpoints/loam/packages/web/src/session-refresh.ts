@@ -32,18 +32,28 @@ export function createSessionRefresh(base: string, desktopInvoke?: DesktopInvoke
 					),
 			};
 		},
-		/** The identity ports, and in a hosted deployment the transport's port, its chunk loaded on the first call (6.1). */
-		identityPorts<P extends object>(ports: P, hosted: boolean): P & { serverCall?: ServerCallV1 } {
+		/**
+		 * The identity ports, and in a hosted deployment the two transports' ports, each chunk loaded on its first call:
+		 * `api/kernel/call` for the person (6.1) and `api/copilot/call` for the copilot (phase 5's 10.2.5).
+		 */
+		identityPorts<P extends object>(
+			ports: P,
+			hosted: boolean
+		): P & { serverCall?: ServerCallV1; copilotCall?: ServerCallV1 } {
+			const port =
+				(path: string): ServerCallV1 =>
+				async (request) =>
+					(await import('./server-call.js')).serverCall(
+						{ url: new URL(path, base).href, refreshSession },
+						request
+					);
 			return hosted
-				? {
-						...ports,
-						serverCall: async (request) =>
-							(await import('./server-call.js')).serverCall(
-								{ url: new URL('api/kernel/call', base).href, refreshSession },
-								request
-							),
-					}
+				? { ...ports, serverCall: port('api/kernel/call'), copilotCall: port('api/copilot/call') }
 				: ports;
+		},
+		/** The hosted copilot's model route (phase 5's 10.2.5), for the copilot chunk's transport. */
+		modelRoute(person: () => string | undefined) {
+			return { url: new URL('api/copilot/model', base).href, person, refreshSession };
 		},
 	};
 }

@@ -52,6 +52,8 @@ function answer(outgoing: ServerResponse, status: number, body: unknown): void {
 	outgoing.writeHead(status, {
 		'content-type': 'application/json; charset=utf-8',
 		'content-length': Buffer.byteLength(text),
+		// A body over the limit is not read to its end: the connection closes with the answer.
+		...(status === 413 ? { connection: 'close' } : {}),
 		'cache-control': 'no-store',
 		'content-security-policy': INERT_POLICY,
 		'x-content-type-options': 'nosniff',
@@ -78,16 +80,61 @@ export function sameOriginJson(incoming: IncomingMessage, origin: string): boole
 	return site === undefined || site === 'same-origin';
 }
 
-/** The body, at most `limit` bytes; `undefined` when it is over, so nothing past it is read. */
-async function readBody(incoming: IncomingMessage, limit: number): Promise<Buffer | undefined> {
+/**
+ * The body, at most `limit` bytes; `undefined` when it is over, so nothing past it is kept. The request is never
+ * destroyed here (an async iterator left early would reset the socket before the `413`): what follows the limit is
+ * discarded, and the `413` answer closes the connection.
+ */
+export function readBody(incoming: IncomingMessage, limit: number): Promise<Buffer | undefined> {
 	const declared = Number(single(incoming, 'content-length'));
-	if (Number.isFinite(declared) && declared > limit) return undefined;
+	if (Number.isFinite(declared) && declared > limit) return Promise.resolve(undefined);
+	if (incoming.readableEnded) return Promise.resolve(Buffer.alloc(0));
+	// A body that is only iterable (a test's stub) has no socket to keep: read it as given.
+	if (typeof (incoming as { on?: unknown }).on !== 'function') return iterated(incoming, limit);
+	return new Promise((done, fail) => {
+		const chunks: Buffer[] = [];
+		let size = 0;
+		const stop = () => {
+			incoming.off('data', onData);
+			incoming.off('end', onEnd);
+			incoming.off('error', onError);
+			incoming.off('close', onClose);
+		};
+		const onData = (chunk: Buffer) => {
+			size += chunk.length;
+			if (size <= limit) return void chunks.push(chunk);
+			stop();
+			chunks.length = 0;
+			// Still flowing, with no listener: the rest is read and dropped until the answer closes the connection.
+			incoming.resume();
+			done(undefined);
+		};
+		const onEnd = () => {
+			stop();
+			done(Buffer.concat(chunks));
+		};
+		const onError = (cause: Error) => {
+			stop();
+			fail(cause);
+		};
+		const onClose = () => {
+			stop();
+			fail(new Error('The request closed before its body ended'));
+		};
+		incoming.on('data', onData);
+		incoming.once('end', onEnd);
+		incoming.once('error', onError);
+		incoming.once('close', onClose);
+	});
+}
+
+async function iterated(body: AsyncIterable<unknown> | Iterable<unknown>, limit: number) {
 	const chunks: Buffer[] = [];
 	let size = 0;
-	for await (const chunk of incoming) {
-		size += (chunk as Buffer).length;
+	for await (const chunk of body as AsyncIterable<Buffer>) {
+		size += chunk.length;
 		if (size > limit) return undefined;
-		chunks.push(chunk as Buffer);
+		chunks.push(chunk);
 	}
 	return Buffer.concat(chunks);
 }

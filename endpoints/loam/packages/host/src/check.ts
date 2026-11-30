@@ -161,6 +161,19 @@ function copilotFindings(server: ServerConfigV1, analysis: DeploymentAnalysis): 
 	return refusals;
 }
 
+/**
+ * A key the hosted copilot can redact (`models.rs`' `key_shaped`): 8 to 4,096 printable ASCII characters, no `"` or `\`,
+ * so JSON can write it only in the forms the copilot module's `KeyRedactor` matches. `checkHost` refuses any other (`HOST_COPILOT_INVALID`).
+ */
+export function keyShaped(value: string): boolean {
+	if (value.length < 8 || value.length > 4096) return false;
+	for (let at = 0; at < value.length; at += 1) {
+		const code = value.charCodeAt(at);
+		if (code < 0x21 || code > 0x7e || code === 0x22 || code === 0x5c) return false;
+	}
+	return true;
+}
+
 export interface CheckHostOptions {
 	server: ServerConfigV1;
 	/** The path of `loam.deployment.toml`. */
@@ -400,6 +413,16 @@ export async function checkHost(options: CheckHostOptions): Promise<HostCheck> {
 	const warnings: HostFinding[] = [...read.warnings];
 	const resolved = resolveSecrets(server, options.environment);
 	refusals.push(...resolved.refusals);
+	// A model key the stream's redactor could miss is refused, never its value named (phase 5's 10.2.3 step 6).
+	for (const [id, key] of Object.entries(resolved.secrets?.copilot ?? {}))
+		if (!keyShaped(key))
+			refusals.push({
+				code: 'HOST_COPILOT_INVALID',
+				key: `copilot.${id}`,
+				message: `\`[copilot.${id}]\`'s key is not 8 to 4,096 printable ASCII characters without \`"\` or \`\\\`.`,
+				suggestion:
+					"Copy the key again from the provider's console, with no spaces or line breaks.",
+			});
 	const analysis = await analyzeDeployment(
 		options.deployment,
 		options.sandboxOrigin === undefined ? {} : { sandboxOrigin: options.sandboxOrigin }
