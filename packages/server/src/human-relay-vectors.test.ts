@@ -5,15 +5,14 @@
  * (`-32603`) and runs nothing.
  */
 
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { success } from '@lushly-dev/afd-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { MODERN, postModern, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
+import { expectNoGap, loadVectors } from '../../core/test-support/vectors.js';
+import { serveMcp } from '../test-support/mcp-clients.js';
 import type { HumanRelay, PendingListOutcome, RelayPending } from './human-relay.js';
 import { defineCommand } from './schema.js';
-import { createMcpHandler } from './server.js';
 
 interface PendingCase {
 	name: string;
@@ -27,20 +26,13 @@ interface InvalidCase {
 	relay: RelayPending;
 }
 
-const vectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/human-relay.json', import.meta.url), 'utf8')
-) as {
+const vectors = loadVectors<{
 	gaps: Record<string, string>;
 	pending: PendingCase[];
 	invalid: InvalidCase[];
-};
+}>('human-relay');
 
-const MODERN = '2026-07-28';
-const cleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((fn) => fn()));
-});
+const cleanups = useCleanups();
 
 async function callWithoutUrlElicitation(
 	commandName: string,
@@ -67,7 +59,7 @@ async function callWithoutUrlElicitation(
 		resume: () => ({ kind: 'invalid' }),
 		pendingList: (): PendingListOutcome => ({ kind: 'pending', ...pending }),
 	};
-	const handler = createMcpHandler({
+	const { url } = await serveMcp(cleanups, {
 		name: 'human-relay-vectors',
 		version: '1.0.0',
 		host: '127.0.0.1',
@@ -75,62 +67,33 @@ async function callWithoutUrlElicitation(
 		humanRelay: relay,
 		toolStrategy: 'individual',
 	});
-	const httpServer = createServer(handler);
-	await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
-	cleanups.push(async () => {
-		handler.dispose();
-		httpServer.closeAllConnections();
-		await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-	});
-	const url = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/mcp`;
-	const res = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			accept: 'application/json, text/event-stream',
-			'mcp-protocol-version': MODERN,
-			'mcp-method': 'tools/call',
-			'mcp-name': commandName,
-		},
-		body: JSON.stringify({
-			jsonrpc: '2.0',
-			id: 1,
-			method: 'tools/call',
-			params: {
-				name: commandName,
-				arguments: {},
-				_meta: {
-					'io.modelcontextprotocol/protocolVersion': MODERN,
-					'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
-				},
+	const res = await postModern(
+		url,
+		'tools/call',
+		{
+			name: commandName,
+			arguments: {},
+			_meta: {
+				'io.modelcontextprotocol/protocolVersion': MODERN,
+				'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
 			},
-		}),
-	});
-	const text = await res.text();
-	let json: Record<string, unknown>;
-	try {
-		json = JSON.parse(text) as Record<string, unknown>;
-	} catch {
-		const dataLine = text.split('\n').find((line) => line.startsWith('data: '));
-		json = JSON.parse(dataLine ? dataLine.slice(6) : '{}') as Record<string, unknown>;
-	}
+		},
+		{ rawParams: true }
+	);
+	const json = res.body as Record<string, unknown>;
 	return { status: res.status, json, runs };
 }
 
 function commandResult(response: Record<string, unknown>): Record<string, unknown> {
-	const result = response.result as {
-		content?: Array<{ text: string }>;
-		structuredContent?: unknown;
-	};
-	if (result.structuredContent && typeof result.structuredContent === 'object') {
-		return result.structuredContent as Record<string, unknown>;
-	}
-	return JSON.parse(result.content?.[0]?.text ?? '{}') as Record<string, unknown>;
+	const result = response.result as { structuredContent?: unknown };
+	return toolResult(result, {
+		structured: typeof result.structuredContent === 'object',
+	}) as Record<string, unknown>;
 }
 
 describe('human-relay.json', () => {
 	it('does not list TypeScript as a gap', () => {
-		expect(vectors.gaps.typescript).toBeUndefined();
+		expectNoGap(vectors);
 		expect(vectors.pending.length).toBeGreaterThan(0);
 		expect(vectors.invalid.length).toBeGreaterThan(0);
 	});

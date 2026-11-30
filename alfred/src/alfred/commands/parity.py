@@ -968,6 +968,65 @@ def _python_loads_vector(source: str, fixture: str) -> bool:
     return False
 
 
+TYPESCRIPT_VECTOR_SUPPORT = "test-support/vectors"
+"""The module holding TypeScript's shared vector loader, ``loadVectors(name)``
+(``packages/core/test-support/vectors.ts``), imported by a relative path ending in it."""
+
+_TS_NAMED_IMPORT = re.compile(
+    r"\bimport\s+(?:type\s+)?\{([^}]*)\}\s*from\s*(['\"])(\.{1,2}/[^'\"]*)\2"
+)
+_TS_NAMESPACE_IMPORT = re.compile(
+    r"\bimport\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*(['\"])(\.{1,2}/[^'\"]*)\2"
+)
+
+
+def _is_typescript_vector_support(specifier: str) -> bool:
+    stem = re.sub(r"\.(?:js|ts|mjs|mts)$", "", specifier)
+    return stem.endswith(f"/{TYPESCRIPT_VECTOR_SUPPORT}")
+
+
+def _typescript_loader_names(code: str) -> list[str]:
+    """The names ``loadVectors`` is called by in ``code``: each alias it is imported as from the
+    shared vector support module, and ``<namespace>.loadVectors`` for a namespace import of it.
+    A type-only import does not count, since it cannot be called."""
+    names: list[str] = []
+    for match in _TS_NAMED_IMPORT.finditer(code):
+        if match.group(0).split("{", 1)[0].split()[-1] == "type":
+            continue
+        if not _is_typescript_vector_support(match.group(3)):
+            continue
+        for member in match.group(1).split(","):
+            parts = member.split()
+            if parts[:1] == ["type"]:
+                continue
+            if parts[:1] == ["loadVectors"]:
+                names.append(parts[2] if len(parts) == 3 and parts[1] == "as" else "loadVectors")
+    for match in _TS_NAMESPACE_IMPORT.finditer(code):
+        if _is_typescript_vector_support(match.group(3)):
+            names.append(f"{match.group(1)}.loadVectors")
+    return names
+
+
+def _typescript_loads_vector(code: str, fixture: str) -> bool:
+    """Find a TypeScript read of a vector file, in ``code`` with its comments blanked.
+
+    Either ``readFileSync(new URL('<path to the file>', ...))``, or a call of the shared loader
+    (#3156) by a name it is imported as, with the file's name, ``.json`` optional, as its literal
+    first argument: ``loadVectors('app-calls')`` or ``loadVectors<Vectors>('app-calls.json')``.
+    Type arguments that hold parentheses are not followed."""
+    literal = rf"(['\"`])(?:[^'\"`]*[/\\])?{re.escape(fixture)}\1"
+    if re.search(rf"\breadFileSync\s*\(\s*new\s+URL\s*\(\s*{literal}", code):
+        return True
+    stem = fixture.removesuffix(".json")
+    name = rf"(['\"`]){re.escape(stem)}(?:\.json)?\1"
+    return any(
+        re.search(
+            rf"(?<![\w$.]){re.escape(loader)}\s*(?:<[^()]*?>)?\s*\(\s*{name}", code, re.DOTALL
+        )
+        for loader in _typescript_loader_names(code)
+    )
+
+
 def _rust_shared_loader_reads(root: Path) -> bool:
     """Whether Rust's shared vector loader reads and parses the `spec/vectors/` file it is given."""
     path = root / RUST_SHARED_VECTOR_LOADER
@@ -992,9 +1051,9 @@ def _loads_vector(
         return _python_loads_vector(source, fixture)
 
     code = _strip_comments(source, rust=language == "rust")
-    literal = rf"(['\"`])(?:[^'\"`]*[/\\])?{re.escape(fixture)}\1"
     if language == "typescript":
-        return re.search(rf"\breadFileSync\s*\(\s*new\s+URL\s*\(\s*{literal}", code) is not None
+        return _typescript_loads_vector(code, fixture)
+    literal = rf"(['\"`])(?:[^'\"`]*[/\\])?{re.escape(fixture)}\1"
     if language == "rust":
         path_load = re.search(rf"\.join\s*\(\s*{literal}", code) is not None
         helper_load = re.search(rf"\bload_vectors\s*\(\s*{literal}", code) is not None

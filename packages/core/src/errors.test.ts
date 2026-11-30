@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { loadVectors } from '../test-support/vectors.js';
 import { ERROR_CODE_CATALOG, HOST_ERROR_CODE_PREFIX } from './error-catalog.js';
 import {
 	type CommandError,
@@ -302,12 +302,10 @@ describe('ErrorCodes', () => {
 	});
 
 	it('matches spec/vectors/error-codes.json on code, retryable, profile and hostPrefix', () => {
-		const vector = JSON.parse(
-			readFileSync(new URL('../../../spec/vectors/error-codes.json', import.meta.url), 'utf8')
-		) as {
+		const vector = loadVectors<{
 			hostPrefix: string;
 			codes: Array<{ code: string; retryable: boolean | 'varies'; profile: string }>;
-		};
+		}>('error-codes');
 		expect(Object.keys(ErrorCodes)).toEqual(vector.codes.map((entry) => entry.code));
 		for (const [name, value] of Object.entries(ErrorCodes)) expect(value).toBe(name);
 		// The vector also carries each code's group and summary, which become comments.

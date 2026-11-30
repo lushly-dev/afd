@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { loadVectors } from '../test-support/vectors.js';
 import {
 	AFD_OUTPUT_BUDGET_META_KEY,
 	commandToMcpTool,
@@ -20,9 +20,7 @@ interface DeclarationCase {
 	valid: boolean;
 }
 
-const cases = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/output-budgets.json', import.meta.url), 'utf8')
-) as { declarations: DeclarationCase[] };
+const cases = loadVectors<{ declarations: DeclarationCase[] }>('output-budgets');
 
 describe('output budget declarations (B1)', () => {
 	it('validates every declaration case from spec/vectors/output-budgets.json', () => {

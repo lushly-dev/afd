@@ -4,7 +4,6 @@
  * every invalid one fails the schema and reads to its `readsAs` (rule 7); and the core guard
  * accepts a recovery exactly when the schema's `$defs/recovery` does.
  */
-import { readFileSync } from 'node:fs';
 import {
 	type CommandError,
 	failure,
@@ -14,6 +13,7 @@ import {
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { loadSpec, loadVectors } from '../../core/test-support/vectors.js';
 import { createDirectRegistry } from './direct-registry.js';
 import { defineCommand } from './schema.js';
 
@@ -23,12 +23,8 @@ interface Vectors {
 	invalid: { name: string; error: CommandError; rule: string; readsAs: CommandError }[];
 }
 
-const vectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/recovery.json', import.meta.url), 'utf8')
-) as Vectors;
-const schema = JSON.parse(
-	readFileSync(new URL('../../../spec/schema/error.json', import.meta.url), 'utf8')
-) as Parameters<AjvJsonSchemaValidator['getValidator']>[0];
+const vectors = loadVectors<Vectors>('recovery');
+const schema = loadSpec<Parameters<AjvJsonSchemaValidator['getValidator']>[0]>('schema/error.json');
 const validator = new AjvJsonSchemaValidator();
 const validate = validator.getValidator(schema);
 const validateRecovery = validator.getValidator({

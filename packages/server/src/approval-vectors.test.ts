@@ -7,10 +7,10 @@
  * to the token format or to canonical JSON fails here.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import type { Actor, CommandContext, CommandResult } from '@lushly-dev/afd-core';
 import { fixedClock } from '@lushly-dev/afd-core';
 import { describe, expect, it } from 'vitest';
+import { loadGenerator, loadVectors } from '../../core/test-support/vectors.js';
 import { type ApprovalSummary, canonicalJson, createApprovalMiddleware } from './approval.js';
 
 interface Binding {
@@ -65,11 +65,8 @@ interface Vectors {
 	approvalIds: { description: string; via: string; singleUseKey: string; approvalId: string }[];
 }
 
-const VECTORS_DIR = new URL('../../../spec/vectors/', import.meta.url);
-const vectors: Vectors = JSON.parse(
-	readFileSync(new URL('approval-tokens.json', VECTORS_DIR), 'utf8')
-);
-const generator = (await import(new URL('generate-approval-tokens.mjs', VECTORS_DIR).href)) as {
+const vectors: Vectors = loadVectors('approval-tokens');
+const generator = (await loadGenerator('approval-tokens')) as {
 	approvalVectors(canonical: typeof canonicalJson): Vectors;
 };
 

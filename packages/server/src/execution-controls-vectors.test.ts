@@ -4,7 +4,6 @@
  *
  * Runs every case in the vector file and asserts that `gaps.typescript` is empty/absent.
  */
-import { readFileSync } from 'node:fs';
 import {
 	type BatchRequest,
 	DEFAULT_MAX_BATCH_PARALLELISM,
@@ -15,6 +14,7 @@ import {
 } from '@lushly-dev/afd-core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { expectNoGap, expectResult, loadVectors } from '../../core/test-support/vectors.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, withCommandDeadlines } from './command-timeout.js';
 import { createDirectRegistry } from './direct-registry.js';
 import { createRetryMiddleware } from './middleware.js';
@@ -33,9 +33,7 @@ interface ExecutionControlsVectors {
 	cases: Array<Record<string, unknown>>;
 }
 
-const vectors: ExecutionControlsVectors = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/execution-controls.json', import.meta.url), 'utf8')
-);
+const vectors: ExecutionControlsVectors = loadVectors('execution-controls');
 
 const EXECUTED_CONTROLS = new Set([
 	'deadline',
@@ -55,7 +53,7 @@ describe('spec/vectors/execution-controls.json', () => {
 			maxBatchParallelism: DEFAULT_MAX_BATCH_PARALLELISM,
 			maxValidationIssues: DEFAULT_MAX_VALIDATION_ISSUES,
 		});
-		expect(vectors.gaps.typescript).toBeUndefined();
+		expectNoGap(vectors);
 		for (const entry of vectors.cases) {
 			const control = String(entry.control);
 			expect(
@@ -96,9 +94,7 @@ describe('spec/vectors/execution-controls.json', () => {
 		});
 
 		const result = await registry.execute(call.command, {}, { timeout: call.timeoutMs });
-		expect(result.success).toBe(expected.success);
-		expect(result.error?.code).toBe(expected.code);
-		expect(result.error?.retryable).toBe(expected.retryable);
+		expectResult(result, expected);
 		expect(observedSignal?.aborted).toBe(expected.signalAborted);
 	});
 
@@ -136,9 +132,7 @@ describe('spec/vectors/execution-controls.json', () => {
 		});
 
 		const result = await server.execute(call.command, {});
-		expect(result.success).toBe(expected.success);
-		expect(result.error?.code).toBe(expected.code);
-		expect(result.error?.retryable).toBe(expected.retryable);
+		expectResult(result, expected);
 		expect(result.error?.details).toEqual({
 			command: call.command,
 			timeoutMs: serverCfg.defaultTimeoutMs,
@@ -172,9 +166,7 @@ describe('spec/vectors/execution-controls.json', () => {
 		});
 
 		const result = await registry.execute(call.command, {}, { signal: AbortSignal.abort() });
-		expect(result.success).toBe(expected.success);
-		expect(result.error?.code).toBe(expected.code);
-		expect(result.error?.retryable).toBe(expected.retryable);
+		expectResult(result, expected);
 		expect(handlerRan).toBe(expected.handlerRan);
 	});
 
@@ -257,8 +249,7 @@ describe('spec/vectors/execution-controls.json', () => {
 		} else {
 			expect(calls).toBe(expected.calls);
 			expect(result.results.length).toBe(expected.resultsLength);
-			expect(result.error?.code).toBe(expected.code);
-			expect(result.error?.retryable).toBe(expected.retryable);
+			expectResult(result, { code: expected.code, retryable: expected.retryable });
 			expect(result.error?.suggestion).toContain(String(limits.maxBatchSize));
 			expect(result.error?.suggestion).toContain(String(limits.maxBatchParallelism));
 		}
@@ -367,8 +358,7 @@ describe('spec/vectors/execution-controls.json', () => {
 				const registry = createDirectRegistry([command], { middleware: [retry] });
 				const result = await registry.execute(vector.command.name, {});
 				expect(runs).toBe(vector.expect.handlerRuns);
-				expect(result.success).toBe(vector.expect.success);
-				if (vector.expect.code) expect(result.error?.code).toBe(vector.expect.code);
+				expectResult(result, vector.expect);
 			});
 		}
 	});

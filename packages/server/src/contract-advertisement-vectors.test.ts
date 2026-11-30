@@ -4,10 +4,6 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
 	AFD_CONTRACT_META_KEY,
 	AFD_CONTRACT_VERSION,
@@ -17,36 +13,33 @@ import {
 	success,
 	TS_SUPPORTED_PROFILES,
 } from '@lushly-dev/afd-core';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { InMemoryTransport } from '@modelcontextprotocol/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import {
+	modernMeta,
+	postJsonRpc,
+	postModern,
+	toolResult,
+	useCleanups,
+} from '../../core/test-support/mcp-http.js';
+import { loadSpec, loadVectors, SPEC_ROOT } from '../../core/test-support/vectors.js';
+import { connectHttp, serveMcp, stdioWire } from '../test-support/mcp-clients.js';
 import { createApprovalMiddleware } from './approval.js';
 import { createJournalMiddleware } from './journal.js';
-import { MODERN_PROTOCOL_VERSION, serveModernStdio } from './mcp-modern.js';
+import { MODERN_PROTOCOL_VERSION } from './mcp-modern.js';
 import { defineCommand } from './schema.js';
-import { createMcpHandler, createSharedHttpRuntime, type McpHandlerOptions } from './server.js';
+import { createSharedHttpRuntime, type McpHandlerOptions } from './server.js';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const VECTORS = JSON.parse(
-	readFileSync(
-		new URL('../../../spec/vectors/contract-advertisement.json', import.meta.url),
-		'utf8'
-	)
-);
-const REGISTRY = JSON.parse(readFileSync(resolve(REPO_ROOT, 'spec/registry.json'), 'utf8')) as {
+const VECTORS = loadVectors('contract-advertisement');
+const REGISTRY = loadSpec<{
 	profiles: Array<{ id: string; version: string; capabilities: string[] }>;
-};
-const TS_CAPS = JSON.parse(
-	readFileSync(resolve(REPO_ROOT, 'spec/capabilities/typescript.json'), 'utf8')
-) as { capabilities: Record<string, { status: string }> };
-const SPEC_VERSION = readFileSync(resolve(REPO_ROOT, 'spec/VERSION'), 'utf8').trim();
+}>('registry.json');
+const TS_CAPS = loadSpec<{ capabilities: Record<string, { status: string }> }>(
+	'capabilities/typescript.json'
+);
+const SPEC_VERSION = readFileSync(new URL('VERSION', SPEC_ROOT), 'utf8').trim();
 
-const cleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((fn) => fn()));
-});
+const cleanups = useCleanups();
 
 function buildOptions(features: Record<string, boolean>): McpHandlerOptions {
 	const ping = defineCommand({
@@ -118,34 +111,18 @@ async function queryStdioContract(
 	era: 'modern' | 'legacy'
 ): Promise<Record<string, unknown>> {
 	const runtime = createSharedHttpRuntime(options);
-	const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-	const handle = serveModernStdio(runtime.modernDeps, runtime.contextState, serverSide);
-	const received: Array<Record<string, unknown>> = [];
-	clientSide.onmessage = (msg) => {
-		received.push(msg as Record<string, unknown>);
-	};
-	await clientSide.start();
-	cleanups.push(async () => {
-		await clientSide.close();
-		await handle.close();
-		runtime.dispose();
-	});
+	cleanups.push(() => runtime.dispose());
+	const wire = await stdioWire(cleanups, runtime.modernDeps, runtime.contextState);
 
 	if (era === 'modern') {
-		await clientSide.send({
+		await wire.send({
 			jsonrpc: '2.0',
 			id: 1,
 			method: 'server/discover',
-			params: {
-				_meta: {
-					'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL_VERSION,
-					'io.modelcontextprotocol/clientCapabilities': {},
-					'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' },
-				},
-			},
-		} as never);
+			params: { _meta: modernMeta() },
+		});
 	} else {
-		await clientSide.send({
+		await wire.send({
 			jsonrpc: '2.0',
 			id: 1,
 			method: 'initialize',
@@ -154,16 +131,10 @@ async function queryStdioContract(
 				capabilities: {},
 				clientInfo: { name: 'test', version: '0' },
 			},
-		} as never);
+		});
 	}
 
-	const deadline = Date.now() + 2_000;
-	let response: Record<string, unknown> | undefined;
-	while (Date.now() < deadline) {
-		response = received.find((m) => m.id === 1);
-		if (response) break;
-		await new Promise((r) => setTimeout(r, 10));
-	}
+	const response = await wire.reply(1);
 	expect(response).toBeDefined();
 	const result = response?.result as { _meta?: Record<string, unknown> };
 	expect(result?._meta?.[AFD_CONTRACT_META_KEY]).toBeDefined();
@@ -174,54 +145,26 @@ async function queryHttpContract(
 	options: McpHandlerOptions,
 	era: 'modern' | 'legacy' | 'message-2024'
 ): Promise<Record<string, unknown>> {
-	const handler = createMcpHandler(options);
-	const httpServer = createServer(handler);
-	await new Promise<void>((resolveListen) => httpServer.listen(0, '127.0.0.1', resolveListen));
-	cleanups.push(async () => {
-		handler.dispose();
-		httpServer.closeAllConnections();
-		await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
-	});
-	const base = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}`;
-	const authHeader = options.auth ? { Authorization: 'Bearer valid-token' } : {};
+	const { url: base } = await serveMcp(cleanups, options, { path: '' });
+	const authHeader: Record<string, string> = options.auth
+		? { Authorization: 'Bearer valid-token' }
+		: {};
 
 	if (era === 'modern') {
-		const res = await fetch(`${base}/mcp`, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Accept: 'application/json, text/event-stream',
-				'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
-				'Mcp-Method': 'server/discover',
-				...authHeader,
-			},
-			body: JSON.stringify({
-				jsonrpc: '2.0',
-				id: 1,
-				method: 'server/discover',
-				params: {
-					_meta: {
-						'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL_VERSION,
-						'io.modelcontextprotocol/clientCapabilities': {},
-						'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' },
-					},
-				},
-			}),
-		});
+		const res = await postModern<{ _meta?: Record<string, unknown> }>(
+			`${base}/mcp`,
+			'server/discover',
+			{},
+			{ headers: authHeader }
+		);
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { result?: { _meta?: Record<string, unknown> } };
-		return body.result?._meta?.[AFD_CONTRACT_META_KEY] as Record<string, unknown>;
+		return res.body.result?._meta?.[AFD_CONTRACT_META_KEY] as Record<string, unknown>;
 	}
 
 	const endpoint = era === 'message-2024' ? `${base}/message` : `${base}/mcp`;
-	const res = await fetch(endpoint, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			...authHeader,
-		},
-		body: JSON.stringify({
+	const res = await postJsonRpc<{ _meta?: Record<string, unknown> }>(
+		endpoint,
+		{
 			jsonrpc: '2.0',
 			id: 1,
 			method: 'initialize',
@@ -230,13 +173,11 @@ async function queryHttpContract(
 				capabilities: {},
 				clientInfo: { name: 'test', version: '0' },
 			},
-		}),
-	});
+		},
+		{ Accept: 'application/json, text/event-stream', ...authHeader }
+	);
 	expect(res.status).toBe(200);
-	const text = await res.text();
-	const dataLine = /^data: (.*)$/m.exec(text)?.[1];
-	const body = JSON.parse(dataLine ?? text) as { result?: { _meta?: Record<string, unknown> } };
-	return body.result?._meta?.[AFD_CONTRACT_META_KEY] as Record<string, unknown>;
+	return res.body.result?._meta?.[AFD_CONTRACT_META_KEY] as Record<string, unknown>;
 }
 
 describe('contract-advertisement registry sync (#1927)', () => {
@@ -324,31 +265,21 @@ describe('contract-advertisement client parser vectors (#1927)', () => {
 describe('contract-advertisement ignored vectors (#1927)', () => {
 	for (const tc of VECTORS.ignored) {
 		it(tc.id, async () => {
-			const handler = createMcpHandler(buildOptions({}));
-			const httpServer = createServer(handler);
-			await new Promise<void>((resolveListen) => httpServer.listen(0, '127.0.0.1', resolveListen));
-			cleanups.push(async () => {
-				handler.dispose();
-				httpServer.closeAllConnections();
-				await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()));
-			});
-			const url = new URL(`http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/mcp`);
-			const client = new Client(
-				{ name: 'plain-mcp-client', version: '1.0.0' },
-				{
+			const { url } = await serveMcp(cleanups, buildOptions({}));
+			const client = await connectHttp(cleanups, url, {
+				name: 'plain-mcp-client',
+				version: '1.0.0',
+				options: {
 					versionNegotiation: {
 						mode: tc.era === 'modern' ? { pin: MODERN_PROTOCOL_VERSION } : 'legacy',
 					},
-				}
-			);
-			await client.connect(new StreamableHTTPClientTransport(url));
-			cleanups.push(() => client.close());
+				},
+			});
 
 			const listed = await client.listTools();
 			expect(listed.tools.some((t) => t.name === 'item-echo')).toBe(true);
 			const called = await client.callTool({ name: 'item-echo', arguments: { value: 'hello' } });
-			const content = (called as { content: Array<{ text: string }> }).content;
-			expect(JSON.parse(content[0]?.text ?? '{}')).toMatchObject({
+			expect(toolResult(called)).toMatchObject({
 				success: true,
 				data: { value: 'hello' },
 			});

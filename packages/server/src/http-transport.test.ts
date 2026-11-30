@@ -2,7 +2,6 @@
  * HTTP transport conformance: JSON-RPC envelopes, notifications, SSE limits, GET streaming
  * of mutations, and the `createContext` request hook.
  */
-import { readFileSync } from 'node:fs';
 import {
 	createServer,
 	request as httpRequest,
@@ -17,8 +16,10 @@ import type {
 	CommandResult,
 } from '@lushly-dev/afd-core';
 import { executeBatch, success } from '@lushly-dev/afd-core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { listen as listenHttp, useCleanups } from '../../core/test-support/mcp-http.js';
+import { loadVectors } from '../../core/test-support/vectors.js';
 import { createExecutionEngine } from './execution.js';
 import { createHttpHandler } from './http-handler.js';
 import { createRateLimitMiddleware } from './middleware.js';
@@ -39,28 +40,13 @@ function emptyRouter() {
 	});
 }
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
-async function listen(
+function listen(
 	handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
 	dispose: () => void
 ) {
-	const server = createServer(handler);
-	await new Promise<void>((resolve, reject) => {
-		server.once('error', reject);
-		server.listen(0, '127.0.0.1', resolve);
-	});
-	cleanups.push(async () => {
-		dispose();
-		server.closeAllConnections();
-		await new Promise<void>((resolve, reject) =>
-			server.close((error) => (error ? reject(error) : resolve()))
-		);
-	});
-	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	return listenHttp(cleanups, handler, { dispose });
 }
 
 const seen: CommandContext[] = [];
@@ -96,7 +82,7 @@ async function host(options: Partial<McpHandlerOptions> = {}) {
 		toolStrategy: 'individual',
 		...options,
 	});
-	return { url: await listen(handler, handler.dispose), handler };
+	return { url: await listen(handler, () => handler.dispose()), handler };
 }
 
 function post(url: string, path: string, body: unknown, headers: Record<string, string> = {}) {
@@ -658,9 +644,7 @@ describe('AFD contracts over HTTP', () => {
 	it('keeps malformed batch vectors in the core failure shape on MCP and POST /batch', async () => {
 		const vectors: {
 			batch: Array<{ name: string; request: BatchRequest; expected: { success: boolean } }>;
-		} = JSON.parse(
-			readFileSync(new URL('../../../spec/vectors/batch-controls.json', import.meta.url), 'utf8')
-		);
+		} = loadVectors('batch-controls');
 		const write = vi.fn(async () => success({ written: true }));
 		const command = defineCommand({
 			name: 'work-run',

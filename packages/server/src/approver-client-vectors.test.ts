@@ -7,23 +7,19 @@
  * must match `approvalDisplay`, and every carrier case runs over MCP 2026-07-28 HTTP against one
  * server per case, whose callers are told apart by `createContext`.
  */
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { approvalDisplay, success } from '@lushly-dev/afd-core';
 import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { postModern, useCleanups } from '../../core/test-support/mcp-http.js';
+import { expectNoGap, loadGenerator, loadVectors } from '../../core/test-support/vectors.js';
+import { serveMcp } from '../test-support/mcp-clients.js';
 import { createApprovalMiddleware } from './approval.js';
 import { AFD_APPROVAL_META_KEY } from './approver.js';
 import { defineCommand } from './schema.js';
-import { createMcpHandler } from './server.js';
 
-const VECTORS_DIR = new URL('../../../spec/vectors/', import.meta.url);
-const vectors = JSON.parse(
-	readFileSync(new URL('approver-client.json', VECTORS_DIR), 'utf8')
-) as Vectors;
-const generator = (await import(new URL('generate-approver-client.mjs', VECTORS_DIR).href)) as {
+const vectors = loadVectors<Vectors>('approver-client');
+const generator = (await loadGenerator('approver-client')) as {
 	approverClientVectors(
 		display: typeof approvalDisplay,
 		canonical: typeof canonicalJson
@@ -65,13 +61,9 @@ interface Vectors {
 	};
 }
 
-const MODERN = '2026-07-28';
 const { carrier } = vectors;
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
 /** One server with the vectors' commands, callers and approval middleware. */
 async function serve() {
@@ -100,7 +92,7 @@ async function serve() {
 			},
 		}),
 	];
-	const handler = createMcpHandler({
+	const { url } = await serveMcp(cleanups, {
 		name: 'approver-client-vectors',
 		version: '1.0.0',
 		commands,
@@ -126,49 +118,26 @@ async function serve() {
 			}),
 		],
 	});
-	const server = createServer(handler);
-	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-	cleanups.push(async () => {
-		handler.dispose();
-		server.closeAllConnections();
-		await new Promise<void>((resolve) => server.close(() => resolve()));
-	});
-	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, runs };
+	return { url, runs };
 }
 
 /** One modern `tools/call`; the `CommandResult` it carries. */
 async function call(url: string, step: Step, approval: string | undefined) {
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			'MCP-Protocol-Version': MODERN,
-			'Mcp-Method': 'tools/call',
-			'Mcp-Name': step.tool,
-			'X-Test-Caller': step.caller,
-		},
-		body: JSON.stringify({
-			jsonrpc: '2.0',
-			id: 1,
-			method: 'tools/call',
-			params: {
-				name: step.tool,
-				arguments: step.arguments,
-				_meta: {
-					'io.modelcontextprotocol/protocolVersion': MODERN,
-					'io.modelcontextprotocol/clientCapabilities': step.elicit ? { elicitation: {} } : {},
-					'io.modelcontextprotocol/clientInfo': { name: 'vectors', version: '0' },
-					...(approval !== undefined && { [AFD_APPROVAL_META_KEY]: approval }),
-				},
+	const { body, text } = await postModern(
+		url,
+		'tools/call',
+		{ name: step.tool, arguments: step.arguments },
+		{
+			clientName: 'vectors',
+			headers: { 'X-Test-Caller': step.caller },
+			meta: {
+				'io.modelcontextprotocol/clientCapabilities': step.elicit ? { elicitation: {} } : {},
+				...(approval !== undefined && { [AFD_APPROVAL_META_KEY]: approval }),
 			},
-		}),
-	});
-	const text = await response.text();
-	const message = JSON.parse(/^data: (.*)$/m.exec(text)?.[1] ?? text) as {
-		result?: { content?: Array<{ text: string }> };
-	};
-	const content = message.result?.content?.[0]?.text;
+		}
+	);
+	const content = (body?.result as { content?: Array<{ text: string }> } | undefined)?.content?.[0]
+		?.text;
 	if (content === undefined) throw new Error(`No CommandResult: ${text}`);
 	return JSON.parse(content) as {
 		success: boolean;
@@ -187,7 +156,7 @@ describe('approver-client.json', () => {
 	});
 
 	it('has no remaining language gaps', () => {
-		expect(Object.keys(vectors.gaps)).toEqual([]);
+		expectNoGap(vectors, { everyLanguage: true });
 	});
 
 	describe('display', () => {

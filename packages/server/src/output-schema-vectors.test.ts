@@ -3,12 +3,12 @@
  * tool advertises as its top-level `outputSchema` (`spec/command-metadata.md`, "Structured results").
  * The file is generated from `commandResultOutputSchema`, so this also catches a stale file.
  */
-import { readFileSync } from 'node:fs';
 import { commandResultOutputSchema, type JsonSchema } from '@lushly-dev/afd-core';
 import { Ajv } from '@modelcontextprotocol/client/validators/ajv';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error The generator is a plain ES module without type declarations.
 import { outputSchemaCases } from '../../../spec/vectors/generate-output-schema.mjs';
+import { loadVectors } from '../../core/test-support/vectors.js';
 
 interface OutputSchemaCase {
 	description: string;
@@ -16,9 +16,7 @@ interface OutputSchemaCase {
 	outputSchema: JsonSchema;
 }
 
-const vectors: { cases: OutputSchemaCase[] } = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/output-schema.json', import.meta.url), 'utf8')
-);
+const vectors: { cases: OutputSchemaCase[] } = loadVectors('output-schema');
 
 describe('spec/vectors/output-schema.json (#1910)', () => {
 	it('holds the generator cases', () => {

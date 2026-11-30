@@ -11,9 +11,6 @@
  * listing put back would skip these cases and the first test below would fail.
  */
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { createDirectClient } from '@lushly-dev/afd-client';
 import {
 	type CommandContext,
@@ -28,9 +25,17 @@ import {
 	success,
 } from '@lushly-dev/afd-core';
 import { canonicalJson } from '@lushly-dev/afd-core/internal/canonical-json';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { MODERN, postModern, toolResult, useCleanups } from '../../core/test-support/mcp-http.js';
+import {
+	type ExpectedResult,
+	expectNoGap,
+	expectResult,
+	gapFor,
+	loadVectors,
+} from '../../core/test-support/vectors.js';
+import { connectHttp, serveMcp } from '../test-support/mcp-clients.js';
 import { createAppCallRegistry } from './app-call-registry.js';
 import {
 	type ApprovalMiddlewareOptions,
@@ -46,7 +51,6 @@ import type { HumanRelay, RelayBeginResult, RelayCall, RelayOutcome } from './hu
 import { createJournalMiddleware, journalContextFields } from './journal.js';
 import { composeMiddleware } from './middleware.js';
 import { defineCommand, type ZodCommandDefinition } from './schema.js';
-import { createMcpHandler } from './server.js';
 
 interface Case {
 	description: string;
@@ -92,21 +96,13 @@ interface Tokens {
 	approvalIds: { description: string; via: string; singleUseKey: string; approvalId: string }[];
 }
 
-const VECTORS_DIR = new URL('../../../spec/vectors/', import.meta.url);
-const vectors = JSON.parse(
-	readFileSync(new URL('journal-seams.json', VECTORS_DIR), 'utf8')
-) as Vectors;
-const tokens = JSON.parse(
-	readFileSync(new URL('approval-tokens.json', VECTORS_DIR), 'utf8')
-) as Tokens;
-const GAP = vectors.gaps.typescript;
+const vectors = loadVectors<Vectors>('journal-seams');
+const tokens = loadVectors<Tokens>('approval-tokens');
+const GAP = gapFor(vectors);
 const REASON = GAP === undefined ? '' : ` (documented TypeScript gap, ${GAP})`;
 const ID_PATTERN = new RegExp(vectors.dispatchId.format.pattern);
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
 function sha256Base64url(text: string): string {
 	return createHash('sha256').update(text, 'utf8').digest('base64url');
@@ -123,7 +119,7 @@ function carriesId(value: unknown, ids: ReadonlySet<unknown>): boolean {
 
 describe('journal-seams.json', () => {
 	it('no longer lists TypeScript as a documented gap', () => {
-		expect(GAP).toBeUndefined();
+		expectNoGap(vectors);
 	});
 
 	it('has cases in both sections and a usable id pattern', () => {
@@ -669,8 +665,6 @@ async function viaDirect(vector: Case, seen: Observed): Promise<void> {
 	);
 }
 
-const MODERN = '2026-07-28';
-
 /** A HumanRelay that approves every call it resumes with `decisionId`. */
 class ApprovingRelay implements HumanRelay {
 	constructor(private readonly decisionId: string) {}
@@ -685,9 +679,9 @@ class ApprovingRelay implements HumanRelay {
 	}
 }
 
-async function serveMcp(vector: Case, seen: Observed) {
+async function serveCase(vector: Case, seen: Observed): Promise<string> {
 	const run = vector.run;
-	const handler = createMcpHandler({
+	const { url } = await serveMcp(cleanups, {
 		name: 'journal-seams-vectors',
 		version: '1.0.0',
 		host: '127.0.0.1',
@@ -702,36 +696,22 @@ async function serveMcp(vector: Case, seen: Observed) {
 		],
 		...(run.via === 'relay' && { humanRelay: new ApprovingRelay(run.decisionId as string) }),
 	});
-	const server = createServer(handler);
-	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-	cleanups.push(async () => {
-		handler.dispose();
-		server.closeAllConnections();
-		await new Promise<void>((resolve) => server.close(() => resolve()));
-	});
-	return `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
-}
-
-function toolResult(result: unknown): CommandResult {
-	const content = (result as { content?: Array<{ text: string }> }).content;
-	return JSON.parse(content?.[0]?.text ?? '{}') as CommandResult;
+	return url;
 }
 
 /** `elicitation`: an MCP client whose person accepts every form. */
 async function viaElicitation(vector: Case, seen: Observed): Promise<void> {
 	const run = vector.run;
-	const url = await serveMcp(vector, seen);
-	const client = new Client(
-		{ name: 'journal-seams', version: '0' },
-		{ versionNegotiation: { mode: 'auto' }, capabilities: { elicitation: { form: {} } } }
-	);
+	const url = await serveCase(vector, seen);
+	const client = await connectHttp(cleanups, url, {
+		name: 'journal-seams',
+		options: { capabilities: { elicitation: { form: {} } } },
+	});
 	client.setRequestHandler('elicitation/create', async (request) => {
 		const params = request.params as { requestedSchema?: { properties?: Record<string, unknown> } };
 		const field = Object.keys(params.requestedSchema?.properties ?? {})[0] ?? '';
 		return { action: 'accept', content: { [field]: true } };
 	});
-	await client.connect(new StreamableHTTPClientTransport(new URL(url)));
-	cleanups.push(() => client.close());
 	const result =
 		run.kind === 'batch'
 			? await client.callTool({ name: 'afd-batch', arguments: { commands: run.commands } })
@@ -741,30 +721,21 @@ async function viaElicitation(vector: Case, seen: Observed): Promise<void> {
 						name: run.command as string,
 						arguments: run.input as Record<string, unknown>,
 					});
-	seen.results.push(toolResult(result));
+	seen.results.push(toolResult<CommandResult>(result));
 }
 
 async function postMcp(url: string, name: string, params: Record<string, unknown>) {
-	const response = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'content-type': 'application/json',
-			accept: 'application/json, text/event-stream',
-			'mcp-protocol-version': MODERN,
-			'mcp-method': 'tools/call',
-			'mcp-name': name,
-		},
-		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+	const { body } = await postModern<Record<string, unknown>>(url, 'tools/call', params, {
+		name,
+		rawParams: true,
 	});
-	const text = await response.text();
-	const data = /^data: (.*)$/m.exec(text)?.[1];
-	return JSON.parse(data ?? text) as { result: Record<string, unknown> };
+	return body as { result: Record<string, unknown> };
 }
 
 /** `relay`: a HumanRelay that approves over a URL elicitation, giving relay evidence. */
 async function viaRelay(vector: Case, seen: Observed): Promise<void> {
 	const run = vector.run;
-	const url = await serveMcp(vector, seen);
+	const url = await serveCase(vector, seen);
 	const name = run.command as string;
 	const meta = {
 		'io.modelcontextprotocol/protocolVersion': MODERN,
@@ -779,7 +750,7 @@ async function viaRelay(vector: Case, seen: Observed): Promise<void> {
 		inputResponses: { relay: { action: 'accept' } },
 		requestState: first.result.requestState,
 	});
-	seen.results.push(toolResult(second.result));
+	seen.results.push(toolResult<CommandResult>(second.result));
 }
 
 const SURFACES: Record<string, (vector: Case, seen: Observed) => Promise<void>> = {
@@ -869,8 +840,8 @@ describe('approvalSummary', () => {
 			const summaries = seen.hooks.map((hook) => hook.summary);
 			const handlerRuns = seen.order.filter((step) => step === 'handler').length;
 
-			if (want.success !== undefined) expect(result.success).toBe(want.success);
-			if (want.code !== undefined) expect(result.error?.code).toBe(want.code);
+			const { success, code } = want as ExpectedResult;
+			expectResult(result, { success, code });
 			if (want.hookCalls !== undefined) expect(seen.hooks).toHaveLength(want.hookCalls as number);
 			if (want.order !== undefined) expect(seen.order).toEqual(want.order);
 			if (want.handlerRuns !== undefined && !want.retry) expect(handlerRuns).toBe(want.handlerRuns);

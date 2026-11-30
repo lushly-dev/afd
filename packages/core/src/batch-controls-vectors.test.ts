@@ -6,8 +6,8 @@
  * behavior change or a stale file. Python, Rust and C++ load the same file (see
  * `spec/vectors/README.md`).
  */
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { caseRows, loadVectors } from '../test-support/vectors.js';
 import type { BatchRequest, BatchResult } from './batch.js';
 import { executeBatch } from './command-execution.js';
 import type { CommandError } from './errors.js';
@@ -28,9 +28,7 @@ interface Case {
 	expected: { calls: Array<{ command: string; input: unknown }> } & Record<string, unknown>;
 }
 
-const vectors: { batch: Case[]; pipeline: Case[] } = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/batch-controls.json', import.meta.url), 'utf8')
-);
+const vectors: { batch: Case[]; pipeline: Case[] } = loadVectors('batch-controls');
 
 interface Call {
 	command: string;
@@ -129,29 +127,26 @@ describe('spec/vectors/batch-controls.json', () => {
 		expect(vectors.pipeline.length).toBeGreaterThanOrEqual(20);
 	});
 
-	it.each(vectors.batch.map((vector) => [vector.name, vector] as const))(
-		'batch: %s',
-		async (_name, { handlers, request, expected }) => {
-			const { execute, record } = executorFor(handlers);
-			// Each command's trace ID is batch-<index>; keep the index so a result can say
-			// whether its command ran.
-			const indexed = (command: string, input: unknown, context: Record<string, unknown>) => {
-				const execution = execute(command, input, context);
-				const call = record.calls.at(-1);
-				if (call) call.index = Number(String(context.traceId).slice('batch-'.length));
-				return execution;
-			};
-			const result = await onFakeClock(
-				executeBatch(request as BatchRequest, indexed, { traceId: 'batch' })
-			);
-			const { calls, peakConcurrency, ...outcome } = expected;
-			expect(record.calls.map(({ command, input }) => ({ command, input }))).toEqual(calls);
-			if (peakConcurrency !== undefined) expect(record.peak).toBe(peakConcurrency);
-			expect(projectBatch(result, record.calls)).toEqual(outcome);
-		}
-	);
+	it.each(caseRows(vectors.batch))('batch: %s', async (_name, { handlers, request, expected }) => {
+		const { execute, record } = executorFor(handlers);
+		// Each command's trace ID is batch-<index>; keep the index so a result can say
+		// whether its command ran.
+		const indexed = (command: string, input: unknown, context: Record<string, unknown>) => {
+			const execution = execute(command, input, context);
+			const call = record.calls.at(-1);
+			if (call) call.index = Number(String(context.traceId).slice('batch-'.length));
+			return execution;
+		};
+		const result = await onFakeClock(
+			executeBatch(request as BatchRequest, indexed, { traceId: 'batch' })
+		);
+		const { calls, peakConcurrency, ...outcome } = expected;
+		expect(record.calls.map(({ command, input }) => ({ command, input }))).toEqual(calls);
+		if (peakConcurrency !== undefined) expect(record.peak).toBe(peakConcurrency);
+		expect(projectBatch(result, record.calls)).toEqual(outcome);
+	});
 
-	it.each(vectors.pipeline.map((vector) => [vector.name, vector] as const))(
+	it.each(caseRows(vectors.pipeline))(
 		'pipeline: %s',
 		async (_name, { handlers, request, expected }) => {
 			const { execute, record } = executorFor(handlers);

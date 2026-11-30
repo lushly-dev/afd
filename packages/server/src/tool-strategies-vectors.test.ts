@@ -4,12 +4,18 @@
  * the spec asks of each implementation (a first-class tool equals the individual strategy's tool,
  * a 101st command leaves `tools/list` untouched, `afd-help` reports the strategy).
  */
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { type Recovery, success } from '@lushly-dev/afd-core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import {
+	modernMeta,
+	postJsonRpc,
+	postModern,
+	toolResult,
+	useCleanups,
+} from '../../core/test-support/mcp-http.js';
+import { caseRows, expectResult, loadVectors } from '../../core/test-support/vectors.js';
+import { serveMcp } from '../test-support/mcp-clients.js';
 import { defineCommand, type ZodCommandDefinition } from './schema.js';
 import { createMcpHandler, createMcpServer } from './server.js';
 import type { McpHandlerOptions } from './server-types.js';
@@ -59,14 +65,9 @@ interface StrategyFile {
 	constructionFailures: Array<{ id: string; config: ServerConfig; entry: string | null }>;
 }
 
-const spec: StrategyFile = JSON.parse(
-	readFileSync(new URL('../../../spec/vectors/tool-strategies.json', import.meta.url), 'utf8')
-);
+const spec: StrategyFile = loadVectors('tool-strategies');
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-	await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
-});
+const cleanups = useCleanups();
 
 /** Every command takes an object input with no required properties and returns its input. */
 function toCommand(entry: CommandSpec): ZodCommandDefinition {
@@ -102,25 +103,10 @@ function optionsFor(
 }
 
 async function serve(options: McpHandlerOptions) {
-	const handler = createMcpHandler(options);
-	const http = createServer(handler);
-	await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
-	cleanups.push(async () => {
-		handler.dispose();
-		http.closeAllConnections();
-		await new Promise<void>((resolve) => http.close(() => resolve()));
-	});
-	return `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+	return (await serveMcp(cleanups, options, { path: '' })).url;
 }
 
 // ── MCP 2026-07-28: stateless /mcp, context as request input ─────────────────────────────
-
-const MODERN = '2026-07-28';
-const META = {
-	'io.modelcontextprotocol/protocolVersion': MODERN,
-	'io.modelcontextprotocol/clientCapabilities': {},
-	'io.modelcontextprotocol/clientInfo': { name: 'hybrid-test', version: '0' },
-};
 
 interface Tool {
 	name: string;
@@ -133,24 +119,15 @@ interface Tool {
 
 async function modern(base: string, method: string, params: Record<string, unknown>) {
 	const name = typeof params.name === 'string' ? params.name : undefined;
-	const response = await fetch(`${base}/mcp`, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			'MCP-Protocol-Version': MODERN,
-			'Mcp-Method': method,
-			...(name ? { 'Mcp-Name': name } : {}),
-		},
-		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+	const { body } = await postModern(`${base}/mcp`, method, params, {
+		rawParams: true,
+		...(name ? { name } : {}),
 	});
-	const text = await response.text();
-	const data = /^data: (.*)$/m.exec(text)?.[1];
-	return JSON.parse(data ?? text) as { result?: Record<string, unknown>; error?: unknown };
+	return body as { result?: Record<string, unknown>; error?: unknown };
 }
 
 const withContext = (context: string | null | undefined) => ({
-	_meta: { ...META, ...(context ? { 'dev.afd/context': context } : {}) },
+	_meta: modernMeta('hybrid-test', context ? { 'dev.afd/context': context } : {}),
 });
 
 async function modernList(base: string, context: string | null = null) {
@@ -169,42 +146,36 @@ async function modernCall(
 		arguments: args,
 		...withContext(context),
 	});
-	const content = (result as { content: Array<{ text: string }> }).content;
-	return JSON.parse(content[0]?.text ?? '{}') as {
+	return toolResult<{
 		success: boolean;
 		data?: Record<string, unknown>;
 		error?: { code: string; message: string; suggestion?: string; recovery?: Recovery };
-	};
+	}>(result);
 }
 
 // ── MCP 2025: /message with an initialize session ────────────────────────────────────────
 
 async function legacySession(base: string) {
 	const post = (body: unknown, headers: Record<string, string> = {}) =>
-		fetch(`${base}/message`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', ...headers },
-			body: JSON.stringify(body),
-		});
+		postJsonRpc(`${base}/message`, body, headers);
 	const init = await post({ jsonrpc: '2.0', id: 0, method: 'initialize' });
 	const id = init.headers.get('mcp-session-id');
 	const headers: Record<string, string> = id ? { 'Mcp-Session-Id': id } : {};
 	return {
 		async tools(): Promise<Tool[]> {
 			const response = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, headers);
-			return ((await response.json()) as { result: { tools: Tool[] } }).result.tools;
+			return (response.body.result as { tools: Tool[] }).tools;
 		},
 		async call(name: string, args: Record<string, unknown> = {}) {
 			const response = await post(
 				{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
 				headers
 			);
-			const body = (await response.json()) as { result: { content: Array<{ text: string }> } };
-			return JSON.parse(body.result.content[0]?.text ?? '{}') as {
+			return toolResult<{
 				success: boolean;
 				data?: Record<string, unknown>;
 				error?: { code: string; suggestion?: string };
-			};
+			}>(response.body.result);
 		},
 	};
 }
@@ -235,7 +206,9 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 
 		it('answers server/discover with the same cache hints and listChanged false', async () => {
 			const base = await serve(optionsFor(server.config));
-			const { result } = await modern(base, 'server/discover', { _meta: META });
+			const { result } = await modern(base, 'server/discover', {
+				_meta: modernMeta('hybrid-test'),
+			});
 			expect(result?.ttlMs).toBe(server.ttlMs);
 			expect(result?.cacheScope).toBe('public');
 			expect(result?.capabilities).toMatchObject({ tools: { listChanged: false } });
@@ -253,13 +226,12 @@ describe('spec/vectors/tool-strategies.json: servers', () => {
 			}
 		});
 
-		it.each(server.calls.map((call) => [`${call.tool} in ${call.context}`, call] as const))(
+		it.each(caseRows(server.calls, { name: (call) => `${call.tool} in ${call.context}` }))(
 			'call %s',
 			async (_label, call) => {
 				const base = await serve(optionsFor(server.config));
 				const result = await modernCall(base, call.tool, call.arguments, call.context);
-				expect(result.success).toBe(call.expected.success);
-				if (call.expected.code) expect(result.error?.code).toBe(call.expected.code);
+				expectResult(result, call.expected);
 				if (call.expected.recovery !== undefined) {
 					expect(result.error?.recovery).toEqual(call.expected.recovery ?? undefined);
 				}
@@ -443,7 +415,7 @@ describe('the hybrid list (H3, H4, H6)', () => {
 
 	it('advertises the hybrid instructions on server/discover', async () => {
 		const base = await serve(optionsFor(config));
-		const { result } = await modern(base, 'server/discover', { _meta: META });
+		const { result } = await modern(base, 'server/discover', { _meta: modernMeta('hybrid-test') });
 		expect(result?.instructions).toContain(
 			'The command tools listed are the common ones. Call afd-discover to find others, afd-detail for a schema, and afd-call to run one.'
 		);

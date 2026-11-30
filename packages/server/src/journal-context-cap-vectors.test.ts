@@ -7,9 +7,9 @@
  * `spec/vectors/generate-journal-context-cap.mjs`, so a change to the cap or to how it measures
  * fails here.
  */
-import { readFileSync } from 'node:fs';
 import type { CommandContext } from '@lushly-dev/afd-core';
 import { describe, expect, it } from 'vitest';
+import { loadGenerator, loadVectors } from '../../core/test-support/vectors.js';
 import { journalContextFields, MAX_JOURNAL_CONTEXT_BYTES } from './journal.js';
 
 interface CapCase {
@@ -25,11 +25,8 @@ interface Vectors {
 	cases: CapCase[];
 }
 
-const VECTORS_DIR = new URL('../../../spec/vectors/', import.meta.url);
-const vectors: Vectors = JSON.parse(
-	readFileSync(new URL('journal-context-cap.json', VECTORS_DIR), 'utf8')
-);
-const generator = (await import(new URL('generate-journal-context-cap.mjs', VECTORS_DIR).href)) as {
+const vectors: Vectors = loadVectors('journal-context-cap');
+const generator = (await loadGenerator('journal-context-cap')) as {
 	journalContextCapVectors(journal: typeof journalContextFields): Vectors;
 };
 
