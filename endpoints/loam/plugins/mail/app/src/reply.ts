@@ -7,6 +7,7 @@
  */
 
 import type { CommandResult } from '@lushly-dev/loam-sdk';
+import type { Evidence } from './reading.js';
 
 /** The part of the app's client this file uses. */
 export interface MailClient {
@@ -21,6 +22,10 @@ export interface ThreadMessage {
 	message: number;
 	/** Milliseconds since 1970. */
 	date: number;
+	/** The engine's screening class (`known`, `unknown`, `bulk`, `blocked`), its own fact. */
+	class?: string;
+	/** The engine's evidence about the message, its own facts (`reading.ts` words them). */
+	evidence?: Evidence;
 	content: {
 		trust?: string;
 		sender?: { name?: string | null; address?: string | null } | null;
@@ -153,24 +158,16 @@ export class Reply {
 		this.body = '';
 		this.saved = true;
 		this.#set('loading', { tone: 'info', text: 'Opening the thread' });
-		const messages: ThreadMessage[] = [];
-		let cursor: string | null = null;
-		for (let page = 0; page < MOST_PAGES; page++) {
-			const input: Record<string, unknown> = { thread, limit: PAGE };
-			if (cursor !== null) input.cursor = cursor;
-			const read = await this.#client.call<ThreadPage>('mail-thread-open', input);
-			if (this.#epoch !== epoch) return;
-			if (!read.success || !read.data) {
-				this.#set('failed', {
-					tone: 'danger',
-					text: messageOf(read, 'The thread could not be read'),
-				});
-				return;
-			}
-			messages.push(...read.data.messages);
-			cursor = read.data.nextCursor;
-			if (cursor === null) break;
+		const read = await this.#readThread(thread, epoch);
+		if (read === 'overtaken') return;
+		if ('failure' in read) {
+			this.#set('failed', {
+				tone: 'danger',
+				text: messageOf(read.failure, 'The thread could not be read'),
+			});
+			return;
 		}
+		const { messages, cursor } = read;
 		const newest = messages.at(-1);
 		if (!newest) {
 			this.#set('failed', { tone: 'info', text: 'This thread has no messages to answer' });
@@ -213,6 +210,46 @@ export class Reply {
 			this.#drafts.delete(thread);
 		}
 		this.#set('ready', null);
+	}
+
+	/** Reads a thread's pages to its end, or as many as the slice reads. */
+	async #readThread(
+		thread: number,
+		epoch: number
+	): Promise<
+		| 'overtaken'
+		| { failure: CommandResult<ThreadPage> }
+		| { messages: ThreadMessage[]; cursor: string | null }
+	> {
+		const messages: ThreadMessage[] = [];
+		let cursor: string | null = null;
+		for (let page = 0; page < MOST_PAGES; page++) {
+			const input: Record<string, unknown> = { thread, limit: PAGE };
+			if (cursor !== null) input.cursor = cursor;
+			const read = await this.#client.call<ThreadPage>('mail-thread-open', input);
+			if (this.#epoch !== epoch) return 'overtaken';
+			if (!read.success || !read.data) return { failure: read };
+			messages.push(...read.data.messages);
+			cursor = read.data.nextCursor;
+			if (cursor === null) break;
+		}
+		return { messages, cursor };
+	}
+
+	/**
+	 * Reads the open thread's messages again, for mail that arrived in it (the amendment's M45), leaving the reply's
+	 * fields, its draft and what it answers as they are. Says whether the messages were read.
+	 */
+	async refreshMessages(): Promise<boolean> {
+		const thread = this.thread;
+		if (thread === null || this.messages.length === 0) return false;
+		const epoch = this.#epoch;
+		const read = await this.#readThread(thread, epoch);
+		if (read === 'overtaken' || 'failure' in read || read.messages.length === 0) return false;
+		this.messages = read.messages;
+		this.cut = read.cursor !== null;
+		this.#changed();
+		return true;
 	}
 
 	/** A field the person typed in. Refused while the draft is sending or sent: the view shows those read-only. */

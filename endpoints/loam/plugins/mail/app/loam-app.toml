@@ -2,14 +2,14 @@ manifest_version = 2
 protocol = 1
 afd_contract = "1.0"
 
-# Mail's native app, its first slice (the plugin's specification, 13.1; F6 in its 18). It holds no mail:
-# everything it shows comes from the mounted instance `mail` through the `calls` grant below, and it
+# Mail's native app (the plugin's specification, 13; its amendment, `docs/app.amendment.md`). It holds no
+# mail: everything it shows comes from the mounted instance `mail` through the `calls` grant below, and it
 # keeps only view state. It has no commands of its own, so nothing it reads reaches an agent through it.
 [plugin]
 id = "mailapp"
 title = "Mail"
 version = "0.1.0"
-description = "Open a mail thread, write a reply as a draft and send it once you confirm."
+description = "Read your mail across accounts, search it, and reply to a thread once you confirm."
 kind = "native"
 domains = ["mailapp"]
 license = "MIT"
@@ -19,17 +19,44 @@ entry = "dist/native.js"
 
 [[grants]]
 name = "calls"
-reason = "Reads a thread and writes and sends your reply through your mail engine."
+reason = "Reads, changes and sends your mail through your mail engine."
 
-# The slice's grant, narrowed from the full app's (the specification's 13.2) to what it calls.
-# `mail-draft-send` is held for a person: Loam asks in the slot with `mail-draft-show`'s preview.
+[[grants]]
+name = "events"
+reason = "Refreshes what it shows when your mail is changed through Loam."
+
+# The amendment's grant (5.1) as far as F7a builds it: every read the engine has today, and F6's reply.
+# Each later step adds its own commands. `mail-draft-send` is held for a person: Loam asks in the slot
+# with `mail-draft-show`'s preview.
 [[calls]]
 app = "mail"
 commands = [
+	# reading
+	"mail-status",
+	"mail-account-list",
+	"mail-message-list",
+	"mail-thread-list",
 	"mail-thread-open",
+	"mail-message-open",
+	"mail-search",
+	"mail-sender-list",
+	"mail-sender-show",
+	"mail-story-list",
+	"mail-story-open",
+	"mail-story-changes",
+	"mail-policy-show",
+	"mail-operation-list",
+	"mail-operation-show",
+	"mail-record-list",
+	"mail-draft-list",
+	"mail-draft-show",
+	"mail-unsubscribe-show",
+	"mail-replyset-show",
+	"mail-replyset-preview",
+	# writing
 	"mail-draft-create",
 	"mail-draft-update",
-	"mail-draft-show",
+	# held for a person
 	"mail-draft-send",
 ]
 

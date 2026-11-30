@@ -298,9 +298,11 @@ fn seed_imap_mail_f_base(imap: &ImapServer, stranger: bool) {
     );
 
     // Mailbox 9 ("Notifications"): 120 messages so a selection of mailbox 9 has
-    // count 120 (> 50 default agent trash limit, producing a proposal).
+    // count 120 (> 50 default agent trash limit, producing a proposal). They
+    // arrive on 29 March, after every INBOX message (1 to 28 March), so their
+    // stream is the newest story (the mail app's amendment, 3.2).
     for n in 1..=120u32 {
-        world.add(
+        world.add_received(
             "Notifications",
             rfc5322(
                 "Alerts <alerts@notifications.example.org>",
@@ -311,8 +313,53 @@ fn seed_imap_mail_f_base(imap: &ImapServer, stranger: bool) {
                 &format!("Automated notification {n}."),
             ),
             &[],
+            &format!("29-Mar-2026 {:02}:{:02}:00 +0000", 8 + n / 60, n % 60),
         );
     }
+}
+
+/// What the seed's agent token proposes once it exists, for the mail app's
+/// jobs 6 and 11 (its amendment, 3.2): a `request` record on Bea's message 8
+/// and a situation story whose one member is Ada's message 7, each resting on
+/// a passage of the message's visible text.
+#[cfg(unix)]
+async fn propose_as_agent(registry: &CommandRegistry, token: &str) -> Result<(), String> {
+    let agent = || {
+        afd::CommandContext::new()
+            .with_interface(afd::CommandInterface::Mcp)
+            .with_actor(afd::Actor::new(afd::ActorKind::Agent).with_id(token))
+    };
+    for (name, input) in [
+        (
+            crate::records::PROPOSE,
+            json!({
+                "message": 8,
+                "type": "request",
+                "fields": { "summary": "Send the invoice" },
+                "passages": ["Can you send the invoice?"],
+            }),
+        ),
+        (
+            crate::stories::PROPOSE,
+            json!({
+                "kind": "situation",
+                "title": "Thursday plans",
+                "members": [
+                    { "message": 7, "answer": "yes", "passage": "Does Thursday work for you?" },
+                ],
+            }),
+        ),
+    ] {
+        let result: CommandResult<Value> = registry.execute(name, input, Some(agent())).await;
+        if !result.success {
+            let err = result.error.map_or_else(
+                || "unknown error".to_string(),
+                |e| format!("{}: {}", e.code, e.message),
+            );
+            return Err(format!("`{name}` failed while seeding: {err}"));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that `home_dir` does not already hold an existing mail store or any
@@ -521,6 +568,10 @@ pub async fn start_world(
                 .as_str()
                 .ok_or_else(|| "mail-token-create (agent) returned no secret".to_string())?;
             write_new_private(&agent_token_path, agent_secret)?;
+            let agent_id = agent["token"]
+                .as_str()
+                .ok_or_else(|| "mail-token-create (agent) returned no token id".to_string())?;
+            propose_as_agent(&registry, agent_id).await?;
 
             let approver = run_approved(
                 &registry,

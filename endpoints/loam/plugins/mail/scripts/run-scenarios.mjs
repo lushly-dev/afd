@@ -5,11 +5,17 @@
  * and 18).
  *
  * Usage:
- *   node endpoints/loam/plugins/mail/scripts/run-scenarios.mjs [--bin <path>] <scenario...>
+ *   node endpoints/loam/plugins/mail/scripts/run-scenarios.mjs [--bin <path>] [--tag <tag>...] <scenario or folder...>
+ *
+ * A folder stands for its `*.scenario.yaml` files. With `--tag`, only the files whose top-level `tags:`
+ * list names one of the tags run, and none matching is an error. The mail app's scenarios
+ * (`docs/scenarios/app/`) are tagged with the pull request from which each must pass (the app's
+ * amendment, section 3): `slice` from F7a, then `f7c`, `f7e`, `f7g`, `f7i`, `f7k` and `f7m`, so each of
+ * those pull requests adds its tag to the workflow's step.
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,21 +31,83 @@ const DEFAULT_SCENARIO = join(
 );
 const AFD_CLI = join(ROOT, 'packages/cli/dist/bin.js');
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
 	let bin = DEFAULT_BIN;
 	const scenarios = [];
+	const tags = [];
 	for (let i = 0; i < argv.length; i++) {
-		if (argv[i] === '--bin') {
+		if (argv[i] === '--bin' || argv[i] === '--tag') {
 			const next = argv[i + 1];
-			if (!next) throw new Error('--bin requires a path');
-			bin = resolve(next);
+			if (!next) throw new Error(`${argv[i]} requires a value`);
+			if (argv[i] === '--bin') bin = resolve(next);
+			else tags.push(next);
 			i++;
 		} else {
 			scenarios.push(resolve(argv[i]));
 		}
 	}
 	if (scenarios.length === 0) scenarios.push(DEFAULT_SCENARIO);
-	return { bin, scenarios };
+	return { bin, scenarios, tags };
+}
+
+const unquote = (tag) => tag.trim().replace(/^(['"])(.*)\1$/, '$2');
+
+/**
+ * A scenario file's top-level `tags`, written as a flow list (`tags: [slice, mail-app]`) or a block list (`tags:`
+ * then `  - slice` lines). Any other form of a top-level `tags:` is refused, so a file is never left out unseen.
+ */
+export function tagsOf(text) {
+	const lines = text.split(/\r?\n/);
+	const at = lines.findIndex((line) => /^tags:/.test(line));
+	if (at === -1) return [];
+	const rest = (lines[at] ?? '')
+		.slice('tags:'.length)
+		.replace(/\s+#.*$/, '')
+		.trim();
+	if (rest.startsWith('[')) {
+		const flow = /^\[([^\]]*)\]$/.exec(rest);
+		if (!flow) throw new Error(`tags: a flow list must close on its line: ${lines[at]}`);
+		return (flow[1] ?? '')
+			.split(',')
+			.map(unquote)
+			.filter((tag) => tag.length > 0);
+	}
+	if (rest !== '') throw new Error(`tags: write a list, not a single value: ${lines[at]}`);
+	const tags = [];
+	for (const line of lines.slice(at + 1)) {
+		if (/^\s*(#.*)?$/.test(line)) continue;
+		const item = /^\s+-\s+(.+?)\s*(#.*)?$/.exec(line);
+		if (!item) break;
+		tags.push(unquote(item[1] ?? ''));
+	}
+	if (tags.length === 0)
+		throw new Error('tags: the list after `tags:` is empty or not a block list');
+	return tags;
+}
+
+/**
+ * The files to run: each folder's scenario files, sorted, then only those naming one of `tags`. Each tag asked for
+ * must name at least one file, so a mistyped tag beside a right one is refused rather than run as nothing.
+ */
+export function selectScenarios(paths, tags) {
+	const files = [];
+	for (const path of paths) {
+		if (!existsSync(path)) throw new Error(`scenario file not found at ${path}`);
+		if (statSync(path).isDirectory()) {
+			for (const name of readdirSync(path).sort()) {
+				if (name.endsWith('.scenario.yaml')) files.push(join(path, name));
+			}
+		} else {
+			files.push(path);
+		}
+	}
+	if (tags.length === 0) return files;
+	const tagged = files.map((file) => ({ file, tags: tagsOf(readFileSync(file, 'utf8')) }));
+	const unmatched = tags.filter((tag) => !tagged.some((each) => each.tags.includes(tag)));
+	if (unmatched.length > 0) throw new Error(`no scenario file is tagged ${unmatched.join(', ')}`);
+	return tagged
+		.filter((each) => each.tags.some((tag) => tags.includes(tag)))
+		.map((each) => each.file);
 }
 
 function waitForLine(child, stream, matcher, label, timeoutMs = 30_000, mirror = null) {
@@ -230,24 +298,24 @@ async function runOneScenario(bin, scenarioPath) {
 }
 
 async function main() {
-	const { bin, scenarios } = parseArgs(process.argv.slice(2));
+	const args = parseArgs(process.argv.slice(2));
+	const { bin } = args;
 	if (!existsSync(bin)) {
 		throw new Error(`loam-mail binary not found at ${bin}`);
 	}
 	if (!existsSync(AFD_CLI)) {
 		throw new Error(`AFD CLI binary not found at ${AFD_CLI}; build @lushly-dev/afd-cli first`);
 	}
-	for (const scenarioPath of scenarios) {
-		if (!existsSync(scenarioPath)) {
-			throw new Error(`scenario file not found at ${scenarioPath}`);
-		}
-	}
+	const scenarios = selectScenarios(args.scenarios, args.tags);
+	console.log(`Running ${scenarios.length} scenario file(s)`);
 	for (const scenarioPath of scenarios) {
 		await runOneScenario(bin, scenarioPath);
 	}
 }
 
-main().catch((error) => {
-	console.error(error instanceof Error ? error.message : String(error));
-	process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	main().catch((error) => {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(1);
+	});
+}

@@ -1,7 +1,8 @@
 /**
  * Validates `endpoints/loam/plugins/mail/loam-plugin.toml` through `loam plugin check` and
  * `loam plugin pack` (both directory bundle and `.loam-plugin` archive), and verifies its
- * declarative mount policy stays in step with `mount/loam-app.toml` and `app/loam-app.toml`.
+ * declarative mount policy stays in step with `mount/loam-app.toml`, `app/loam-app.toml` and the
+ * README's hand entry (the mail app's amendment, M48 and A-T1).
  */
 
 import { createHash } from 'node:crypto';
@@ -18,11 +19,62 @@ import {
 	readAppManifest,
 } from '@lushly-dev/loam-cli';
 import { afterEach, describe, expect, it } from 'vitest';
+import { HELD, NEVER, READS, WRITES } from './grant.js';
 
 const APP_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const MAIL_ROOT = join(APP_ROOT, '..');
 const MOUNT_ROOT = join(MAIL_ROOT, 'mount');
 const PLUGIN_TOML = join(MAIL_ROOT, 'loam-plugin.toml');
+const README = join(MAIL_ROOT, 'README.md');
+
+/** One command's table of an instance entry: its exposure's flags and its preview, if it has one. */
+interface EntryCommand {
+	expose: Record<string, boolean>;
+	preview?: { command: string; input: string[] };
+}
+
+/**
+ * The command tables of an instance entry written as `[<prefix>."<name>"]` with an inline `expose` and an optional
+ * inline `preview`, as `loam-plugin.toml` and the README's `loam.deployment.toml` write them.
+ */
+function entryOf(text: string, prefix: string): Map<string, EntryCommand> {
+	const out = new Map<string, EntryCommand>();
+	const header = new RegExp(`^\\s*\\[${prefix.replaceAll('.', '\\.')}\\."([a-z0-9-]+)"\\]\\s*$`);
+	let current: EntryCommand | undefined;
+	for (const line of text.split('\n')) {
+		const named = header.exec(line);
+		if (named?.[1]) {
+			current = { expose: {} };
+			expect(out.has(named[1]), `${named[1]} is named twice`).toBe(false);
+			out.set(named[1], current);
+			continue;
+		}
+		if (/^\s*\[/.test(line) || /^\s*```/.test(line)) {
+			current = undefined;
+			continue;
+		}
+		if (!current) continue;
+		const expose = /^\s*expose\s*=\s*\{([^}]*)\}\s*$/.exec(line);
+		if (expose?.[1])
+			for (const flag of expose[1].split(',')) {
+				const [key, value] = flag.split('=').map((part) => part.trim());
+				if (key) current.expose[key] = value === 'true';
+			}
+		const preview =
+			/^\s*preview\s*=\s*\{\s*command\s*=\s*"([a-z0-9-]+)"\s*,\s*input\s*=\s*\[([^\]]*)\]\s*\}\s*$/.exec(
+				line
+			);
+		if (preview?.[1])
+			current.preview = {
+				command: preview[1],
+				input: (preview[2] ?? '')
+					.split(',')
+					.map((key) => key.trim().replace(/^"|"$/g, ''))
+					.filter(Boolean),
+			};
+	}
+	return out;
+}
 
 const sha256 = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
@@ -139,5 +191,50 @@ describe('mail loam-plugin.toml', () => {
 		expect(recheckedArchive.refusals).toEqual([]);
 		expect(recheckedArchive.form).toBe('archive');
 		expect(recheckedArchive.bundleSha256).toBe(checked.bundleSha256);
+	});
+
+	it("A-T1: every command the mail app calls has its entry, the same in loam-plugin.toml and the README's hand entry, and the grant holds nothing it must not", async () => {
+		const plugin = entryOf(await readFile(PLUGIN_TOML, 'utf8'), 'engine.mount.commands');
+		const readme = entryOf(await readFile(README, 'utf8'), 'apps.mail.commands');
+		const mountManifest = await readAppManifest(MOUNT_ROOT);
+		const appManifest = await readAppManifest(APP_ROOT);
+		const mountTools = new Set((mountManifest.mount?.tools ?? []).map(({ tool }) => tool));
+
+		// The README's hand entry is the deployer's copy of the bundle's: the same commands, exposures and previews.
+		expect(plugin.size).toBeGreaterThan(0);
+		expect(Object.fromEntries(readme)).toEqual(Object.fromEntries(plugin));
+
+		const calls = (appManifest.calls ?? []).flatMap((call) =>
+			call.app === 'mail' ? call.commands : []
+		);
+		expect(calls).toEqual([...READS, ...WRITES, ...HELD]);
+		for (const command of calls) {
+			expect(mountTools.has(command), `${command} missing from mount/loam-app.toml`).toBe(true);
+			expect(plugin.get(command)?.expose.apps, `${command} needs expose.apps`).toBe(true);
+		}
+		// A named read keeps the copilot's and the palette's reach, which the instance gives an unnamed one (5.2, M49).
+		for (const command of READS.filter((name) => name !== 'mail-message-render'))
+			expect(plugin.get(command)?.expose, command).toEqual({
+				agent: true,
+				palette: true,
+				apps: true,
+			});
+		// The copilot drafts, as phase 5's P5-A9 has it.
+		for (const command of WRITES)
+			expect(plugin.get(command)?.expose, command).toEqual({
+				agent: true,
+				palette: true,
+				apps: true,
+			});
+		// A held command: the copilot may ask, the person confirms with its preview (5.3).
+		for (const command of HELD) {
+			expect(plugin.get(command)?.expose, command).toEqual({ agent: true, apps: true });
+			expect(plugin.get(command)?.preview, command).toBeDefined();
+		}
+		// What only the app may call, once a later step adds it: E5's HTML and E7's settling (5.2, A9).
+		for (const command of ['mail-message-render', 'mail-outbound-settle'])
+			if (plugin.has(command)) expect(plugin.get(command)?.expose, command).toEqual({ apps: true });
+		// No terminal command, no composer's, no agent's proposal (3.1).
+		for (const command of NEVER) expect(calls, command).not.toContain(command);
 	});
 });

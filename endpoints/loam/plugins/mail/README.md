@@ -2,7 +2,7 @@
 
 Mail as a Loam plugin with an engine of its own: a Rust program that holds a person's mail on
 their machine and serves it as AFD commands, and `mailapp`, the native app over it, so far its
-first slice: [replying to a thread](#the-mail-app).
+first steps: [reading mail and replying to a thread](#the-mail-app).
 
 - [The engine's specification](docs/engine.spec.md): what is being built, and in what steps.
 - [The plugin's specification](docs/plugin.spec.md): mounting in Loam, approvals, taint per account and the native app.
@@ -182,11 +182,69 @@ for the full contract.
    [apps.mail.commands."mail-replyset-submit"]
    expose = { agent = true }
 
-   # What the mail app calls: `expose.apps` is set per command, never on the instance.
+   # What the mail app calls: `expose.apps` is set per command, never on the instance. A command
+   # named here takes its exposure from its own table alone, so each read keeps `agent` and `palette`.
+   [apps.mail.commands."mail-status"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-account-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-message-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-thread-list"]
+   expose = { agent = true, palette = true, apps = true }
+
    [apps.mail.commands."mail-thread-open"]
    expose = { agent = true, palette = true, apps = true }
 
+   [apps.mail.commands."mail-message-open"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-search"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-sender-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-sender-show"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-story-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-story-open"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-story-changes"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-policy-show"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-operation-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-operation-show"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-record-list"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-draft-list"]
+   expose = { agent = true, palette = true, apps = true }
+
    [apps.mail.commands."mail-draft-show"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-unsubscribe-show"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-replyset-show"]
+   expose = { agent = true, palette = true, apps = true }
+
+   [apps.mail.commands."mail-replyset-preview"]
    expose = { agent = true, palette = true, apps = true }
 
    [apps.mail.commands."mail-draft-create"]
@@ -231,13 +289,24 @@ amendment (sections 5.1 and 5.2):
 
 ## The mail app
 
-`app/` is `mailapp`, titled Mail, a native Loam app ([the plugin's specification](docs/plugin.spec.md#13-the-native-app)).
-So far it is the send slice of section 13.1: it opens a thread by id (its route, `thread/<id>`, or
-a field), writes a reply to the thread's newest message as a draft, and sends it. Send asks in Loam's
+`app/` is `mailapp`, titled Mail, a native Loam app ([the plugin's specification](docs/plugin.spec.md#13-the-native-app)
+and [its amendment](docs/app.amendment.md)). So far it is the amendment's F7a, reading: the inbox
+merged across accounts (each account's mailbox of role `inbox`), a mailbox and its snoozed threads,
+what needs the person (sync, the screening queue, changes waiting or running, sends of unknown
+outcome) and what an agent may change alone, a thread with each message's text, recipients,
+links and files and the records agents made about it, and a search of all the mail. Its routes are
+`inbox`, `mailbox/<id>`, `mailbox/<id>/snoozed`, `thread/<id>` and `search`. In a thread it
+writes a reply to the newest message as a draft and sends it (F6's slice): Send asks in Loam's
 slot with the draft as `mail-draft-show` shows it; if the draft changed since, it shows the draft
-again and sends nothing. It holds no mail and has no commands of its own: its `calls` grant names
-the mounted instance `mail`'s `mail-thread-open`, `mail-draft-create`, `mail-draft-update`,
-`mail-draft-show` and `mail-draft-send`, which the instance's entry must expose to apps (step 4).
+again and sends nothing. Whatever came from mail is shown as text, with characters a person
+cannot see escaped. In a thread each sender's address is beside its name; a list or a search
+shows the name the engine gives (or the address, when there is none) until its step F7b gives
+both. It reads its views again when the
+mail is changed through Loam (its `events` grant), and when the window regains focus and every
+minute while it is visible, for what sync brought. It holds no mail and has no commands of its
+own: its `calls` grant names the mounted instance `mail`'s reads and F6's `mail-draft-create`,
+`mail-draft-update` and `mail-draft-send`, each of which the instance's entry must expose to apps
+(step 4).
 
 ```sh
 pnpm -F "@lushly-dev/loam-app-mail..." -F "!@lushly-dev/loam-host" build

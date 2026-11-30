@@ -1,0 +1,286 @@
+/**
+ * A-T2, content as text (the app's amendment, section 6 and A2, A8): each view, fed results whose labelled parts hold
+ * markup, script, an `href`, control characters, direction marks and default-ignorable characters, shows them as
+ * text with the invisible ones escaped in one-line values, each sender's address beside its name, and each link's
+ * target and host with a mark when `mismatched`. The views bind only text (checked on their source below), which FAST
+ * sets as text nodes, so nothing from mail becomes an element or an attribute.
+ */
+
+import { readdirSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { Lists } from '../src/lists.js';
+import { factsOf, Reading, recordOf } from '../src/reading.js';
+import { Search } from '../src/search.js';
+import { bodyText, escapeOf, linkOf, oneLine, who } from '../src/text.js';
+import { listed, ok, scripted, statusOf } from './scripted.js';
+
+const SRC = fileURLToPath(new URL('../src/', import.meta.url));
+
+const RLO = '‮';
+const ZWSP = '​';
+const BEL = '\u0007';
+const HOSTILE = `<img src=x onerror="alert(1)"><a href="https://evil.example">Ada</a>${RLO}gpj.exe${ZWSP}${BEL}`;
+const SHOWN = `<img src=x onerror="alert(1)"><a href="https://evil.example">Ada</a>[U+202E]gpj.exe[U+200B][U+0007]`;
+
+describe('A-T2: the shared text rules', () => {
+	it('escapes controls, direction marks and default-ignorable characters in a one-line value, and keeps markup as text', () => {
+		expect(oneLine(HOSTILE)).toBe(SHOWN);
+		expect(oneLine('a\nb\tc')).toBe('a[U+000A]b[U+0009]c');
+		for (const code of [
+			0x061c, 0x200e, 0x200f, 0x202a, 0x2066, 0x2069, 0x2028, 0x00ad, 0xfeff, 0xe0041,
+		])
+			expect(oneLine(`x${String.fromCodePoint(code)}y`)).toBe(`x${escapeOf(code)}y`);
+		// An emoji's joiner and presentation selector stay, as the engine's drafts allow them.
+		expect(oneLine('👩‍💻️')).toBe('👩‍💻️');
+		expect(oneLine(42)).toBe('');
+	});
+
+	it('keeps a body’s line breaks and runs of spaces, escaping the rest', () => {
+		expect(bodyText(`Line one\r\n\r\n  indented\tcell${RLO}`)).toBe(
+			'Line one\n\n  indented\tcell[U+202E]'
+		);
+	});
+
+	it('shows a display name always with its address', () => {
+		expect(who({ name: `Bank${RLO}`, address: 'desk@evil.example' })).toBe(
+			'Bank[U+202E] <desk@evil.example>'
+		);
+		expect(who({ name: '', address: 'ada@example.com' })).toBe('ada@example.com');
+		expect(who({ name: 'Ada', address: null })).toBe('Ada (no address)');
+		expect(who(null)).toBe('Unknown sender');
+	});
+
+	it("shows a link's target as text, its host, and a mark when its text named another host", () => {
+		expect(
+			linkOf({
+				target: `javascript:alert(1)${ZWSP}`,
+				targetHost: '',
+				textHost: 'bank.example',
+				mismatched: true,
+			})
+		).toEqual({
+			target: 'javascript:alert(1)[U+200B]',
+			host: 'Goes to no host',
+			mark: 'Its text names bank.example, not where it goes',
+		});
+		expect(
+			linkOf({
+				target: 'https://a.example/x',
+				targetHost: 'a.example',
+				textHost: '',
+				mismatched: false,
+			})
+		).toEqual({ target: 'https://a.example/x', host: 'Goes to a.example', mark: '' });
+	});
+});
+
+describe('A-T2: each view shows hostile content as text', () => {
+	it('V1: a list row escapes the subject, sender and snippet', async () => {
+		const { client } = scripted({
+			'mail-status': [ok(statusOf([1, 1]))],
+			'mail-account-list': [ok({ accounts: [{ account: 1, address: 'me@example.com' }] })],
+			'mail-policy-show': [ok({ policy: {} })],
+			'mail-thread-list': [
+				ok({
+					mailbox: 1,
+					threads: [
+						listed(5, 10, {
+							content: {
+								trust: 'content',
+								subject: HOSTILE,
+								snippet: HOSTILE,
+								lastSender: HOSTILE,
+							},
+						}),
+					],
+					nextCursor: null,
+				}),
+			],
+		});
+		const lists = new Lists(client);
+		await lists.open({ view: 'inbox' });
+		expect(lists.rows[0]).toMatchObject({ subject: SHOWN, snippet: SHOWN, lastSender: SHOWN });
+	});
+
+	it('V1: a mailbox name from the provider is escaped', async () => {
+		const status = statusOf([1, 1]);
+		const inbox = status.accounts[0]?.mailboxes[0];
+		if (inbox) inbox.name = { text: `In${RLO}box`, trust: 'content' };
+		const { client } = scripted({
+			'mail-status': [ok(status)],
+			'mail-account-list': [ok({ accounts: [] })],
+			'mail-policy-show': [ok({ policy: {} })],
+			'mail-thread-list': [ok({ mailbox: 1, threads: [], nextCursor: null })],
+		});
+		const lists = new Lists(client);
+		await lists.open({ view: 'inbox' });
+		expect(lists.mailboxes[0]?.name).toBe('In[U+202E]box');
+	});
+
+	it('V3: a hit escapes its words', async () => {
+		const { client } = scripted({
+			'mail-search': [
+				ok({
+					hits: [
+						{
+							message: 1,
+							thread: 1,
+							date: 1,
+							content: { trust: 'content', sender: HOSTILE, subject: HOSTILE, snippet: HOSTILE },
+						},
+					],
+					nextCursor: null,
+				}),
+			],
+		});
+		const search = new Search(client);
+		await search.run('ada');
+		expect(search.hits[0]).toMatchObject({ sender: SHOWN, subject: SHOWN, snippet: SHOWN });
+	});
+
+	it('V2: a message shows its sender with the address, recipients, text, links and files as text', async () => {
+		const { client } = scripted({
+			'mail-record-list': [ok({ records: [], nextCursor: null })],
+			'mail-message-open': [
+				ok({
+					message: 9,
+					thread: 9,
+					remoteReferences: 2,
+					evidence: { replyToDiffers: true, hiddenChars: 3, mismatchedLinks: 1, links: 2 },
+					nextFrom: null,
+					linksShown: 1,
+					// As the engine's `Opened::result` gives them: inside the content part, never at the top.
+					content: {
+						trust: 'content',
+						links: [
+							{
+								target: 'https://evil.example/login',
+								targetHost: 'evil.example',
+								textHost: 'bank.example',
+								mismatched: true,
+							},
+						],
+						sender: { name: `Bank${RLO}`, address: 'desk@evil.example' },
+						to: [{ name: 'Me', address: 'me@example.com' }],
+						cc: [],
+						replyTo: [{ name: '', address: `other${ZWSP}@evil.example` }],
+						subject: HOSTILE,
+						text: `<script>alert(1)</script>\n  Pay${RLO} now`,
+						files: [
+							{
+								name: `invoice${RLO}fdp.exe`,
+								type: 'application/pdf',
+								size: 2048,
+								typeDiffers: true,
+							},
+						],
+					},
+				}),
+			],
+		});
+		const reading = new Reading(client);
+		await reading.open(9, [
+			{
+				message: 9,
+				date: 1,
+				class: 'unknown',
+				content: {
+					trust: 'content',
+					sender: { name: `Bank${RLO}`, address: 'desk@evil.example' },
+					subject: HOSTILE,
+					snippet: HOSTILE,
+				},
+			},
+		]);
+		const view = reading.messages[0];
+		expect(view?.from).toBe('Bank[U+202E] <desk@evil.example>');
+		expect(view?.subject).toBe(SHOWN);
+		expect(view?.opened?.text).toBe('<script>alert(1)</script>\n  Pay[U+202E] now');
+		expect(view?.opened?.to).toBe('Me <me@example.com>');
+		expect(view?.opened?.replyTo).toBe('other[U+200B]@evil.example');
+		expect(view?.opened?.links).toEqual([
+			{
+				target: 'https://evil.example/login',
+				host: 'Goes to evil.example',
+				mark: 'Its text names bank.example, not where it goes',
+			},
+		]);
+		expect(view?.opened?.linksLeftOut).toBe(1);
+		expect(view?.opened?.files).toEqual([
+			'invoice[U+202E]fdp.exe, application/pdf, 2 KB: not the type it claims',
+		]);
+		// The engine's facts, in the app's words and apart from content.
+		expect(view?.facts).toEqual([
+			'From someone new to you',
+			"Replies go to an address other than the sender's",
+			'3 hidden characters were left out',
+			'1 link names another site than where it goes',
+			'2 remote images or files were not loaded',
+		]);
+	});
+
+	it("V2: a record beside a message is marked as an agent's, with its fields and passages as text", () => {
+		expect(
+			recordOf({
+				record: 4,
+				message: 8,
+				type: 'request',
+				proposer: { kind: 'agent', token: 'tok_1', name: `bot${RLO}` },
+				content: {
+					trust: 'content',
+					fields: { summary: HOSTILE },
+					passages: [`Can you${ZWSP} send it?`],
+				},
+			})
+		).toEqual({
+			record: 4,
+			about: 'Recorded by an agent (bot[U+202E]): a request',
+			fields: [`summary: ${SHOWN}`],
+			passages: ['“Can you[U+200B] send it?”'],
+		});
+	});
+
+	it('words only the facts the engine vouches for', () => {
+		expect(factsOf({ authentication: null }, 'known')).toEqual([
+			'From someone you have written to',
+		]);
+		expect(
+			factsOf({ authentication: { spf: 'pass', dkim: 'fail', dmarc: 'none' } }, undefined)
+		).toEqual(['Your provider checked the sender: SPF pass, DKIM fail, DMARC none']);
+	});
+});
+
+describe('A-T2: the views bind only text', () => {
+	const sources = readdirSync(SRC)
+		.filter((name) => name.endsWith('.ts'))
+		.map((name) => ({ name, text: readFileSync(`${SRC}${name}`, 'utf8') }));
+
+	it('no source sets markup or builds it from a string', () => {
+		for (const { name, text } of sources)
+			expect(text, name).not.toMatch(
+				/innerHTML|outerHTML|insertAdjacentHTML|DOMParser|document\.write|unsafeHTML|createContextualFragment|srcdoc/
+			);
+	});
+
+	it('no template binds a value to an href, src, style or event-handler attribute', () => {
+		for (const { name, text } of sources)
+			expect(text, name).not.toMatch(/\s(?:href|src|style|on[a-z]+)\s*=\s*["']?\$\{/);
+	});
+
+	it("every interpolation in the views' templates is a binding, a directive or a template, never a string", () => {
+		const views = sources.find((source) => source.name === 'views.ts')?.text ?? '';
+		const holes = [...views.matchAll(/\$\{\s*([^\s(}]*)/g)].map((found) => found[1] ?? '');
+		expect(holes.length).toBeGreaterThan(20);
+		// A hole inside a binding's own string (`thread/${r.thread}`) names the binding's parameter.
+		for (const hole of holes)
+			expect(
+				hole === '' ||
+					hole === 'when' ||
+					hole === 'repeat' ||
+					/^[a-z]+Template$/.test(hole) ||
+					/^[a-z]\./.test(hole),
+				hole
+			).toBe(true);
+	});
+});

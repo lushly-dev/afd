@@ -6,7 +6,12 @@ export default defineApp({
 	sdk: 1,
 	handlers: {},
 	async activate(context) {
-		await context.kit.define(['violet-button', 'violet-text-field', 'violet-text-area']);
+		await context.kit.define([
+			'violet-button',
+			'violet-empty-state',
+			'violet-text-field',
+			'violet-text-area',
+		]);
 		const { defineMailElements } = await import('./elements.js');
 		await defineMailElements(context);
 	},

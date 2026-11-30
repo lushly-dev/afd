@@ -1,0 +1,50 @@
+/** The amendment's grant (5.1) as F7a builds it, and what it must never hold, for the manifest's tests. */
+
+/** The reads of the amendment's 5.1 that the engine has today (E1's and E5's join with their steps). */
+export const READS = [
+	'mail-status',
+	'mail-account-list',
+	'mail-message-list',
+	'mail-thread-list',
+	'mail-thread-open',
+	'mail-message-open',
+	'mail-search',
+	'mail-sender-list',
+	'mail-sender-show',
+	'mail-story-list',
+	'mail-story-open',
+	'mail-story-changes',
+	'mail-policy-show',
+	'mail-operation-list',
+	'mail-operation-show',
+	'mail-record-list',
+	'mail-draft-list',
+	'mail-draft-show',
+	'mail-unsubscribe-show',
+	'mail-replyset-show',
+	'mail-replyset-preview',
+];
+
+/** F6's reply: the copilot drafts too (5.2), and the send is held for a person (5.3). */
+export const WRITES = ['mail-draft-create', 'mail-draft-update'];
+export const HELD = ['mail-draft-send'];
+
+/**
+ * Commands the grant never names (3.1, 5.1, A-T1): the terminal's (accounts, tokens, the policy, rebuilds, a sender
+ * decision by address, files), the unit composer's, and agents' proposals.
+ */
+export const NEVER = [
+	'mail-account-add',
+	'mail-account-remove',
+	'mail-token-create',
+	'mail-token-list',
+	'mail-token-revoke',
+	'mail-policy-set',
+	'mail-rebuild',
+	'mail-sender-screen',
+	'mail-attachment-open',
+	'mail-replyset-next',
+	'mail-replyset-submit',
+	'mail-record-propose',
+	'mail-story-propose',
+];
