@@ -290,7 +290,7 @@ amendment (sections 5.1 and 5.2):
 ## The mail app
 
 `app/` is `mailapp`, titled Mail, a native Loam app ([the plugin's specification](docs/plugin.spec.md#13-the-native-app)
-and [its amendment](docs/app.amendment.md)). So far it is the amendment's F7a, reading: the inbox
+and [its amendment](docs/app.amendment.md)). So far it is the amendment's F7a and F7b, reading: the inbox
 merged across accounts (each account's mailbox of role `inbox`), a mailbox and its snoozed threads,
 what needs the person (sync, the screening queue, changes waiting or running, sends of unknown
 outcome) and what an agent may change alone, a thread with each message's text, recipients,
@@ -299,9 +299,8 @@ links and files and the records agents made about it, and a search of all the ma
 writes a reply to the newest message as a draft and sends it (F6's slice): Send asks in Loam's
 slot with the draft as `mail-draft-show` shows it; if the draft changed since, it shows the draft
 again and sends nothing. Whatever came from mail is shown as text, with characters a person
-cannot see escaped. In a thread each sender's address is beside its name; a list or a search
-shows the name the engine gives (or the address, when there is none) until its step F7b gives
-both. It reads its views again when the
+cannot see escaped. Each sender's address is beside its name: in a thread, and in a list's rows
+and a search's hits, which the engine's step F7b gives both. It reads its views again when the
 mail is changed through Loam (its `events` grant), and when the window regains focus and every
 minute while it is visible, for what sync brought. It holds no mail and has no commands of its
 own: its `calls` grant names the mounted instance `mail`'s reads and F6's `mail-draft-create`,

@@ -2298,18 +2298,18 @@ says otherwise.
 | `mail-token-create`, `mail-token-revoke` | B | Local; a person; revoking is destructive | cli | The new token is shown once (or written to a new `0600` file via `--out` on Unix; refused on Windows). Its result is removed from the journal ([13.1](#131-the-journal)). Step B5: creating asks for approval and refuses a name another token has; revoking an id that is not there is `TOKEN_NOT_FOUND`. Step F1: `role` (`agent` or `approver`, `lmail_approver_` prefix) |
 | `mail-token-list` | B | Read | cli | Each token's id, name, `role` (step F1) and when it was made; never the token, which the store does not have. A read, so no approval (step B5) |
 | `mail-sync` | B | Local | cli, mcp | Returns counts only ([5.7](#57-what-synced-means)). On a server it asks for a pass and returns at once (step B5) |
-| `mail-thread-list`, `mail-thread-open`, `mail-message-open` | B | Read | cli, mcp | An output budget on each; lists are paged by cursor. Step B4: `mail-thread-list` takes a mailbox's id and gives its threads newest first; `mail-thread-open` a thread's messages oldest first, with each message's evidence; `mail-message-open` fetches a message's body when it is not held, whole when it is 1 MiB or less and in parts when it is larger (M20), trying each mailbox that shows it, and gives its recipients, evidence, links, files and a window of its visible text, with where the next window starts. The window is fitted to the budget as the budget measures the result; when even a small window does not fit, the HTML, then the hidden text, then half the links are left out and named in `leftOut`, and past that the call fails rather than give an empty window. A person at a terminal gets each command's largest budget |
+| `mail-thread-list`, `mail-thread-open`, `mail-message-open` | B | Read | cli, mcp | An output budget on each; lists are paged by cursor. Step B4: `mail-thread-list` takes a mailbox's id and gives its threads newest first; `mail-thread-open` a thread's messages oldest first, with each message's evidence; `mail-message-open` fetches a message's body when it is not held, whole when it is 1 MiB or less and in parts when it is larger (M20), trying each mailbox that shows it, and gives its recipients, evidence, links, files and a window of its visible text, with where the next window starts. The window is fitted to the budget as the budget measures the result; when even a small window does not fit, the HTML, then the hidden text, then half the links are left out and named in `leftOut`, and past that the call fails rather than give an empty window. A person at a terminal gets each command's largest budget. Step F7b (the app's amendment, E6): each of `mail-thread-list`'s threads gains `lastSenderAddress` beside `lastSender` in its content part, and each of `mail-thread-open`'s messages gains `account` ([12.1](#121-content-labels)) |
 | `mail-attachment-open` | B | Read | cli, mcp | Fetches the attachment if it is not held. Returns a path in the data directory to the command line, and bytes within the budget over MCP. Step B4 opens a file of a message held whole, fetching the message first, and a file of a message held in parts, fetching that part alone when it is not held, up to 256 MiB; its bytes are then decoded on their own (a part of a forwarded message held whole is read from that message), its type read from them and the message derived again. The file at the command line is named by the engine (the part's place, and an ending for what its bytes show), never by the message; over MCP the bytes are base64 inside the content part, a window at a time from `from`, with where the next starts |
-| `mail-search` | B | Read | cli, mcp | Step B4: the best matches first, paged by cursor up to the first 1 000 |
+| `mail-search` | B | Read | cli, mcp | Step B4: the best matches first, paged by cursor up to the first 1 000. Step F7b (the app's amendment, E6): each hit gains `account`, and `senderAddress` beside `sender` in its content part ([12.1](#121-content-labels)) |
 | `mail-rebuild` | B | Local | cli | Under `serve` it runs in the server and reports through `mail-status` (step B5) |
 | `mail-sender-list`, `mail-sender-show` | C | Read | cli, mcp | Step C1 ([7.1](#71-senders)): the list paged by cursor, most recent first, with a domain and a written-to filter; one sender with its mailboxes and lists. Step C2 ([7.3](#73-the-persons-decisions)): each sender's decision; the list's `waiting` and `suggested` filters; the show's classes and suggestions, and the preview of a suggestion by its id |
 | `mail-sender-screen` | C | Local, undoable; a person | cli | No approval prompt ([7.3](#73-the-persons-decisions)). Step C2: in, out, mine or undecided, by a sender's id or a typed address |
 | `mail-sender-suggest` | C | Local | cli, mcp | Changes no class. Step C2: in or out, at most 20 waiting for each caller |
 | `mail-sender-accept` | C | Local, undoable; a person | cli | Accepts an agent's suggestion (M28) |
 | `mail-sender-dismiss` | C | Local | cli, mcp | The person's or the proposer's |
-| `mail-message-list` | C | Read | cli, mcp | Added by step C2 ([7.2](#72-the-screening-class)): one class's messages, newest first, paged by cursor, while a mailbox other than junk and trash shows them |
-| `mail-story-list`, `mail-story-open`, `mail-story-changes` | C, E | Read | cli, mcp | Step C2's second part ([section 8](#8-stories)): the list newest first and the open paged by cursor, the open with a story's kinds and its exceptions; the changes with a cursor of the stories' epoch and a change's number. Step E2 ([10.2](#102-situation-and-cohort-stories)): includes active proposed stories (`by: "proposed"`, `proposed: true`, `proposer`, `proposedAt`) and each member's verified `passage` in `content` |
-| `mail-selection-create` | D | Local | cli, mcp | Step D1 ([9.1](#91-selections)): the query's fields, the items it freezes, its counts and a labelled sample; ten a caller |
+| `mail-message-list` | C | Read | cli, mcp | Added by step C2 ([7.2](#72-the-screening-class)): one class's messages, newest first, paged by cursor, while a mailbox other than junk and trash shows them. Step F7b: each message gains `account` ([12.1](#121-content-labels)) |
+| `mail-story-list`, `mail-story-open`, `mail-story-changes` | C, E | Read | cli, mcp | Step C2's second part ([section 8](#8-stories)): the list newest first and the open paged by cursor, the open with a story's kinds and its exceptions; the changes with a cursor of the stories' epoch and a change's number. Step E2 ([10.2](#102-situation-and-cohort-stories)): includes active proposed stories (`by: "proposed"`, `proposed: true`, `proposer`, `proposedAt`) and each member's verified `passage` in `content`. Step F7b: each of `mail-story-open`'s messages gains `account` ([12.1](#121-content-labels)) |
+| `mail-selection-create` | D | Local | cli, mcp | Step D1 ([9.1](#91-selections)): the query's fields, the items it freezes, its counts and a labelled sample; ten a caller. Step F7b: each message of the sample gains `account`, as every listed message does ([12.1](#121-content-labels)) |
 | `mail-archive`, `mail-label`, `mail-mark`, `mail-trash` | D | Remote, undoable | cli, mcp | Under the policy; over a limit, a proposal ([9.4](#94-the-policy)). Step D1's second part ([9.2](#92-the-commands)): a selection with its count or up to 200 ids. Its third part: over a limit, the operation waits in `proposed`, five a caller |
 | `mail-operation-approve` | D, F2a | Remote, undoable; a person (released) | cli, mcp | Runs an agent's proposal (M28). Step D1's third part; released over MCP in step F2a (`{ operation, digest }`, `ApprovalPolicy::Required`, pre-hold + transactional check, CLI auto-fills `digest`) |
 | `mail-operation-dismiss` | D | Local | cli, mcp | The person's or the proposer's. Step D1's third part: a change that never ran is dropped with its items; a resume proposed is stopped again |
@@ -2372,9 +2372,25 @@ it ("Subject, as written by the sender").
 The shape, decided by step B4 against the one Umbel's knowledge plugin returns so that one reader
 handles both: a labelled part is a JSON object with `"trust": "content"` beside the values that
 came from mail, as Umbel's hits and windows are. A message in a list, for example, is
-`{ "message": 12, "date": ..., "evidence": {...}, "content": { "trust": "content", "subject": ...,
-"sender": {...}, "snippet": ... } }`. A mailbox's name is the provider's text, so `mail-status`
-labels it the same way.
+`{ "message": 12, "account": 1, "date": ..., "evidence": {...}, "content": { "trust": "content",
+"subject": ..., "sender": {...}, "snippet": ... } }`. A mailbox's name is the provider's text, so
+`mail-status` labels it the same way.
+
+A listed message's `account` (step F7b, the app's amendment's E6) names one of the accounts whose
+mailboxes show it now, an id the engine vouches for and so outside the content part: on each
+message of `mail-thread-open`, `mail-message-list`, `mail-story-open` and
+`mail-selection-create`'s sample, and on each of `mail-search`'s hits. A message is its header
+block and size ([4.2](#42-what-makes-two-messages-the-same)), so two accounts can show the same
+message, and `account` then names one of them, not all: the lowest account that shows it in a
+mailbox other than junk and trash, where a change by ids finds it
+([9.1](#91-selections)), and else the lowest account that shows it at all. A mailbox the
+provider no longer lists shows nothing. It is null when no mailbox shows the message now (one of
+a thread whose copies are gone, or a hit the index still holds). A list's sender is a name or,
+when the header gives none, the address: `mail-thread-list`'s `lastSender` and `mail-search`'s
+`sender`. Beside each, in the same content part, `lastSenderAddress` and `senderAddress` give the
+address, so a reader shows the address beside the name without opening the thread.
+`lastSenderAddress` is empty while the thread's newest message is being derived again, as in a
+rebuild, when its row is not there to read.
 
 ### 12.2 Provenance
 

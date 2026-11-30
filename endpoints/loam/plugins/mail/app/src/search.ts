@@ -6,7 +6,7 @@
 
 import { type Explained, explain } from './errors.js';
 import type { MailClient } from './reply.js';
-import { dateOf, oneLine } from './text.js';
+import { dateOf, oneLine, whoListed } from './text.js';
 
 /** The most hits the view reads, page by page. */
 export const MOST_HITS = 1000;
@@ -16,15 +16,23 @@ const PAGE = 50;
 export interface SearchHit {
 	message: number;
 	thread: number;
+	/** The account whose mailboxes show the message, or null when none does now (E6). */
+	account?: number | null;
 	date?: number;
-	content?: { trust?: string; sender?: string; subject?: string; snippet?: string };
+	content?: {
+		trust?: string;
+		sender?: string;
+		senderAddress?: string;
+		subject?: string;
+		snippet?: string;
+	};
 }
 
 /** A hit as shown. */
 export interface HitRow {
 	message: number;
 	thread: number;
-	/** `mail-search` gives the sender's name, or its address when it has none, never both. */
+	/** The sender's name with its address beside it, or the address alone when it has no name (E6). */
 	sender: string;
 	subject: string;
 	snippet: string;
@@ -36,7 +44,7 @@ export function hitOf(hit: SearchHit): HitRow {
 	return {
 		message: hit.message,
 		thread: hit.thread,
-		sender: oneLine(content.sender) || 'Unknown sender',
+		sender: whoListed(content.sender, content.senderAddress),
 		subject: oneLine(content.subject) || 'No subject',
 		snippet: oneLine(content.snippet),
 		when: dateOf(hit.date),

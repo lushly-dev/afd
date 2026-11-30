@@ -11,7 +11,7 @@ import type { CommandResult } from '@lushly-dev/loam-sdk';
 import { type Explained, explain } from './errors.js';
 import type { MailClient } from './reply.js';
 import type { Route } from './routes.js';
-import { dateOf, oneLine } from './text.js';
+import { dateOf, oneLine, whoListed } from './text.js';
 
 /** How many threads one page of a list asks for. */
 export const PAGE = 50;
@@ -65,7 +65,13 @@ export interface ListedThread {
 	unread?: number;
 	attachments?: number;
 	snoozedUntil?: number | null;
-	content?: { trust?: string; subject?: string; snippet?: string; lastSender?: string };
+	content?: {
+		trust?: string;
+		subject?: string;
+		snippet?: string;
+		lastSender?: string;
+		lastSenderAddress?: string;
+	};
 }
 
 interface ThreadPage {
@@ -80,7 +86,7 @@ export interface ThreadRow {
 	/** The account whose mailbox lists it, so a change can be sent per account (4.1). */
 	account: number;
 	subject: string;
-	/** `mail-thread-list` gives the last sender's name, or its address when it has none, never both. */
+	/** The last sender's name with its address beside it, or the address alone when it has no name (E6). */
 	lastSender: string;
 	snippet: string;
 	when: string;
@@ -132,7 +138,7 @@ export function rowOf(thread: ListedThread, account: number): ThreadRow {
 		thread: thread.thread,
 		account,
 		subject: oneLine(content.subject) || 'No subject',
-		lastSender: oneLine(content.lastSender) || 'Unknown sender',
+		lastSender: whoListed(content.lastSender, content.lastSenderAddress),
 		snippet: oneLine(content.snippet),
 		when: dateOf(thread.lastDate),
 		lastDate: thread.lastDate,
