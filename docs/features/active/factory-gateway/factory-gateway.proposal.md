@@ -9,7 +9,7 @@ the claims themselves.
 
 ## Status
 
-- **State:** active, by the owner's direction of 2026-11-14 (below). Nothing is built. Written
+- **State:** active, by the owner's direction of 2026-11-14 (below). ~~Nothing is built.~~ (Superseded: progress is in [STATUS](STATUS.md).) Written
   2026-11-14 against `main` at `2a1253bc`.
 - **Origin:** a conversation with the owner on 2026-11-14 about whether a layer on top of
   GitHub, like the one [Entire](https://entire.com) adds, could make GitHub work better for
@@ -57,6 +57,13 @@ The owner's answer of 2026-11-26.
 | Question | Decision | What it changes |
 |---|---|---|
 | Issue types and sub-issues ([#2515](https://github.com/lushly-dev/afd/issues/2515)) | The gateway sets an issue's type and its parent in G1, rather than leaving triage's epic writes on `gh` until a later milestone | `issue-create` takes `type?` and `parent?`, and `issue-set` changes or clears either on an existing issue. Triage's epic writes (`addSubIssue`, `removeSubIssue` and `updateIssueIssueType` through `gh api graphql`, in `triage-issues`' `references/epics.md`) move to the gateway with G1's other triage writes, so the foreman and the owner make them through the gateway from G1. A session that opens an epic keeps them on the owner's `gh` sign-in until G5, as its other writes (the decision of 2026-11-15), so `epics.md`'s exemption runs to G5 for that path |
+
+The owner's answers of 2026-11-30.
+
+| Question | Decision | What it changes |
+|---|---|---|
+| Webhooks (question 5) | Polling with conditional requests, as recommended, not GitHub webhooks through Tailscale Funnel | G3's events come from polling ([#3471](https://github.com/lushly-dev/afd/issues/3471)); the gateway host keeps no public endpoint |
+| G0's landing | Mark G0 landed now that both repositories' process checks run, without waiting for G1's exit | `process.json` marks G0 `landed` in each repository, so the check holds G0's listed files (the runbook and `SETUP.md`) to naming `gateway-status` |
 
 ## The problem
 
@@ -321,8 +328,8 @@ comments G1 already reads, each watched pull request (merged or not), and the ch
 watched head (`/repos/{owner}/{repo}/commits/{sha}/check-runs`), all with conditional requests. The
 repository-wide events feed is not used: it carries no check or workflow runs, and GitHub documents
 its delay as anywhere from 30 seconds to 6 hours. An event reaches a waiting consumer within about
-one poll interval. GitHub webhooks through Tailscale Funnel are an option the owner can take later
-for faster events ([For the owner](#for-the-owner)). The gateway posts events to the factory's T3 Code webhook,
+one poll interval. GitHub webhooks through Tailscale Funnel were the option for faster events; the owner chose
+polling on 2026-11-30 ([Decisions](#decisions)). The gateway posts events to the factory's T3 Code webhook,
 coalescing a burst (`wake.coalesceSeconds`) so fifteen answers from the owner start one foreman
 session, not fifteen. `owner-commented` carries `sharedAccount: true` until G5: it is a prompt for
 triage to read the comment, never authority.
@@ -765,6 +772,7 @@ them, the cutover's start, a created issue referenced by step).
    to the lane from G1 ([Decisions](#decisions)); their other writes stay as recommended.
 5. **Webhooks.** Events by polling with conditional requests (recommended: no public endpoint), or
    GitHub webhooks through Tailscale Funnel on one path of the gateway host for faster events.
+   *Answered on 2026-11-30:* polling with conditional requests ([Decisions](#decisions)).
 6. **G4's separate users.** An operating-system user for agents and one for validation on each
    machine that runs them, which is operator work on each. *Answered on 2026-11-15:* G4 stays
    last and nothing is set up for other people until there are some ([Decisions](#decisions)).

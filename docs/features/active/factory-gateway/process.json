@@ -4,7 +4,7 @@
 	"repo": "afd",
 	"milestones": {
 		"G0": {
-			"landed": false,
+			"landed": true,
 			"files": [
 				{
 					"path": "docs/operations/factory-gateway.md",
