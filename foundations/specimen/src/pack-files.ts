@@ -103,6 +103,10 @@ function answered(before: Map<string, string>, build: PackBuildRun): Map<string,
 	return new Map([...before].filter(([key]) => key === path));
 }
 
+/** How to recover from a complete copy edited since it was verified (`spec.md` §5.5). */
+export const COPY_REVISION_STALE_SUGGESTION =
+	'Run specimen-pattern-save with { pattern, name, replace: true } to verify the edit, then specimen-pack.';
+
 /** Why a build may not be written, or `undefined` when it may. */
 function refusal(build: PackBuildRun, allowFailed: readonly string[] = []): string | undefined {
 	const unnamed = build.cases.failed.filter((item) => !allowFailed.includes(item.id));
@@ -112,7 +116,9 @@ function refusal(build: PackBuildRun, allowFailed: readonly string[] = []): stri
 			.join(', ')}. Fix them, or name them in allowFailed to build without them.`;
 	if (build.problems.length)
 		return `The build is not a valid pack: ${build.problems
-			.map((problem) => `${problem.code} at ${problem.path}${problem.at ?? ''}`)
+			.map(
+				(problem) => `${problem.code} at ${problem.path}${problem.at ?? ''} (${problem.message})`
+			)
 			.join('; ')}.`;
 	return undefined;
 }
@@ -137,6 +143,17 @@ export async function writePack(
 				details: {
 					missing: missingSetups.map(({ path, message }) => ({ path, message })),
 				},
+			}
+		);
+	}
+	const edited = build.problems.filter((problem) => problem.code === 'COPY_REVISION_STALE');
+	if (edited.length) {
+		throw Object.assign(
+			new Error(`No pack was written. ${edited.map((item) => item.message).join(' ')}`),
+			{
+				code: 'COPY_REVISION_STALE',
+				suggestion: COPY_REVISION_STALE_SUGGESTION,
+				details: { edited: edited.map(({ path, message }) => ({ path, message })) },
 			}
 		);
 	}
@@ -296,8 +313,24 @@ function staleness(
 		}
 		if (path.startsWith(`data/${pack.library}/patterns/`)) {
 			const rest = path.slice(`data/${pack.library}/patterns/`.length);
-			// Saved copy records (`<pattern>/<name>.json`) are checked by Slice 2 `fingerprintsOnly`.
-			if (rest.includes('/')) continue;
+			if (rest.includes('/')) {
+				// A saved copy record: every field but the keep bases its gates gave comes from the
+				// copy's committed source files (`spec.md` §6.5).
+				const builtCopy = expected.files.get(path);
+				if (!builtCopy) {
+					why(
+						'No complete saved copy describes it anymore, or its copy was edited after it was verified.'
+					);
+					continue;
+				}
+				const withoutKeep = (value: string) => {
+					const { keep: _, ...fields } = JSON.parse(value) as { keep?: unknown };
+					return fields;
+				};
+				if (!same(withoutKeep(text), withoutKeep(builtCopy)))
+					why('Its copy record differs from the saved copy beside its pattern.json.');
+				continue;
+			}
 			const builtPattern = expected.files.get(path);
 			if (!builtPattern) {
 				why('No pattern.json file describes it anymore.');
@@ -307,20 +340,19 @@ function staleness(
 					implementations: Array<{ kind: string; tag?: string; name?: string; linkage: string }>;
 				};
 				const wantPat = JSON.parse(builtPattern) as typeof havePat;
-				// Compare component implementations against guides + patternSetup bindings; keep
-				// Slice 2 `kind: "copy"` entries out of Slice 1's static diff until B4.
+				// Component implementations come from guides and patternSetup bindings; copies from
+				// the complete saved copies the build packs.
 				const expectedComponentImpls = [...(localImplTagsByPattern.get(wantPat.pattern) ?? [])]
 					.sort()
 					.map((tag) => ({ kind: 'component', tag, linkage: 'instance' }));
-				const haveWithoutCopies = {
-					...havePat,
-					implementations: havePat.implementations.filter((item) => item.kind !== 'copy'),
-				};
 				const wantWithSetups = {
 					...wantPat,
-					implementations: expectedComponentImpls,
+					implementations: [
+						...expectedComponentImpls,
+						...wantPat.implementations.filter((item) => item.kind === 'copy'),
+					],
 				};
-				if (!same(haveWithoutCopies, wantWithSetups)) {
+				if (!same(havePat, wantWithSetups)) {
 					why('Its pattern record differs from its pattern.json or implementing guides.');
 				}
 			}
@@ -419,9 +451,11 @@ function staleness(
 	}
 	for (const path of expected.files.keys())
 		if (!committed.has(path)) {
-			const reason = path.startsWith(`data/${pack.library}/patterns/`)
-				? 'A pattern.json declares it, and it has no committed pattern record.'
-				: 'The manifest declares it, and it has no record.';
+			const reason = !path.startsWith(`data/${pack.library}/patterns/`)
+				? 'The manifest declares it, and it has no record.'
+				: path.slice(`data/${pack.library}/patterns/`.length).includes('/')
+					? 'A complete saved copy describes it, and it has no committed copy record.'
+					: 'A pattern.json declares it, and it has no committed pattern record.';
 			refused.push(`${path}: ${reason}`);
 		}
 	return refused;

@@ -253,11 +253,29 @@ portable gates and same-library implementations for one design pattern.
 ## Saved copy record (version 2)
 
 `data/<library>/patterns/<pattern>/<name>.json`. Holds a complete saved copy
-of a pattern (`html`, `css`, `dependencies`, `tokens`, optional
-`themeStylesheet`/`setup`/`contexts`/`changeNote`, `revision` and
-`fingerprint` digests, `origin`, and `keep` bases). `pattern` must match the
-parent directory (`PATTERN_MISMATCH`) and `name` must match the file name
-(`COPY_MISMATCH`).
+of a pattern. `pattern` must match the parent directory (`PATTERN_MISMATCH`)
+and `name` must match the file name (`COPY_MISMATCH`). A draft copy never
+enters a pack.
+
+| Key | Holds |
+| --- | --- |
+| `format` | `2` |
+| `pattern`, `name` | The pattern it implements and the copy's name |
+| `status` | `stable`, `preview` or `deprecated` |
+| `approvalStatus` | Optional: as a pattern record's |
+| `replacedBy` | Only when deprecated: another copy of the same pattern (`COPY_UNKNOWN` when missing) |
+| `html` | The copy's light DOM, as saved, 1 to 16 000 characters over several lines |
+| `css` | The styles it needs, as saved, up to 8 000 characters; `""` when none |
+| `dependencies` | The custom element tags `html` uses, sorted |
+| `tokens` | The custom properties it reads and does not define, sorted |
+| `themeStylesheet` | Optional: the stylesheet those tokens come from |
+| `setup` | Optional: the pattern setup the copy implements |
+| `contexts` | Optional: the viewports and themes it is limited to, and why |
+| `revision` | `sha256:` over `canonicalJson({ html, css })` only |
+| `fingerprint` | `sha256:` over the manifest entries of `dependencies` |
+| `changeNote` | Optional: one line on what changed in this revision |
+| `origin` | The specimen `id` it was captured from, and its `checkpoint` |
+| `keep` | One basis per `keep` statement of the pattern, in its order |
 
 ## Catalog
 
@@ -423,9 +441,39 @@ writer of the format may choose its own.
   one over its limit, or holding a control character, is left out and
   reported, and so is an identifier the format does not allow.
 
+- **Saved copies** come from each local pattern's `copies/` directory
+  (`specimen-pattern-save`). A copy is packed when its source record is
+  `complete` and its `.html` and `.css` still hash to its `revision`. A
+  complete copy edited since it was verified blocks the build with
+  `COPY_REVISION_STALE`. `html`, `css`, `dependencies`, `tokens`,
+  `revision` and `fingerprint` are the source's unchanged, and `status` is
+  its `lifecycle`, `stable` by default. `origin` keeps the specimen id and
+  checkpoint, and leaves the capture target and context to the source
+  record. `keep` holds the bases the copy's gates gave. A gated statement
+  with no gate case that ran blocks the build with `PATTERN_SETUP_MISSING`,
+  and one whose gate failed blocks it with `GATE_FAILED`. The pattern record
+  lists each packed copy in `implementations`. A one-component build
+  (`component`) answers for that record alone: it neither writes nor checks
+  copy records.
+
 `bench.packCheck()` builds the same way and compares; `bench.packExport()`
-rechecks, without a browser, what the manifest, the guide files and the guide
-sources alone say.
+rechecks, without a browser, what the manifest, the guide files, the guide
+sources and the saved copies alone say. A copy record is compared on every
+key but `keep`.
+
+`bench.packCheck({ fingerprintsOnly: true })` runs no browser. It
+recomputes each committed copy record's `fingerprint` over the manifests the
+bench reads now: the bench's manifest, then `pack.dependencies`, then
+`pack.localElements`. It returns `stale`, one entry per copy whose
+fingerprint differs, with its `file`, `pattern`, `name`, the `origin` from
+its source record (the packed record's `id` and `checkpoint` when the copy
+is gone), and `tags`. `tags` are the tags whose committed component
+record differs from the manifest now (its observed `form` aside), named only
+when putting those records' entries back gives the packed fingerprint again.
+A single digest cannot otherwise say which tag changed, so when nothing
+proves it, `tags` is every tag the copy uses. `changedTags` is the union of
+every entry's `tags`, and `valid` is `true` when nothing is stale. It takes
+no other field.
 `fixtures/pack-library/` is the example library: built, it gives
 `fixtures/pack/committed/` byte for byte, and exported, `fixtures/pack/exported/`.
 

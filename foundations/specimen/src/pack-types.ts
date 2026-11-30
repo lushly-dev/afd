@@ -1,5 +1,7 @@
 /** Public contracts for building, checking and exporting a component pack. */
 
+import type { CopyOrigin } from './pattern-save-types.js';
+
 /** App-local custom elements for applications without a full Custom Elements Manifest. */
 export interface PackLocalElements {
 	/** Optional relative path to a local Custom Elements Manifest JSON file. */
@@ -49,6 +51,38 @@ export interface PackRequest {
 	workers?: number;
 	/** Cases allowed to fail: a pack is written from a run with failed cases only when each is named. */
 	allowFailed?: string[];
+}
+/**
+ * `specimen-pack-check`'s request: a full drift check, or with `fingerprintsOnly` the browserless
+ * staleness check of committed copy records, which takes no other field (`spec.md` §5.4).
+ */
+export interface PackCheckRequest extends PackRequest {
+	fingerprintsOnly?: boolean;
+}
+/** A committed copy record whose fingerprint no longer matches the manifests. */
+export interface StaleCopyEntry {
+	/** Pack-relative file path, such as `data/example/patterns/empty-collection/collection-empty.json`. */
+	file: string;
+	pattern: string;
+	name: string;
+	reason: 'fingerprint';
+	/**
+	 * The tags whose declaration changed, as the committed component records show; every tag the
+	 * copy uses when no committed record shows which.
+	 */
+	tags: string[];
+	/** From the copy's source record when it still exists, so a caller can refresh it directly. */
+	origin: CopyOrigin;
+}
+/** What `specimen-pack-check { fingerprintsOnly: true }` reports: no browser runs. */
+export interface PackFingerprintCheckRun {
+	/** True when no committed copy record is stale. */
+	valid: boolean;
+	/** Sorted by file. */
+	stale: StaleCopyEntry[];
+	/** Sorted unique tags named across `stale`. */
+	changedTags: string[];
+	elapsedMs: number;
 }
 /** What a written or checked pack reports, without its files. */
 export type PackReport = Omit<PackBuildRun, 'files'> & {

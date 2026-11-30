@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isValidIsoClock } from './browser/clock-parse.js';
 
 import { contextSchema, recordedContextSchema } from './context-schema.js';
+import { copyOriginSchema } from './pattern-save-schema.js';
 
 export { contextSchema };
 export const captureRequestSchema = z.strictObject({
@@ -858,6 +859,20 @@ export const packRequestSchema = z.strictObject({
 	workers: suiteRequestSchema.shape.workers,
 	allowFailed: z.array(z.string().min(1)).optional(),
 });
+/**
+ * `specimen-pack-check`'s request: `fingerprintsOnly` runs the browserless staleness check of
+ * committed copy records and takes no other field (`spec.md` §5.4). `specimen-pack` refuses it.
+ */
+export const packCheckRequestSchema = packRequestSchema
+	.extend({ fingerprintsOnly: z.boolean().optional() })
+	.refine(
+		(value) =>
+			value.fingerprintsOnly !== true ||
+			Object.entries(value).every(
+				([key, item]) => key === 'fingerprintsOnly' || item === undefined
+			),
+		'fingerprintsOnly takes no other field: it builds nothing, so component, allowFailed, timeoutMs and workers do not apply.'
+	);
 const invalidClaimSchema = z.strictObject({
 	specimen: z.string(),
 	target: z.string(),
@@ -924,6 +939,22 @@ export const packCheckRunSchema = z.strictObject({
 	changed: z.array(z.string()),
 	added: z.array(z.string()),
 	removed: z.array(z.string()),
+});
+/** What `specimen-pack-check { fingerprintsOnly: true }` reports (`spec.md` §5.4). */
+export const packFingerprintCheckRunSchema = z.strictObject({
+	valid: z.boolean(),
+	stale: z.array(
+		z.strictObject({
+			file: z.string().min(1),
+			pattern: z.string().min(1),
+			name: z.string().min(1),
+			reason: z.literal('fingerprint'),
+			tags: z.array(z.string().min(1)),
+			origin: copyOriginSchema,
+		})
+	),
+	changedTags: z.array(z.string().min(1)),
+	elapsedMs: z.number(),
 });
 export const packExportRequestSchema = z.strictObject({
 	directory: z.string().min(1),

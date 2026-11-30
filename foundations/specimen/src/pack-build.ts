@@ -15,15 +15,18 @@ import {
 	PACK_TEXT_LIMITS,
 	type PackComponent,
 	type PackComponentPattern,
+	type PackCopy,
 	type PackKeepBasis,
 	type PackPattern,
 	type PackRules,
 } from './pack-schema.js';
+import type { LoadedCopy } from './pattern-copies.js';
 import type { LoadedPatterns } from './patterns.js';
 import type { ComponentSchema, SchemaValue } from './plugin.js';
 import type {
 	ElementObservation,
 	GuideCoverage,
+	ImplementationContexts,
 	Observation,
 	PackConfig,
 	PatternCoverage,
@@ -394,22 +397,8 @@ function componentRecord(
 	const componentPatterns: PackComponentPattern[] = (input.patternCoverage?.implementations ?? [])
 		.filter((impl) => impl.kind === 'component' && impl.tag === tag)
 		.map((impl) => {
-			const keep: PackKeepBasis[] = impl.keep.flatMap((item): PackKeepBasis[] => {
-				if (item.level === 'verified') return [{ id: item.id, basis: 'verified' }];
-				if (item.level === 'ungated') return [{ id: item.id, basis: 'ungated' }];
-				if (item.level === 'out-of-context' && item.reason)
-					return [{ id: item.id, basis: 'out-of-context', reason: item.reason }];
-				return [];
-			});
-			const contexts = impl.contexts
-				? {
-						...(impl.contexts.viewport ? { viewport: impl.contexts.viewport } : {}),
-						...(impl.contexts.themes
-							? { themes: sorted(impl.contexts.themes) as ('dark' | 'high-contrast' | 'light')[] }
-							: {}),
-						reason: impl.contexts.reason,
-					}
-				: undefined;
+			const keep = packKeepBases(impl.keep);
+			const contexts = packContexts(impl.contexts);
 			return {
 				library: impl.patternLibrary,
 				pattern: impl.pattern,
@@ -538,6 +527,70 @@ export function libraryTags(config: PackConfig, schemas: readonly ComponentSchem
 	return sorted(schemas.map((schema) => schema.tag).filter((tag) => tag.startsWith(config.prefix)));
 }
 
+/** The packable keep bases of an implementation: `missing` never enters a record (`spec.md` §6.2). */
+function packKeepBases(keep: PatternCoverage['implementations'][number]['keep']): PackKeepBasis[] {
+	return keep.flatMap((item): PackKeepBasis[] => {
+		if (item.level === 'verified') return [{ id: item.id, basis: 'verified' }];
+		if (item.level === 'ungated') return [{ id: item.id, basis: 'ungated' }];
+		if (item.level === 'out-of-context' && item.reason)
+			return [{ id: item.id, basis: 'out-of-context', reason: item.reason }];
+		return [];
+	});
+}
+
+/** Declared context limits as a record holds them, with themes in order. */
+function packContexts(contexts: ImplementationContexts | undefined): PackCopy['contexts'] {
+	return contexts
+		? {
+				...(contexts.viewport ? { viewport: contexts.viewport } : {}),
+				...(contexts.themes
+					? { themes: sorted(contexts.themes) as ('dark' | 'high-contrast' | 'light')[] }
+					: {}),
+				reason: contexts.reason,
+			}
+		: undefined;
+}
+
+/**
+ * The saved copies a pack holds (`spec.md` §6.1): complete ones of a local pattern whose
+ * `.html` and `.css` still hash to their `revision`. A draft never enters a pack, and an edited
+ * copy is not what its status vouches for until `specimen-pattern-save` verifies it again.
+ */
+export function packableCopies(patterns: LoadedPatterns | undefined): LoadedCopy[] {
+	const local = new Set((patterns?.patterns ?? []).map((item) => item.pattern));
+	return (patterns?.copies ?? []).filter(
+		(copy) => copy.record.status === 'complete' && copy.current && local.has(copy.record.pattern)
+	);
+}
+
+/** A complete copy's pack record (`spec.md` §6.5); its fingerprint is the source record's, unchanged. */
+export function packCopyRecord(copy: LoadedCopy, keep: PackKeepBasis[]): PackCopy {
+	const { record } = copy;
+	const contexts = packContexts(record.contexts);
+	return {
+		format: PACK_FORMAT_VERSION,
+		pattern: record.pattern,
+		name: record.name,
+		status: record.lifecycle ?? 'stable',
+		...(record.replacedBy === undefined ? {} : { replacedBy: record.replacedBy }),
+		html: copy.html,
+		css: copy.css,
+		dependencies: record.dependencies,
+		tokens: record.tokens,
+		...(record.themeStylesheet === undefined ? {} : { themeStylesheet: record.themeStylesheet }),
+		...(record.setup === undefined ? {} : { setup: record.setup }),
+		...(contexts ? { contexts } : {}),
+		revision: record.revision,
+		fingerprint: record.fingerprint,
+		...(record.changeNote === undefined ? {} : { changeNote: record.changeNote }),
+		origin: {
+			id: record.origin.id,
+			...(record.origin.checkpoint === undefined ? {} : { checkpoint: record.origin.checkpoint }),
+		},
+		keep,
+	};
+}
+
 /** Build the committed form: one record per library tag, and the library's rules. */
 export function buildPack(input: PackBuildInput): PackBuild {
 	const { config } = input;
@@ -605,19 +658,39 @@ export function buildPack(input: PackBuildInput): PackBuild {
 			localImplTagsByPattern.set(impl.pattern, set);
 		}
 	}
+	// Complete saved copies of local patterns, with the keep bases their gates gave (`spec.md` §6.5).
+	const copiesByPattern = new Map<string, Map<string, LoadedCopy>>();
+	for (const copy of packableCopies(input.patterns)) {
+		const byName = copiesByPattern.get(copy.record.pattern) ?? new Map<string, LoadedCopy>();
+		byName.set(copy.record.name, copy);
+		copiesByPattern.set(copy.record.pattern, byName);
+		const coverage = input.patternCoverage?.implementations.find(
+			(impl) =>
+				impl.kind === 'copy' &&
+				impl.name === copy.record.name &&
+				impl.patternLibrary === config.library &&
+				impl.pattern === copy.record.pattern
+		);
+		files.set(
+			`data/${config.library}/patterns/${copy.record.pattern}/${copy.record.name}.json`,
+			canonicalJson(packCopyRecord(copy, packKeepBases(coverage?.keep ?? [])))
+		);
+	}
 	for (const data of input.patterns?.patterns ?? []) {
 		const facets: Record<string, string[]> = Object.fromEntries(
 			Object.keys(data.facets ?? {})
 				.sort()
 				.map((key) => [key, sorted(data.facets?.[key] ?? [])])
 		);
-		const implementations: PackPattern['implementations'] = sorted(
-			localImplTagsByPattern.get(data.pattern) ?? []
-		).map((tag) => ({
-			kind: 'component' as const,
-			tag,
-			linkage: 'instance' as const,
-		}));
+		const copies = sorted(copiesByPattern.get(data.pattern)?.keys() ?? []);
+		const implementations: PackPattern['implementations'] = [
+			...sorted(localImplTagsByPattern.get(data.pattern) ?? []).map((tag) => ({
+				kind: 'component' as const,
+				tag,
+				linkage: 'instance' as const,
+			})),
+			...copies.map((name) => ({ kind: 'copy' as const, name, linkage: 'copy' as const })),
+		];
 		const patternRecord: PackPattern = {
 			format: PACK_FORMAT_VERSION,
 			pattern: data.pattern,

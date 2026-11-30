@@ -778,6 +778,8 @@ export interface PackFingerprintCheckRun {
 }
 ```
 
+**Amendment (2026-11-29, B5 Slice 2, [#2823](https://github.com/lushly-dev/afd/issues/2823)).** `fingerprintsOnly: true` takes no other field (`component`, `allowFailed`, `timeoutMs` and `workers` do not apply to a check that builds nothing). `stale[]` is sorted by `file`. A digest cannot say which tag changed, so `tags` names the dependencies whose committed component record (`data/<library>/components/<tag>.json`) differs from the current manifest entry, comparing the record's observed `form` as the manifest declares it, and only when substituting those records' entries reproduces the packed `fingerprint`; otherwise (each tag is another library's, the records were rebuilt since, or a record holds what a plugin or a case added) it names every dependency. `origin` comes from the source record when it still exists, and from the packed record's `{ id, checkpoint }` otherwise. `changedTags` is the sorted union of every entry's `tags`.
+
 ### 5.5 Typed error codes and per-error suggestions (`integrations/specimen-afd`)
 
 `integrations/specimen-afd/src/commands.ts` (`result()` helper, lines 199–218) is extended so typed bench errors carry their own `suggestion` (instead of overwriting every error with one generic command suggestion):
@@ -797,7 +799,7 @@ export interface PackFingerprintCheckRun {
 | `PATH_OUTSIDE_ROOT` | `specimen-pattern-save` (added 2026-11-28, B4) | Keep `specimens/patterns/<pattern>/copies/` and `.specimen/` inside the bench root, with no symbolic link leading out of it |
 | `COPY_RECORD_INVALID` | `specimen-pattern-save` (added 2026-11-28, B4) | Fix the record by hand (`specimen-validate` names the problem), or delete the copy files and capture the region again; for a new record, save a smaller region |
 | `PACK_DEPENDENCY_UNREADABLE` | `specimen-pattern-save` (added 2026-11-28, B4) | Make `manifest`, `pack.dependencies` and `pack.localElements.manifest` name readable custom elements manifests or pack roots |
-| `COPY_REVISION_STALE` | `specimen-validate` warning (added 2026-11-28, B4) | Run `specimen-pattern-save` with `{ pattern, name, replace: true }` to verify the edit |
+| `COPY_REVISION_STALE` | `specimen-validate` warning (added 2026-11-28, B4); a `specimen-pack` problem that blocks writing (added 2026-11-29, B5 Slice 2) | Run `specimen-pattern-save` with `{ pattern, name, replace: true }` to verify the edit |
 
 ---
 

@@ -942,6 +942,24 @@ describe('specimen CLI', () => {
 		expect(h.errors.indexOf('[pack-check] Shutting down\n')).toBeGreaterThan(progress);
 		expect(h.output).toHaveLength(2);
 		expect(() => JSON.parse(h.output[1] as string)).not.toThrow();
+		expect(await runCli(['--root', root, 'pack-check', '--fingerprints-only'], h.io)).toBe(0);
+		expect(h.bench.packCheck).toHaveBeenLastCalledWith({ fingerprintsOnly: true });
+		vi.mocked(h.bench.packCheck).mockResolvedValueOnce({
+			valid: false,
+			stale: [
+				{
+					file: 'data/example/patterns/empty-collection/collection-empty.json',
+					pattern: 'empty-collection',
+					name: 'collection-empty',
+					reason: 'fingerprint',
+					tags: ['example-field'],
+					origin: { id: 'orders-empty' },
+				},
+			],
+			changedTags: ['example-field'],
+			elapsedMs: 1,
+		} as never);
+		expect(await runCli(['--root', root, 'pack-check', '--fingerprints-only'], h.io)).toBe(1);
 		packValid = false;
 		expect(await runCli(['--root', root, 'pack-check'], h.io)).toBe(1);
 		packValid = true;

@@ -147,6 +147,10 @@ export const ERROR_SUGGESTIONS: Readonly<Record<string, string>> = {
 	PATTERN_SETUP_MISSING:
 		'Add the missing setup case (run specimen-suggest with the reported pattern: obligation) or declare a contexts limit on the implementation.',
 	POINT_STALE: 'Run specimen-point again to capture a fresh point id before saving.',
+	COPY_REVISION_STALE:
+		'Run specimen-pattern-save with { pattern, name, replace: true } to verify the edit, then specimen-pack.',
+	PACK_DEPENDENCY_UNREADABLE:
+		'Make the manifest, pack.dependencies and pack.localElements.manifest in specimen.config.json name readable custom elements manifests or pack roots.',
 	MODALITY_FORBIDDEN:
 		'Remove forbidden tools and run with only the tools permitted for the persona modality.',
 	JOB_NOT_FOUND: "Pass a job id present in the product's scenarios/ directory.",

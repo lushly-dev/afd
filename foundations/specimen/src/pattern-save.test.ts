@@ -7,6 +7,9 @@ import { createSpecimenBench, type SpecimenBench } from './bench.js';
 import {
 	coverageRunSchema,
 	gateRunSchema,
+	packCheckRunSchema,
+	packFingerprintCheckRunSchema,
+	packRunSchema,
 	patternBatchRefreshResultSchema,
 	patternSaveResultSchema,
 } from './schema.js';
@@ -890,6 +893,245 @@ describe('Patterns B4: fingerprints and refreshStale (job 7)', () => {
 			await bench.close();
 		}
 	}, 120_000);
+});
+
+describe('Patterns B5 Slice 2: job 7 Specimen steps through the pack', () => {
+	let root: string;
+
+	beforeAll(async () => {
+		root = await realpath(await mkdtemp(join(tmpdir(), 'specimen-b5-job7-')));
+	});
+
+	afterAll(async () => {
+		await rm(root, { recursive: true, force: true });
+	});
+
+	it('packs the copy, names it stale after a rename with no browser, and is clean once re-saved and repacked', async () => {
+		const dir = join(root, 'job7');
+		await project(dir);
+		await writeFile(
+			join(dir, 'package.json'),
+			JSON.stringify({ name: 'example-components', version: '1.0.0' })
+		);
+		await writeFile(
+			join(dir, 'specimen.config.json'),
+			JSON.stringify({
+				manifest: './manifest.json',
+				specimens: [entry('orders-empty', 'OrdersEmpty')],
+				pack: {
+					library: 'example',
+					title: 'Example',
+					prefix: 'example-',
+					directory: './pack',
+					package: './package.json',
+				},
+			})
+		);
+		const bench = await createSpecimenBench({ root: dir });
+		const save = {
+			id: 'orders-empty',
+			target: { role: 'region', name: 'Orders' },
+			pattern: 'empty-collection',
+			name: 'collection-empty',
+		} as const;
+		const recordPath = 'data/example/patterns/empty-collection/collection-empty.json';
+		try {
+			const first = patternSaveResultSchema.parse(
+				await bench.patternSave({ ...save, createPattern: true })
+			);
+			expect(first.status).toBe('complete');
+			const packed = packRunSchema.parse(await bench.pack({}));
+			expect(packed.written).toContain(recordPath);
+			const record = JSON.parse(await readFile(join(dir, 'pack', recordPath), 'utf8'));
+			expect(record).toMatchObject({
+				format: 2,
+				name: 'collection-empty',
+				dependencies: ['example-field'],
+				revision: first.revision,
+				fingerprint: first.fingerprint,
+				origin: { id: 'orders-empty' },
+			});
+			expect(
+				packFingerprintCheckRunSchema.parse(await bench.packCheck({ fingerprintsOnly: true }))
+			).toMatchObject({ valid: true, stale: [] });
+
+			// The manifest renames example-field's attribute, and orders-empty is updated to match.
+			await writeFile(join(dir, 'manifest.json'), manifest('caption'));
+			await writeFile(join(dir, 'specimens.js'), specimens('caption'));
+			const stale = packFingerprintCheckRunSchema.parse(
+				await bench.packCheck({ fingerprintsOnly: true })
+			);
+			expect(stale.valid).toBe(false);
+			expect(stale.stale).toEqual([
+				{
+					file: recordPath,
+					pattern: 'empty-collection',
+					name: 'collection-empty',
+					reason: 'fingerprint',
+					tags: ['example-field'],
+					origin: expect.objectContaining({
+						id: 'orders-empty',
+						target: { role: 'region', name: 'Orders' },
+					}),
+				},
+			]);
+			expect(stale.changedTags).toContain('example-field');
+
+			const again = patternSaveResultSchema.parse(
+				await bench.patternSave({ ...save, replace: true })
+			);
+			expect(again).toMatchObject({ status: 'complete', implementation: 'collection-empty' });
+			expect(again.fingerprint).toMatch(/^sha256:[0-9a-f]{64}$/);
+			const repacked = packRunSchema.parse(await bench.pack({}));
+			expect(repacked.written).toEqual(
+				expect.arrayContaining([recordPath, 'data/example/components/example-field.json'])
+			);
+			expect(
+				packFingerprintCheckRunSchema.parse(await bench.packCheck({ fingerprintsOnly: true }))
+			).toMatchObject({ valid: true, stale: [] });
+			// The full drift check agrees: the committed records are what a build gives.
+			expect(packCheckRunSchema.parse(await bench.packCheck({})).valid).toBe(true);
+		} finally {
+			await bench.close();
+		}
+	}, 240_000);
+});
+
+describe('Patterns B5 Slice 2: what a saved copy does to the pack', () => {
+	let root: string;
+
+	beforeAll(async () => {
+		root = await realpath(await mkdtemp(join(tmpdir(), 'specimen-b5-pack-')));
+	});
+
+	afterAll(async () => {
+		await rm(root, { recursive: true, force: true });
+	});
+
+	it('packs a verified copy and refuses an unbound, failing or edited one', async () => {
+		const dir = join(root, 'gated');
+		await project(dir);
+		await writeFile(
+			join(dir, 'package.json'),
+			JSON.stringify({ name: 'example-components', version: '1.0.0' })
+		);
+		await writeFile(
+			join(dir, 'spaced.js'),
+			`export const OrdersSpaced = {
+	render: () => {
+		const t = document.createElement('template');
+		t.innerHTML = '<main><section aria-label="Orders" style="margin: 16px"><h2>Spaced</h2></section></main>';
+		return t.content.firstElementChild;
+	},
+};
+`
+		);
+		await writeFile(
+			join(dir, 'specimen.config.json'),
+			JSON.stringify({
+				manifest: './manifest.json',
+				specimens: [
+					entry('orders-empty', 'OrdersEmpty'),
+					{ ...entry('orders-spaced', 'OrdersSpaced'), module: './spaced.js' },
+				],
+				pack: {
+					library: 'example',
+					title: 'Example',
+					prefix: 'example-',
+					directory: './pack',
+					package: './package.json',
+				},
+			})
+		);
+		const copies = join(dir, 'specimens', 'patterns', 'empty-collection', 'copies');
+		const bind = async (name: string) => {
+			const file = join(copies, `${name}.json`);
+			const record = JSON.parse(await readFile(file, 'utf8'));
+			await writeFile(file, JSON.stringify({ ...record, setup: 'empty' }, null, '\t'));
+		};
+		const drop = async (name: string) => {
+			for (const extension of ['json', 'html', 'css'])
+				await rm(join(copies, `${name}.${extension}`), { force: true });
+		};
+		const bench = await createSpecimenBench({ root: dir });
+		const prefix = 'data/example/patterns/empty-collection';
+		try {
+			await bench.patternSave({
+				id: 'orders-empty',
+				target: { role: 'region', name: 'Orders' },
+				pattern: 'empty-collection',
+				name: 'flush',
+				createPattern: true,
+			});
+			await writeFile(
+				join(dir, 'specimens', 'patterns', 'empty-collection', 'pattern.json'),
+				JSON.stringify({ pattern: 'empty-collection', scope: 'composition', ...NO_OUTER_MARGIN })
+			);
+			await bind('flush');
+
+			// Its gate ran on it and held: the packed record says so.
+			const packed = packRunSchema.parse(await bench.pack({}));
+			expect(packed.written).toContain(`${prefix}/flush.json`);
+			expect(
+				JSON.parse(await readFile(join(dir, 'pack', `${prefix}/flush.json`), 'utf8'))
+			).toMatchObject({
+				setup: 'empty',
+				keep: [{ id: 'empty-collection.keep.no-outer-margin', basis: 'verified' }],
+			});
+			expect(
+				JSON.parse(await readFile(join(dir, 'pack', `${prefix}.json`), 'utf8')).implementations
+			).toEqual([{ kind: 'copy', name: 'flush', linkage: 'copy' }]);
+
+			// A complete copy no gate case runs for leaves its gated keep missing.
+			await bench.patternSave({
+				id: 'orders-empty',
+				target: { role: 'region', name: 'Orders' },
+				pattern: 'empty-collection',
+				name: 'unbound',
+			});
+			await expect(bench.pack({})).rejects.toMatchObject({
+				code: 'PATTERN_SETUP_MISSING',
+				details: { missing: [expect.objectContaining({ path: `${prefix}/unbound.json` })] },
+			});
+			await drop('unbound');
+
+			// A copy whose gate fails is not packed.
+			const spaced = patternSaveResultSchema.parse(
+				await bench.patternSave({
+					id: 'orders-spaced',
+					target: { role: 'region', name: 'Orders' },
+					pattern: 'empty-collection',
+					name: 'spaced',
+				})
+			);
+			expect(spaced.status).toBe('complete');
+			await bind('spaced');
+			await expect(bench.pack({})).rejects.toThrow(
+				/1 case failed: empty-collection--spaced--gate--no-outer-margin/
+			);
+			// Even with its case allowed to fail, the copy's keep is not vouched for.
+			await expect(
+				bench.pack({ allowFailed: ['empty-collection--spaced--gate--no-outer-margin'] })
+			).rejects.toThrow(new RegExp(`GATE_FAILED at ${prefix}/spaced\\.json`));
+			await drop('spaced');
+
+			// Edited since it was verified: the pack is refused with the recovery, and the drift
+			// check fails, but a one-component build answers for its record alone.
+			await writeFile(
+				join(copies, 'flush.html'),
+				'<section aria-label="Orders"><h2>Edited</h2></section>\n'
+			);
+			await expect(bench.pack({})).rejects.toMatchObject({
+				code: 'COPY_REVISION_STALE',
+				suggestion: expect.stringContaining('replace: true'),
+				details: { edited: [expect.objectContaining({ path: `${prefix}/flush.json` })] },
+			});
+			expect(packCheckRunSchema.parse(await bench.packCheck({})).valid).toBe(false);
+			await expect(bench.pack({ component: 'example-field' })).resolves.toBeDefined();
+		} finally {
+			await bench.close();
+		}
+	}, 300_000);
 });
 
 describe('Patterns B4: consumer adapted-region case (job 10)', () => {
