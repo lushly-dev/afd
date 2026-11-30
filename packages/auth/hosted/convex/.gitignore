@@ -1,0 +1,3 @@
+# convex dev adds .env.local to this file when it is missing; listing it here keeps the CLI
+# from writing one. The repository root also ignores it.
+.env.local

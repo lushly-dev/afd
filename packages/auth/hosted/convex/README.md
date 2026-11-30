@@ -80,7 +80,7 @@ pins Convex CLI `1.51.0`. Do not select a production deployment.
 node_modules/.bin/convex deployment select <team_slug>:<project_slug>:dev
 node_modules/.bin/convex env set AFD_AUTH_TEST_RUN_ID <run id>
 # ...the other variables in the table below...
-node_modules/.bin/convex dev --once --typecheck enable
+node_modules/.bin/convex dev --once --typecheck enable --tail-logs disable
 ```
 
 Confirm the deployment name the CLI prints matches the name recorded from the Dashboard before
@@ -89,7 +89,12 @@ browser test. The private `package.json` in this folder establishes the CLI proj
 relative binary paths use this fixture's own `node_modules`, and the local gate checks the pinned
 CLI help and SDK compatibility. Secrets go in the deployment's environment (the Dashboard or
 `convex env set`), never in this repository. `convex dev` writes `convex/_generated/` and
-`.env.local` here; git ignores both, and neither is committed.
+`.env.local` here; git ignores both, and neither is committed. This folder's `.gitignore` already
+lists `.env.local`, so `convex dev` does not create or edit a `.gitignore` here.
+
+A development deploy key (`CONVEX_DEPLOY_KEY`) can replace `convex deployment select` for both
+`env set` and `dev`. It lacks the `deployment:logs:view` permission, so `--tail-logs disable`
+keeps `dev --once` from failing on that permission after the functions are pushed.
 
 The deployment requires these server variables:
 
