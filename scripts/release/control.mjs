@@ -270,7 +270,10 @@ export function parseFragments(root, inventory = loadInventory(root)) {
 			if (storage.protocol === 'npm-changesets') {
 				const match = text.match(/^---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/);
 				if (!file.endsWith('.md') || !match) fail(`Unknown release fragment format: ${path}`);
-				for (const line of (match[1] ?? '').split(/\r?\n/).filter((line) => line.trim())) {
+				const lines = (match[1] ?? '').split(/\r?\n/).filter((line) => line.trim());
+				// Changesets 3.1 writes an empty fragment's header as the YAML empty mapping `{}`.
+				if (lines.length === 1 && lines[0].trim() === '{}') lines.length = 0;
+				for (const line of lines) {
 					const item = line.match(/^["']?([^"':\s]+)["']?:\s*(patch|minor|major)\s*$/);
 					if (!item) fail(`Incompatible npm fragment: ${path}`);
 					packages.push({ name: item[1], type: item[2] });

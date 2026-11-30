@@ -109,6 +109,19 @@ test('actual status is read-only and native unknown Alfred does not block npm in
 	assert.deepEqual(fragmentBytes(root), before);
 	assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }), '');
 });
+test('an empty-mapping header names no packages only when it stands alone', () => {
+	for (const header of ['{}\n"@fixture/a": patch', '{"@fixture/a": patch}']) {
+		const { root, inventory } = fixture();
+		writeFileSync(join(root, '.changeset/mixed.md'), `---\n${header}\n---\nMixed\n`);
+		assert.throws(() => parseFragments(root, inventory), /Incompatible npm fragment/);
+	}
+	const { root, inventory } = fixture();
+	writeFileSync(join(root, '.changeset/empty.md'), '---\n{}\n\n---\n\n');
+	const empty = parseFragments(root, inventory).find((fragment) =>
+		fragment.file.endsWith('empty.md')
+	);
+	assert.deepEqual(empty.packages, []);
+});
 test('actual --empty creation remains valid npm intent and preserves existing fragments', () => {
 	const { root, inventory } = fixture();
 	const before = fragmentBytes(root);

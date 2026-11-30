@@ -91,6 +91,9 @@ def repo(tmp_path):
         {
             "changelog": ["@changesets/cli/changelog", {}],
             "commit": False,
+            # The repository's formatter, named as its own config names it: from Changesets
+            # 3.1, "auto" finds Biome through the symlinked node_modules first.
+            "format": "prettier",
             "fixed": [["@fixture/a"], ["@fixture/b"]],
             "linked": [],
             "access": "public",
