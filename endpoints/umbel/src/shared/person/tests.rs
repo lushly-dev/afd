@@ -4,6 +4,9 @@ use afd::ActorKind;
 use rusqlite::{Connection, params};
 use std::path::Path;
 
+/// The schema version of `person.sqlite3`, as the embedded store writes it.
+const SCHEMA_VERSION: i64 = 3;
+
 fn store(dir: &Path) -> SqlitePerson {
     SqlitePerson::new(&dir.join("shared").join("person.sqlite3"), 1_000)
 }

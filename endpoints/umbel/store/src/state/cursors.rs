@@ -30,12 +30,29 @@ pub struct CursorRecord {
     pub updated_at: String,
 }
 
+/// A cursor [`CursorStore::read`] found, with the key it was stored under: the caller's own, or
+/// the legacy one it fell back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCursor {
+    /// The key the record was stored under.
+    pub key: String,
+    /// The record.
+    pub record: CursorRecord,
+}
+
 /// Per-space, per-principal, per-consumer event cursor store (section 3.1).
+///
+/// A key is the lowercase hex SHA-256 the host derives from the principal and the consumer
+/// (`schemas/cursor-file.v0.json`), so no caller-chosen string reaches the store. Last writer
+/// wins; there is no lock.
 pub trait CursorStore: Send + Sync {
     /// Read the cursor stored under `(space, key)`, falling back in order to `legacy_keys` when
-    /// absent (phase 5 section 4.6, `[principal.equivalents]`).
+    /// absent (phase 5 section 4.6, `[principal.equivalents]`). A record found under one key is
+    /// returned without reading the next, and one that cannot be read is an error, never a
+    /// fallback.
     ///
     /// # Errors
+    /// [`super::StateError::Invalid`] for a space or key that is not one,
     /// [`super::StateError::Corrupt`] on a malformed cursor, [`super::StateError::Failed`] /
     /// [`super::StateError::Unavailable`] on I/O failure.
     fn read(
@@ -43,7 +60,7 @@ pub trait CursorStore: Send + Sync {
         space: &str,
         key: &str,
         legacy_keys: &[String],
-    ) -> StateResult<Option<CursorRecord>>;
+    ) -> StateResult<Option<StoredCursor>>;
 
     /// Atomically store `record` under `(space, key)` (last writer wins; readers see either the
     /// old record or the new one, never a partial write).

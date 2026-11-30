@@ -100,10 +100,24 @@ pub(super) fn clear_store(sqlite: &SqliteStore) -> Result<(), StoreError> {
 }
 
 /// Remove a `memory.sqlite3` the import created, with its write-ahead log and shared memory.
-pub(super) fn remove_memory_files(mem_path: &Path) {
+/// A file already gone is fine; any other failure is named, after every file was tried.
+pub(super) fn remove_memory_files(mem_path: &Path) -> Result<(), StoreError> {
+    let mut failed = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
         let path = format!("{}{suffix}", mem_path.display());
-        let _ = std::fs::remove_file(path);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failed.push(format!("memory.sqlite3{suffix}: {e}")),
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(StoreError::Io(format!(
+            "removing what the import created: {}",
+            failed.join("; ")
+        )))
     }
 }
 

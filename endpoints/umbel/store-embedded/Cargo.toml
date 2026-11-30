@@ -10,19 +10,22 @@ repository = "https://github.com/lushly-dev/afd"
 
 [dependencies]
 umbel-store = { path = "../store" }
-umbel-store-lexical = { path = "../store-lexical" }
+umbel-store-lexical = { path = "../store-lexical", optional = true }
 # Bundled SQLite: no system library is needed (specification section 1). The backend is the only
 # crate that links it.
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 # `MmapDirectory` (and on Windows, `GuardedDirectory`) passed to `umbel-store-lexical`.
-tantivy = { version = "0.27", default-features = false, features = ["mmap"] }
+tantivy = { version = "0.27", default-features = false, features = ["mmap"], optional = true }
 # In-memory traversal of the readable graph (section 3.2).
-petgraph = { version = "0.8", default-features = false, features = ["stable_graph"] }
+petgraph = { version = "0.8", default-features = false, features = ["stable_graph"], optional = true }
 serde = "1"
 serde_json = "1"
 # Per-record keys for memory (phase 3 section 5.4, D82): XChaCha20-Poly1305, with keys, nonces and
 # the store id from the operating system through `getrandom`; the cipher zeroizes its key copy.
-chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"], optional = true }
+# Host keys and the temporary names of key and cursor files (`state::keys`, `state::cursors`):
+# the operating system's random source, the version the host already uses.
+getrandom = ">=0.3, <0.5"
 # The `testkit` crash points turn off core dumps before they abort, so a crash test leaves no
 # `core` file where the child ran (#2898). Only that feature pulls it in.
 umbel-process = { path = "../process", optional = true }
@@ -30,9 +33,18 @@ umbel-process = { path = "../process", optional = true }
 # The Time Machine exclusion of memory's files (section 5.4, D87): `setxattr` and its kin, in one
 # macOS-only module.
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "0.2.191"
+libc = { version = "0.2.191", optional = true }
 
 [features]
+default = ["store"]
+# A space's stores (documents, records, graph, index and memory), `EmbeddedBackend` and
+# `StoreAdmin`, with the SQLite state stores. The host turns it on with its `store-embedded`.
+store = ["sqlite", "dep:umbel-store-lexical", "dep:tantivy", "dep:petgraph", "dep:chacha20poly1305", "dep:libc"]
+# The host-state stores kept in SQLite (`state::{SqliteNonces, SqliteLimits, SqlitePerson,
+# SqliteUsage, SqliteTasks}`), without a space's stores: what the host's `auth` needs, so a build
+# without `store-embedded` keeps one implementation of each file (#3284). Without any feature the
+# crate holds the file stores alone (`state::{FileKeys, FileCursors}`), which every host build uses.
+sqlite = ["dep:rusqlite"]
 # `UMBEL_TEST_CRASH_AT` and `UMBEL_TEST_FAIL_AT` (section 7.4): a process aborts, or a step answers
 # an I/O error, at a named point of provisioning, writing, forgetting, purging, backing up or the
 # rebuild. It also adds `SqliteStore::hold_reader`, a reader holding the write-ahead log, for tests

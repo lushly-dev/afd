@@ -451,10 +451,11 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
 /// Roll an unfinished retire forward for `space_dir` (steps 2–4). Returns `true` if an unfinished
 /// retire existed and was completed, `false` otherwise.
 ///
-/// The decision to retire is the mark retire writes first, in `store.sqlite3`'s `meta` (or, once
-/// step 3 has deleted that file, `memory.sqlite3`'s). Nothing is destroyed on `moved.json` alone:
-/// a pending `moved.json` beside a store that recorded no retirement, or another move's, is
-/// refused as `Corrupt` and the store is left as it is.
+/// The decision to retire is the mark retire writes first, read from the first database that has
+/// its schema: `store.sqlite3`'s `meta`, or `memory.sqlite3`'s once step 3 has deleted that file
+/// (a database without its schema, a provision cut short, records nothing). Nothing is destroyed
+/// on `moved.json` alone: a pending `moved.json` beside a store that recorded no retirement, or
+/// another move's, is refused as `Corrupt` and the store is left as it is.
 pub(crate) fn retire_dir_resume(
     space_dir: &Path,
     options: StoreOptions,
@@ -493,7 +494,8 @@ pub(crate) fn retire_dir_resume(
                 "moved.json names a retirement this store never recorded".to_owned(),
             ));
         }
-        // Both databases are gone: step 3 had begun, so the rest is finished from the file.
+        // Neither database records anything: both are gone, or what is left has no schema.
+        // Step 3 had begun (or nothing was ever stored), so the rest is finished from the file.
         (Some(file), None) => file,
     };
     let pending = RetiredMark {

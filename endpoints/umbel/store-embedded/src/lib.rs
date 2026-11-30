@@ -5,55 +5,96 @@
 //! lane (the records host specification, section 5): a declared kind's terms, keys and lane rows. The lexical lane is [`TantivyIndex`], tantivy under
 //! `index/v2/` with LZ4 and English stems; the readable graph's petgraph form is cached per
 //! process. Memory (phase 3) is [`SqliteMemoryStore`], its own database beside the store's.
+//!
+//! [`state`] holds the host-state stores over the host's own files (phase 6 specification,
+//! section 3.1). The feature `store` (default) builds a space's stores and the SQLite state
+//! stores; `sqlite` alone builds the SQLite state stores without a space's; with no feature the
+//! crate holds the key and cursor files only, which every host build uses.
 
+#[cfg(feature = "store")]
 mod admin;
+#[cfg(feature = "store")]
 mod archive;
+#[cfg(feature = "store")]
 mod backend;
+#[cfg(feature = "store")]
 mod connection;
+#[cfg(feature = "store")]
 mod documents;
+#[cfg(feature = "store")]
 mod error;
+#[cfg(feature = "sqlite")]
+mod files;
+#[cfg(feature = "store")]
 mod graph;
+#[cfg(feature = "store")]
 mod index;
+#[cfg(feature = "store")]
 mod inspect;
+#[cfg(feature = "store")]
 mod lane;
+#[cfg(feature = "store")]
 mod limit;
+#[cfg(feature = "store")]
 mod memory;
+#[cfg(feature = "sqlite")]
 mod migration_copy;
+#[cfg(feature = "store")]
 mod move_state;
+#[cfg(feature = "store")]
 mod readable_graph;
+#[cfg(feature = "store")]
 mod schema;
+#[cfg(feature = "store")]
 mod sql;
 pub mod state;
+#[cfg(feature = "sqlite")]
+mod time;
 
+#[cfg(feature = "store")]
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "store")]
 use umbel_store::StoreError;
 
+#[cfg(feature = "store")]
 pub use admin::EmbeddedSpaceAdmin;
+#[cfg(feature = "store")]
 pub use backend::{EmbeddedBackend, EmbeddedSpace};
+#[cfg(feature = "store")]
 pub use connection::StoreOptions;
+#[cfg(feature = "store")]
 pub use index::{INDEX_SCHEMA_DIR, IndexCheck, IndexInfo, TantivyIndex};
+#[cfg(feature = "store")]
 pub use inspect::StoreCounts;
-#[cfg(feature = "testkit")]
+#[cfg(all(feature = "store", feature = "testkit"))]
 pub use lane::{MatchTimings, RebuildTimings};
+#[cfg(feature = "store")]
 pub use limit::ConnectionLimit;
-#[cfg(feature = "testkit")]
+#[cfg(all(feature = "store", feature = "testkit"))]
 pub use limit::Hold;
+#[cfg(feature = "store")]
 pub use memory::{
     KEYS_FILE, MEMORY_FILE, MEMORY_SCHEMA_VERSION, MemoryCheck, MemoryInfo, MemoryKeysInfo,
     MemoryMaintenance, SqliteMemoryStore, is_excluded_from_machine_backup,
 };
+#[cfg(feature = "sqlite")]
 pub use migration_copy::{
     PRE_MIGRATION_SUFFIX, copy_before_migration, copy_database, pre_migration_path,
 };
+#[cfg(feature = "store")]
 pub use readable_graph::{EdgeData, GRAPH_CACHE_ENTRIES, ReadableGraph};
+#[cfg(feature = "store")]
 pub use schema::SCHEMA_VERSION;
 
 /// The file and directory names under a space's state directory (section 3.2).
+#[cfg(feature = "store")]
 const STORE_DIR: &str = "store";
+#[cfg(feature = "store")]
 const DATABASE_FILE: &str = "store.sqlite3";
 
 /// What `PRAGMA`s and files say about an open store.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreInfo {
     /// `PRAGMA user_version`, the schema version.
@@ -79,6 +120,7 @@ pub struct StoreInfo {
 }
 
 /// What [`SqliteStore::truncate_wal`] achieved.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalCheckpoint {
     /// Every frame is in the database file and the write-ahead log is empty.
@@ -90,6 +132,7 @@ pub enum WalCheckpoint {
 
 /// One space's SQLite store: implements [`umbel_store::DocumentStore`] and
 /// [`umbel_store::GraphStore`].
+#[cfg(feature = "store")]
 pub struct SqliteStore {
     space: String,
     pool: connection::Pool,
@@ -101,7 +144,7 @@ pub struct SqliteStore {
 
 /// A point of a record lane's rebuild at which a test acts ([`SqliteStore::with_rebuild_hook`]).
 /// Compiled in only with the `testkit` feature.
-#[cfg(feature = "testkit")]
+#[cfg(all(feature = "store", feature = "testkit"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildPoint {
     /// Inside the transaction of the chunk with this index, before it reads a record: the
@@ -112,9 +155,10 @@ pub enum RebuildPoint {
 }
 
 /// What a test runs at each [`RebuildPoint`], on the rebuild's own thread.
-#[cfg(feature = "testkit")]
+#[cfg(all(feature = "store", feature = "testkit"))]
 pub type RebuildHook = std::sync::Arc<dyn Fn(RebuildPoint) + Send + Sync>;
 
+#[cfg(feature = "store")]
 impl SqliteStore {
     /// Open (creating when new) the store of `space` under `space_dir`
     /// (`state/spaces/<space>`): `store/store.sqlite3` in WAL mode, the schema, the version check.
@@ -300,7 +344,7 @@ impl SqliteStore {
 
 /// An open read transaction on `store.sqlite3` ([`SqliteStore::hold_reader`]); dropping it ends
 /// the transaction and closes the connection.
-#[cfg(feature = "testkit")]
+#[cfg(all(feature = "store", feature = "testkit"))]
 pub struct ReaderHold {
     _conn: rusqlite::Connection,
 }

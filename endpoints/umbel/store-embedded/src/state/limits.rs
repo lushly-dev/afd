@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use umbel_store::state::{Admission, LimitStore, StateResult};
 
 use super::{check_blocking, map_sql_state, state_failed};
-use crate::move_state::{ensure_dir_private, ensure_file_private};
+use crate::files::{ensure_dir_private, ensure_file_private};
 
 const STORE: &str = "limits";
 const SCHEMA_VERSION: i64 = 2;

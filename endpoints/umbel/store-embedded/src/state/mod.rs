@@ -5,23 +5,48 @@
 //! - [`SqliteLimits`] (`LimitStore`) — `state/shared/limits.sqlite3`
 //! - [`SqlitePerson`] (`PersonStore`) — `state/shared/person.sqlite3`
 //! - [`SqliteUsage`] (`UsageStore`) — `state/usage/usage.sqlite3`
+//! - [`SqliteTasks`] (`TaskStore`) — `state/shared/tasks.sqlite3`
+//! - [`FileKeys`] (`KeyStore`) — `state/keys/<name>.key` and `state/keys/<name>.token`
+//! - [`FileCursors`] (`CursorStore`) — `state/spaces/<space>/cursors/<cursor-key>.json`
 //!
-//! `TaskStore`, `EventLog`, `CursorStore` and `KeyStore` move here with the host's wiring to
-//! them, so that each file keeps one implementation (#3284).
+//! The SQLite stores need the `sqlite` feature; the two file stores are in every build, because
+//! every host build keeps keys and cursors. The host has no other copy of any of these files'
+//! code (#3284). `EventLog` is not here yet: the journal and its projection keep their own
+//! files and locks in the host (`src/journal.rs`, `src/events/`), and the trait does not yet
+//! describe them (phase 6 specification, amendments from step 2).
 
+mod cursors;
+mod keys;
+#[cfg(feature = "sqlite")]
 mod limits;
+#[cfg(feature = "sqlite")]
 mod nonces;
+#[cfg(feature = "sqlite")]
 mod person;
+#[cfg(feature = "sqlite")]
+mod tasks;
+#[cfg(feature = "sqlite")]
 mod usage;
 
+pub use cursors::FileCursors;
+pub use keys::FileKeys;
+#[cfg(feature = "sqlite")]
 pub use limits::SqliteLimits;
+#[cfg(feature = "sqlite")]
 pub use nonces::SqliteNonces;
+#[cfg(feature = "sqlite")]
 pub use person::SqlitePerson;
+#[cfg(feature = "sqlite")]
+pub use tasks::SqliteTasks;
+#[cfg(feature = "sqlite")]
 pub use usage::SqliteUsage;
 
+#[cfg(feature = "sqlite")]
 use std::path::Path;
+#[cfg(feature = "sqlite")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "sqlite")]
 use rusqlite::{Connection, ErrorCode};
 use umbel_store::state::{StateError, StateResult};
 
@@ -31,6 +56,7 @@ pub(crate) fn check_blocking(store: &'static str) -> StateResult<()> {
 }
 
 /// Map a `rusqlite::Error` to [`StateError`] for `store`.
+#[cfg(feature = "sqlite")]
 pub(crate) fn map_sql_state(store: &'static str, error: &rusqlite::Error) -> StateError {
     match error.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => StateError::Timeout { store },
@@ -55,6 +81,7 @@ pub(crate) fn state_failed(store: &'static str, error: impl std::fmt::Display) -
 
 /// Retry opening a SQLite database while another process holds the WAL-switch lock, up to
 /// `lock_timeout_ms`.
+#[cfg(feature = "sqlite")]
 pub(crate) fn open_patiently(
     store: &'static str,
     lock_timeout_ms: u64,
@@ -85,6 +112,7 @@ pub(crate) fn open_patiently(
 }
 
 /// Copy a SQLite shared store beside itself before migrating its schema (D214).
+#[cfg(feature = "sqlite")]
 pub(crate) fn copy_before_migration_sql(path: &Path, from: i64) -> rusqlite::Result<()> {
     let refused = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
     let from = u32::try_from(from).map_err(|_| {
@@ -99,6 +127,7 @@ pub(crate) fn copy_before_migration_sql(path: &Path, from: i64) -> rusqlite::Res
 }
 
 /// Constant-time comparison of two equal-length hex digests.
+#[cfg(feature = "sqlite")]
 pub(crate) fn same_digest(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()

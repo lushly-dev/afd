@@ -26,7 +26,7 @@ use std::fmt;
 
 use crate::error::StoreError;
 
-pub use cursors::{CursorActor, CursorRecord, CursorStore};
+pub use cursors::{CursorActor, CursorRecord, CursorStore, StoredCursor};
 pub use events::{
     EventAppend, EventLog, EventPage, EventRecord, EventTail, JournalAppend, JournalEntryRecord,
 };
@@ -40,8 +40,8 @@ pub use person::{
     PersonDecisionFor, PersonStore, RenderPage, RenderedPage, SeenPage, VerifiedLogin,
 };
 pub use tasks::{
-    TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord, TaskStatus, TaskStore, TaskUpdate,
-    task_lost_result,
+    DEFAULT_TASK_RETENTION_MS, TASK_LOST_CODE, TaskClock, TaskCreateOutcome, TaskLease, TaskLimits,
+    TaskRecord, TaskRenewal, TaskStatus, TaskStore, TaskUpdate, task_lost_result,
 };
 pub use usage::{DAY_MS, PURGE_BATCH, Readable, UsageCreation, UsagePage, UsageQuery, UsageStore};
 

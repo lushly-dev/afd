@@ -22,33 +22,17 @@
 //! [`SharedError::Timeout`], any other failure [`SharedError::Failed`].
 
 use std::path::Path;
-#[cfg(not(feature = "store-embedded"))]
-use std::path::PathBuf;
-#[cfg(not(feature = "store-embedded"))]
-use std::sync::Mutex;
-#[cfg(not(feature = "store-embedded"))]
-use std::time::Duration;
 
-#[cfg(not(feature = "store-embedded"))]
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
 use super::SharedError;
-#[cfg(not(feature = "store-embedded"))]
-use crate::workspace::WorkspaceError;
 
 /// The store's name in errors and logs (`details.store`).
 pub(crate) const STORE: &str = "usage";
-/// The schema version this host writes (`PRAGMA user_version`).
-#[cfg(not(feature = "store-embedded"))]
-const SCHEMA_VERSION: i64 = 1;
 /// The most rows one append or purge removes.
 pub(crate) const PURGE_BATCH: i64 = 4096;
 /// One day in milliseconds.
 pub(crate) const DAY_MS: i64 = 86_400_000;
-/// One minute, the drop counts' bucket.
-#[cfg_attr(feature = "store-embedded", allow(dead_code))]
-const MINUTE_MS: i64 = 60_000;
 
 /// Whose records a read may return.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,13 +124,11 @@ pub(crate) trait UsageStore: Send + Sync {
 }
 
 /// The SQLite usage store: `state/usage/usage.sqlite3`.
-#[cfg(feature = "store-embedded")]
 #[derive(Debug)]
 pub(crate) struct SqliteUsage {
     inner: umbel_store_embedded::state::SqliteUsage,
 }
 
-#[cfg(feature = "store-embedded")]
 impl SqliteUsage {
     pub(crate) fn new(path: &Path, lock_timeout_ms: u64) -> Self {
         Self {
@@ -160,7 +142,6 @@ impl SqliteUsage {
     }
 }
 
-#[cfg(feature = "store-embedded")]
 impl UsageStore for SqliteUsage {
     fn append(
         &self,
@@ -215,463 +196,6 @@ impl UsageStore for SqliteUsage {
     }
 }
 
-#[cfg(not(feature = "store-embedded"))]
-mod fallback {
-    use super::*;
-
-    /// The SQLite usage store: `state/usage/usage.sqlite3`.
-    pub(crate) struct SqliteUsage {
-        path: PathBuf,
-        lock_timeout_ms: u64,
-        connection: Mutex<Option<Connection>>,
-        /// A read-only connection: a read never takes the write lock, so it neither waits for nor
-        /// times out on another process's append.
-        reader: Mutex<Option<Connection>>,
-        /// A purge whose log truncation has not finished yet: every later write tries it again.
-        truncation_owed: std::sync::atomic::AtomicBool,
-    }
-
-    impl std::fmt::Debug for SqliteUsage {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("SqliteUsage").finish_non_exhaustive()
-        }
-    }
-
-    fn shared_error(error: &rusqlite::Error) -> SharedError {
-        match error.sqlite_error_code() {
-            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
-                SharedError::Timeout { store: STORE }
-            }
-            _ => SharedError::Failed {
-                store: STORE,
-                message: error.to_string(),
-            },
-        }
-    }
-
-    fn failed(error: &dyn std::fmt::Display) -> SharedError {
-        SharedError::Failed {
-            store: STORE,
-            message: error.to_string(),
-        }
-    }
-
-    /// A text member of `record`.
-    fn text<'a>(record: &'a Value, member: &str) -> Option<&'a str> {
-        record.get(member).and_then(Value::as_str)
-    }
-
-    /// The time of a record's `at`, in epoch milliseconds.
-    fn at_ms(record: &Value) -> Option<i64> {
-        chrono::DateTime::parse_from_rfc3339(text(record, "at")?)
-            .ok()
-            .map(|at| at.timestamp_millis())
-    }
-
-    /// Copy the write-ahead log into the database and truncate it, so a purged record's bytes, which
-    /// `secure_delete` zeroes in the database, are left in the log neither. `true` when it finished:
-    /// a reader (in any process) holding an older snapshot keeps the log from being reset, and then
-    /// the store tries again after its next write, until it finishes.
-    fn truncate_log(connection: &Connection) -> bool {
-        connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-            })
-            .is_ok_and(|(busy, log)| busy == 0 && log <= 0)
-    }
-
-    /// Purge at most [`PURGE_BATCH`] rows, and the drop counts, older than `keep_from_ms`.
-    fn purge_in(
-        transaction: &rusqlite::Transaction<'_>,
-        keep_from_ms: i64,
-    ) -> Result<u64, SharedError> {
-        let rows = transaction
-            .execute(
-                "DELETE FROM usage WHERE seq IN
-                 (SELECT seq FROM usage WHERE at_ms < ?1 ORDER BY at_ms LIMIT ?2)",
-                params![keep_from_ms, PURGE_BATCH],
-            )
-            .map_err(|error| shared_error(&error))?;
-        let drops = transaction
-            .execute(
-                "DELETE FROM drops WHERE minute_ms + ?2 <= ?1",
-                params![keep_from_ms, MINUTE_MS],
-            )
-            .map_err(|error| shared_error(&error))?;
-        Ok((rows + drops) as u64)
-    }
-
-    impl SqliteUsage {
-        /// The store at `path`, waiting up to `lock_timeout_ms` for another process's write. Nothing
-        /// is opened until the first use.
-        pub(crate) fn new(path: &Path, lock_timeout_ms: u64) -> Self {
-            Self {
-                path: path.to_path_buf(),
-                lock_timeout_ms,
-                connection: Mutex::new(None),
-                reader: Mutex::new(None),
-                truncation_owed: std::sync::atomic::AtomicBool::new(false),
-            }
-        }
-
-        #[cfg(test)]
-        pub(super) fn is_truncation_owed(&self) -> bool {
-            self.truncation_owed
-                .load(std::sync::atomic::Ordering::SeqCst)
-        }
-
-        /// After a write that purged `purged` rows: truncate the log when this purge, or an earlier
-        /// one, left something in it.
-        fn settle_log(&self, connection: &Connection, purged: u64) {
-            use std::sync::atomic::Ordering;
-            if purged > 0 || self.truncation_owed.load(Ordering::SeqCst) {
-                self.truncation_owed
-                    .store(!truncate_log(connection), Ordering::SeqCst);
-            }
-        }
-
-        /// Run `work` on a read-only connection; `Ok(None)` when the store is absent, or was created
-        /// by a writer that has not yet made its tables.
-        fn read<T>(
-            &self,
-            work: impl FnOnce(&Connection) -> Result<T, SharedError>,
-        ) -> Result<Option<T>, SharedError> {
-            let mut guard = self
-                .reader
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_none() {
-                if !self.path.is_file() {
-                    return Ok(None);
-                }
-                let connection = Connection::open_with_flags(
-                    &self.path,
-                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                )
-                .map_err(|error| shared_error(&error))?;
-                connection
-                    .busy_timeout(Duration::from_millis(self.lock_timeout_ms))
-                    .map_err(|error| shared_error(&error))?;
-                *guard = Some(connection);
-            }
-            let Some(connection) = guard.as_ref() else {
-                return Err(failed(&"the store is not open"));
-            };
-            let version: i64 = connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|error| shared_error(&error))?;
-            match version {
-                SCHEMA_VERSION => work(connection).map(Some),
-                0 => Ok(None),
-                other => Err(failed(&format!(
-                    "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
-                ))),
-            }
-        }
-
-        /// Run `work` on the open store, opening it first (creating it when `create`); `Ok(None)`
-        /// when it is absent and not to be created.
-        fn with<T>(
-            &self,
-            create: bool,
-            work: impl FnOnce(&mut Connection) -> Result<T, SharedError>,
-        ) -> Result<Option<T>, SharedError> {
-            // A poisoned lock means a panic mid-call; its transaction was rolled back when dropped.
-            let mut guard = self
-                .connection
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.is_none() {
-                if !create && !self.path.is_file() {
-                    return Ok(None);
-                }
-                *guard = Some(self.open_patiently()?);
-            }
-            let Some(connection) = guard.as_mut() else {
-                return Err(failed(&"the store is not open"));
-            };
-            work(connection).map(Some)
-        }
-
-        /// Open the store, waiting up to the lock timeout while other processes opening it at the
-        /// same moment hold it: then [`SharedError::Timeout`]; any other failure at once.
-        fn open_patiently(&self) -> Result<Connection, SharedError> {
-            let deadline =
-                std::time::Instant::now() + Duration::from_millis(self.lock_timeout_ms.max(1));
-            loop {
-                match self.open() {
-                    Ok(connection) => return Ok(connection),
-                    Err(error) => {
-                        let text = error.to_string();
-                        let busy = text.contains("database is locked")
-                            || text.contains("database is busy");
-                        if !busy {
-                            return Err(failed(&error));
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            return Err(SharedError::Timeout { store: STORE });
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                }
-            }
-        }
-
-        /// Open (creating when missing) the store.
-        fn open(&self) -> Result<Connection, WorkspaceError> {
-            let path = &self.path;
-            let unwritable =
-                |error: &dyn std::fmt::Display| WorkspaceError::unwritable(path, error);
-            if let Some(dir) = path.parent() {
-                // `state/usage/` is made inside the workspace's `state/`, never with it: a writer that
-                // outlives its workspace (removed while a record was queued) fails, rather than
-                // recreating the directories it was in.
-                if !dir.parent().is_some_and(Path::is_dir) {
-                    return Err(unwritable(
-                        &"the workspace's state directory does not exist",
-                    ));
-                }
-                super::super::ensure_dir(dir)?;
-            }
-            super::super::ensure_private_file(path)?;
-            let connection = Connection::open_with_flags(
-                path,
-                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .map_err(|error| unwritable(&error))?;
-            connection
-                .busy_timeout(Duration::from_millis(self.lock_timeout_ms))
-                .map_err(|error| unwritable(&error))?;
-            let mode: String = connection
-                .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
-                .map_err(|error| unwritable(&error))?;
-            if !mode.eq_ignore_ascii_case("wal") {
-                return Err(unwritable(&format!(
-                    "the store could not enter WAL mode (it reports {mode})"
-                )));
-            }
-            connection
-                .execute_batch(
-                    "PRAGMA synchronous = FULL;
-                 PRAGMA secure_delete = ON;
-                 BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS usage (
-                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                     id TEXT NOT NULL UNIQUE,
-                     at_ms INTEGER NOT NULL,
-                     principal TEXT,
-                     actor TEXT,
-                     method TEXT NOT NULL,
-                     task TEXT,
-                     command TEXT,
-                     record TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS usage_at ON usage (at_ms);
-                 CREATE INDEX IF NOT EXISTS usage_principal ON usage (principal, seq);
-                 CREATE INDEX IF NOT EXISTS usage_task ON usage (task) WHERE task IS NOT NULL;
-                 CREATE TABLE IF NOT EXISTS drops (
-                     minute_ms INTEGER PRIMARY KEY NOT NULL,
-                     count INTEGER NOT NULL
-                 ) WITHOUT ROWID;
-                 COMMIT;",
-                )
-                .map_err(|error| unwritable(&error))?;
-            let version: i64 = connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|error| unwritable(&error))?;
-            match version {
-                0 => connection
-                    .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
-                    .map_err(|error| unwritable(&error))?,
-                SCHEMA_VERSION => {}
-                other => {
-                    return Err(unwritable(&format!(
-                        "the store has schema version {other}; this host reads {SCHEMA_VERSION}"
-                    )));
-                }
-            }
-            Ok(connection)
-        }
-    }
-
-    impl UsageStore for SqliteUsage {
-        fn append(
-            &self,
-            records: &[Value],
-            dropped: u64,
-            now_ms: i64,
-            keep_from_ms: i64,
-        ) -> Result<(), SharedError> {
-            self.with(true, |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|error| shared_error(&error))?;
-            for record in records {
-                let (Some(id), Some(at), Some(method)) =
-                    (text(record, "id"), at_ms(record), text(record, "method"))
-                else {
-                    return Err(failed(&"a record without its id, time or method"));
-                };
-                let body = serde_json::to_string(record).map_err(|error| failed(&error))?;
-                transaction
-                    .execute(
-                        "INSERT INTO usage (id, at_ms, principal, actor, method, task, command, record)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                        params![
-                            id,
-                            at,
-                            text(record, "principal"),
-                            text(record, "actor"),
-                            method,
-                            text(record, "task"),
-                            text(record, "command"),
-                            body
-                        ],
-                    )
-                    .map_err(|error| shared_error(&error))?;
-            }
-            if dropped > 0 {
-                let minute = now_ms.div_euclid(MINUTE_MS) * MINUTE_MS;
-                transaction
-                    .execute(
-                        "INSERT INTO drops (minute_ms, count) VALUES (?1, ?2)
-                         ON CONFLICT (minute_ms) DO UPDATE SET count = count + excluded.count",
-                        params![minute, i64::try_from(dropped).unwrap_or(i64::MAX)],
-                    )
-                    .map_err(|error| shared_error(&error))?;
-            }
-            let purged = purge_in(&transaction, keep_from_ms)?;
-            transaction.commit().map_err(|error| shared_error(&error))?;
-            self.settle_log(connection, purged);
-            Ok(())
-        })
-        .map(|_| ())
-        }
-
-        fn creation(
-            &self,
-            task: &str,
-            principal: &str,
-            actor: &str,
-        ) -> Result<Option<Creation>, SharedError> {
-            self.read(|connection| {
-                let record: Option<String> = connection
-                    .query_row(
-                        "SELECT record FROM usage
-                     WHERE task = ?1 AND principal = ?2 AND actor = ?3 AND method = 'tools/call'
-                     ORDER BY seq LIMIT 1",
-                        params![task, principal, actor],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(|error| shared_error(&error))?;
-                Ok(record
-                    .and_then(|record| serde_json::from_str::<Value>(&record).ok())
-                    .map(|record| {
-                        (
-                            text(&record, "command").map(str::to_owned),
-                            text(&record, "space").map(str::to_owned),
-                        )
-                    }))
-            })
-            .map(Option::flatten)
-        }
-
-        fn list(&self, query: &UsageQuery) -> Result<UsagePage, SharedError> {
-            if query.limit == 0 {
-                return Ok(UsagePage::default());
-            }
-            // The principals whose records are asked for; `None` for everyone's.
-            let principals: Option<Vec<String>> = match (&query.readable, &query.principal) {
-                (Readable::All, None) => None,
-                (Readable::All, Some(principal)) => Some(vec![principal.clone()]),
-                (Readable::Own(own), None) => Some(own.clone()),
-                (Readable::Own(own), Some(principal)) => {
-                    Some(own.iter().filter(|p| *p == principal).cloned().collect())
-                }
-            };
-            if principals.as_ref().is_some_and(Vec::is_empty) {
-                return Ok(UsagePage::default());
-            }
-            let page = self.read(|connection| {
-                let mut sql = String::from("SELECT seq, record FROM usage WHERE at_ms >= ?1");
-                let mut values: Vec<rusqlite::types::Value> = vec![query.keep_from_ms.into()];
-                if let Some(since) = query.since_ms {
-                    values.push(since.into());
-                    sql.push_str(&format!(" AND at_ms >= ?{}", values.len()));
-                }
-                if let Some(until) = query.until_ms {
-                    values.push(until.into());
-                    sql.push_str(&format!(" AND at_ms < ?{}", values.len()));
-                }
-                if let Some(before) = query.before {
-                    values.push(before.into());
-                    sql.push_str(&format!(" AND seq < ?{}", values.len()));
-                }
-                if let Some(principals) = &principals {
-                    let mut marks = Vec::new();
-                    for principal in principals {
-                        values.push(principal.clone().into());
-                        marks.push(format!("?{}", values.len()));
-                    }
-                    sql.push_str(&format!(" AND principal IN ({})", marks.join(", ")));
-                }
-                let wanted = query.limit.saturating_add(1);
-                values.push(i64::try_from(wanted).unwrap_or(i64::MAX).into());
-                sql.push_str(&format!(" ORDER BY seq DESC LIMIT ?{}", values.len()));
-                let mut statement = connection
-                    .prepare(&sql)
-                    .map_err(|error| shared_error(&error))?;
-                let rows = statement
-                    .query_map(rusqlite::params_from_iter(values), |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|error| shared_error(&error))?;
-                let mut out = Vec::new();
-                for row in rows {
-                    let (seq, record) = row.map_err(|error| shared_error(&error))?;
-                    let record: Value =
-                        serde_json::from_str(&record).map_err(|error| failed(&error))?;
-                    out.push((seq, record));
-                }
-                let more = out.len() > query.limit;
-                out.truncate(query.limit);
-                Ok(UsagePage { rows: out, more })
-            })?;
-            Ok(page.unwrap_or_default())
-        }
-
-        fn dropped(&self, keep_from_ms: i64) -> Result<u64, SharedError> {
-            let count = self.read(|connection| {
-                connection
-                    .query_row(
-                        "SELECT COALESCE(SUM(count), 0) FROM drops WHERE minute_ms + ?2 > ?1",
-                        params![keep_from_ms, MINUTE_MS],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(|error| shared_error(&error))
-            })?;
-            Ok(count.map_or(0, |count| u64::try_from(count).unwrap_or(0)))
-        }
-
-        fn purge(&self, keep_from_ms: i64) -> Result<u64, SharedError> {
-            let purged = self.with(false, |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .map_err(|error| shared_error(&error))?;
-                let purged = purge_in(&transaction, keep_from_ms)?;
-                transaction.commit().map_err(|error| shared_error(&error))?;
-                self.settle_log(connection, purged);
-                Ok(purged)
-            })?;
-            Ok(purged.unwrap_or(0))
-        }
-    }
-}
-
-#[cfg(not(feature = "store-embedded"))]
-pub(crate) use fallback::SqliteUsage;
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -679,7 +203,9 @@ mod tests {
     use rusqlite::Connection;
     use serde_json::json;
 
-    #[cfg(feature = "store-embedded")]
+    /// One minute, the drop counts' bucket.
+    const MINUTE_MS: i64 = 60_000;
+
     fn at_ms(record: &Value) -> Option<i64> {
         chrono::DateTime::parse_from_rfc3339(record.get("at")?.as_str()?)
             .ok()

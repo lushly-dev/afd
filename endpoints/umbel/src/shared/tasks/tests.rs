@@ -357,17 +357,30 @@ async fn a_dead_process_s_tasks_hold_no_slot_once_their_lease_ran_out() {
     assert_eq!(gone, 1);
 }
 
-/// Run `sql` on `store`'s connection.
-fn sql(store: &SqliteTasks, sql: &'static str, args: Vec<String>) {
-    store
-        .0
-        .with(move |connection| {
-            connection
-                .execute(sql, rusqlite::params_from_iter(args))
-                .map(|_| ())
-                .map_err(|error| sql_error(&error))
-        })
+/// The schema version of `tasks.sqlite3`, as the embedded store writes it.
+const TASKS_SCHEMA_VERSION: i64 = 2;
+
+/// Run `work` on a connection of its own to `store`'s file, which the store opens (creating its
+/// schema) first.
+fn with_db<T>(
+    store: &SqliteTasks,
+    work: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+) -> T {
+    umbel_store::blocking::in_blocking(|| store.0.store.purge_expired(i64::MIN)).unwrap();
+    let connection = rusqlite::Connection::open(&store.0.path).unwrap();
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
         .unwrap();
+    work(&connection).unwrap()
+}
+
+/// Run `sql` on a connection of its own to `store`'s file.
+fn sql(store: &SqliteTasks, sql: &'static str, args: Vec<String>) {
+    with_db(store, |connection| {
+        connection
+            .execute(sql, rusqlite::params_from_iter(args))
+            .map(drop)
+    });
 }
 
 #[tokio::test]
@@ -512,14 +525,9 @@ async fn a_task_in_a_space_its_caller_cannot_read_is_refused_before_it_exists() 
     };
     assert_eq!(error.code, TASK_SPACES_UNSUPPORTED);
     assert_eq!(error.retryable, Some(false));
-    let rows: i64 = store
-        .0
-        .with(|connection| {
-            connection
-                .query_row("SELECT COUNT(*) FROM tasks2", [], |row| row.get(0))
-                .map_err(|error| sql_error(&error))
-        })
-        .unwrap();
+    let rows: i64 = with_db(&store, |connection| {
+        connection.query_row("SELECT COUNT(*) FROM tasks2", [], |row| row.get(0))
+    });
     assert_eq!(rows, 0);
     // A space it reads is a task as before; a store given no configuration checks none.
     create(&store, &full, json!({ "space": "alpha" }), TTL, true)
@@ -573,23 +581,16 @@ async fn a_version_1_store_s_tasks_are_dropped_when_it_is_opened() {
     let kept = create(&store, &full, json!({ "space": "alpha" }), TTL, true)
         .await
         .unwrap();
-    let (version, old_table): (i64, i64) = store
-        .0
-        .with(|connection| {
-            let version = connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|error| sql_error(&error))?;
-            let old_table = connection
-                .query_row(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'tasks' AND type = 'table'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|error| sql_error(&error))?;
-            Ok((version, old_table))
-        })
-        .unwrap();
-    assert_eq!((version, old_table), (SCHEMA_VERSION, 0));
+    let (version, old_table): (i64, i64) = with_db(&store, |connection| {
+        let version = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let old_table = connection.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'tasks' AND type = 'table'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((version, old_table))
+    });
+    assert_eq!((version, old_table), (TASKS_SCHEMA_VERSION, 0));
     // The version 1 connection, held across the migration, reads no task and records none.
     let seen: i64 = old
         .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
@@ -641,15 +642,10 @@ async fn a_migrated_store_a_late_version_1_open_marked_again_is_restored_with_it
     drop(store);
     let store = fixture.store_with(Some(spaces()));
     assert!(store.get(&id, &owner(&full)).await.unwrap().is_some());
-    let version: i64 = store
-        .0
-        .with(|connection| {
-            connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|error| sql_error(&error))
-        })
-        .unwrap();
-    assert_eq!(version, SCHEMA_VERSION);
+    let version: i64 = with_db(&store, |connection| {
+        connection.query_row("PRAGMA user_version", [], |row| row.get(0))
+    });
+    assert_eq!(version, TASKS_SCHEMA_VERSION);
 }
 
 #[tokio::test]
@@ -1687,4 +1683,20 @@ async fn lease_loss_tightens_ttl_to_post_completion_retention() {
     assert!(other.get(&id, &owner(&long_tok)).await.unwrap().is_some());
     fixture.clock.advance(1);
     assert!(other.get(&id, &owner(&long_tok)).await.unwrap().is_none());
+}
+
+#[test]
+fn the_store_writes_afds_own_task_lost_result() {
+    // The embedded store finishes a lost lease without `afd`: what it writes must be the result
+    // AFD gives `TASK_LOST`, byte for byte, for both kinds of command.
+    for mutation in [false, true] {
+        let afd = afd::server::failure_result(task_lost(mutation)).unwrap();
+        let ours = umbel_store::state::task_lost_result(mutation);
+        assert_eq!(
+            ours.to_string(),
+            Value::Object(afd.clone()).to_string(),
+            "mutation: {mutation}"
+        );
+        assert_eq!(ours, Value::Object(afd), "mutation: {mutation}");
+    }
 }

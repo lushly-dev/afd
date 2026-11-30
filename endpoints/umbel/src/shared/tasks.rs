@@ -63,16 +63,19 @@
 //! (which has no timeout of its own): a create fails closed with AFD's `INTERNAL_ERROR` ("nothing
 //! ran", retryable), and a read with JSON-RPC's internal error.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::path::Path;
+use std::sync::Arc;
 
 use afd::server::{
     TaskCall, TaskChange, TaskOwner, TaskRecord, TaskState, TaskStore, TaskStoreError,
 };
 use afd::{Clock, CommandContext, CommandError};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
+use umbel_store::state::{
+    StateError, TaskCreateOutcome, TaskLease, TaskLimits, TaskRecord as StoredTask, TaskRenewal,
+    TaskStatus, TaskStore as _, TaskUpdate,
+};
+use umbel_store_embedded::state::SqliteTasks as EmbeddedTasks;
 
 use crate::middleware::TRUST_KEY;
 use crate::principal::Principal;
@@ -81,13 +84,6 @@ use crate::workspace::WorkspaceError;
 
 /// The store's name in errors and logs.
 pub(crate) const STORE: &str = "tasks";
-/// The schema version this host writes (`PRAGMA user_version`). Version 2 is the first whose
-/// rows record the space AFD validated before the task was made (#3011), in a table of its own,
-/// `tasks2`: a version 1 store's `tasks` may name another space, so it is dropped when the store
-/// is opened, failing closed, and a version 1 process still holding a connection finds no table
-/// to read or write rather than rows kept under other rules: the name is kept by a view that
-/// reads nothing and takes no write or index, so a version 1 process cannot make the table again.
-const SCHEMA_VERSION: i64 = 2;
 /// How long a working task's lease lasts without renewal (section 12.2: "a dead process (lease
 /// not renewed for 10 seconds) means `TASK_LOST`").
 pub(crate) const LEASE_MS: i64 = 10_000;
@@ -391,12 +387,18 @@ fn unavailable(error: &dyn std::fmt::Display) -> TaskStoreError {
     TaskStoreError::Unavailable(format!("{STORE}: {error}"))
 }
 
-fn sql_error(error: &rusqlite::Error) -> TaskStoreError {
-    match error.sqlite_error_code() {
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => TaskStoreError::Unavailable(
-            format!("{STORE}: the store was held past store.lock_timeout_ms"),
-        ),
-        _ => unavailable(error),
+/// A task store's failure as AFD's: every one is `Unavailable`, which fails the call closed.
+fn state_error(error: StateError) -> TaskStoreError {
+    match error {
+        StateError::Timeout { .. } => TaskStoreError::Unavailable(format!(
+            "{STORE}: the store was held past store.lock_timeout_ms"
+        )),
+        StateError::Unavailable { message, .. }
+        | StateError::Corrupt { message, .. }
+        | StateError::Failed { message, .. }
+        | StateError::Invalid(message)
+        | StateError::Conflict(message) => unavailable(&message),
+        other => unavailable(&other),
     }
 }
 
@@ -405,13 +407,18 @@ fn process_id() -> Option<String> {
     crate::person::service::random_id().map(|id| format!("p-{id}"))
 }
 
-/// The SQLite task store (section 10.2), one per process: its process id is the lease holder's.
+/// The task store (section 10.2), one per process: its process id is the lease holder's. The
+/// rows are the embedded backend's [`EmbeddedTasks`], the one implementation of
+/// `tasks.sqlite3` (phase 6 specification, section 3.1; #3284); what a row may hold, who owns
+/// it and which space it is in are decided here.
 #[derive(Clone)]
 pub(crate) struct SqliteTasks(Arc<Inner>);
 
 struct Inner {
-    path: PathBuf,
-    lock_timeout_ms: u64,
+    store: EmbeddedTasks,
+    /// `tasks.sqlite3`, which tests open on a connection of their own.
+    #[cfg(test)]
+    path: std::path::PathBuf,
     /// `state/keys/limits.key`: the owner digest's key, shared by every process.
     key: Vec<u8>,
     /// This process's lease name.
@@ -424,7 +431,6 @@ struct Inner {
     /// Each command's placement (5.4): whether it takes its space from its input. `None` takes
     /// every command's from its input.
     placement: Option<Arc<crate::auth::scopes::ScopePolicy>>,
-    connection: Mutex<Option<Connection>>,
 }
 
 impl std::fmt::Debug for SqliteTasks {
@@ -433,97 +439,40 @@ impl std::fmt::Debug for SqliteTasks {
     }
 }
 
-/// One row, as read.
-struct Row {
-    id: String,
-    command: String,
-    status: TaskState,
-    status_message: Option<String>,
-    created_ms: i64,
-    updated_ms: i64,
-    ttl_ms: i64,
-    expires_ms: i64,
-    poll_ms: i64,
-    cancel_requested: bool,
-    mutation: bool,
-    lease_until_ms: Option<i64>,
-    result: Option<Map<String, Value>>,
-    error: Option<Map<String, Value>>,
-}
-
-const COLUMNS: &str = "id, command, status, status_message, created_ms, updated_ms, ttl_ms, expires_ms, content_until_ms, poll_ms, cancel_requested, mutation, lease_until_ms, result, error";
-
-fn parse_state(text: &str) -> Option<TaskState> {
-    Some(match text {
-        "working" => TaskState::Working,
-        "completed" => TaskState::Completed,
-        "failed" => TaskState::Failed,
-        "cancelled" => TaskState::Cancelled,
-        _ => return None,
+fn state_of(status: TaskStatus) -> Result<TaskState, TaskStoreError> {
+    Ok(match status {
+        TaskStatus::Working => TaskState::Working,
+        TaskStatus::Completed => TaskState::Completed,
+        TaskStatus::Failed => TaskState::Failed,
+        TaskStatus::Cancelled => TaskState::Cancelled,
+        _ => return Err(unavailable(&"a task's status is not one this host reads")),
     })
 }
 
-fn object(text: Option<String>) -> rusqlite::Result<Option<Map<String, Value>>> {
-    match text {
-        None => Ok(None),
-        Some(text) => match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(object)) => Ok(Some(object)),
-            _ => Err(rusqlite::Error::InvalidColumnType(
-                0,
-                "result".into(),
-                rusqlite::types::Type::Text,
-            )),
-        },
+fn object_of(value: Option<Value>) -> Option<Map<String, Value>> {
+    match value {
+        Some(Value::Object(object)) => Some(object),
+        _ => None,
     }
 }
 
-fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
-    let status: String = row.get(2)?;
-    Ok(Row {
-        id: row.get(0)?,
-        command: row.get(1)?,
-        status: parse_state(&status).ok_or_else(|| {
-            rusqlite::Error::InvalidColumnType(2, "status".into(), rusqlite::types::Type::Text)
-        })?,
-        status_message: row.get(3)?,
-        created_ms: row.get(4)?,
-        updated_ms: row.get(5)?,
-        ttl_ms: row.get(6)?,
-        expires_ms: row.get(7)?,
-        // Column 8, `content_until_ms`, is written equal to `expires_ms` and read by nothing.
-        poll_ms: row.get(9)?,
-        cancel_requested: row.get::<_, i64>(10)? != 0,
-        mutation: row.get::<_, i64>(11)? != 0,
-        lease_until_ms: row.get(12)?,
-        result: object(row.get(13)?)?,
-        error: object(row.get(14)?)?,
-    })
-}
-
-impl Row {
-    /// Whether the row is gone at `now_ms`: its TTL ended.
-    fn gone(&self, now_ms: i64) -> bool {
-        now_ms >= self.expires_ms
-    }
-
-    /// AFD's record of the row, owned by `owner` (whose digest the row matched).
-    fn record(self, owner: &TaskOwner) -> TaskRecord {
-        let mut record = TaskRecord::new(
-            self.id,
-            owner.clone(),
-            self.command,
-            self.created_ms,
-            u64::try_from(self.ttl_ms).unwrap_or(1).max(1),
-            u64::try_from(self.poll_ms).unwrap_or(1).max(1),
-        );
-        record.status = self.status;
-        record.status_message = self.status_message;
-        record.last_updated_at = self.updated_ms;
-        record.cancel_requested = self.cancel_requested;
-        record.result = self.result;
-        record.error = self.error;
-        record
-    }
+/// AFD's record of the row, owned by `owner` (whose digest the row matched).
+fn afd_record(row: StoredTask, owner: &TaskOwner) -> Result<TaskRecord, TaskStoreError> {
+    let mut record = TaskRecord::new(
+        row.id,
+        owner.clone(),
+        row.command,
+        row.created_ms,
+        row.ttl_ms.max(1),
+        row.poll_interval_ms.max(1),
+    );
+    record.status = state_of(row.status)?;
+    record.status_message = row.status_message;
+    record.last_updated_at = row.updated_ms;
+    record.cancel_requested = row.cancel_requested;
+    record.result = object_of(row.result);
+    record.error = object_of(row.error);
+    Ok(record)
 }
 
 impl SqliteTasks {
@@ -546,15 +495,15 @@ impl SqliteTasks {
             WorkspaceError::unwritable(path, "the OS random source is unavailable")
         })?;
         Ok(Self(Arc::new(Inner {
+            store: EmbeddedTasks::new(path, lock_timeout_ms),
+            #[cfg(test)]
             path: path.to_path_buf(),
-            lock_timeout_ms,
             key,
             process,
             clock,
             default_space,
             readers,
             placement,
-            connection: Mutex::new(None),
         })))
     }
 
@@ -567,378 +516,25 @@ impl SqliteTasks {
     /// Run `work` on the store, off the async runtime.
     async fn blocking<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Inner, &mut Connection) -> Result<T, TaskStoreError> + Send + 'static,
+        work: impl FnOnce(&Inner) -> Result<T, TaskStoreError> + Send + 'static,
     ) -> Result<T, TaskStoreError> {
         let inner = Arc::clone(&self.0);
-        crate::store::store_blocking(move || inner.with(|connection| work(&inner, connection)))
+        crate::store::store_blocking(move || work(&inner))
             .await
             .map_err(|error| unavailable(&error))?
     }
 }
 
 impl Inner {
-    fn with<T>(
-        &self,
-        work: impl FnOnce(&mut Connection) -> Result<T, TaskStoreError>,
-    ) -> Result<T, TaskStoreError> {
-        let mut guard = self
-            .connection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() {
-            *guard = Some(self.open_patiently()?);
-        }
-        let Some(connection) = guard.as_mut() else {
-            return Err(unavailable(&"the store is not open"));
-        };
-        work(connection)
-    }
-
-    fn open_patiently(&self) -> Result<Connection, TaskStoreError> {
-        let deadline =
-            std::time::Instant::now() + Duration::from_millis(self.lock_timeout_ms.max(1));
-        loop {
-            match self.open() {
-                Ok(connection) => return Ok(connection),
-                Err(error) => {
-                    let text = error.to_string();
-                    let busy =
-                        text.contains("database is locked") || text.contains("database is busy");
-                    if !busy || std::time::Instant::now() >= deadline {
-                        return Err(unavailable(&error));
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-    }
-
-    fn open(&self) -> Result<Connection, WorkspaceError> {
-        let path = &self.path;
-        let unwritable = |error: &dyn std::fmt::Display| WorkspaceError::unwritable(path, error);
-        if let Some(dir) = path.parent() {
-            super::ensure_dir(dir)?;
-        }
-        super::ensure_private_file(path)?;
-        let connection = Connection::open(path).map_err(|error| unwritable(&error))?;
-        connection
-            .busy_timeout(Duration::from_millis(self.lock_timeout_ms))
-            .map_err(|error| unwritable(&error))?;
-        let mode: String = connection
-            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
-            .map_err(|error| unwritable(&error))?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err(unwritable(&format!(
-                "the store could not enter WAL mode (it reports {mode})"
-            )));
-        }
-        connection
-            .execute_batch(
-                "PRAGMA synchronous = FULL;
-                 PRAGMA secure_delete = ON;
-                 BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS tasks2 (
-                     id TEXT PRIMARY KEY NOT NULL,
-                     owner_key TEXT NOT NULL,
-                     owner_json TEXT NOT NULL,
-                     command TEXT NOT NULL,
-                     space TEXT NOT NULL,
-                     mutation INTEGER NOT NULL,
-                     status TEXT NOT NULL,
-                     status_message TEXT,
-                     created_ms INTEGER NOT NULL,
-                     updated_ms INTEGER NOT NULL,
-                     ttl_ms INTEGER NOT NULL,
-                     expires_ms INTEGER NOT NULL,
-                     content_until_ms INTEGER NOT NULL,
-                     poll_ms INTEGER NOT NULL,
-                     cancel_requested INTEGER NOT NULL DEFAULT 0,
-                     lease_process TEXT,
-                     lease_until_ms INTEGER,
-                     result TEXT,
-                     error TEXT
-                 ) WITHOUT ROWID;
-                 CREATE INDEX IF NOT EXISTS tasks2_owner ON tasks2 (owner_key);
-                 CREATE INDEX IF NOT EXISTS tasks2_expires ON tasks2 (expires_ms);",
-            )
-            .map_err(|error| unwritable(&error))?;
-        // In the same transaction, so two processes opening a version 1 store drop its rows once.
-        let migrated = (|| -> Result<bool, String> {
-            let version: i64 = connection
-                .query_row("PRAGMA user_version", [], |row| row.get(0))
-                .map_err(|error| error.to_string())?;
-            if version != 0 && version != 1 && version != SCHEMA_VERSION {
-                return Err(format!(
-                    "the store has schema version {version}; this host reads {SCHEMA_VERSION}"
-                ));
-            }
-            // What `tasks` is decides, not the version alone: a version 1 host that read version
-            // 0 can set version 1 after this host migrated, leaving the view under version 1.
-            let kind: Option<String> = connection
-                .query_row(
-                    "SELECT type FROM sqlite_master WHERE name = 'tasks'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| error.to_string())?;
-            if version == SCHEMA_VERSION && kind.as_deref() == Some("view") {
-                return Ok(false);
-            }
-            // Version 1's rows (or a table version 1 made before it set its version) recorded a
-            // space from the input as sent, which a schema's default could have changed before
-            // the command ran: none of them is trusted with a reader. `tasks2` is kept.
-            let dropped = kind.as_deref() == Some("table");
-            if dropped {
-                connection
-                    .execute_batch("DROP TABLE tasks")
-                    .map_err(|error| error.to_string())?;
-            }
-            // Version 1's name kept as a view that reads nothing and cannot be written: a
-            // version 1 process's own open fails on it (a view takes no index), and one that
-            // still holds a connection reads no task and records none.
-            connection
-                .execute_batch("CREATE VIEW IF NOT EXISTS tasks AS SELECT * FROM tasks2 WHERE 0")
-                .map_err(|error| error.to_string())?;
-            connection
-                .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
-                .map_err(|error| error.to_string())?;
-            Ok(dropped)
-        })();
-        let dropped = match migrated {
-            Ok(dropped) => dropped,
-            Err(error) => {
-                let _ = connection.execute_batch("ROLLBACK");
-                return Err(unwritable(&error));
-            }
-        };
-        connection
-            .execute_batch("COMMIT")
-            .map_err(|error| unwritable(&error))?;
-        if dropped {
-            truncate_log(&connection, 1);
-        }
-        Ok(connection)
-    }
-
     /// The owner digest of `owner`: who may read, update and cancel a task.
     fn owner_key(&self, owner: &TaskOwner) -> String {
         super::keyed_name("task", &self.key, &["task-owner", owner.as_str()])
     }
-}
 
-/// After a commit that purged rows: copy the write-ahead log into the database and truncate it,
-/// so a purged result's bytes, which `secure_delete` zeroes in the database, are not left in the
-/// log either. Best effort: a reader in another process may hold the log, and the next purge
-/// tries again.
-fn truncate_log(connection: &Connection, purged: u64) {
-    if purged > 0 {
-        let _ = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    /// The store's clock: the host's.
+    fn now(&self) -> i64 {
+        self.clock.now()
     }
-}
-
-/// Purge every row that has gone at `now_ms`; returns how many.
-fn purge(transaction: &rusqlite::Transaction<'_>, now_ms: i64) -> Result<u64, TaskStoreError> {
-    let removed = transaction
-        .execute("DELETE FROM tasks2 WHERE expires_ms <= ?1", params![now_ms])
-        .map_err(|error| sql_error(&error))?;
-    Ok(removed as u64)
-}
-
-/// The task `id` of `owner_key` as it stands now: none once it has gone (purging what has), and
-/// finished as `TASK_LOST` once its lease ran out.
-fn current(
-    inner: &Inner,
-    connection: &mut Connection,
-    id: &str,
-    owner_key: &str,
-) -> Result<Option<Row>, TaskStoreError> {
-    match read(connection, id, owner_key)? {
-        Some(row) => settle(inner, connection, row, id, owner_key),
-        None => Ok(None),
-    }
-}
-
-/// `row`, just read as the task `id` of `owner_key`, as it stands now ([`current`]): the
-/// maintenance a read does, its purge and the end of a lost lease, writes here and only here.
-fn settle(
-    inner: &Inner,
-    connection: &mut Connection,
-    row: Row,
-    id: &str,
-    owner_key: &str,
-) -> Result<Option<Row>, TaskStoreError> {
-    // Read after the row, so a deadline that passed while it was read is not missed.
-    let now = inner.clock.now();
-    if row.gone(now) {
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| sql_error(&error))?;
-        let purged = purge(&transaction, now)?;
-        transaction.commit().map_err(|error| sql_error(&error))?;
-        truncate_log(connection, purged);
-        return Ok(None);
-    }
-    let until = row.lease_until_ms.unwrap_or(i64::MIN);
-    if row.status != TaskState::Working || until > now {
-        return Ok(Some(row));
-    }
-    // The lease ran out: its runner's heartbeat stopped, its process dead or the runner hung.
-    // Whichever process reads it first, its own included, ends it, once.
-    finish_lost(
-        connection,
-        id,
-        row.created_ms,
-        row.ttl_ms,
-        row.mutation,
-        now,
-    )?;
-    // Another process may have finished it before this one took the lock: its row is checked
-    // against its deadlines as any other, by `still_held`.
-    read(connection, id, owner_key)
-}
-
-/// `row` if it has not gone by now, on the clock read as the row is about to be returned: the
-/// last check before AFD sees it, whose own covers only the task's TTL.
-fn still_held(inner: &Inner, row: Row) -> Option<Row> {
-    (!row.gone(inner.clock.now())).then_some(row)
-}
-
-/// End the working task `id`, whose lease ran out by `now_ms`, as `TASK_LOST`, once: its TTL
-/// tightens to post-completion retention, never wider than its initial `ttl_ms`. A task finished
-/// or renewed meanwhile is left as it is.
-fn finish_lost(
-    connection: &Connection,
-    id: &str,
-    created_ms: i64,
-    ttl_ms: i64,
-    mutation: bool,
-    now_ms: i64,
-) -> Result<(), TaskStoreError> {
-    let lost = afd::server::failure_result(task_lost(mutation))
-        .ok_or_else(|| unavailable(&"the lost task's result could not be built"))?;
-    let elapsed = now_ms.saturating_sub(created_ms).max(0);
-    let retention = i64::try_from(afd::server::tasks::DEFAULT_TASK_TTL_MS).unwrap_or(i64::MAX);
-    let new_ttl_ms = elapsed.saturating_add(retention).min(ttl_ms).max(1);
-    let new_expires_ms = created_ms.saturating_add(new_ttl_ms);
-    connection
-        .execute(
-            "UPDATE tasks2 SET status = 'completed', result = ?1, lease_process = NULL,
-                 lease_until_ms = NULL, updated_ms = ?2, ttl_ms = ?3, expires_ms = ?4,
-                 content_until_ms = ?4
-             WHERE id = ?5 AND status = 'working' AND lease_until_ms <= ?2",
-            params![
-                Value::Object(lost).to_string(),
-                now_ms,
-                new_ttl_ms,
-                new_expires_ms,
-                id,
-            ],
-        )
-        .map_err(|error| sql_error(&error))?;
-    Ok(())
-}
-
-/// Finish every working task whose lease ran out by `now_ms` as `TASK_LOST` ([`finish_lost`]).
-fn finish_dead_leases(
-    transaction: &rusqlite::Transaction<'_>,
-    now_ms: i64,
-) -> Result<(), TaskStoreError> {
-    let dead = {
-        let mut statement = transaction
-            .prepare(
-                "SELECT id, created_ms, ttl_ms, mutation FROM tasks2
-                 WHERE status = 'working' AND lease_until_ms <= ?1",
-            )
-            .map_err(|error| sql_error(&error))?;
-        statement
-            .query_map(params![now_ms], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)? != 0,
-                ))
-            })
-            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-            .map_err(|error| sql_error(&error))?
-    };
-    for (id, created_ms, ttl_ms, mutation) in dead {
-        finish_lost(transaction, &id, created_ms, ttl_ms, mutation, now_ms)?;
-    }
-    Ok(())
-}
-
-fn read(connection: &Connection, id: &str, owner_key: &str) -> Result<Option<Row>, TaskStoreError> {
-    connection
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM tasks2 WHERE id = ?1 AND owner_key = ?2"),
-            params![id, owner_key],
-            read_row,
-        )
-        .optional()
-        .map_err(|error| sql_error(&error))
-}
-
-/// Make room for one more task of `owner_key` at `now_ms`, as AFD's own store does: over the
-/// owner's limit, drop the owner's oldest finished task; over the total, the oldest finished task
-/// of the owner holding the most finished tasks. At either limit, a working task whose lease ran
-/// out is finished as `TASK_LOST` first, so only live working tasks in the way refuse it.
-fn make_room(
-    transaction: &rusqlite::Transaction<'_>,
-    owner_key: &str,
-    now_ms: i64,
-) -> Result<(), TaskStoreError> {
-    let count = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> Result<i64, TaskStoreError> {
-        transaction
-            .query_row(sql, args, |row| row.get(0))
-            .map_err(|error| sql_error(&error))
-    };
-    let drop_oldest = |owner: &str| -> Result<bool, TaskStoreError> {
-        let removed = transaction
-            .execute(
-                "DELETE FROM tasks2 WHERE id IN (SELECT id FROM tasks2
-                     WHERE owner_key = ?1 AND status <> 'working'
-                     ORDER BY updated_ms, id LIMIT 1)",
-                params![owner],
-            )
-            .map_err(|error| sql_error(&error))?;
-        Ok(removed == 1)
-    };
-    let owned = count(
-        "SELECT COUNT(*) FROM tasks2 WHERE owner_key = ?1",
-        &[&owner_key],
-    )?;
-    if owned >= MAX_TASKS_PER_OWNER || count("SELECT COUNT(*) FROM tasks2", &[])? >= MAX_TASKS {
-        finish_dead_leases(transaction, now_ms)?;
-    }
-    if owned >= MAX_TASKS_PER_OWNER && !drop_oldest(owner_key)? {
-        return Err(TaskStoreError::OwnerLimit {
-            limit: MAX_TASKS_PER_OWNER as usize,
-        });
-    }
-    let total = count("SELECT COUNT(*) FROM tasks2", &[])?;
-    if total >= MAX_TASKS {
-        let largest: Option<String> = transaction
-            .query_row(
-                "SELECT owner_key FROM tasks2 WHERE status <> 'working'
-                 GROUP BY owner_key ORDER BY COUNT(*) DESC, owner_key LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| sql_error(&error))?;
-        let made = match largest {
-            Some(owner) => drop_oldest(&owner)?,
-            None => false,
-        };
-        if !made {
-            return Err(TaskStoreError::TotalLimit {
-                limit: MAX_TASKS as usize,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// What a `Completed` change stores: a success as it came, a failure in the host's words
@@ -981,7 +577,6 @@ impl TaskStore for SqliteTasks {
     ) -> Result<(), TaskStoreError> {
         let owner = OwnerFields::of(&call)
             .ok_or_else(|| unavailable(&"the call carries no owner a task record can name"))?;
-        let owner_json = owner.to_json().to_string();
         // AFD validated the input before it asked (`spec/tasks.md`), so the space is the one the
         // command runs in, its schema's default filled in: its input's when the command takes its
         // space from its input (5.4's placement), else the default, whatever the input carries.
@@ -1022,8 +617,6 @@ impl TaskStore for SqliteTasks {
         let recorded_space = space.clone();
         let mutation = call.command.mutation;
         let expires_ms = record.expires_at();
-        // An outcome lasts the task's TTL, past the starting token's `exp` (#2506).
-        let content_until_ms = expires_ms;
         let owner_key = self.0.owner_key(&record.owner);
         // The record as `task-record.v1` gives it, checked before anything is written: a call
         // whose owner, command or space the schema refuses gets no task.
@@ -1052,49 +645,54 @@ impl TaskStore for SqliteTasks {
                 &"the task's record is not a valid task-record.v1",
             ));
         }
-        self.blocking(move |inner, connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|error| sql_error(&error))?;
-            let purged = purge(&transaction, record.created_at)?;
-            // The store's own clock, read once the transaction holds the lock: a lease that ran
-            // out while this create waited for it frees its slot.
-            make_room(&transaction, &owner_key, inner.clock.now())?;
-            let inserted = transaction
-                .execute(
-                    "INSERT INTO tasks2 (id, owner_key, owner_json, command, space, mutation,
-                         status, status_message, created_ms, updated_ms, ttl_ms, expires_ms,
-                         content_until_ms, poll_ms, cancel_requested, lease_process,
-                         lease_until_ms, result, error)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'working', NULL, ?7, ?7, ?8, ?9, ?10, ?11, 0,
-                         ?12, ?13, NULL, NULL)
-                     ON CONFLICT (id) DO NOTHING",
-                    params![
-                        record.id,
-                        owner_key,
-                        owner_json,
-                        record.command,
-                        space,
-                        i64::from(mutation),
-                        record.created_at,
-                        i64::try_from(record.ttl_ms).unwrap_or(i64::MAX),
-                        expires_ms,
-                        content_until_ms,
-                        i64::try_from(record.poll_interval_ms).unwrap_or(i64::MAX),
-                        inner.process,
-                        record.created_at.saturating_add(LEASE_MS),
-                    ],
-                )
-                .map_err(|error| sql_error(&error))?;
-            if inserted != 1 {
-                // 128 random bits never collide; a collision is a broken random source.
-                return Err(unavailable(&"the task id is already in use"));
+        let stored = StoredTask {
+            id: record.id.clone(),
+            owner_digest: owner_key,
+            owner: owner.to_json(),
+            command: record.command.clone(),
+            space,
+            mutation,
+            status: TaskStatus::Working,
+            status_message: None,
+            created_ms: record.created_at,
+            updated_ms: record.created_at,
+            ttl_ms: record.ttl_ms,
+            expires_ms,
+            poll_interval_ms: record.poll_interval_ms,
+            cancel_requested: false,
+            lease: Some(TaskLease {
+                process: self.0.process.clone(),
+                until_ms: record.created_at.saturating_add(LEASE_MS),
+            }),
+            result: None,
+            error: None,
+        };
+        let limits = TaskLimits {
+            max_per_owner: MAX_TASKS_PER_OWNER as u64,
+            max_total: MAX_TASKS as u64,
+        };
+        let outcome = self
+            .blocking(move |inner| {
+                let clock = || inner.now();
+                inner
+                    .store
+                    .create(&stored, limits, &clock)
+                    .map_err(state_error)
+            })
+            .await?;
+        match outcome {
+            TaskCreateOutcome::Created => {}
+            TaskCreateOutcome::OwnerLimitReached => {
+                return Err(TaskStoreError::OwnerLimit {
+                    limit: MAX_TASKS_PER_OWNER as usize,
+                });
             }
-            transaction.commit().map_err(|error| sql_error(&error))?;
-            truncate_log(connection, purged);
-            Ok(())
-        })
-        .await?;
+            TaskCreateOutcome::TotalLimitReached => {
+                return Err(TaskStoreError::TotalLimit {
+                    limit: MAX_TASKS as usize,
+                });
+            }
+        }
         // The creation's usage record names the space the store admitted, not one guessed from
         // the request as sent (section 12.1).
         crate::usage::note_task_space(call.context, &call.command.name, &recorded_space);
@@ -1105,10 +703,14 @@ impl TaskStore for SqliteTasks {
         let owner_key = self.0.owner_key(owner);
         let id = id.to_owned();
         let owner = owner.clone();
-        self.blocking(move |inner, connection| {
-            Ok(current(inner, connection, &id, &owner_key)?
-                .and_then(|row| still_held(inner, row))
-                .map(|row| row.record(&owner)))
+        self.blocking(move |inner| {
+            let clock = || inner.now();
+            inner
+                .store
+                .get(&id, &owner_key, &clock, None)
+                .map_err(state_error)?
+                .map(|row| afd_record(row, &owner))
+                .transpose()
         })
         .await
     }
@@ -1130,24 +732,18 @@ impl TaskStore for SqliteTasks {
         let owner_key = self.0.owner_key(owner);
         let id = id.to_owned();
         let owner = owner.clone();
-        self.blocking(move |inner, connection| {
+        self.blocking(move |inner| {
+            let clock = || inner.now();
             // Decided on the row's space alone, before its result is decoded and before any write
-            // a read may make, so a task hidden from this caller answers exactly as an unknown id
-            // does: no decoding to fail, no purge, no lease's end, no lock to wait for. A task's
-            // space never changes, so the row read next is in the same space.
-            let Some(space) = space_of_row(connection, &id, &owner_key)? else {
-                return Ok(None);
-            };
-            if refused_for(&config, &space, &reader).is_some() {
-                return Ok(None);
-            }
-            let Some(row) = read(connection, &id, &owner_key)? else {
-                return Ok(None);
-            };
-            let Some(row) = settle(inner, connection, row, &id, &owner_key)? else {
-                return Ok(None);
-            };
-            Ok(still_held(inner, row).map(|row| row.record(&owner)))
+            // a read may make (the store checks it first), so a task hidden from this caller
+            // answers exactly as an unknown id does.
+            let allowed = |space: &str| refused_for(&config, space, &reader).is_none();
+            inner
+                .store
+                .get(&id, &owner_key, &clock, Some(&allowed))
+                .map_err(state_error)?
+                .map(|row| afd_record(row, &owner))
+                .transpose()
         })
         .await
     }
@@ -1160,107 +756,48 @@ impl TaskStore for SqliteTasks {
     ) -> Result<(), TaskStoreError> {
         let owner_key = self.0.owner_key(owner);
         let id = id.to_owned();
-        self.blocking(move |inner, connection| {
-            let now = inner.clock.now();
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|error| sql_error(&error))?;
-            let Some(row) = read(&transaction, &id, &owner_key)? else {
-                return Ok(());
+        // Built on the blocking pool: a completed result (up to 1 MiB) is checked twice there.
+        self.blocking(move |inner| {
+            let change = match change {
+                // A phase name only, never content (`task-record.v1`): anything else is dropped, and
+                // the write still purges.
+                TaskChange::Progress { message, at } => TaskUpdate::Progress {
+                    message: is_phase(&message).then_some(message),
+                    updated_ms: at,
+                },
+                TaskChange::CancelRequested => TaskUpdate::CancelRequested,
+                // What the result becomes depends on the row's `mutation`: the store keeps the one
+                // that matches it, in the write that finishes the task.
+                TaskChange::Completed { result, at, ttl_ms } => TaskUpdate::Completed {
+                    result: Value::Object(kept_result(result.clone(), false)),
+                    mutation_result: Value::Object(kept_result(result, true)),
+                    updated_ms: at,
+                    ttl_ms,
+                },
+                // A failure keeps no detail: JSON-RPC's internal error.
+                TaskChange::Failed { at, ttl_ms, .. } => TaskUpdate::Failed {
+                    error: Value::Object(internal_error_object()),
+                    updated_ms: at,
+                    ttl_ms,
+                },
+                TaskChange::Cancelled { at, ttl_ms } => TaskUpdate::Cancelled {
+                    updated_ms: at,
+                    ttl_ms,
+                },
+                _ => return Ok(()),
             };
-            // A finished task is unchanged (AFD's `TaskRecord::apply`).
-            if row.status != TaskState::Working {
-                return Ok(());
-            }
-            let finish = |status: &str,
-                          result: Option<Map<String, Value>>,
-                          error: Option<Map<String, Value>>,
-                          at: i64,
-                          ttl_ms: Option<u64>|
-             -> Result<(), TaskStoreError> {
-                let new_ttl_ms = ttl_ms.map_or(row.ttl_ms, |ms| {
-                    i64::try_from(ms.clamp(1, i64::MAX as u64))
-                        .unwrap_or(i64::MAX)
-                        .min(row.ttl_ms)
-                });
-                let new_expires_ms = row.created_ms.saturating_add(new_ttl_ms);
-                transaction
-                    .execute(
-                        "UPDATE tasks2 SET status = ?1, result = ?2, error = ?3, updated_ms = ?4,
-                             ttl_ms = ?5, expires_ms = ?6, content_until_ms = ?7,
-                             lease_process = NULL, lease_until_ms = NULL
-                         WHERE id = ?8 AND status = 'working'",
-                        params![
-                            status,
-                            result.map(|result| Value::Object(result).to_string()),
-                            error.map(|error| Value::Object(error).to_string()),
-                            at,
-                            new_ttl_ms,
-                            new_expires_ms,
-                            new_expires_ms,
-                            id,
-                        ],
-                    )
-                    .map(drop)
-                    .map_err(|error| sql_error(&error))
-            };
-            match change {
-                TaskChange::Progress { message, at } => {
-                    if is_phase(&message) {
-                        transaction
-                            .execute(
-                                "UPDATE tasks2 SET status_message = ?1, updated_ms = ?2
-                                 WHERE id = ?3 AND status = 'working'",
-                                params![message, at, id],
-                            )
-                            .map_err(|error| sql_error(&error))?;
-                    }
-                }
-                TaskChange::CancelRequested => {
-                    transaction
-                        .execute(
-                            "UPDATE tasks2 SET cancel_requested = 1
-                             WHERE id = ?1 AND status = 'working'",
-                            params![id],
-                        )
-                        .map_err(|error| sql_error(&error))?;
-                }
-                TaskChange::Completed { result, at, ttl_ms } => {
-                    finish(
-                        "completed",
-                        Some(kept_result(result, row.mutation)),
-                        None,
-                        at,
-                        ttl_ms,
-                    )?;
-                }
-                TaskChange::Failed { at, ttl_ms, .. } => {
-                    finish("failed", None, Some(internal_error_object()), at, ttl_ms)?;
-                }
-                TaskChange::Cancelled { at, ttl_ms } => {
-                    finish("cancelled", None, None, at, ttl_ms)?
-                }
-                _ => {}
-            }
-            let purged = purge(&transaction, now)?;
-            transaction.commit().map_err(|error| sql_error(&error))?;
-            truncate_log(connection, purged);
-            Ok(())
+            inner
+                .store
+                .update(&id, &owner_key, &change, &|| inner.now())
+                .map(drop)
+                .map_err(state_error)
         })
         .await
     }
 
     async fn expire(&self, now: i64) -> Result<u64, TaskStoreError> {
-        self.blocking(move |_, connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|error| sql_error(&error))?;
-            let removed = purge(&transaction, now)?;
-            transaction.commit().map_err(|error| sql_error(&error))?;
-            truncate_log(connection, removed);
-            Ok(removed)
-        })
-        .await
+        self.blocking(move |inner| inner.store.purge_expired(now).map_err(state_error))
+            .await
     }
 
     /// The runner of `id` is alive: renew the lease this process holds on it, about once a second.
@@ -1269,24 +806,21 @@ impl TaskStore for SqliteTasks {
     async fn heartbeat(&self, id: &str, owner: &TaskOwner, now: i64) -> Result<(), TaskStoreError> {
         let owner_key = self.0.owner_key(owner);
         let id = id.to_owned();
-        self.blocking(move |inner, connection| {
-            connection
-                .execute(
-                    "UPDATE tasks2 SET lease_until_ms = ?1
-                     WHERE id = ?2 AND owner_key = ?3 AND status = 'working'
-                         AND lease_process = ?4 AND lease_until_ms > ?5
-                         AND lease_until_ms - ?5 < ?6",
-                    params![
-                        now.saturating_add(LEASE_MS),
-                        id,
-                        owner_key,
-                        inner.process,
-                        now,
-                        RENEW_BELOW_MS,
-                    ],
+        self.blocking(move |inner| {
+            inner
+                .store
+                .heartbeat(
+                    &id,
+                    &owner_key,
+                    &inner.process,
+                    now,
+                    TaskRenewal {
+                        lease_ms: LEASE_MS,
+                        below_ms: RENEW_BELOW_MS,
+                    },
                 )
                 .map(drop)
-                .map_err(|error| sql_error(&error))
+                .map_err(state_error)
         })
         .await
     }
@@ -1345,76 +879,37 @@ impl SqliteTasks {
     /// The row `id` as `task-record.v1` gives it, whoever owns it.
     pub(crate) fn record_v1(&self, id: &str) -> Option<Value> {
         use crate::person::iso;
-        self.0
-            .with(|connection| {
-                connection
-                    .query_row(
-                        "SELECT owner_json, space, lease_process, lease_until_ms FROM tasks2
-                         WHERE id = ?1",
-                        params![id],
-                        |row| {
-                            Ok((
-                                row.get::<_, String>(0)?,
-                                row.get::<_, String>(1)?,
-                                row.get::<_, Option<String>>(2)?,
-                                row.get::<_, Option<i64>>(3)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .map_err(|error| sql_error(&error))
-                    .and_then(|found| {
-                        let Some(extra) = found else { return Ok(None) };
-                        let row = connection
-                            .query_row(
-                                &format!("SELECT {COLUMNS} FROM tasks2 WHERE id = ?1"),
-                                params![id],
-                                read_row,
-                            )
-                            .map_err(|error| sql_error(&error))?;
-                        Ok(Some((extra, row)))
-                    })
-            })
+        let row = umbel_store::blocking::in_blocking(|| self.0.store.read_any_owner(id))
             .ok()
-            .flatten()
-            .map(|((owner, space, process, until), row)| {
-                let lease = match (process, until) {
-                    (Some(process), Some(until)) => {
-                        json!({ "process": process, "until": iso(until) })
-                    }
-                    _ => Value::Null,
-                };
-                let status = match row.status {
-                    TaskState::Working => "working",
-                    TaskState::Completed => "completed",
-                    TaskState::Cancelled => "cancelled",
-                    _ => "failed",
-                };
-                json!({
-                    "version": crate::versions::TASK_VERSION,
-                    "id": row.id,
-                    "owner": serde_json::from_str::<Value>(&owner).unwrap_or(Value::Null),
-                    "command": row.command,
-                    "space": space,
-                    "status": status,
-                    "statusMessage": row.status_message,
-                    "createdAt": iso(row.created_ms),
-                    "lastUpdatedAt": iso(row.updated_ms),
-                    "ttlMs": row.ttl_ms,
-                    "pollIntervalMs": row.poll_ms,
-                    "cancelRequested": row.cancel_requested,
-                    "lease": lease,
-                    "result": row.result,
-                    "error": row.error,
-                })
-            })
+            .flatten()?;
+        let lease = row.lease.as_ref().map_or(
+            Value::Null,
+            |lease| json!({ "process": lease.process, "until": iso(lease.until_ms) }),
+        );
+        Some(json!({
+            "version": crate::versions::TASK_VERSION,
+            "id": row.id,
+            "owner": row.owner,
+            "command": row.command,
+            "space": row.space,
+            "status": row.status.as_str(),
+            "statusMessage": row.status_message,
+            "createdAt": iso(row.created_ms),
+            "lastUpdatedAt": iso(row.updated_ms),
+            "ttlMs": row.ttl_ms,
+            "pollIntervalMs": row.poll_interval_ms,
+            "cancelRequested": row.cancel_requested,
+            "lease": lease,
+            "result": row.result,
+            "error": row.error,
+        }))
     }
 }
 
 mod space;
 #[cfg(test)]
 use space::TASK_SPACES_UNSUPPORTED;
-use space::{refused_for, space_of, space_of_row, spaces_not_a_task};
+use space::{refused_for, space_of, spaces_not_a_task};
 
 #[cfg(test)]
 mod tests;

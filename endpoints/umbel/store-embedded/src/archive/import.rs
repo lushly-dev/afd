@@ -15,12 +15,12 @@ use umbel_store::{
 
 use super::checks::{check_items, check_key_file, clear_memory, clear_store, remove_memory_files};
 use super::lane::{check_own, check_standing, import_own, import_standing};
-use super::time::parse_rfc3339_ms;
 use super::{enum_to_text, is_memory_empty, is_store_tx_empty};
 use crate::error::{Fail, to_i64};
 use crate::memory::keys::{self, KeyFile};
 use crate::memory::schema::{MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION};
 use crate::move_state::{check_writable, check_writable_dir, lock_space_exclusive, random_hex_128};
+use crate::time::parse_rfc3339_ms;
 use crate::{KEYS_FILE, MEMORY_FILE, STORE_DIR, SqliteMemoryStore, SqliteStore, StoreOptions};
 
 /// Import validated archive items into an empty space.
@@ -385,16 +385,24 @@ pub(crate) fn import_items(
             let cleared = if memory_existed {
                 clear_memory(&mem_path, timeout)
             } else {
-                remove_memory_files(&mem_path);
-                Ok(())
+                remove_memory_files(&mem_path)
             };
             memory.reset_cached();
             // A rollback that did not finish is what the operator must act on; it names the
-            // import's own failure too.
-            let undone = clear_store(sqlite).and(cleared);
-            if let Err(rollback) = undone {
+            // import's own failure and each half of the rollback that failed.
+            let rollback: Vec<String> = [
+                clear_store(sqlite)
+                    .err()
+                    .map(|e| format!("store.sqlite3: {e}")),
+                cleared.err().map(|e| format!("memory.sqlite3: {e}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !rollback.is_empty() {
                 return Err(StoreError::Io(format!(
-                    "the import failed ({error}) and returning the space to empty did not finish ({rollback})"
+                    "the import failed ({error}) and returning the space to empty did not finish ({})",
+                    rollback.join("; ")
                 )));
             }
             return Err(error);

@@ -14,19 +14,12 @@
 pub(crate) mod limits;
 pub(crate) mod nonces;
 pub(crate) mod person;
-#[cfg(feature = "store-embedded")]
 mod person_embedded;
-#[cfg(not(feature = "store-embedded"))]
-mod person_migration;
 pub(crate) mod read_limit;
 pub(crate) mod tasks;
 pub(crate) mod usage;
 
-use std::fs::{self, DirBuilder};
-use std::path::Path;
-
 use crate::positions::hmac_sha256;
-use crate::workspace::WorkspaceError;
 
 /// The codes a shared store's failure carries.
 pub(crate) mod codes {
@@ -54,7 +47,6 @@ pub(crate) enum SharedError {
 }
 
 /// Map an [`umbel_store::state::StateError`] from a backend state store into [`SharedError`].
-#[cfg(feature = "store-embedded")]
 pub(crate) fn from_state_error(
     default_store: &'static str,
     error: umbel_store::state::StateError,
@@ -91,85 +83,6 @@ pub(crate) fn keyed_name(label: &str, key: &[u8], parts: &[&str]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{label}:{hex}")
-}
-
-/// Create `state/shared/` (mode 0700 on Unix) when missing, and narrow it to 0700 when it is
-/// wider.
-pub(crate) fn ensure_dir(dir: &Path) -> Result<(), WorkspaceError> {
-    if !dir.is_dir() {
-        let mut builder = DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(dir)
-            .map_err(|error| WorkspaceError::unwritable(dir, error))?;
-    }
-    restrict(dir, 0o700)
-}
-
-/// Create the store file `path` (mode 0600 on Unix) when missing, without truncating one that
-/// exists, and narrow it to 0600 when it is wider, so that SQLite's write-ahead log and
-/// shared-memory files take the same mode.
-pub(crate) fn ensure_private_file(path: &Path) -> Result<(), WorkspaceError> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(path)
-        .map(drop)
-        .map_err(|error| WorkspaceError::unwritable(path, error))?;
-    restrict(path, 0o600)
-}
-
-/// Copy the shared store at `path`, at schema version `from`, beside it before it is migrated
-/// (D214) with `umbel_store::migration_copy`, the file handling the embedded backend's space
-/// stores use too: to `<file>.v<from>.pre-migration`, or the next free
-/// `<file>.v<from>.<n>.pre-migration`, mode 0600, written whole. The snapshot is `VACUUM INTO` on
-/// a read-only connection of its own. Call it while the migrating connection holds the write
-/// lock and has written nothing. When it fails the caller must not migrate.
-#[cfg(not(feature = "store-embedded"))]
-pub(crate) fn copy_before_migration(path: &Path, from: i64) -> rusqlite::Result<()> {
-    let refused = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
-    let from = u32::try_from(from).map_err(|_| {
-        refused(std::io::Error::other(format!(
-            "the copy before migrating {}: no schema version {from}",
-            path.display()
-        )))
-    })?;
-    umbel_store::migration_copy::copy_before_migration(path, from, |partial| {
-        rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .and_then(|conn| {
-            conn.execute("VACUUM INTO ?1", [partial.to_string_lossy().as_ref()])
-                .map(drop)
-        })
-        .map_err(std::io::Error::other)
-    })
-    .map(drop)
-    .map_err(refused)
-}
-
-/// Clear every permission bit of `path` outside `mode` (Unix only).
-fn restrict(path: &Path, mode: u32) -> Result<(), WorkspaceError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let current = fs::metadata(path)
-            .map_err(|error| WorkspaceError::unwritable(path, error))?
-            .permissions()
-            .mode();
-        if current & 0o777 & !mode != 0 {
-            fs::set_permissions(path, fs::Permissions::from_mode(current & 0o777 & mode))
-                .map_err(|error| WorkspaceError::unwritable(path, error))?;
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (path, mode);
-    Ok(())
 }
 
 #[cfg(test)]

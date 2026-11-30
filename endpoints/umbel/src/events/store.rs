@@ -6,17 +6,17 @@
 //! the person the actor acts for is part of the key too (`<kind>:<id>`, a NUL byte, the person,
 //! `:<consumer>`): every person using one OAuth client is that client acting for them, and each
 //! keeps a cursor of their own. No lock: the last writer wins, and a reader sees the old file or
-//! the new one, never a mix.
+//! the new one, never a mix. The files are the embedded backend's [`FileCursors`], their one
+//! implementation (phase 6 specification, section 3.1; #3284); the keys are derived here.
 
 use super::cursor::Cursor;
 use super::error::EventsError;
 use crate::versions::CURSOR_FILE_VERSION;
 use crate::workspace::{Layout, SpaceId};
 use afd::Actor;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write};
+use umbel_store::state::{CursorActor, CursorRecord, CursorStore, StateError, StoredCursor};
+use umbel_store_embedded::state::FileCursors;
 
 /// A cursor consumer name: `^[a-z0-9][a-z0-9._-]{0,63}$`.
 pub(crate) fn valid_consumer(consumer: &str) -> bool {
@@ -56,20 +56,34 @@ fn key_of(kind: &str, id: &str, consumer: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[derive(Serialize, Deserialize)]
-struct FileActor {
-    kind: String,
-    id: String,
+/// The workspace's cursor store, `state/spaces/`.
+fn store(layout: &Layout) -> FileCursors {
+    FileCursors::new(&layout.space_states_dir())
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CursorFile {
-    version: u32,
-    actor: FileActor,
-    consumer: String,
-    cursor: String,
-    updated_at: String,
+/// A cursor store's failure as the event log reports it, naming the file of `keys` the store's
+/// message names (`<key>.json: <problem>`), or else the cursors directory of `space`.
+fn events_error(layout: &Layout, space: &SpaceId, keys: &[&str], error: StateError) -> EventsError {
+    let located = |message: String| {
+        keys.iter()
+            .find_map(|key| {
+                message
+                    .strip_prefix(&format!("{key}.json: "))
+                    .map(|problem| (layout.cursor_file(space, key), problem.to_owned()))
+            })
+            .unwrap_or_else(|| (layout.cursors_dir(space), message))
+    };
+    match error {
+        StateError::Corrupt { message, .. } => {
+            let (path, problem) = located(message);
+            EventsError::damaged(&path, problem)
+        }
+        StateError::Failed { message, .. } | StateError::Unavailable { message, .. } => {
+            let (path, problem) = located(message);
+            EventsError::io(&path, problem)
+        }
+        other => EventsError::io(&layout.cursors_dir(space), other),
+    }
 }
 
 /// The cursor `actor` (whose id is `id`) acknowledged for `consumer` in `space`, if any.
@@ -81,7 +95,7 @@ pub(crate) fn read(
     id: &str,
     consumer: &str,
 ) -> Result<Option<Cursor>, EventsError> {
-    read_key(layout, space, &cursor_key(actor, id, consumer))
+    read_keys(layout, space, &cursor_key(actor, id, consumer), &[])
 }
 
 /// The cursor `actor` acknowledged for `consumer` in `space`, consulting the legacy principals
@@ -96,38 +110,48 @@ pub(crate) fn read_as(
     consumer: &str,
     legacy: &[String],
 ) -> Result<Option<Cursor>, EventsError> {
-    if let Some(cursor) = read_key(layout, space, &key_for(actor, id, person, consumer))? {
-        return Ok(Some(cursor));
-    }
-    for principal in legacy {
-        let Some((kind, legacy_id)) = principal.split_once(':') else {
-            continue;
-        };
-        if let Some(cursor) = read_key(layout, space, &key_of(kind, legacy_id, consumer))? {
-            return Ok(Some(cursor));
-        }
-    }
-    Ok(None)
+    let legacy: Vec<String> = legacy
+        .iter()
+        .filter_map(|principal| principal.split_once(':'))
+        .map(|(kind, legacy_id)| key_of(kind, legacy_id, consumer))
+        .collect();
+    read_keys(
+        layout,
+        space,
+        &key_for(actor, id, person, consumer),
+        &legacy,
+    )
 }
 
-fn read_key(layout: &Layout, space: &SpaceId, key: &str) -> Result<Option<Cursor>, EventsError> {
-    let path = layout.cursor_file(space, key);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(EventsError::io(&path, error)),
+/// The first cursor stored under `key` or, when it has none, under `legacy` in order, checked
+/// against this host's cursor file version and against `space`.
+fn read_keys(
+    layout: &Layout,
+    space: &SpaceId,
+    key: &str,
+    legacy: &[String],
+) -> Result<Option<Cursor>, EventsError> {
+    let found =
+        umbel_store::blocking::in_blocking(|| store(layout).read(space.as_str(), key, legacy))
+            .map_err(|error| {
+                let keys: Vec<&str> = std::iter::once(key)
+                    .chain(legacy.iter().map(String::as_str))
+                    .collect();
+                events_error(layout, space, &keys, error)
+            })?;
+    let Some(StoredCursor { key, record }) = found else {
+        return Ok(None);
     };
-    let file: CursorFile = serde_json::from_str(&text)
-        .map_err(|error| EventsError::damaged(&path, format!("not a cursor file: {error}")))?;
-    if file.version != CURSOR_FILE_VERSION {
+    let path = layout.cursor_file(space, &key);
+    if record.version != CURSOR_FILE_VERSION {
         return Err(EventsError::Damaged(format!(
             "{} is cursor file version {}; this umbel reads version {CURSOR_FILE_VERSION}. Upgrade umbel to read it.",
             path.display(),
-            file.version
+            record.version
         )));
     }
     let cursor =
-        Cursor::parse(&file.cursor).map_err(|message| EventsError::damaged(&path, message))?;
+        Cursor::parse(&record.cursor).map_err(|message| EventsError::damaged(&path, message))?;
     if cursor.space() != space {
         return Err(EventsError::damaged(
             &path,
@@ -147,12 +171,10 @@ pub(crate) fn write(
     updated_at: &str,
 ) -> Result<(), EventsError> {
     let space = cursor.space();
-    let dir = layout.cursors_dir(space);
     let key = key_for(actor, id, person, consumer);
-    let target = layout.cursor_file(space, &key);
-    let file = CursorFile {
+    let record = CursorRecord {
         version: CURSOR_FILE_VERSION,
-        actor: FileActor {
+        actor: CursorActor {
             kind: kind_name(actor),
             id: id.to_owned(),
         },
@@ -160,35 +182,15 @@ pub(crate) fn write(
         cursor: cursor.to_string(),
         updated_at: updated_at.to_owned(),
     };
-    let mut text = serde_json::to_string_pretty(&file).unwrap_or_default();
-    text.push('\n');
-    fs::create_dir_all(&dir).map_err(|error| EventsError::io(&dir, error))?;
-    let temporary = dir.join(format!(
-        ".{key}.{}.{}.tmp",
-        std::process::id(),
-        crate::host::new_trace_id()
-    ));
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .and_then(|mut handle| {
-            handle
-                .write_all(text.as_bytes())
-                .and_then(|()| handle.sync_all())
-        })
-        .and_then(|()| fs::rename(&temporary, &target));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
-        return Err(EventsError::io(&target, error));
-    }
-    Ok(())
+    umbel_store::blocking::in_blocking(|| store(layout).write(space.as_str(), &key, &record))
+        .map_err(|error| events_error(layout, space, &[&key], error))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use afd::ActorKind;
+    use std::fs;
 
     #[test]
     fn consumers_follow_the_documented_shape() {
@@ -276,6 +278,41 @@ mod tests {
         let path = layout.cursor_file(&main, &cursor_key(&actor, "local", "default"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "{}").unwrap();
-        assert!(read(&layout, &main, &actor, "local", "default").is_err());
+        let Err(EventsError::Damaged(message)) = read(&layout, &main, &actor, "local", "default")
+        else {
+            panic!("a damaged cursor file is an error");
+        };
+        assert!(
+            message.starts_with(&format!(
+                "{} is damaged: not a cursor file: ",
+                path.display()
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_cursor_is_written_and_read_inside_a_local_set_on_a_multi_thread_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path());
+        let main = SpaceId::parse("main").unwrap();
+        let actor = Actor::new(ActorKind::Agent).with_id("local");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        let stored = local.block_on(&runtime, async {
+            write(
+                &layout,
+                (&actor, "local", None),
+                "default",
+                &Cursor::new(main.clone(), 2),
+                "t",
+            )
+            .unwrap();
+            read(&layout, &main, &actor, "local", "default").unwrap()
+        });
+        assert_eq!(stored.unwrap().seq(), 2);
     }
 }

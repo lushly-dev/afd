@@ -159,6 +159,11 @@ jobs:
         run: cargo clippy --locked -p umbel --lib --no-default-features --features mounted -- -D warnings
       - name: Clippy (library only, component loader)
         run: cargo clippy --locked -p umbel --lib --no-default-features --features component -- -D warnings
+      # Every host build keeps its state through the embedded backend's state stores (phase 6
+      # step 2): the file stores alone without features, the SQLite ones with `auth`, and no
+      # space store without `store-embedded`.
+      - name: Clippy (library only, auth without the embedded store)
+        run: cargo clippy --locked -p umbel --lib --no-default-features --features auth -- -D warnings
       - name: Clippy (mounted SDK and hello-mcp)
         run: cargo clippy --locked -p umbel-sdk -p umbel-plugin-hello --features umbel-sdk/mounted,umbel-plugin-hello/mounted --all-targets -- -D warnings
       # The components are built for WASI 0.2, so they are linted for that target too (the host

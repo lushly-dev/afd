@@ -1,4 +1,4 @@
-//! Durable move state (freeze and retire marks, phase 6 section 6.3) and private file helpers.
+//! Durable move state (freeze and retire marks, phase 6 section 6.3).
 //!
 //! A space records freeze and retire marks in both its SQLite `meta` tables (`store.sqlite3` and,
 //! when provisioned, `memory.sqlite3`) and sibling files (`frozen.json` and `moved.json`) under
@@ -8,7 +8,7 @@
 //! - `frozen.json` and `moved.json` let `TantivyIndex`, an unprovisioned `SqliteMemoryStore`, and
 //!   `Backend::open_space` observe freeze and retirement immediately without opening SQLite.
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use umbel_store::{FreezeMark, RetiredMark, StoreError};
 
 use crate::error::Fail;
+use crate::files::{ensure_dir_private, restrict_mode};
 
 /// Durable retired marker left in `space_dir` after a move (section 6.3).
 pub(crate) const MOVED_FILE: &str = "moved.json";
@@ -57,43 +58,6 @@ pub(crate) fn random_hex_128() -> Result<String, StoreError> {
     let mut bits = [0_u8; 16];
     fill_random(&mut bits)?;
     Ok(bits.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Create `dir` recursively with mode `0700` on Unix, narrowing permissions if wider.
-pub(crate) fn ensure_dir_private(dir: &Path) -> std::io::Result<()> {
-    if !dir.is_dir() {
-        let mut builder = DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(dir)?;
-    }
-    restrict_mode(dir, 0o700)
-}
-
-/// Create `path` (if missing, without truncating) with mode `0600` on Unix, narrowing if wider.
-pub(crate) fn ensure_file_private(path: &Path) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?;
-    restrict_mode(path, 0o600)
-}
-
-/// Clear every permission bit outside `mode` on Unix.
-pub(crate) fn restrict_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let current = fs::metadata(path)?.permissions().mode();
-        if current & 0o777 & !mode != 0 {
-            fs::set_permissions(path, fs::Permissions::from_mode(current & 0o777 & mode))?;
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (path, mode);
-    Ok(())
 }
 
 /// fsync `dir` on Unix so renames and unlinks in it are durable.
