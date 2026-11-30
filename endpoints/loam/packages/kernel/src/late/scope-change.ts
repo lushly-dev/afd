@@ -16,7 +16,7 @@ import type { DocumentCheck } from '../documents/document-types.js';
 import { kernelFailure } from '../errors.js';
 import { gatedByLineZero, lineZero } from '../identity/auth-gate.js';
 import type { SessionSettle } from '../identity/session-settle.js';
-import { RECORDED_ANSWER } from '../journal-order.js';
+import { RECORDED_ANSWER, type StoreOrderV1 } from '../journal-order.js';
 import type { OverlayStore } from '../overlays/store.js';
 import { shellModalOpen } from '../overlays/store.js';
 import {
@@ -81,6 +81,8 @@ export interface LateScopeDeps {
 	clock?: { now(): number } | undefined;
 	/** The symbol the server kernel marks its own calls under, which line 0 lets through (9.5). */
 	own?: symbol;
+	/** What project reads tell the journal's order (#2117, #2782). */
+	recordOrder?(traceId: string, resource: string): StoreOrderV1;
 	/**
 	 * What only a replay sets (10): its recorded actor by trace ID, undefined when the journal has no such
 	 * entry, and `replaying`.
@@ -106,6 +108,13 @@ export interface LateScopeDeps {
  */
 const AT_CALL_SCOPE =
 	/^(document-|editor-|new-list$|app-get$|app-selection-|status-item-set$|setting-|notification-)/;
+
+/**
+ * Shell commands that read one project named in `input.project` (#2782): line 4 decides them at that project's
+ * scope rather than the workspace's, so a `workspace: false` agent member can read its own project's record
+ * whether called at that project's scope or over MCP with the default workspace scope.
+ */
+const NAMED_PROJECT_READ = /^(project-get|project-summary-get)$/;
 
 /**
  * A chained call's document chain (documents specification, Status, deviation 18), for the confirmations gate (phase 4's
@@ -263,11 +272,12 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 	}
 
 	/**
-	 * Line 4 for an `agt_` actor (3.3, 8.3; the review's B1): an app's command and a shell command acting at the call's
-	 * scope at that scope; every other shell command at the workspace's. Undefined when it is no agent member or the
+	 * Line 4 for an `agt_` actor (3.3, 8.3; the review's B1; #2782): an app's command, `scope-get`, and a shell command
+	 * acting at the call's scope are decided at that scope; `project-get` and `project-summary-get` at the project
+	 * `input.project` names; every other shell command at the workspace's. Undefined when it is no agent member or the
 	 * command is the kernel's own, or when its person is no member and line 0 refuses the command itself.
 	 */
-	const lineFour = (call: CommandContext & KernelFieldContext, name: string) => {
+	const lineFour = (call: CommandContext & KernelFieldContext, name: string, input: unknown) => {
 		const actor = call.actor as AccessActorV1;
 		if (!actor?.id?.startsWith(AGENT_MEMBER_PREFIX) || INTERNAL_COMMANDS.includes(name))
 			return undefined;
@@ -277,8 +287,21 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			return gatedByLineZero(name) ? undefined : projectNotFound();
 		}
 		const requested = call.scope as ScopeV1;
+		if (NAMED_PROJECT_READ.test(name)) {
+			// Register `project-get`'s read before checking `scope.project` so a refusal caused by a concurrent
+			// `project-update` waits for that write's journal entry (RAW, #2117). `project-summary-get` skips
+			// `record:project` registration by design (`scope/project-summary.ts`).
+			if (name === 'project-get' && call.traceId !== undefined) {
+				deps.recordOrder?.(call.traceId, 'record:project')?.read();
+			}
+			const ref = (input as { project?: unknown } | null)?.project;
+			const project = typeof ref === 'string' ? scope.project(ref) : undefined;
+			return project && scope.allows(actor, { workspace: requested.workspace, project: project.id })
+				? undefined
+				: projectNotFound();
+		}
 		const at =
-			deps.apps().owners.has(name) || AT_CALL_SCOPE.test(name)
+			deps.apps().owners.has(name) || AT_CALL_SCOPE.test(name) || name === 'scope-get'
 				? requested
 				: { workspace: requested.workspace };
 		return scope.allows(actor, at) ? undefined : projectNotFound();
@@ -378,7 +401,7 @@ export function createLateScope(deps: LateScopeDeps): LateScope {
 			// is decided at the workspace's, so naming a project it may enter never lends it a workspace-level command (the
 			// review's B1). Decided on the stamped actor, after afd-auth's middleware (step 5's B1); an actor acting for no
 			// member is left to line 0, whose refusal says so.
-			const agentRefusal = lineFour(call, name);
+			const agentRefusal = lineFour(call, name, input);
 			if (agentRefusal) return agentRefusal;
 			const session = deps.session?.();
 			if (session) {

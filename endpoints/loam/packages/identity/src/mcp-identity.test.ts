@@ -744,6 +744,36 @@ describe('#2784: a person narrows their connected agent, and its next call reads
 		expect((await bea.call('dual-where', {}, CITADEL)).success).toBe(true);
 	});
 
+	it('#2782: a connected agent narrowed to `workspace: false` can read its own project with `project-get` over MCP', async () => {
+		const narrowed = await browser.kernel.call('account-agent-update', {
+			agent: beaAgent,
+			access: { workspace: false, projects: ['atlas'] },
+		});
+		expect(narrowed.success).toBe(true);
+		try {
+			// Default workspace scope (no `_meta`) and explicit Atlas scope both read Atlas.
+			const bare = await bea.call('project-get', { project: 'atlas' });
+			expect(bare.success, JSON.stringify(bare.error)).toBe(true);
+			expect(bare.data).toMatchObject({ id: 'prj_atlas', slug: 'atlas' });
+			const scoped = await bea.call('project-get', { project: 'prj_atlas' }, ATLAS);
+			expect(scoped.success, JSON.stringify(scoped.error)).toBe(true);
+			expect(scoped.data).toMatchObject({ id: 'prj_atlas', slug: 'atlas' });
+			// Other projects and workspace-level commands stay refused.
+			expect((await bea.call('project-get', { project: 'citadel' })).error?.code).toBe(
+				'PROJECT_NOT_FOUND'
+			);
+			expect((await bea.call('project-list', {})).error?.code).toBe('PROJECT_NOT_FOUND');
+			expect(
+				(await bea.call('project-update', { project: 'atlas', name: 'Renamed' }, ATLAS)).error?.code
+			).toBe('PROJECT_NOT_FOUND');
+		} finally {
+			await browser.kernel.call('account-agent-update', {
+				agent: beaAgent,
+				access: { workspace: true, projects: 'sponsor' },
+			});
+		}
+	});
+
 	it("#2784: the agent cannot reach the command, and the endpoint refuses another person's change and a malformed one", async () => {
 		const answer = await bea.call('account-agent-update', {
 			agent: beaAgent,
