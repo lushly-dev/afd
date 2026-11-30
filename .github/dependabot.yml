@@ -22,6 +22,11 @@ updates:
       - dependency-name: '@types/chai'
         update-types:
           - version-update:semver-major
+      # jest-dom is another of those helpers, so its majors move by hand with Storybook's.
+      # Storybook 10.6 bundles 6.9.1; the 7.0.1 pin predates this hold.
+      - dependency-name: '@testing-library/jest-dom'
+        update-types:
+          - version-update:semver-major
       # packages/auth's `@convex-dev/auth-v0` alias holds the 0.0.x line the adapter still
       # supports until the next AFD major drops it (#3006). `@convex-dev/auth` itself moves.
       - dependency-name: '@convex-dev/auth-v0'
@@ -71,6 +76,8 @@ updates:
       interval: weekly
     labels:
       - dependencies
+    commit-message:
+      prefix: chore(deps)
     groups:
       # hmac and sha2 share the digest traits: either one bumped alone fails to compile.
       rustcrypto:
@@ -105,6 +112,8 @@ updates:
       interval: weekly
     labels:
       - dependencies
+    commit-message:
+      prefix: chore(deps)
     ignore:
       # Umbel stays on wasmtime's 48 long-term line (D39 in endpoints/umbel/docs/decisions.md);
       # patches within it still arrive. The next move, to the 60 line, is made by hand, with all
@@ -139,6 +148,8 @@ updates:
       interval: weekly
     labels:
       - dependencies
+    commit-message:
+      prefix: chore(deps)
     ignore:
       - dependency-name: 'tauri*'
       - dependency-name: reqwest
@@ -156,6 +167,8 @@ updates:
       interval: weekly
     labels:
       - dependencies
+    commit-message:
+      prefix: chore(deps)
     groups:
       cargo-minor-patch:
         update-types:
@@ -168,6 +181,8 @@ updates:
       interval: weekly
     labels:
       - dependencies
+    commit-message:
+      prefix: chore(deps)
     groups:
       cargo-minor-patch:
         update-types:
