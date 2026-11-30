@@ -1,5 +1,5 @@
 //! The measurement of the specification's section 4.4: the store's limits at
-//! 500 000 messages, with the census's shape.
+//! 500 000 messages, with rounded synthetic defaults (or a local census file).
 //!
 //! The messages are made up; nothing here reads real mail. The full run is
 //! ignored by default, because it takes minutes and gigabytes:
@@ -109,22 +109,21 @@ struct Shape {
 }
 
 impl Shape {
-    /// The shape phase 0's iCloud census measured, used when no census file
-    /// is given.
+    /// Rounded synthetic defaults used when no census file is given.
     fn default() -> Self {
         Self {
-            templated: 0.82,
-            in_threads: 0.67,
-            senders: 2906,
+            templated: 0.80,
+            in_threads: 0.65,
+            senders: 3_000,
             vocabulary: 50_000,
             sizes: vec![
-                (4096, 2496),
-                (16_384, 241_404),
-                (65_536, 38_777),
-                (262_144, 12_750),
-                (1_048_576, 728),
-                (10_485_760, 488),
-                (26_214_400, 54),
+                (4_096, 100),
+                (16_384, 8_100),
+                (65_536, 1_300),
+                (262_144, 450),
+                (1_048_576, 30),
+                (10_485_760, 15),
+                (26_214_400, 5),
             ],
         }
     }
@@ -166,7 +165,7 @@ impl Shape {
         shape
     }
 
-    /// A whole message's size, drawn from the census's distribution.
+    /// A whole message's size, drawn from the shape's distribution.
     fn size(&self, rng: &mut Rng) -> u64 {
         let total: u64 = self.sizes.iter().map(|(_, count)| count).sum();
         let mut pick = rng.below(total);

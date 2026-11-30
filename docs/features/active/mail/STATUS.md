@@ -1,6 +1,6 @@
 # Mail: status
 
-Epic: [#1547](https://github.com/lushly-dev/afd/issues/1547). File new work for this area as its sub-issue.
+Epic: [#3473](https://github.com/lushly-dev/afd/issues/3473). File new work for this area as its sub-issue (completed iCloud milestone: [#1547](https://github.com/lushly-dev/afd/issues/1547)).
 
 Read this before the [proposal](mail.proposal.md). It records exactly what is done and what is
 not, so an agent never has to scan the code to learn what is current. It follows the shape of the
@@ -120,7 +120,7 @@ waits for Gmail has a line of its own.
 - D1, the scripted Gmail API's half. Not started. It waits for step B6 (the specification's section 15).
 
 - D2, the iCloud half: the run of the four change commands and their undos against the owner's iCloud account (`tests/live_changes.rs`), tested first on the scripted server, which puts back what it changed when a step fails; undo after a later change moved the mail away and back; and sync seeing a copy the engine made leave or change before the next pass. Merged as [#1646](https://github.com/lushly-dev/afd/pull/1646); the live run ran on the owner's iCloud account on 2026-11-30 UTC (19 messages, all 10 steps and sync checks passed, `endedAsStarted: true`; [the counts](../../../../endpoints/loam/plugins/mail/docs/live-icloud-d2.results.json), [#1982](https://github.com/lushly-dev/afd/issues/1982), merged as [#3411](https://github.com/lushly-dev/afd/pull/3411)).
-- D2, the iCloud half, its large run: `tests/live_large_changes.rs` on the owner's iCloud account, in its largest mailbox (an agent's proposed trash of 10 000 approved and undone, the undo cancelled at half and resumed, an agent's copy into junk, marks, an archive), with the engine fixes it found: presence by search or `FETCH`, an original confirmed by `FETCH` before its copy is removed, and mail that leaves unreported found by the mailbox's count. In progress as [#1725](https://github.com/lushly-dev/afd/pull/1725).
+- D2, the iCloud half, its large run: `tests/live_large_changes.rs` on the owner's iCloud account, in its largest mailbox (an agent's proposed trash of 10 000 approved and undone, the undo cancelled at half and resumed, an agent's copy into junk, marks, an archive), with the engine fixes it found: presence by search or `FETCH`, an original confirmed by `FETCH` before its copy is removed, and mail that leaves unreported found by the mailbox's count. Merged as [#1725](https://github.com/lushly-dev/afd/pull/1725).
 
 - D2, the Gmail half. Not started. It waits for step B6 (the owner deferred the Gmail steps on 2026-11-14).
 
@@ -132,25 +132,25 @@ waits for Gmail has a line of its own.
 
 - E1: Records (`mail-record-list`, `mail-record-propose`, `mail-record-withdraw`, migration 17). Merged as [#2125](https://github.com/lushly-dev/afd/pull/2125) ([#1976](https://github.com/lushly-dev/afd/issues/1976)).
 
-- E2: Proposed stories (`mail-story-propose`, `mail-story-dismiss`, migration 22; [#1994](https://github.com/lushly-dev/afd/issues/1994)). In progress as [#2345](https://github.com/lushly-dev/afd/pull/2345).
+- E2: Proposed stories (`mail-story-propose`, `mail-story-dismiss`, migration 22; [#1994](https://github.com/lushly-dev/afd/issues/1994)). Merged as [#2345](https://github.com/lushly-dev/afd/pull/2345).
 
 - E3: Reply sets (`mail-replyset-create`, `mail-replyset-update`, `mail-replyset-next`, `mail-replyset-show`, `mail-replyset-send`, migration 19). Merged as [#2199](https://github.com/lushly-dev/afd/pull/2199) ([#1977](https://github.com/lushly-dev/afd/issues/1977)).
 
 - F: The Loam plugin: the mount and the native app. In progress: its [specification](../../../../endpoints/loam/plugins/mail/docs/plugin.spec.md) was reviewed and merged as [#1652](https://github.com/lushly-dev/afd/pull/1652), and approved 2026-11-23 UTC when the owner answered Q1 to Q5 in [#1980](https://github.com/lushly-dev/afd/issues/1980) (Q1 (c) / M36, Q2 (a), Q3 (a), Q4 (a), Q5 confirmed; recorded in [#2269](https://github.com/lushly-dev/afd/pull/2269), unblocking F2b's recipient rule and F4). Its pull requests get their own lines when each starts (its section 18). The native app waits for Loam's phase 5 (D132).
 
-- F0: `test-doubles` Cargo feature, file-backed sign-ins, loopback endpoints, scripted servers in crate, `loam-mail test-world --seed mail-f-base`, banner/status/version, and `loam-plugins.yml` checks ([#1978](https://github.com/lushly-dev/afd/issues/1978)). In progress as [#2151](https://github.com/lushly-dev/afd/pull/2151).
+- F0: `test-doubles` Cargo feature, file-backed sign-ins, loopback endpoints, scripted servers in crate, `loam-mail test-world --seed mail-f-base`, banner/status/version, and `loam-plugins.yml` checks ([#1978](https://github.com/lushly-dev/afd/issues/1978)). Merged as [#2151](https://github.com/lushly-dev/afd/pull/2151).
 
-- F1: approver tokens (migration 18, `mail-token-create` `role`/`--out`/summary/`lmail_approver_`, `mail-token-list` `role`, `mail-status` `tokens`), `McpServer::with_approver`, non-approver `approvalToken` stripping, and AFD bootstrap commands (`afd-help`, `afd-docs`, `afd-schema`) ([#1979](https://github.com/lushly-dev/afd/issues/1979)). In progress as [#2151](https://github.com/lushly-dev/afd/pull/2151).
+- F1: approver tokens (migration 18, `mail-token-create` `role`/`--out`/summary/`lmail_approver_`, `mail-token-list` `role`, `mail-status` `tokens`), `McpServer::with_approver`, non-approver `approvalToken` stripping, and AFD bootstrap commands (`afd-help`, `afd-docs`, `afd-schema`) ([#1979](https://github.com/lushly-dev/afd/issues/1979)). Merged as [#2151](https://github.com/lushly-dev/afd/pull/2151).
 
 - F2a: release `mail-operation-approve` over MCP with proposal generation (migration 20), preview-only `mail-operation-show` (`MOST_BUDGET`, `preview.proposal`, `preview.digest`, `PREVIEW_CHANGED`, `PREVIEW_TOO_LARGE`), pre-hold and transactional approval checks, CLI digest auto-fill, amended M18/phase B exit test, and scenario 3 in `loam-plugins.yml` ([#1995](https://github.com/lushly-dev/afd/issues/1995)). Merged as [#2312](https://github.com/lushly-dev/afd/pull/2312).
 
 - F2b: release `mail-draft-send` and `mail-unsubscribe` over MCP with fixed draft recipient bases (migration 23), `mail-draft-show` `revision` check, pre-hold checks (`PREVIEW_CHANGED`, `PREVIEW_TOO_LARGE`, `typedRecipients`), Q2 (a) `new` recipients on approver-released sends, `mount/loam-app.toml` + `README.md`, Scenarios 1, 2 and 4 in `loam-plugins.yml`, and F-T3 to F-T8 ([#1999](https://github.com/lushly-dev/afd/issues/1999)). Merged as [#2399](https://github.com/lushly-dev/afd/pull/2399).
 
-- F3: release `mail-replyset-send` over MCP (`ApprovalPolicy::Required`, M18 amended), make `mail-replyset-next` a stateless pure read returning `dev.loam/unit` + 43-char HMAC-SHA256 claim, add `mail-replyset-submit` (`UNIT_NOT_OPEN`, journal claim redaction), migration 24 (`replyset_claim_key` + `instructions_version`), `mail-f-base` reply set 1 seed, Scenario 5 in `loam-plugins.yml`, `mount/loam-app.toml`, and F-T3/F-T4/F-T6/F-T7/F-T9/F-T10 ([#2000](https://github.com/lushly-dev/afd/issues/2000)). In progress on `lush/mail-f3-replyset-units`.
+- F3: release `mail-replyset-send` over MCP (`ApprovalPolicy::Required`, M18 amended), make `mail-replyset-next` a stateless pure read returning `dev.loam/unit` + 43-char HMAC-SHA256 claim, add `mail-replyset-submit` (`UNIT_NOT_OPEN`, journal claim redaction), migration 24 (`replyset_claim_key` + `instructions_version`), `mail-f-base` reply set 1 seed, Scenario 5 in `loam-plugins.yml`, `mount/loam-app.toml`, and F-T3/F-T4/F-T6/F-T7/F-T9/F-T10 ([#2000](https://github.com/lushly-dev/afd/issues/2000)). Merged as [#2412](https://github.com/lushly-dev/afd/pull/2412).
 
-- F4: Taint per account (migration 21 `account_policy`, `mail-policy-set` `account`/`reset`, `mail-policy-show` per-account, `SELECTION_SPANS_ACCOUNTS`, F-T11; [#1996](https://github.com/lushly-dev/afd/issues/1996)). In progress as [#2345](https://github.com/lushly-dev/afd/pull/2345).
+- F4: Taint per account (migration 21 `account_policy`, `mail-policy-set` `account`/`reset`, `mail-policy-show` per-account, `SELECTION_SPANS_ACCOUNTS`, F-T11; [#1996](https://github.com/lushly-dev/afd/issues/1996)). Merged as [#2345](https://github.com/lushly-dev/afd/pull/2345).
 
-- F5: Loam mount package (`endpoints/loam/plugins/mail/mount/loam-app.toml`, manual mounting docs, `loam-desktop.yml` mail/Rust trigger and scope; [#1997](https://github.com/lushly-dev/afd/issues/1997)). In progress as [#2345](https://github.com/lushly-dev/afd/pull/2345).
+- F5: Loam mount package (`endpoints/loam/plugins/mail/mount/loam-app.toml`, manual mounting docs, `loam-desktop.yml` mail/Rust trigger and scope; [#1997](https://github.com/lushly-dev/afd/issues/1997)). Merged as [#2345](https://github.com/lushly-dev/afd/pull/2345).
 
 - F6: `mailapp`'s send slice (`endpoints/loam/plugins/mail/app/`, the plugin's specification 13.1): open a thread by id, a reply to its newest message as a draft (`mail-draft-create`, `-update`, `-show`) and `mail-draft-send { draft, revision }` through Loam's confirmation for a person's gesture, its `loam-plugins.yml` job ([#2004](https://github.com/lushly-dev/afd/issues/2004)). Merged as [#2430](https://github.com/lushly-dev/afd/pull/2430).
 
@@ -224,6 +224,7 @@ the top of its phase's list, and a phase that starts adds its heading above the 
 
 ### Verified: work outside the plan's steps
 
+- 2026-11-30 UTC for the limits-test synthetic default shape ([#2870](https://github.com/lushly-dev/afd/issues/2870)) and the epic split ([#1547](https://github.com/lushly-dev/afd/issues/1547) → [#3473](https://github.com/lushly-dev/afd/issues/3473)), on `t3/mail-follow-up-epic` from `main` at `4218c6dfc` with Linux Rust 1.100.1 and Node 26: `check` (ci.yml), all 10 `loam-plugins.yml` local gates (mail engine `fmt`/`clippy`/`test` with and without `test-doubles`, plus `mailapp` build/typecheck/lint:tokens/test/pack), `loam-desktop.yml` `cargo fmt --check`, `node scripts/check-doc-lines.mjs` and `node scripts/issue-labels.mjs check 3473` passed (`loam-desktop.yml` `src-tauri` `clippy`/`test`/`build` not run locally: host lacks `libdbus-1-dev` / `dbus-1.pc`; covered by CI); a 50 000-message release run on `c602d990a` (no mail changes between `c602d990a` and `4218c6dfc`) held comparable byte density (23.1 kB/msg held, 12.5 kB/msg text) and met every limit (`derived_ratio` 0.31, `directory_ratio` 0.92, `list_p95` 0.45 ms, `list_snoozed_p95` 0.27 ms, `open_p95` 3.63 ms, `search_p95` 2.70 ms, max selection 218.22 ms) except `import_per_second` (305.24/s under host load 46.34→20.07; could not be separated from load without a back-to-back or idle-host baseline; 500 000-message idle run not rerun).
 - 2026-11-27 UTC for the store lock's fork race ([#2855](https://github.com/lushly-dev/afd/issues/2855)), on Rust 1.100.0 in a container from the Loam OS session image (linux/amd64, 16 processors): before the fix, the two new `home::tests` failed with `InUse`, and 18 of 960 and then 14 of 1920 runs of the `cli` test binary (48 at once beside 16 busy loops) failed at `tests/cli.rs:221` with `STORE_IN_USE`; after it, both tests passed and 0 of 1920 runs failed. The original failure was on linux/arm64 and was not rerun there.
 - 2026-11-16 UTC for Windows portability in [#1318](https://github.com/lushly-dev/afd/pull/1318), on Rust 1.98.0: native fmt and clippy passed, 302 tests passed and five existing measurement/live-account tests stayed ignored.
 
@@ -370,6 +371,7 @@ A session adds its row at the end of its area's table. The last table holds ever
 | Date | Session | What changed |
 | --- | --- | --- |
 | 2026-11-27 | The store lock race session ([#2855](https://github.com/lushly-dev/afd/issues/2855)) | `HomeLock` unlocks before its file closes. A child process forked on another thread shares the lock's open file description until it execs, so closing alone left the store locked and the next engine in the process got `STORE_IN_USE`. The CLI test's second call now prints its error |
+| 2026-11-30 UTC | Epic split and limits-test synthetic shape ([#1547](https://github.com/lushly-dev/afd/issues/1547), [#2870](https://github.com/lushly-dev/afd/issues/2870), [#3473](https://github.com/lushly-dev/afd/issues/3473)) | Opened follow-up epic [#3473](https://github.com/lushly-dev/afd/issues/3473) for Gmail sync (#1985, #1998, #2002), step F7 (#3459) and phase G (#2006), closed duplicate #1987, kept `docs/features/active/mail/` active while closing completed iCloud milestone [#1547](https://github.com/lushly-dev/afd/issues/1547), updated seven merged step lines (`D2` large, `E2`, `F0`, `F1`, `F3`–`F5`), and replaced `Shape::default()` in `engine/tests/limits.rs` with rounded synthetic weights while keeping `store-500000-icloud.results.json` as-is by owner decision |
 
 ### Sessions: to 2026-11-18, every area
 
