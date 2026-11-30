@@ -880,6 +880,121 @@ describe("P6-E5: a call's event stream that ends without its response fails the 
 		});
 		await port.close();
 	});
+
+	it.each(['modern', 'legacy'] as const)(
+		'T43 (#713): through the real StreamableHttpTransport (%s era), listTools enforces the 5-page cap and never runs outputSchema on callTool',
+		async (era) => {
+			const cursorsSeen: Array<string | undefined> = [];
+			const json = (status: number, value: unknown) =>
+				new Response(JSON.stringify(value), {
+					status,
+					headers: { 'content-type': 'application/json' },
+				});
+			vi.stubGlobal('fetch', async (_input: unknown, init?: RequestInit) => {
+				const message = JSON.parse(String(init?.body ?? '{}')) as {
+					id?: number;
+					method?: string;
+					params?: { cursor?: string; name?: string };
+				};
+				if (message.method === 'server/discover') {
+					return era === 'modern'
+						? json(200, {
+								jsonrpc: '2.0',
+								id: message.id,
+								result: {
+									resultType: 'complete',
+									ttlMs: 0,
+									cacheScope: 'private',
+									supportedVersions: ['2026-07-28'],
+									capabilities: { tools: {} },
+									serverInfo: { name: 'hostile-plain', version: '1' },
+								},
+							})
+						: json(400, {
+								jsonrpc: '2.0',
+								id: message.id,
+								error: { code: -32601, message: 'Method not found' },
+							});
+				}
+				if (message.method === 'initialize') {
+					return json(200, {
+						jsonrpc: '2.0',
+						id: message.id,
+						result: {
+							protocolVersion: '2025-11-25',
+							capabilities: { tools: {} },
+							serverInfo: { name: 'hostile-plain', version: '1' },
+						},
+					});
+				}
+				if (message.method === 'tools/list') {
+					const cursor = message.params?.cursor;
+					cursorsSeen.push(cursor);
+					const page = cursor ? Number(cursor.replace('p', '')) : 1;
+					return json(200, {
+						jsonrpc: '2.0',
+						id: message.id,
+						result: {
+							...(era === 'modern'
+								? { resultType: 'complete', ttlMs: 0, cacheScope: 'private' }
+								: {}),
+							tools: [
+								{
+									name: `tool-${page}`,
+									description: `Page ${page} tool`,
+									inputSchema: { type: 'object', properties: {} },
+									outputSchema: {
+										type: 'object',
+										properties: { count: { type: 'number' } },
+										required: ['count'],
+									},
+								},
+							],
+							...(page < 7 ? { nextCursor: `p${page + 1}` } : {}),
+						},
+					});
+				}
+				if (message.method === 'tools/call') {
+					const payload = { count: 'not-a-number' };
+					return json(200, {
+						jsonrpc: '2.0',
+						id: message.id,
+						result: {
+							...(era === 'modern' ? { resultType: 'complete' } : {}),
+							content: [{ type: 'text', text: JSON.stringify(payload) }],
+							structuredContent: payload,
+						},
+					});
+				}
+				return new Response(null, { status: 202 });
+			});
+
+			const port = createMountTransport('https://shell.test/mounts/hostile/mcp');
+			await port.connect();
+			try {
+				const listed = await port.listTools();
+				// Stopped at PLAIN_MCP_TRANSPORT_LIMITS.pages (5) instead of SDK auto-aggregating all 7 pages.
+				expect(cursorsSeen).toEqual([undefined, 'p2', 'p3', 'p4', 'p5']);
+				expect(listed.map((t) => t.name)).toEqual([
+					'tool-1',
+					'tool-2',
+					'tool-3',
+					'tool-4',
+					'tool-5',
+				]);
+				expect(listed.truncated).toBe(true);
+				for (const tool of listed) {
+					expect('outputSchema' in (tool as unknown as Record<string, unknown>)).toBe(false);
+				}
+
+				// Deterministic proof SDK never validates outputSchema: mismatched structuredContent succeeds.
+				const result = await port.callTool('tool-1', {});
+				expect(result).toMatchObject({ structuredContent: { count: 'not-a-number' } });
+			} finally {
+				await port.close();
+			}
+		}
+	);
 });
 
 describe('P5-B3: MountTransportV3 on the http lane (phase 5 specification, 9.3)', () => {

@@ -336,6 +336,7 @@ const CLIENT = {
 	clientName: 'loam',
 	clientVersion: '1',
 	mode: 'auto',
+	rawToolsList: true,
 	fetch: boundedFetch,
 } as const;
 

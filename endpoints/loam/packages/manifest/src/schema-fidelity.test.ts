@@ -1341,4 +1341,89 @@ describe('closed differences (#871)', () => {
 		expect(caught.success).toBe(true);
 		if (caught.success) expect(Object.hasOwn(caught.data as object, '__proto__')).toBe(false);
 	});
+
+	it('refuses catastrophic backtracking patterns in both unfaithful() and fromJsonSchema() (#713)', () => {
+		const nested = property({ type: 'string', pattern: '^(a+)+$' });
+		const propPattern = {
+			type: 'object',
+			additionalProperties: false,
+			patternProperties: { '^(a|aa)+$': { type: 'string' } },
+		};
+		const besideEnum = property({ enum: ['a'], pattern: '^(a+)+$' });
+		const lookahead = property({ type: 'string', pattern: '^(?=.*a)[a-z]+$' });
+		const backreference = property({ type: 'string', pattern: '^([a-z]+)\\1$' });
+		const overlong = property({ type: 'string', pattern: `^${'a'.repeat(600)}$` });
+		const overlongProp = {
+			type: 'object',
+			additionalProperties: false,
+			patternProperties: { [`^${'a'.repeat(600)}$`]: { type: 'string' } },
+		};
+
+		for (const schema of [
+			nested,
+			propPattern,
+			besideEnum,
+			lookahead,
+			backreference,
+			overlong,
+			overlongProp,
+		]) {
+			expect(unfaithful(schema)).toBeDefined();
+			expect(inputSchemaProblem(schema)).toBeDefined();
+			expect(() => fromJsonSchema(schema)).toThrow(/backtracking/);
+		}
+		expect(unfaithful(nested)?.[0]).toContain('catastrophic backtracking');
+		expect(unfaithful(propPattern)?.[0]).toContain('`patternProperties`');
+		expect(unfaithful(overlong)?.[0]).toContain('catastrophic backtracking');
+
+		// A legitimate user property named `pattern` or `patternProperties` must still pass.
+		const userNamedPattern = {
+			type: 'object',
+			properties: {
+				pattern: { type: 'string' },
+				patternProperties: { type: 'object' },
+			},
+		};
+		expect(inputSchemaProblem(userNamedPattern)).toBeUndefined();
+		expect(
+			fromJsonSchema(userNamedPattern).safeParse({ pattern: 'ok', patternProperties: {} }).success
+		).toBe(true);
+	});
+
+	it('applies length limit before native RegExp compilation in unfaithful() (#713)', () => {
+		const overlongInvalid = property({ type: 'string', pattern: `a\\-${'a'.repeat(600)}` });
+		expect(unfaithful(overlongInvalid)?.[0]).toContain('catastrophic backtracking');
+	});
+
+	it('refuses legacy array-valued items and non-string pattern in fromJsonSchema() (#713)', () => {
+		const legacyTuple = {
+			type: 'array',
+			items: [{ type: 'string', pattern: '^(a+)+$' }],
+		};
+		const nonStringPattern = {
+			type: 'string',
+			pattern: ['^(a+)+$'],
+		};
+		expect(() => fromJsonSchema(legacyTuple)).toThrow(/Array-valued items/);
+		expect(() => fromJsonSchema(nonStringPattern)).toThrow(/must be a string/);
+	});
+
+	it('refuses catastrophic pattern via $ref siblings and multi-segment $defs pointers (#713)', () => {
+		const refSibling = {
+			$ref: '#/$defs/ok',
+			$defs: { ok: { type: 'string' } },
+			allOf: [{ type: 'string', pattern: '^(a+)+$' }],
+		};
+		const multiSegmentRef = {
+			$ref: '#/$defs/wrapper/properties/evil',
+			$defs: {
+				wrapper: {
+					type: 'object',
+					properties: { evil: { type: 'string', pattern: '^(a+)+$' } },
+				},
+			},
+		};
+		expect(() => fromJsonSchema(refSibling)).toThrow(/backtracking/);
+		expect(() => fromJsonSchema(multiSegmentRef)).toThrow(/backtracking/);
+	});
 });

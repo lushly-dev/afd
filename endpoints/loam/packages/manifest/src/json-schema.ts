@@ -11,6 +11,7 @@
  */
 
 import { type ZodType, z } from 'zod';
+import { assertLinearSafePattern } from './safe-pattern.js';
 
 type Node = Record<string, unknown>;
 type JsonSchemaInput = Parameters<typeof z.fromJSONSchema>[0];
@@ -65,6 +66,87 @@ function resolveRef(root: Node, ref: string): unknown {
 	throw new Error(`Unresolved $ref: ${ref}`);
 }
 
+const SINGLE_SUBSCHEMA_KEYS = [
+	'additionalProperties',
+	'propertyNames',
+	'items',
+	'additionalItems',
+	'contains',
+	'not',
+	'if',
+	'then',
+	'else',
+] as const;
+
+const SUBSCHEMA_MAP_KEYS = [
+	'properties',
+	'patternProperties',
+	'$defs',
+	'definitions',
+	'dependentSchemas',
+] as const;
+
+const SUBSCHEMA_ARRAY_KEYS = ['prefixItems', 'anyOf', 'oneOf', 'allOf'] as const;
+
+/**
+ * Walk every reachable JSON Schema position in `schema` and guard every `pattern` and
+ * `patternProperties` key before `needsCustom()` or `z.fromJSONSchema()` ever runs (#713).
+ * Covers `$ref` siblings (`allOf`/`anyOf`/`oneOf`), multi-segment `$defs` targets, legacy
+ * array-valued `items`, and malformed non-string `pattern` / non-object `patternProperties`,
+ * without misreading user property names such as `properties.pattern`.
+ */
+function assertSafePatterns(root: unknown): void {
+	const seen = new Set<object>();
+	const stack: unknown[] = [root];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (!isNode(current) || seen.has(current)) continue;
+		seen.add(current);
+		if (Object.hasOwn(current, 'pattern') && current.pattern !== undefined) {
+			if (typeof current.pattern !== 'string') {
+				throw new Error('JSON Schema pattern must be a string');
+			}
+			assertLinearSafePattern(current.pattern);
+		}
+		if (Object.hasOwn(current, 'patternProperties') && current.patternProperties !== undefined) {
+			if (!isNode(current.patternProperties)) {
+				throw new Error('JSON Schema patternProperties must be an object');
+			}
+			for (const key of Object.keys(current.patternProperties)) {
+				assertLinearSafePattern(key);
+			}
+		}
+		if (Array.isArray(current.items)) {
+			throw new Error(
+				'Array-valued items is not supported in JSON Schema 2020-12; use prefixItems'
+			);
+		}
+		for (const key of SINGLE_SUBSCHEMA_KEYS) {
+			if (Object.hasOwn(current, key)) {
+				stack.push(Object.getOwnPropertyDescriptor(current, key)?.value);
+			}
+		}
+		for (const key of SUBSCHEMA_MAP_KEYS) {
+			const map = Object.hasOwn(current, key)
+				? Object.getOwnPropertyDescriptor(current, key)?.value
+				: undefined;
+			if (isNode(map)) {
+				for (const propKey of Object.keys(map)) {
+					stack.push(Object.getOwnPropertyDescriptor(map, propKey)?.value);
+				}
+			}
+		}
+		for (const key of SUBSCHEMA_ARRAY_KEYS) {
+			const list = Object.hasOwn(current, key)
+				? Object.getOwnPropertyDescriptor(current, key)?.value
+				: undefined;
+			if (Array.isArray(list)) {
+				for (const item of list) stack.push(item);
+			}
+		}
+	}
+}
+
 /** Whether `node` or any reachable subschema triggers one of the three Zod/JSON Schema differences. */
 function needsCustom(node: unknown, root: Node, seen: Set<unknown>): boolean {
 	if (!isNode(node) || seen.has(node)) return false;
@@ -83,9 +165,9 @@ function needsCustom(node: unknown, root: Node, seen: Set<unknown>): boolean {
 	}
 	if (typeof node.$ref === 'string') {
 		try {
-			return needsCustom(resolveRef(root, node.$ref), root, seen);
+			if (needsCustom(resolveRef(root, node.$ref), root, seen)) return true;
 		} catch {
-			return false;
+			// Fall through to inspect sibling keywords (`allOf`, `properties`, etc.).
 		}
 	}
 	for (const key of ['additionalProperties', 'propertyNames', 'items', 'contains', 'not']) {
@@ -142,6 +224,7 @@ function hasUniqueItems(items: unknown[]): boolean {
  * the parsed output.
  */
 export function fromJsonSchema(schema: unknown): ZodType {
+	assertSafePatterns(schema);
 	if (!isNode(schema)) return z.fromJSONSchema(schema as JsonSchemaInput);
 	if (!needsCustom(schema, schema, new Set())) {
 		return z.fromJSONSchema(schema as JsonSchemaInput);
@@ -170,6 +253,15 @@ export function fromJsonSchema(schema: unknown): ZodType {
 		}
 		if (node.dependentSchemas !== undefined || node.dependentRequired !== undefined) {
 			throw new Error('dependentSchemas and dependentRequired are not supported');
+		}
+		// Guard every `pattern` and `patternProperties` key before compilation, even beside enum/const (#713).
+		if (typeof node.pattern === 'string') {
+			assertLinearSafePattern(node.pattern);
+		}
+		if (isNode(node.patternProperties)) {
+			for (const key of Object.keys(node.patternProperties)) {
+				assertLinearSafePattern(key);
+			}
 		}
 
 		if (typeof node.$ref === 'string') {

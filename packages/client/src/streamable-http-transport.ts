@@ -7,8 +7,9 @@
  * an official MCP SDK.
  *
  * `McpClient` speaks JSON-RPC to its transports, so `send()` maps the requests it makes
- * (`initialize`, `tools/list`, `tools/call`) onto the SDK client. `initialize` is answered
- * locally from what negotiation learned: there is no handshake on the modern protocol.
+ * (`initialize`, `tools/list`, `tools/call`, `tasks/*`, `resources/list`, `resources/read`,
+ * `skills/list`, `skills/get`) onto the SDK client. `initialize` is answered locally from what
+ * negotiation learned: there is no handshake on the modern protocol.
  */
 
 import type {
@@ -75,6 +76,140 @@ const PASS_THROUGH_SCHEMA = {
 	},
 } as const;
 
+/**
+ * Minimal page-envelope validator for `rawToolsList` `tools/list` responses (#713): validates
+ * `{ tools: unknown[], nextCursor?: string }` while keeping each tool's `outputSchema` inert.
+ */
+const RAW_TOOLS_LIST_SCHEMA = {
+	'~standard': {
+		version: 1,
+		vendor: 'afd',
+		validate: (value: unknown) => {
+			if (!isPlainRecord(value) || !Array.isArray(value.tools)) {
+				return { issues: [{ message: 'Invalid tools/list response: expected tools array' }] };
+			}
+			if (value.nextCursor !== undefined && typeof value.nextCursor !== 'string') {
+				return {
+					issues: [{ message: 'Invalid tools/list response: nextCursor must be a string' }],
+				};
+			}
+			return { value };
+		},
+	},
+} as const;
+
+const X_MCP_HEADER_KEY = 'x-mcp-header';
+const RFC9110_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PERMITTED_X_MCP_HEADER_TYPES = new Set(['string', 'integer', 'boolean']);
+const NON_REACHABLE_SUBSCHEMA_KEYWORDS = [
+	'items',
+	'prefixItems',
+	'contains',
+	'additionalProperties',
+	'unevaluatedProperties',
+	'unevaluatedItems',
+	'propertyNames',
+	'patternProperties',
+	'dependentSchemas',
+	'oneOf',
+	'anyOf',
+	'allOf',
+	'not',
+	'if',
+	'then',
+	'else',
+	'$defs',
+	'definitions',
+] as const;
+const OBJECT_VALUED_SUBSCHEMA_KEYWORDS = new Set<string>([
+	'patternProperties',
+	'dependentSchemas',
+	'$defs',
+	'definitions',
+]);
+const X_MCP_HEADER_MAX_NODES = 10_000;
+
+/**
+ * SEP-2243 (protocol revision 2026-07-28): check whether a tool's `inputSchema` has only valid
+ * `x-mcp-header` declarations (statically reachable via `properties`, valid RFC 9110 token,
+ * primitive `string`/`integer`/`boolean`, case-insensitively unique). Mirrors the SDK's
+ * `_excludeInvalidXMcpHeaderTools` check on single raw pages (#713).
+ */
+function hasValidXMcpHeaders(inputSchema: unknown): boolean {
+	if (!isPlainRecord(inputSchema)) return true;
+	const seenLower = new Set<string>();
+	const seenNodes = new Set<object>();
+	const stack: Array<{ node: unknown; depth: number; reachable: boolean }> = [
+		{ node: inputSchema, depth: 0, reachable: true },
+	];
+	while (stack.length > 0) {
+		const frame = stack.pop();
+		if (!frame || !isPlainRecord(frame.node)) continue;
+		if (seenNodes.has(frame.node)) continue;
+		seenNodes.add(frame.node);
+		if (seenNodes.size > X_MCP_HEADER_MAX_NODES) return false;
+		const schema = frame.node;
+		if (Object.hasOwn(schema, X_MCP_HEADER_KEY)) {
+			if (!frame.reachable || frame.depth === 0) return false;
+			const raw = schema[X_MCP_HEADER_KEY];
+			if (typeof raw !== 'string' || raw.length === 0 || !RFC9110_TOKEN.test(raw)) return false;
+			if (typeof schema.type !== 'string' || !PERMITTED_X_MCP_HEADER_TYPES.has(schema.type)) {
+				return false;
+			}
+			const lower = raw.toLowerCase();
+			if (seenLower.has(lower)) return false;
+			seenLower.add(lower);
+		}
+		const props = schema.properties;
+		if (isPlainRecord(props)) {
+			for (const child of Object.values(props)) {
+				stack.push({ node: child, depth: frame.depth + 1, reachable: frame.reachable });
+			}
+		}
+		for (const key of NON_REACHABLE_SUBSCHEMA_KEYWORDS) {
+			if (!Object.hasOwn(schema, key)) continue;
+			const sub = schema[key];
+			if (sub === undefined) continue;
+			const branches = Array.isArray(sub)
+				? sub
+				: isPlainRecord(sub) && OBJECT_VALUED_SUBSCHEMA_KEYWORDS.has(key)
+					? Object.values(sub)
+					: [sub];
+			for (const branch of branches) {
+				stack.push({ node: branch, depth: frame.depth + 1, reachable: false });
+			}
+		}
+	}
+	return true;
+}
+
+function excludeInvalidXMcpHeaderTools(page: { tools: unknown[]; [key: string]: unknown }): {
+	tools: unknown[];
+	[key: string]: unknown;
+} {
+	const filtered = page.tools.filter((tool) => {
+		if (!isPlainRecord(tool)) return true;
+		return hasValidXMcpHeaders(tool.inputSchema);
+	});
+	return filtered.length === page.tools.length ? page : { ...page, tools: filtered };
+}
+
+/**
+ * No-op JSON Schema validator passed to the MCP SDK when `rawToolsList` is enabled so untrusted
+ * server `outputSchema` definitions are never compiled or evaluated on the main thread (#713).
+ */
+const NOOP_JSON_SCHEMA_VALIDATOR: NonNullable<
+	NonNullable<ConstructorParameters<typeof Client>[1]>['jsonSchemaValidator']
+> = {
+	getValidator() {
+		return (input: unknown) => ({
+			valid: true as const,
+			data: input as never,
+			errorMessage: undefined,
+		});
+	},
+};
+
 export interface StreamableHttpTransportOptions {
 	headers?: Record<string, string>;
 	clientName: string;
@@ -85,6 +220,13 @@ export interface StreamableHttpTransportOptions {
 	onElicitation?: ElicitationHandler;
 	/** Declare the MCP Tasks extension (`io.modelcontextprotocol/tasks`) on modern requests. */
 	tasks?: boolean;
+	/**
+	 * Send `tools/list` as a single raw JSON-RPC request without SDK auto-pagination, tool caching,
+	 * or `outputSchema` validation on subsequent `tools/call` responses. Hosts talking to untrusted
+	 * MCP servers (such as browser tabs) set this so an untrusted `outputSchema` cannot run on the
+	 * main thread and pagination stays under the caller's own page cap (#713).
+	 */
+	rawToolsList?: boolean;
 	/**
 	 * The `fetch` every request goes through. A host that does not trust the server uses it to limit
 	 * what it reads, since the SDK reads a response whole and holds an event stream open with no deadline.
@@ -145,6 +287,7 @@ export class StreamableHttpTransport implements Transport {
 				versionNegotiation: { mode: mode === 'modern' ? { pin: MODERN_PROTOCOL_VERSION } : mode },
 				// Without a handler, an input_required answer is returned to `send` as is.
 				...(!onElicitation && { inputRequired: { autoFulfill: false } }),
+				...(this.options.rawToolsList && { jsonSchemaValidator: NOOP_JSON_SCHEMA_VALIDATOR }),
 			}
 		);
 		if (onElicitation) {
@@ -306,13 +449,46 @@ export class StreamableHttpTransport implements Transport {
 					result = this.initializeResult(client);
 					break;
 				case 'tools/list':
-					result = await client.listTools(request.params as never, options);
+					if (this.options.rawToolsList) {
+						const rawPage = (await client.request(
+							{
+								method: 'tools/list',
+								...(request.params !== undefined && {
+									params: request.params as Record<string, unknown>,
+								}),
+							},
+							RAW_TOOLS_LIST_SCHEMA as never,
+							options
+						)) as { tools: unknown[]; [key: string]: unknown };
+						result =
+							client.getProtocolEra() === 'modern'
+								? excludeInvalidXMcpHeaderTools(rawPage)
+								: rawPage;
+					} else {
+						result = await client.listTools(request.params as never, options);
+					}
 					break;
 				case 'tools/call': {
-					const called = (await client.callTool(request.params as never, {
+					const callOptions = {
 						...options,
 						...(!this.options.onElicitation && { allowInputRequired: true }),
-					})) as { resultType?: string; inputRequests?: unknown; _meta?: Record<string, unknown> };
+					};
+					// In rawToolsList mode, send tools/call directly through client.request so SDK
+					// callTool() neither invokes outputSchema validation nor triggers -32020
+					// HEADER_MISMATCH listTools() auto-pagination and caching (#713).
+					const called = (
+						this.options.rawToolsList
+							? await client.request(
+									{
+										method: 'tools/call',
+										...(request.params !== undefined && {
+											params: request.params as Record<string, unknown>,
+										}),
+									} as never,
+									callOptions
+								)
+							: await client.callTool(request.params as never, callOptions)
+					) as { resultType?: string; inputRequests?: unknown; _meta?: Record<string, unknown> };
 					const taskToken = called._meta?.[TASK_SENTINEL];
 					if (typeof taskToken === 'string') {
 						const taskResult = this.pendingTasks.get(taskToken);
