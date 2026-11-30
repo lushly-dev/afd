@@ -818,24 +818,36 @@ def lane_handoff(
     profile = queue._profile_from_issues(issues)
     report, base = queue._read_test_changes(factory, worktree, branch, head)
     hold_reasons: list[str] = []
+    if base is None:
+        try:
+            base = world.git.fetch_base(factory.config.base_branch)
+        except WorldError as exc:
+            raise Refusal(
+                "GATE_CHECK_FAILED",
+                f"{branch}'s gate changes could not be read against "
+                f"{factory.config.base_branch}: {exc}",
+                "Check the network and origin, then lane-handoff again",
+                recovery=EXTERNAL,
+            ) from exc
+    try:
+        changed_paths = world.git.changed_files(worktree, base)
+    except WorldError as exc:
+        raise Refusal(
+            "GATE_CHECK_FAILED",
+            f"{branch}'s changed files could not be read against "
+            f"{factory.config.base_branch}: {exc}",
+            "Check the worktree and base ref, then lane-handoff again",
+            recovery=EXTERNAL,
+        ) from exc
     if change_report.is_factory_branch(issues, cell):
-        if base is None:
-            try:
-                base = world.git.fetch_base(factory.config.base_branch)
-            except WorldError as exc:
-                raise Refusal(
-                    "GATE_CHECK_FAILED",
-                    f"{branch}'s gate changes could not be read against "
-                    f"{factory.config.base_branch}: {exc}",
-                    "Check the network and origin, then lane-handoff again",
-                    recovery=EXTERNAL,
-                ) from exc
-        changed_gate = [
-            path
-            for path in world.git.changed_files(worktree, base)
-            if matches(path, factory.config.gate_paths)
-        ]
+        changed_gate = [path for path in changed_paths if matches(path, factory.config.gate_paths)]
         hold_reasons = change_report.check_less_reasons(report, gate_paths=changed_gate)
+    narrowing = change_report.narrowing_decision_reasons(
+        changed_paths, lambda rel: world.git.read_file(worktree, rel)
+    )
+    for reason in narrowing:
+        if reason not in hold_reasons:
+            hold_reasons.append(reason)
     if world.git.head(worktree) != head or world.git.uncommitted(worktree):
         raise Refusal(
             "HEAD_MOVED",

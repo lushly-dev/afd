@@ -555,4 +555,9 @@ def seen_checks(evidence: Evidence, decisions: Decisions) -> set[str]:
             if added.get("command"):
                 named.add(added["command"])
             named.update(added.get("tests") or [])
+        target = entry.data.get("target")
+        if isinstance(target, dict) and "workflow" in target:
+            for key in ("workflow", "job", "check"):
+                if isinstance(target.get(key), str):
+                    named.add(target[key])
     return {name for name in named if name}

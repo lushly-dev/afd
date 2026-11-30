@@ -8,6 +8,7 @@ The jobs themselves (scenarios 04, 05 and 11) run in test_gate_outcome_scenarios
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -483,9 +484,227 @@ def test_a_decision_file_is_read_only_as_the_script_writes_it() -> None:
     good = entry("a-good-one")
     assert decisions.problem("a-good-one.json", good) is None
     assert "digest" in (decisions.problem("a-good-one.json", {**good, "expected": "Edited."}) or "")
-    assert "format 2" in (decisions.problem("x.json", entry("x", format=2)) or "")
+    assert "format 3" in (decisions.problem("x.json", entry("x", format=3)) or "")
     assert "file" in (decisions.problem("other.json", good) or "")
-    assert decisions.problem("y.json", entry("y", kind="kept")) is not None
+    assert "format 2" in (decisions.problem("y.json", entry("y", kind="kept")) or "")
+
+
+def test_format_2_workflow_decisions_are_validated_and_superseded() -> None:
+    def wf_entry(ident: str, kind: str, **extra: object) -> dict:
+        data: dict[str, object] = {
+            "format": 2,
+            "id": ident,
+            "kind": kind,
+            "date": "2026-03-01",
+            "target": {"workflow": "shed.yml", "job": "browser"},
+            "files": [".github/workflows/shed.yml"],
+            "evidence": ["Replayed 60 days."],
+            "expected": "Saves CI minutes.",
+            "look_again": "2026-06-01",
+            "replaces": None,
+            **extra,
+        }
+        data["digest"] = decisions.digest_of(data)
+        return data
+
+    approved = {"by": "owner", "at": "2026-03-01", "how": "direct"}
+    replay = {
+        "days": 60,
+        "runs_considered": 320,
+        "runs_skipped": 48,
+        "minutes": 610,
+        "failures": 0,
+        "paths": ["endpoints/shed/**"],
+    }
+    moved = wf_entry(
+        "shed-browser-daily",
+        "moved-to-daily",
+        schedule="17 6 * * *",
+        approved=approved,
+        replay=replay,
+    )
+    assert decisions.problem("shed-browser-daily.json", moved) is None
+
+    # Missing approval on narrowing kind is refused.
+    no_approval = wf_entry("shed-no-approval", "trigger-narrowed", replay=None)
+    assert decisions.problem("shed-no-approval.json", no_approval) is not None
+
+    # Missing schedule on moved-to-daily is refused.
+    no_sched = wf_entry("shed-no-sched", "moved-to-daily", approved=approved, replay=None)
+    assert decisions.problem("shed-no-sched.json", no_sched) is not None
+
+    # Float minutes in replay is refused (whole numbers only for stamp parity).
+    bad_replay = wf_entry(
+        "shed-bad-replay",
+        "kept",
+        replay={"days": 60, "runs_considered": 10, "runs_skipped": 2, "minutes": 5.5},
+    )
+    assert decisions.problem("shed-bad-replay.json", bad_replay) is not None
+
+    # restored requires replaces; kept requires no approval.
+    kept = wf_entry("shed-kept", "kept", replay=None)
+    assert decisions.problem("shed-kept.json", kept) is None
+    restored_bad = wf_entry("shed-restored-bad", "restored")
+    assert "replaces" in (decisions.problem("shed-restored-bad.json", restored_bad) or "")
+    restored = wf_entry("shed-restored", "restored", replaces="shed-browser-daily")
+    assert decisions.problem("shed-restored.json", restored) is None
+
+    # by_decision renders format 2 workflow entries without crashing.
+    from botcore.commands.gate_outcome.report_classes import by_decision
+
+    e_moved = decisions.Entry(moved, replaced_by="shed-restored")
+    e_restored = decisions.Entry(restored)
+    e_kept = decisions.Entry(kept)
+    out: dict = {}
+    by_decision(
+        out,
+        Record(),
+        evidence_of(Record()),
+        decisions.Decisions(ref="origin/main", entries=[e_moved, e_restored, e_kept]),
+        None,
+        None,
+        None,
+        None,
+        25,
+        NOW,
+    )
+    rows = {row["decision"]: row for row in out["rows"]}
+    assert rows["shed-browser-daily"]["state"] == "superseded"
+    assert rows["shed-browser-daily"]["approved"] == approved
+    assert rows["shed-browser-daily"]["replay"] == replay
+    assert rows["shed-restored"]["state"] == "holding"
+    assert rows["shed-kept"]["state"] == "kept"
+    assert out["totals"]["kept"] == 1
+
+
+def test_format_2_parity_strict_fields_and_replacement_graph(tmp_path: Path) -> None:
+    def wf_entry(ident: str, kind: str, **extra: object) -> dict:
+        data: dict[str, object] = {
+            "format": 2,
+            "id": ident,
+            "kind": kind,
+            "date": "2026-03-01",
+            "target": {"workflow": "shed.yml", "job": "browser"},
+            "files": [".github/workflows/shed.yml"],
+            "evidence": ["Replayed 60 days."],
+            "expected": "Saves CI minutes.",
+            "look_again": "2026-06-01",
+            "replaces": None,
+            **extra,
+        }
+        data["digest"] = decisions.digest_of(data)
+        return data
+
+    # Strict top-level field parity with JS: extra keys, look_again < date, self-replace,
+    # missing evidence/expected, id > 80 chars, and unsafe int > 2^53-1 are all rejected.
+    assert decisions.problem("x.json", wf_entry("x", "kept", replay=None, bogus=1)) is not None
+    assert (
+        decisions.problem("x.json", wf_entry("x", "kept", replay=None, look_again="2026-02-01"))
+        is not None
+    )
+    assert decisions.problem("x.json", wf_entry("x", "kept", replay=None, replaces="x")) is not None
+    no_ev = wf_entry("x", "kept", replay=None)
+    del no_ev["evidence"]
+    no_ev["digest"] = decisions.digest_of(no_ev)
+    assert decisions.problem("x.json", no_ev) is not None
+    assert (
+        decisions.problem(
+            "x.json",
+            wf_entry(
+                "x",
+                "kept",
+                replay={"days": 60, "runs_considered": 10**21, "runs_skipped": 0, "minutes": 0},
+            ),
+        )
+        is not None
+    )
+
+    # Real committed decision files read via read_decisions: valid supersession, mismatched
+    # target on restored, forward-dated replacement, and retired check in seen_checks.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(  # noqa: S603 - fixed git args in tmp_path
+            ["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    git("init", "-q", "-b", "main")
+    folder = repo / "scripts/policy/gate-decisions"
+    folder.mkdir(parents=True)
+    approved = {"by": "owner", "at": "2026-03-01", "how": "direct"}
+    moved = wf_entry(
+        "shed-browser-daily",
+        "moved-to-daily",
+        schedule="17 6 * * *",
+        approved=approved,
+        replay=None,
+    )
+    restored = wf_entry(
+        "shed-browser-restored",
+        "restored",
+        date="2026-03-10",
+        replaces="shed-browser-daily",
+    )
+    bad_target_restore = wf_entry(
+        "shed-other-restored",
+        "restored",
+        date="2026-03-11",
+        target={"workflow": "shed.yml", "job": "other"},
+        replaces="shed-browser-daily",
+    )
+    retired = wf_entry(
+        "shed-legacy-retired",
+        "retired",
+        target={"workflow": "shed.yml", "job": "legacy", "check": "shed.yml / legacy / Run old"},
+        approved=approved,
+        replay=None,
+    )
+    for item in (moved, restored, bad_target_restore, retired):
+        (folder / f"{item['id']}.json").write_text(json.dumps(item), encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "chore: decisions")
+
+    loaded = decisions.read_decisions(repo)
+    by_id = {e.id: e for e in loaded.entries}
+    assert by_id["shed-browser-daily"].replaced_by == "shed-browser-restored"
+    assert any("another target" in msg for msg in loaded.skipped)
+
+    # Retired check target appears in seen_checks so --by decision --check accepts it.
+    from botcore.commands.gate_outcome.evidence_read import seen_checks
+
+    checks_named = seen_checks(evidence_of(Record(), loaded), loaded)
+    assert "shed.yml / legacy / Run old" in checks_named
+
+    # Cross-language REPLACES parity with scripts/gate-decisions.mjs.
+    source = (ROOT / "scripts/gate-decisions.mjs").read_text(encoding="utf-8")
+    m = re.search(r"export const REPLACES\s*=\s*\{([^}]+)\};", source)
+    assert m is not None
+    for kind, allowed in decisions.REPLACES.items():
+        for target_kind in allowed:
+            assert target_kind in m.group(1) and kind in m.group(1)
+
+    # Cross-language digest parity for a Format 2 entry.
+    if shutil.which("node"):
+        script = (
+            "import { digestOf } from './scripts/gate-decisions.mjs';"
+            "let t='';process.stdin.on('data',d=>t+=d).on('end',()=>{"
+            "process.stdout.write(digestOf(JSON.parse(t)));});"
+        )
+        done = subprocess.run(  # noqa: S603 - argument list, no shell
+            [shutil.which("node") or "node", "--input-type=module", "-e", script],
+            cwd=ROOT,
+            input=json.dumps(moved),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        assert done.stdout == moved["digest"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node for gate-decisions.mjs")
@@ -505,10 +724,10 @@ def test_the_digest_is_the_one_gate_decisions_mjs_stamps() -> None:
 
 def test_the_kinds_are_gate_decisions_mjs_kinds() -> None:
     source = (ROOT / "scripts/gate-decisions.mjs").read_text(encoding="utf-8")
-    line = next(text for text in source.splitlines() if text.startswith("export const KINDS"))
-    assert json.loads(line.split("=", 1)[1].strip().rstrip(";").replace("'", '"')) == list(
-        decisions.KINDS
-    )
+    match = re.search(r"export const KINDS\s*=\s*(\[[^\]]+\])", source)
+    assert match is not None
+    raw = re.sub(r",\s*\]", "]", match.group(1)).replace("'", '"')
+    assert json.loads(raw) == list(decisions.KINDS)
 
 
 def test_a_standing_decision_settles_its_finding_and_a_replaced_one_does_not() -> None:

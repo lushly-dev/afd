@@ -702,12 +702,20 @@ class CliGit(HandoffGitMixin):
 
     def read_file(self, worktree: str, path: str) -> str | None:
         root = Path(worktree).resolve()
-        target = (root / path).resolve()
+        candidate = root / path
+        # Refuse symlinks along the relative path inside the worktree so a linked file/directory
+        # cannot supply unexpected content or diverge from git's tree paths.
+        cur = root
+        for part in Path(path).parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return None
+        target = candidate.resolve()
         if not target.is_relative_to(root):
             return None  # Outside the worktree: never read.
         try:
             return target.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeError):
             return None
 
     def fetch_base(self, base: str) -> str:

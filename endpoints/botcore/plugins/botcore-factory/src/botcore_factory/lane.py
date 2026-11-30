@@ -554,7 +554,10 @@ class Step(Merging, Coverage):
                 entry["testChanges"] = report
                 if cell is not None:
                     cell["testChanges"] = report
-            if self.hold_for_gate_change(entry, changed, report):
+            narrowing = change_report.narrowing_decision_reasons(
+                changed, lambda rel: self.world.git.read_file(path, rel)
+            )
+            if self.hold_for_gate_change(entry, changed, report, narrowing=narrowing):
                 return False
             tree = self.world.git.tree(path)
             meta: dict[str, Any] = {
@@ -849,9 +852,11 @@ class Step(Merging, Coverage):
         changed: list[str],
         report: dict[str, Any] | None,
         repair: list[str] | None = None,
+        narrowing: list[str] | None = None,
     ) -> bool:
-        """Authoritative Phase 5 "never improves by checking less" hold for ``area:factory``,
-        and for any repair whose gate edits ``repair_gate_edits`` found.
+        """Authoritative "never improves by checking less" hold for ``area:factory``, for any
+        repair whose gate edits ``repair_gate_edits`` found, and for any branch adding a narrowing
+        gate decision entry (``trigger-narrowed``, ``moved-to-daily``, ``retired``).
 
         Even if a branch slipped past ``lane-enqueue``'s advisory check (e.g. by altering its
         own copy of ``report-test-changes.mjs`` or ``.gitattributes``), the lane holds it here
@@ -859,6 +864,7 @@ class Step(Merging, Coverage):
         """
         changed_gate = [path for path in changed if matches(path, self.config.gate_paths)]
         reasons = list(repair or [])
+        reasons.extend(narrowing or [])
         checks_less = change_report.check_less_reasons(report, gate_paths=changed_gate)
         if not reasons and not checks_less:
             return False
@@ -867,7 +873,9 @@ class Step(Merging, Coverage):
         if change_report.is_gate_change_approved(cell, entry.get("head", "")):
             return False
         if checks_less and self.changes_the_factory(entry, cell):
-            reasons += checks_less
+            for reason in checks_less:
+                if reason not in reasons:
+                    reasons.append(reason)
         if not reasons:
             return False
         lane_machine.destroy_machine(self.world, entry, reason="gate-change-held", force=True)
