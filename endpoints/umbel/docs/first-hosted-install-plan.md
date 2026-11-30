@@ -5,8 +5,8 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 | Field | Value |
 | --- | --- |
 | Serves | A small team installs one Umbel instance on one machine, signs in with a provider the deployer chose, and each person's agents reach it from their own harness |
-| Owner | The repository owner decides the rows of [Decisions for the owner](#decisions-for-the-owner). The session that takes a step implements it and edits that step's line |
-| Read first | [STATUS.md](STATUS.md); the [phase 5 specification](phases/5-auth-hosted/spec.md) (sections 5, 6.1, 6.2 and 14); the [auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md) (sections 7, 11 and 12); the [Ideas specification](plugins/ideas/spec.md) (sections 4.7, 9, 11.4 and 16); the [architecture](architecture.md)'s phase 7 row; the [decision log](decisions.md) (D188, D200, D213, D230) |
+| Owner | The repository owner decided the rows of [Decisions for the owner](#decisions-for-the-owner) on 2026-11-30 ([D234](decisions.md)). The session that takes a step implements it and edits that step's line |
+| Read first | [STATUS.md](STATUS.md); the [phase 5 specification](phases/5-auth-hosted/spec.md) (sections 5, 6.1, 6.2 and 14); the [auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md) (sections 7, 11 and 12); the [Ideas specification](plugins/ideas/spec.md) (sections 4.7, 9, 11.4 and 16); the [architecture](architecture.md)'s phase 7 row; the [decision log](decisions.md) (D188, D200, D213, D230, D234) |
 | What this is | An order for the epic's sub-issues, the steps each one takes, what each waits for and what the owner must decide. It specifies nothing: a step's design is in the specification its row names, or is that step's first deliverable |
 
 ## Status
@@ -31,8 +31,8 @@ Epic: [#3622](https://github.com/lushly-dev/afd/issues/3622). File new work for 
 
   - I2, the two-person test and the README: not started ([#3627](https://github.com/lushly-dev/afd/issues/3627)).
 
-  - I3, a private idea in a shared space: not planned until the owner decides F4
-    ([#3628](https://github.com/lushly-dev/afd/issues/3628)).
+  - I3, a private idea in a shared space: not planned. The owner decided F4 on 2026-11-30: not now, and again
+    after a team has used a shared space ([#3628](https://github.com/lushly-dev/afd/issues/3628)).
 
   - G1, the guide against a build from source: not started ([#3626](https://github.com/lushly-dev/afd/issues/3626)).
 
@@ -100,8 +100,8 @@ flowchart LR
     G2 --> X["X exit walk"]
 ```
 
-**Steps that need no other step:** S0, I1, G1 and R1. All four are documents. R1 needs the owner's answers to F1,
-F2 and F3 before it is written, and S0 his answer on the configuration version before it exits. The graph shows only the edges between steps; a decision a step waits for is in its
+**Steps that need no other step:** S0, I1, G1 and R1. All four are documents. R1 needed the owner's answers to F1,
+F2 and F3, given on 2026-11-30 (D234); S0 needs his answer on the configuration version before it exits. The graph shows only the edges between steps; a decision a step waits for is in its
 Needs cell.
 
 **The longest chain** is S0, A1, A2, U2, U4, R3, G2, X: eight steps, one of them the owner's release. Every other
@@ -179,17 +179,18 @@ a registry are neither a crate nor an npm package, so the unit needs a route the
 
 | Step | Deliverable | Needs | Exit |
 | --- | --- | --- | --- |
-| R1. The release specification | One document beside this one: the two artifacts and their names; the tag scheme and the version; where each is published; what a release note must say an update may change (configuration version, embedded store schema, the copy taken before a migration, D214); the inventory's route and the unit's move out of quarantine; how the artifacts are verified (checksums, provenance); how a security fix reaches a deployer (a new release, and where it is announced); what F2's answer costs every later shape change; what stays in phase 7 | F1, F2 and F3 answered | An independent review, and the owner's approval |
+| R1. The release specification | One document beside this one: the two artifacts and their names; the tag scheme and the version; where each is published; what a release note must say an update may change (configuration version, embedded store schema, the copy taken before a migration, D214); the inventory's route and the unit's move out of quarantine; how the artifacts are verified (checksums, provenance); how a security fix reaches a deployer (a new release, and where it is announced); what F2's answer costs every later shape change; what stays in phase 7 | No other step (F1 to F3 were decided 2026-11-30, D234) | An independent review, and the owner's approval |
 | R2. The build route | A workflow that builds the binary and the image from a tag's commit, and a job that runs both in a container with no toolchain and no checkout: each prints its version, initialises a workspace and reports `workspace doctor` healthy. The inventory's route added. Nothing is published: the workflow's publishing job runs only for a release tag | R1 | The workflow green on a pull request and on `main`, with the artifacts attached to the run. A change to CI: read [gates.md](../../../.claude/skills/prepare-pr/references/gates.md) first |
 | R3. The first release | The owner tags it and the route publishes. The check of R2 repeated on the published binary and the pulled image | Phase 5's exit; R2; U4; I2 | [#3625](https://github.com/lushly-dev/afd/issues/3625)'s "done when" |
 
 R3 is the maintainer's step: no session pushes the tag or runs the route unless the owner names that step in the
 turn (`AGENTS.md`, "Publishing is the maintainer's").
 
-**The conflict R1 must settle.** D200 says the pre-release versions of every shape collapse to one version 1
+**The conflict F2 settled.** D200 says the pre-release versions of every shape collapse to one version 1
 *before Umbel's first release*, and D213 puts that collapse at the start of phase 7, after phases 5 and 6 exit,
 because collapsing while phase 6 still adds versions forces a second collapse. A release ahead of phase 6's exit
-cannot satisfy both. This is F2.
+could not satisfy both. The owner settled it on 2026-11-30 (F2, D234, amending D200): this release is a preview, and the collapse stays
+where D213 put it. R1 records what that costs; it decides nothing about it.
 
 ## Track I. Ideas for several people
 
@@ -202,7 +203,7 @@ colleagues as `readers`, and tokens scoped `read:<space>` for others and `write`
 | I1. The configuration | An amendment to the [Ideas specification](plugins/ideas/spec.md) (section 11.4 gains the instance for several people, section 9 its hosted row's settings), answering the four questions below | Nothing | An independent review with a security lane, since question 1 is a boundary between people; the owner's approval of any change to who may write |
 | I1b. A host change, only if I1 asks for one | What I1's first answer needs of the host: a refusal of a record write, or a doctor check, specified by I1 | I1 | The Umbel gate, and a test of the refusal or the check |
 | I2. The test and the README | A test in `first-party/tests/it/` beside `exit_hosted/`, with two people and two spaces under `auth.mode = "oauth"`: each captures and reviews in their own space; each can `ideas-ask` in the other's; neither can capture, stage or apply in the other's; `verifiedOnly` returns only what the space's person affirmed. The Ideas README gains the configuration the test runs, beside the local instance | I1; I1b if there is one | The test passes in the `hosted` job, and the README's configuration is the one the test runs. The job runs only tests named `exit_hosted::`, `hosted_leaks::` or `hosted_not_request_path::` (`umbel.yml`), so the test takes one of those names or the job's filter changes with it |
-| I3. A private idea in a shared space | A narrow job 13: capture or mark an idea as readable only by the space's person, hidden from every other reader's reads and counts, and released later | F4 answered yes; then a specification first | [#3628](https://github.com/lushly-dev/afd/issues/3628) |
+| I3. A private idea in a shared space | A narrow job 13: capture or mark an idea as readable only by the space's person, hidden from every other reader's reads and counts, and released later | F4 decided again, and yes (it was decided "not now" on 2026-11-30); then a specification first | [#3628](https://github.com/lushly-dev/afd/issues/3628) |
 
 **What I1 must answer,** none of which this plan checked in code:
 
@@ -235,8 +236,8 @@ ends with each person's agent connected and no item covers it.
 | Step | Deliverable | Needs | Exit |
 | --- | --- | --- | --- |
 | G1. Against a build from source | Items 1 (the machine), 2 (TLS), 5 (the doctor and each `auth.*` failure), 6 (backups, and stopping writers first) and 8 (moving a local instance's records, with `[principal.equivalents]`), written against a build from `main`. What needs a live provider (a sign-in, the `auth.issuers` and `auth.person` checks passing) is marked as not yet run and left to G2 | Nothing | Each command that needs no provider run, and its output quoted, on the date recorded; the rest listed as not run. It merges without phase 5's exit; G2 runs it again |
-| G2. Against the release | Items 3 (the provider and `[auth]`, by preset), 4 (spaces, people, readers and scopes: the configuration I2 tests), 7 (updating) and 9 (connecting a harness). G1's items run again on the release: item 5 gains `auth.provider` and the declared-rule warnings U4 adds, and item 8 what [#3415](https://github.com/lushly-dev/afd/issues/3415) decided | G1; R3; U4; I2; F5 answered; a later candidate from R2's route, for item 7 | The guide complete, every command in it run, the README linking it |
-| X. The exit walk | A reader with no checkout and no prior context follows the guide on a clean machine and ends at the five points of [the outcome](#the-outcome-and-when-it-is-met). Recorded as a session file with what was run and where the guide was wrong | G2; F5 answered; a later candidate from R2's route, for point 5 | The epic closes |
+| G2. Against the release | Items 3 (the provider and `[auth]`, by preset), 4 (spaces, people, readers and scopes: the configuration I2 tests), 7 (updating) and 9 (connecting a harness). G1's items run again on the release: item 5 gains `auth.provider` and the declared-rule warnings U4 adds, and item 8 what [#3415](https://github.com/lushly-dev/afd/issues/3415) decided | G1; R3; U4; I2; the provider F5 names (D234); a later candidate from R2's route, for item 7 | The guide complete, every command in it run, the README linking it |
+| X. The exit walk | A reader with no checkout and no prior context follows the guide on a clean machine and ends at the five points of [the outcome](#the-outcome-and-when-it-is-met). Recorded as a session file with what was run and where the guide was wrong | G2; the provider and harnesses F5 names (D234); a later candidate from R2's route, for point 5 | The epic closes |
 
 **Item 9, connecting a harness.** Umbel is never an authorization server, so an MCP client signs in at the
 deployer's provider and must be known to it. The `entra` checklist already says clients are pre-registered, since
@@ -253,8 +254,9 @@ That is F5.
 
 ## Decisions for the owner
 
-Each has a recommendation; none is taken until the owner answers. They are numbered F1 to F5, for this plan
-alone: O1 to O5 are the [decision log](decisions.md#open-decisions)'s. F1 and F3 are
+**The owner decided all five on 2026-11-30, each as recommended** ([D234](decisions.md)). The table stands as it
+was written: its Recommendation column is now the decision, and its Blocks column says what waited on each. They
+are numbered F1 to F5, for this plan alone: O1 to O5 are the [decision log](decisions.md#open-decisions)'s. F1 and F3 are
 [#3625](https://github.com/lushly-dev/afd/issues/3625)'s, F4 is [#3628](https://github.com/lushly-dev/afd/issues/3628)'s,
 and F2 and F5 were found while writing this plan.
 
@@ -308,7 +310,7 @@ and F2 and F5 were found while writing this plan.
 | --- | --- | --- | --- |
 | 2026-11-30 | This plan | Step S0 has no issue of its own: it is the first pull request of [#3624](https://github.com/lushly-dev/afd/issues/3624), whose body lists U1 to U4 only | Open: add it to #3624's scope when the issue is triaged |
 | 2026-11-30 | This plan | [#3626](https://github.com/lushly-dev/afd/issues/3626)'s scope lists eight items; item 9, connecting a harness, is added here | Open: add it to the issue when it is triaged |
-| 2026-11-30 | This plan | [#3625](https://github.com/lushly-dev/afd/issues/3625) names phase 5's exit as the release's only gate; this plan adds U4 and I2 | Open: F1's second half |
+| 2026-11-30 | This plan | [#3625](https://github.com/lushly-dev/afd/issues/3625) names phase 5's exit as the release's only gate; this plan adds U4 and I2 | Decided 2026-11-30 (F1, D234): the release waits for both. Open: say so in the issue |
 | 2026-11-30 | This plan | The epic's body says it has no plan document of its own and links STATUS.md; [epics.md](../../../.claude/skills/triage-issues/references/epics.md) has the body link the plan | Open: point [#3622](https://github.com/lushly-dev/afd/issues/3622)'s body here once this file is on `main` |
 | 2026-11-30 | This plan's review | `better-auth`'s confirmation against a real deployment has no step in the auth profiles specification, where `entra`'s is step E | Open: S0 raises it; operator work shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
-| 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | Open: `triage-issues` |
+| 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | Open: `triage-issues`. F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision |
