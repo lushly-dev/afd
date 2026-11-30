@@ -1,6 +1,6 @@
 //! Usage, and what a trace id counts: bo lists only his own usage, is shown no trace id of his
-//! own calls, and the events bo reads keep their writers' trace ids, which the ignored cases
-//! measure (#3297).
+//! own calls, and is shown no trace id of the events of ada's he reads, whose ids count no batch
+//! item and no call (#3297).
 use serde_json::{Value, json};
 
 use super::{Writes, before_reading, deployment, find_key, ok, write};
@@ -59,16 +59,26 @@ async fn bo_lists_only_his_own_usage() {
     eprintln!("usage: bo sees {} rows; first {}", rows.len(), rows[0]);
 }
 
-/// The call counter a trace id ends with (`<prefix>-<time>-<counter>`), if it has one.
-fn counter(trace: &str) -> Option<u64> {
-    trace.rsplit('-').next()?.parse().ok()
+/// Whether `trace` ends with AFD's opaque suffix, 32 lowercase hex digits after the prefix,
+/// rather than a clock and a call counter (`<prefix>-<time>-<counter>`, before #3297).
+fn opaque(trace: &str) -> bool {
+    trace.rsplit_once('-').is_some_and(|(prefix, digits)| {
+        !prefix.contains('-')
+            && digits.len() == 32
+            && digits
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
-/// The trace ids of the events of `records` in bo's `event-list`, in their order.
-async fn event_traces(client: &Client, bo: &str, records: &[String]) -> Vec<String> {
+/// The trace ids each event of `records` shows `token`'s caller in `event-list`, in order. Each
+/// event's trace fields are in one of two exact shapes (#3297): its writer is shown the top-level
+/// `traceId` and the envelope's, equal; anyone else neither key at the top level and `null` in the
+/// envelope.
+async fn event_traces(client: &Client, token: &str, records: &[String]) -> Vec<Vec<String>> {
     let events = ok(
         client,
-        bo,
+        token,
         "event-list",
         json!({ "space": "alpha", "limit": 200 }),
     )
@@ -76,14 +86,28 @@ async fn event_traces(client: &Client, bo: &str, records: &[String]) -> Vec<Stri
     records
         .iter()
         .map(|record| {
-            events["events"]
+            let event = events["events"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|e| e["record"]["id"] == json!(record))
-                .and_then(|e| e["traceId"].as_str())
-                .unwrap_or_else(|| panic!("no event of {record} with a trace id: {events}"))
-                .to_owned()
+                .unwrap_or_else(|| panic!("no event of {record}: {events}"));
+            let top = event.get("traceId");
+            let inner = &event["provenance"]["traceId"];
+            assert!(
+                event["provenance"]
+                    .as_object()
+                    .is_some_and(|p| p.contains_key("traceId")),
+                "the envelope keeps its traceId key: {event}"
+            );
+            match top {
+                Some(top) => {
+                    assert!(top.is_string(), "{event}");
+                    assert_eq!(top, inner, "the writer's two trace ids agree: {event}");
+                }
+                None => assert_eq!(inner, &Value::Null, "{event}"),
+            }
+            traces(event)
         })
         .collect()
 }
@@ -122,12 +146,11 @@ async fn bos_own_answers_carry_no_trace_id() {
     }
 }
 
-// The 2026-11-08 follow-up row: AFD's `batch` gives each item the trace id
-// `<batch trace>-<index>`, and an event keeps it as its `traceId`. bo reads the event of the
-// shared item of ada's batch `[private, shared]`, and its `traceId` ends `-1`: bo learns that
-// the batch held an item before it that bo cannot read.
+// The 2026-11-08 follow-up row (#3297): AFD's `batch` gives each item the trace id
+// `<batch trace>-<index>`, and an event kept it as its `traceId`, so bo, reading the event of the
+// shared item of ada's batch `[private, shared]`, learned that an item he cannot read came
+// before it. bo is now shown no trace id of an event he did not write; ada still is of hers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "#3297, leak: a shared event's traceId `<batch trace>-<index>` counts the hidden batch items before it"]
 async fn a_shared_event_counts_no_hidden_batch_item() {
     let deployment = deployment().await;
     let client = deployment.client();
@@ -150,19 +173,21 @@ async fn a_shared_event_counts_no_hidden_batch_item() {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("{answer}"))
         .to_owned();
-    let trace = event_traces(&client, &bo, &[record]).await.remove(0);
-    assert!(
-        !trace.ends_with("-1"),
-        "bo reads {trace}: the second item of a batch whose first it cannot read"
+    let bos = event_traces(&client, &bo, std::slice::from_ref(&record)).await;
+    assert_eq!(
+        bos,
+        vec![Vec::<String>::new()],
+        "bo reads ada's batch item's trace id"
     );
+    let adas = event_traces(&client, &ada, &[record]).await.remove(0);
+    assert!(!adas.is_empty(), "ada is shown her own event's trace id");
 }
 
-// The 2026-11-10 follow-up row: AFD's trace ids (`<prefix>-<time>-<counter>`) carry a
-// per-process call counter, and an event keeps its call's as `traceId`. Two shared records of
-// ada's written through one process with three private ones between them: the counters of
-// their events, which bo reads, are four apart.
+// The 2026-11-10 follow-up row (#3297): AFD's trace ids were `<prefix>-<time>-<counter>`, a
+// per-process call counter, and an event kept its call's as `traceId`. Two shared records of
+// ada's written through one process with three private ones between them: bo is shown no trace
+// id of either event, and ada's own carry no counter (AFD's are now opaque).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "#3297, leak: the counters of two shared events' traceIds count the calls the process served between them"]
 async fn shared_events_count_no_calls_between_them() {
     let deployment = deployment().await;
     let one = deployment.direct(0);
@@ -183,13 +208,21 @@ async fn shared_events_count_no_calls_between_them() {
         .await;
     }
     let second = shared(&one, &ada, "Ada shared second").await;
-    let traces = event_traces(&deployment.client(), &bo, &[first, second]).await;
-    let counters: Vec<Option<u64>> = traces.iter().map(|t| counter(t)).collect();
-    if let [Some(a), Some(b)] = counters[..] {
+    let records = [first, second];
+    let bos = event_traces(&deployment.client(), &bo, &records).await;
+    assert_eq!(
+        bos,
+        vec![Vec::<String>::new(); 2],
+        "bo reads ada's trace ids"
+    );
+    let adas = event_traces(&deployment.client(), &ada, &records).await;
+    for traces in &adas {
         assert!(
-            b <= a + 1,
-            "bo reads {traces:?}: {} calls between two of ada's shared writes",
-            b - a - 1
+            !traces.is_empty(),
+            "ada is shown her own trace ids: {adas:?}"
         );
+        for trace in traces {
+            assert!(opaque(trace), "{trace} counts calls: {adas:?}");
+        }
     }
 }

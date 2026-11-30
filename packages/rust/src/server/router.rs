@@ -35,7 +35,6 @@
 //! TypeScript's `resultContent` does.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock};
@@ -68,19 +67,30 @@ mod up_front;
 
 use up_front::{UpFrontCall, UpFrontOutcome};
 
-static TRACE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 /// How many approval questions a 2025 connection is asked in band for one call: one, and one more
 /// when the first answer expired or was already used.
 const LEGACY_APPROVAL_ROUNDS: usize = 2;
 
-/// A trace ID: `<prefix>-<nanoseconds>-<counter>`.
-pub(crate) fn trace_id(prefix: &str) -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let count = TRACE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}-{nanos:x}-{count}")
+/// A trace ID: `<prefix>-<32 hex digits>`, the digits 128 bits from the operating system's
+/// random source. It carries no clock and no call counter, so a trace ID that reaches someone
+/// else (an event another principal reads, say) says nothing of the calls served around it.
+///
+/// # Errors
+/// An internal error, naming no one, when the random source cannot be read: the call is refused
+/// rather than given a guessable ID.
+pub(crate) fn trace_id(prefix: &str) -> Result<String, ErrorData> {
+    trace_id_from(prefix, getrandom::fill)
+}
+
+/// [`trace_id`] with the random source `fill`.
+fn trace_id_from<E>(
+    prefix: &str,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> Result<String, ErrorData> {
+    let mut bytes = [0u8; 16];
+    fill(&mut bytes).map_err(|_| ErrorData::internal_error("Cannot draw a trace ID", None))?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("{prefix}-{hex}"))
 }
 
 /// The answer to a call whose confirmation state cannot be bound: a generic internal error that
@@ -1166,7 +1176,7 @@ pub(crate) async fn route(
     let mut base =
         server
             .base_context()
-            .with_trace_id(trace_id(trace_prefix(server, name, known.as_ref())));
+            .with_trace_id(trace_id(trace_prefix(server, name, known.as_ref()))?);
     // Verified credentials (`spec/authorization.md`, M4): the hook sees them and the actor they
     // map to by default, `{ kind: "agent", id: <clientId>, onBehalfOf: <subject> }`, which also
     // replaces an actor the hook removes.
@@ -1290,5 +1300,59 @@ pub(crate) async fn route(
             }
             call.direct(name, args).await
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_id_tests {
+    use super::{trace_id, trace_id_from};
+
+    #[test]
+    fn a_trace_id_is_the_prefix_and_128_random_bits() {
+        let id = trace_id("afd-call").expect("a random source");
+        let digits = id
+            .strip_prefix("afd-call-")
+            .expect("the prefix, then a dash");
+        assert_eq!(digits.len(), 32, "{id}");
+        assert!(
+            digits
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{id}"
+        );
+    }
+
+    // #3297: trace IDs used to end with a process-wide call counter, so two that reached someone
+    // else told them how many calls the process served between them.
+    #[test]
+    fn trace_ids_count_no_calls_between_them() {
+        let ids: Vec<String> = (0..64)
+            .map(|_| trace_id("mcp").expect("a random source"))
+            .collect();
+        let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "every trace ID is new");
+        for id in &ids {
+            assert_eq!(
+                id.matches('-').count(),
+                1,
+                "no clock or counter segment: {id}"
+            );
+        }
+        // Successive IDs are not ordered: no clock or counter sorts them.
+        let ordered = ids.windows(2).all(|pair| pair[0] < pair[1]);
+        assert!(!ordered, "{ids:?}");
+    }
+
+    // With no random source the call is refused: no clock or counter stands in for the bits.
+    #[test]
+    fn no_random_source_is_an_error_not_a_guessable_id() {
+        let refused = trace_id_from("mcp", |_: &mut [u8]| Err("no entropy"));
+        let error = refused.expect_err("no ID without randomness");
+        assert_eq!(error.message, "Cannot draw a trace ID");
+        let drawn = trace_id_from("mcp", |bytes: &mut [u8]| {
+            bytes.fill(0xab);
+            Ok::<(), ()>(())
+        });
+        assert_eq!(drawn.expect("drawn"), format!("mcp-{}", "ab".repeat(16)));
     }
 }

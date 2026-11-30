@@ -23,13 +23,12 @@
 //!   and body) to ada, cy and bo with a token for `alpha` alone, over the registry path and the
 //!   403 path; a readable space never answers as a hidden one; and the space-less listings name
 //!   `beta` only to bo.
-//! - **Usage and trace ids** ([`traces`]). bo lists only his own usage, and is shown no trace
-//!   id of his own calls; the events bo reads keep their writers' trace ids, which the ignored
-//!   cases measure.
+//! - **Usage and trace ids** ([`traces`]). bo lists only his own usage, is shown no trace id
+//!   of his own calls, and none of the events of ada's he reads (#3297).
 //!
-//! Each ignored case is a leak this file found, named in its `ignore` reason and the comment
-//! above it; the phase 5 specification's follow-ups hold them. The passing differentials mask
-//! only what those cases prove, and say where.
+//! The four leaks this file found are fixed (#3296, #3297) or accepted in an exact form (#3295,
+//! the sync's signals, which `bo_is_shown_only_that_a_sync_ran_and_when` holds to). The passing
+//! differentials mask only that accepted signal, and say where.
 mod absent;
 mod differential;
 mod inputs;
