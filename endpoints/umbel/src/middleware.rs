@@ -597,11 +597,12 @@ async fn person_gate(
         let Some(gate) = local.gate.get() else {
             return Err(crate::person::not_decided(name));
         };
-        // The call's slot first: a call that cannot be handed its mark (no trace, or one another
-        // call in flight holds) is refused before a decision is spent for it.
+        // The call's slot first, under its dispatch id, never its trace id, which a caller in
+        // process chooses (#3590): a call that cannot be handed its mark (no dispatch id) is
+        // refused before a decision is spent for it.
         let Some(held) = local
             .marks
-            .reserve(context.trace_id.as_deref().unwrap_or_default())
+            .reserve(context.dispatch_id().unwrap_or_default())
         else {
             return Err(crate::person::not_decided(name));
         };

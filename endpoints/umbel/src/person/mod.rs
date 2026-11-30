@@ -615,11 +615,16 @@ pub(crate) trait LocalGate: Send + Sync {
 pub(crate) type LocalGateSlot = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn LocalGate>>>;
 
 /// The marks the plugin gate's local arm hands to the handler of the call it admitted, by the
-/// call's trace id and command (the Ideas host-review specification, section 6.2). AFD's
-/// middleware cannot change the context the handler sees, so the gate leaves the mark here while
-/// the call runs, and the host's wrapper around each plugin handler takes it, once, and puts it
-/// and `humanPresent` into the context it hands the plugin. A command the handler runs in process
-/// under the same trace finds it taken; the gate removes what is left when the call returns.
+/// call's dispatch id (`CommandContext::dispatch_id`) and command (the Ideas host-review
+/// specification, section 6.2). AFD's middleware cannot change the context the handler sees, so
+/// the gate leaves the mark here while the call runs, and the host's wrapper around each plugin
+/// handler takes it, once, and puts it and `humanPresent` into the context it hands the plugin.
+/// AFD draws the dispatch id afresh for every dispatch and no caller chooses it, unlike the trace
+/// id, which a caller in process sets for its own call (`CommandContext::trace_id`; #3590): so no
+/// call can hold, refuse or take another's slot. Over MCP the server draws every call's trace id
+/// itself (#3430), so the trace id alone would hold there; the dispatch id also holds for an
+/// embedder. A command the handler runs in process is a dispatch of its own and finds none; the
+/// gate removes what is left when the call returns.
 #[derive(Debug, Default)]
 pub(crate) struct LocalMarks {
     held: std::sync::Mutex<std::collections::HashMap<String, Option<PersonMark>>>,
@@ -634,41 +639,52 @@ impl LocalMarks {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Reserve the slot of the call under `trace` until the guard is dropped, before anything
-    /// is spent, so a decision is spent only for a call that can be handed its mark. `None` when
-    /// the call has no trace or a slot is already held under it: two calls never share one.
-    pub(crate) fn reserve(self: &std::sync::Arc<Self>, trace: &str) -> Option<HeldMark> {
+    /// Reserve the slot of the call under its dispatch id `call` until the guard is dropped,
+    /// before anything is spent, so a decision is spent only for a call that can be handed its
+    /// mark. `None` when the call has no dispatch id or a slot is already held under it: two
+    /// calls never share one.
+    pub(crate) fn reserve(self: &std::sync::Arc<Self>, call: &str) -> Option<HeldMark> {
         let mut held = self.lock();
-        if trace.is_empty() || held.contains_key(trace) {
+        if call.is_empty() || held.contains_key(call) {
             return None;
         }
-        held.insert(trace.to_owned(), None);
+        held.insert(call.to_owned(), None);
         Some(HeldMark {
             marks: std::sync::Arc::clone(self),
-            trace: trace.to_owned(),
+            call: call.to_owned(),
         })
     }
 
-    /// Hold `mark` for the call under `trace`: [`Self::reserve`], then [`HeldMark::fill`].
+    /// Hold `mark` for the call under its dispatch id `call`: [`Self::reserve`], then
+    /// [`HeldMark::fill`].
     #[cfg(all(test, feature = "auth"))]
-    fn hold(self: &std::sync::Arc<Self>, trace: &str, mark: PersonMark) -> Option<HeldMark> {
-        let held = self.reserve(trace)?;
+    fn hold(self: &std::sync::Arc<Self>, call: &str, mark: PersonMark) -> Option<HeldMark> {
+        let held = self.reserve(call)?;
         held.fill(mark);
         Some(held)
     }
 
-    /// The mark held for `command` under `context`'s trace, taken once, with the context the
-    /// handler is to run with: `context` with the mark under [`PERSON_DECISION_KEY`] and
+    /// The mark held for `command` under `context`'s dispatch id, taken once, with the context
+    /// the handler is to run with: `context` with the mark under [`PERSON_DECISION_KEY`] and
     /// `humanPresent` `{ level: "local", method: "local-page" }`. `None` when none is held for
     /// that command.
     pub(crate) fn take(&self, command: &str, context: &CommandContext) -> Option<CommandContext> {
-        let trace = context.trace_id.as_deref()?;
+        self.take_for(command, context.dispatch_id()?, context)
+    }
+
+    /// [`Self::take`] for the call under its dispatch id `call`.
+    fn take_for(
+        &self,
+        command: &str,
+        call: &str,
+        context: &CommandContext,
+    ) -> Option<CommandContext> {
         let mark = {
             let mut held = self.lock();
-            if held.get(trace)?.as_ref()?.command != command {
+            if held.get(call)?.as_ref()?.command != command {
                 return None;
             }
-            held.remove(trace)??
+            held.remove(call)??
         };
         let mut principal = Principal::from_context(context)?;
         principal.human_present = Some(crate::principal::HumanPresent {
@@ -697,19 +713,19 @@ impl LocalMarks {
 /// A mark held for one call; dropping it removes whatever the handler did not take.
 pub(crate) struct HeldMark {
     marks: std::sync::Arc<LocalMarks>,
-    trace: String,
+    call: String,
 }
 
 impl HeldMark {
     /// Put the admitted call's mark in the slot reserved for it.
     pub(crate) fn fill(&self, mark: PersonMark) {
-        self.marks.lock().insert(self.trace.clone(), Some(mark));
+        self.marks.lock().insert(self.call.clone(), Some(mark));
     }
 }
 
 impl Drop for HeldMark {
     fn drop(&mut self) {
-        self.marks.lock().remove(&self.trace);
+        self.marks.lock().remove(&self.call);
     }
 }
 
@@ -1222,8 +1238,8 @@ mod tests {
             return context;
         }
         let marks = std::sync::Arc::new(LocalMarks::default());
-        let _held = marks.hold("trace-1", local_mark(command, input)).unwrap();
-        marks.take(command, &context).unwrap()
+        let _held = marks.hold("call-1", local_mark(command, input)).unwrap();
+        marks.take_for(command, "call-1", &context).unwrap()
     }
 
     #[cfg(feature = "auth")]
@@ -1325,12 +1341,12 @@ mod tests {
         let marks = std::sync::Arc::new(LocalMarks::default());
         let context = stdio("notes-verify", &input(), false);
         let held = marks
-            .hold("trace-1", local_mark("notes-verify", &input()))
+            .hold("call-1", local_mark("notes-verify", &input()))
             .unwrap();
-        // One mark a trace, and none for a call with no trace.
+        // One mark a dispatch, and none for a call with no dispatch id.
         assert!(
             marks
-                .hold("trace-1", local_mark("notes-verify", &input()))
+                .hold("call-1", local_mark("notes-verify", &input()))
                 .is_none()
         );
         assert!(
@@ -1338,9 +1354,14 @@ mod tests {
                 .hold("", local_mark("notes-verify", &input()))
                 .is_none()
         );
-        // Another command under the same trace (one the handler runs in process) gets nothing.
-        assert!(marks.take("notes-other", &context).is_none());
-        let taken = marks.take("notes-verify", &context).unwrap();
+        // Not by trace id, which a caller chooses (#3590): a context with no dispatch id, or
+        // whose trace id is the slot's key, takes nothing.
+        let under_trace = marks.hold("trace-1", local_mark("notes-verify", &input()));
+        assert!(marks.take("notes-verify", &context).is_none());
+        drop(under_trace);
+        // Another command of the same dispatch gets nothing.
+        assert!(marks.take_for("notes-other", "call-1", &context).is_none());
+        let taken = marks.take_for("notes-verify", "call-1", &context).unwrap();
         assert!(PersonMark::of(&taken).is_some());
         let present = Principal::from_context(&taken)
             .unwrap()
@@ -1351,11 +1372,11 @@ mod tests {
             ("local", "local-page")
         );
         // Taken once.
-        assert!(marks.take("notes-verify", &context).is_none());
+        assert!(marks.take_for("notes-verify", "call-1", &context).is_none());
         drop(held);
         // A mark the handler never took goes with its call.
         let held = marks
-            .hold("trace-1", local_mark("notes-verify", &input()))
+            .hold("call-1", local_mark("notes-verify", &input()))
             .unwrap();
         assert_eq!(marks.len(), 1);
         drop(held);
