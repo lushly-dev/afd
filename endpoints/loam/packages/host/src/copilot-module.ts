@@ -19,8 +19,8 @@
 
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readBody, tooLarge } from './body.js';
 import { checkedModelBody, type ModelKind } from './copilot-body.js';
-import { readBody } from './kernel-call.js';
 import { COPILOT_SERVER_COMMANDS } from './mcp.js';
 import type { HostModule, HostServices, ModuleRouteHandler } from './module.js';
 import { SESSION_REFUSALS } from './module.js';
@@ -92,7 +92,7 @@ function answer(outgoing: ServerResponse, status: number, body: Record<string, u
 	outgoing.writeHead(status, {
 		'content-type': 'application/json; charset=utf-8',
 		'content-length': Buffer.byteLength(text),
-		...(status === 413 ? { connection: 'close' } : {}),
+		...(status === 413 ? tooLarge(outgoing) : {}),
 	});
 	outgoing.end(text);
 }

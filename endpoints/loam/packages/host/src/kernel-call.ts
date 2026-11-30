@@ -3,7 +3,8 @@
  * which runs a browser's trust-record command on the server kernel as the session's person. Loaded with the server kernel
  * in a `provider` deployment only, so a `local` host's graph holds none of it.
  *
- * In 6.2's order, and nothing is read past a refusal: (1) the same-origin JSON rule, `403 REQUEST_NOT_SAME_ORIGIN`; (2)
+ * In 6.2's order, and nothing past a refusal runs (a `413`'s body is read and dropped, within `tooLarge`'s bounds, while
+ * its client reads the answer): (1) the same-origin JSON rule, `403 REQUEST_NOT_SAME_ORIGIN`; (2)
  * the body, at most `request_body_bytes` (`413 REQUEST_TOO_LARGE`), exactly `{ command, input, scope }` (`400
  * REQUEST_INVALID`); (3) the session, from the provider with the cookie cache off, always the human (`401`, afd-auth's
  * `UNAUTHORIZED` or `AGENT_CANNOT_SIGN_IN`); (4) the command in `SERVER_COMMANDS` (`404 SERVER_COMMAND_NOT_SERVED`) and the
@@ -20,9 +21,12 @@ import {
 	SERVER_NOTIFICATION_ID,
 	type ServerCallAnswerV1,
 } from '@lushly-dev/loam-kernel';
+import { readBody, single, tooLarge } from './body.js';
 import { INERT_POLICY } from './headers.js';
 import { recordRequestActor } from './log.js';
 import type { HostProvider } from './provider.js';
+
+export { single };
 
 /** The person the shell made the call as (6.2, step 5's trust review): compared with the session's, never trusted alone. */
 export const PERSON_HEADER = 'loam-person';
@@ -53,21 +57,12 @@ function answer(outgoing: ServerResponse, status: number, body: unknown): void {
 	outgoing.writeHead(status, {
 		'content-type': 'application/json; charset=utf-8',
 		'content-length': Buffer.byteLength(text),
-		// A body over the limit is not read to its end: the connection closes with the answer.
-		...(status === 413 ? { connection: 'close' } : {}),
+		...(status === 413 ? tooLarge(outgoing) : {}),
 		'cache-control': 'no-store',
 		'content-security-policy': INERT_POLICY,
 		'x-content-type-options': 'nosniff',
 	});
 	outgoing.end(text);
-}
-
-/** A header the request sent exactly once, or undefined; twice is never one value. */
-export function single(incoming: IncomingMessage, name: string): string | undefined | null {
-	const all = incoming.headersDistinct?.[name];
-	if (all !== undefined) return all.length === 1 ? (all[0] as string) : null;
-	const one = incoming.headers[name];
-	return Array.isArray(one) ? null : one;
 }
 
 /** Row 1, the same-origin JSON rule (phase 3's 9.5 and 10.2 item 4): `POST`, JSON, `Origin` exact, same-site fetch. */
@@ -79,65 +74,6 @@ export function sameOriginJson(incoming: IncomingMessage, origin: string): boole
 	if (single(incoming, 'origin') !== origin) return false;
 	const site = single(incoming, 'sec-fetch-site');
 	return site === undefined || site === 'same-origin';
-}
-
-/**
- * The body, at most `limit` bytes; `undefined` when it is over, so nothing past it is kept. The request is never
- * destroyed here (an async iterator left early would reset the socket before the `413`): what follows the limit is
- * discarded, and the `413` answer closes the connection.
- */
-export function readBody(incoming: IncomingMessage, limit: number): Promise<Buffer | undefined> {
-	const declared = Number(single(incoming, 'content-length'));
-	if (Number.isFinite(declared) && declared > limit) return Promise.resolve(undefined);
-	if (incoming.readableEnded) return Promise.resolve(Buffer.alloc(0));
-	// A body that is only iterable (a test's stub) has no socket to keep: read it as given.
-	if (typeof (incoming as { on?: unknown }).on !== 'function') return iterated(incoming, limit);
-	return new Promise((done, fail) => {
-		const chunks: Buffer[] = [];
-		let size = 0;
-		const stop = () => {
-			incoming.off('data', onData);
-			incoming.off('end', onEnd);
-			incoming.off('error', onError);
-			incoming.off('close', onClose);
-		};
-		const onData = (chunk: Buffer) => {
-			size += chunk.length;
-			if (size <= limit) return void chunks.push(chunk);
-			stop();
-			chunks.length = 0;
-			// Still flowing, with no listener: the rest is read and dropped until the answer closes the connection.
-			incoming.resume();
-			done(undefined);
-		};
-		const onEnd = () => {
-			stop();
-			done(Buffer.concat(chunks));
-		};
-		const onError = (cause: Error) => {
-			stop();
-			fail(cause);
-		};
-		const onClose = () => {
-			stop();
-			fail(new Error('The request closed before its body ended'));
-		};
-		incoming.on('data', onData);
-		incoming.once('end', onEnd);
-		incoming.once('error', onError);
-		incoming.once('close', onClose);
-	});
-}
-
-async function iterated(body: AsyncIterable<unknown> | Iterable<unknown>, limit: number) {
-	const chunks: Buffer[] = [];
-	let size = 0;
-	for await (const chunk of body as AsyncIterable<Buffer>) {
-		size += chunk.length;
-		if (size > limit) return undefined;
-		chunks.push(chunk);
-	}
-	return Buffer.concat(chunks);
 }
 
 /** Row 2's shape: exactly `{ command, input, scope: { workspace, project? } }`, or undefined. */
