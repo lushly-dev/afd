@@ -149,7 +149,7 @@ mod server_tests {
     };
     use afd::{
         success, CommandContext, CommandDefinition, CommandHandler, CommandRegistry, CommandResult,
-        ContextConfig, IdempotencyOptions, TaskSupport,
+        ContextConfig, IdempotencyOptions, JournalRecorder, MemoryJournalSink, TaskSupport,
     };
     use async_trait::async_trait;
     use serde_json::{json, Value};
@@ -208,6 +208,9 @@ mod server_tests {
             registry
                 .set_idempotency(IdempotencyOptions::default())
                 .unwrap();
+        }
+        if features.get("journal").and_then(Value::as_bool) == Some(true) {
+            registry.set_journal(JournalRecorder::new(Arc::new(MemoryJournalSink::new())));
         }
 
         let mut server = McpServer::new(Arc::new(registry), "contract-vectors", "1.0.0")
@@ -278,6 +281,21 @@ mod server_tests {
         let (status, payload) = common::http_post(&server, body, headers).await;
         assert_eq!(status, 200);
         payload["result"]["_meta"][CONTRACT_META_KEY].clone()
+    }
+
+    /// An approval middleware never makes the server advertise `journal`, nor a journal recorder
+    /// `approvals`.
+    #[tokio::test]
+    async fn approval_and_journal_are_told_apart() {
+        for (features, present, absent) in [
+            (json!({ "approvals": true }), "approvals", "journal"),
+            (json!({ "journal": true }), "journal", "approvals"),
+        ] {
+            let contract = query_stdio_contract(build_server(&features, false), "modern").await;
+            let profiles = contract["profiles"].as_object().expect("profiles object");
+            assert!(profiles.contains_key(present), "{features}: {present}");
+            assert!(!profiles.contains_key(absent), "{features}: {absent}");
+        }
     }
 
     #[tokio::test]

@@ -10,7 +10,6 @@
 #include <mutex>
 
 #include "detail/approval_admission.hpp"
-#include "detail/approval_tag.hpp"
 #include "detail/call_state.hpp"
 #include "detail/caller_allow.hpp"
 #include "detail/context_fields.hpp"
@@ -19,6 +18,7 @@
 #include "detail/idempotency.hpp"
 #include "detail/json_io.hpp"
 #include "detail/meta_keys.hpp"
+#include "detail/middleware_tag.hpp"
 #include "detail/output_budget.hpp"
 
 namespace afd {
@@ -207,9 +207,8 @@ CommandRegistry::CommandRegistry(CommandRegistryOptions options) : options_(std:
     FrozenMiddleware initial;
     initial.reserve(options_.middleware.size());
     for (auto& mw : options_.middleware) {
-        if (!has_approval_middleware_ && detail::is_approval_middleware(mw)) {
-            has_approval_middleware_ = true;
-        }
+        has_approval_middleware_ = has_approval_middleware_ || detail::is_approval_middleware(mw);
+        has_journal_middleware_ = has_journal_middleware_ || detail::is_journal_middleware(mw);
         initial.push_back(std::make_shared<const CommandMiddleware>(std::move(mw)));
     }
     options_.middleware.clear();
@@ -350,6 +349,7 @@ std::optional<std::string> CommandRegistry::register_command(CommandDefinition c
 
 void CommandRegistry::use(CommandMiddleware middleware) {
     const bool is_approval = detail::is_approval_middleware(middleware);
+    const bool is_journal = detail::is_journal_middleware(middleware);
     auto entry = std::make_shared<const CommandMiddleware>(std::move(middleware));
     const std::unique_lock lock(mutex_);
     FrozenMiddleware next_snapshot;
@@ -361,6 +361,9 @@ void CommandRegistry::use(CommandMiddleware middleware) {
     frozen_middleware_ = std::make_shared<const FrozenMiddleware>(std::move(next_snapshot));
     if (is_approval) {
         has_approval_middleware_ = true;
+    }
+    if (is_journal) {
+        has_journal_middleware_ = true;
     }
 }
 
@@ -375,6 +378,11 @@ void CommandRegistry::set_call_grant(CallGrant grant) {
 bool CommandRegistry::has_approval_middleware() const {
     const std::shared_lock lock(mutex_);
     return has_approval_middleware_;
+}
+
+bool CommandRegistry::has_journal_middleware() const {
+    const std::shared_lock lock(mutex_);
+    return has_journal_middleware_;
 }
 
 bool CommandRegistry::has_idempotency() const noexcept {

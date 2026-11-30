@@ -231,43 +231,97 @@ impl JournalRecord {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// A range of entries to read, by `seq`. Both bounds are inclusive.
+///
+/// Build one with [`JournalRange::new`] (or [`JournalRange::all`], [`JournalRange::between`],
+/// `Default`) and the chained setters; the struct is `#[non_exhaustive]`, so a later field is
+/// not a breaking change:
+///
+/// ```rust
+/// use afd::JournalRange;
+///
+/// // The journal's last entry, without reading the rest.
+/// let last = JournalRange::new().last(1);
+/// // At most 10 of the entries from seq 5 on, the last ones, in seq order.
+/// let tail = JournalRange::new().from(5).last(10);
+/// assert_eq!(tail.from, Some(5));
+/// assert_eq!(last.last, Some(1));
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JournalRange {
     /// First `seq` to include. `None`: the start of the journal.
     pub from: Option<u64>,
     /// Last `seq` to include. `None`: the end of the journal.
     pub to: Option<u64>,
+    /// At most this many entries: the last ones between `from` and `to`, still in `seq` order.
+    /// `Some(1)` reads the journal's last entry, so a caller that wants its last `seq` need not
+    /// read the rest; `Some(0)` reads none. `None`: every entry in the range.
+    pub last: Option<u64>,
 }
 
 impl JournalRange {
-    /// The whole journal.
-    pub const fn all() -> Self {
+    /// The whole journal; the same as [`JournalRange::all`] and `Default`.
+    pub const fn new() -> Self {
         Self {
             from: None,
             to: None,
+            last: None,
         }
+    }
+
+    /// The whole journal.
+    pub const fn all() -> Self {
+        Self::new()
     }
 
     /// Entries from `from` to `to`, inclusive.
     pub const fn between(from: u64, to: u64) -> Self {
-        Self {
-            from: Some(from),
-            to: Some(to),
-        }
+        Self::new().from(from).to(to)
     }
 
-    /// Whether `seq` is in the range.
+    /// This range starting at `seq`, inclusive.
+    #[must_use]
+    pub const fn from(mut self, seq: u64) -> Self {
+        self.from = Some(seq);
+        self
+    }
+
+    /// This range ending at `seq`, inclusive.
+    #[must_use]
+    pub const fn to(mut self, seq: u64) -> Self {
+        self.to = Some(seq);
+        self
+    }
+
+    /// At most the last `n` entries of this range, still in `seq` order.
+    #[must_use]
+    pub const fn last(mut self, n: u64) -> Self {
+        self.last = Some(n);
+        self
+    }
+
+    /// Whether `seq` is between `from` and `to`. It ignores `last`, which depends on the
+    /// other entries: [`JournalRange::select`] applies it.
     pub fn contains(&self, seq: u64) -> bool {
         self.from.is_none_or(|from| seq >= from) && self.to.is_none_or(|to| seq <= to)
     }
 
-    /// The entries of `entries` (in `seq` order) that fall in the range.
+    /// The entries of `entries` (in `seq` order) that fall in the range: those between `from`
+    /// and `to`, then at most the `last` of them.
     pub fn select(&self, entries: &[JournalEntry]) -> Vec<JournalEntry> {
-        entries
-            .iter()
-            .filter(|entry| self.contains(entry.seq))
-            .cloned()
-            .collect()
+        let selected = entries.iter().filter(|entry| self.contains(entry.seq));
+        match self.last {
+            None => selected.cloned().collect(),
+            Some(last) => {
+                let mut tail: Vec<JournalEntry> = selected
+                    .rev()
+                    .take(usize::try_from(last).unwrap_or(usize::MAX))
+                    .cloned()
+                    .collect();
+                tail.reverse();
+                tail
+            }
+        }
     }
 }
 

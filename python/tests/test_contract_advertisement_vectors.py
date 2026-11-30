@@ -17,6 +17,7 @@ from afd import (
     CONTRACT_VERSION,
     PYTHON_SUPPORTED_PROFILES,
     ExposeOptions,
+    MemoryJournalSink,
     ServerContract,
     ServerContractProfile,
     build_server_contract,
@@ -30,6 +31,7 @@ from afd.server import (
     ResourceContents,
     ResourceEntry,
     create_approval_middleware,
+    create_journal_middleware,
     create_server,
     define_command,
 )
@@ -72,6 +74,8 @@ def _build_server(features: dict[str, Any]):
     middleware = []
     if features.get("approvals"):
         middleware.append(create_approval_middleware(secret="a" * 32))
+    if features.get("journal"):
+        middleware.append(create_journal_middleware(MemoryJournalSink()))
 
     @define_command(
         name="item-echo",
@@ -217,6 +221,18 @@ async def test_server_vectors(case: dict[str, Any], era: str) -> None:
             assert profile_id not in profiles
     for profile_id in case.get("expectAbsent", []):
         assert profile_id not in profiles
+
+
+@pytest.mark.parametrize(
+    ("features", "present", "absent"),
+    [({"approvals": True}, "approvals", "journal"), ({"journal": True}, "journal", "approvals")],
+)
+async def test_approval_and_journal_middleware_are_told_apart(
+    features: dict[str, Any], present: str, absent: str
+) -> None:
+    profiles = (await _query_stdio_contract(_build_server(features), "modern"))["profiles"]
+    assert present in profiles
+    assert absent not in profiles
 
 
 @pytest.mark.parametrize("case", cases(VECTORS["client"], name="id"))

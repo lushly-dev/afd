@@ -227,10 +227,9 @@
 			"evidence": ["packages/rust/src/journal.rs", "packages/rust/tests/journal_wire.rs"]
 		},
 		"single.journal-range-last": {
-			"status": "planned",
-			"note": "([#1597](https://github.com/lushly-dev/afd/issues/1597)); `#[non_exhaustive]` with a constructor, one breaking 0.x minor",
-			"issue": "#1597",
-			"evidence": ["packages/rust/src/journal.rs"]
+			"status": "yes",
+			"note": "([#1597](https://github.com/lushly-dev/afd/issues/1597)): `JournalRange::new().last(n)` on the memory and file sinks; `last` is a `u64`, so no value is refused; `JournalRange` is `#[non_exhaustive]`, built with `new()` and the `from`, `to` and `last` setters",
+			"evidence": ["packages/rust/src/journal.rs", "packages/rust/src/journal/tests.rs"]
 		},
 		"single.journal-append-order": {
 			"status": "yes",

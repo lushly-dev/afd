@@ -13,7 +13,7 @@
 
 #include "detail/approval_admission.hpp"
 #include "detail/approval_relay.hpp"
-#include "detail/approval_tag.hpp"
+#include "detail/middleware_tag.hpp"
 #include "detail/approver_call.hpp"
 #include "detail/call_state.hpp"
 #include "detail/canonical_json.hpp"

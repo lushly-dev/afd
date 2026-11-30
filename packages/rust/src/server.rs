@@ -773,6 +773,9 @@ impl McpServer {
         if self.inner.registry.idempotency_step().is_some() {
             add("idempotency");
         }
+        if self.inner.registry.has_journal() {
+            add("journal");
+        }
         if self.inner.resources.is_some() || self.inner.skills.is_some() {
             add("resources-and-skills");
         }

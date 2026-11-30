@@ -106,6 +106,11 @@ void to_json(Json& out, const JournalEntry& entry);
 struct JournalRange {
     std::optional<std::int64_t> from;
     std::optional<std::int64_t> to;
+    /// At most this many entries: the last ones between `from` and `to`, still in `seq` order.
+    /// `{.last = 1}` reads the journal's last entry, so a caller that wants its last `seq` need
+    /// not read the rest. 0 or more: the built-in sinks' `read` fails for a negative one (see
+    /// `journal_range_error`). Unset: every entry in the range.
+    std::optional<std::int64_t> last;
 };
 
 /// Storage for a journal. The sink assigns `seq`, so a journal reopened after a restart
@@ -132,9 +137,15 @@ private:
     std::vector<JournalEntry> entries_;
 };
 
-/// The entries of `entries` (in `seq` order) that fall in `range`.
+/// The entries of `entries` (in `seq` order) that fall in `range`: those between `from` and
+/// `to`, then at most the `last` of them. A negative `last` selects none; a sink checks the range
+/// with `journal_range_error` first, so its `read` fails for one instead.
 std::vector<JournalEntry> select_journal_range(const std::vector<JournalEntry>& entries,
                                                JournalRange range = {});
+
+/// Why `range` cannot be read (a negative `last`), or `std::nullopt` when it can. A sink's `read`
+/// returns it as its error.
+[[nodiscard]] std::optional<std::string> journal_range_error(const JournalRange& range);
 
 /// `value` as an actor with only its four fields, or `std::nullopt` when it is not an actor.
 std::optional<Actor> journal_actor(const Json& value);

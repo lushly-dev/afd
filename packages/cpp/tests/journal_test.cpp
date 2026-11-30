@@ -125,6 +125,36 @@ TEST_CASE("MemoryJournalSink assigns seq, continues a journal and reads inclusiv
     CHECK(afd::MemoryJournalSink().append(journal_record("a-a"))->seq == 1);
 }
 
+// #663 / #1597: `last` keeps the last entries of the inclusive range, in seq order.
+TEST_CASE("MemoryJournalSink reads the last entries of a range, in seq order") {
+    afd::MemoryJournalSink sink(
+        {entry_of(2, "a-a"), entry_of(3, "a-a"), entry_of(5, "a-a"), entry_of(8, "a-a")});
+    const auto seqs = [&](afd::JournalRange range) {
+        auto read = sink.read(range);
+        REQUIRE(read.has_value());
+        return journal_seqs(*read);
+    };
+    using Seqs = std::vector<std::int64_t>;
+    CHECK(seqs({.last = 1}) == Seqs{8});
+    CHECK(seqs({.last = 2}) == Seqs{5, 8});
+    CHECK(seqs({.to = 4, .last = 2}) == Seqs{2, 3});
+    CHECK(seqs({.from = 3, .last = 9}) == Seqs{3, 5, 8});
+    // One more than the range holds is the whole range, not a start counted from the end.
+    CHECK(seqs({.last = 5}) == Seqs{2, 3, 5, 8});
+    CHECK(seqs({.from = 3, .last = 4}) == Seqs{3, 5, 8});
+    CHECK(seqs({.last = 4}) == Seqs{2, 3, 5, 8});
+    CHECK(seqs({.last = 0}).empty());
+    CHECK(seqs({.from = 9, .last = 1}).empty());
+    CHECK(seqs({.last = std::numeric_limits<std::int64_t>::max()}) == Seqs{2, 3, 5, 8});
+    const auto negative = sink.read({.last = -1});
+    REQUIRE_FALSE(negative.has_value());
+    CHECK(negative.error().find("JournalRange.last") != std::string::npos);
+    CHECK(afd::journal_range_error({.last = -1}).has_value());
+    CHECK_FALSE(afd::journal_range_error({.last = 0}).has_value());
+    CHECK(afd::select_journal_range({entry_of(1, "a-a")}, {.last = -1}).empty());
+    CHECK(afd::MemoryJournalSink().read({.last = 1})->empty());
+}
+
 TEST_CASE("is_journal_entry follows the spec's shape") {
     CHECK(afd::is_journal_entry(valid_entry()));
     const auto with = [](const char* key, afd::Json value) {

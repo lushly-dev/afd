@@ -587,6 +587,13 @@ impl CommandRegistry {
         read_lock(&self.idempotency).clone()
     }
 
+    /// Whether a journal recorder is set ([`Self::set_journal`]), so the MCP server advertises the
+    /// `journal` profile (`spec/tool-strategies.md#contract-advertisement`).
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub(crate) fn has_journal(&self) -> bool {
+        read_lock(&self.journal).is_some()
+    }
+
     /// Stop recording to the journal set with [`Self::set_journal`].
     pub fn clear_journal(&self) {
         *write_lock(&self.journal) = None;

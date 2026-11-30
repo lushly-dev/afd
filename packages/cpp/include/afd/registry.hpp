@@ -163,6 +163,11 @@ public:
     /// Whether an AFD approval middleware is installed on this registry (directly or composed).
     [[nodiscard]] bool has_approval_middleware() const;
 
+    /// Whether an AFD journal middleware (`create_journal_middleware`) is installed on this
+    /// registry (directly or composed), which the MCP server checks before advertising
+    /// `journal` (once `cpp_supported_profiles` lists it, #3233).
+    [[nodiscard]] bool has_journal_middleware() const;
+
     /// Whether an idempotency step is configured on this registry
     /// (`CommandRegistryOptions::idempotency`).
     [[nodiscard]] bool has_idempotency() const noexcept;
@@ -274,6 +279,7 @@ private:
     /// Each entry is heap-owned so rebuilding copies pointers rather than `CommandMiddleware`.
     std::shared_ptr<const FrozenMiddleware> frozen_middleware_;
     bool has_approval_middleware_ = false;
+    bool has_journal_middleware_ = false;
 };
 
 } // namespace v0_3

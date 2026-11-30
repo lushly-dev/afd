@@ -311,11 +311,48 @@ async fn memory_sink_continues_numbering_and_reads_ranges() {
         seqs(sink.read(JournalRange::between(5, 8)).await.unwrap()),
         [7, 8]
     );
-    let from = JournalRange {
-        from: Some(8),
-        to: None,
+    assert_eq!(
+        seqs(sink.read(JournalRange::new().from(8)).await.unwrap()),
+        [8]
+    );
+}
+
+/// #663 / #1597: `last` keeps the last entries of the inclusive range, in `seq` order.
+#[tokio::test]
+async fn memory_sink_reads_the_last_entries_of_a_range() {
+    let sink = MemoryJournalSink::with_entries([2, 3, 5, 8].map(entry));
+    let seqs = |range: JournalRange| {
+        let sink = &sink;
+        async move {
+            sink.read(range)
+                .await
+                .unwrap()
+                .iter()
+                .map(|e| e.seq)
+                .collect::<Vec<_>>()
+        }
     };
-    assert_eq!(seqs(sink.read(from).await.unwrap()), [8]);
+    let range = JournalRange::new;
+    assert_eq!(seqs(range().last(1)).await, [8]);
+    assert_eq!(seqs(range().last(2)).await, [5, 8]);
+    assert_eq!(seqs(range().last(2).to(4)).await, [2, 3]);
+    assert_eq!(seqs(range().last(9).from(3)).await, [3, 5, 8]);
+    // One more than the range holds is the whole range, not a start counted from the end.
+    assert_eq!(seqs(range().last(5)).await, [2, 3, 5, 8]);
+    assert_eq!(seqs(range().last(4).from(3)).await, [3, 5, 8]);
+    assert_eq!(seqs(range().last(4)).await, [2, 3, 5, 8]);
+    assert!(seqs(range().last(0)).await.is_empty());
+    assert!(seqs(range().last(1).from(9)).await.is_empty());
+    assert_eq!(seqs(range().last(u64::MAX)).await, [2, 3, 5, 8]);
+    assert_eq!(
+        MemoryJournalSink::new()
+            .read(range().last(1))
+            .await
+            .unwrap(),
+        []
+    );
+    assert_eq!(JournalRange::all(), JournalRange::default());
+    assert_eq!(JournalRange::between(2, 3), range().from(2).to(3));
 }
 
 #[cfg(feature = "journal-file")]
@@ -348,6 +385,27 @@ mod file_sink {
         let entries = parse_journal(&text).unwrap();
         assert_eq!(reopened.read(JournalRange::all()).await.unwrap(), entries);
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn reads_the_last_entries_of_a_range() {
+        let path = temp_path("journal.jsonl");
+        let sink = FileJournalSink::new(&path);
+        for _ in 0..4 {
+            sink.append(record()).await.unwrap();
+        }
+        let seqs = |entries: Vec<JournalEntry>| entries.iter().map(|e| e.seq).collect::<Vec<_>>();
+        let read = |range| sink.read(range);
+        assert_eq!(
+            seqs(read(JournalRange::new().last(2)).await.unwrap()),
+            [3, 4]
+        );
+        assert_eq!(
+            seqs(read(JournalRange::new().to(2).last(2)).await.unwrap()),
+            [1, 2]
+        );
+        assert_eq!(read(JournalRange::new().last(0)).await.unwrap(), []);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[tokio::test]
