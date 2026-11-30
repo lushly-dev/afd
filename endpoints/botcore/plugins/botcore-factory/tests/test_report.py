@@ -83,3 +83,22 @@ async def test_an_unknown_run_is_refused(make_run):
     fresh = await make_run().call("lane_report")
     assert fresh.error.code == "NOT_FOUND" and "lane-status" in fresh.error.suggestion
     assert fresh.error.recovery is not None and fresh.error.recovery.command == "lane-status"
+
+
+async def test_a_run_summarized_before_flaky_reruns_reports_none_and_no_delta(make_run):
+    # A run that stopped before #3313 has no flakyReruns in its stored summary: it is unknown,
+    # not 0, or a comparison with it would measure from a false baseline.
+    run = make_run(
+        "finished",
+        lane={"runId": None},
+        runs=[
+            {"id": "run-1", "merged": 2, "flakyValidations": 3},
+            {"id": "run-3", "merged": 1, "flakyValidations": 1, "flakyReruns": 2},
+        ],
+    )
+    before = (await run.call("lane_report", run="run-1")).data
+    assert (before["flakyValidations"], before["flakyRerunsPerMerge"]) == (3, None)
+    data = (await run.call("lane_report", run="run-3", compare="run-1")).data
+    assert data["flakyRerunsPerMerge"] == 2.0
+    assert "flakyRerunsPerMerge" not in data["delta"]
+    assert data["delta"]["flakyValidations"] == -2

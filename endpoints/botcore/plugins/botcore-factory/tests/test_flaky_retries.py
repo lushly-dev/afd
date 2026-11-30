@@ -1,14 +1,18 @@
 """A validation that passed only because a suite passed on its single retry is never a silent
 pass (lushly-dev/afd#2997). The validate command prints one ``botcore-factory-flaky:`` line per
 such suite. The lane records them on the ``validated`` record (``flaky``), names them in the pull
-request's Verification section and counts them in ``lane-report``."""
+request's Verification section, opens a ``flaky`` lane event for the foreman and counts them in
+``lane-report`` (``flakyValidations``, and ``flakyRerunsPerMerge``, #3313)."""
 
 from __future__ import annotations
+
+import json
 
 import pytest
 from test_lane import prs, run_steps
 
-from botcore_factory import job
+from botcore_factory import job, wake
+from botcore_factory.events import ANSWERED_BY, lane_wait
 from botcore_factory.records import attempts
 from botcore_factory.report import lane_report
 from botcore_factory.world import TAIL_LINES
@@ -62,6 +66,65 @@ def test_a_pass_on_retry_is_recorded_named_in_the_pr_and_counted(make_run):
     assert lane_report(run.factory(), None, None)["flakyValidations"] == 1
 
 
+def flaky_events(run) -> list[dict]:
+    return [e for e in run.state()["events"] if e["type"] == "flaky"]
+
+
+def test_a_flake_opens_a_lane_event_that_wakes_the_foreman(make_run):
+    # The foreman was told of a flake only through the record, the PR and the report (#3313).
+    run = make_run("running")
+    run.change_world(outcomes={"validate": {BRANCH: f"pass: {LOG}"}})
+    run_steps(run, 2)
+    [event] = flaky_events(run)
+    assert (event["branch"], event["open"], event["steps"]) == (
+        BRANCH,
+        True,
+        ["loam.yml: pnpm test"],
+    )
+    assert "loam.yml: pnpm test" in event["detail"] and "b2c3d4e+main-0" in event["detail"]
+    assert event["logPath"] and event["logPath"] == validated(run)[-1]["logPath"]
+    [delivered] = lane_wait(run.factory(), "foreman", 0, dict)["events"]
+    assert (delivered["type"], delivered["steps"]) == ("flaky", ["loam.yml: pnpm test"])
+    assert delivered["logPath"] == event["logPath"]
+    # Nothing merged yet: no rerun rate to give.
+    assert lane_report(run.factory(), None, None)["flakyRerunsPerMerge"] is None
+    # Only event-resolve answers it: a re-enqueue or a merge does not say the flake was looked at.
+    assert "flaky" not in ANSWERED_BY
+
+
+def test_the_webhook_posts_a_flake_s_type_and_branch_and_keeps_its_detail_on_the_host(make_run):
+    run = make_run("running")
+    run.change_world(outcomes={"validate": {BRANCH: f"pass: {LOG}"}})
+    run_steps(run, 2)
+    [event] = flaky_events(run)
+    posted = json.loads(wake.body(run.factory(), event, 1, {}))["event"]
+    assert (posted["type"], posted["branch"]) == ("flaky", BRANCH)
+    assert not {"steps", "detail", "logPath"} & posted.keys()
+
+
+def test_flaky_reruns_are_counted_per_merge(make_run):
+    run = make_run("running")
+    two = f'{LOG}\nbotcore-factory-flaky: {{"step": "violet.yml: pnpm test"}}'
+    run.change_world(outcomes={"validate": {BRANCH: f"pass: {two}"}})
+    run_steps(run, 4)
+    report = lane_report(run.factory(), None, None)
+    assert report["merged"] == 1
+    # One validation with two suites that passed only on their retry: two reruns for one merge.
+    assert (report["flakyValidations"], report["flakyRerunsPerMerge"]) == (1, 2.0)
+
+
+def test_a_flake_of_several_suites_names_them_all_in_one_event(make_run):
+    run = make_run("running")
+    two = f'{LOG}\nbotcore-factory-flaky: {{"step": "violet.yml: pnpm test"}}'
+    run.change_world(outcomes={"validate": {BRANCH: f"pass: {two}"}})
+    run_steps(run, 2)
+    [event] = flaky_events(run)
+    assert event["steps"] == ["loam.yml: pnpm test", "violet.yml: pnpm test"]
+    assert event["detail"].endswith(
+        "loam.yml: pnpm test, violet.yml: pnpm test passed only on their single retries"
+    )
+
+
 def test_a_clean_pass_records_no_flake(make_run):
     run = make_run("running")
     run_steps(run, 2)
@@ -69,6 +132,7 @@ def test_a_clean_pass_records_no_flake(make_run):
     assert "flaky" not in record
     assert "retry" not in prs(run)["600"]["body"]
     assert lane_report(run.factory(), None, None)["flakyValidations"] == 0
+    assert flaky_events(run) == []
 
 
 def test_a_failure_that_also_had_a_flake_records_it_and_still_ejects(make_run):
@@ -79,6 +143,9 @@ def test_a_failure_that_also_had_a_flake_records_it_and_still_ejects(make_run):
     [record] = [r for r in validated(run) if r["branch"] == BRANCH]
     assert (record["outcome"], record["flaky"]) == ("failed", ["loam.yml: pnpm test"])
     assert any(e["type"] == "ejected" for e in run.state()["events"])
+    # The suite that recovered still flakes, whatever the other one did.
+    [event] = flaky_events(run)
+    assert event["steps"] == ["loam.yml: pnpm test"]
 
 
 def test_the_flaky_lines_are_read_from_the_whole_log_not_only_its_tail(make_run):

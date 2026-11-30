@@ -49,6 +49,21 @@ describe('buildRecord', () => {
 		assert.equal(record.finishedAt, new Date(NOW - 1000).toISOString());
 	});
 
+	it('keeps which steps passed only on their retry (lushly-dev/afd#3313)', () => {
+		const record = recordFor({
+			results: [
+				{ name: CHECK, ok: true, seconds: 40 },
+				{ name: 'loam.yml: pnpm test', ok: true, seconds: 12, retried: 'passed' },
+			],
+		});
+		assert.deepEqual(record.results, [
+			{ name: CHECK, ok: true },
+			{ name: 'loam.yml: pnpm test', ok: true, retried: 'passed' },
+		]);
+		// A clean pass names no retry at all.
+		assert.deepEqual(recordFor().results, passing);
+	});
+
 	const refusals = [
 		[{ defaultBase: false }, /base other than the default/],
 		[{ before: { ...identity, clean: false } }, /uncommitted changes when verify started/],
@@ -92,6 +107,29 @@ describe('acceptRecord', () => {
 		assert.deepEqual(accept().accepted, true);
 		// Deleting a remote branch alongside pushes no other commit.
 		assert.equal(accept({ updates: push() + push(ZERO, 'refs/heads/old') }).accepted, true);
+	});
+
+	it('accepts a pass with a retried step and says which one passed only on its retry', () => {
+		const record = recordFor({
+			results: [
+				{ name: CHECK, ok: true },
+				{ name: 'loam.yml: pnpm test', ok: true, retried: 'passed' },
+			],
+		});
+		const result = accept({ record });
+		assert.equal(result.accepted, true);
+		assert.match(result.reason, /; loam\.yml: pnpm test passed only on its retry$/);
+		assert.doesNotMatch(accept().reason, /retry/);
+		const two = recordFor({
+			results: [
+				{ name: CHECK, ok: true, retried: 'passed' },
+				{ name: 'loam.yml: pnpm test', ok: true, retried: 'passed' },
+			],
+		});
+		assert.match(
+			accept({ record: two }).reason,
+			/; check \(ci\.yml\), loam\.yml: pnpm test passed only on their retries$/
+		);
 	});
 
 	const rejections = [

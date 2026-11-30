@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from botcore_factory.claims import parse_time
-from botcore_factory.records import attempts
+from botcore_factory.records import attempts, flaky_reruns
 from botcore_factory.runtime import Factory, Refusal, call
 
 NUMBERS = (
@@ -22,6 +22,7 @@ NUMBERS = (
     "rerunLimitAdvances",
     "provenanceRerecorded",
     "flakyValidations",
+    "flakyRerunsPerMerge",
     "ejections",
     "excusedEjections",
 )
@@ -60,6 +61,8 @@ def summarize(
         "provenanceRerecorded": sum(1 for r in mine if r.get("kind") == "provenance-rerecorded"),
         # Validations with a suite that passed only on its single retry (the record's flaky).
         "flakyValidations": sum(1 for r in mine if r.get("kind") == "validated" and r.get("flaky")),
+        # The suites those retries saved, one per suite per validation (#3313).
+        "flakyReruns": sum(flaky_reruns(r) for r in mine if r.get("kind") == "validated"),
         "ejections": sum(1 for r in mine if r.get("kind") == "ejected"),
         # Ejections that were not the branch's own failure: by cause (a conflict, the push or PR
         # plumbing) or excused by the foreman (ejection-excuse); none counts toward
@@ -101,6 +104,11 @@ def numbers(summary: dict[str, Any]) -> dict[str, Any]:
         "rerunLimitAdvances": summary.get("rerunLimitAdvances", 0),
         "provenanceRerecorded": summary.get("provenanceRerecorded", 0),
         "flakyValidations": summary.get("flakyValidations", 0),
+        # The measurement plan's flakyRerunsPerMerge: a retry inside validate counts. A run
+        # summarized before flakyReruns was counted (#3313) has none: unknown, not 0.
+        "flakyRerunsPerMerge": (
+            _ratio(summary["flakyReruns"], merged) if "flakyReruns" in summary else None
+        ),
         "ejections": summary.get("ejections", 0),
         "excusedEjections": summary.get("excusedEjections", 0),
         "foreman": {"wakes": wakes, "wakesPerMerge": _ratio(wakes, merged)},
