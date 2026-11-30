@@ -26,6 +26,9 @@ chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["
 # Host keys and the temporary names of key and cursor files (`state::keys`, `state::cursors`):
 # the operating system's random source, the version the host already uses.
 getrandom = ">=0.3, <0.5"
+# The journal and event streams (`state::events`) warn of a segment they cannot rotate or prune
+# and of an event index they cannot keep, as the host did before they moved here.
+tracing = "0.1"
 # The `testkit` crash points turn off core dumps before they abort, so a crash test leaves no
 # `core` file where the child ran (#2898). Only that feature pulls it in.
 umbel-process = { path = "../process", optional = true }

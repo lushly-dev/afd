@@ -349,9 +349,14 @@ impl Workspace {
     /// The segmented journal sink for this workspace, locked through `state/lock` and waiting
     /// `journal.lock_timeout_ms`. Appends continue monotonic sequences across closed segments and
     /// honor `[journal]` rotation and retention; reads stream across closed segments plus the
-    /// active `state/journal.jsonl`.
+    /// active `state/journal.jsonl`. An entry that becomes an event of a declared space marks
+    /// that space pending, so its next read catches the stream up.
     pub fn journal_sink(&self) -> crate::journal::WorkspaceJournalSink {
-        crate::journal::WorkspaceJournalSink::new(self.layout.clone(), self.config.journal.clone())
+        crate::journal::WorkspaceJournalSink::new(
+            self.layout.clone(),
+            self.config.journal.clone(),
+            self.spaces().iter().map(|space| space.id.clone()).collect(),
+        )
     }
 
     /// Take the workspace journal lock (`state/lock`), waiting up to `journal.lock_timeout_ms`.

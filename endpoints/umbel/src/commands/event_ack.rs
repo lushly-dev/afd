@@ -5,13 +5,13 @@
 //! file stores the position, as every cursor file does. A version 0 string from such a caller is
 //! refused as a malformed one is.
 
-use super::event_list::{admits, legacy_of, person_of, sealed_cursor_refused};
+use super::event_list::{legacy_of, person_of, sealed_cursor_refused};
 use super::{
     Builtin, blocking, caller, consumer_arg, consumer_property, expose_everywhere_but_the_palette,
     returns_object,
 };
 use crate::access::{Caller, reader_filter};
-use crate::events::{Cursor, Projector, last_readable_at, read_cursor_as, write_cursor};
+use crate::events::{Cursor, Projector, read_cursor_as, write_cursor};
 use crate::positions::{Kind, Presenter};
 use crate::workspace::Workspace;
 use afd::{CommandContext, CommandDefinition, CommandError, CommandHandler, CommandResult};
@@ -97,12 +97,9 @@ impl CommandHandler for Handler {
             let (acknowledged, previous) = if presenter.seals() {
                 // The previous position as the last event the caller can read at or before it.
                 let filter = reader_filter(workspace.config(), space.as_str(), &reader)?;
-                let tokens = filter.token_list().unwrap_or_default();
-                let path = layout.events_file(&space);
-                let marked = last_readable_at(&path, previous.seq().min(head), |event| {
-                    admits(tokens, event)
-                })
-                .map_err(|error| error.to_sealed_command_error())?;
+                let marked = projector
+                    .last_readable_at(&space, previous.seq().min(head), &filter)
+                    .map_err(|error| error.to_sealed_command_error())?;
                 (
                     presenter.cursor(&space, cursor.seq()),
                     presenter.cursor(&space, marked),

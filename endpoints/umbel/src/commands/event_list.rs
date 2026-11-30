@@ -14,8 +14,7 @@ use super::{
 };
 use crate::access::{Caller, identities, reader_filter};
 use crate::events::{
-    Cursor, Event, EventsError, Projector, invalid_cursor, read_after, read_cursor_as,
-    scan_readable,
+    Cursor, Event, EventsError, Projector, access_of, invalid_cursor, read_cursor_as,
 };
 use crate::positions::{Kind, Presenter};
 use crate::workspace::{SpaceId, Workspace};
@@ -24,6 +23,8 @@ use afd::{failure, success};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use umbel_store::ReaderFilter;
+use umbel_store::state::{ReadableRange, event_readable};
 
 const DEFAULT_LIMIT: u64 = 100;
 const MAX_LIMIT: u64 = 1000;
@@ -113,15 +114,10 @@ pub(crate) fn sealed_cursor_refused(name: &str) -> CommandError {
     .with_suggestion("Pass a cursor event-list returned to you for this space, or leave it out.")
 }
 
-/// Whether the caller's reader filter admits `event`: a version 1 event or later by a token of
-/// its envelope's `access`; a version 0 line, which carries no access set, always.
-pub(crate) fn admits(tokens: &[String], event: &Event) -> bool {
-    event.version == 0
-        || event
-            .provenance
-            .access
-            .iter()
-            .any(|token| tokens.contains(token))
+/// Whether the caller's reader filter admits `event`: the event log's rule
+/// ([`event_readable`]), so the unsealed page filters as the sealed scan does.
+fn admits(reader: &ReaderFilter, event: &Event) -> bool {
+    event_readable(reader, access_of(event))
 }
 
 /// An event as a caller whose positions are sealed sees it (`schemas/event-view.v1.json`).
@@ -144,7 +140,7 @@ pub(crate) fn view(event: &Event, space: &SpaceId, presenter: &Presenter) -> Val
 /// `event-list` for a caller whose positions are sealed.
 #[allow(clippy::too_many_arguments)]
 fn list_sealed(
-    workspace: &Workspace,
+    projector: &Projector,
     presenter: &Presenter,
     space: &SpaceId,
     consumer: &str,
@@ -152,7 +148,7 @@ fn list_sealed(
     after: Option<String>,
     acknowledged: u64,
     head: u64,
-    tokens: &[String],
+    reader: &ReaderFilter,
 ) -> Result<Value, CommandError> {
     if acknowledged > head {
         return Err(invalid_cursor(
@@ -169,11 +165,15 @@ fn list_sealed(
             .ok_or_else(|| sealed_cursor_refused("after"))?,
         None => acknowledged,
     };
-    let path = workspace.layout().events_file(space);
-    let scan = scan_readable(&path, start, acknowledged, limit, head, |event| {
-        admits(tokens, event)
-    })
-    .map_err(|error| error.to_sealed_command_error())?;
+    let range = ReadableRange {
+        start,
+        mark: acknowledged,
+        limit,
+        head,
+    };
+    let scan = projector
+        .scan_readable(space, range, reader)
+        .map_err(|error| error.to_sealed_command_error())?;
     let events: Vec<Value> = scan
         .events
         .iter()
@@ -227,9 +227,8 @@ fn list(
             None => None,
         };
         if presenter.seals() {
-            let tokens = reader.token_list().unwrap_or_default();
             return list_sealed(
-                workspace,
+                projector,
                 &presenter,
                 &space,
                 &consumer,
@@ -237,7 +236,7 @@ fn list(
                 after,
                 acknowledged.map_or(0, |cursor| cursor.seq()),
                 head,
-                tokens,
+                &reader,
             );
         }
         let acknowledged = acknowledged.unwrap_or_else(|| Cursor::zero(space.clone()));
@@ -254,8 +253,9 @@ fn list(
             None => acknowledged.clone(),
         };
 
-        let path = workspace.layout().events_file(&space);
-        let events = read_after(&path, start.seq(), limit, head).map_err(events_error)?;
+        let events = projector
+            .read_after(&space, start.seq(), limit, head)
+            .map_err(events_error)?;
         let cursor = events.last().map_or_else(
             || start.clone(),
             |event| Cursor::new(space.clone(), event.seq),
@@ -265,10 +265,9 @@ fn list(
         // Skipped events leave gaps in `seq`, a count leak accepted in mode `none` and for the
         // operator and stdio (phase 2 section 6; phase 5 section 9.3 closes it for every other
         // hosted caller, above); the cursor still moves past them.
-        let tokens = reader.token_list().unwrap_or_default();
         let events: Vec<Value> = events
             .iter()
-            .filter(|event| admits(tokens, event))
+            .filter(|event| admits(&reader, event))
             .map(|event| serde_json::to_value(event).unwrap_or(Value::Null))
             .collect();
         Ok(json!({

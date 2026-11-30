@@ -680,3 +680,17 @@ fn a_skip_never_makes_the_workspace_unhealthy_and_a_warning_never_either() {
     assert!(result.success);
     assert_eq!(result.warnings.unwrap()[0].code, "DOCTOR_STATE_LOCK");
 }
+
+/// The CLI runs the doctor on its runtime thread when a host does not seal: the journal and the
+/// streams are still read, not refused as a call from an async task.
+#[tokio::test]
+async fn the_journal_and_streams_are_read_when_the_doctor_runs_on_a_runtime_thread() {
+    let (_dir, root) = fresh();
+    write_journal(&root, &[journal_line(1, None), journal_line(2, None)]);
+    let report = doctor::run(&root);
+    let journal = check(&report, "journal.readable");
+    assert_eq!(journal.status, CheckStatus::Pass, "{}", journal.message);
+    assert!(journal.message.contains("2 entries"), "{}", journal.message);
+    let events = check(&report, "events.consistent");
+    assert_eq!(events.status, CheckStatus::Pass, "{}", events.message);
+}

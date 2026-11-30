@@ -1,11 +1,13 @@
 //! The sparse index beside an event stream, `state/spaces/<space>/events.idx` (D209): derived,
-//! rebuildable, never the source of truth, and safe to delete.
+//! rebuildable, never the source of truth, and safe to delete (moved from the host's
+//! `src/events/index.rs`).
 //!
 //! A 16-byte header (`UMBELIDX`, then the format version and the stride, each a little-endian
 //! `u32`), then one 16-byte record for every [`STRIDE`]th event: its `seq` and the byte offset of
 //! its line in the stream, each a little-endian `u64`. Record `i` holds event `(i + 1) × STRIDE`,
-//! so finding one is a seek, not a search. The stream module keeps it (under the workspace lock)
-//! and reads it (without the lock, checking each record it uses against the stream it opened).
+//! so finding one is a seek, not a search. The stream module keeps it (under the space's
+//! projection lock) and reads it (without the lock, checking each record it uses against the
+//! stream it opened).
 
 use serde::Deserialize;
 use std::fs::{File, OpenOptions};
@@ -206,7 +208,7 @@ impl IndexBuilder {
         let temporary = target.with_file_name(format!(
             ".events.idx.{}.{}.tmp",
             std::process::id(),
-            crate::host::new_trace_id()
+            super::temporary_suffix()
         ));
         let file = OpenOptions::new()
             .write(true)

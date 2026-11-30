@@ -7,7 +7,8 @@
 //! - [`NonceStore`]: single-use nonces, relay evidence, gateway `jti`s and spent decisions;
 //! - [`LimitStore`]: sliding-window request and read-byte rate limits;
 //! - [`PersonStore`]: person decisions, browser logins and rendered preview pages;
-//! - [`EventLog`]: the journal and projected space event streams appended in one unit;
+//! - [`EventLog`]: the journal and each space's event stream, projected by the host's
+//!   [`Projection`];
 //! - [`CursorStore`]: per-space, per-principal, per-consumer event cursors;
 //! - [`TaskStore`]: durable MCP task records, leases, owner bindings and expiry;
 //! - [`UsageStore`]: content-free HTTP usage records and drop counters;
@@ -28,7 +29,8 @@ use crate::error::StoreError;
 
 pub use cursors::{CursorActor, CursorRecord, CursorStore, StoredCursor};
 pub use events::{
-    EventAppend, EventLog, EventPage, EventRecord, EventTail, JournalAppend, JournalEntryRecord,
+    CaughtUp, EventLog, EventTail, EventView, JournalAppend, JournalEntryView, JournalScan,
+    LineError, Projection, ReadableCount, ReadableRange, ReadableScan, event_readable,
 };
 pub use keys::{KEY_BYTES, KeyStore, TOKEN_CHARS};
 pub use limits::{Admission, LimitStore};

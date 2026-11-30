@@ -8,14 +8,15 @@
 //! - [`SqliteTasks`] (`TaskStore`) — `state/shared/tasks.sqlite3`
 //! - [`FileKeys`] (`KeyStore`) — `state/keys/<name>.key` and `state/keys/<name>.token`
 //! - [`FileCursors`] (`CursorStore`) — `state/spaces/<space>/cursors/<cursor-key>.json`
+//! - [`FileEventLog`] (`EventLog`) — `state/journal.jsonl`, `state/journal/`, `state/lock` and
+//!   each `state/spaces/<space>/` stream, index, lock and pending marks
 //!
-//! The SQLite stores need the `sqlite` feature; the two file stores are in every build, because
-//! every host build keeps keys and cursors. The host has no other copy of any of these files'
-//! code (#3284). `EventLog` is not here yet: the journal and its projection keep their own
-//! files and locks in the host (`src/journal.rs`, `src/events/`), and the trait does not yet
-//! describe them (phase 6 specification, amendments from step 2).
+//! The SQLite stores need the `sqlite` feature; the three file stores are in every build, because
+//! every host build keeps keys, cursors and its journal. The host has no other copy of any of
+//! these files' code (#3284).
 
 mod cursors;
+pub mod events;
 mod keys;
 #[cfg(feature = "sqlite")]
 mod limits;
@@ -29,6 +30,7 @@ mod tasks;
 mod usage;
 
 pub use cursors::FileCursors;
+pub use events::{FileEventLog, JournalOptions, JournalSync};
 pub use keys::FileKeys;
 #[cfg(feature = "sqlite")]
 pub use limits::SqliteLimits;
@@ -49,6 +51,19 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "sqlite")]
 use rusqlite::{Connection, ErrorCode};
 use umbel_store::state::{StateError, StateResult};
+
+/// A space id: `^[a-z][a-z0-9-]{0,62}$`, never a path.
+pub(crate) fn valid_space(space: &str) -> StateResult<()> {
+    let mut chars = space.chars();
+    let well_formed = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && space.len() <= 63
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if well_formed {
+        Ok(())
+    } else {
+        Err(StateError::invalid(format!("`{space}` is not a space id")))
+    }
+}
 
 /// Verify the current thread is allowed to run synchronous store I/O.
 pub(crate) fn check_blocking(store: &'static str) -> StateResult<()> {
