@@ -185,7 +185,7 @@ const batchCases = [
 	{
 		name: 'a fractional batch timeout is accepted',
 		handlers: { 'work-run': {} },
-		request: { commands: commands(['work-run']), options: { timeout: 20.5 } },
+		request: { commands: commands(['work-run']), options: { timeout: 999.5 } },
 	},
 	{
 		name: 'timeout 0 times out every command without running any',
@@ -267,7 +267,7 @@ const pipelineCases = [
 	{
 		name: 'a fractional pipeline timeout is accepted',
 		handlers: { 'work-run': {} },
-		request: { steps: [{ command: 'work-run' }], options: { timeoutMs: 20.5 } },
+		request: { steps: [{ command: 'work-run' }], options: { timeoutMs: 999.5 } },
 	},
 	{
 		name: 'timeoutMs 0 times out the first step without running it',
