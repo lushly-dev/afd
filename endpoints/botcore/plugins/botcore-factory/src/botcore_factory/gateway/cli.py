@@ -22,7 +22,10 @@ from botcore_factory.gateway.config import GatewayConfig
 from botcore_factory.gateway.github import GitHub
 
 client_cli = create_remote_cli(
-    "factory-gateway", env_prefix="FACTORY_GATEWAY", unavailable_code="GATEWAY_UNAVAILABLE"
+    "factory-gateway",
+    env_prefix="FACTORY_GATEWAY",
+    unavailable_code="GATEWAY_UNAVAILABLE",
+    setup_doc="docs/operations/factory-gateway.md",
 )
 
 _data_option = click.option(

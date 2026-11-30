@@ -748,11 +748,11 @@
       "path": "docs/host-composition.md",
       "upstream_sha256": null,
       "staged_sha256": "770e808013d3d866493ed03690d48330a06ca076eec838f720449592103d53ce",
-      "current_import_sha256": "80b49e38aaa0eec7dbc7cc616387aa1f269516ee0ef7cadd94fc7272098b8193",
+      "current_import_sha256": "2add9b261f3b5140c04b1d6c5f6b31d4b1292602560b4670497fef5c2c6f3ff5",
       "stage_classification": "added-in-staging",
       "stage_reason": "Document bounded host capabilities and compatibility limits",
       "import_classification": "modified-after-staging",
-      "import_reason": "Describe versioning, SDK compatibility, optional integration and the AFD publisher; describe plugin-declared policies, catalog input schemas and argument refusals; say a host leaves unselected plugin sections alone; describe command name spellings, kebab_names, typed inputs, the per-call context and the remote-caller profile; describe serving hosts over HTTP: routes, tokens, the bind guard and the client; Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; Refuse intermediate reparse points and hold the directory chain open through each token-store operation on Windows; Merge main's factory report plan counts; refuse ancestor write-attributes grants, recheck the held chain for reparse points and poll the Windows store lock; Admit the connectors plugin to managed hosts so bridged LLM connector tools are policy-checked; document per-command shell approval and the trusted-local opt-in; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; serve each host command as its own MCP tool with the host as the only validator (factory gateway change 3); Connectors read the GitHub token from the environment only and declare only the service effect; Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve managed host MCP through afd.create_server (#2499); Journal behind the host only with redact: secret commands (afd-python); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Test that a secret host call beside a recorded one on one context reaches no tape, and say the race is fixed after afd 0.14.0 (lushly-dev/afd#2703); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792); Serve managed hosts through AFD CommandDefinitions with structured effect metadata, single-pass policy middleware, MCP exposure filtering, legacy create_mcp_server deprecation and protocol/vector conformance (lushly-dev/afd#1791)"
+      "import_reason": "Describe versioning, SDK compatibility, optional integration and the AFD publisher; describe plugin-declared policies, catalog input schemas and argument refusals; say a host leaves unselected plugin sections alone; describe command name spellings, kebab_names, typed inputs, the per-call context and the remote-caller profile; describe serving hosts over HTTP: routes, tokens, the bind guard and the client; Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; Refuse intermediate reparse points and hold the directory chain open through each token-store operation on Windows; Merge main's factory report plan counts; refuse ancestor write-attributes grants, recheck the held chain for reparse points and poll the Windows store lock; Admit the connectors plugin to managed hosts so bridged LLM connector tools are policy-checked; document per-command shell approval and the trusted-local opt-in; Review fixes: literal shell program match, runtime parse agreement, Windows cmd metacharacters, session tool allowlist and named MCP servers, agent actor for model calls, tool host plugin closing; serve each host command as its own MCP tool with the host as the only validator (factory gateway change 3); Connectors read the GitHub token from the environment only and declare only the service effect; Serve managed host MCP server through afd.server.create_server with policy middleware and compatibility aliases (#2499); Serve managed host MCP through afd.create_server (#2499); Journal behind the host only with redact: secret commands (afd-python); CommandPolicy declares secret; CommandHost binds it for AFD's journal with afd.core.open_dispatch and runs a secret call off tape (#2590); Serve the managed host's bundled and plugin skills over MCP's Skills extension (#2504); Retire the managed host's -start, -call and -docs aliases for AFD's tools and docs_topic (#2505); Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Require afd>=0.14.0 and drop the pre-0.14 secret and alias-schema fallbacks (lushly-dev/afd#2695); Test that a secret host call beside a recorded one on one context reaches no tape, and say the race is fixed after afd 0.14.0 (lushly-dev/afd#2703); Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792); Serve managed hosts through AFD CommandDefinitions with structured effect metadata, single-pass policy middleware, MCP exposure filtering, legacy create_mcp_server deprecation and protocol/vector conformance (lushly-dev/afd#1791); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
     },
     {
       "path": "docs/operations/model-routing.md",
@@ -1643,10 +1643,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "a5109cb95dc29ac8ea9fc0bce5581c816afadb7d7a99cf8919eb3200b3f95799",
+      "current_import_sha256": "b5e1dfedd9b620344eab5ad2c9b74f8e1d368c09454ebe0f5d0788d6253a67bf",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Report App key age, installation token remaining time, and GraphQL rate limit in gateway-status (#1833); Format Botcore, add mypy type checking and py.typed marker (#1757); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Use a neutral host in actor-id examples, not the owner's machine name (#2472)"
+      "import_reason": "Report App key age, installation token remaining time, and GraphQL rate limit in gateway-status (#1833); Format Botcore, add mypy type checking and py.typed marker (#1757); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Use a neutral host in actor-id examples, not the owner's machine name (#2472); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/gateway/commands.py",
@@ -1676,10 +1676,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "a4e61f476086ea3b386599e4d9408fa37bf11e15e90e68bf26b49f6d3e47d2e5",
+      "current_import_sha256": "8774bc47fda94f8814a4c3da6813950e28b974d5f0cd9838785f5277be177ece",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); The texts assume the merge queue rebases (lushly-dev/afd#1809, step 3); Share the gateway's repository scans in a read cache and cut issue-get and pr-status to the reads they need (#2385); factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Factory gateway: pr-merge cancel reports and journals whether it dequeued the pull request (#2809); Factory gateway: issue types and parents through issue-create and issue-set (#2729); Factory gateway: an unanswered unkeyed issue-create or issue-comment is not retryable (#2850); Claim comments name the machine by a random alias kept per machine and the session by a hash, not their names (#2472)"
+      "import_reason": "Factory lane and gateway work behind a GitHub merge queue (lushly-dev/afd#1598); The texts assume the merge queue rebases (lushly-dev/afd#1809, step 3); Share the gateway's repository scans in a read cache and cut issue-get and pr-status to the reads they need (#2385); factory gateway: lane-heartbeat and each repository's lane in gateway-status (job 16); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Factory gateway: pr-merge cancel reports and journals whether it dequeued the pull request (#2809); Factory gateway: issue types and parents through issue-create and issue-set (#2729); Factory gateway: an unanswered unkeyed issue-create or issue-comment is not retryable (#2850); Claim comments name the machine by a random alias kept per machine and the session by a hash, not their names (#2472); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
     },
     {
       "path": "plugins/botcore-factory/src/botcore_factory/gateway/github.py",
@@ -2336,10 +2336,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "419e9029395a989cfa82fec4416b03ee6cb16aeaafbc76764283be98a21ea6e5",
+      "current_import_sha256": "9f78bdde8876770c02dbd94c25ed1f7f9c87e62c23e1d8382757268347fc96c2",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Report App key age, installation token remaining time, and GraphQL rate limit in gateway-status (#1833); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Fix provenance CRLF guard (#2390), skill-usage dubious-ownership git config fallback (#2370), and factory gateway journal pruning and scoped reads (#2413)"
+      "import_reason": "Report App key age, installation token remaining time, and GraphQL rate limit in gateway-status (#1833); factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Fix provenance CRLF guard (#2390), skill-usage dubious-ownership git config fallback (#2370), and factory gateway journal pruning and scoped reads (#2413); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
     },
     {
       "path": "plugins/botcore-factory/tests/test_gateway_validation.py",
@@ -4071,15 +4071,37 @@
       "import_reason": "Every core command on the managed surface: audited TOOL_POLICIES, the botcore CLI generated from the host catalog (host_cli; cli_cdp retired), skill name and target checks, and each plugin's host_context_safe audit (lushly-dev/afd#1792)"
     },
     {
+      "path": "src/botcore/host_client.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "6fe13398bde42a518bedf18fc4df57c2a3b4dbc06e3dca2ba9b073f5555c738b",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
+    },
+    {
       "path": "src/botcore/host_http.py",
       "origin": "local-after-import",
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "9123f524cb885c5c11193b17ce7313153cf525bde4e272daae409bdce514c6b2",
+      "current_import_sha256": "5b53bd52c0ece7c17b165c2ce445588b6df5231c2bdae3ad6e334f6030428919",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505)"
+      "import_reason": "factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Retire the managed host's -start, -call and -docs aliases for AFD's tools, info_catalog and info_docs (#2505); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
+    },
+    {
+      "path": "src/botcore/host_mcp_proxy.py",
+      "origin": "local-after-import",
+      "upstream_sha256": null,
+      "staged_sha256": null,
+      "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
+      "current_import_sha256": "89741f91803eda26ea149a095045607e43facad104e80e3937351f67b50c8252",
+      "stage_classification": "not-in-staging",
+      "import_classification": "added-after-staging",
+      "import_reason": "Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
     },
     {
       "path": "src/botcore/host_skills.py",
@@ -7953,10 +7975,10 @@
       "upstream_sha256": null,
       "staged_sha256": null,
       "stage_reason": "Outside the immutable frozen import selection; no source-byte claim",
-      "current_import_sha256": "ce5e7e9338350fb4aa76ade0f097af8aef90caf56850a50f85cdf4d5376e950a",
+      "current_import_sha256": "48c403ed0b127fc6ca8ecc487108fc4731d6a0abe43f6fe7fd72eb744fbe2802",
       "stage_classification": "not-in-staging",
       "import_classification": "added-after-staging",
-      "import_reason": "Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Move tailnet-range test fixtures to the range's edge addresses, which the tailnet-literal check allows (#2472)"
+      "import_reason": "Protect Windows token stores with native private creation and cross-process locks; explicitly record local additions without rewriting frozen source evidence; factory gateway: a heartbeat route that serves only gateway-status and lane-heartbeat; host HTTP upload_routes; Move tailnet-range test fixtures to the range's edge addresses, which the tailnet-literal check allows (#2472); Serve stateless Streamable HTTP MCP per route behind bearer tokens with stdio proxy and CLI mcp subcommand (#3466)"
     },
     {
       "path": "tests/test_host_secret.py",

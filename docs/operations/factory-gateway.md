@@ -150,6 +150,73 @@ sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin to
 A revoked token is refused from the gateway's next call; no restart is needed for a new or a
 revoked token.
 
+## Enable MCP on a machine
+
+Each route also serves Streamable HTTP MCP at `/<route>/mcp` behind the same bearer token and
+route policy: a caller sees only the commands its route admits (plus AFD's meta-tools scoped to
+that route), and every tool call runs as the token's actor. Browser `Origin` headers are refused
+(`FORBIDDEN`). Unlike HTTP `/call`, MCP calls take caller identity solely from the verified token
+and do not accept `onBehalfOf`.
+
+This repository's `.mcp.json` registers the `"gateway"` MCP server through a lightweight launcher:
+
+```json
+"gateway": {
+  "command": "node",
+  "args": ["scripts/factory-gateway-mcp.mjs"]
+}
+```
+
+When a machine has not configured the variables below, the launcher serves a minimal stdio MCP
+stub directly in Node (never running `uv` or creating a Python `.venv` in fresh worktrees), so
+the agent sees the configuration refusal and setup suggestion instead of a closed connection.
+When configured, it starts `uv run --frozen --project endpoints/botcore/plugins/botcore-factory
+factory-gateway mcp`.
+
+No gateway address or token lives in `.mcp.json` or anywhere in the repository. On each machine
+that should reach the gateway over MCP, set three variables in the caller's environment (outside
+any checkout, the same way as [Where callers keep the address](#where-callers-keep-the-address)):
+
+- `FACTORY_GATEWAY_URL`: `http://<address>:<port>` (brackets around an IPv6 address; no embedded
+  credentials, query string, or fragment).
+- `FACTORY_GATEWAY_ROUTE`: the route this machine's token opens (`session`, `foreman`, `lane`,
+  `owner`, `cell`, or `heartbeat`).
+- `FACTORY_GATEWAY_TOKEN_FILE`: path to a mode `0600` file holding that route's token (for
+  example `~/.config/factory-gateway/session.token`), or `FACTORY_GATEWAY_TOKEN` directly.
+
+Desktop GUI apps (such as T3 Code or an editor started from the Dock or Finder on macOS) do not
+inherit `~/.zshenv`: set all three variables via `launchctl setenv` on macOS (or User
+environment variables on Windows) or start the app from a configured shell. Otherwise
+`factory-gateway mcp --check` passes in a terminal while the GUI app's `"gateway"` server sees
+`MISSING_CONFIG`.
+
+Confirm the MCP route from a shell before opening an agent session:
+
+```bash
+uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory-gateway mcp --check
+```
+
+A healthy check exits `0` and prints `success: true` with the route URL, negotiated protocol
+version and the tools that route admits. Failure outcomes never fall back to direct writes and
+never print the token:
+
+- **Missing configuration, unreadable token file, or invalid URL/route/token** (`MISSING_CONFIG`,
+  `TOKEN_UNREADABLE`, or `INVALID_CONFIG`): `mcp --check` prints the AFD error JSON to `stdout`
+  and exits `1`. Over stdio MCP, the server connects and surfaces the refusal and `suggestion` in
+  `initialize`/`server/discover` `instructions` and from its `gateway-setup` tool (`isError: true`).
+- **Invalid or revoked token, or wrong route** (`UNAUTHORIZED` or `FORBIDDEN`): exits `1` in
+  `--check`; over MCP returns the refusal with its `suggestion` (`isError: true` on `tools/call`,
+  JSON-RPC error `-32000` carrying the CommandResult in `error.data` on `initialize` /
+  `server/discover` / `tools/list`).
+- **Unreachable gateway** (`GATEWAY_UNAVAILABLE`): exits `2` in `--check`. Startup handshakes
+  (`initialize`, `server/discover`) run synchronously with a 10-second socket timeout, and
+  control requests (`tools/list`, `ping`, cancellations) run on a reserved control worker pool
+  with the same 10-second socket timeout so startup failures return `GATEWAY_UNAVAILABLE` with
+  its `suggestion` promptly (restart or reconnect the MCP server once the gateway is back). If
+  the gateway goes down mid-session, `tools/call` returns `GATEWAY_UNAVAILABLE` (`isError: true`)
+  with `details.outcomeKnown` and a `suggestion` so the agent retries once the gateway is back
+  instead of writing another way.
+
 ## Change the configuration
 
 `gateway.json` names the App, the bot, the owner, the repositories and what the gateway may do

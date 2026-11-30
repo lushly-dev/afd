@@ -9,8 +9,10 @@ exception, so a caller never falls back to another way of writing.
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,6 +22,26 @@ from typing import Any, TypeVar
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 DEFAULT_TIMEOUT_SECONDS = 330.0  # Longer than a gateway-wait's own five minutes.
+
+_PRE_CONNECT_ERRNOS = frozenset(
+    code
+    for name in ("ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "EADDRNOTAVAIL")
+    if (code := getattr(errno, name, None)) is not None
+)
+
+
+def _is_pre_connect_error(reason: Any) -> bool:
+    """True only when ``reason`` proves no request bytes left the client."""
+    if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+        return True
+    if isinstance(reason, OSError) and reason.errno in _PRE_CONNECT_ERRNOS:
+        return True
+    return False
+
+
+def _is_token_safe(value: str) -> bool:
+    """True when ``value`` is non-empty printable ASCII without whitespace or controls."""
+    return bool(value) and all(33 <= ord(ch) < 127 for ch in value)
 
 
 def _error(code: str, message: str, suggestion: str, **details: Any) -> dict[str, Any]:
@@ -51,8 +73,45 @@ class HostClient:
         unavailable_code: str = "HOST_UNAVAILABLE",
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.route = route.strip("/")
+        cleaned_url = base_url.rstrip("/")
+        if "?" in cleaned_url or "#" in cleaned_url:
+            raise ValueError(
+                "Host URL must be http://<host>[:<port>] or https://<host>[:<port>] "
+                "without credentials, query, or fragment"
+            )
+        try:
+            parsed = urllib.parse.urlsplit(cleaned_url)
+            _ = parsed.port
+        except ValueError:
+            raise ValueError(
+                "Host URL must be http://<host>[:<port>] or https://<host>[:<port>] "
+                "without credentials, query, or fragment"
+            ) from None
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "Host URL must be http://<host>[:<port>] or https://<host>[:<port>] "
+                "without credentials, query, or fragment"
+            )
+        cleaned_route = route.strip("/")
+        if (
+            not cleaned_route
+            or cleaned_route in (".", "..")
+            or any(ch in cleaned_route for ch in "/?# \t\r\n")
+        ):
+            raise ValueError("Host route must be a single path segment")
+        if not _is_token_safe(token):
+            raise ValueError(
+                "Host token must contain only printable ASCII characters without whitespace"
+            )
+        self.base_url = cleaned_url
+        self.route = cleaned_route
         self.token = token
         self.unavailable_code = unavailable_code
         self.timeout = timeout
@@ -124,14 +183,101 @@ class HostClient:
                 return self._unavailable(f"HTTP {exc.code} without a result", reached=True)
         except urllib.error.URLError as exc:
             reason = exc.reason
-            reached = isinstance(reason, TimeoutError)
+            reached = not _is_pre_connect_error(reason)
             return self._unavailable(str(reason), reached=reached)
         except (TimeoutError, ConnectionResetError, http.client.HTTPException) as exc:
             return self._unavailable(str(exc) or type(exc).__name__, reached=True)
         except ConnectionError as exc:
-            return self._unavailable(str(exc))
+            return self._unavailable(str(exc), reached=not _is_pre_connect_error(exc))
         except ValueError:
             return self._unavailable("an answer that is not JSON", reached=True)
+
+
+def _resolve_remote_client(
+    name: str,
+    env_prefix: str,
+    unavailable_code: str,
+    setup_doc: str | None,
+    url: str | None,
+    route: str | None,
+    token: str | None,
+) -> HostClient | dict[str, Any]:
+    """Resolve URL, route and token from CLI options or environment variables."""
+    import os
+    from pathlib import Path
+
+    doc_hint = f" See {setup_doc}." if setup_doc else ""
+    resolved_url = (url or os.environ.get(f"{env_prefix}_URL") or "").strip()
+    resolved_route = (route or os.environ.get(f"{env_prefix}_ROUTE") or "").strip().strip("/")
+    resolved_token = (token or os.environ.get(f"{env_prefix}_TOKEN") or "").strip()
+    token_file = (os.environ.get(f"{env_prefix}_TOKEN_FILE") or "").strip()
+    if not resolved_token and token_file:
+        try:
+            resolved_token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            return _error(
+                "TOKEN_UNREADABLE",
+                f"Could not read {env_prefix}_TOKEN_FILE ({type(exc).__name__})",
+                f"Check the path and permissions of {env_prefix}_TOKEN_FILE, or set "
+                f"{env_prefix}_TOKEN.{doc_hint}",
+            )
+        if not resolved_token:
+            return _error(
+                "TOKEN_UNREADABLE",
+                f"{env_prefix}_TOKEN_FILE is empty",
+                f"Write the route's token to {env_prefix}_TOKEN_FILE, or set "
+                f"{env_prefix}_TOKEN.{doc_hint}",
+            )
+    missing = [
+        label
+        for label, value in (
+            ("URL", resolved_url),
+            ("ROUTE", resolved_route),
+            ("TOKEN", resolved_token),
+        )
+        if not value
+    ]
+    if missing:
+        names = ", ".join(
+            f"{env_prefix}_TOKEN_FILE (or {env_prefix}_TOKEN)"
+            if label == "TOKEN"
+            else f"{env_prefix}_{label}"
+            for label in missing
+        )
+        missing_vars: list[str] = []
+        for label in missing:
+            if label == "TOKEN":
+                missing_vars.extend([f"{env_prefix}_TOKEN_FILE", f"{env_prefix}_TOKEN"])
+            else:
+                missing_vars.append(f"{env_prefix}_{label}")
+        return _error(
+            "MISSING_CONFIG",
+            f"Missing required {name} configuration: {names}",
+            f"Set {names} in your environment or pass the matching option.{doc_hint}",
+            missing=missing_vars,
+        )
+    if not _is_token_safe(resolved_token):
+        return _error(
+            "INVALID_CONFIG",
+            f"{env_prefix}_TOKEN contains whitespace or non-ASCII characters",
+            f"Check {env_prefix}_TOKEN_FILE or {env_prefix}_TOKEN for stray characters or "
+            f"reissue the token.{doc_hint}",
+        )
+    try:
+        return HostClient(
+            resolved_url,
+            resolved_route,
+            resolved_token,
+            unavailable_code=unavailable_code,
+        )
+    except ValueError:
+        return _error(
+            "INVALID_CONFIG",
+            f"Invalid {env_prefix}_URL, {env_prefix}_ROUTE, or token configuration",
+            f"Set {env_prefix}_URL to http://<address>:<port> (or https://...) without "
+            f"credentials, query, or fragment, and {env_prefix}_ROUTE to a single route name."
+            f"{doc_hint}",
+        )
 
 
 def create_remote_cli(
@@ -139,39 +285,36 @@ def create_remote_cli(
     *,
     env_prefix: str,
     unavailable_code: str = "HOST_UNAVAILABLE",
+    setup_doc: str | None = None,
 ) -> Any:
-    """A click CLI calling a served host: ``call``, ``catalog``, ``docs`` and ``upload``.
+    """A click CLI calling a served host: ``call``, ``catalog``, ``docs``, ``upload`` and ``mcp``.
 
     The URL, route and token come from ``--url``/``--route``/``--token`` or
     ``<env_prefix>_URL``, ``<env_prefix>_ROUTE`` and ``<env_prefix>_TOKEN`` (or a file named
-    by ``<env_prefix>_TOKEN_FILE``). Output is the CommandResult as JSON; the exit code is 0
-    on success, 1 on a refusal and 2 when the host cannot be reached.
+    by ``<env_prefix>_TOKEN_FILE``). Output is the CommandResult as JSON (except ``mcp``, which
+    serves JSON-RPC over stdio unless ``--check`` is passed); the exit code is 0 on success,
+    1 on a refusal or missing configuration, and 2 when the host cannot be reached.
     """
-    import os
     import sys
     from pathlib import Path
 
     import click
 
+    def resolve_client(
+        url: str | None, route: str | None, token: str | None
+    ) -> HostClient | dict[str, Any]:
+        return _resolve_remote_client(
+            name, env_prefix, unavailable_code, setup_doc, url, route, token
+        )
+
     def client(url: str | None, route: str | None, token: str | None) -> HostClient:
-        url = url or os.environ.get(f"{env_prefix}_URL")
-        route = route or os.environ.get(f"{env_prefix}_ROUTE")
-        token = token or os.environ.get(f"{env_prefix}_TOKEN")
-        token_file = os.environ.get(f"{env_prefix}_TOKEN_FILE")
-        if not token and token_file:
-            token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
-        missing = [
-            label
-            for label, value in (("URL", url), ("ROUTE", route), ("TOKEN", token))
-            if not value
-        ]
-        if missing or not url or not route or not token:
-            raise click.UsageError(
-                "Set "
-                + ", ".join(f"{env_prefix}_{label}" for label in missing)
-                + " or pass the matching option"
-            )
-        return HostClient(url, route, token, unavailable_code=unavailable_code)
+        resolved = resolve_client(url, route, token)
+        if isinstance(resolved, dict):
+            err = resolved.get("error") or {}
+            message = err.get("message") or "Invalid host configuration"
+            suggestion = err.get("suggestion")
+            raise click.UsageError(f"{message}. {suggestion}" if suggestion else str(message))
+        return resolved
 
     def emit(result: dict[str, Any]) -> None:
         click.echo(json.dumps(result, indent=2))
@@ -247,5 +390,30 @@ def create_remote_cli(
         """Upload FILE (a git bundle for the factory gateway); prints its upload id."""
         pairs = dict(param.split("=", 1) for param in params if "=" in param)
         emit(client(url, route, token).upload(file.read_bytes(), pairs))
+
+    @group.command("mcp")
+    @click.option(
+        "--check",
+        is_flag=True,
+        help="Verify MCP initialize and tools/list against the route and print a CommandResult",
+    )
+    @with_options
+    def mcp_cmd(
+        check: bool,
+        url: str | None,
+        route: str | None,
+        token: str | None,
+    ) -> None:
+        """Serve the route's MCP endpoint over stdio (reads URL, route and token from env)."""
+        from botcore.host_mcp_proxy import StdioMcpProxy, UnconfiguredMcpServer, check_mcp_route
+
+        resolved = resolve_client(url, route, token)
+        if isinstance(resolved, dict):
+            if check:
+                emit(resolved)
+            sys.exit(UnconfiguredMcpServer(name, resolved).serve())
+        if check:
+            emit(check_mcp_route(resolved))
+        sys.exit(StdioMcpProxy(resolved).serve())
 
     return group

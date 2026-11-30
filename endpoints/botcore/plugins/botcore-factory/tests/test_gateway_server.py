@@ -561,3 +561,96 @@ def test_a_heartbeat_token_must_be_issued_for_a_host(tmp_path):
         assert refused.exit_code != 0 and "lane-heartbeat@<host>" in refused.output, actor
     issued = runner.invoke(admin_cli, [*base, "--actor", "lane-heartbeat@random"])
     assert issued.exit_code == 0, issued.output
+
+
+# ── MCP routes per gateway role ─────────────────────────────────────────
+
+
+def test_each_gateway_route_lists_only_its_own_commands_over_mcp_and_journals_actor(tmp_path):
+    from botcore_factory.gateway.commands import ROUTES
+
+    fixture = json.loads((FIXTURES / "gateway.json").read_text(encoding="utf-8"))
+    config = GatewayConfig(
+        **{
+            k: v
+            for k, v in fixture.items()
+            if k in CONFIG_KEYS and not (k == "journal" and isinstance(v, list))
+        }
+    )
+    github_file = tmp_path / "github.json"
+    github_file.write_text(json.dumps(fake_world(fixture, REPO)), encoding="utf-8")
+    clock = Clock()
+    data = tmp_path / "data"
+    app = build_gateway_app(data, config, FakeGitHub(github_file, bot=config.bot), clock=clock)
+    store = token_store(data)
+    route_tokens = {
+        route: store.issue(route, kind, actor)[1]
+        for route, kind, actor in [
+            ("cell", "agent", "cell-3"),
+            ("session", "agent", "session@workstation"),
+            ("foreman", "agent", "foreman@workstation"),
+            ("lane", "service", "lane@random"),
+            ("owner", "human", "owner"),
+            ("heartbeat", "service", "lane-heartbeat@random"),
+        ]
+    }
+    meta_tools = {"afd-discover", "afd-detail", "afd-call", "afd-batch", "afd-pipe"}
+
+    with TestClient(app) as client:
+        for route, expected_commands in ROUTES.items():
+            res = client.post(
+                f"/{route}/mcp",
+                headers={
+                    "Authorization": f"Bearer {route_tokens[route]}",
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                },
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            )
+            assert res.status_code == 200, (route, res.text)
+            listed = {tool["name"] for tool in res.json()["result"]["tools"]}
+            command_tools = listed - meta_tools
+            assert command_tools == set(expected_commands), (route, command_tools)
+
+        # Cross-route token is refused 403 on MCP just like HTTP /call.
+        cross = client.post(
+            "/lane/mcp",
+            headers={
+                "Authorization": f"Bearer {route_tokens['cell']}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        assert cross.status_code == 403
+        assert cross.json()["error"]["code"] == "FORBIDDEN"
+
+        # A write over /session/mcp runs with the verified token's actor and journals it.
+        claim = client.post(
+            "/session/mcp",
+            headers={
+                "Authorization": f"Bearer {route_tokens['session']}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "issue-claim",
+                    "arguments": {
+                        "repo": REPO,
+                        "numbers": [103],
+                        "holder": {"branch": "fix/mcp-claim", "machine": "host-abc12345"},
+                    },
+                },
+            },
+        )
+        assert claim.status_code == 200, claim.text
+        claim_result = claim.json()["result"]["structuredContent"]
+        assert claim_result["success"] is True, claim_result
+
+    entries = read_journal(data / "journal")
+    claim_entry = next(entry for entry in entries if entry.command == "issue-claim")
+    assert claim_entry.actor.kind == "agent" and claim_entry.actor.id == "session@workstation"
