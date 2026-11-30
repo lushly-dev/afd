@@ -5,9 +5,6 @@ against the engine; ``test_idempotency_engine.py`` covers what the vectors leave
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from afd import (
@@ -18,15 +15,12 @@ from afd import (
     is_idempotency_key,
     is_idempotency_support,
 )
+from tests.vector_support import cases, load
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "idempotency.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("idempotency.json")
 
 
-@pytest.mark.parametrize("case", VECTORS["key"]["form"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["key"]["form"]))
 def test_key_form(case):
     key = case["repeat"] * case["times"] if "repeat" in case else case["key"]
     assert is_idempotency_key(key) is case["valid"]
@@ -34,8 +28,10 @@ def test_key_form(case):
 
 @pytest.mark.parametrize(
     "case",
-    VECTORS["key"]["derived"],
-    ids=lambda case: f"{case['base']} {case['kind']} {case['index']}",
+    cases(
+        VECTORS["key"]["derived"],
+        name=lambda case: f"{case['base']} {case['kind']} {case['index']}",
+    ),
 )
 def test_derived_key(case):
     assert derive_idempotency_key(case["base"], case["kind"], case["index"]) == case["expected"]

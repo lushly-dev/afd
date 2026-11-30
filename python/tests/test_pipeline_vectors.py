@@ -6,7 +6,6 @@ C++ load the same file (see spec/vectors/README.md).
 """
 
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,12 +18,9 @@ from afd.core.pipeline import (
     resolve_variable,
     resolve_variables,
 )
+from tests.vector_support import cases, load
 
-VECTORS = json.loads(
-    (
-        Path(__file__).resolve().parents[2] / "spec" / "vectors" / "pipeline-variables.json"
-    ).read_text(encoding="utf-8")
-)
+VECTORS = load("pipeline-variables.json")
 
 
 def _context(spec: dict[str, Any]) -> PipelineContext:
@@ -63,7 +59,7 @@ def test_vectors_have_the_expected_number_of_cases():
 
 
 @pytest.mark.parametrize(
-    "vector", VECTORS["references"], ids=[_label(v["reference"]) for v in VECTORS["references"]]
+    "vector", cases(VECTORS["references"], name=lambda v: _label(v["reference"]))
 )
 def test_reference(vector: dict[str, Any]):
     reference = vector["reference"]
@@ -79,7 +75,7 @@ def test_reference(vector: dict[str, Any]):
 
 
 @pytest.mark.parametrize(
-    "vector", VECTORS["conditions"], ids=[json.dumps(v["condition"]) for v in VECTORS["conditions"]]
+    "vector", cases(VECTORS["conditions"], name=lambda v: json.dumps(v["condition"]))
 )
 def test_condition(vector: dict[str, Any]):
     assert evaluate_condition(vector["condition"], CONTEXT) is vector["expected"]

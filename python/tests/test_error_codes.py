@@ -7,9 +7,6 @@
 - Suggestions name only tools the host provides.
 """
 
-import json
-from pathlib import Path
-
 import pytest
 
 from afd import ExposeOptions, success
@@ -25,12 +22,11 @@ from afd.core.errors import (
 )
 from afd.direct import DirectClient, SimpleRegistry
 from afd.server import create_server
-
-CATALOG = Path(__file__).resolve().parents[2] / "spec" / "vectors" / "error-codes.json"
+from tests.vector_support import load
 
 
 def test_error_codes_is_the_shared_catalog():
-    data = json.loads(CATALOG.read_text(encoding="utf-8"))
+    data = load("error-codes.json")
     entries = data["codes"]
     codes = [entry["code"] for entry in entries]
     defined = [name for name in vars(ErrorCodes) if not name.startswith("_")]

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -50,9 +49,9 @@ from afd.server import (
     define_command,
     replay_journal,
 )
+from tests.vector_support import cases, load
 
-SPEC_PATH = Path(__file__).resolve().parents[2] / "spec" / "vectors" / "output-budgets.json"
-SPEC_CASES = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
+SPEC_CASES = load("output-budgets.json")
 MCP = ExposeOptions(mcp=True)
 
 
@@ -146,7 +145,7 @@ def _make_batch_server_from_spec(strategy: str = "individual"):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.parametrize("case", SPEC_CASES["declarations"], ids=lambda c: c["description"])
+@pytest.mark.parametrize("case", cases(SPEC_CASES["declarations"]))
 def test_declarations_match_spec(case: dict[str, Any]) -> None:
     value = case["value"]
     valid = case["valid"]
@@ -388,7 +387,7 @@ def test_output_budget_names_are_reserved_context_fields(reserved: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", SPEC_CASES["asks"], ids=lambda c: c["description"])
+@pytest.mark.parametrize("case", cases(SPEC_CASES["asks"]))
 async def test_asks_in_process_server_and_core_registry(case: dict[str, Any]) -> None:
     label = case["description"]
     server, seen = _make_fixed_server(case["declaration"], {"success": True})
@@ -519,7 +518,7 @@ async def test_invalid_ask_fails_before_middleware_and_handler() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", SPEC_CASES["measure"], ids=lambda c: c["description"])
+@pytest.mark.parametrize("case", cases(SPEC_CASES["measure"]))
 async def test_measure_matches_every_spec_case(case: dict[str, Any]) -> None:
     label = case["description"]
     expected_bytes = case["bytes"]
@@ -552,7 +551,7 @@ async def test_measure_matches_every_spec_case(case: dict[str, Any]) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", SPEC_CASES["checks"], ids=lambda c: c["description"])
+@pytest.mark.parametrize("case", cases(SPEC_CASES["checks"]))
 async def test_checks_match_spec_in_process(case: dict[str, Any]) -> None:
     label = case["description"]
     server, _ = _make_fixed_server(
@@ -753,7 +752,7 @@ async def test_batch_and_pipeline_in_process_per_item_and_stop_on_error() -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", SPEC_CASES["journal"], ids=lambda c: c["description"])
+@pytest.mark.parametrize("case", cases(SPEC_CASES["journal"]))
 async def test_journal_records_and_replays_spec_cases(case: dict[str, Any]) -> None:
     label = case["description"]
     sink = MemoryJournalSink()

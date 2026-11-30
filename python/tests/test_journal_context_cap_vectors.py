@@ -9,7 +9,6 @@ spec/vectors/README.md).
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,12 +16,9 @@ import pytest
 from afd.core.commands import CommandContext
 from afd.core.journal import JournalContextFields, canonical_json
 from afd.server import MAX_JOURNAL_CONTEXT_BYTES, journal_context_fields
+from tests.vector_support import cases, load
 
-VECTORS = json.loads(
-    (
-        Path(__file__).resolve().parents[2] / "spec" / "vectors" / "journal-context-cap.json"
-    ).read_text(encoding="utf-8")
-)
+VECTORS = load("journal-context-cap.json")
 FIELD = VECTORS["field"]
 
 
@@ -30,7 +26,7 @@ def test_the_vectors_use_the_cap_the_journal_applies():
     assert VECTORS["maxBytes"] == MAX_JOURNAL_CONTEXT_BYTES
 
 
-@pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["cases"]))
 def test_the_cap_measures_and_keeps_as_typescript_does(case: dict[str, Any]):
     value = json.loads(case["json"])
     assert len(canonical_json(value).encode("utf-8")) == case["bytes"]

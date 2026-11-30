@@ -7,20 +7,13 @@ and legacy 2025-11-25) and over in-process MCP streams (stdio transport wire for
 from __future__ import annotations
 
 import base64
-import json
 from collections.abc import Sequence
-from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 pytest.importorskip("mcp")
 
-import anyio  # noqa: E402
-import httpx  # noqa: E402
-from mcp.shared.message import SessionMessage  # noqa: E402
-from mcp_types import JSONRPCNotification, JSONRPCRequest  # noqa: E402
 
 from afd import success  # noqa: E402
 from afd.server import (  # noqa: E402
@@ -34,14 +27,16 @@ from afd.server import (  # noqa: E402
     create_server,
     sha256_digest,
 )
-
-MODERN = "2026-07-28"
-LEGACY = "2025-11-25"
-SPEC_VECTORS = Path(__file__).resolve().parents[2] / "spec" / "vectors" / "mcp-resources.json"
-
-
-def _load_vectors() -> dict[str, Any]:
-    return json.loads(SPEC_VECTORS.read_text(encoding="utf-8"))
+from tests.vector_support import (  # noqa: E402
+    LEGACY,
+    http_client,
+    legacy_session,
+    load,
+    modern_meta,
+    post_legacy,
+    post_modern,
+    stream_session,
+)
 
 
 def _catalog_from_spec(
@@ -59,162 +54,11 @@ def _catalog_from_spec(
     return SkillCatalog(skills, directory_read=directory_read)
 
 
-def _modern_meta(extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    return {
-        "io.modelcontextprotocol/protocolVersion": MODERN,
-        "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {"name": "resources-test", "version": "0"},
-        **(extra or {}),
-    }
-
-
-@asynccontextmanager
-async def _http_client(server: Any, *, stateless: bool = True):
-    app = server.streamable_http_app(stateless_http=stateless, json_response=True)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://127.0.0.1:8000",
-        ) as http,
-    ):
-        yield http
-
-
-async def _modern_http(
-    http: httpx.AsyncClient,
-    method: str,
-    params: dict[str, Any] | None = None,
-    *,
-    headers: dict[str, str] | None = None,
-    include_mcp_name: bool = True,
-    expected_status: int | None = 200,
-) -> tuple[int, dict[str, Any]]:
-    full_params = dict(params or {})
-    full_params["_meta"] = _modern_meta(full_params.get("_meta"))
-    req_headers: dict[str, str] = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-        "MCP-Protocol-Version": MODERN,
-        "Mcp-Method": method,
-    }
-    if include_mcp_name and method == "resources/read" and isinstance(full_params.get("uri"), str):
-        req_headers["Mcp-Name"] = full_params["uri"]
-    if headers:
-        req_headers.update(headers)
-    resp = await http.post(
-        "/mcp",
-        headers=req_headers,
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": full_params},
-    )
-    if expected_status is not None:
-        assert resp.status_code == expected_status, resp.text
-    return resp.status_code, resp.json()
-
-
-async def _legacy_http_session(http: httpx.AsyncClient) -> tuple[str, dict[str, Any]]:
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-    }
-    init_resp = await http.post(
-        "/mcp",
-        headers=headers,
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": LEGACY,
-                "capabilities": {},
-                "clientInfo": {"name": "legacy-test", "version": "0"},
-            },
-        },
-    )
-    assert init_resp.status_code == 200, init_resp.text
-    session_id = init_resp.headers["mcp-session-id"]
-    sess_headers = {
-        **headers,
-        "Mcp-Session-Id": session_id,
-        "MCP-Protocol-Version": LEGACY,
-    }
-    notif = await http.post(
-        "/mcp",
-        headers=sess_headers,
-        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-    )
-    assert notif.status_code in (200, 202), notif.text
-    return session_id, init_resp.json()["result"]
-
-
-async def _legacy_http(
-    http: httpx.AsyncClient,
-    session_id: str,
-    method: str,
-    params: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    body: dict[str, Any] = {"jsonrpc": "2.0", "id": 2, "method": method}
-    if params is not None:
-        body["params"] = params
-    resp = await http.post(
-        "/mcp",
-        headers={
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "Mcp-Session-Id": session_id,
-            "MCP-Protocol-Version": LEGACY,
-        },
-        json=body,
-    )
-    assert resp.status_code == 200, resp.text
-    return resp.json()
-
-
-@asynccontextmanager
-async def _stream_session(server: Any):
-    """Run the server's low-level MCP server over in-memory JSON-RPC streams (stdio wire)."""
-    mcp_server = server._create_mcp_server()
-    lowlevel = mcp_server._lowlevel_server
-    c2s_send, c2s_recv = anyio.create_memory_object_stream[SessionMessage | Exception](32)
-    s2c_send, s2c_recv = anyio.create_memory_object_stream[SessionMessage](32)
-
-    async def send(
-        method: str, params: dict[str, Any] | None = None, *, req_id: int = 1
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
-        if params is not None:
-            payload["params"] = params
-        msg = JSONRPCRequest.model_validate(payload)
-        await c2s_send.send(SessionMessage(msg))
-        reply = await s2c_recv.receive()
-        return reply.message.model_dump(by_alias=True, exclude_none=True)
-
-    async def notify(method: str, params: dict[str, Any] | None = None) -> None:
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
-        await c2s_send.send(SessionMessage(JSONRPCNotification.model_validate(payload)))
-
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(
-            lowlevel.run,
-            c2s_recv,
-            s2c_send,
-            lowlevel.create_initialization_options(),
-        )
-        try:
-            yield send, notify
-        finally:
-            await c2s_send.aclose()
-            await s2c_recv.aclose()
-            tg.cancel_scope.cancel()
-
-
 # ── Spec vector tests (catalogFailures + full catalog over HTTP & stdio, both eras) ───
 
 
 def test_spec_catalog_failure_vectors():
-    vectors = _load_vectors()
+    vectors = load("mcp-resources.json")
     for case in vectors["catalogFailures"]:
         with pytest.raises(ValueError) as exc_info:
             _catalog_from_spec(case["skills"])
@@ -224,12 +68,12 @@ def test_spec_catalog_failure_vectors():
 
 
 async def test_spec_catalog_vectors_modern_http():
-    vectors = _load_vectors()
+    vectors = load("mcp-resources.json")
     cat_spec = vectors["catalog"]
     server = create_server("vec-modern", skills=_catalog_from_spec(cat_spec["skills"]))
 
-    async with _http_client(server, stateless=True) as http:
-        _, discover = await _modern_http(http, "server/discover")
+    async with http_client(server, stateless=True) as http:
+        _, discover = await post_modern(http, "server/discover")
         caps = discover["result"]["capabilities"]
         assert "resources" in caps
         assert caps["resources"].get("subscribe") is not True
@@ -237,24 +81,24 @@ async def test_spec_catalog_vectors_modern_http():
         assert "prompts" not in caps
         assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}
 
-        _, skills_list = await _modern_http(http, "skills/list", include_mcp_name=False)
+        _, skills_list = await post_modern(http, "skills/list", include_mcp_name=False)
         assert skills_list["result"]["skills"] == cat_spec["skillsList"]["skills"]
         assert skills_list["result"]["ttlMs"] == 300_000
         assert skills_list["result"]["cacheScope"] == "public"
 
-        _, res_list = await _modern_http(http, "resources/list")
+        _, res_list = await post_modern(http, "resources/list")
         assert res_list["result"]["resources"] == cat_spec["resourcesList"]["resources"]
         assert res_list["result"]["ttlMs"] == 300_000
         assert res_list["result"]["cacheScope"] == "public"
 
         for read_case in cat_spec["reads"]:
-            _, res_read = await _modern_http(http, "resources/read", {"uri": read_case["uri"]})
+            _, res_read = await post_modern(http, "resources/read", {"uri": read_case["uri"]})
             assert res_read["result"]["contents"] == read_case["contents"]
             assert res_read["result"]["ttlMs"] == 300_000
             assert res_read["result"]["cacheScope"] == "public"
 
         for get_case in cat_spec["skillsGet"]:
-            _, got = await _modern_http(
+            _, got = await post_modern(
                 http, "skills/get", {"uri": get_case["uri"]}, include_mcp_name=False
             )
             assert (
@@ -265,7 +109,7 @@ async def test_spec_catalog_vectors_modern_http():
             assert got["result"]["cacheScope"] == "public"
 
         for err_case in cat_spec["errors"]:
-            _, err_resp = await _modern_http(
+            _, err_resp = await post_modern(
                 http,
                 err_case["method"],
                 {"uri": err_case["uri"]},
@@ -277,12 +121,12 @@ async def test_spec_catalog_vectors_modern_http():
 
 
 async def test_spec_catalog_vectors_legacy_http():
-    vectors = _load_vectors()
+    vectors = load("mcp-resources.json")
     cat_spec = vectors["catalog"]
     server = create_server("vec-legacy", skills=_catalog_from_spec(cat_spec["skills"]))
 
-    async with _http_client(server, stateless=False) as http:
-        session_id, init_result = await _legacy_http_session(http)
+    async with http_client(server, stateless=False) as http:
+        session_id, init_result = await legacy_session(http)
         caps = init_result["capabilities"]
         assert "resources" in caps
         assert caps["resources"].get("subscribe") is not True
@@ -291,36 +135,36 @@ async def test_spec_catalog_vectors_legacy_http():
         assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}
 
         # Omitted params (None) must succeed on legacy HTTP list calls.
-        skills_list = await _legacy_http(http, session_id, "skills/list")
+        skills_list = await post_legacy(http, session_id, "skills/list")
         assert skills_list["result"]["skills"] == cat_spec["skillsList"]["skills"]
         assert "ttlMs" not in skills_list["result"]
 
-        res_list = await _legacy_http(http, session_id, "resources/list")
+        res_list = await post_legacy(http, session_id, "resources/list")
         assert res_list["result"]["resources"] == cat_spec["resourcesList"]["resources"]
 
-        tmpl_list = await _legacy_http(http, session_id, "resources/templates/list")
+        tmpl_list = await post_legacy(http, session_id, "resources/templates/list")
         assert tmpl_list["result"]["resourceTemplates"] == []
 
         # Explicit null cursor must be refused with -32602 on legacy era too.
         for method in ("resources/list", "resources/templates/list", "skills/list"):
-            null_cursor = await _legacy_http(http, session_id, method, {"cursor": None})
+            null_cursor = await post_legacy(http, session_id, method, {"cursor": None})
             assert null_cursor["error"]["code"] == -32602
 
         for read_case in cat_spec["reads"]:
-            res_read = await _legacy_http(
+            res_read = await post_legacy(
                 http, session_id, "resources/read", {"uri": read_case["uri"]}
             )
             assert res_read["result"]["contents"] == read_case["contents"]
 
         for get_case in cat_spec["skillsGet"]:
-            got = await _legacy_http(http, session_id, "skills/get", {"uri": get_case["uri"]})
+            got = await post_legacy(http, session_id, "skills/get", {"uri": get_case["uri"]})
             assert (
                 got["result"]["skill"]
                 == cat_spec["skillsList"]["skills"][get_case["skillsListIndex"]]
             )
 
         for err_case in cat_spec["errors"]:
-            err_resp = await _legacy_http(
+            err_resp = await post_legacy(
                 http, session_id, err_case["method"], {"uri": err_case["uri"]}
             )
             assert err_resp["error"]["code"] == err_case["code"]
@@ -329,36 +173,36 @@ async def test_spec_catalog_vectors_legacy_http():
 
 
 async def test_spec_catalog_vectors_stdio_both_eras():
-    vectors = _load_vectors()
+    vectors = load("mcp-resources.json")
     cat_spec = vectors["catalog"]
 
     # Modern era over stdio streams (server/discover, no initialize).
     server_modern = create_server("vec-stdio-modern", skills=_catalog_from_spec(cat_spec["skills"]))
-    async with _stream_session(server_modern) as (send, _notify):
-        discover = await send("server/discover", {"_meta": _modern_meta()}, req_id=1)
+    async with stream_session(server_modern) as (send, _notify):
+        discover = await send("server/discover", {"_meta": modern_meta()}, req_id=1)
         caps = discover["result"]["capabilities"]
         assert "resources" in caps and "prompts" not in caps
         assert caps["extensions"]["io.modelcontextprotocol/skills"] == {}
 
-        sl = await send("skills/list", {"_meta": _modern_meta()}, req_id=2)
+        sl = await send("skills/list", {"_meta": modern_meta()}, req_id=2)
         assert sl["result"]["skills"] == cat_spec["skillsList"]["skills"]
         assert sl["result"]["ttlMs"] == 300_000
         assert sl["result"]["cacheScope"] == "public"
 
-        rl = await send("resources/list", {"_meta": _modern_meta()}, req_id=3)
+        rl = await send("resources/list", {"_meta": modern_meta()}, req_id=3)
         assert rl["result"]["resources"] == cat_spec["resourcesList"]["resources"]
         assert rl["result"]["ttlMs"] == 300_000
 
         for idx, read_case in enumerate(cat_spec["reads"], start=10):
             rr = await send(
-                "resources/read", {"uri": read_case["uri"], "_meta": _modern_meta()}, req_id=idx
+                "resources/read", {"uri": read_case["uri"], "_meta": modern_meta()}, req_id=idx
             )
             assert rr["result"]["contents"] == read_case["contents"]
             assert rr["result"]["ttlMs"] == 300_000
 
         for idx, get_case in enumerate(cat_spec["skillsGet"], start=20):
             got = await send(
-                "skills/get", {"uri": get_case["uri"], "_meta": _modern_meta()}, req_id=idx
+                "skills/get", {"uri": get_case["uri"], "_meta": modern_meta()}, req_id=idx
             )
             assert (
                 got["result"]["skill"]
@@ -368,7 +212,7 @@ async def test_spec_catalog_vectors_stdio_both_eras():
 
         for idx, err_case in enumerate(cat_spec["errors"], start=30):
             er = await send(
-                err_case["method"], {"uri": err_case["uri"], "_meta": _modern_meta()}, req_id=idx
+                err_case["method"], {"uri": err_case["uri"], "_meta": modern_meta()}, req_id=idx
             )
             assert er["error"]["code"] == err_case["code"]
             if not err_case.get("dataOptional") or "data" in er["error"]:
@@ -376,7 +220,7 @@ async def test_spec_catalog_vectors_stdio_both_eras():
 
     # Legacy era over stdio streams (initialize + notifications/initialized).
     server_legacy = create_server("vec-stdio-legacy", skills=_catalog_from_spec(cat_spec["skills"]))
-    async with _stream_session(server_legacy) as (send, notify):
+    async with stream_session(server_legacy) as (send, notify):
         init = await send(
             "initialize",
             {
@@ -426,8 +270,8 @@ async def test_default_server_omits_resources_and_prompts_capabilities():
     async def ping(_input: Any) -> Any:
         return success({"pong": True})
 
-    async with _http_client(server, stateless=True) as http:
-        _, disc = await _modern_http(http, "server/discover")
+    async with http_client(server, stateless=True) as http:
+        _, disc = await post_modern(http, "server/discover")
         caps = disc["result"]["capabilities"]
         assert "resources" not in caps
         assert "prompts" not in caps
@@ -435,15 +279,15 @@ async def test_default_server_omits_resources_and_prompts_capabilities():
             caps.get("extensions") or {}
         )
         # skills/list and skills/get return -32601 when no catalog is attached.
-        _, sl = await _modern_http(http, "skills/list", expected_status=None)
+        _, sl = await post_modern(http, "skills/list", expected_status=None)
         assert sl["error"]["code"] == -32601
-        _, sg = await _modern_http(
+        _, sg = await post_modern(
             http, "skills/get", {"uri": "skill://x/SKILL.md"}, expected_status=None
         )
         assert sg["error"]["code"] == -32601
 
-    async with _http_client(server, stateless=False) as http:
-        _, init_res = await _legacy_http_session(http)
+    async with http_client(server, stateless=False) as http:
+        _, init_res = await legacy_session(http)
         caps = init_res["capabilities"]
         assert "resources" not in caps
         assert "prompts" not in caps
@@ -564,15 +408,15 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
         tools_list_ttl_ms=12_345,
     )
 
-    async with _http_client(server, stateless=True) as http:
-        _, disc = await _modern_http(http, "server/discover")
+    async with http_client(server, stateless=True) as http:
+        _, disc = await post_modern(http, "server/discover")
         assert disc["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"] == {
             "directoryRead": True
         }
 
         # Provider entries come first, then skill files; dev.afd/context does not vary list or lower ttlMs.
-        _, rl1 = await _modern_http(http, "resources/list")
-        _, rl2 = await _modern_http(http, "resources/list", {"_meta": {"dev.afd/context": "alpha"}})
+        _, rl1 = await post_modern(http, "resources/list")
+        _, rl2 = await post_modern(http, "resources/list", {"_meta": {"dev.afd/context": "alpha"}})
         assert rl1["result"]["resources"] == rl2["result"]["resources"]
         assert rl1["result"]["ttlMs"] == 12_345
         assert rl2["result"]["ttlMs"] == 12_345
@@ -587,7 +431,7 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
         assert inline_entry["_meta"]["dev.afd/digest"] == sha256_digest(b"hello world")
 
         # ui:// read carries _meta.ui.
-        _, ui_read = await _modern_http(http, "resources/read", {"uri": "ui://hello/view.html"})
+        _, ui_read = await post_modern(http, "resources/read", {"uri": "ui://hello/view.html"})
         assert ui_read["result"]["contents"] == [
             {
                 "uri": "ui://hello/view.html",
@@ -598,11 +442,11 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
         ]
 
         # Upfront content read works without provider.read.
-        _, inline_read = await _modern_http(http, "resources/read", {"uri": "app://inline/doc"})
+        _, inline_read = await post_modern(http, "resources/read", {"uri": "app://inline/doc"})
         assert inline_read["result"]["contents"][0]["text"] == "hello world"
 
         # Directory read returns direct children with cache hints and needs no Mcp-Name.
-        _, dir_res = await _modern_http(
+        _, dir_res = await post_modern(
             http, "resources/directory/read", {"uri": "skill://hello"}, include_mcp_name=False
         )
         assert [c["uri"] for c in dir_res["result"]["resources"]] == [
@@ -614,7 +458,7 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
         assert dir_res["result"]["cacheScope"] == "public"
 
         # Unknown directory -> -32602.
-        _, bad_dir = await _modern_http(
+        _, bad_dir = await post_modern(
             http,
             "resources/directory/read",
             {"uri": "skill://hello/nope"},
@@ -624,29 +468,25 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
         assert bad_dir["error"]["code"] == -32602
 
         # Templates list is empty with hints; cursor is refused with -32602.
-        _, tmpl = await _modern_http(http, "resources/templates/list")
+        _, tmpl = await post_modern(http, "resources/templates/list")
         assert tmpl["result"]["resourceTemplates"] == []
         assert tmpl["result"]["ttlMs"] == 12_345
         assert tmpl["result"]["cacheScope"] == "public"
 
         for method in ("resources/list", "resources/templates/list", "skills/list"):
-            _, bad_cursor = await _modern_http(
-                http, method, {"cursor": "abc"}, expected_status=None
-            )
+            _, bad_cursor = await post_modern(http, method, {"cursor": "abc"}, expected_status=None)
             assert bad_cursor["error"]["code"] == -32602
-            _, null_cursor = await _modern_http(
-                http, method, {"cursor": None}, expected_status=None
-            )
+            _, null_cursor = await post_modern(http, method, {"cursor": None}, expected_status=None)
             assert null_cursor["error"]["code"] == -32602
 
         # resources/subscribe -> -32601.
-        _, sub = await _modern_http(
+        _, sub = await post_modern(
             http, "resources/subscribe", {"uri": "app://inline/doc"}, expected_status=None
         )
         assert sub["error"]["code"] == -32601
 
         # Missing Mcp-Name on modern HTTP resources/read -> HTTP 400 -32020.
-        status, missing_hdr = await _modern_http(
+        status, missing_hdr = await post_modern(
             http,
             "resources/read",
             {"uri": "app://inline/doc"},
@@ -657,7 +497,7 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
         assert missing_hdr["error"]["code"] == -32020
 
         # Mismatched Mcp-Name -> HTTP 400 -32020.
-        status, bad_hdr = await _modern_http(
+        status, bad_hdr = await post_modern(
             http,
             "resources/read",
             {"uri": "app://inline/doc"},
@@ -669,13 +509,13 @@ async def test_provider_and_skills_order_ui_meta_templates_cursors_and_contexts(
 
         # Provider list breaking R2 at runtime -> -32603.
         provider.break_list = True
-        _, broken = await _modern_http(http, "resources/list", expected_status=None)
+        _, broken = await post_modern(http, "resources/list", expected_status=None)
         assert broken["error"]["code"] == -32603
         provider.break_list = False
 
         # Provider read returning wrong byte length for declared size -> -32603.
         provider.bad_size = True
-        _, wrong_len = await _modern_http(
+        _, wrong_len = await post_modern(
             http, "resources/read", {"uri": "ui://hello/view.html"}, expected_status=None
         )
         assert wrong_len["error"]["code"] == -32603
@@ -691,8 +531,8 @@ async def test_directory_read_off_returns_method_not_found():
         directory_read=False,
     )
     server = create_server("no-dir", skills=catalog)
-    async with _http_client(server, stateless=True) as http:
-        _, resp = await _modern_http(
+    async with http_client(server, stateless=True) as http:
+        _, resp = await post_modern(
             http, "resources/directory/read", {"uri": "skill://hello"}, expected_status=None
         )
         assert resp["error"]["code"] == -32601
@@ -704,12 +544,12 @@ async def test_contexts_do_not_lower_resources_ttl_to_zero():
         contexts=[{"name": "alpha"}],
         resources=[ResourceEntry(uri="app://doc", name="doc", content="hi")],
     )
-    async with _http_client(server, stateless=True) as http:
+    async with http_client(server, stateless=True) as http:
         # tools/list ttlMs drops to 0 because grouped strategy varies by context...
-        _, tl = await _modern_http(http, "tools/list")
+        _, tl = await post_modern(http, "tools/list")
         assert tl["result"]["ttlMs"] == 0
         # ...but resources/list keeps the default 300,000 (R3).
-        _, rl = await _modern_http(http, "resources/list")
+        _, rl = await post_modern(http, "resources/list")
         assert rl["result"]["ttlMs"] == 300_000
         assert rl["result"]["cacheScope"] == "public"
 
@@ -741,11 +581,11 @@ async def test_provider_unlisted_binary_mapping_proxy_and_bad_content_type():
             return None
 
     server = create_server("edge-provider", resources=_Provider())
-    async with _http_client(server, stateless=True) as http:
-        _, rl = await _modern_http(http, "resources/list")
+    async with http_client(server, stateless=True) as http:
+        _, rl = await post_modern(http, "resources/list")
         assert rl["result"]["resources"][0]["_meta"]["com.example/k"] == "v"
 
-        _, rr = await _modern_http(http, "resources/read", {"uri": "app://unlisted/bin"})
+        _, rr = await post_modern(http, "resources/read", {"uri": "app://unlisted/bin"})
         assert rr["result"]["contents"] == [
             {
                 "uri": "app://unlisted/bin",
@@ -755,7 +595,7 @@ async def test_provider_unlisted_binary_mapping_proxy_and_bad_content_type():
             }
         ]
 
-        _, bad = await _modern_http(
+        _, bad = await post_modern(
             http, "resources/read", {"uri": "app://bad-type"}, expected_status=None
         )
         assert bad["error"]["code"] == -32603
@@ -797,14 +637,14 @@ async def test_auth_fails_closed_and_admits_verified_tokens_on_resources_and_ski
             [Skill(path="hello", files={"SKILL.md": "---\nname: hello\ndescription: Hi.\n---\n"})]
         ),
     )
-    async with _http_client(server, stateless=True) as http:
+    async with http_client(server, stateless=True) as http:
         # Missing token -> 401.
         for method in ("resources/list", "skills/list"):
-            status, _ = await _modern_http(http, method, expected_status=401)
+            status, _ = await post_modern(http, method, expected_status=401)
             assert status == 401
 
         # Invalid token invokes verifier and fires on_refusal -> 401.
-        status, _ = await _modern_http(
+        status, _ = await post_modern(
             http,
             "resources/list",
             headers={"Authorization": "Bearer bad-token"},
@@ -815,24 +655,24 @@ async def test_auth_fails_closed_and_admits_verified_tokens_on_resources_and_ski
 
         # Valid token succeeds across resources/* and skills/*.
         auth_hdr = {"Authorization": "Bearer good-token"}
-        _, rl = await _modern_http(http, "resources/list", headers=auth_hdr)
+        _, rl = await post_modern(http, "resources/list", headers=auth_hdr)
         assert len(rl["result"]["resources"]) == 1
-        _, sl = await _modern_http(http, "skills/list", headers=auth_hdr)
+        _, sl = await post_modern(http, "skills/list", headers=auth_hdr)
         assert len(sl["result"]["skills"]) == 1
-        _, rr = await _modern_http(
+        _, rr = await post_modern(
             http, "resources/read", {"uri": "skill://hello/SKILL.md"}, headers=auth_hdr
         )
         assert "name: hello" in rr["result"]["contents"][0]["text"]
-        _, sg = await _modern_http(
+        _, sg = await post_modern(
             http, "skills/get", {"uri": "skill://hello/SKILL.md"}, headers=auth_hdr
         )
         assert sg["result"]["skill"]["uri"] == "skill://hello/SKILL.md"
 
     # Unadmitted non-HTTP dispatch without trusted_transport() fails closed with UNAUTHORIZED (M1).
-    async with _stream_session(server) as (send, _):
+    async with stream_session(server) as (send, _):
         for method, params in (
-            ("resources/list", {"_meta": _modern_meta()}),
-            ("skills/list", {"_meta": _modern_meta()}),
+            ("resources/list", {"_meta": modern_meta()}),
+            ("skills/list", {"_meta": modern_meta()}),
         ):
             resp = await send(method, params, req_id=1)
             assert resp["error"]["code"] == -32600

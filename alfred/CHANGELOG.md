@@ -5,6 +5,7 @@
 - `alfred_parity`'s vector check counts a Rust suite that loads a file through the shared `spec_vectors::load` (`packages/rust/tests/spec_vectors/mod.rs`, #3156), while that module reads and parses the path itself.
 - Add `alfred_result_guards` (`alfred result-guards`) to detect silent early returns guarded on `CommandResult` properties (`.success`, `.data`, `.error` / `error`) in JavaScript/TypeScript and Python test files, and `alfred_error_contracts` (`alfred error-contracts`) to verify TypeScript and Python command handlers only return error codes declared in their `errors` list (plus AFD universal and option-implied framework codes). Both are re-derived under MIT from Lushly's checks (owner decision 2026-11-16, #2833) and wired into the managed host, CLI, check plans, Health 1.0 measures, and legacy Botcore plugin.
 - A command called in its other spelling (`dev-lint` for `dev_lint`), which Botcore's host now resolves, gets the same target selection, `.md` suffix and `TARGET_REQUIRED` guard as its registered name.
+- `alfred_parity`'s vector coverage counts a Python suite that loads a vector file through the shared loader (`from tests.vector_support import load`, then `load("<file>.json")`) as loading it (#3156).
 - `alfred_quality` reports `description-too-long` above 300 characters (was 120) as a `warning` that does not count toward `issue_count`; each issue carries a `severity` and the result adds `warning_count`.
 
 ## 0.2.0

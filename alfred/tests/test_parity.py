@@ -570,6 +570,44 @@ def test_new_vector_is_uncovered_until_every_language_loads_it(tmp_path):
     assert report["gaps"] == 4
 
 
+def test_python_shared_loader_covers_the_file_it_names(tmp_path):
+    _write_vector_repo(tmp_path)
+    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    suite = tmp_path / _VECTOR_TEST_FILES["python"]
+    suite.write_text(
+        suite.read_text(encoding="utf-8")
+        + "from tests.vector_support import load as load_vectors\n"
+        + "VECTORS = load_vectors('new-vector.json')\n",
+        encoding="utf-8",
+    )
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["python"] == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A function named load that is not the shared loader.
+        "def load(name):\n    return name\nVECTORS = load('new-vector.json')\n",
+        # The shared loader, given another file's name.
+        "from tests.vector_support import load\nVECTORS = load('other-vector.json')\n",
+        # The shared loader, named in a docstring only.
+        'from tests.vector_support import load\n"""load(\'new-vector.json\')"""\n',
+    ],
+)
+def test_python_shared_loader_must_be_imported_and_called_with_the_file(tmp_path, source):
+    _write_vector_repo(tmp_path)
+    (tmp_path / "spec" / "vectors" / "new-vector.json").write_text("{}", encoding="utf-8")
+    suite = tmp_path / _VECTOR_TEST_FILES["python"]
+    suite.write_text(suite.read_text(encoding="utf-8") + source, encoding="utf-8")
+
+    report = check_vectors(tmp_path)
+
+    assert report["uncovered"]["python"] == ["new-vector.json"]
+
+
 def test_dropped_vector_loader_is_a_language_gap(tmp_path):
     _write_vector_repo(tmp_path)
     (tmp_path / _VECTOR_TEST_FILES["rust"]).write_text(

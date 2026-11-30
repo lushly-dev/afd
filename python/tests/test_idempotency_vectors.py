@@ -18,15 +18,12 @@ import asyncio
 import hashlib
 import json
 import logging
-from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 pytest.importorskip("mcp")
 
-import httpx  # noqa: E402
 from mcp import Client  # noqa: E402
 from mcp.client._memory import InMemoryTransport  # noqa: E402
 
@@ -42,7 +39,6 @@ from afd.core.commands import CommandContext, CommandDefinition  # noqa: E402
 from afd.core.idempotency import derive_idempotency_key, is_idempotency_key  # noqa: E402
 from afd.core.journal import canonical_json  # noqa: E402
 from afd.core.result import ResultMetadata  # noqa: E402
-from afd.core.wire import to_wire  # noqa: E402
 from afd.server import (  # noqa: E402
     ContextField,
     IdempotencyOptions,
@@ -62,34 +58,26 @@ from afd.server.idempotency_store import (  # noqa: E402
 )
 from afd.server.principal import principal_binding  # noqa: E402
 from tests.test_tasks import _poll_until_done, _tasks_extension  # noqa: E402
-
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "idempotency.json").read_text(
-        encoding="utf-8"
-    )
+from tests.vector_support import (  # noqa: E402
+    assert_not_a_gap,
+    assert_result,
+    call_tool,
+    cases,
+    http_client,
+    load,
+    tool_result,
+    wire,
 )
+
+VECTORS = load("idempotency.json")
 META_KEY: str = VECTORS["metaKey"]
 MCP = ExposeOptions(mcp=True)
-MODERN = "2026-07-28"
 ENGINE = "cancels"
 """The engine Python's is (S7): it cancels the handler at the call's deadline."""
 
 
-def named(cases: list[dict[str, Any]]) -> list[Any]:
-    return [pytest.param(case, id=case["description"]) for case in cases]
-
-
-def wire(value: Any) -> Any:
-    """A result as its wire JSON."""
-    return to_wire(value) if hasattr(value, "model_dump") else value
-
-
-def tool_value(result: Any) -> dict[str, Any]:
-    return json.loads(result.content[0].text)
-
-
 def test_python_is_no_longer_a_documented_gap():
-    assert "python" not in VECTORS["gaps"]
+    assert_not_a_gap(VECTORS)
     assert META_KEY == "dev.afd/idempotencyKey"
 
 
@@ -102,7 +90,7 @@ async def _ok(input: Any, context: Any = None) -> CommandResult[Any]:
     return success({})
 
 
-@pytest.mark.parametrize("case", named(VECTORS["declaration"]["cases"]))
+@pytest.mark.parametrize("case", cases(VECTORS["declaration"]["cases"]))
 def test_declaration(case):
     server = create_server("declaration", tool_strategy="individual")
     server.register(
@@ -121,7 +109,7 @@ def test_declaration(case):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.parametrize("case", named(VECTORS["key"]["form"]))
+@pytest.mark.parametrize("case", cases(VECTORS["key"]["form"]))
 def test_key_form(case):
     key = case["repeat"] * case["times"] if "repeat" in case else case["key"]
     assert is_idempotency_key(key) is case["valid"]
@@ -129,10 +117,7 @@ def test_key_form(case):
 
 @pytest.mark.parametrize(
     "case",
-    [
-        pytest.param(c, id=f"{c['base']} {c['kind']} {c['index']}")
-        for c in VECTORS["key"]["derived"]
-    ],
+    cases(VECTORS["key"]["derived"], name=lambda c: f"{c['base']} {c['kind']} {c['index']}"),
 )
 def test_key_derived(case):
     assert derive_idempotency_key(case["base"], case["kind"], case["index"]) == case["expected"]
@@ -177,7 +162,7 @@ def _delivery_server() -> tuple[Any, list[str | None], list[str | None]]:
     return server, seen, nested_seen
 
 
-@pytest.mark.parametrize("case", named(VECTORS["key"]["delivery"]))
+@pytest.mark.parametrize("case", cases(VECTORS["key"]["delivery"]))
 async def test_key_delivery(case):
     server, seen, nested_seen = _delivery_server()
     has_key = "key" in case or case.get("keyIsNull") is True
@@ -192,13 +177,13 @@ async def test_key_delivery(case):
                 result = await client.call_tool("afd-batch", {"commands": steps}, meta=meta)
             else:
                 result = await client.call_tool("afd-pipe", {"steps": steps}, meta=meta)
-        value = tool_value(result)
+        value = tool_result(result)
     elif via == "meta":
         async with Client(server._create_mcp_server()) as client:
-            value = tool_value(await client.call_tool("note-read", command_input, meta=meta))
+            value = tool_result(await client.call_tool("note-read", command_input, meta=meta))
     elif via == "meta-argument":
         async with Client(server._create_mcp_server()) as client:
-            value = tool_value(
+            value = tool_result(
                 await client.call_tool(
                     "afd-call", {"command": "note-read", "input": command_input, "meta": meta}
                 )
@@ -485,20 +470,7 @@ def _check(value: dict[str, Any], expect: dict[str, Any], where: str) -> None:
             for item in value["results"]
         ] == [item["replay"] for item in expect["items"]], said
         return
-    if "success" in expect:
-        assert value["success"] is expect["success"], said
-    if "data" in expect:
-        assert value.get("data") == expect["data"], said
-    if "code" in expect:
-        assert value["error"]["code"] == expect["code"], said
-    if "message" in expect:
-        assert value["error"]["message"] == expect["message"], said
-    if "suggestion" in expect:
-        assert value["error"].get("suggestion") == expect["suggestion"], said
-    if "retryable" in expect:
-        assert value["error"].get("retryable") == expect["retryable"], said
-    if "recovery" in expect:
-        assert value["error"].get("recovery") == expect["recovery"], said
+    assert_result(value, expect, where)
     if "replay" in expect:
         metadata = value.get("metadata") or {}
         assert (metadata.get("idempotentReplay") is True) is expect["replay"], said
@@ -511,48 +483,6 @@ def _check(value: dict[str, Any], expect: dict[str, Any], where: str) -> None:
         assert value["error"]["details"]["meta"] == expect["detailsMeta"], said
     if "detailsReason" in expect:
         assert value["error"]["details"]["reason"] == expect["detailsReason"], said
-
-
-@asynccontextmanager
-async def _http(server: Any, asgi_middleware: Any = None):
-    app = server.streamable_http_app(stateless_http=True, json_response=True)
-    if asgi_middleware is not None:
-        app.add_middleware(asgi_middleware)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
-        ) as http,
-    ):
-        yield http
-
-
-async def _rpc(http: Any, name: str, arguments: Any, meta: dict[str, Any]) -> dict[str, Any]:
-    params = {
-        "name": name,
-        "arguments": arguments,
-        "_meta": {
-            "io.modelcontextprotocol/protocolVersion": MODERN,
-            "io.modelcontextprotocol/clientCapabilities": {},
-            "io.modelcontextprotocol/clientInfo": {"name": "vectors", "version": "0"},
-            **meta,
-        },
-    }
-    response = await http.post(
-        "/mcp",
-        headers={
-            "Accept": "application/json, text/event-stream",
-            "Content-Type": "application/json",
-            "MCP-Protocol-Version": MODERN,
-            "Mcp-Method": "tools/call",
-            "Mcp-Name": name,
-        },
-        json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params},
-    )
-    body = response.json()
-    if "error" in body:
-        return body
-    return json.loads(body["result"]["content"][0]["text"])
 
 
 class UnbindableToken:
@@ -579,16 +509,14 @@ def _ours(case: dict[str, Any]) -> bool:
     return case.get("engine") in (None, ENGINE)
 
 
-STEP_CASES = [
-    pytest.param(
-        case,
-        id=case["description"],
-        marks=()
-        if _ours(case)
-        else pytest.mark.skip(reason=f"the {case['engine']} engine's; Python's cancels (S7)"),
-    )
-    for case in VECTORS["step"]["cases"]
-]
+STEP_CASES = cases(
+    VECTORS["step"]["cases"],
+    skip={
+        case["description"]: f"the {case['engine']} engine's; Python's cancels (S7)"
+        for case in VECTORS["step"]["cases"]
+        if not _ours(case)
+    },
+)
 
 
 class _Captured(logging.Handler):
@@ -678,11 +606,16 @@ async def test_step(case):
     if surface in ("http-without-credentials", "http-with-unbindable-credentials"):
         unbindable = surface == "http-with-unbindable-credentials"
         server = _server(h)
-        async with _http(server, UnbindableToken if unbindable else None) as http:
+        async with http_client(
+            server, asgi_middleware=UnbindableToken if unbindable else None
+        ) as http:
 
             async def call(spec: dict[str, Any], cancel: Any = None) -> dict[str, Any]:
                 meta = {META_KEY: spec["key"]} if "key" in spec else {}
-                return await _rpc(http, spec["command"], spec["input"], meta)
+                body = await call_tool(
+                    http, spec["command"], spec["input"], meta=meta, expected_status=None
+                )
+                return body if "error" in body else tool_result(body)
 
             await _run_step_case(case, call, h)
         return
@@ -700,7 +633,9 @@ async def test_step(case):
             async def call(spec: dict[str, Any], cancel: Any = None) -> dict[str, Any]:
                 meta = {META_KEY: spec["key"]} if "key" in spec else {}
                 client = connections[spec["connection"] - 1]
-                return tool_value(await client.call_tool(spec["command"], spec["input"], meta=meta))
+                return tool_result(
+                    await client.call_tool(spec["command"], spec["input"], meta=meta)
+                )
 
             await _run_step_case(case, call, h)
         return
@@ -722,7 +657,7 @@ async def test_step(case):
                 assert created.result_type == "task"
                 done = await _poll_until_done(client, created.task_id)
                 assert done.result is not None
-                return json.loads(done.result["content"][0]["text"])
+                return tool_result(done.result)
 
             await _run_step_case(case, call, h)
         return
@@ -760,7 +695,7 @@ async def test_step(case):
     await _run_step_case(case, call, h)
 
 
-@pytest.mark.parametrize("case", named(VECTORS["step"]["options"]))
+@pytest.mark.parametrize("case", cases(VECTORS["step"]["options"]))
 def test_step_options(case):
     def build() -> Any:
         return create_server(
@@ -781,7 +716,7 @@ def test_step_options(case):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.parametrize("case", named(VECTORS["retry"]["cases"]))
+@pytest.mark.parametrize("case", cases(VECTORS["retry"]["cases"]))
 async def test_retry(case):
     runs = 0
 
@@ -834,7 +769,7 @@ async def test_retry(case):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.parametrize("case", named(VECTORS["timeoutRecovery"]["cases"]))
+@pytest.mark.parametrize("case", cases(VECTORS["timeoutRecovery"]["cases"]))
 async def test_timeout_recovery(case):
     release = asyncio.Event()
 
@@ -895,7 +830,7 @@ def _journaled() -> tuple[Any, MemoryJournalSink, list[str | None]]:
     return server, sink, seen
 
 
-@pytest.mark.parametrize("case", named(VECTORS["journal"]["cases"]))
+@pytest.mark.parametrize("case", cases(VECTORS["journal"]["cases"]))
 async def test_journal(case):
     server, sink, _seen = _journaled()
     context = CommandContext(idempotency_key=case.get("key"))

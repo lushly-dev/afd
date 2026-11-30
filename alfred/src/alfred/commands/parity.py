@@ -910,6 +910,10 @@ def _test_sources(root: Path, language: str) -> list[Path]:
     return sorted(paths)
 
 
+PYTHON_VECTOR_SUPPORT = "tests.vector_support"
+"""The module holding Python's shared vector loader, ``load(file)``."""
+
+
 def _literal_matches_vector(value: str, fixture: str) -> bool:
     normalized = value.replace("\\", "/")
     return normalized == fixture or normalized.endswith(f"/{fixture}")
@@ -948,10 +952,29 @@ def _python_loads_vector(source: str, fixture: str) -> bool:
         ):
             path_names.add(node.target.id)
 
+    # The shared loader in python/tests/vector_support.py (#3156), called by the name it is
+    # imported as with the fixture's file name: ``from tests.vector_support import load``.
+    loaders = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == PYTHON_VECTOR_SUPPORT
+        for alias in node.names
+        if alias.name == "load"
+    }
+
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         function = node.func
+        if (
+            isinstance(function, ast.Name)
+            and function.id in loaders
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+            and _literal_matches_vector(node.args[0].value, fixture)
+        ):
+            return True
         if (
             isinstance(function, ast.Attribute)
             and function.attr == "read_text"

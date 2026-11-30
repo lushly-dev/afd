@@ -2,21 +2,16 @@
 top-level ``outputSchema`` (``spec/command-metadata.md``, "Structured results")."""
 
 import copy
-import json
-from pathlib import Path
 
 import pytest
 
 from afd.core.commands import command_result_output_schema
+from tests.vector_support import cases, load
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec/vectors/output-schema.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("output-schema.json")
 
 
-@pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["cases"]))
 def test_the_envelope_matches_typescript(case):
     assert command_result_output_schema(copy.deepcopy(case["dataSchema"])) == case["outputSchema"]
 

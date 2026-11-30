@@ -12,7 +12,6 @@ spec/vectors/README.md).
 import asyncio
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,12 +21,9 @@ from afd.core.commands import CommandContext, CommandDefinition
 from afd.core.result import CommandResult, error, success
 from afd.core.wire import to_wire
 from afd.server import MCPServer, create_server
+from tests.vector_support import cases, load
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "batch-controls.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("batch-controls.json")
 
 
 @dataclass
@@ -163,7 +159,7 @@ def test_vectors_have_the_expected_number_of_cases():
     assert len(VECTORS["pipeline"]) >= 20
 
 
-@pytest.mark.parametrize("vector", VECTORS["batch"], ids=[v["name"] for v in VECTORS["batch"]])
+@pytest.mark.parametrize("vector", cases(VECTORS["batch"], name="name"))
 async def test_batch(vector: dict[str, Any]):
     server, record = _server(vector["handlers"])
     expected = dict(vector["expected"])
@@ -178,9 +174,7 @@ async def test_batch(vector: dict[str, Any]):
     assert _json(_project_batch(to_wire(result), record.ran, expected)) == _json(expected)
 
 
-@pytest.mark.parametrize(
-    "vector", VECTORS["pipeline"], ids=[v["name"] for v in VECTORS["pipeline"]]
-)
+@pytest.mark.parametrize("vector", cases(VECTORS["pipeline"], name="name"))
 async def test_pipeline(vector: dict[str, Any]):
     server, record = _server(vector["handlers"])
     expected = dict(vector["expected"])
@@ -228,7 +222,7 @@ def _core_registry(handlers: dict[str, dict[str, Any]]):
     return registry, record
 
 
-@pytest.mark.parametrize("vector", VECTORS["batch"], ids=[v["name"] for v in VECTORS["batch"]])
+@pytest.mark.parametrize("vector", cases(VECTORS["batch"], name="name"))
 async def test_core_registry_batch(vector: dict[str, Any]):
     registry, record = _core_registry(vector["handlers"])
     expected = dict(vector["expected"])

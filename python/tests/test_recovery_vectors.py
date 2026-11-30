@@ -4,16 +4,15 @@ and round-trips through ``CommandError`` unchanged; every invalid one fails the 
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import jsonschema
 import pytest
 
 from afd import CommandError, Recovery, is_command_recovery
 from afd.core.wire import to_wire
+from tests.vector_support import SPEC, cases, load
 
-SPEC = Path(__file__).resolve().parents[2] / "spec"
-VECTORS = json.loads((SPEC / "vectors" / "recovery.json").read_text(encoding="utf-8"))
+VECTORS = load("recovery.json")
 VALIDATOR = jsonschema.Draft202012Validator(
     json.loads((SPEC / "schema" / "error.json").read_text(encoding="utf-8"))
 )
@@ -23,7 +22,7 @@ def test_there_are_cases_of_both_kinds():
     assert VECTORS["valid"] and VECTORS["invalid"]
 
 
-@pytest.mark.parametrize("case", VECTORS["valid"], ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", cases(VECTORS["valid"], name="name"))
 def test_a_valid_error_passes_the_schema_and_round_trips(case):
     VALIDATOR.validate(case["error"])
     parsed = CommandError.model_validate(case["error"])
@@ -32,13 +31,13 @@ def test_a_valid_error_passes_the_schema_and_round_trips(case):
     assert to_wire(parsed) == case["error"]
 
 
-@pytest.mark.parametrize("case", VECTORS["normalizes"], ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", cases(VECTORS["normalizes"], name="name"))
 def test_a_normalized_error_passes_the_schema_and_reads_as_given(case):
     VALIDATOR.validate(case["error"])
     assert to_wire(CommandError.model_validate(case["error"])) == case["readsAs"]
 
 
-@pytest.mark.parametrize("case", VECTORS["invalid"], ids=lambda c: c["name"])
+@pytest.mark.parametrize("case", cases(VECTORS["invalid"], name="name"))
 def test_an_invalid_error_fails_the_schema_and_reads_leniently(case):
     assert not VALIDATOR.is_valid(case["error"]), case["rule"]
     assert to_wire(CommandError.model_validate(case["error"])) == case["readsAs"], case["rule"]

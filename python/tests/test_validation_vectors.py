@@ -1,7 +1,6 @@
 """Exercise every shared validation vector through the MCP tool router."""
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -9,12 +8,9 @@ from afd import ExposeOptions, success
 from afd.core.wire import to_wire
 from afd.server import create_server
 from afd.server.validation import ValidationError, format_enhanced_validation_error
+from tests.vector_support import load
 
-CASES = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec/vectors/validation.json").read_text(
-        encoding="utf-8"
-    )
-)["cases"]
+CASES = load("validation.json")["cases"]
 TESTS = [(case, test) for case in CASES for test in case["tests"]]
 
 

@@ -4,8 +4,6 @@ Runs every case in the vector file and asserts that ``gaps.python`` is absent (#
 """
 
 import asyncio
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,12 +20,9 @@ from afd.server import (
     create_server,
 )
 from afd.server.batch_execution import execute_batch
+from tests.vector_support import assert_not_a_gap, assert_result, cases, load
 
-VECTORS = json.loads(
-    (
-        Path(__file__).resolve().parents[2] / "spec" / "vectors" / "execution-controls.json"
-    ).read_text(encoding="utf-8")
-)
+VECTORS = load("execution-controls.json")
 
 EXECUTED_CONTROLS = {
     "deadline",
@@ -53,7 +48,7 @@ def test_defaults_and_no_remaining_python_gaps():
     assert DEFAULT_MAX_BATCH_SIZE == defaults["maxBatchSize"] == 500
     assert DEFAULT_MAX_BATCH_PARALLELISM == defaults["maxBatchParallelism"] == 16
     assert DEFAULT_MAX_VALIDATION_ISSUES == defaults["maxValidationIssues"] == 100
-    assert "python" not in VECTORS["gaps"]
+    assert_not_a_gap(VECTORS)
     for case in VECTORS["cases"]:
         assert case["control"] in EXECUTED_CONTROLS
 
@@ -76,10 +71,7 @@ async def test_per_call_deadline_timeout():
         return success({"done": True})
 
     result = await server.execute(call["command"], {}, CommandContext(timeout=call["timeoutMs"]))
-    assert result.success is expected["success"]
-    assert result.error is not None
-    assert result.error.code == expected["code"]
-    assert result.error.retryable is expected["retryable"]
+    assert_result(result, expected, require=("success", "code", "retryable"))
     assert result.error.details == {
         "command": call["command"],
         "timeoutMs": call["timeoutMs"],
@@ -110,10 +102,7 @@ async def test_server_default_deadline():
         return success({"done": True})
 
     result = await server.execute(call["command"], {})
-    assert result.success is expected["success"]
-    assert result.error is not None
-    assert result.error.code == expected["code"]
-    assert result.error.retryable is expected["retryable"]
+    assert_result(result, expected, require=("success", "code", "retryable"))
     assert result.error.details == {
         "command": call["command"],
         "timeoutMs": server_cfg["defaultTimeoutMs"],
@@ -164,10 +153,7 @@ async def test_pre_cancelled_single_command():
     sig = asyncio.Event()
     sig.set()
     result = await server.execute(call["command"], {}, CommandContext(signal=sig))
-    assert result.success is expected["success"]
-    assert result.error is not None
-    assert result.error.code == expected["code"]
-    assert result.error.retryable is expected["retryable"]
+    assert_result(result, expected, require=("success", "code", "retryable"))
     assert handler_ran is expected["handlerRan"]
     assert middleware_called is False
 
@@ -243,7 +229,7 @@ async def test_mid_batch_cancellation_stops_queued_work_and_preserves_in_flight(
     assert result.results[1].duration_ms == 0
 
 
-@pytest.mark.parametrize("case", BATCH_LIMIT_CASES, ids=[c["id"] for c in BATCH_LIMIT_CASES])
+@pytest.mark.parametrize("case", cases(BATCH_LIMIT_CASES, name="id"))
 async def test_batch_limits(case: dict[str, Any]):
     limits = case["limits"]
     server = create_server(
@@ -281,7 +267,7 @@ async def test_batch_limits(case: dict[str, Any]):
         assert len(result.results) == expected["resultsLength"]
 
 
-@pytest.mark.parametrize("case", VALIDATION_CAP_CASES, ids=[c["id"] for c in VALIDATION_CAP_CASES])
+@pytest.mark.parametrize("case", cases(VALIDATION_CAP_CASES, name="id"))
 async def test_validation_issue_cap(case: dict[str, Any]):
     expected = case["expect"]
     limit = case["limit"]
@@ -445,7 +431,7 @@ def test_retry_mutation_cases_present():
     ]
 
 
-@pytest.mark.parametrize("case", RETRY_MUTATION_CASES, ids=[c["id"] for c in RETRY_MUTATION_CASES])
+@pytest.mark.parametrize("case", cases(RETRY_MUTATION_CASES, name="id"))
 async def test_retry_mutation(case: dict[str, Any]):
     """The retry middleware repeats a mutation only with ``retry_mutations`` (#2673)."""
     retry = case["retry"]
