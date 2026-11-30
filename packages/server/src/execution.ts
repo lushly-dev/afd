@@ -147,7 +147,7 @@ export interface ExecutionDeps {
 			context: CommandContext,
 			commandName: string,
 			data: unknown
-		): CommandError | undefined;
+		): CommandError | undefined | Promise<CommandError | undefined>;
 		clear(context: CommandContext): void;
 	};
 }
@@ -385,7 +385,7 @@ export function createExecutionEngine(deps: ExecutionDeps) {
 					details: { reason: admission === 'missing' ? 'no-approval-step' : 'admission-mismatch' },
 				});
 			}
-			const relayMismatch = deps.relay?.takeDispatch(context, commandName, data);
+			const relayMismatch = await deps.relay?.takeDispatch(context, commandName, data);
 			if (relayMismatch) return failure(relayMismatch);
 			// Clear private relay evidence before the handler runs so nested in-process calls never see it.
 			deps.relay?.clear(context);

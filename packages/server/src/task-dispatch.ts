@@ -13,6 +13,12 @@ import { hostState, withHostState } from './host-state.js';
 import type { ZodCommandDefinition } from './schema.js';
 import type { ToolCallResult } from './tool-router.js';
 
+/** Confirmation acknowledgement info forwarded from the tool router to a task call. */
+export interface TaskDispatchMeta {
+	readonly acknowledged?: 'all' | ReadonlySet<string>;
+	readonly howToAcknowledge?: string;
+}
+
 /** How a transport lane handles a command routed to it that declares `task: 'optional' | 'required'`. */
 export interface TaskDispatch {
 	/**
@@ -28,7 +34,8 @@ export interface TaskDispatch {
 	dispatch(
 		command: ZodCommandDefinition,
 		input: unknown,
-		context: CommandContext
+		context: CommandContext,
+		meta?: TaskDispatchMeta
 	): Promise<ToolCallResult | undefined>;
 	/** Error for a `task: 'required'` command named inside `afd-batch` or `afd-pipe`. */
 	refuseComposite(tool: 'afd-batch' | 'afd-pipe', commandName: string): CommandError;

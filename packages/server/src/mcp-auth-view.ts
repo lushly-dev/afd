@@ -223,7 +223,7 @@ export function createScopeAuthority(options: ScopeAuthorityOptions): ScopeAutho
 					? requestDecision([mergeDecisions(required, ask(command, input))], warn)
 					: 'proceed',
 			decideTask: (command: string) => {
-				if (!byName.has(command)) return 'proceed';
+				if (!byName.has(command)) return { forbidden: [] };
 				if (resolver) {
 					const visible = asks((n, c) => resolver.visible(n, c), command);
 					const resolverKnown = asks(
@@ -234,6 +234,18 @@ export function createScopeAuthority(options: ScopeAuthorityOptions): ScopeAutho
 				}
 				const cmd = byName.get(command);
 				return requestDecision([staticDecision([], cmd?.scopes ?? [], held)], warn);
+			},
+			decideTaskInput: (command: string, input: unknown) => {
+				if (!byName.has(command)) return { forbidden: [] };
+				if (!isKnown(command)) return { forbidden: [] };
+				if (resolver) {
+					const decision = mergeDecisions(required, ask(command, input));
+					if (decision === 'allowed') return 'proceed';
+					if (decision === 'defer') return { forbidden: [] };
+					return requestDecision([decision], warn);
+				}
+				const cmd = byName.get(command);
+				return requestDecision([staticDecision(requiredScopes, cmd?.scopes ?? [], held)], warn);
 			},
 			settle: () => {
 				decided();

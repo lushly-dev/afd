@@ -68,6 +68,11 @@ export interface ConfirmationChannel {
 	 * mismatched state, or one issued to another principal, is `missing`.
 	 */
 	response(binding: string): Promise<'accept' | 'decline' | 'missing'>;
+	/**
+	 * Optional: epoch ms expiry of the accepted confirmation elicitation for `binding`, if any
+	 * (used by tasks with `allowInput` so an earlier confirmation's 10-minute window is exact).
+	 */
+	responseExpiry?(binding: string): Promise<number | undefined>;
 	/** The `input_required` result that asks `message`, bound to `binding`. */
 	request(message: string, binding: string): Promise<unknown>;
 	/**
@@ -154,4 +159,29 @@ export interface HumanRelayGate {
 		input: unknown,
 		callContext: CommandContext
 	): Promise<HumanRelayOutcome>;
+	/**
+	 * Restore the validated input stored for an earlier inline `input_required` or `pending-list`
+	 * decision on `command`, `rawInput` and `boundPrincipal`, so dynamic defaults stay bound when
+	 * a retry creates a task (`spec/tasks.md`, "Asking").
+	 */
+	resolvePendingInput?(
+		command: ZodCommandDefinition,
+		rawInput: unknown,
+		callContext: CommandContext,
+		boundPrincipal: string
+	): { success: true; data: unknown } | undefined;
+	/** Record a pending-list validated input from a creating task call for its subsequent retry. */
+	rememberPendingList?(
+		commandName: string,
+		rawInput: unknown,
+		boundPrincipal: string,
+		validatedCanonical: string
+	): void;
+	/** Clear any pending inline entry consumed or declined by a creating task call. */
+	forgetPending?(
+		commandName: string,
+		rawInput: unknown,
+		callContext: CommandContext,
+		boundPrincipal: string
+	): void;
 }

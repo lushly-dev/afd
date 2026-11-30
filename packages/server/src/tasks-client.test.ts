@@ -4,10 +4,11 @@
 
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { McpClient, type TaskInfo } from '@lushly-dev/afd-client';
+import { type ElicitationResponse, McpClient, type TaskInfo } from '@lushly-dev/afd-client';
 import { ErrorCodes, failure, success } from '@lushly-dev/afd-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { createApprovalMiddleware } from './approval.js';
 import { defineCommand } from './schema.js';
 import { createMcpHandler } from './server.js';
 
@@ -245,5 +246,109 @@ describe('McpClient MCP Tasks integration', () => {
 		expect(req.success).toBe(false);
 		expect(req.error?.code).toBe('MISSING_CLIENT_CAPABILITY');
 		expect(req.error?.retryable).toBe(false);
+	});
+
+	it('completes confirm-gated and approval-gated tasks end-to-end via McpClient onElicitation', async () => {
+		let deleteRuns = 0;
+		let deployRuns = 0;
+		const deleteCmd = defineCommand({
+			name: 'item-delete',
+			description: 'Delete an item',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Delete this item?',
+			input: z.object({ id: z.string() }),
+			async handler(input) {
+				deleteRuns += 1;
+				return success({ deleted: input.id });
+			},
+		});
+		const deployCmd = defineCommand({
+			name: 'release-deploy',
+			description: 'Deploy a release',
+			expose: { mcp: true },
+			task: 'required',
+			confirmPrompt: 'Confirm deploy?',
+			approval: 'required',
+			input: z.object({ tag: z.string() }),
+			async handler(input) {
+				deployRuns += 1;
+				return success({ deployed: input.tag });
+			},
+		});
+
+		const handler = createMcpHandler({
+			name: 'client-input-tasks-test',
+			version: '1.0.0',
+			commands: [deleteCmd, deployCmd],
+			toolStrategy: 'individual',
+			confirmations: 'require-human',
+			middleware: [
+				createApprovalMiddleware({
+					secret: '0123456789abcdef0123456789abcdef',
+					relay: 'mcp-elicitation',
+				}),
+			],
+			createContext: () => ({ actor: { kind: 'human', id: 'alice' } }),
+			taskOptions: {
+				allowInput: true,
+				ttlMs: 60_000,
+				pollIntervalMs: 15,
+				checkIntervalMs: 5,
+				callersIdentifiedByHook: true,
+			},
+		});
+		const server = createServer((req, res) => {
+			void handler(req, res);
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+		const { port } = server.address() as AddressInfo;
+		cleanups.push(async () => {
+			handler.dispose();
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		});
+		const url = `http://127.0.0.1:${port}/mcp`;
+
+		const seenMessages: string[] = [];
+		let shouldDecline = false;
+		const client = new McpClient({
+			url,
+			protocolMode: 'modern',
+			tasks: true,
+			onElicitation: async (req): Promise<ElicitationResponse> => {
+				seenMessages.push(req.message);
+				if (shouldDecline) return { action: 'decline' };
+				const props = (req.requestedSchema.properties ?? {}) as Record<string, unknown>;
+				if ('approve' in props) return { action: 'accept', content: { approve: true } };
+				return { action: 'accept', content: { confirm: true } };
+			},
+		});
+		await client.connect();
+		cleanups.push(() => client.disconnect());
+
+		// Confirm accept
+		const ok = await client.call<{ deleted: string }>('item-delete', { id: 'i1' });
+		expect(ok.success).toBe(true);
+		expect(ok.data).toEqual({ deleted: 'i1' });
+		expect(deleteRuns).toBe(1);
+
+		// Confirm decline
+		shouldDecline = true;
+		const declined = await client.call('item-delete', { id: 'i2' });
+		expect(declined.success).toBe(false);
+		expect(declined.error?.code).toBe(ErrorCodes.CONFIRMATION_DECLINED);
+		expect(deleteRuns).toBe(1);
+
+		// Confirm + approval accept (two sequential elicitations in one task)
+		shouldDecline = false;
+		seenMessages.length = 0;
+		const deployed = await client.call<{ deployed: string }>('release-deploy', { tag: 'v1.0.0' });
+		expect(deployed.success).toBe(true);
+		expect(deployed.data).toEqual({ deployed: 'v1.0.0' });
+		expect(deployRuns).toBe(1);
+		expect(seenMessages).toHaveLength(2);
+		expect(seenMessages[0]).toBe('Confirm deploy?');
+		expect(seenMessages[1]).toContain('release-deploy');
 	});
 });

@@ -32,7 +32,7 @@ export function inputNotCanonical(commandName: string): CommandError {
  * policy function or a store it awaited), so what a person would be shown is not what a token
  * would bind.
  */
-export function inputChanged(commandName: string): CommandError {
+export function inputChanged(commandName: string, reason = 'admission-mismatch'): CommandError {
 	return {
 		code: 'APPROVAL_UNAVAILABLE',
 		message: `${commandName}'s input changed while its approval was being decided`,
@@ -40,7 +40,7 @@ export function inputChanged(commandName: string): CommandError {
 			'Do not retry: this call is not the one the approval step decided on. The operator fixes the policy function or middleware that changes the input.',
 		retryable: false,
 		recovery: { kind: 'external' },
-		details: { reason: 'admission-mismatch' },
+		details: { reason },
 	};
 }
 

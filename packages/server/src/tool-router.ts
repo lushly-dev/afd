@@ -475,14 +475,33 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		const existing = <T extends { command: string }>(steps: T[]): T[] =>
 			view ? steps.filter((step) => view.known(step.command)) : steps;
 		const taskDispatch = taskDispatchOf(callContext);
-		const runTask = async (
+		const runSingle = async (
 			cmd: ZodCommandDefinition | undefined,
+			name: string,
 			input: unknown,
-			prefix: string
-		): Promise<RouteOutcome | undefined> => {
-			if (!taskDispatch || (cmd?.task !== 'optional' && cmd?.task !== 'required')) return undefined;
-			const result = await taskDispatch.dispatch(cmd, input, traced(prefix));
-			return result && { kind: 'tool', result };
+			prefix: string,
+			acknowledged: Acknowledgement,
+			howToAcknowledge: string
+		): Promise<RouteOutcome> => {
+			if (taskDispatch && (cmd?.task === 'optional' || cmd?.task === 'required')) {
+				const refusal = idempotencyRefusal([{ command: cmd.name }]);
+				if (refusal) return out(failure(refusal), true);
+				const result = await taskDispatch.dispatch(cmd, input, traced(prefix), {
+					acknowledged,
+					howToAcknowledge,
+				});
+				if (result) return { kind: 'tool', result };
+			}
+			const hostVerified = await runHostVerified(cmd, input, prefix);
+			if (hostVerified) return hostVerified;
+			const unconfirmed = await confirm(
+				existing([{ command: name, input }]),
+				acknowledged,
+				howToAcknowledge
+			);
+			if (unconfirmed) return unconfirmed;
+			approvalRelay(callContext)?.route(name);
+			return run(name, input, traced(prefix));
 		};
 		const requiredTaskIn = (steps: readonly { command: string }[]) =>
 			taskDispatch
@@ -532,22 +551,14 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			const denied = contextDenial(cmd, commandName, contextState, can);
 			if (denied) return denied;
 
-			const hostVerified = await runHostVerified(cmd, input ?? {}, callPrefix);
-			if (hostVerified) return hostVerified;
-
-			const unconfirmed = await confirm(
-				[{ command: commandName, input: input ?? {} }],
+			return runSingle(
+				cmd,
+				commandName,
+				input ?? {},
+				callPrefix,
 				confirmArg === true ? 'all' : undefined,
 				'repeat the afd-call with confirm: true'
 			);
-			if (unconfirmed) return unconfirmed;
-
-			const dispatched = await runTask(cmd, input ?? {}, callPrefix);
-			if (dispatched) return dispatched;
-
-			// Execute through the execution engine (full middleware chain)
-			approvalRelay(callContext)?.route(commandName);
-			return run(commandName, input ?? {}, traced(callPrefix));
 		}
 
 		// Handle afd-discover (listed by the lazy strategy, routable in all)
@@ -766,21 +777,14 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				const denied = contextDenial(candidates[0], actualCommandName, contextState, can);
 				if (denied) return denied;
 
-				const hostVerified = await runHostVerified(candidates[0], commandParams, 'trace');
-				if (hostVerified) return hostVerified;
-
-				const unconfirmed = await confirm(
-					[{ command: actualCommandName, input: commandParams }],
+				return runSingle(
+					candidates[0],
+					actualCommandName,
+					commandParams,
+					'trace',
 					typedArgs?.confirm === true ? 'all' : undefined,
 					`repeat the ${toolName} call with confirm: true`
 				);
-				if (unconfirmed) return unconfirmed;
-
-				const dispatched = await runTask(candidates[0], commandParams, 'trace');
-				if (dispatched) return dispatched;
-
-				approvalRelay(callContext)?.route(actualCommandName);
-				return run(actualCommandName, commandParams, traced('trace'));
 			}
 
 			// In grouped mode, if tool is a known group but action is missing/invalid,
@@ -817,9 +821,6 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		// command validates its input, unless the command's own schema declares `confirm`.
 		// A host-verified command never advertises or accepts `confirm`, so its input is left intact.
 		let input: unknown = args ?? {};
-		const hostVerified = await runHostVerified(command, input, 'trace');
-		if (hostVerified) return hostVerified;
-
 		let acknowledged: Acknowledgement;
 		if (
 			gate &&
@@ -831,18 +832,14 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			acknowledged = input.confirm === true ? 'all' : undefined;
 			if (!declaresConfirmInput(command)) input = withoutConfirm(input);
 		}
-		const unconfirmed = await confirm(
-			existing([{ command: toolName, input }]),
+		return runSingle(
+			command,
+			toolName,
+			input,
+			'trace',
 			acknowledged,
 			'repeat the call with confirm: true'
 		);
-		if (unconfirmed) return unconfirmed;
-
-		const dispatched = await runTask(command, input, 'trace');
-		if (dispatched) return dispatched;
-
-		approvalRelay(callContext)?.route(toolName);
-		return run(toolName, input, traced('trace'));
 	}
 
 	const routeToolCall = async (toolName: string, args: unknown, callContext?: CommandContext) =>

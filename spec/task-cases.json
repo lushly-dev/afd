@@ -1,0 +1,329 @@
+{
+	"description": "Specification-authored shared cases for asking a person in an AFD task (spec/tasks.md, \"Asking a person in a task\", pending tasks profile 1.1; #2507). Every language implementing tasks (TypeScript, Python, Rust) loads this file and runs each case against its server and task store. Languages still implementing the feature stay listed in `gaps` until they pass all cases.",
+	"spec": "spec/tasks.md#asking-a-person-in-a-task",
+	"gaps": {
+		"python": "Pending #2507 phase 2 (Python server and client task input_required support)",
+		"rust": "Pending #2507 phase 3 (Rust server task input_required support)",
+		"cpp": "Not applicable: C++ does not serve MCP Tasks"
+	},
+	"cases": [
+		{
+			"id": "confirmation-accept",
+			"description": "A confirm-gated task command asks via input_required with a confirm-<random> key and completes once the owner accepts with confirm: true.",
+			"gate": "confirmation",
+			"expect": {
+				"createStatus": "working",
+				"questionKeyPrefix": "confirm-",
+				"questionMode": "form",
+				"questionField": "confirm",
+				"finalStatus": "completed",
+				"resultSuccess": true,
+				"handlerRuns": 1
+			}
+		},
+		{
+			"id": "approval-accept",
+			"description": "An approval-gated task command asks via input_required with an approval-<random> key once execution reaches the approval step, spends the hold nonce once, reports via: 'elicitation' to onApprovalAccepted, and completes.",
+			"gate": "approval",
+			"expect": {
+				"createStatus": "working",
+				"questionKeyPrefix": "approval-",
+				"questionMode": "form",
+				"questionField": "approve",
+				"approvalVia": "elicitation",
+				"finalStatus": "completed",
+				"resultSuccess": true,
+				"handlerRuns": 1
+			}
+		},
+		{
+			"id": "confirmation-decline",
+			"description": "Declining, cancelling, or answering confirm: false on a task confirmation completes the task with CONFIRMATION_DECLINED (not retryable) and never runs the handler.",
+			"gate": "confirmation",
+			"expect": {
+				"finalStatus": "completed",
+				"resultSuccess": false,
+				"errorCode": "CONFIRMATION_DECLINED",
+				"retryable": false,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "approval-decline",
+			"description": "Declining, cancelling, or answering approve: false on a task approval completes the task with APPROVAL_REQUIRED (details.reason: 'declined', not retryable) and never runs the handler.",
+			"gate": "approval",
+			"expect": {
+				"finalStatus": "completed",
+				"resultSuccess": false,
+				"errorCode": "APPROVAL_REQUIRED",
+				"errorReason": "declined",
+				"retryable": false,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "answer-from-another-principal",
+			"description": "A tasks/update from another principal gets JSON-RPC -32602 (Task not found), records nothing, and leaves the question outstanding for the task's owner.",
+			"gate": "confirmation",
+			"expect": {
+				"otherPrincipalRpcCode": -32602,
+				"questionRemainsOutstanding": true,
+				"finalStatus": "completed",
+				"resultSuccess": true,
+				"handlerRuns": 1
+			}
+		},
+		{
+			"id": "answer-without-command-scope",
+			"description": "A tasks/update from the owner with a token that lacks the command's scope (or input-specific scope) is refused with INSUFFICIENT_SCOPE and records nothing.",
+			"gate": "confirmation",
+			"expect": {
+				"refusalCode": "INSUFFICIENT_SCOPE",
+				"questionRemainsOutstanding": true,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "narrowed-token-poll-question",
+			"description": "A narrowed token that lost input-specific access polling tasks/get while a question is outstanding gets INSUFFICIENT_SCOPE and is never shown inputRequests.",
+			"gate": "approval",
+			"expect": {
+				"refusalCode": "INSUFFICIENT_SCOPE",
+				"inputRequestsLeaked": false
+			}
+		},
+		{
+			"id": "narrowed-token-poll-after-answer",
+			"description": "A narrowed token polling tasks/get just after an answer was recorded (while a stale input_required answer would still carry inputRequests before the runner takes it) gets INSUFFICIENT_SCOPE.",
+			"gate": "approval",
+			"expect": {
+				"refusalCode": "INSUFFICIENT_SCOPE",
+				"inputRequestsLeaked": false
+			}
+		},
+		{
+			"id": "resolver-defers",
+			"description": "A ScopeResolver returning defer on a gated task command's validated input counts as a failure at creation (and on poll/update), answering INSUFFICIENT_SCOPE inline and recording nothing.",
+			"gate": "confirmation",
+			"expect": {
+				"inlineErrorCode": "INSUFFICIENT_SCOPE",
+				"tasksRecorded": 0,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "schema-default-unreachable",
+			"description": "When a schema default selects a value the creating caller may not reach under the resolver, creation fails inline with INSUFFICIENT_SCOPE before any gate runs and nothing is recorded.",
+			"gate": "approval",
+			"expect": {
+				"inlineErrorCode": "INSUFFICIENT_SCOPE",
+				"tasksRecorded": 0,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "relay-answer-on-creating-call",
+			"description": "A host-verified relay answer carried on the creating call with URL mode runs resume before task creation: Approved creates the task with relay evidence and approvedContext; Declined fails inline with CONFIRMATION_DECLINED; Pending creates the task with that prompt as its first question; Invalid lets the runner begin again.",
+			"gate": "relay",
+			"expect": {
+				"approvedStatus": "completed",
+				"approvedHandlerRuns": 1,
+				"declinedInlineCode": "CONFIRMATION_DECLINED",
+				"pendingQuestionKeyPrefix": "relay-",
+				"pendingBeginCalls": 0,
+				"invalidBeginCalls": 1
+			}
+		},
+		{
+			"id": "relay-answer-on-retry-without-url-mode",
+			"description": "On a creating call without URL-mode elicitation, pendingList answers first when present (Approved creates the task; Pending/Declined answer inline); when pendingList does not answer and a relay state is carried, resume runs before creation (Approved creates the task; Declined answers CONFIRMATION_DECLINED inline; Pending answers CONFIRMATION_REQUIRED inline).",
+			"gate": "relay",
+			"expect": {
+				"pendingListApprovedStatus": "completed",
+				"pendingListPendingInlineCode": "CONFIRMATION_REQUIRED",
+				"pendingListPendingReason": "pending-list",
+				"resumeApprovedStatus": "completed",
+				"resumeDeclinedInlineCode": "CONFIRMATION_DECLINED",
+				"resumePendingInlineCode": "CONFIRMATION_REQUIRED"
+			}
+		},
+		{
+			"id": "schema-transform-changes-type",
+			"description": "When a command's input schema transforms a field's type (e.g. string to number), creation checks, store TaskCall.input, poll/update scope checks, approval summary, and handler all operate on the transformed validated value.",
+			"gate": "approval",
+			"expect": {
+				"finalStatus": "completed",
+				"resultSuccess": true,
+				"handlerSawTransformedType": "number",
+				"scopeCheckSawTransformedType": "number"
+			}
+		},
+		{
+			"id": "store-edits-copy-of-input",
+			"description": "A custom TaskStore that mutates call.input during create(record, call) cannot alter the input snapshot used for scope checks or the validated input passed to the handler.",
+			"gate": "confirmation",
+			"expect": {
+				"finalStatus": "completed",
+				"resultSuccess": true,
+				"handlerSawOriginalInput": true,
+				"scopeCheckSawOriginalInput": true
+			}
+		},
+		{
+			"id": "poll-without-elicitation-mode",
+			"description": "A tasks/get request that omits the outstanding question's elicitation mode (form for confirmation/approval, url for relay) fails with JSON-RPC -32021 naming that mode, leaving the question outstanding.",
+			"gate": "confirmation",
+			"expect": {
+				"missingFormRpcCode": -32021,
+				"missingUrlRpcCode": -32021,
+				"questionRemainsOutstanding": true
+			}
+		},
+		{
+			"id": "auth-middleware-before-approval-refuses",
+			"description": "An authorization middleware placed before the approval step refuses the caller before any approval form is shown; the task completes with that refusal and never enters input_required.",
+			"gate": "approval",
+			"expect": {
+				"everEnteredInputRequired": false,
+				"finalStatus": "completed",
+				"resultSuccess": false,
+				"errorCode": "UNAUTHORIZED",
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "middleware-changes-input-before-approval",
+			"description": "When middleware before the approval step alters the input so it differs from the task's snapshot, the approval step does not ask and the task completes with APPROVAL_UNAVAILABLE (details.reason: 'input-changed', not retryable).",
+			"gate": "approval",
+			"expect": {
+				"everEnteredInputRequired": false,
+				"finalStatus": "completed",
+				"resultSuccess": false,
+				"errorCode": "APPROVAL_UNAVAILABLE",
+				"errorReason": "input-changed",
+				"retryable": false,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "approver-client-token-flow",
+			"description": "An approver client calling an approval-gated task (including task: 'required') gets APPROVAL_REQUIRED with details.approvalToken in the stored task result (no form elicitation); a reader that lost approver designation gets the refusal without approvalToken in structuredContent or content[].text; a reader that lost input access gets INSUFFICIENT_SCOPE; retrying with _meta['dev.afd/approval'] succeeds.",
+			"gate": "approval",
+			"expect": {
+				"approverReceivesToken": true,
+				"nonApproverHasTokenInStructured": false,
+				"nonApproverHasTokenInText": false,
+				"narrowedReaderRefusalCode": "INSUFFICIENT_SCOPE",
+				"retryWithTokenStatus": "completed",
+				"retryWithTokenSuccess": true,
+				"handlerRuns": 1
+			}
+		},
+		{
+			"id": "approval-decline-on-creating-call",
+			"description": "An inline approval decline carried on the creating call is carried into the task run; when the approval step runs, the task completes with APPROVAL_REQUIRED (details.reason: 'declined', not retryable) without asking again.",
+			"gate": "approval",
+			"expect": {
+				"everEnteredInputRequired": false,
+				"finalStatus": "completed",
+				"resultSuccess": false,
+				"errorCode": "APPROVAL_REQUIRED",
+				"errorReason": "declined",
+				"retryable": false,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "response-wrong-kind",
+			"description": "A tasks/update carrying a non-elicitation response (sampling, roots) or malformed elicitation content (non-boolean form field, or form content on a URL question) is acknowledged with {}, changes nothing, and leaves the question outstanding.",
+			"gate": "confirmation",
+			"expect": {
+				"updateAcknowledged": true,
+				"questionRemainsOutstanding": true,
+				"finalStatus": "completed",
+				"resultSuccess": true,
+				"handlerRuns": 1
+			}
+		},
+		{
+			"id": "response-wrong-task-of-same-owner",
+			"description": "Two tasks of the same owner have distinct random question keys; answering task B with task A's key changes nothing and leaves both questions outstanding.",
+			"gate": "confirmation",
+			"expect": {
+				"keysDistinct": true,
+				"wrongTaskIgnored": true,
+				"bothCompleted": true
+			}
+		},
+		{
+			"id": "confirm-true-under-require-human",
+			"description": "Under confirmations: 'require-human', confirm: true or _meta['dev.afd/confirm']: true on the creating call does not satisfy confirmation: the task asks via input_required when form elicitation is declared, or fails inline with CONFIRMATION_REQUIRED when not.",
+			"gate": "confirmation",
+			"expect": {
+				"withElicitationEnteredInputRequired": true,
+				"withoutElicitationInlineCode": "CONFIRMATION_REQUIRED",
+				"withoutElicitationTasksRecorded": 0
+			}
+		},
+		{
+			"id": "unanswered-question",
+			"description": "An unanswered confirmation or approval question whose deadline passes completes the task with CONFIRMATION_REQUIRED or APPROVAL_REQUIRED (details.reason: 'unanswered', not retryable); if the starting token expires first, it completes with TASK_TOKEN_EXPIRED (retryable: true).",
+			"gate": "confirmation",
+			"expect": {
+				"confirmUnansweredCode": "CONFIRMATION_REQUIRED",
+				"confirmUnansweredReason": "unanswered",
+				"confirmUnansweredRetryable": false,
+				"approvalUnansweredCode": "APPROVAL_REQUIRED",
+				"approvalUnansweredReason": "unanswered",
+				"approvalUnansweredRetryable": false,
+				"tokenExpiredCode": "TASK_TOKEN_EXPIRED",
+				"tokenExpiredRetryable": true,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "relay-pending",
+			"description": "When HumanRelay.resume returns Pending with the same URL, the task returns to working with a waiting statusMessage and polls resume with the updated state without asking again; when resume returns Pending with a different URL, the task asks again under a new key.",
+			"gate": "relay",
+			"expect": {
+				"sameUrlQuestionCount": 1,
+				"sameUrlSawWorkingWait": true,
+				"sameUrlFinalStatus": "completed",
+				"differentUrlQuestionCount": 2,
+				"differentUrlKeysDistinct": true,
+				"differentUrlFinalStatus": "completed"
+			}
+		},
+		{
+			"id": "cancel-while-waiting",
+			"description": "tasks/cancel while a task is in input_required withdraws its question, cancels the task, ignores any subsequent tasks/update, and never runs the handler.",
+			"gate": "confirmation",
+			"expect": {
+				"finalStatus": "cancelled",
+				"lateUpdateIgnored": true,
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "cancel-after-answer",
+			"description": "tasks/cancel applied after input-answered and before handler-started refuses handler-started, cancels the task, and never runs the handler.",
+			"gate": "confirmation",
+			"expect": {
+				"finalStatus": "cancelled",
+				"handlerRuns": 0
+			}
+		},
+		{
+			"id": "cancel-and-handler-start-two-processes",
+			"description": "Across two server instances sharing one TaskStore: cancel-requested before handler-started cancels the task with 0 handler runs; handler-started before cancel-requested starts the handler and delivers cooperative cancellation.",
+			"gate": "confirmation",
+			"expect": {
+				"cancelFirstStatus": "cancelled",
+				"cancelFirstHandlerRuns": 0,
+				"startFirstHandlerRuns": 1,
+				"startFirstAborted": true,
+				"startFirstStatus": "cancelled"
+			}
+		}
+	]
+}
