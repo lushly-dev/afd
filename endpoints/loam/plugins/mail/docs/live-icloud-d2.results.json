@@ -1,0 +1,108 @@
+{
+	"endedAsStarted": true,
+	"firstPassSeconds": 175.597356828,
+	"messages": 19,
+	"run": "step D2's four change commands and their undos",
+	"steps": [
+		{
+			"changed": 19,
+			"command": "mail-mark",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.860388698,
+			"seconds": 2.802429208,
+			"step": "mark read and flagged",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.49228386,
+			"seconds": 2.949318968,
+			"step": "undo the mark",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-label",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 4.524741274,
+			"seconds": 2.836295744,
+			"step": "copy to the archive",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 2.791329465,
+			"seconds": 3.91344133,
+			"step": "undo the copy",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-label",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.18182086,
+			"seconds": 4.196282317,
+			"step": "move to the inbox",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-archive",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.19754391,
+			"seconds": 5.747707966,
+			"step": "archive",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.691119501,
+			"seconds": 4.189508394,
+			"step": "undo the archive",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.121864356,
+			"seconds": 4.541209609,
+			"step": "undo the move",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-trash",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 3.311148254,
+			"seconds": 3.9259292009999998,
+			"step": "trash",
+			"unchanged": 0
+		},
+		{
+			"changed": 19,
+			"command": "mail-operation-undo",
+			"ignored": 0,
+			"missing": 0,
+			"passSeconds": 4.233754596,
+			"seconds": 4.734559914,
+			"step": "undo the trash",
+			"unchanged": 0
+		}
+	]
+}

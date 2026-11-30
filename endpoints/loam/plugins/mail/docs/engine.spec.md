@@ -1750,7 +1750,10 @@ guessed at: the undo acts on the place it recorded, and finds the message `missi
 before. A message the provider never returned has no identity, so it is only ever looked for at
 the place recorded. The message a removed copy was made from, which an undo checks before it removes the copy,
 is not followed: a copy whose original moved away and back stays, reported `missing`. Found by
-the run on the scripted server that the owner's run repeats on iCloud.
+the run on the scripted server that the owner's run repeats on iCloud. The live iCloud run
+([the counts](live-icloud-d2.results.json), 19 messages) completed all ten change and undo steps
+(`mail-mark`, `mail-label` copy, `mail-label` move to inbox, `mail-archive`, `mail-trash`, and each
+undo) in 2.8 to 5.7 seconds a step, each matched by a sync pass, and ended as it started.
 
 **Found with it** (5.2): a change records the copy it made at an id at or past the mailbox's
 cursor, before a pass covers it, and a pass with QRESYNC took what vanished, and flags that
@@ -2524,7 +2527,7 @@ file.
 | C2 | In two pull requests. First: screening classes, the person's decisions (an address the person adds as theirs among them) and agents' suggestions, and screening that waits until no message waits to be derived again ([7.2](#72-the-screening-class), [7.3](#73-the-persons-decisions)), with `mail-message-list`. Second: stream stories, by list id or else sender, with their exceptions and `mail-story-*` ([section 8](#8-stories)) |
 | C3 | Bursts, tried on the period the owner names. Built ([7.4](#74-bursts)): first contacts and bursts (migration 10), each burst a story in place of its queue entries and stream stories, flagged in `mail-status` with the known senders that wrote during it. Tried on the owner's iCloud mail ([the counts](live-icloud-c3.results.json)): one burst, in February 2022, of 75 messages from 4 new senders through 16 lists, one service's first day rather than a flood of strangers; so a burst also needs 10 new senders, which the owner agreed to, and finds none there ([the counts](live-icloud-c3-senders.results.json)); the flood the owner remembers from 2024 and 2025 was deleted, and the owner reports none on Gmail. Tested on made-up floods. Then rule 3 (migration 11): a junk or trash mailbox's history starts no later than when the engine first listed it |
 | D1 | Selections, the policy, proposals and their approval, operations and undo, on the doubles. In three pull requests. First: selections and the policy (migration 12), `mail-selection-create`, `mail-policy-show` and `mail-policy-set`. Second: the change commands at the provider within the policy, on the scripted IMAP server: operations and their batches (migration 13), `mail-operation-list`, `-show`, `-resume`, `-cancel` and `-undo`. Third: a change over the policy as a proposal (M28), `mail-operation-approve` and `-dismiss` (migration 14). The scripted Gmail API's half waits for step B6. `mail-thread-snooze`, local like the drafts, moves to D3 |
-| D2 | The four remote commands on iCloud and Gmail. iCloud: the run the owner makes on a mailbox of 1 to 20 messages he names ([9.3](#93-undo)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail's half after B0 and B6 |
+| D2 | The four remote commands on iCloud and Gmail. iCloud: the run on a 19-message mailbox the owner named ([9.3](#93-undo), [the counts](live-icloud-d2.results.json)), and a large run on the account's largest mailbox ([the counts](live-icloud-d2-large.results.json)), with what it found fixed: presence read by search or `FETCH`, an original confirmed by `FETCH` before its copy goes ([9.3](#93-undo)), and mail that leaves unreported found by the mailbox's count ([5.2](#52-imap)). Gmail's half after B0 and B6 |
 | D3 | Drafts, send and unsubscribe at the terminal, and `mail-thread-snooze` |
 | E1 to E3 | Records; proposed stories; reply sets |
 
