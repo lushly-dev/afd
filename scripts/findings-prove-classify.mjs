@@ -1,0 +1,249 @@
+/**
+ * Pure failure-classification and command/output parsing helpers for `scripts/findings-prove.mjs`.
+ * Kept separate from worktree orchestration and subprocess execution so each module stays focused.
+ */
+import { checkPath } from './findings.mjs';
+
+const MAX_CASES = 50;
+const MAX_NAME = 200;
+
+export const bounded = (names) =>
+	[...new Set(names)].slice(0, MAX_CASES).map((name) => name.slice(0, MAX_NAME));
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** A path in git's `/` form. */
+export const gitPath = (path) => path.replaceAll('\\', '/');
+
+/** The test's own name in a reader's line: what follows `<binary>: ` for cargo. */
+const testName = (name) => {
+	const at = name.indexOf(': ');
+	return at === -1 ? name : name.slice(at + 2);
+};
+
+/** Whether a reader's name is a file that failed to load rather than a case that failed. */
+export function loadFailure(name, rel) {
+	if (/\(the file failed to run\)(?: \[[^\]]*\])?$/.test(name)) return true;
+	// pytest's ERROR row for a file it could not collect names the file alone, with no "::".
+	if (name === rel || name.endsWith(`/${rel}`)) return true;
+	// node:test names a file that would not load by its own path, at its start: "<path>:1:1:
+	// <path>". A case elsewhere titled with that path is a case.
+	const own = new RegExp(`(?:^|/)${escapeRegExp(rel)}:1:1: (?:.*/)?${escapeRegExp(rel)}$`);
+	return own.test(name);
+}
+
+/**
+ * Whether a reader's name belongs to a test file: the file's path relative to the check's folder
+ * (or the repository) at the start of the name or after a `/` or space, then `:`, ` ` or the end.
+ */
+export function belongsTo(name, rels) {
+	return rels.some((rel) => new RegExp(`(?:^|[/ ])${escapeRegExp(rel)}(?::|\\s|$)`).test(name));
+}
+
+/**
+ * A case's own title in a reader's name: after the file and node:test's location, the last part of
+ * a vitest path (`suite > case`) or a pytest node id (`Class::test`), without a project or
+ * parameters.
+ */
+export function caseTitle(name, rel) {
+	const at = name.indexOf(rel);
+	const rest = (at === -1 ? name : name.slice(at + rel.length))
+		.replace(/^:\d+:\d+: /, '')
+		.replace(/^::/, '')
+		.replace(/ \[[^\]]*\]$/, '')
+		.trim();
+	return rest
+		.split(/ > |::/)
+		.at(-1)
+		.trim();
+}
+
+/** Whether the reviewed file already held a case of this title: it was there before the fix. */
+export function wasThere(title, reviewed) {
+	if (!reviewed || !title) return false;
+	const plain = title.replace(/\[.*\]$/, '');
+	return [`'${title}'`, `"${title}"`, `\`${title}\``, `def ${plain}(`].some((form) =>
+		reviewed.includes(form)
+	);
+}
+
+/**
+ * A reader's name with its file in git's `/` form, as a finding names it. On Windows node:test
+ * names a case's file with `\` (`test at scripts\add.test.mjs:5:1`), and cargo its source
+ * (`Running unittests src\lib.rs`), so no case would be the finding's. What changes: node:test's
+ * `file:line:column: ` prefix, a title that is that file (a file that did not load:
+ * `✖ scripts\missing.test.mjs`), and cargo's `<binary> <source>.rs: `. A case's title keeps its `\`.
+ */
+export function slashed(name) {
+	// A file as a name starts with one: no space and no `:` but a drive's (a path may hold
+	// brackets). So a pytest parameter holding `:1:2: ` or `.js`, past the id's `::`, or a vitest
+	// title, is never read as a location.
+	const file = String.raw`((?:[A-Za-z]:)?[^\s:]+?`;
+	// node:test's location, as Botcore's reader takes it (`test at (\S+)`): a script's.
+	const node = new RegExp(String.raw`^${file}\.[cm]?[jt]sx?)(:\d+:\d+: )(.*)$`, 's').exec(name);
+	if (node) {
+		const path = gitPath(node[1]);
+		// A title is a file that did not load only where node:test wrote its location with `\`;
+		// a case's own title (even one that reads as a path) is kept.
+		const title = gitPath(node[3]);
+		const isFile =
+			node[1].includes('\\') &&
+			node[2] === ':1:1: ' &&
+			(title === path || path.endsWith(`/${title}`) || title.endsWith(`/${path}`));
+		return `${path}${node[2]}${isFile ? title : node[3]}`;
+	}
+	// pytest's node id, or a file that did not collect: pytest writes `\` on Windows when it runs
+	// below its root. Only the file changes; the id after `::` keeps its `\`.
+	const pytest = new RegExp(String.raw`^${file}\.py)((?:::.*)?)$`, 's').exec(name);
+	if (pytest) return `${gitPath(pytest[1])}${pytest[2]}`;
+	const cargo = new RegExp(String.raw`^([\w-]+ )${file}\.rs)(: .*)$`, 's').exec(name);
+	return cargo ? `${cargo[1]}${gitPath(cargo[2])}${cargo[3]}` : name;
+}
+
+/** Whether a reader's cargo name is one of a Rust job's cases, in one of its crate's binaries. */
+export function rustOwn(name, job) {
+	if (!job.cases.includes(testName(name))) return false;
+	const at = name.indexOf(': ');
+	if (at === -1 || !job.binaries?.length) return true;
+	const stem = name.slice(0, at).split(' ')[0].replaceAll('-', '_');
+	return job.binaries.includes(stem);
+}
+
+/**
+ * A job's result from its check's failed test step: `failed-as-expected` when the reader names a
+ * case of its own that the reviewed file did not hold, `failed-otherwise` when only its file failed
+ * to load, a setup error is named (`errors`) or the step named no test (a setup error, a missing
+ * name, a full disk), and `passed-without-the-change` when only other cases failed.
+ */
+export function classifyFailure(job, reader, { errors = new Set() } = {}) {
+	// A Rust module's added cases are known by name and crate, so only they count; elsewhere a file's.
+	const own = reader.tests
+		.map(slashed)
+		.filter((name) => (job.cases ? rustOwn(name, job) : belongsTo(name, job.rels)));
+	const setup = [...errors].map(slashed);
+	const loads = job.cases
+		? []
+		: own.filter(
+				(name) =>
+					job.rels.some((rel) => loadFailure(name, rel)) ||
+					setup.some((error) => name === error || name.endsWith(`/${error}`))
+			);
+	const failed = own.filter((name) => !loads.includes(name));
+	// A case the reviewed file held failing shows the check saw it before; it is not the added case.
+	// A covered reason's check is the one already there, so its cases count as they are.
+	const added =
+		job.cases || job.covered
+			? failed
+			: failed.filter((name) => {
+					const pair = job.pairs?.find((entry) => belongsTo(name, entry.rels));
+					if (!pair) return true;
+					const rel = pair.rels.find((candidate) => belongsTo(name, [candidate]));
+					return !wasThere(caseTitle(name, rel), job.reviewed?.get(pair.path));
+				});
+	if (added.length) return { result: 'failed-as-expected', cases: bounded(added) };
+	if (loads.length)
+		return {
+			result: 'failed-otherwise',
+			why: 'a test file did not load or set up on the reviewed state: a name it uses is missing there, or its setup failed',
+		};
+	if (failed.length) {
+		// A case the reviewed file held, in a file the check changed, may be that case made
+		// stricter: which of its assertions failed cannot be told from the fix's.
+		const changed = job.pairs?.some(
+			(pair) =>
+				job.files?.has(pair.path) &&
+				job.reviewed?.get(pair.path) !== job.files.get(pair.path).toString('utf8')
+		);
+		return changed
+			? {
+					result: 'could-not-replay',
+					why: 'only cases the reviewed file already held failed, and the file changed, so a strengthened case cannot be told from one that failed before: give the added check a case of its own',
+				}
+			: {
+					result: 'passed-without-the-change',
+					why: 'only cases the reviewed file already held failed',
+				};
+	}
+	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
+		return { result: 'failed-otherwise', why: 'the disk is full' };
+	if (reader.tests.length === 0)
+		return {
+			result: 'failed-otherwise',
+			why: 'the check failed and named no failing test: a setup error, or a name the cases use that the reviewed state lacks',
+		};
+	return {
+		result: 'passed-without-the-change',
+		why: job.cases
+			? 'its added cases passed; only other cases failed'
+			: "the check failed only in cases that are not this finding's",
+	};
+}
+
+/** Botcore's reader's cargo binary line, which names a binary by its crate and source. */
+const CARGO_RUNNING =
+	/^\s*Running (?:unittests )?(\S+) \((?:.*[/\\])?([^/\\()]+?)(?:-[0-9a-f]{6,})?(?:\.exe)?\)/;
+
+/**
+ * The cargo cases a step's log shows as run, passed or failed, each as Botcore's reader names one
+ * (`<binary> <source>: <case>`), so a same-named case of another crate is not taken for this one.
+ */
+export function cargoCasesRun(log) {
+	const seen = new Set();
+	let binary = null;
+	for (const line of log.split('\n')) {
+		const running = CARGO_RUNNING.exec(line);
+		if (running) binary = `${running[2]} ${gitPath(running[1])}`;
+		else if (/^\s*Doc-tests /.test(line)) binary = null;
+		const ran = /^test (\S+) \.\.\. (?:ok|FAILED)\b/.exec(line);
+		if (ran && binary) seen.add(`${binary}: ${ran[1]}`);
+	}
+	return seen;
+}
+
+/** The repository paths a command names: words with a folder and an extension. */
+export function commandPaths(command) {
+	return (command ?? '')
+		.split(/\s+/)
+		.map((word) => gitPath(word.replace(/^["']|["']$/g, '')).replace(/^(?:\.\/)+/, ''))
+		.filter((word) => /^[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z0-9]+$/.test(word) && !checkPath(word));
+}
+
+/**
+ * Whether a step's output names one of the files, as a whole path and not inside a longer one, read
+ * in git's `/` form: on Windows node:test names a file with `\`, and a case that timed out has no
+ * stack line to name it otherwise.
+ */
+export function namesFile(text, rels) {
+	const named = gitPath(text);
+	return rels.some((rel) =>
+		new RegExp(`(?:^|[\\s/(])${escapeRegExp(rel)}(?=[\\s:)]|$)`, 'm').test(named)
+	);
+}
+
+/** The names pytest's short summary gives an `ERROR` row: a setup or collection error, not a case. */
+export function pytestErrors(log) {
+	return new Set(
+		[...log.matchAll(/^ERROR (\S+?\.py(?:::.+?)?)(?: - .*)?$/gm)].map((match) => match[1])
+	);
+}
+
+/** A run that stopped because something it loads is not there, which proves nothing. */
+const MISSING =
+	/\bCannot find module\b|\bERR_MODULE_NOT_FOUND\b|\bENOENT\b|No such file or directory|command not found|\bModuleNotFoundError\b|is not recognized as an internal or external command|The system cannot find the (?:file|path) specified/;
+
+/** A command's result from its exit: it must fail, and not for want of starting. */
+export function commandResult(ran, reader, log) {
+	if (ran.code === null || ran.code === 126 || ran.code === 127 || ran.code === 9009)
+		return { result: 'failed-otherwise', why: 'the command could not be started or was not found' };
+	// Strip the leading `$ <label>\n` header runStep prepends so tokens in the command text itself
+	// (such as ENOENT or a missing-file phrase) are not mistaken for command output.
+	const output = log.replace(/^\$ [^\n]*\n/, '');
+	if (MISSING.test(output))
+		return {
+			result: 'failed-otherwise',
+			why: 'the command failed for want of a module or file the reviewed state lacks: add it with --with, or build it in the command',
+		};
+	if (reader.reasons.some((reason) => reason.startsWith('the disk is full')))
+		return { result: 'failed-otherwise', why: 'the disk is full' };
+	return { result: 'failed-as-expected' };
+}

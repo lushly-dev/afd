@@ -99,7 +99,9 @@ script's own failure.
    not passed with `--file`, which reads only inside the call's target: the logs live outside both
    trees.
 8. `botcore disk-remove-proof <worktree> --json` removes the worktree, its build output included,
-   whatever the result and when the run is stopped by a signal. A run killed outright leaves it for
+   whatever the result and when the run is stopped by a signal. Stopping a run first terminates the
+   running step's whole process tree (its process group on POSIX; `taskkill /T /F` on Windows) so no
+   descendant keeps holding the worktree open during removal. A run killed outright leaves it for
    the next `prove` or the hourly disk job.
 
 The checks' output stays in a folder under the system's temporary folder, printed at the end, and
@@ -154,7 +156,7 @@ before printing its summary, is `failed-otherwise`.
 | --- | --- |
 | `failed-as-expected` | A case of the finding's test files fails that the reviewed file did not hold (a Rust module's or C++ test file's added case; for a `covered` reason, any of its cases), or the command exits non-zero |
 | `passed-without-the-change` | The check passes on the reviewed state with the finding's cases shown running, or only cases that are not the finding's fail (or that the reviewed file held, when the check left the file as it was) |
-| `failed-otherwise` | The finding's test file does not load or set up (a name it imports is missing there; pytest's `ERROR` rows), the check fails naming no test (a build error inside the test step, a missing name), the disk is full, the dependencies or a setup step fail, the command is not found (126, 127) or fails for want of a module or file (`Cannot find module`, `ENOENT`), or no step shows the finding's cases running |
+| `failed-otherwise` | The finding's test file does not load or set up (a name it imports is missing there; pytest's `ERROR` rows), the check fails naming no test (a build error inside the test step, a missing name), the disk is full, the dependencies or a setup step fail, the command is not found (126, 127, 9009) or fails for want of a module or file (`Cannot find module`, `ENOENT`, or Windows `cmd.exe`'s missing-command/file messages), or no step shows the finding's cases running |
 | `could-not-replay` | The reviewed state's objects are gone, it does not build, no check runs the file, a Rust module's cases cannot be told from the fix, another finding in the run names the same test file, only cases the reviewed file held failed in a file the check changed, a write would follow a link in the reviewed state, a command names a file the reviewed state lacks (add it with `--with`), or `covered_by` names no test files of the reviewed tree |
 
 Outside Rust and C++, the cases are told apart by file and title: a failure in the finding's test file is its
