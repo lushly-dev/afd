@@ -12,9 +12,9 @@ and runs:
   on every setup, main, and follow-up tool reply.
 - Shared HTTP contract-advertisement vectors (``spec/vectors/contract-advertisement.json``:
   ``default-http`` and ``opt-in-http``, asserting both expected-present and ``expectAbsent``).
-- Shared hybrid tool-strategy vectors (``spec/vectors/tool-strategies.json``: all non-confirmation
-  server vectors ``contexts``, ``ttl``, and ``cap`` with lists, ``ttlMs`` and calls, plus all 10
-  ``constructionFailures``; the ``no-contexts`` confirmation vector arrives with Item 3).
+- Shared hybrid tool-strategy vectors (``spec/vectors/tool-strategies.json``: all 4 server
+  vectors ``contexts``, ``no-contexts``, ``ttl``, and ``cap`` with lists, ``ttlMs``, calls and
+  confirmations, plus all 10 ``constructionFailures``).
 - Botcore policy conformance (``dev.botcore/policy`` T2 key rule, ``EFFECT_DENIED`` under
   the ``inspection`` profile, and ``readOnlyHint``/``destructiveHint``/``_meta.mutation``
   from ``EFFECT_METADATA``).
@@ -602,7 +602,7 @@ def test_contract_advertisement_vectors(tmp_path: Path, vector: dict[str, Any]) 
         _assert_contract(discover["_meta"][CONTRACT_VECTORS["metaKey"]], "modern")
 
 
-def _build_strategy_host(tmp_path: Path) -> CommandHost:
+def _build_strategy_host(tmp_path: Path, *, with_confirmations: bool = False) -> CommandHost:
     host = CommandHost("notes", ExecutionContext(tmp_path, profile="trusted-local"))
     for spec_cmd in STRATEGY_VECTORS["commands"]:
         expose_cfg = spec_cmd.get("expose", {"mcp": True})
@@ -613,6 +613,7 @@ def _build_strategy_host(tmp_path: Path) -> CommandHost:
             if spec_cmd.get("mutation")
             else ("inspect",)
         )
+        confirm_prompt = spec_cmd.get("confirmPrompt") if with_confirmations else None
 
         async def _handler(_cmd_name: str = spec_cmd["name"]) -> Any:
             return success({"ran": _cmd_name})
@@ -625,6 +626,8 @@ def _build_strategy_host(tmp_path: Path) -> CommandHost:
                 effects,
                 contexts=tuple(spec_cmd.get("contexts", ())),
                 expose=ExposeOptions(mcp=bool(expose_cfg.get("mcp", True))),
+                confirm=bool(confirm_prompt),
+                confirm_prompt=confirm_prompt,
             ),
         )
     return host
@@ -639,22 +642,25 @@ def _strategy_contexts() -> list[ContextConfig]:
 
 @pytest.mark.parametrize(
     "vector",
-    [s for s in STRATEGY_VECTORS["servers"] if s["id"] != "no-contexts"],
+    STRATEGY_VECTORS["servers"],
     ids=lambda s: s["id"],
 )
 def test_hybrid_tool_strategy_vectors(tmp_path: Path, vector: dict[str, Any]) -> None:
-    host = _build_strategy_host(tmp_path)
     cfg = vector["config"]
+    host = _build_strategy_host(tmp_path, with_confirmations=bool(cfg.get("confirmations")))
     options: dict[str, Any] = {
         "tool_strategy": cfg["toolStrategy"],
         "first_class_tools": cfg["firstClassTools"],
         "bootstrap": cfg["bootstrap"],
         "skills": None,
+        "instances": "single",
     }
     if cfg.get("contexts"):
         options["contexts"] = _strategy_contexts()
     if "toolsListTtlMs" in cfg:
         options["tools_list_ttl_ms"] = cfg["toolsListTtlMs"]
+    if "confirmations" in cfg:
+        options["confirmations"] = cfg["confirmations"]
 
     server = create_host_mcp_server(host, **options)
     app = server.streamable_http_app(stateless_http=True)

@@ -10,6 +10,9 @@ from __future__ import annotations
 import difflib
 from typing import Any
 
+from botcore.context import current_call
+from botcore.host import is_human_confirmed
+
 from botcore_factory import dials, experience, foreman, wake
 from botcore_factory.cells import (
     cell_plans,
@@ -251,16 +254,36 @@ def dial_get(factory: Factory, key: str | None) -> dict[str, Any]:
     return dial.describe(dials.value(overrides, key))
 
 
+def _owner_authorized_for_dial(session: str | None) -> bool:
+    """Whether this call is authorized to change an owner-only dial.
+
+    Permitted only when human-confirmed through AFD's MCP elicitation gate, or when the
+    owner calls locally (no foreman ``session``, not over MCP, and not an agent/service actor).
+    """
+    if is_human_confirmed():
+        return True
+    if session is not None:
+        return False
+    active = current_call()
+    if active is None:
+        return True
+    extra = getattr(active, "extra", None)
+    if isinstance(extra, dict) and extra.get("interface") == "mcp":
+        return False
+    actor = getattr(active, "actor", None)
+    return actor is None or getattr(actor, "kind", None) == "human"
+
+
 def dial_set(factory: Factory, key: str, value: Any, session: str | None = None) -> dict[str, Any]:
-    foreman.hold(factory, session, "dial-set", owner_may=True)
     dial = find_dial(key)
-    if dial.owner_only:
+    if dial.owner_only and not _owner_authorized_for_dial(session):
         raise Refusal(
             "CONFIRMATION_REQUIRED",
             f"{key} is the owner's dial: setting it needs a person's confirmation",
-            "Ask the owner to set it; botcore's host does not carry confirmations yet",
+            "Confirm through an MCP client with elicitation, or have the owner set it directly",
             recovery=EXTERNAL,
         )
+    foreman.hold(factory, session, "dial-set", owner_may=True)
     maximum, note = None, ""
     if key == "lane.slots":
         maximum, host = slots_ceiling(factory)

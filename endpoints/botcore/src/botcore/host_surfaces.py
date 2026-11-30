@@ -11,13 +11,18 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import click
-from afd import Actor, CommandResult, error, success
+from afd import Actor, CommandResult, Recovery, error, success
 from afd.core.commands import CommandContext
 from afd.core.result import failure
 
 from botcore.host import (
     CommandHost,
     create_host_policy_middleware,
+)
+from botcore.host_confirmations import (
+    check_confirmation_policies,
+    install_host_confirmation_gate,
+    policy_needs_confirmation,
 )
 
 if TYPE_CHECKING:
@@ -220,7 +225,20 @@ async def _run_raw_python(
         async def invoke(*args: Any, **kwargs: Any) -> Any:
             signature = inspect.signature(host.handler(command_name))
             bound = signature.bind(*args, **kwargs)
-            return await host.execute(command_name, dict(bound.arguments), context)
+            arguments = dict(bound.arguments)
+            policy = host.policy(command_name)
+            needs_confirm, resolved_args = policy_needs_confirmation(host, command_name, arguments)
+            if needs_confirm:
+                return error(
+                    "CONFIRMATION_REQUIRED",
+                    f"'{command_name}' needs confirmation: "
+                    f"{policy.triggered_prompt(command_name, resolved_args)}",
+                    suggestion=(
+                        "Call this command through an MCP tool so confirmation can be enforced."
+                    ),
+                    recovery=Recovery(kind="external"),
+                )
+            return await host.execute(command_name, arguments, context)
 
         return invoke
 
@@ -365,6 +383,24 @@ def _wrap_discover_sync(sdk_server: Any, sync_host_commands: Callable[[], None])
     lowlevel.add_request_handler("server/discover", discover_entry.params_type, discover_with_sync)
 
 
+def _augment_listed_tools(
+    raw_tools: list[Any],
+    *,
+    host: CommandHost,
+    reserved: set[str],
+    mcp_tool_cls: Any,
+) -> list[Any]:
+    tools: list[Any] = []
+    for tool in raw_tools:
+        if tool.name not in reserved and host.resolve(tool.name) == tool.name:
+            dumped = tool.model_dump(by_alias=True, exclude_none=True)
+            dumped["annotations"] = command_annotations(host, tool.name)
+            tools.append(mcp_tool_cls.model_validate(dumped))
+        else:
+            tools.append(tool)
+    return tools
+
+
 def _attach_host_bridge(
     sdk_server: Any,
     afd_server: AfdMCPServer,
@@ -393,6 +429,7 @@ def _attach_host_bridge(
         for name in host.list_command_names():
             if name in registered_names or name in reserved:
                 continue
+            check_confirmation_policies(host, (name,), afd_server.config.confirmations)
             _register_host_command(afd_server, host, name)
             registered_names.add(name)
             added = True
@@ -424,15 +461,12 @@ def _attach_host_bridge(
 
     async def list_tools() -> list[Any]:
         sync_host_commands()
-        raw_tools = list(await base_list_tools())
-        tools: list[Any] = []
-        for tool in raw_tools:
-            if tool.name not in reserved and host.resolve(tool.name) == tool.name:
-                dumped = tool.model_dump(by_alias=True, exclude_none=True)
-                dumped["annotations"] = command_annotations(host, tool.name)
-                tools.append(MCPTool.model_validate(dumped))
-            else:
-                tools.append(tool)
+        tools = _augment_listed_tools(
+            list(await base_list_tools()),
+            host=host,
+            reserved=reserved,
+            mcp_tool_cls=MCPTool,
+        )
         view = afd_server._current_scope_view()
         for alias in alias_tools:
             if view is not None and not _alias_visible(afd_server, view, alias.name):
@@ -481,6 +515,8 @@ def create_host_mcp_server(
     raw_python: bool = False,
     command_tools: bool = False,
     tool_strategy: ToolStrategy | None = None,
+    confirmations: str = "off",
+    confirmation_key: bytes | str | None = None,
     version: str = "0.1.0",
     description: str | None = None,
     **afd_options: Any,
@@ -502,6 +538,11 @@ def create_host_mcp_server(
       ``destructiveHint`` annotations derived from its declared effects.
     - ``tool_strategy`` may select any AFD strategy (``"lazy"``, ``"individual"``,
       ``"grouped"``, ``"hybrid"`` with ``first_class_tools``).
+    - ``confirmations`` (``"off"``, ``"enforce"`` or ``"require-human"``) and
+      ``confirmation_key`` configure AFD's MCP confirmation gate for commands declaring
+      ``CommandPolicy.confirm`` (and ``require_human=True``). Hosts with MCP-exposed
+      confirmation-gated commands are refused when ``confirmations="off"``, and hosts with
+      ``require_human=True`` commands require ``confirmations="require-human"``.
     - ``raw_python=True`` requires ``host.context.profile == "trusted-local"`` and adds
       ``{name}-run`` (unconfined Python whose supplied command functions still dispatch
       through ``host.execute``).
@@ -520,6 +561,7 @@ def create_host_mcp_server(
     if raw_python and host.context.profile != "trusted-local":
         raise ValueError("Raw Python requires the trusted-local profile")
 
+    check_confirmation_policies(host, host.list_command_names(), confirmations)
     strategy = _resolve_tool_strategy(command_tools, tool_strategy)
     if raw_python:
         _build_raw_names(host)
@@ -534,6 +576,8 @@ def create_host_mcp_server(
         options["skills"] = host_skill_catalog(host)
     extra_middleware = list(options.pop("middleware", None) or [])
     actor = options.pop("actor", None) or host.actor or Actor(kind="agent")
+    if confirmation_key is not None:
+        options["confirmation_key"] = confirmation_key
 
     afd_server = create_afd_server(
         host.name,
@@ -541,6 +585,7 @@ def create_host_mcp_server(
         description=description,
         middleware=[create_host_policy_middleware(host), *extra_middleware],
         tool_strategy=strategy,
+        confirmations=confirmations,
         actor=actor,
         **options,
     )
@@ -559,6 +604,7 @@ def create_host_mcp_server(
             raise ValueError(f"Command name '{definition.name}' is reserved")
         _register_definition(afd_server, definition)
 
+    install_host_confirmation_gate(afd_server, host)
     sdk_server = afd_server._create_mcp_server()
     return _attach_host_bridge(
         sdk_server,
