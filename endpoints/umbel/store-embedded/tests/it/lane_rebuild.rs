@@ -312,6 +312,7 @@ fn a_wording_edited_while_undeclared_loses_its_standing_under_any_declaration() 
                     flags: Vec::new(),
                     model: None,
                     quota: None,
+                    ..LaneWrite::default()
                 },
                 &everyone(),
             )

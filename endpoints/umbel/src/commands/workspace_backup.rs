@@ -110,7 +110,7 @@ fn kind_of(relative: &Path) -> Option<&'static str> {
         ["journal", name] if crate::journal::parse_segment_name(name).is_some() => Some("journal"),
         ["projection.pending"] | ["spaces", _, "pending", _] => Some("pending"),
         ["spaces", _, "events.jsonl"] => Some("events"),
-        ["spaces", _, "events.idx"] => None,
+        ["spaces", _, "events.idx" | "events.vis.sqlite3"] => None,
         ["spaces", _, "cursors", ..] => Some("cursors"),
         ["spaces", _, "store" | "index", ..] => None,
         ["shared", ..] => Some("shared"),
@@ -337,7 +337,7 @@ fn write_backup(
         "spaces": spaces,
         "files": listed,
         "keys": keys,
-        "derived": ["events.idx", "memory index", "write-ahead logs"],
+        "derived": ["events.idx", "events.vis.sqlite3", "memory index", "write-ahead logs"],
     });
     let manifest_path = target.join("manifest.json");
     fs::write(
@@ -624,6 +624,20 @@ fn restore(
             format!("{} already exists", present.path.display()),
             "A workspace restore writes only into a workspace that holds none of what it restores: restore into a new workspace, or move state/ aside (keep state/keys/ and each memory.keys).",
         ));
+    }
+    // Remove any stale derived event indexes left beside restored spaces before placing the
+    // restored files, under the held space projection locks (#3298).
+    for (id, _) in &ids {
+        let dir = layout.space_state_dir(id);
+        for name in [
+            "events.idx",
+            "events.vis.sqlite3",
+            "events.vis.sqlite3-journal",
+            "events.vis.sqlite3-wal",
+            "events.vis.sqlite3-shm",
+        ] {
+            let _ = fs::remove_file(dir.join(name));
+        }
     }
     let bytes = place(&planned, &backup, &state, &state.join(".restore-staging"))?;
     // Merged before the checks, which read the journal, so they see the restored entries.
@@ -916,6 +930,7 @@ mod tests {
             ("lock", None),
             ("keys/http.token", None),
             ("spaces/main/events.idx", None),
+            ("spaces/main/events.vis.sqlite3", None),
             ("spaces/main/store/store.sqlite3", None),
             ("spaces/main/store/memory.keys", None),
             ("spaces/main/index/v2/meta.json", None),

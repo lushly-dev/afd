@@ -283,10 +283,18 @@ impl CallServices {
 
     pub(super) fn svc_doc_get(&self, space: &str, id: &str) -> Result<Option<Document>> {
         let (stores, filter) = self.reading("documents", space)?;
-        stores
+        let mut found = stores
             .documents
             .get_document(id, &filter)
-            .map_err(host_error)
+            .map_err(host_error)?;
+        if self.seals_positions()
+            && let Some(doc) = &mut found
+            && !Self::wrote_principal(&filter, doc.write.envelope.principal.as_deref())
+        {
+            doc.write.envelope.trace_id = None;
+            doc.write.envelope.session = None;
+        }
+        Ok(found)
     }
 
     /// The space's collections whose default access set the caller's reader filter admits, as
@@ -346,10 +354,55 @@ impl CallServices {
         trace: Option<&str>,
     ) -> Result<Vec<Change>> {
         let (stores, filter) = self.reading("documents", space)?;
-        stores
+        if !self.seals_positions() {
+            return stores
+                .documents
+                .changes(after, limit, &filter, trace)
+                .map_err(host_error);
+        }
+        // #3406: a sealed caller sees a change's trace id, and matches a `trace` filter, only for
+        // writes by its own effective principal (including configured equivalents).
+        if trace.is_some() {
+            if limit == 0 {
+                return stores
+                    .documents
+                    .changes(after, 0, &filter, trace)
+                    .map_err(host_error);
+            }
+            let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut matched = Vec::new();
+            let mut cursor = after;
+            while matched.len() < cap {
+                let page = stores
+                    .documents
+                    .changes(cursor, limit, &filter, trace)
+                    .map_err(host_error)?;
+                let full = page.len() == cap;
+                for change in page {
+                    cursor = change.rev;
+                    if Self::wrote_principal(&filter, change.principal.as_deref()) {
+                        matched.push(change);
+                        if matched.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+                if !full {
+                    break;
+                }
+            }
+            return Ok(matched);
+        }
+        let mut changes = stores
             .documents
-            .changes(after, limit, &filter, trace)
-            .map_err(host_error)
+            .changes(after, limit, &filter, None)
+            .map_err(host_error)?;
+        for change in &mut changes {
+            if !Self::wrote_principal(&filter, change.principal.as_deref()) {
+                change.trace_id = None;
+            }
+        }
+        Ok(changes)
     }
 
     /// How this call's caller sees positions (phase 5 section 9.3): the call's own caller, never
@@ -559,10 +612,18 @@ impl CallServices {
         id: &str,
     ) -> Result<Option<Record>> {
         let (stores, filter) = self.reading_records(space, kind)?;
-        stores
+        let mut found = stores
             .documents
             .get_record(&self.shared.instance, kind, id, &filter)
-            .map_err(host_error)
+            .map_err(host_error)?;
+        if self.seals_positions()
+            && let Some(record) = &mut found
+            && !Self::wrote_principal(&filter, record.envelope.principal.as_deref())
+        {
+            record.envelope.trace_id = None;
+            record.envelope.session = None;
+        }
+        Ok(found)
     }
 
     pub(super) fn svc_record_list(
@@ -573,10 +634,19 @@ impl CallServices {
         limit: u32,
     ) -> Result<Page<Record>> {
         let (stores, filter) = self.reading_records(space, kind)?;
-        stores
+        let mut page = stores
             .documents
             .list_records(&self.shared.instance, kind, after, limit, &filter)
-            .map_err(host_error)
+            .map_err(host_error)?;
+        if self.seals_positions() {
+            for record in &mut page.items {
+                if !Self::wrote_principal(&filter, record.envelope.principal.as_deref()) {
+                    record.envelope.trace_id = None;
+                    record.envelope.session = None;
+                }
+            }
+        }
+        Ok(page)
     }
 
     pub(super) fn svc_record_put(
@@ -596,7 +666,17 @@ impl CallServices {
         // specification, section 4.2); an undeclared kind behaves as it always has.
         #[cfg(feature = "store-embedded")]
         if let Some(decl) = self.declared_kind(kind) {
-            return self.put_declared(space, &stores, decl, id, body, envelope, expect, None);
+            return self.put_declared(
+                space,
+                &stores,
+                decl,
+                id,
+                body,
+                envelope,
+                expect,
+                None,
+                Vec::new(),
+            );
         }
         let envelope = self.seal(space, envelope)?;
         let meta = stores

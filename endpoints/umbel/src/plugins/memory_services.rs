@@ -385,6 +385,16 @@ impl CallServices {
         Ok(Some(current))
     }
 
+    fn redact_memory_trace(filter: &ReaderFilter, record: &mut MemoryRecord) {
+        // #3406: check the explicit version writer recorded in `change_actor` (fail-closed when
+        // unknown), so confirming a previously invalidated record attributes the trace to the
+        // confirming owner rather than the prior invalidating editor.
+        if !Self::wrote_principal(filter, record.trace_principal.as_deref()) {
+            record.provenance.trace_id = None;
+            record.provenance.session = None;
+        }
+    }
+
     pub(super) fn svc_memory_get(
         &self,
         space: &str,
@@ -393,12 +403,24 @@ impl CallServices {
         flags: ReadFlags,
     ) -> Result<Option<MemoryRecord>> {
         let (store, filter) = self.memory_reading(space)?;
-        store.get(id, as_of, flags, &filter).map_err(host_error)
+        let mut found = store.get(id, as_of, flags, &filter).map_err(host_error)?;
+        if self.seals_positions()
+            && let Some(record) = &mut found
+        {
+            Self::redact_memory_trace(&filter, record);
+        }
+        Ok(found)
     }
 
     pub(super) fn svc_memory_history(&self, space: &str, id: &str) -> Result<Vec<MemoryRecord>> {
         let (store, filter) = self.memory_reading(space)?;
-        store.history(id, &filter).map_err(host_error)
+        let mut versions = store.history(id, &filter).map_err(host_error)?;
+        if self.seals_positions() {
+            for record in &mut versions {
+                Self::redact_memory_trace(&filter, record);
+            }
+        }
+        Ok(versions)
     }
 
     pub(super) fn svc_memory_list(&self, space: &str, query: &MemoryList) -> Result<MemoryPage> {
@@ -408,7 +430,13 @@ impl CallServices {
 
     pub(super) fn svc_memory_recall(&self, space: &str, query: &RecallQuery) -> Result<RecallPage> {
         let (store, filter) = self.memory_reading(space)?;
-        store.recall(query, &filter).map_err(host_error)
+        let mut page = store.recall(query, &filter).map_err(host_error)?;
+        if self.seals_positions() {
+            for hit in &mut page.hits {
+                Self::redact_memory_trace(&filter, &mut hit.record);
+            }
+        }
+        Ok(page)
     }
 
     pub(super) fn svc_memory_left_out(&self, space: &str, query: &LeftOutQuery) -> Result<LeftOut> {
@@ -433,9 +461,49 @@ impl CallServices {
         trace: Option<&str>,
     ) -> Result<Vec<MemoryChange>> {
         let (store, filter) = self.memory_reading(space)?;
-        store
-            .changes(after, limit, &filter, trace)
-            .map_err(host_error)
+        if !self.seals_positions() {
+            return store
+                .changes(after, limit, &filter, trace)
+                .map_err(host_error);
+        }
+        // #3406: a sealed caller sees a memory change's trace id, and matches a `trace` filter,
+        // only for writes by its own effective principal (including configured equivalents).
+        if trace.is_some() {
+            if limit == 0 {
+                return store.changes(after, 0, &filter, trace).map_err(host_error);
+            }
+            let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut matched = Vec::new();
+            let mut cursor = after;
+            while matched.len() < cap {
+                let page = store
+                    .changes(cursor, limit, &filter, trace)
+                    .map_err(host_error)?;
+                let full = page.len() == cap;
+                for change in page {
+                    cursor = change.rev;
+                    if Self::wrote_principal(&filter, change.principal.as_deref()) {
+                        matched.push(change);
+                        if matched.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+                if !full {
+                    break;
+                }
+            }
+            return Ok(matched);
+        }
+        let mut changes = store
+            .changes(after, limit, &filter, None)
+            .map_err(host_error)?;
+        for change in &mut changes {
+            if !Self::wrote_principal(&filter, change.principal.as_deref()) {
+                change.trace_id = None;
+            }
+        }
+        Ok(changes)
     }
 
     pub(super) fn svc_memory_counts(

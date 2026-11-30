@@ -114,6 +114,7 @@ fn put_as(
             flags: Vec::new(),
             model: None,
             quota,
+            ..LaneWrite::default()
         },
         &as_principal(principal),
     )

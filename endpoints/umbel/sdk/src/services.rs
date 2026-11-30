@@ -33,6 +33,7 @@ use umbel_store::{
 
 use crate::cx::{HostError, Level, WalCheckpoint, not_granted};
 use crate::memory::{LeftOutQuery, MemoryWriteRequest};
+use crate::records::RecordPutOptions;
 use crate::store::{CollectionInfo, CollectionMeta, ContentEntry, Reader};
 
 /// Grant `config`: the instance's configuration.
@@ -440,6 +441,28 @@ pub trait RecordWriteServices {
         _envelope: Envelope,
         _expect: Expect,
         _evidence: Evidence,
+    ) -> Result<RecordMeta, HostError> {
+        not_granted("records_write")
+    }
+
+    /// Grant `records_write`: write a record of a declared kind with optional evidence and
+    /// record-to-record access inheritance (D169, #3417). Compiled plugins only: a component and
+    /// a mounted server answer `NotGranted`.
+    ///
+    /// # Errors
+    /// As [`RecordWriteServices::record_put_cited`], plus [`HostError::Invalid`] with a message
+    /// starting `RECORD_ACCESS_TARGET_INVALID` when a named target is malformed, undeclared,
+    /// absent, or not readable by the writer.
+    #[allow(clippy::too_many_arguments)]
+    fn record_put_with(
+        &self,
+        _space: &str,
+        _kind: &str,
+        _id: &str,
+        _body: Value,
+        _envelope: Envelope,
+        _expect: Expect,
+        _options: RecordPutOptions,
     ) -> Result<RecordMeta, HostError> {
         not_granted("records_write")
     }

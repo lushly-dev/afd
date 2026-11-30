@@ -13,7 +13,13 @@ use umbel_sdk::umbel_store::lane::{
     Decision, FindPage, LaneRecord, MatchPage, RecordFind, RecordMatch, Standing, StandingLabel,
 };
 use umbel_sdk::umbel_store::{ContentHash, Envelope, Expect, Record, RecordMeta};
-use umbel_sdk::{CallContext, Cx, HostError, HostServices, Level, PersonDecision, Plugin};
+use umbel_sdk::{
+    CallContext, ClockServices, ConfigServices, ContentServices, ContentWriteServices, Cx,
+    DeriveServices, DocumentServices, DocumentWriteServices, EventServices, GraphServices,
+    GraphWriteServices, HostError, IndexServices, IndexWriteServices, Level, LogServices,
+    MaintenanceServices, MemoryServices, MemoryWriteServices, PackServices, PersonDecision, Plugin,
+    RandomServices, ReaderServices, RecordPutOptions, RecordServices, RecordWriteServices,
+};
 
 /// What the stub holds and answers.
 #[derive(Default)]
@@ -73,15 +79,19 @@ fn lane(kind: &str, id: &str, body: &Value, affirmed: bool) -> LaneRecord {
     }
 }
 
-impl HostServices for Stub {
+impl ConfigServices for Stub {
     fn config(&self) -> Result<Value, HostError> {
         Ok(Value::Null)
     }
+}
 
+impl LogServices for Stub {
     fn log(&self, _level: Level, message: &str) {
         self.state.lock().unwrap().logs.push(message.to_owned());
     }
+}
 
+impl PackServices for Stub {
     fn pack_list(&self, _pack: &str) -> Result<Vec<String>, HostError> {
         Ok(Vec::new())
     }
@@ -93,7 +103,9 @@ impl HostServices for Stub {
             .join(path);
         std::fs::read(file).map_err(|error| HostError::NotFound(error.to_string()))
     }
+}
 
+impl EventServices for Stub {
     fn events(
         &self,
         _space: Option<&str>,
@@ -102,17 +114,23 @@ impl HostServices for Stub {
     ) -> Result<Value, HostError> {
         Ok(Value::Null)
     }
+}
 
+impl ClockServices for Stub {
     fn now_ms(&self) -> Result<i64, HostError> {
         Ok(super::NOW)
     }
+}
 
+impl RandomServices for Stub {
     fn random(&self) -> Result<f64, HostError> {
         let mut state = self.state.lock().unwrap();
         state.draws += 1;
         Ok((state.draws as f64 * 0.618_033_988_75) % 1.0)
     }
+}
 
+impl RecordWriteServices for Stub {
     fn record_put(
         &self,
         _space: &str,
@@ -149,6 +167,69 @@ impl HostServices for Stub {
         })
     }
 
+    fn record_put_with(
+        &self,
+        space: &str,
+        kind: &str,
+        id: &str,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+        options: RecordPutOptions,
+    ) -> Result<RecordMeta, HostError> {
+        {
+            let state = self.state.lock().unwrap();
+            for target in &options.inherit_access_from {
+                if !state
+                    .records
+                    .contains_key(&(target.kind.clone(), target.id.clone()))
+                {
+                    return Err(HostError::Invalid(
+                        "RECORD_ACCESS_TARGET_INVALID: target record does not exist".to_owned(),
+                    ));
+                }
+            }
+        }
+        self.record_put(space, kind, id, body, envelope, expect)
+    }
+
+    fn record_decide(
+        &self,
+        _space: &str,
+        kind: &str,
+        id: &str,
+        decision: Decision,
+    ) -> Result<StandingLabel, HostError> {
+        let mut state = self.state.lock().unwrap();
+        if !state
+            .records
+            .contains_key(&(kind.to_owned(), id.to_owned()))
+        {
+            return Err(HostError::NotFound(id.to_owned()));
+        }
+        state.decides.push((id.to_owned(), decision));
+        if let Some(hook) = state.on_decide {
+            hook(&mut state);
+        }
+        let standing = match decision {
+            Decision::Affirm => {
+                state.affirmed.insert(id.to_owned());
+                Standing::Affirmed
+            }
+            Decision::Withdraw => {
+                state.affirmed.remove(id);
+                Standing::Unverified
+            }
+        };
+        Ok(StandingLabel {
+            standing,
+            affirmed: None,
+            source: None,
+        })
+    }
+}
+
+impl RecordServices for Stub {
     fn record_read(
         &self,
         _space: &str,
@@ -210,41 +291,6 @@ impl HostServices for Stub {
         })
     }
 
-    fn record_decide(
-        &self,
-        _space: &str,
-        kind: &str,
-        id: &str,
-        decision: Decision,
-    ) -> Result<StandingLabel, HostError> {
-        let mut state = self.state.lock().unwrap();
-        if !state
-            .records
-            .contains_key(&(kind.to_owned(), id.to_owned()))
-        {
-            return Err(HostError::NotFound(id.to_owned()));
-        }
-        state.decides.push((id.to_owned(), decision));
-        if let Some(hook) = state.on_decide {
-            hook(&mut state);
-        }
-        let standing = match decision {
-            Decision::Affirm => {
-                state.affirmed.insert(id.to_owned());
-                Standing::Affirmed
-            }
-            Decision::Withdraw => {
-                state.affirmed.remove(id);
-                Standing::Unverified
-            }
-        };
-        Ok(StandingLabel {
-            standing,
-            affirmed: None,
-            source: None,
-        })
-    }
-
     fn record_match(&self, _space: &str, _query: &RecordMatch) -> Result<MatchPage, HostError> {
         let state = self.state.lock().unwrap();
         Err(state
@@ -253,6 +299,20 @@ impl HostServices for Stub {
             .unwrap_or_else(|| HostError::Io("no match in the stub".to_owned())))
     }
 }
+
+impl ContentServices for Stub {}
+impl ContentWriteServices for Stub {}
+impl DeriveServices for Stub {}
+impl DocumentServices for Stub {}
+impl DocumentWriteServices for Stub {}
+impl GraphServices for Stub {}
+impl GraphWriteServices for Stub {}
+impl IndexServices for Stub {}
+impl IndexWriteServices for Stub {}
+impl MaintenanceServices for Stub {}
+impl MemoryServices for Stub {}
+impl MemoryWriteServices for Stub {}
+impl ReaderServices for Stub {}
 
 impl Stub {
     /// Call `command` of the plugin with `input`, as an agent acting for `ada` in `main`.

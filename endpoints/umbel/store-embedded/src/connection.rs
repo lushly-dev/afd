@@ -9,8 +9,8 @@ use umbel_store::StoreError;
 
 use crate::error::{Fail, map_sql};
 use crate::schema::{
-    CHARGES_BACKFILL, CHARGES_SCHEMA, HELD_SCHEMA, LANE_SCHEMA, POSTINGS_BACKFILL, POSTINGS_SCHEMA,
-    SCHEMA, SCHEMA_VERSION,
+    CHANGE_PRINCIPAL_BACKFILL, CHANGE_PRINCIPAL_SCHEMA, CHARGES_BACKFILL, CHARGES_SCHEMA,
+    HELD_SCHEMA, LANE_SCHEMA, POSTINGS_BACKFILL, POSTINGS_SCHEMA, SCHEMA, SCHEMA_VERSION,
 };
 
 /// How many idle connections the pool keeps.
@@ -271,6 +271,12 @@ fn initialise(
             // at version 2 to 4 has its records charged here, once, from their envelopes.
             tx.execute_batch(CHARGES_SCHEMA)?;
             tx.execute_batch(CHARGES_BACKFILL)?;
+        }
+        if version < 6 {
+            // Schema version 6 (#3406): the effective principal that wrote each change row, so a
+            // sealed caller sees only its own writes' trace ids.
+            tx.execute_batch(CHANGE_PRINCIPAL_SCHEMA)?;
+            tx.execute_batch(CHANGE_PRINCIPAL_BACKFILL)?;
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;

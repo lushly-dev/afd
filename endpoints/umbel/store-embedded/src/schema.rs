@@ -1,12 +1,40 @@
-//! The SQLite schema, version 5: version 1's tables (specification section 3.2) and the record
-//! lane's (records host specification, section 5.1).
+//! The SQLite schema, version 6: version 1's tables (specification section 3.2), the record
+//! lane's (records host specification, section 5.1) and change writer principals (#3406).
 
 /// `PRAGMA user_version` of the schema this build writes and serves. Version 2 adds the record
 /// lane's tables ([`LANE_SCHEMA`]), version 3 the table of documents held to their files
 /// ([`HELD_SCHEMA`]), version 4 each declared kind's count of postings
-/// ([`POSTINGS_SCHEMA`]) and version 5 the principal each declared record is charged to
-/// ([`CHARGES_SCHEMA`]); a store at an earlier version gains them when it is opened.
-pub const SCHEMA_VERSION: u32 = 5;
+/// ([`POSTINGS_SCHEMA`]), version 5 the principal each declared record is charged to
+/// ([`CHARGES_SCHEMA`]), and version 6 the writing principal of each change
+/// ([`CHANGE_PRINCIPAL_SCHEMA`]); a store at an earlier version gains them when it is opened.
+pub const SCHEMA_VERSION: u32 = 6;
+
+/// Schema version 6 (#3406): the effective principal of the write that produced each change row,
+/// so a sealed caller sees a change's `trace_id` (and matches a `trace` filter) only for its own
+/// writes. A side table, as versions 3 to 5 are: a migrated store matches a fresh store statement
+/// for statement, and historical/deleted pre-v6 changes without a row fail closed (`None`).
+pub(crate) const CHANGE_PRINCIPAL_SCHEMA: &str = "
+CREATE TABLE change_principal (
+    rev       INTEGER PRIMARY KEY REFERENCES changes (rev) ON DELETE CASCADE,
+    principal TEXT NOT NULL
+) STRICT;
+";
+
+/// What a store at version 1 to 5 holds, backfilled once as it migrates to version 6: current
+/// documents and records whose latest revision matches their change row.
+pub(crate) const CHANGE_PRINCIPAL_BACKFILL: &str = "
+INSERT OR IGNORE INTO change_principal (rev, principal)
+SELECT c.rev, json_extract(d.record, '$.envelope.principal')
+FROM changes c
+JOIN documents d ON c.kind = 'put' AND d.doc = c.target AND d.rev = c.rev
+WHERE json_type(d.record, '$.envelope.principal') = 'text';
+
+INSERT OR IGNORE INTO change_principal (rev, principal)
+SELECT c.rev, json_extract(r.envelope, '$.principal')
+FROM changes c
+JOIN records r ON c.kind = 'record' AND (r.ns || '/' || r.kind || '/' || r.id) = c.target AND r.rev = c.rev
+WHERE json_type(r.envelope, '$.principal') = 'text';
+";
 
 /// Schema version 5 (D212, records host specification section 4.2): the principal each declared
 /// record is charged to, and the postings it holds, so a put can hold its principal to the

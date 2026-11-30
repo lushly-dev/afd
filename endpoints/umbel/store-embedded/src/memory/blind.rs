@@ -206,6 +206,7 @@ impl SqliteMemoryStore {
                 let erasure = Erasure {
                     at: req.at,
                     trace_id: req.trace_id.as_deref(),
+                    actor: None,
                     tombstone: "erase",
                 };
                 // Step 2 is the erasure point. Recheck the complete plan under the lock that

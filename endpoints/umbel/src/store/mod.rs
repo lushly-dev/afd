@@ -209,6 +209,9 @@ pub(crate) mod records {
     /// A put's evidence breaks a rule of its shape, or cites a document that is absent, not
     /// readable by the writer or stored with another content hash.
     pub(crate) const RECORD_EVIDENCE_INVALID: &str = "RECORD_EVIDENCE_INVALID";
+    /// A declared put named an access-inheritance target that is malformed, undeclared, absent,
+    /// or not readable by the writer (D169, #3417).
+    pub(crate) const RECORD_ACCESS_TARGET_INVALID: &str = "RECORD_ACCESS_TARGET_INVALID";
     /// A decision on standing, or a mark, outside a call a person decided.
     pub(crate) const RECORD_DECISION_NOT_GATED: &str = "RECORD_DECISION_NOT_GATED";
     /// A decision on standing, or a mark, by a caller who is not the space's person.
@@ -278,6 +281,10 @@ pub(crate) fn host_error(error: StoreError) -> umbel_sdk::HostError {
         other @ StoreError::EvidenceInvalid(_) => {
             HostError::Invalid(format!("{}: {other}", records::RECORD_EVIDENCE_INVALID))
         }
+        other @ StoreError::AccessTargetInvalid(_) => HostError::Invalid(format!(
+            "{}: {other}",
+            records::RECORD_ACCESS_TARGET_INVALID
+        )),
         // Memory's `MEMORY_QUOTA_EXCEEDED` is its own variant; the record lane's refusals are
         // `Invalid`, code first, and this one names the limit (D212).
         other @ StoreError::RecordQuotaExceeded { .. } => {

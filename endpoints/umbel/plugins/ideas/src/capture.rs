@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use umbel_sdk::{Cx, HostError, Level, Outcome, success};
 use umbel_store::Expect;
-use umbel_store::lane::{MatchPage, match_digest};
+use umbel_store::lane::{MatchPage, RecordRef, match_digest};
 
 use crate::bands::{meaning_name, reading};
 use crate::label::pass;
@@ -24,7 +24,7 @@ use crate::pack::Pack;
 use crate::pending::pending;
 use crate::records::{
     IDEA, IDEA_PREFIX, Idea, SEEN_MAX, StoredIdea, WORDING, Wording, now, origin_of, put,
-    put_absent, read, read_idea, split_wording_id, wording_id,
+    put_absent_about, read, read_idea, split_wording_id, wording_id,
 };
 use crate::{Call, fail, ids, input};
 
@@ -401,9 +401,12 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
             );
             continue;
         }
-        // A new idea and its first wording.
+        // A new idea and its first wording. Any matched candidates stored in `offered` are records
+        // the capture is about (D169, #3417), so both the idea and its first wording inherit their
+        // access sets and never expose private candidates under `default_access = "space"`.
         let idea = Idea::new(&idea_id, size(index), &observed_at);
-        let wrote = put_absent(
+        let offered_targets = offered_refs(found[&index].as_deref());
+        let wrote = put_absent_about(
             cx,
             call,
             IDEA,
@@ -411,6 +414,7 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
             idea.to_json(),
             origin_of(&item.said),
             &observed_at,
+            offered_targets,
         )
         .map_err(host)?;
         write_wording(
@@ -532,6 +536,23 @@ pub(crate) fn run(input: &Value, cx: &Cx, call: &Call) -> Result<Outcome, Outcom
     Ok(fail::warn_flagged(outcome, flagged))
 }
 
+/// Wording references of the candidates kept in `offered` (at most `OFFERED_MAX`), for D169
+/// record-to-record access inheritance (#3417).
+fn offered_refs(found: Option<&[Value]>) -> Vec<RecordRef> {
+    let Some(found) = found else {
+        return Vec::new();
+    };
+    found
+        .iter()
+        .take(OFFERED_MAX)
+        .filter_map(|candidate| {
+            let idea = candidate.get("id").and_then(Value::as_str)?;
+            let version = candidate.get("version").and_then(Value::as_u64)?;
+            Some(RecordRef::new(WORDING, wording_id(idea, version)))
+        })
+        .collect()
+}
+
 /// Put an item's first wording, held, with what the capture offered.
 fn write_wording(
     cx: &Cx,
@@ -553,7 +574,9 @@ fn write_wording(
         offered: found.map_or_else(|| json!([]), offered),
         proposal: None,
     };
-    put_absent(
+    let mut targets = vec![RecordRef::new(IDEA, idea)];
+    targets.extend(offered_refs(found));
+    put_absent_about(
         cx,
         call,
         WORDING,
@@ -561,6 +584,7 @@ fn write_wording(
         wording.to_json(),
         origin_of(&item.said),
         observed_at,
+        targets,
     )
     .map(drop)
 }

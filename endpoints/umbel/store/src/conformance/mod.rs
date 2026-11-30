@@ -32,6 +32,7 @@ mod graph;
 mod host_state;
 mod index;
 mod lane;
+mod lane_access;
 mod matching;
 mod memory;
 mod quota;

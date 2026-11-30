@@ -83,6 +83,7 @@ fn populated(dir: &std::path::Path) -> umbel_store::SpaceHandle {
                 flags: Vec::new(),
                 model: None,
                 quota: None,
+                ..LaneWrite::default()
             },
             &everyone(),
         )

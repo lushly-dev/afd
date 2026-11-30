@@ -25,11 +25,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use serde_json::Value;
-use umbel_sdk::HostError as ServiceError;
+use umbel_sdk::{HostError as ServiceError, RecordPutOptions};
 use umbel_store::lane::{
     Decision, Evidence, FindPage, LaneRecord, LaneState, LaneWrite, MAX_MATCH_TEXTS, MatchPage,
     MatchVectors, MeaningState, OwnCollection, OwnInfo, OwnMark, RecordDecision, RecordDecl,
-    RecordFind, RecordMatch, Standing, StandingLabel, StandingView, extract, is_speaker,
+    RecordFind, RecordMatch, RecordRef, Standing, StandingLabel, StandingView, check_access_refs,
+    extract, is_speaker,
 };
 use umbel_store::{
     Assurance, ContentHash, Embedder, Envelope, Expect, MemoryFlag, RecordMeta, Rev, StoreError,
@@ -411,6 +412,7 @@ impl CallServices {
         mut envelope: Envelope,
         expect: Expect,
         evidence: Option<Evidence>,
+        inherit_access_from: Vec<RecordRef>,
     ) -> Result<RecordMeta> {
         // 2. A principal.
         let principal = effective_principal_of(&self.context).ok_or_else(|| {
@@ -420,7 +422,8 @@ impl CallServices {
             )
         })?;
         // 3. The envelope: the access set is the host's, whatever the plugin sent. Private by
-        // default; the store keeps the stored set of a record that exists.
+        // default; the store keeps the stored set of a record that exists, or inherits the meet of
+        // `inherit_access_from` for a new record (D169, #3417).
         envelope.access = vec![match self.shared.records_default_access {
             DefaultAccess::Private => format!("principal:{principal}"),
             DefaultAccess::Space => "space".to_owned(),
@@ -450,12 +453,31 @@ impl CallServices {
             .collect();
         flags.sort();
         flags.dedup();
-        // 6. The evidence's shape. Its document is checked inside the store's transaction.
+        // 6. The evidence's shape and access targets' shape. Existence and readability are checked
+        // inside the store's transaction.
         if let Some(evidence) = &evidence {
             evidence.check().map_err(host_error)?;
         }
+        let mut deduped_refs = Vec::with_capacity(inherit_access_from.len());
+        for target in inherit_access_from {
+            if !deduped_refs.contains(&target) {
+                deduped_refs.push(target);
+            }
+        }
+        check_access_refs(&deduped_refs).map_err(host_error)?;
+        for target in &deduped_refs {
+            if self.declared_kind(&target.kind).is_none() {
+                return Err(invalid(
+                    records::RECORD_ACCESS_TARGET_INVALID,
+                    format!(
+                        "access target kind {} is not a declared record kind of {}",
+                        target.kind, self.shared.instance
+                    ),
+                ));
+            }
+        }
         // 7. One transaction, as the writer: an existing record it may not read is taken, and
-        // evidence must cite a document it may read.
+        // evidence and access targets must name items it may read.
         let writer = self.filter(space)?;
         let embedder = self.shared.meaning.space_embedder(space);
         let lane = LaneWrite {
@@ -463,6 +485,7 @@ impl CallServices {
             flags,
             model: embedder.as_ref().map(|e| e.model().clone()),
             quota: Some(self.shared.workspace.record_quota()),
+            inherit_access_from: deduped_refs,
         };
         let done = stores
             .documents
@@ -520,6 +543,13 @@ impl CallServices {
         {
             withhold_decider(&mut record.label);
         }
+        if self.seals_positions()
+            && let Some(record) = &mut found
+            && !Self::wrote_principal(&filter, record.record.envelope.principal.as_deref())
+        {
+            record.record.envelope.trace_id = None;
+            record.record.envelope.session = None;
+        }
         Ok(found)
     }
 
@@ -539,6 +569,14 @@ impl CallServices {
         if !self.sees_decider(space) {
             for item in &mut page.items {
                 withhold_decider(&mut item.label);
+            }
+        }
+        if self.seals_positions() {
+            for item in &mut page.items {
+                if !Self::wrote_principal(&filter, item.record.envelope.principal.as_deref()) {
+                    item.record.envelope.trace_id = None;
+                    item.record.envelope.session = None;
+                }
             }
         }
         Ok(page)
@@ -669,6 +707,41 @@ impl CallServices {
             envelope,
             expect,
             Some(evidence),
+            Vec::new(),
+        )
+    }
+
+    /// `record_put_with` (D169, #3417): `record_put` on a declared kind with optional evidence and
+    /// record-to-record access inheritance.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn svc_record_put_with(
+        &self,
+        space: &str,
+        kind: &str,
+        id: &str,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+        options: RecordPutOptions,
+    ) -> Result<RecordMeta> {
+        let stores = self.writing("records_write", space, None)?;
+        let decl = self.lane_kind(kind)?;
+        if options.evidence.is_some() && !decl.standing {
+            return Err(invalid(
+                records::RECORD_KIND_NOT_STANDING,
+                format!("{kind} is not a standing kind"),
+            ));
+        }
+        self.put_declared(
+            space,
+            &stores,
+            decl,
+            id,
+            body,
+            envelope,
+            expect,
+            options.evidence,
+            options.inherit_access_from,
         )
     }
 
@@ -823,14 +896,15 @@ impl CallServices {
     pub(super) fn svc_doc_own_unmark(&self, space: &str, doc: &str) -> Result<Rev> {
         let stores = self.writing("records_write", space, None)?;
         self.require("documents")?;
-        self.person_decides(space)?;
+        let (_, by) = self.person_decides(space)?;
         let reader = self.filter(space)?;
         let rev = stores
             .documents
-            .unmark_document_own(
+            .unmark_document_own_by(
                 doc,
                 &self.decided_at(),
                 self.context.trace_id.as_deref(),
+                Some(&by),
                 &reader,
             )
             .map_err(host_error)?;

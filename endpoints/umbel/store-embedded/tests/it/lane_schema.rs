@@ -125,7 +125,7 @@ fn find_all(order: FindOrder) -> RecordFind {
 
 #[test]
 fn the_schema_version_is_a_build_constant() {
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
     let dir = tempfile::tempdir().expect("a temporary directory");
     let store = open_with(dir.path(), "main", StoreOptions::default()).expect("opening");
     assert_eq!(store.info().expect("info").schema_version, SCHEMA_VERSION);
@@ -160,6 +160,7 @@ fn a_new_store_has_every_table_and_index_of_section_5_1() {
         "doc_held",
         "record_postings",
         "record_charges",
+        "change_principal",
     ] {
         assert!(tables.contains(table), "{table} is missing: {tables:?}");
     }
@@ -593,6 +594,7 @@ fn the_put_and_the_rebuild_keep_each_kinds_count_of_postings() {
                     flags: Vec::new(),
                     model: None,
                     quota: None,
+                    ..LaneWrite::default()
                 },
                 &all_seeing(),
             )
@@ -799,6 +801,7 @@ fn a_kind_declared_after_its_records_exist_is_stale_until_a_rebuild() {
                     flags: Vec::new(),
                     model: None,
                     quota: None,
+                    ..LaneWrite::default()
                 },
                 &all_seeing(),
             )
@@ -901,5 +904,406 @@ fn a_newer_schema_than_this_builds_is_refused() {
             found: SCHEMA_VERSION + 1,
             supported: SCHEMA_VERSION
         }
+    );
+}
+
+/// #3406: migrating a v5 `store.sqlite3` to v6 backfills `change_principal` for live current
+/// document/record revisions while leaving superseded and deleted revisions fail-closed (`None`),
+/// and `Change.principal` round-trips through space archive export/import.
+#[test]
+fn a_version_5_store_migrates_change_principal_and_roundtrips_archive() {
+    use umbel_store::Backend;
+    use umbel_store::archive::ArchiveItem;
+    use umbel_store_embedded::EmbeddedBackend;
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let store = open_with(dir.path(), "main", StoreOptions::default()).expect("open");
+
+    // Seed: (1) a doc written twice (rev 1 superseded by rev 2), (2) a doc written and deleted,
+    // and (3) a record written twice (superseded + current).
+    let mut d1 = samples::document("notes/live", &["space"], "v1", "tr-d1");
+    d1.envelope.principal = Some("human:ada".to_owned());
+    let rev_d1_old = store.put_document(d1, Expect::Any).expect("d1 v1").rev;
+
+    let mut d1_v2 = samples::document("notes/live", &["space"], "v2", "tr-d2");
+    d1_v2.envelope.principal = Some("human:bo".to_owned());
+    let rev_d1_cur = store.put_document(d1_v2, Expect::Any).expect("d1 v2").rev;
+
+    let mut d_del = samples::document("notes/gone", &["space"], "gone", "tr-del");
+    d_del.envelope.principal = Some("human:ada".to_owned());
+    let rev_d_del = store.put_document(d_del, Expect::Any).expect("d_del").rev;
+    let del_env = samples::envelope(&["space"], "p", "2026-11-02T10:02:00.000Z");
+    let rev_d_deleted = store
+        .delete_document("notes/gone", Expect::Any, del_env)
+        .expect("delete");
+
+    let mut env_r1 = samples::envelope(&["space"], "p", "2026-11-02T10:00:00.000Z");
+    env_r1.principal = Some("human:ada".to_owned());
+    let rev_r1_old = store
+        .put_record("notes", "note", "n1", json!({"v": 1}), env_r1, Expect::Any)
+        .expect("r1 v1")
+        .rev;
+    let mut env_r2 = samples::envelope(&["space"], "p", "2026-11-02T10:01:00.000Z");
+    env_r2.principal = Some("human:bo".to_owned());
+    let rev_r1_cur = store
+        .put_record("notes", "note", "n1", json!({"v": 2}), env_r2, Expect::Any)
+        .expect("r1 v2")
+        .rev;
+    drop(store);
+
+    // Downgrade the SQLite file to v5 (no `change_principal` table) and reopen to trigger v5 -> v6.
+    let raw = Connection::open(database(dir.path())).expect("raw");
+    raw.execute_batch("DROP TABLE change_principal; PRAGMA user_version = 5;")
+        .expect("downgrade to v5");
+    drop(raw);
+
+    let migrated = open_with(dir.path(), "main", StoreOptions::default()).expect("migrate v5->v6");
+    let changes = migrated
+        .changes(0, 100, &all_seeing(), None)
+        .expect("changes");
+    let by_rev = |rev: u64| {
+        changes
+            .iter()
+            .find(|c| c.rev == rev)
+            .unwrap_or_else(|| panic!("missing rev {rev}: {changes:?}"))
+            .principal
+            .clone()
+    };
+    assert_eq!(by_rev(rev_d1_cur), Some("human:bo".to_owned()));
+    assert_eq!(by_rev(rev_r1_cur), Some("human:bo".to_owned()));
+    assert_eq!(by_rev(rev_d1_old), None, "superseded doc rev fails closed");
+    assert_eq!(
+        by_rev(rev_r1_old),
+        None,
+        "superseded record rev fails closed"
+    );
+    assert_eq!(by_rev(rev_d_del), None, "deleted doc rev fails closed");
+    assert_eq!(by_rev(rev_d_deleted), None, "delete change fails closed");
+    drop(migrated);
+
+    // Export and import via space archive: `Change.principal` must round-trip faithfully.
+    let src_root = tempfile::tempdir().expect("src root");
+    std::fs::create_dir_all(src_root.path().join("main/store")).expect("mkdir");
+    std::fs::copy(
+        database(dir.path()),
+        src_root.path().join("main/store/store.sqlite3"),
+    )
+    .expect("copy db");
+    let src_backend = EmbeddedBackend::new(src_root.path(), StoreOptions::default());
+    let src_space = src_backend.open_space("main").expect("src space");
+    let mut exported = Vec::new();
+    src_space
+        .admin
+        .export(&mut |item| {
+            exported.push(item);
+            Ok(())
+        })
+        .expect("export");
+    assert!(
+        exported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::Change { rev, principal: Some(p), .. }
+            if *rev == rev_d1_cur && p == "human:bo"
+        )),
+        "exported archive must carry Change.principal: {exported:?}"
+    );
+
+    let dst_root = tempfile::tempdir().expect("dst root");
+    let dst_backend = EmbeddedBackend::new(dst_root.path(), StoreOptions::default());
+    let dst_space = dst_backend.open_space("main").expect("dst space");
+    dst_space
+        .admin
+        .import(&mut exported.into_iter().map(Ok))
+        .expect("import");
+    let imported = dst_space
+        .documents
+        .changes(0, 100, &all_seeing(), None)
+        .expect("imported changes");
+    assert_eq!(
+        imported
+            .iter()
+            .find(|c| c.rev == rev_d1_cur)
+            .and_then(|c| c.principal.as_deref()),
+        Some("human:bo")
+    );
+    assert_eq!(
+        imported
+            .iter()
+            .find(|c| c.rev == rev_d1_old)
+            .and_then(|c| c.principal.as_deref()),
+        None
+    );
+}
+
+/// #3406: migrating a v1 `memory.sqlite3` to v2 creates a D214 pre-migration copy, backfills
+/// `change_actor` (created/observed -> owner, invalidated -> `inv_by`, confirmed ->
+/// `confirmation.by`, erased -> `None`), attributes confirmation-after-invalidation to the
+/// confirming principal, and round-trips `MemoryChange.principal` through space archive export/import.
+#[test]
+fn a_version_1_memory_store_migrates_change_actor_and_roundtrips_archive() {
+    use umbel_store::archive::ArchiveItem;
+    use umbel_store::memory::{
+        AsOf, Confirm, Invalidate, InvalidationReason, MemoryChangeKind, ReadFlags,
+    };
+    use umbel_store::{Backend, ForgetSelector};
+    use umbel_store_embedded::{EmbeddedBackend, MEMORY_SCHEMA_VERSION};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let backend = EmbeddedBackend::new(dir.path(), StoreOptions::default());
+    let space = backend.open_space("main").expect("open");
+    let t0 = samples::MEMORY_AT;
+    let mut e1 = samples::memory_entry(1, "human:ada", &["space"], "s1", "Shared fact one.");
+    samples::agree(&mut e1);
+    let mut e2 = samples::memory_entry(2, "human:ada", &["space"], "s2", "Fact to erase.");
+    samples::agree(&mut e2);
+    space
+        .memory
+        .write(samples::memory_batch(t0, vec![e1, e2]))
+        .expect("write");
+    let id1 = samples::memory_id(1);
+    let id2 = samples::memory_id(2);
+    let reader = all_seeing();
+    space
+        .memory
+        .invalidate(
+            Invalidate {
+                id: id1.clone(),
+                at: t0 + 1,
+                valid_until: t0 + 1,
+                by: "human:bo".to_owned(),
+                reason: InvalidationReason::Wrong,
+                note: None,
+                expect_version: Some(1),
+                trace_id: Some("tr-bo-inv".to_owned()),
+            },
+            &reader,
+        )
+        .expect("invalidate");
+    let hash = space
+        .memory
+        .history(&id1, &reader)
+        .expect("history")
+        .last()
+        .expect("v2")
+        .content_hash
+        .to_string();
+    space
+        .memory
+        .confirm(
+            Confirm {
+                id: id1.clone(),
+                at: t0 + 2,
+                by: "human:ada".to_owned(),
+                equivalents: Vec::new(),
+                content_hash: hash,
+                trace_id: Some("tr-ada-conf".to_owned()),
+                assurance: Some(umbel_store::Assurance::terminal()),
+            },
+            &reader,
+        )
+        .expect("confirm");
+    space
+        .memory
+        .forget(umbel_store::memory::Forget {
+            owner: "human:ada".to_owned(),
+            equivalents: Vec::new(),
+            selector: ForgetSelector::Ids(vec![id2.clone()]),
+            at: t0 + 3,
+            trace_id: Some("tr-forget".to_owned()),
+        })
+        .expect("forget");
+    drop(space);
+    drop(backend);
+
+    // Downgrade `memory.sqlite3` to v1 (drop `change_actor`, reset `user_version = 1`).
+    let mem_db = dir.path().join("main/store/memory.sqlite3");
+    let raw = Connection::open(&mem_db).expect("raw memory");
+    raw.execute_batch("DROP TABLE change_actor; PRAGMA user_version = 1;")
+        .expect("downgrade memory to v1");
+    drop(raw);
+
+    let backend = EmbeddedBackend::new(dir.path(), StoreOptions::default());
+    let space = backend.open_space("main").expect("reopen migrated");
+
+    // Exporting directly BEFORE any lazy `space.memory.*` call opens/migrates the v1 database
+    // must succeed without failing on a missing `change_actor` table, projecting the v1 actors.
+    let mut v1_exported = Vec::new();
+    space
+        .admin
+        .export(&mut |item| {
+            v1_exported.push(item);
+            Ok(())
+        })
+        .expect("export unmigrated v1 memory store");
+    assert!(
+        v1_exported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::MemoryChange { change, principal: Some(p), .. }
+            if change == "confirmed" && p == "human:ada"
+        )),
+        "unmigrated v1 memory export must project confirmed actor: {v1_exported:?}"
+    );
+    assert!(
+        v1_exported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::MemoryChange { change, principal: Some(p), .. }
+            if change == "invalidated" && p == "human:bo"
+        )),
+        "unmigrated v1 memory export must project invalidated actor: {v1_exported:?}"
+    );
+
+    // First memory read triggers lazy open and v1 -> v2 migration.
+    let changes = space
+        .memory
+        .changes(0, 100, &reader, None)
+        .expect("changes");
+    let raw = Connection::open(&mem_db).expect("raw after");
+    assert_eq!(user_version(&raw), MEMORY_SCHEMA_VERSION);
+    let backup_copy = umbel_store_embedded::pre_migration_path(&mem_db, 1);
+    assert!(backup_copy.exists(), "D214 pre-migration copy must exist");
+    drop(raw);
+    let created = changes
+        .iter()
+        .find(|c| c.id == id1 && c.kind == MemoryChangeKind::Created)
+        .expect("created");
+    let invalidated = changes
+        .iter()
+        .find(|c| c.id == id1 && c.kind == MemoryChangeKind::Invalidated)
+        .expect("invalidated");
+    let confirmed = changes
+        .iter()
+        .find(|c| c.id == id1 && c.kind == MemoryChangeKind::Confirmed)
+        .expect("confirmed");
+    let erased = changes
+        .iter()
+        .find(|c| c.id == id2 && c.kind == MemoryChangeKind::Erased)
+        .expect("erased");
+    assert_eq!(created.principal.as_deref(), Some("human:ada"));
+    assert_eq!(invalidated.principal.as_deref(), Some("human:bo"));
+    assert_eq!(confirmed.principal.as_deref(), Some("human:ada"));
+    assert_eq!(erased.principal, None, "erased actor fails closed");
+
+    let history = space.memory.history(&id1, &reader).expect("history");
+    assert_eq!(history.len(), 3, "created, invalidated, confirmed");
+    assert_eq!(history[0].trace_principal.as_deref(), Some("human:ada"));
+    assert_eq!(history[1].trace_principal.as_deref(), Some("human:bo"));
+    assert_eq!(
+        history[2].trace_principal.as_deref(),
+        Some("human:ada"),
+        "confirmed-after-invalidated trace must belong to confirming principal, not inv_by"
+    );
+    let latest = space
+        .memory
+        .get(
+            &id1,
+            AsOf {
+                valid: t0,
+                recorded: t0 + 10,
+            },
+            ReadFlags {
+                include_flagged: true,
+                include_expired: true,
+                now: t0 + 10,
+            },
+            &reader,
+        )
+        .expect("get")
+        .expect("present");
+    assert_eq!(latest.trace_principal.as_deref(), Some("human:ada"));
+
+    // Archive export/import round-trips `MemoryChange.principal`.
+    let mut exported = Vec::new();
+    space
+        .admin
+        .export(&mut |item| {
+            exported.push(item);
+            Ok(())
+        })
+        .expect("export");
+    assert!(
+        exported.iter().any(|item| matches!(
+            item,
+            ArchiveItem::MemoryChange { change, principal: Some(p), .. }
+            if change == "confirmed" && p == "human:ada"
+        )),
+        "exported memory archive must carry MemoryChange.principal"
+    );
+    let dst = tempfile::tempdir().expect("dst");
+    let dst_backend = EmbeddedBackend::new(dst.path(), StoreOptions::default());
+    let dst_space = dst_backend.open_space("main").expect("dst space");
+    dst_space
+        .admin
+        .import(&mut exported.into_iter().map(Ok))
+        .expect("import");
+    std::fs::copy(
+        dir.path().join("main/store/memory.keys"),
+        dst.path().join("main/store/memory.keys"),
+    )
+    .expect("copy memory.keys for restored read");
+    let dst_changes = dst_space
+        .memory
+        .changes(0, 100, &reader, None)
+        .expect("dst changes");
+    assert_eq!(
+        dst_changes
+            .iter()
+            .find(|c| c.id == id1 && c.kind == MemoryChangeKind::Invalidated)
+            .and_then(|c| c.principal.as_deref()),
+        Some("human:bo")
+    );
+    assert_eq!(
+        dst_changes
+            .iter()
+            .find(|c| c.id == id1 && c.kind == MemoryChangeKind::Confirmed)
+            .and_then(|c| c.principal.as_deref()),
+        Some("human:ada")
+    );
+}
+
+/// #3406: `unmark_document_own_by` records the caller's effective principal on the change row
+/// even when the reader filter carries another `principal:` token that sorts earlier.
+#[test]
+fn unmark_document_own_by_records_effective_principal_not_first_token() {
+    use umbel_store::lane::OwnMark;
+
+    let dir = tempfile::tempdir().expect("dir");
+    let store = open_with(dir.path(), "main", StoreOptions::default()).expect("open");
+    let doc = samples::document("notes/owned", &["space"], "body", "tr-doc");
+    let hash = doc.content_hash.clone();
+    store.put_document(doc, Expect::Any).expect("put");
+    let reader =
+        ReaderFilter::tokens(["space", "principal:agent:aaa", "principal:human:zzz"]).unwrap();
+    store
+        .mark_document_own(
+            OwnMark {
+                doc: "notes/owned".to_owned(),
+                doc_hash: hash,
+                speaker: None,
+                by: "human:zzz".to_owned(),
+                at: "2026-11-02T10:00:00.000Z".to_owned(),
+                assurance: umbel_store::Assurance::terminal(),
+                trace_id: Some("tr-mark".to_owned()),
+            },
+            &reader,
+        )
+        .expect("mark");
+    let unmark_rev = store
+        .unmark_document_own_by(
+            "notes/owned",
+            "2026-11-02T10:01:00.000Z",
+            Some("tr-unmark"),
+            Some("human:zzz"),
+            &reader,
+        )
+        .expect("unmark");
+    let changes = store.changes(0, 100, &reader, None).expect("changes");
+    let unmark_change = changes
+        .iter()
+        .find(|c| c.rev == unmark_rev)
+        .expect("unmark change");
+    assert_eq!(
+        unmark_change.principal.as_deref(),
+        Some("human:zzz"),
+        "must record effective principal `human:zzz`, not lexicographically-first `agent:aaa`"
     );
 }

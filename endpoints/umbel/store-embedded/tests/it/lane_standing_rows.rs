@@ -63,6 +63,7 @@ fn put(store: &dyn DocumentStore, id: &str, statement: &str) {
                 flags: Vec::new(),
                 model: None,
                 quota: None,
+                ..LaneWrite::default()
             },
             &everyone(),
         )

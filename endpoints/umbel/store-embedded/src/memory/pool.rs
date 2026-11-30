@@ -13,7 +13,8 @@ use umbel_store::StoreError;
 use super::exclusion;
 use super::keys::{self, KeyFile};
 use super::schema::{
-    CREATE_FTS, DERIVED_SCHEMA, FTS_SECURE_DELETE, MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION,
+    CREATE_FTS, DERIVED_SCHEMA, FTS_SECURE_DELETE, MEMORY_MIGRATE_V1_TO_V2, MEMORY_SCHEMA,
+    MEMORY_SCHEMA_VERSION,
 };
 use super::seal::random;
 use crate::error::{Fail, map_sql};
@@ -202,11 +203,39 @@ impl MemoryPool {
     /// restored copy's index rebuilt.
     fn open_checks(&self, conn: &mut Connection) -> Result<(), StoreError> {
         let store_id = check_provisioned(conn, &self.space).map_err(StoreError::from)?;
+        let version = user_version(conn).map_err(StoreError::from)?;
+        if version < MEMORY_SCHEMA_VERSION {
+            self.migrate(conn)?;
+        }
         if let Ok(mut guard) = self.store_id.lock() {
             *guard = Some(store_id);
         }
         self.rebuild_if_restored(conn)?;
         self.opened.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Upgrade an existing memory database to [`MEMORY_SCHEMA_VERSION`] under `BEGIN IMMEDIATE`,
+    /// taking D214's pre-migration copy first while holding the write lock.
+    fn migrate(&self, conn: &mut Connection) -> Result<(), StoreError> {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        let version = user_version(&tx).map_err(StoreError::from)?;
+        if version >= MEMORY_SCHEMA_VERSION {
+            return Ok(());
+        }
+        let copy = crate::migration_copy::copy_before_migration(&self.path, version)?;
+        // D87: apply machine-backup exclusion to the pre-migration copy (which holds plaintext
+        // `records_fts`) just like the live database.
+        let _ = exclusion::apply(&copy, self.exclude);
+        if version < 2 {
+            tx.execute_batch(MEMORY_MIGRATE_V1_TO_V2)
+                .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        }
+        tx.pragma_update(None, "user_version", MEMORY_SCHEMA_VERSION)
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        tx.commit().map_err(|e| StoreError::from(Fail::Sql(e)))?;
         Ok(())
     }
 

@@ -1071,6 +1071,17 @@ mod tests {
         ) -> Result<Rev, StoreError> {
             self.inner.unmark_document_own(doc, at, trace_id, reader)
         }
+        fn unmark_document_own_by(
+            &self,
+            doc: &str,
+            at: &str,
+            trace_id: Option<&str>,
+            by: Option<&str>,
+            reader: &ReaderFilter,
+        ) -> Result<Rev, StoreError> {
+            self.inner
+                .unmark_document_own_by(doc, at, trace_id, by, reader)
+        }
         fn document_own(
             &self,
             doc: &str,
@@ -1157,6 +1168,7 @@ person = "human:ada"
                     flags: Vec::new(),
                     model: None,
                     quota: None,
+                    ..LaneWrite::default()
                 },
                 &writer,
             )

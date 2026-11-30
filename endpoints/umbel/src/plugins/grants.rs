@@ -481,6 +481,24 @@ impl CallServices {
         crate::access::Caller::of(self.shared.workspace.config(), &self.context).seals_positions()
     }
 
+    /// Whether a caller with reader filter `filter` wrote a record/change whose writing principal
+    /// is `principal` (#3297, #3406): matches the caller's effective principal and configured
+    /// `[principal.equivalents]`, and fails closed when `principal` is `None` or `filter` is a
+    /// derivation filter.
+    pub(super) fn wrote_principal(
+        filter: &umbel_store::ReaderFilter,
+        principal: Option<&str>,
+    ) -> bool {
+        let Some(tokens) = filter.token_list() else {
+            return false;
+        };
+        principal.is_some_and(|p| {
+            tokens
+                .iter()
+                .any(|token| token.strip_prefix("principal:") == Some(p))
+        })
+    }
+
     /// The legacy principals the caller's effective principal stands for (phase 5 section 4.6),
     /// which `CallContext.equivalents` carries to every compiled plugin's command.
     pub fn equivalents(&self) -> Vec<String> {
@@ -1021,6 +1039,20 @@ impl RecordWriteServices for CallServices {
         evidence: umbel_store::lane::Evidence,
     ) -> Result<RecordMeta, ServiceError> {
         self.svc_record_put_cited(space, kind, id, body, envelope, expect, evidence)
+    }
+
+    #[cfg(feature = "store-embedded")]
+    fn record_put_with(
+        &self,
+        space: &str,
+        kind: &str,
+        id: &str,
+        body: Value,
+        envelope: Envelope,
+        expect: Expect,
+        options: umbel_sdk::RecordPutOptions,
+    ) -> Result<RecordMeta, ServiceError> {
+        self.svc_record_put_with(space, kind, id, body, envelope, expect, options)
     }
 
     #[cfg(feature = "store-embedded")]

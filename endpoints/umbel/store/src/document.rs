@@ -269,6 +269,10 @@ pub struct Change {
     pub content_hash: Option<String>,
     /// The writing call's trace id.
     pub trace_id: Option<String>,
+    /// The writing call's effective principal, when recorded (#3406); used to decide whether a
+    /// sealed caller may see `trace_id` or match `trace`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
     /// The commit time, from the call's clock (the envelope's `observedAt`).
     pub at: String,
 }

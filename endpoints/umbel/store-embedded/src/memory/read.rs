@@ -394,8 +394,10 @@ impl SqliteMemoryStore {
         let after = to_i64(after)?;
         self.pool.read(|conn| {
             let mut sql = Sql::new(
-                "SELECT c.rev, c.kind, c.id, c.record_version, c.trace_id, c.at \
-                 FROM changes c WHERE c.rev > ",
+                "SELECT c.rev, c.kind, c.id, c.record_version, c.trace_id, c.at, ca.actor \
+                 FROM changes c \
+                 LEFT JOIN change_actor ca ON ca.rev = c.rev \
+                 WHERE c.rev > ",
             );
             sql.bind(after);
             sql.and_readable("change_access", &[("rev", "c.rev")], reader);
@@ -414,6 +416,7 @@ impl SqliteMemoryStore {
                     record_version: row.get(3)?,
                     trace_id: row.get(4)?,
                     at: row.get(5)?,
+                    principal: row.get(6)?,
                 });
             }
             Ok(out)

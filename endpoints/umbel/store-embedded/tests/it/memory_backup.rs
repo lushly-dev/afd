@@ -276,7 +276,10 @@ fn the_copy_holds_no_text_index_or_key_and_keeps_rowids_mode_and_version() {
         .expect("the copy")
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("user_version");
-    assert_eq!(version, 1);
+    assert_eq!(
+        version,
+        i64::from(umbel_store_embedded::MEMORY_SCHEMA_VERSION)
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

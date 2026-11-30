@@ -174,6 +174,26 @@ impl ReaderFilter {
     }
 }
 
+/// Meet of two access sets: the tokens that appear in both, treating `"space"` as the top element
+/// (every space reader holds `"space"`, so meeting with `"space"` leaves the other set intact).
+/// Sorted and deduplicated; empty when no token is common.
+#[must_use]
+pub fn meet_access(a: &[String], b: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = if a.iter().any(|token| token == "space") {
+        b.to_vec()
+    } else if b.iter().any(|token| token == "space") {
+        a.to_vec()
+    } else {
+        a.iter()
+            .filter(|token| b.contains(token))
+            .cloned()
+            .collect()
+    };
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

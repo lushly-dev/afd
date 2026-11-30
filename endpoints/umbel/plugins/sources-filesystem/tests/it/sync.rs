@@ -287,6 +287,11 @@ async fn limit_bounds_a_run_and_remaining_continues_after_the_file_it_stopped_at
         fx.handbook(&format!("doc{n:02}.md"), &format!("# Doc {n}\n"));
     }
     let first = fx.sync(json!({ "limit": 4 })).await;
+    assert_eq!(
+        first["metadata"]["dev.umbel/trust"],
+        json!("content"),
+        "unsealed limited sync carrying raw stoppedAfter path must be labelled content: {first}"
+    );
     let handbook = collection(&first, "handbook");
     assert_eq!(handbook["added"], 4);
     assert_eq!(handbook["remaining"], true);
@@ -295,6 +300,7 @@ async fn limit_bounds_a_run_and_remaining_continues_after_the_file_it_stopped_at
     assert_eq!(fx.documents("main"), 4);
 
     let second = fx.sync(json!({ "limit": 4 })).await;
+    assert_eq!(second["metadata"]["dev.umbel/trust"], json!("content"));
     let handbook = collection(&second, "handbook");
     // The four already read cost nothing; four more are read.
     assert_eq!(handbook["added"], 4);
@@ -302,6 +308,10 @@ async fn limit_bounds_a_run_and_remaining_continues_after_the_file_it_stopped_at
     assert_eq!(handbook["stoppedAfter"], "doc07.md");
 
     let third = fx.sync(json!({ "limit": 4 })).await;
+    assert!(
+        third["metadata"].get("dev.umbel/trust").is_none(),
+        "completed sync with no raw paths carries no content trust label: {third}"
+    );
     let handbook = collection(&third, "handbook");
     assert_eq!(handbook["added"], 2);
     assert_eq!(handbook["remaining"], false);
@@ -492,7 +502,10 @@ async fn the_sync_is_a_journaled_mutation_with_its_revisions_and_the_replay_stam
     fx.handbook("a.md", "# A\n");
     let result = fx.sync(json!({})).await;
     let metadata = &result["metadata"];
-    assert_eq!(metadata["dev.umbel/trust"], "content");
+    assert!(
+        metadata.get("dev.umbel/trust").is_none(),
+        "counts-and-ids sync carries no content trust label (#3401): {metadata}"
+    );
     assert_eq!(metadata["dev.umbel/replay"], "recorded");
     assert_eq!(metadata["dev.umbel/record"]["kind"], "sync");
     assert_eq!(metadata["dev.umbel/record"]["id"], "main/*");

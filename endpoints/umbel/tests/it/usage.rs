@@ -1041,16 +1041,14 @@ async fn each_caller_reads_its_own_readers_read_everyone_s_and_no_one_else_learn
     result(&afd_call(b, &bo, "job-echo", json!({ "space": "private" }), false).await);
     settle(dir, 4).await;
 
-    // ada, through the other process, reads her own two: no trace, no drop count.
+    // ada, through the other process, reads her own two: no trace, no durationMs (#3298), no drop count.
     let mine = http_list(b, &ada, json!({})).await["data"].clone();
     assert_eq!(mine["reads"], "own");
     let records = mine["records"].as_array().unwrap();
     assert_eq!(records.len(), 2, "{mine}");
-    assert!(
-        records
-            .iter()
-            .all(|r| r["principal"] == "human:corp/ada" && r["trace"].is_null())
-    );
+    assert!(records.iter().all(|r| {
+        r["principal"] == "human:corp/ada" && r["trace"].is_null() && r["durationMs"].is_null()
+    }));
     assert!(mine.get("dropped").is_none(), "{mine}");
     assert_eq!(mine.as_object().unwrap().len(), 3, "no total: {mine}");
     settle(dir, 5).await;

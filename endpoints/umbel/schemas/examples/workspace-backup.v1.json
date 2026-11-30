@@ -48,5 +48,5 @@
 			"effect": "Holds this space's memory record keys (D82)"
 		}
 	],
-	"derived": ["events.idx", "memory index", "write-ahead logs"]
+	"derived": ["events.idx", "events.vis.sqlite3", "memory index", "write-ahead logs"]
 }

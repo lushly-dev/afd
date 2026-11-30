@@ -6,6 +6,7 @@
 //! backend (`PgDirectory`) run this exact indexing, query and scoring code so that ranking,
 //! snippets and every exactness property stay identical across backends.
 
+mod prefix;
 mod query;
 mod schema;
 mod stats;
@@ -14,6 +15,7 @@ mod writer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -109,6 +111,10 @@ pub struct LexicalIndex {
     meta: Arc<dyn MetaLock>,
     /// The readable chunks of each reader, per segment set (phase 5 section 9.1).
     statistics: stats::Cache,
+    /// Per-segment, per-access-token term lists for bounded prefix expansion (#3298).
+    prefixes: prefix::Cache,
+    /// Work-done counter: terms inspected during prefix expansion (#3298).
+    prefix_terms_visited: AtomicU64,
 }
 
 /// Map a tantivy error to [`StoreError`].
@@ -221,7 +227,20 @@ impl LexicalIndex {
             lock_timeout,
             meta,
             statistics: stats::Cache::default(),
+            prefixes: prefix::Cache::default(),
+            prefix_terms_visited: AtomicU64::new(0),
         })
+    }
+
+    /// Total term entries inspected by prefix expansion since open or reset (#3298).
+    #[must_use]
+    pub fn prefix_terms_visited(&self) -> u64 {
+        self.prefix_terms_visited.load(Ordering::Relaxed)
+    }
+
+    /// Reset the prefix-expansion work counter (#3298).
+    pub fn reset_prefix_terms_visited(&self) {
+        self.prefix_terms_visited.store(0, Ordering::Relaxed);
     }
 
     /// A searcher over the latest commit, whoever made it.
@@ -437,7 +456,12 @@ impl SearchIndex for LexicalIndex {
         let readable = self.statistics.readable(&searcher, &self.fields, reader)?;
         let expansion = query::Expansion {
             searcher: &searcher,
+            fields: &self.fields,
+            tokenizers: self.index.tokenizers(),
+            reader,
             readable: &readable,
+            prefixes: &self.prefixes,
+            terms_visited: &self.prefix_terms_visited,
         };
         let query: Box<dyn Query> = query::build(
             &self.index,

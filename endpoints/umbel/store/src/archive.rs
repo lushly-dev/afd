@@ -204,6 +204,9 @@ pub enum ArchiveItem {
         /// Access tokens the target held when this change was recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         access: Option<Vec<String>>,
+        /// Effective principal of the write that recorded this change (#3406).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        principal: Option<String>,
     },
     /// One origin document's graph contribution (`graph.jsonl`).
     #[serde(rename_all = "camelCase")]
@@ -270,6 +273,9 @@ pub enum ArchiveItem {
         /// Bytes charged by this change for quota accounting.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bytes: Option<u64>,
+        /// Principal that authored this change, for sealed trace redaction (#3406).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        principal: Option<String>,
     },
     /// A capture key prefix a forget erased for its owner (`memory.jsonl`), so a restored store
     /// refuses to capture it again as the source does.
@@ -591,6 +597,7 @@ mod tests {
                 trace_id: None,
                 at: "2026-11-29T12:00:00.000Z".into(),
                 access: Some(vec!["space".into()]),
+                principal: None,
             },
             ArchiveItem::Graph {
                 origin: "notes/a.md".into(),
@@ -623,6 +630,7 @@ mod tests {
                 owner: Some("human:ada".into()),
                 agent: None,
                 bytes: Some(12),
+                principal: Some("human:ada".into()),
             },
         ];
         let kinds: Vec<&str> = items

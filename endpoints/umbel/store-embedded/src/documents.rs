@@ -64,6 +64,12 @@ pub(crate) fn insert_change(
             params![rev, token],
         )?;
     }
+    if let Some(principal) = envelope.principal.as_deref() {
+        tx.execute(
+            "INSERT INTO change_principal (rev, principal) VALUES (?1, ?2)",
+            params![rev, principal],
+        )?;
+    }
     Ok(())
 }
 
@@ -75,6 +81,7 @@ pub(crate) fn insert_standing_change(
     rev: Rev,
     target: &str,
     trace_id: Option<&str>,
+    principal: Option<&str>,
     at: &str,
     access: &[String],
 ) -> Result<(), Fail> {
@@ -87,6 +94,12 @@ pub(crate) fn insert_standing_change(
         tx.execute(
             "INSERT INTO change_access (rev, token) VALUES (?1, ?2)",
             params![rev, token],
+        )?;
+    }
+    if let Some(principal) = principal {
+        tx.execute(
+            "INSERT INTO change_principal (rev, principal) VALUES (?1, ?2)",
+            params![rev, principal],
         )?;
     }
     Ok(())
@@ -351,7 +364,8 @@ impl DocumentStore for SqliteStore {
     ) -> Result<Vec<Change>, StoreError> {
         check_limit(limit, MAX_CHANGES_LIMIT)?;
         let mut sql = Sql::new(
-            "SELECT c.rev, c.kind, c.target, c.content_hash, c.trace_id, c.at FROM changes c WHERE c.rev > ",
+            "SELECT c.rev, c.kind, c.target, c.content_hash, c.trace_id, cp.principal, c.at \
+             FROM changes c LEFT JOIN change_principal cp ON cp.rev = c.rev WHERE c.rev > ",
         );
         sql.bind(to_i64(after)?);
         if let Some(trace) = trace {
@@ -382,7 +396,8 @@ impl DocumentStore for SqliteStore {
                     target: row.get(2)?,
                     content_hash: row.get(3)?,
                     trace_id: row.get(4)?,
-                    at: row.get(5)?,
+                    principal: row.get(5)?,
+                    at: row.get(6)?,
                 });
             }
             Ok(changes)
@@ -552,7 +567,18 @@ impl DocumentStore for SqliteStore {
         trace_id: Option<&str>,
         reader: &ReaderFilter,
     ) -> Result<Rev, StoreError> {
-        self.own_unmark(doc, at, trace_id, reader)
+        self.own_unmark(doc, at, trace_id, None, reader)
+    }
+
+    fn unmark_document_own_by(
+        &self,
+        doc: &str,
+        at: &str,
+        trace_id: Option<&str>,
+        by: Option<&str>,
+        reader: &ReaderFilter,
+    ) -> Result<Rev, StoreError> {
+        self.own_unmark(doc, at, trace_id, by, reader)
     }
 
     fn document_own(

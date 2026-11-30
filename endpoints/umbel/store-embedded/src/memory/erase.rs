@@ -67,6 +67,7 @@ fn erase(
     kind: MemoryChangeKind,
     at: Millis,
     trace: Option<&str>,
+    actor: Option<&str>,
     index: bool,
 ) -> Result<(), Fail> {
     let version: u32 = tx.query_row(
@@ -82,6 +83,7 @@ fn erase(
             id: &rec.id,
             record_version: version,
             trace_id: trace,
+            actor,
             at,
             owner: &rec.owner,
             agent: rec.agent.as_ref().and_then(|a| a.id.as_deref()),
@@ -126,11 +128,11 @@ fn drop_marked(
                  VALUES (?1, ?2, NULL, 'forget-recovered')",
                 params![rec.id, at],
             )?;
-            erase(tx, rec, MemoryChangeKind::Erased, at, None, index)?;
+            erase(tx, rec, MemoryChangeKind::Erased, at, None, None, index)?;
             Ok(true)
         }
         MarkerKind::Purge => {
-            erase(tx, rec, MemoryChangeKind::Purged, at, None, index)?;
+            erase(tx, rec, MemoryChangeKind::Purged, at, None, None, index)?;
             Ok(false)
         }
     }
@@ -419,7 +421,7 @@ impl SqliteMemoryStore {
                     points::crash("purge-2");
                     for id in &ids {
                         if let Some(rec) = record_row(&tx, id)? {
-                            erase(&tx, &rec, MemoryChangeKind::Purged, now, None, true)?;
+                            erase(&tx, &rec, MemoryChangeKind::Purged, now, None, None, true)?;
                         }
                     }
                 }
@@ -487,6 +489,7 @@ impl SqliteMemoryStore {
                 let erasure = Erasure {
                     at: req.at,
                     trace_id: req.trace_id.as_deref(),
+                    actor: Some(&req.owner),
                     tombstone: "forget",
                 };
                 erasure.run(conn, kc, &targets, not_found, timeout)
@@ -642,6 +645,7 @@ pub(super) fn erase_prefixes(
 pub(super) struct Erasure<'a> {
     pub(super) at: Millis,
     pub(super) trace_id: Option<&'a str>,
+    pub(super) actor: Option<&'a str>,
     /// The tombstones' kind: `forget` or `erase`.
     pub(super) tombstone: &'static str,
 }
@@ -757,6 +761,7 @@ impl Erasure<'_> {
                 MemoryChangeKind::Erased,
                 self.at,
                 self.trace_id,
+                self.actor,
                 true,
             )?;
         }

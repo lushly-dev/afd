@@ -107,7 +107,7 @@ async fn store_show_reports_the_stores_revisions_and_counts() {
     assert_eq!(data["space"], "main");
     assert_eq!(data["backend"], "embedded");
     assert_eq!(data["storeVersion"], 4);
-    assert_eq!(data["schemaVersion"], 5);
+    assert_eq!(data["schemaVersion"], umbel_store_embedded::SCHEMA_VERSION);
     assert_eq!(data["head"], 2);
     assert_eq!(data["counts"]["documents"], 2);
     assert_eq!(data["counts"]["chunks"], 2);
@@ -971,8 +971,19 @@ mod memory {
         let keys_file = fresh.path().join("state/spaces/main/store/memory.keys");
         std::fs::create_dir_all(keys_file.parent().unwrap()).unwrap();
         std::fs::copy(store_dir(dir.path()).join("memory.keys"), &keys_file).unwrap();
+        // #3298: stale event indexes left in the target space must be removed by workspace-restore.
+        let stale_vis = fresh.path().join("state/spaces/main/events.vis.sqlite3");
+        let stale_journal = fresh
+            .path()
+            .join("state/spaces/main/events.vis.sqlite3-journal");
+        std::fs::write(&stale_vis, b"stale visibility db").unwrap();
+        std::fs::write(&stale_journal, b"stale journal").unwrap();
         let run = store_cli(fresh.path(), &["workspace", "restore", "path=backups/w"]).await;
         assert_eq!(run.code, 0, "{}", run.stdout);
+        assert!(
+            !stale_vis.exists() && !stale_journal.exists(),
+            "workspace-restore must clear stale events.vis.sqlite3 and its journal"
+        );
         let value = run.json();
         assert_eq!(value["data"]["spaces"][0]["healthy"], true, "{value}");
         assert_eq!(
@@ -1078,6 +1089,7 @@ mod memory {
             ("state/keys/http.token", "state"),
             ("state/lock", "state"),
             ("state/spaces/main/events.idx", "state"),
+            ("state/spaces/main/events.vis.sqlite3", "state"),
             ("state/journal.jsonl", "state"),
         ] {
             edited(&|m| {

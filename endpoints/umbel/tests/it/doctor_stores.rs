@@ -165,7 +165,11 @@ async fn a_store_newer_than_this_build_fails_stores_version() {
         .unwrap()
         .to_owned();
     assert!(
-        message.contains("version 99") && message.contains("serves up to version 5"),
+        message.contains("version 99")
+            && message.contains(&format!(
+                "serves up to version {}",
+                umbel_store_embedded::SCHEMA_VERSION
+            )),
         "{message}"
     );
 }

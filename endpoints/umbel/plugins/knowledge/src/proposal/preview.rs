@@ -80,7 +80,25 @@ pub(crate) fn run(input: &Value, cx: &mut Cx) -> Outcome {
     if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
         text.push_str(&reason_block(reason, cx.call().interface == "cli"));
     }
-    text.push_str(&render(&proposal));
+    let show_run = if cx.call().sealed_positions {
+        let tokens = match cx.reader_tokens(&caller.space) {
+            Ok(tokens) => tokens,
+            Err(error) => return super::super::fail::host(&error),
+        };
+        let proposer = proposal
+            .provenance
+            .get("principal")
+            .and_then(Value::as_str)
+            .or(Some(proposal.proposer.principal.as_str()));
+        proposer.is_some_and(|p| {
+            tokens
+                .iter()
+                .any(|token| token.strip_prefix("principal:") == Some(p))
+        })
+    } else {
+        true
+    };
+    text.push_str(&render(&proposal, show_run));
     success(json!({ "preview": text }))
         .with_reasoning(&format!(
             "Previewed proposal {} for `{}`, {}.",
@@ -120,7 +138,7 @@ fn field<'a>(entry: &'a Value, key: &str) -> &'a str {
 }
 
 /// The preview text of `proposal`.
-pub(crate) fn render(proposal: &Proposal) -> String {
+pub(crate) fn render(proposal: &Proposal, show_run: bool) -> String {
     let mut out = String::new();
     let line = |out: &mut String, text: &str| {
         out.push_str(text);
@@ -187,6 +205,7 @@ pub(crate) fn render(proposal: &Proposal) -> String {
             drafter,
             settled_at(proposal).as_deref(),
             cites_memory(&proposal.evidence),
+            show_run,
         ),
     }
     evidence_lines(&mut out, &proposal.evidence);
@@ -205,15 +224,29 @@ fn cites_memory(evidence: &[Value]) -> bool {
 /// A draft citing no memory record was checked against no memory record, so its line says only
 /// what this plugin computed: with no source to widen, the mode is `scheduled` (phase 4 step 3b,
 /// amendment 1).
-fn drafter_lines(out: &mut String, drafter: &Drafter, settled: Option<&str>, memory: bool) {
-    let _ = writeln!(
-        out,
-        "Drafter, attested by the host: plugin {}, instance {}, pipeline {}, run {}",
-        drafter.plugin,
-        drafter.instance,
-        drafter.pipeline,
-        quoted(&drafter.run)
-    );
+fn drafter_lines(
+    out: &mut String,
+    drafter: &Drafter,
+    settled: Option<&str>,
+    memory: bool,
+    show_run: bool,
+) {
+    if show_run {
+        let _ = writeln!(
+            out,
+            "Drafter, attested by the host: plugin {}, instance {}, pipeline {}, run {}",
+            drafter.plugin,
+            drafter.instance,
+            drafter.pipeline,
+            quoted(&drafter.run)
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Drafter, attested by the host: plugin {}, instance {}, pipeline {}",
+            drafter.plugin, drafter.instance, drafter.pipeline
+        );
+    }
     let mut verified = format!("  mode {}", drafter.mode);
     if let Some(candidate) = &drafter.candidate {
         let _ = write!(verified, ", candidate {candidate}");

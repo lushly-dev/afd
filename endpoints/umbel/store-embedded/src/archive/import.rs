@@ -318,6 +318,7 @@ pub(crate) fn import_items(
                 trace_id,
                 at,
                 access,
+                principal,
             } = item
             else {
                 unreachable!();
@@ -329,6 +330,12 @@ pub(crate) fn import_items(
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![rev_i, change, target, content_hash, trace_id, at],
             )?;
+            if let Some(principal) = principal {
+                tx.execute(
+                    "INSERT INTO change_principal (rev, principal) VALUES (?1, ?2)",
+                    params![rev_i, principal],
+                )?;
+            }
             // The access the change was recorded with; an archive without it (none is written
             // so) takes its target's current access, and a deleted target's falls to `space`.
             let fallback = vec!["space".to_owned()];
@@ -740,6 +747,7 @@ fn import_memory_items(
             owner,
             agent,
             bytes,
+            principal,
         } = item
         else {
             unreachable!();
@@ -782,6 +790,13 @@ fn import_memory_items(
             ],
         )
         .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        if let Some(actor) = principal.as_deref().filter(|a| !a.is_empty()) {
+            tx.execute(
+                "INSERT INTO change_actor (rev, actor) VALUES (?1, ?2)",
+                params![rev_i, actor],
+            )
+            .map_err(|e| StoreError::from(Fail::Sql(e)))?;
+        }
         let fallback = ["space".to_owned()];
         let access_tokens = if tokens.is_empty() {
             &fallback[..]

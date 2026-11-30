@@ -127,6 +127,9 @@ async fn fixture() -> Fx {
                 })
                 .collect();
             item["body"]["offered"] = Value::from(offered);
+        } else if index >= 50 {
+            // Avoid a synthetic cycle with the forward `offered` links written above on 10..18.
+            item["body"]["offered"] = json!([]);
         }
     }
     items.push(json!({ "kind": "review", "id": REVIEW, "affirmed": null,

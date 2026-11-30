@@ -171,16 +171,18 @@ async fn tasks_through_the_balancer_and_one_usage_record_per_request() {
             .await,
     );
     let done = sent.settled(&client, &ada, &refresh, 60).await;
-    // Since #3010 a task keeps no labelled result, and `sources-sync`'s step labels the
-    // pipeline's as content: the task keeps the host's notice that the refresh ran.
+    // Since #3401 `sources-sync` carries no content label when returning only counts and readable
+    // ids, so `knowledge-refresh` as a task completes with both steps' counts.
     let kept = task_result(&done);
-    assert_eq!(kept["error"]["code"], json!("INTERNAL_ERROR"), "{done}");
-    assert!(
-        kept["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("labelled as content")),
-        "{done}"
-    );
+    assert_eq!(kept["success"], json!(true), "{done}");
+    let steps = kept["data"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{done}");
+    assert_eq!(steps[0]["command"], json!("sources-sync"), "{done}");
+    assert_eq!(steps[0]["data"]["totals"]["added"], json!(3), "{done}");
+    assert_eq!(steps[0]["data"]["remaining"], json!(false), "{done}");
+    assert_eq!(steps[1]["command"], json!("knowledge-index"), "{done}");
+    assert_eq!(steps[1]["data"]["documents"]["indexed"], json!(3), "{done}");
+    assert_eq!(steps[1]["data"]["remaining"], json!(false), "{done}");
     let search = hosted::result(
         &sent
             .call(
