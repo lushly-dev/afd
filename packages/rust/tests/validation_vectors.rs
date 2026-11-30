@@ -4,7 +4,8 @@ use afd::{
 };
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+
+mod spec_vectors;
 
 struct Echo;
 #[async_trait]
@@ -39,8 +40,7 @@ fn sorted(values: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn shared_validation_vectors() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/validation.json");
-    let vectors: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let vectors = spec_vectors::load("validation.json");
     let mut checked = 0;
     let mut rejected = 0;
     for case in vectors["cases"].as_array().unwrap() {

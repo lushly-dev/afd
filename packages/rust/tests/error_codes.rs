@@ -2,20 +2,17 @@
 //! shared catalog in `spec/vectors/error-codes.json` (`spec/error-codes.md`).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use afd::{
     not_found_error, rate_limit_error, timeout_error, validation_error, ERROR_CODE_CATALOG,
     HOST_ERROR_CODE_PREFIX,
 };
 
+mod spec_vectors;
+
 #[test]
 fn error_codes_match_the_shared_catalog() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/error-codes.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    let vector: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    let vector = spec_vectors::load("error-codes.json");
     let entries = vector["codes"].as_array().expect("codes array");
     let expected_codes: Vec<&str> = entries
         .iter()

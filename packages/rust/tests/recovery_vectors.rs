@@ -6,22 +6,18 @@
 use afd::{is_command_recovery, CommandError, InvalidRecovery, Recovery, RECOVERY_KINDS};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 mod json_schema;
 use json_schema::SchemaRegistry;
 
+mod spec_vectors;
+
 fn vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/recovery.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text).expect("recovery.json is valid JSON")
+    spec_vectors::load("recovery.json")
 }
 
 fn cases<'a>(vectors: &'a Value, group: &str) -> &'a [Value] {
-    let cases = vectors[group].as_array().expect("a case list");
-    assert!(!cases.is_empty(), "no {group} cases");
-    cases
+    spec_vectors::cases(vectors, &[group])
 }
 
 /// Parse `error` as a [`CommandError`] and serialize it back.

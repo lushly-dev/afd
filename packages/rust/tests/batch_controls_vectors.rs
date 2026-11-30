@@ -15,7 +15,6 @@ use afd::{
 };
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,15 +22,13 @@ use std::time::Duration;
 ///
 /// A listed case that matches TypeScript fails the test, so the list stays
 /// honest: remove the entry when the divergence is fixed.
-const KNOWN_DIVERGENCES: &[(&str, &str)] = &[];
+const KNOWN_DIVERGENCES: ByName = ByName(&[]);
+
+mod spec_vectors;
+use spec_vectors::ByName;
 
 fn load_vectors() -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/batch-controls.json");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
+    spec_vectors::load("batch-controls.json")
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -377,10 +374,9 @@ async fn run_pipeline_case(vector: &Value) -> Result<(), String> {
 }
 
 /// Compare each case's outcome with [`KNOWN_DIVERGENCES`], collecting mismatches.
-fn check(kind: &str, name: &str, outcome: Result<(), String>, mismatches: &mut Vec<String>) {
-    let known = KNOWN_DIVERGENCES
-        .iter()
-        .find(|(divergent, _)| *divergent == name);
+fn check(kind: &str, vector: &Value, outcome: Result<(), String>, mismatches: &mut Vec<String>) {
+    let name = name_of(vector);
+    let known = KNOWN_DIVERGENCES.reason(vector);
     match (outcome, known) {
         (Ok(()), None) | (Err(_), Some(_)) => {}
         (Err(problem), None) => mismatches.push(format!("{kind}: {name}: {problem}")),
@@ -391,7 +387,7 @@ fn check(kind: &str, name: &str, outcome: Result<(), String>, mismatches: &mut V
 }
 
 fn cases<'a>(vectors: &'a Value, kind: &str) -> &'a [Value] {
-    let cases = vectors[kind].as_array().expect("cases are an array");
+    let cases = spec_vectors::cases(vectors, &[kind]);
     assert!(cases.len() >= 20, "expected at least 20 {kind} cases");
     cases
 }
@@ -403,16 +399,11 @@ fn name_of(vector: &Value) -> &str {
 #[test]
 fn known_divergences_name_existing_cases() {
     let vectors = load_vectors();
-    let names: Vec<&str> = ["batch", "pipeline"]
-        .iter()
-        .flat_map(|kind| cases(&vectors, kind).iter().map(name_of))
-        .collect();
-    for (name, _) in KNOWN_DIVERGENCES {
-        assert!(
-            names.contains(name),
-            "KNOWN_DIVERGENCES names no case: {name}"
-        );
-    }
+    KNOWN_DIVERGENCES.assert_listed_cases_exist(
+        ["batch", "pipeline"]
+            .iter()
+            .flat_map(|kind| cases(&vectors, kind)),
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -422,10 +413,15 @@ async fn batch_cases_match_the_typescript_vectors() {
     for vector in cases(&vectors, "batch") {
         #[cfg(not(feature = "native"))]
         if sets_deadline(&vector["request"], "timeout") {
+            spec_vectors::skip("batch", vector, "a deadline needs the native feature");
             continue;
         }
-        let name = name_of(vector);
-        check("batch", name, run_batch_case(vector).await, &mut mismatches);
+        check(
+            "batch",
+            vector,
+            run_batch_case(vector).await,
+            &mut mismatches,
+        );
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
@@ -437,12 +433,12 @@ async fn pipeline_cases_match_the_typescript_vectors() {
     for vector in cases(&vectors, "pipeline") {
         #[cfg(not(feature = "native"))]
         if sets_deadline(&vector["request"], "timeoutMs") {
+            spec_vectors::skip("pipeline", vector, "a deadline needs the native feature");
             continue;
         }
-        let name = name_of(vector);
         check(
             "pipeline",
-            name,
+            vector,
             run_pipeline_case(vector).await,
             &mut mismatches,
         );

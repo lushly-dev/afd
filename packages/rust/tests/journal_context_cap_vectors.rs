@@ -5,31 +5,20 @@
 //! them, and records what TypeScript keeps (`spec/journal.md`, "Declared context fields";
 //! `spec/vectors/README.md`).
 
-use std::path::PathBuf;
-
 use afd::journal::{
     canonical_context_json, journal_context_fields, JournalContextFields, MAX_JOURNAL_CONTEXT_BYTES,
 };
 use afd::CommandContext;
 use serde_json::{Map, Value};
 
-fn load_vectors(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors")
-        .join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
-}
+mod spec_vectors;
 
 #[test]
 fn the_cap_measures_and_keeps_as_typescript_does() {
-    let vectors = load_vectors("journal-context-cap.json");
+    let vectors = spec_vectors::load("journal-context-cap.json");
     assert_eq!(vectors["maxBytes"], MAX_JOURNAL_CONTEXT_BYTES);
     let field = vectors["field"].as_str().unwrap();
-    let cases = vectors["cases"].as_array().unwrap();
-    assert!(!cases.is_empty());
+    let cases = spec_vectors::cases(&vectors, &["cases"]);
     let mut failures = Vec::new();
     for case in cases {
         let description = case["description"].as_str().unwrap();

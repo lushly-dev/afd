@@ -8,7 +8,6 @@
 //! issue as the reason; Rust is not listed.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -20,43 +19,23 @@ use afd::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-fn load_vectors(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors")
-        .join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("{} is not valid JSON: {error}", path.display()))
-}
+mod spec_vectors;
 
 fn vectors() -> Value {
-    load_vectors("journal-seams.json")
+    spec_vectors::load("journal-seams.json")
 }
 
-fn cases<'a>(vectors: &'a Value, section: &str) -> &'a Vec<Value> {
-    vectors[section]["cases"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{section}.cases"))
+fn cases<'a>(vectors: &'a Value, section: &str) -> &'a [Value] {
+    spec_vectors::cases(vectors, &[section, "cases"])
 }
 
 fn description(case: &Value) -> &str {
     case["description"].as_str().expect("description")
 }
 
-/// The issue Rust is listed under in the file's `gaps`, if it is: every case is then skipped
-/// with it as the reason, as for any language that does not implement the file yet.
-fn rust_gap(vectors: &Value) -> Option<&str> {
-    vectors["gaps"]["rust"].as_str()
-}
-
 #[test]
 fn rust_is_not_a_documented_gap() {
-    assert_eq!(
-        rust_gap(&vectors()),
-        None,
-        "Rust implements journal-seams.json"
-    );
+    spec_vectors::assert_rust_is_not_a_gap(&vectors());
 }
 
 #[test]
@@ -466,14 +445,7 @@ async fn check_dispatch_case(setup: &Value, case: &Value) -> Vec<String> {
 async fn dispatch_id_cases() {
     let vectors = vectors();
     let cases = cases(&vectors, "dispatchId");
-    assert!(!cases.is_empty());
-    if let Some(gap) = rust_gap(&vectors) {
-        for case in cases {
-            eprintln!(
-                "skipped: {} (documented Rust gap, {gap})",
-                description(case)
-            );
-        }
+    if spec_vectors::skipped_as_rust_gap(&vectors, "dispatchId", cases) {
         return;
     }
     let setup = &vectors["dispatchId"]["setup"];
@@ -988,34 +960,16 @@ mod over_mcp {
     }
 
     async fn post(server: &McpServer, tool: &str, arguments: Value, extra: Value) -> Value {
-        // A client that can be asked with a form (the MCP relay) or a URL (a host's relay).
-        let capabilities = json!({ "elicitation": { "form": {}, "url": {} } });
-        let mut params = json!({
-            "name": tool,
-            "arguments": arguments,
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": capabilities,
-            },
-        });
+        let mut params = json!({ "name": tool, "arguments": arguments });
         if let Value::Object(extra) = extra {
             for (key, value) in extra {
                 params[key] = value;
             }
         }
-        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
-        let (status, response) = common::http_post(
-            server,
-            body,
-            &[
-                ("mcp-protocol-version", "2026-07-28"),
-                ("mcp-method", "tools/call"),
-                ("mcp-name", tool),
-            ],
-        )
-        .await;
-        assert_eq!(status, 200, "{response}");
-        response
+        // A client that can be asked with a form (the MCP relay) or a URL (a host's relay).
+        let capabilities = json!({ "elicitation": { "form": {}, "url": {} } });
+        let meta = json!({ "io.modelcontextprotocol/clientCapabilities": capabilities });
+        common::modern_post_with_meta(server, "tools/call", params, meta, &[]).await
     }
 
     /// The answer that accepts the question `asked` put.
@@ -1054,17 +1008,10 @@ mod over_mcp {
 async fn approval_summary_cases() {
     let vectors = vectors();
     let cases = cases(&vectors, "approvalSummary");
-    assert!(!cases.is_empty());
-    if let Some(gap) = rust_gap(&vectors) {
-        for case in cases {
-            eprintln!(
-                "skipped: {} (documented Rust gap, {gap})",
-                description(case)
-            );
-        }
+    if spec_vectors::skipped_as_rust_gap(&vectors, "approvalSummary", cases) {
         return;
     }
-    let tokens = load_vectors("approval-tokens.json");
+    let tokens = spec_vectors::load("approval-tokens.json");
     let mut failures = Vec::new();
     let mut ran = 0;
     for case in cases {
@@ -1077,9 +1024,10 @@ async fn approval_summary_cases() {
             }
             #[cfg(not(feature = "server"))]
             {
-                eprintln!(
-                    "skipped: {} (needs the `server` feature: the MCP relay and HumanRelay)",
-                    description(case)
+                spec_vectors::skip(
+                    "approvalSummary",
+                    case,
+                    "needs the `server` feature: the MCP relay and HumanRelay",
                 );
                 continue;
             }
@@ -1098,9 +1046,10 @@ async fn approval_summary_cases() {
 fn approval_summary_cases_need_the_approval_feature() {
     let vectors = vectors();
     for case in cases(&vectors, "approvalSummary") {
-        eprintln!(
-            "skipped: {} (needs the `approval` feature: the approval middleware)",
-            description(case)
+        spec_vectors::skip(
+            "approvalSummary",
+            case,
+            "needs the `approval` feature: the approval middleware",
         );
     }
 }
@@ -1185,7 +1134,7 @@ mod refusal {
     #[cfg(panic = "unwind")]
     #[tokio::test]
     async fn a_refusing_hook_is_an_error_to_the_links_outside_it() {
-        let tokens = load_vectors("approval-tokens.json");
+        let tokens = spec_vectors::load("approval-tokens.json");
         let binding = &tokens["bindings"][0];
         let seen = Arc::new(Seen::default());
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1248,7 +1197,7 @@ mod refusal {
             panic!("the journal is unreachable")
         }
 
-        let tokens = load_vectors("approval-tokens.json");
+        let tokens = spec_vectors::load("approval-tokens.json");
         let binding = &tokens["bindings"][0];
         let seen = Arc::new(Seen::default());
         let registry = CommandRegistry::new();
@@ -1317,14 +1266,7 @@ fn context_digest_cases() {
 
     let vectors = vectors();
     let cases = cases(&vectors, "contextDigest");
-    assert!(!cases.is_empty());
-    if let Some(gap) = rust_gap(&vectors) {
-        for case in cases {
-            eprintln!(
-                "skipped: {} (documented Rust gap, {gap})",
-                description(case)
-            );
-        }
+    if spec_vectors::skipped_as_rust_gap(&vectors, "contextDigest", cases) {
         return;
     }
     let mut failures = Vec::new();

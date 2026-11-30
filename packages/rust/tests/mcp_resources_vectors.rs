@@ -5,8 +5,8 @@
 #![cfg(feature = "server")]
 
 mod common;
+mod spec_vectors;
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -20,10 +20,7 @@ use common::{modern_post, Stdio};
 use serde_json::{json, Value};
 
 fn cases() -> Value {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/mcp-resources.json");
-    serde_json::from_str(&std::fs::read_to_string(path).expect("spec/vectors/mcp-resources.json"))
-        .expect("valid JSON")
+    spec_vectors::load("mcp-resources.json")
 }
 
 /// Standard base64, decoded (the cases give binary files as `base64`).

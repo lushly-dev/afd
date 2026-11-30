@@ -3,7 +3,6 @@
 //! registry dispatch. The caller is a host's context field, `extra["caller"]`, as Loam's `caller`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use afd::{
     error_codes, success, BatchCommand, BatchRequest, CommandContext, CommandDefinition,
@@ -21,9 +20,10 @@ impl CommandHandler for Tally {
     }
 }
 
+mod spec_vectors;
+
 fn vectors() -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../spec/vectors/app-calls.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    spec_vectors::load("app-calls.json")
 }
 
 fn interface(name: &str) -> CommandInterface {
@@ -94,7 +94,7 @@ fn check(label: &str, result: &CommandResult<Value>, expected: &Value, refusal: 
 fn the_refusal_is_the_catalog_code_and_there_are_no_language_gaps() {
     let vectors = vectors();
     assert_eq!(vectors["refusal"]["code"], error_codes::CALL_NOT_GRANTED);
-    assert!(vectors["gaps"].as_object().unwrap().is_empty());
+    spec_vectors::assert_no_gaps(&vectors);
     assert!(!ExposeOptions::default().apps);
 }
 

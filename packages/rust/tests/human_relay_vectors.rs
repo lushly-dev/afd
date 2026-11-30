@@ -5,6 +5,7 @@
 #![cfg(all(feature = "server", feature = "approval"))]
 
 mod common;
+mod spec_vectors;
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -17,7 +18,7 @@ use afd::{
     CommandHandler, CommandParameter, CommandRegistry, CommandResult,
 };
 use async_trait::async_trait;
-use common::{command_result, http_post};
+use common::{command_result, modern_post_with_meta};
 use serde_json::{json, Value};
 
 /// A relay whose pending list names the address it is given.
@@ -53,9 +54,7 @@ impl CommandHandler for Never {
 }
 
 fn vectors() -> Value {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../spec/vectors/human-relay.json");
-    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    spec_vectors::load("human-relay.json")
 }
 
 fn server(command: &str, relay: Listing) -> McpServer {
@@ -73,32 +72,16 @@ fn server(command: &str, relay: Listing) -> McpServer {
     McpServer::new(registry, "vectors", "1.0.0").with_human_relay(relay)
 }
 
+/// A call from a client that can be asked with a form.
 async fn call(server: &McpServer, command: &str) -> Value {
-    let body = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": command,
-            "arguments": {},
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } },
-            },
-        },
-    });
-    let (status, response) = http_post(
+    modern_post_with_meta(
         server,
-        body,
-        &[
-            ("mcp-protocol-version", "2026-07-28"),
-            ("mcp-method", "tools/call"),
-            ("mcp-name", command),
-        ],
+        "tools/call",
+        json!({ "name": command, "arguments": {} }),
+        json!({ "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } } }),
+        &[],
     )
-    .await;
-    assert_eq!(status, 200, "{response}");
-    response
+    .await
 }
 
 fn address(case: &Value) -> RelayPending {
@@ -112,7 +95,7 @@ fn address(case: &Value) -> RelayPending {
 
 #[tokio::test]
 async fn rust_is_not_a_gap() {
-    assert!(vectors()["gaps"].get("rust").is_none());
+    spec_vectors::assert_rust_is_not_a_gap(&vectors());
 }
 
 #[tokio::test]

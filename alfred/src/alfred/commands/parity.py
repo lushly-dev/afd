@@ -894,6 +894,10 @@ VECTOR_TEST_GLOBS = {
     "cpp": ("packages/cpp/tests/*vectors_test.cpp",),
 }
 
+# Rust's shared vector loader (`spec_vectors::load`): a suite that calls it loads the file only
+# while the module itself reads and parses the path.
+RUST_SHARED_VECTOR_LOADER = Path("packages/rust/tests/spec_vectors/mod.rs")
+
 
 def _test_sources(root: Path, language: str) -> list[Path]:
     """The language's test files designated to exercise shared behavior vectors."""
@@ -964,8 +968,26 @@ def _python_loads_vector(source: str, fixture: str) -> bool:
     return False
 
 
-def _loads_vector(language: str, source: str, fixture: str) -> bool:
-    """Whether a designated test suite actually invokes its language's vector loader."""
+def _rust_shared_loader_reads(root: Path) -> bool:
+    """Whether Rust's shared vector loader reads and parses the `spec/vectors/` file it is given."""
+    path = root / RUST_SHARED_VECTOR_LOADER
+    if not path.is_file():
+        return False
+    code = _strip_comments(path.read_text(encoding="utf-8"), rust=True)
+    return all(
+        needle in code
+        for needle in ("pub fn load(", "spec/vectors", "read_to_string", "serde_json::from_str")
+    )
+
+
+def _loads_vector(
+    language: str, source: str, fixture: str, *, rust_shared_loader: bool = False
+) -> bool:
+    """Whether a designated test suite actually invokes its language's vector loader.
+
+    ``rust_shared_loader`` says Rust's shared loader reads what it is given, so a Rust suite may
+    load a file through ``spec_vectors::load`` instead of reading it itself.
+    """
     if language == "python":
         return _python_loads_vector(source, fixture)
 
@@ -976,7 +998,8 @@ def _loads_vector(language: str, source: str, fixture: str) -> bool:
     if language == "rust":
         path_load = re.search(rf"\.join\s*\(\s*{literal}", code) is not None
         helper_load = re.search(rf"\bload_vectors\s*\(\s*{literal}", code) is not None
-        return (
+        shared_load = re.search(rf"\bspec_vectors::load\s*\(\s*{literal}", code) is not None
+        return (rust_shared_loader and shared_load) or (
             (path_load or helper_load)
             and "read_to_string" in code
             and "serde_json::from_str" in code
@@ -1026,11 +1049,15 @@ def check_vectors(root: Path) -> dict:
         language: [path.read_text(encoding="utf-8") for path in paths]
         for language, paths in test_files.items()
     }
+    rust_shared_loader = _rust_shared_loader_reads(root)
     for language, test_sources in sources.items():
         report["uncovered"][language] = [
             fixture
             for fixture in fixtures
-            if not any(_loads_vector(language, source, fixture) for source in test_sources)
+            if not any(
+                _loads_vector(language, source, fixture, rust_shared_loader=rust_shared_loader)
+                for source in test_sources
+            )
         ]
 
     report["gaps"] = (
