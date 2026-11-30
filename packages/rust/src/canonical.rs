@@ -6,8 +6,46 @@
 //! ([`input_digest`]) and the journal's cap on a context field's value (`spec/journal.md`,
 //! "Declared context fields") all use it, so they agree with TypeScript byte for byte.
 
+use std::fmt;
+
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
+
+/// Why a JSON value could not be encoded as exact cross-language canonical JSON
+/// ([`input_digest`], `canonical_json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CanonicalJsonError {
+    /// A number exceeds 64-bit precision (only possible with `serde_json/arbitrary_precision`).
+    BeyondSixtyFourBits,
+    /// An integer outside ±2^53 cannot be represented exactly as a 64-bit IEEE-754 float,
+    /// so JavaScript would read two distinct integers as the same value.
+    UnsafeInteger,
+}
+
+impl fmt::Display for CanonicalJsonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BeyondSixtyFourBits => {
+                f.write_str("cannot encode a number beyond 64 bits in canonical JSON")
+            }
+            Self::UnsafeInteger => f.write_str(
+                "cannot encode an integer that a 64-bit float cannot hold exactly in canonical JSON",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CanonicalJsonError {}
+
+impl From<Inexact> for CanonicalJsonError {
+    fn from(inexact: Inexact) -> Self {
+        match inexact {
+            Inexact::BeyondSixtyFourBits => Self::BeyondSixtyFourBits,
+            Inexact::UnsafeInteger => Self::UnsafeInteger,
+        }
+    }
+}
 
 /// Largest integer every JSON number reader holds exactly (`Number.MAX_SAFE_INTEGER`).
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -126,13 +164,8 @@ fn number_len(number: &Number) -> u64 {
 /// # Errors
 /// The input holds an integer that a 64-bit float cannot hold exactly (beyond ±2^53), which
 /// JavaScript would read as another number, so two inputs could share a digest.
-pub fn input_digest(input: &Value) -> Result<String, String> {
-    let canonical = exact(input).map_err(|inexact| match inexact {
-        Inexact::BeyondSixtyFourBits => "Cannot digest an input holding a number beyond 64 bits",
-        Inexact::UnsafeInteger => {
-            "Cannot digest an input holding an integer that a 64-bit float cannot hold exactly"
-        }
-    })?;
+pub fn input_digest(input: &Value) -> Result<String, CanonicalJsonError> {
+    let canonical = exact(input)?;
     Ok(base64url_encode(&Sha256::digest(canonical.as_bytes())))
 }
 

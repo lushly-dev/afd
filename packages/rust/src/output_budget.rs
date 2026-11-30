@@ -88,23 +88,25 @@ impl OutputBudget {
     /// # Errors
     /// A message naming the field for anything but an object with exactly those two members,
     /// each an integer from 1 to 9007199254740991, `defaultBytes` not above `maxBytes`.
-    pub fn from_value(value: &Value) -> Result<Self, String> {
+    pub fn from_value(value: &Value) -> Result<Self, crate::RegistryError> {
         let Value::Object(members) = value else {
-            return Err("outputBudget must be an object { defaultBytes, maxBytes }".to_owned());
+            return Err(crate::RegistryError::InvalidOutputBudget(
+                "outputBudget must be an object { defaultBytes, maxBytes }".to_owned(),
+            ));
         };
         if let Some(extra) = members
             .keys()
             .find(|key| !matches!(key.as_str(), "defaultBytes" | "maxBytes"))
         {
-            return Err(format!(
+            return Err(crate::RegistryError::InvalidOutputBudget(format!(
                 "outputBudget has an unknown member '{extra}'; it takes only defaultBytes and maxBytes"
-            ));
+            )));
         }
         let member = |name: &str| {
             members.get(name).and_then(positive_integer).ok_or_else(|| {
-                format!(
+                crate::RegistryError::InvalidOutputBudget(format!(
                     "outputBudget.{name} must be an integer from 1 to {MAX_OUTPUT_BUDGET_BYTES}"
-                )
+                ))
             })
         };
         let budget = Self::new(member("defaultBytes")?, member("maxBytes")?);
@@ -116,22 +118,22 @@ impl OutputBudget {
     ///
     /// # Errors
     /// A message naming the field.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), crate::RegistryError> {
         for (name, bytes) in [
             ("defaultBytes", self.default_bytes),
             ("maxBytes", self.max_bytes),
         ] {
             if !(1..=MAX_OUTPUT_BUDGET_BYTES).contains(&bytes) {
-                return Err(format!(
+                return Err(crate::RegistryError::InvalidOutputBudget(format!(
                     "outputBudget.{name} must be an integer from 1 to {MAX_OUTPUT_BUDGET_BYTES}, not {bytes}"
-                ));
+                )));
             }
         }
         if self.default_bytes > self.max_bytes {
-            return Err(format!(
+            return Err(crate::RegistryError::InvalidOutputBudget(format!(
                 "outputBudget.defaultBytes ({}) must not be above outputBudget.maxBytes ({})",
                 self.default_bytes, self.max_bytes
-            ));
+            )));
         }
         Ok(())
     }
@@ -332,14 +334,14 @@ mod tests {
     fn declarations_name_the_field() {
         let error =
             OutputBudget::from_value(&json!({"defaultBytes": 65, "maxBytes": 64})).unwrap_err();
-        assert!(error.contains("defaultBytes"), "{error}");
+        assert!(error.to_string().contains("defaultBytes"), "{error}");
         let error = OutputBudget::from_value(&json!({"defaultBytes": 1})).unwrap_err();
-        assert!(error.contains("maxBytes"), "{error}");
+        assert!(error.to_string().contains("maxBytes"), "{error}");
         let error = OutputBudget::new(0, 4).check().unwrap_err();
-        assert!(error.contains("defaultBytes"), "{error}");
+        assert!(error.to_string().contains("defaultBytes"), "{error}");
         let error = OutputBudget::new(1, MAX_OUTPUT_BUDGET_BYTES + 1)
             .check()
             .unwrap_err();
-        assert!(error.contains("maxBytes"), "{error}");
+        assert!(error.to_string().contains("maxBytes"), "{error}");
     }
 }

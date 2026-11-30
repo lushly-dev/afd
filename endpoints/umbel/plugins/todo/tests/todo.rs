@@ -167,6 +167,7 @@ fn the_manifests_schemas_and_effects_equal_the_backends_definitions() {
             None | Some(ApprovalPolicy::NotRequired) => "none",
             Some(ApprovalPolicy::Required) => "required",
             Some(ApprovalPolicy::Conditional(_)) => "non-human",
+            Some(other) => panic!("unexpected approval policy for {name}: {other:?}"),
         };
         assert_eq!(
             declared

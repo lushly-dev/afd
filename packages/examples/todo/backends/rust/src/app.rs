@@ -93,13 +93,17 @@ pub fn registry(
                 ) {
                     definition.approval = None;
                 }
-                registry.register_with_schema(definition, schema)?;
+                registry
+                    .register_with_schema(definition, schema)
+                    .map_err(|e| e.to_string())?;
             }
         }
     }
     // The idempotency step answers a repeat of a `keyed` command's call that carries a key, from
     // an in-memory store (`spec/idempotency.md`, S1 to S13).
-    registry.set_idempotency(afd::IdempotencyOptions::new())?;
+    registry
+        .set_idempotency(afd::IdempotencyOptions::new())
+        .map_err(|e| e.to_string())?;
     if approvals == Approvals::Agents {
         // Built after the commands are registered: `registry.list()` is a snapshot.
         let options = ApprovalMiddlewareOptions::new(secret, registry.list())
@@ -107,7 +111,7 @@ pub fn registry(
             .with_summarize(move |command, input, _context| {
                 (command == "todo-clear").then(|| summarize_clear(&store, input))
             });
-        registry.add_middleware(create_approval_middleware(options)?);
+        registry.add_middleware(create_approval_middleware(options).map_err(|e| e.to_string())?);
     }
     Ok(registry)
 }

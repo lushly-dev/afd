@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::{
-    parse_journal, serialize_journal_entry, JournalEntry, JournalRange, JournalRecord, JournalSink,
+    parse_journal, serialize_journal_entry, JournalEntry, JournalError, JournalRange,
+    JournalRecord, JournalSink,
 };
 
 /// A [`JournalSink`] that appends one JSON line per entry to a file.
@@ -99,7 +100,7 @@ impl FileJournalSink {
         format!("Journal file {}: {error}", self.path.display())
     }
 
-    fn read_file(&self) -> Result<FileContents, String> {
+    fn read_file(&self) -> Result<FileContents, JournalError> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -109,15 +110,22 @@ impl FileJournalSink {
                     torn_at: None,
                 })
             }
-            Err(error) => return Err(self.describe(error)),
+            Err(error) => return Err(JournalError::Io(self.describe(error))),
         };
         let cut = bytes
             .iter()
             .rposition(|byte| *byte == b'\n')
             .map_or(0, |index| index + 1);
         let (complete, tail) = bytes.split_at(cut);
-        let complete = std::str::from_utf8(complete).map_err(|error| self.describe(error))?;
-        let mut entries = parse_journal(complete).map_err(|error| self.describe(error))?;
+        let complete = std::str::from_utf8(complete)
+            .map_err(|error| JournalError::Io(self.describe(error)))?;
+        let mut entries = parse_journal(complete).map_err(|error| match error {
+            JournalError::Parse { line, message } => JournalError::Parse {
+                line,
+                message: self.describe(message),
+            },
+            other => JournalError::Io(self.describe(other)),
+        })?;
         let mut torn_at = None;
         // A write cut inside a multi-byte character leaves a tail that is not UTF-8: torn too.
         match std::str::from_utf8(tail) {
@@ -139,10 +147,15 @@ impl FileJournalSink {
 
 impl FileJournalSink {
     /// [`JournalSink::append`], on the calling thread.
-    pub(super) fn append_blocking(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    pub(super) fn append_blocking(
+        &self,
+        record: JournalRecord,
+    ) -> Result<JournalEntry, JournalError> {
         #[cfg(feature = "journal-file-shared")]
         if self.shared.is_some() {
-            let lock = self.lock().map_err(|error| self.describe(error))?;
+            let lock = self
+                .lock()
+                .map_err(|error| JournalError::Lock(self.describe(error)))?;
             return self.append_locked(&lock, record);
         }
         let mut last_seq = self.last_seq.lock().unwrap_or_else(PoisonError::into_inner);
@@ -155,9 +168,9 @@ impl FileJournalSink {
                     let file = OpenOptions::new()
                         .write(true)
                         .open(&self.path)
-                        .map_err(|error| self.describe(error))?;
+                        .map_err(|error| JournalError::Io(self.describe(error)))?;
                     file.set_len(torn_at)
-                        .map_err(|error| self.describe(error))?;
+                        .map_err(|error| JournalError::Io(self.describe(error)))?;
                 } else if existing.unterminated {
                     prefix = "\n";
                 }
@@ -166,7 +179,8 @@ impl FileJournalSink {
                     .parent()
                     .filter(|parent| !parent.as_os_str().is_empty())
                 {
-                    fs::create_dir_all(parent).map_err(|error| self.describe(error))?;
+                    fs::create_dir_all(parent)
+                        .map_err(|error| JournalError::Io(self.describe(error)))?;
                 }
                 existing.entries.last().map_or(0, |entry| entry.seq)
             }
@@ -196,14 +210,17 @@ impl FileJournalSink {
             // Part of the line may be on disk: read the file again on the next append, so its
             // `seq` follows what is there (a torn line is cut first).
             *last_seq = None;
-            return Err(self.describe(error));
+            return Err(JournalError::Io(self.describe(error)));
         }
         *last_seq = Some(entry.seq);
         Ok(entry)
     }
 
     /// [`JournalSink::read`], on the calling thread.
-    pub(super) fn read_blocking(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    pub(super) fn read_blocking(
+        &self,
+        range: JournalRange,
+    ) -> Result<Vec<JournalEntry>, JournalError> {
         // A shared sink reads without a lock: a torn last line is skipped.
         #[cfg(feature = "journal-file-shared")]
         if self.shared.is_some() {
@@ -217,11 +234,11 @@ impl FileJournalSink {
 
 #[async_trait]
 impl JournalSink for FileJournalSink {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
         self.append_blocking(record)
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         self.read_blocking(range)
     }
 }

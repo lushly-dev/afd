@@ -309,7 +309,8 @@ pub fn mcp_server(
         "todo-app-rust",
         env!("CARGO_PKG_VERSION"),
     )
-    .with_contexts(contexts())?
+    .with_contexts(contexts())
+    .map_err(|e| e.to_string())?
     .with_confirmations(config.confirmations)
     .with_tool_strategy(config.strategy);
     if let Some(ref task_options) = config.task_options {
@@ -317,7 +318,7 @@ pub fn mcp_server(
     }
     // After the context commands, as TypeScript's `bootstrap: true` registers them, so the
     // `bootstrap` tool lists its actions in TypeScript's order.
-    afd::register_bootstrap_commands(&registry)?;
+    afd::register_bootstrap_commands(&registry).map_err(|e| e.to_string())?;
     Ok(server)
 }
 

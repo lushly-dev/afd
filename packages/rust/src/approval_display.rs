@@ -41,6 +41,7 @@ pub const APPROVAL_DISPLAY_LIMITS: ApprovalDisplayLimits = ApprovalDisplayLimits
 
 /// Why [`approval_display`] refused an input, in the order the checks run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ApprovalDisplayRefusal {
     /// Approvals' canonical JSON does not accept it (an integer a 64-bit float cannot hold).
     NotJson,

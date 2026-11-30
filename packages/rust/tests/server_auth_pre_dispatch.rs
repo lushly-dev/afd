@@ -197,6 +197,7 @@ async fn through_host(
                 .await
                 .unwrap(),
         ),
+        other => panic!("unexpected pre-dispatch decision: {other:?}"),
     }
 }
 
@@ -722,6 +723,7 @@ async fn a_host_layer_with_the_check_refuses_before_dispatch_and_passes_the_rest
                 PreDispatch::Proceed => {
                     send_to(service, http::Request::from_parts(parts, Full::new(bytes))).await
                 }
+                other => panic!("unexpected pre-dispatch decision: {other:?}"),
             }
         }
     };

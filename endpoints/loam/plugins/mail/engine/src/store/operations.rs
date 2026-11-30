@@ -690,7 +690,7 @@ fn proposal_digest_on(
         "query": query,
         "items": items_digest,
     });
-    afd::input_digest(&payload).map_err(StoreError::InvalidDigest)
+    afd::input_digest(&payload).map_err(|error| StoreError::InvalidDigest(error.to_string()))
 }
 
 /// Checks whether proposal `id` can be approved with `expected_digest` at

@@ -124,7 +124,7 @@ async fn run_server(registry: Arc<CommandRegistry>, config: ServerConfig) -> Exi
 /// nothing else is printed there.
 async fn run_stdio(registry: Arc<CommandRegistry>, config: ServerConfig) -> ExitCode {
     let served = match server::mcp_server(registry, &config) {
-        Ok(mcp) => mcp.serve_stdio().await,
+        Ok(mcp) => mcp.serve_stdio().await.map_err(|error| error.to_string()),
         Err(error) => Err(error),
     };
     match served {

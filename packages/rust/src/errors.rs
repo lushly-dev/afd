@@ -1245,6 +1245,10 @@ pub fn is_command_recovery(value: &serde_json::Value) -> bool {
 }
 
 /// Type guard to check if a value is a CommandError.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `CommandError` with serde directly instead"
+)]
 pub fn is_command_error<T: Serialize>(value: &T) -> bool {
     if let Ok(json) = serde_json::to_value(value) {
         json.get("code").is_some() && json.get("message").is_some()
@@ -1254,6 +1258,7 @@ pub fn is_command_error<T: Serialize>(value: &T) -> bool {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

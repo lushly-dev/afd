@@ -90,7 +90,7 @@ assert_eq!(result.confidence, Some(0.92));
 ### Streaming
 - `ProgressChunk`, `DataChunk`, `CompleteChunk`, `ErrorChunk` - Stream chunks
 - `StreamChunk` - Union of all chunk types, discriminated by `type`
-- `StreamOptions`, `StreamCallbacks` - Stream configuration
+- `StreamExecutorOptions`, `StreamCallbacks` - Stream configuration
 
 ### Pipelines
 - `PipelineRequest`, `PipelineStep`, `PipelineOptions`, `PipelineCondition`
@@ -435,8 +435,10 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   every build, WebAssembly included.
 - `journal-file-shared` - `FileJournalSink::shared`: several sinks and processes append to one
   journal file under an exclusive OS file lock (`lock`, `append_locked`, `JournalFileLock`), reading
-  the last `seq` from the end of the file instead of caching it. **It needs Rust 1.89**
-  (`std::fs::File::lock`); the rest of the crate keeps the 1.85 minimum. Local file systems only.
+  the last `seq` from the end of the file instead of caching it and keeping the open file handle
+  between appends (reopening whenever the path is rotated, replaced, or deleted). **It needs Rust
+  1.89** (`std::fs::File::lock`); the rest of the crate keeps the 1.85 minimum. Local file systems
+  only.
 - `approval` (default) - The approval middleware (`create_approval_middleware`): a command whose
   `ApprovalPolicy` holds the call fails with `APPROVAL_REQUIRED` and an HMAC-SHA256 token bound to
   the command, the validated input and the actor, until trusted code retries it with
@@ -480,8 +482,9 @@ Dropping the call cancels the flow. Raw registry execution remains a trusted hos
   `with_on_approval_required` request) and `DirectApprovalRequest::approval_id` carry the id a held
   call's token will have, so the surface that asks the person can keep it beside them.
 - `server` - An MCP server for a `CommandRegistry` (`afd::server::McpServer`), built on the official
-  MCP Rust SDK ([`rmcp`](https://crates.io/crates/rmcp)). One Streamable HTTP endpoint
-  (`streamable_http_service`, a `tower` service to mount at `/mcp`) or one stdio connection
+  MCP Rust SDK ([`rmcp`](https://crates.io/crates/rmcp), re-exported at `afd::server::rmcp`). One
+  Streamable HTTP endpoint (`streamable_http_service` / `try_streamable_http_service`, returning
+  `afd::server::McpHttpService`, a `tower` service to mount at `/mcp`) or one stdio connection
   (`serve_stdio`) serves MCP 2026-07-28 statelessly (per-request `_meta`, `server/discover`, the
   `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers) and 2025 clients that open with
   `initialize`. Only MCP-exposed commands are listed or callable; unknown and unexposed tools return a
@@ -645,8 +648,9 @@ let server = McpServer::new(registry, "todo", "1.0.0")
 `SkillCatalog` is a checked, fixed set of Agent Skills whose files are served as `skill://`
 resources and through `skills/list` and `skills/get`:
 
-```rust,ignore
-# async fn run() -> Result<(), String> {
+```rust,no_run
+# #[cfg(feature = "server")]
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
 use std::sync::Arc;
 use afd::server::{McpServer, ResourceEntry, Skill, SkillCatalog};
 use afd::CommandRegistry;
@@ -663,7 +667,8 @@ McpServer::new(Arc::new(CommandRegistry::new()), "my-app", "1.0.0")
     .with_resources(notes)
     .with_skills(catalog)
     .serve_stdio()
-    .await
+    .await?;
+# Ok(())
 # }
 ```
 

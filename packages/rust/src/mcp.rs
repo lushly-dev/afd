@@ -1,6 +1,7 @@
 //! Model Context Protocol (MCP) types.
 //!
 //! MCP is a JSON-RPC based protocol used by AFD for agent tooling surfaces.
+#![allow(deprecated)]
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,6 +14,7 @@ static REQUEST_ID: AtomicU64 = AtomicU64::new(0);
 /// MCP JSON-RPC request/response identifier.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum McpId {
     /// Numeric request identifier.
     Number(u64),

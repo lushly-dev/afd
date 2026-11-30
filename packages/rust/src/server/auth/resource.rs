@@ -136,29 +136,33 @@ impl ProtectedResource {
     /// # Errors
     /// `resource` or an authorization server is not an absolute `https` URL without user
     /// information, query or fragment; no authorization server is named, or one is named twice.
-    pub fn new<I, S>(resource: impl Into<String>, authorization_servers: I) -> Result<Self, String>
+    pub fn new<I, S>(
+        resource: impl Into<String>,
+        authorization_servers: I,
+    ) -> Result<Self, super::AuthConfigError>
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
         let resource = resource.into();
-        check_https_url("resource", &resource)?;
+        check_https_url("resource", &resource).map_err(super::AuthConfigError::InvalidUrl)?;
         let mut servers: Vec<String> = Vec::new();
         for server in authorization_servers {
             let server = server.into();
-            check_https_url("authorization server", &server)?;
+            check_https_url("authorization server", &server)
+                .map_err(super::AuthConfigError::InvalidUrl)?;
             if servers.contains(&server) {
-                return Err(format!(
+                return Err(super::AuthConfigError::InvalidUrl(format!(
                     "[AFD] authorization server {server:?} is named more than once"
-                ));
+                )));
             }
             servers.push(server);
         }
         if servers.is_empty() {
-            return Err(
+            return Err(super::AuthConfigError::InvalidUrl(
                 "[AFD] protected-resource metadata needs at least one authorization server"
                     .to_owned(),
-            );
+            ));
         }
         Ok(Self {
             resource,
@@ -175,7 +179,7 @@ impl ProtectedResource {
     ///
     /// # Errors
     /// A scope that is not a scope token (RFC 6749 3.3), or one named twice.
-    pub fn with_scopes_supported<I, S>(mut self, scopes: I) -> Result<Self, String>
+    pub fn with_scopes_supported<I, S>(mut self, scopes: I) -> Result<Self, super::AuthConfigError>
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -184,10 +188,14 @@ impl ProtectedResource {
         for scope in scopes {
             let scope = scope.into();
             if !is_scope_token(&scope) {
-                return Err(format!("[AFD] scope {scope:?} is not an OAuth scope token"));
+                return Err(super::AuthConfigError::InvalidScope(format!(
+                    "[AFD] scope {scope:?} is not an OAuth scope token"
+                )));
             }
             if supported.contains(&scope) {
-                return Err(format!("[AFD] scope {scope:?} is published more than once"));
+                return Err(super::AuthConfigError::InvalidScope(format!(
+                    "[AFD] scope {scope:?} is published more than once"
+                )));
             }
             supported.push(scope);
         }

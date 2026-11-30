@@ -181,7 +181,7 @@ fn tool_meta_keys_follow_the_key_rule() {
         if case["allowed"] == true {
             assert_eq!(registered, Ok(()), "{case}");
         } else {
-            let error = registered.expect_err(&format!("{case}"));
+            let error = registered.expect_err(&format!("{case}")).to_string();
             assert!(
                 error.contains(&format!("\"{key}\"")) && error.contains("meta-probe"),
                 "{case}: {error}"
@@ -193,8 +193,9 @@ fn tool_meta_keys_follow_the_key_rule() {
 #[test]
 fn catalog_failures_refuse_to_start_naming_the_entry() {
     for case in cases()["catalogFailures"].as_array().unwrap() {
-        let error =
-            SkillCatalog::new(skills_of(&case["skills"])).expect_err(&format!("{}", case["name"]));
+        let error = SkillCatalog::new(skills_of(&case["skills"]))
+            .expect_err(&format!("{}", case["name"]))
+            .to_string();
         let entry = case["entry"].as_str().unwrap();
         assert!(error.contains(entry), "{}: {error}", case["name"]);
     }
@@ -784,7 +785,7 @@ async fn a_provider_that_breaks_a_rule_is_refused_at_start_and_when_listed() {
         .unwrap()
         .push(ResourceEntry::new("skill://x/SKILL.md", "stolen"));
     let error = server.validate().unwrap_err();
-    assert!(error.contains("skill://x/SKILL.md"), "{error}");
+    assert!(error.to_string().contains("skill://x/SKILL.md"), "{error}");
     assert!(server
         .try_streamable_http_service(Default::default())
         .is_err());
@@ -888,4 +889,13 @@ async fn a_panicking_provider_is_an_internal_error_not_a_hang() {
         .await;
     assert_eq!(error_of(&response).0, -32603, "{response}");
     assert!(!response.to_string().contains("provider failed"));
+}
+
+#[test]
+fn skill_catalog_does_not_misclassify_invalid_paths_containing_more_than() {
+    let err = SkillCatalog::new(vec![Skill::new("more than one")]).unwrap_err();
+    assert!(
+        matches!(err, afd::server::SkillError::InvalidSkill(_)),
+        "expected InvalidSkill for invalid path containing 'more than ', got {err:?}"
+    );
 }

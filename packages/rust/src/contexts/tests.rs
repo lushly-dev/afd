@@ -51,7 +51,7 @@ fn stacks_cap_depth_and_ignore_reentering_the_active_context() {
     stack.enter("b").unwrap();
     assert_eq!(
         stack.enter("c").unwrap_err(),
-        "Context stack is limited to 2 levels"
+        ContextError::MaxDepthExceeded { max_depth: 2 }
     );
     assert_eq!(stack.exit().as_deref(), Some("b"));
     assert_eq!(stack.active().as_deref(), Some("a"));
@@ -398,7 +398,9 @@ fn registration_rejects_bad_configurations() {
     assert!(register_context_commands(&registry, vec![ContextConfig::new(" ")]).is_err());
     register_context_commands(&registry, configs()).unwrap();
     assert_eq!(
-        register_context_commands(&registry, configs()).unwrap_err(),
+        register_context_commands(&registry, configs())
+            .unwrap_err()
+            .to_string(),
         "Reserved context command name: afd-context-list"
     );
 }

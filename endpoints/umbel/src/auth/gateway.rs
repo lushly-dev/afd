@@ -74,7 +74,8 @@ pub(crate) const REALM: &str = "umbel";
 ///
 /// # Errors
 /// Never for these constants; AFD's checks on a scheme and a parameter, should they change.
-pub(crate) fn scope_challenge() -> Result<afd::server::auth::ScopeChallenge, String> {
+pub(crate) fn scope_challenge()
+-> Result<afd::server::auth::ScopeChallenge, afd::server::auth::AuthConfigError> {
     afd::server::auth::ScopeChallenge::new(SCHEME)?.with_param("realm", REALM)
 }
 /// The 401 body's suggestion (4.4).

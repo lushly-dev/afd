@@ -58,6 +58,7 @@ const MAX_TOKEN_LENGTH: usize = 1024;
 
 /// How often a token may run its command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ApprovalReplay {
     /// A token runs the command once; a second call with it is held again with
     /// `already-used` (the default).
@@ -468,21 +469,21 @@ impl fmt::Debug for ApprovalMiddlewareOptions {
 /// ```
 pub fn create_approval_middleware(
     options: ApprovalMiddlewareOptions,
-) -> Result<CommandMiddleware, String> {
+) -> Result<CommandMiddleware, crate::MiddlewareError> {
     if options
         .secrets
         .iter()
         .any(|secret| secret.len() < MIN_SECRET_BYTES)
     {
-        return Err(format!(
+        return Err(crate::MiddlewareError::InvalidSecret(format!(
             "Approval secret must be at least {MIN_SECRET_BYTES} bytes"
-        ));
+        )));
     }
     if options.ttl_ms == 0 || options.ttl_ms > MAX_TTL_MS {
-        return Err(
+        return Err(crate::MiddlewareError::InvalidOption(
             "Approval ttl_ms must be a positive whole number of milliseconds, at most 24 hours"
                 .into(),
-        );
+        ));
     }
     let process_state = crate::middleware::process_state::ApprovalProcessState {
         installed: true,

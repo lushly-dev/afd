@@ -31,7 +31,7 @@
 
 use afd::{
     BoxFuture, Clock, CommandContext, CommandError, CommandMiddleware, CommandResult, JournalEntry,
-    JournalRange, JournalRecord, JournalSink, MiddlewareNext, failure,
+    JournalError, JournalRange, JournalRecord, JournalSink, MiddlewareNext, failure,
 };
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
@@ -776,7 +776,7 @@ impl SinkCore {
             live.journal_ok.store(false, Ordering::SeqCst);
             return Err(format!("the journal cannot be written: {error}"));
         }
-        let outcome = self.inner.append(record).await;
+        let outcome = self.inner.append(record).await.map_err(|e| e.to_string());
         live.journal_ok.store(outcome.is_ok(), Ordering::SeqCst);
         outcome
     }
@@ -837,14 +837,15 @@ impl PolicySink {
 impl JournalSink for PolicySink {
     /// Runs on a task of its own: a dropped call (a timeout) must not stop it between writing
     /// a held entry and taking it off the queue, or the entry would be written twice.
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
         let core = Arc::clone(&self.0);
         tokio::spawn(async move { core.append(record).await })
             .await
             .unwrap_or_else(|error| Err(format!("the journal append did not finish: {error}")))
+            .map_err(JournalError::other)
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         self.0.inner.read(range).await
     }
 }

@@ -40,12 +40,23 @@ wasm = ["dep:getrandom", "getrandom/wasm_js"]
 journal-file = []
 # `FileJournalSink::shared`: several sinks and processes append to one journal file under an
 # exclusive OS file lock (`std::fs::File::lock` and `try_lock`). Needs Rust 1.89.
-journal-file-shared = ["journal-file"]
+journal-file-shared = ["journal-file", "dep:same-file"]
 # The approval middleware (`create_approval_middleware`): HMAC-SHA256 tokens and OS-random nonces.
 approval = ["dep:hmac", "dep:subtle", "dep:getrandom"]
 # MCP server over Streamable HTTP and stdio, built on the official Rust SDK (`rmcp`). Serves MCP
 # 2026-07-28 (stateless, per-request `_meta`) and 2025 `initialize` clients. Needs Rust 1.88.
-server = ["native", "frontmatter", "dep:rmcp", "dep:http", "dep:getrandom", "tokio/rt", "tokio/io-std"]
+server = [
+    "native",
+    "frontmatter",
+    "dep:rmcp",
+    "dep:http",
+    "dep:bytes",
+    "dep:http-body",
+    "dep:tower-service",
+    "dep:getrandom",
+    "tokio/rt",
+    "tokio/io-std",
+]
 # OAuth 2.1 resource-server authorization for the MCP server over HTTP (`afd::server::auth`,
 # `spec/authorization.md`): the bearer layer, AFD's JWT verifier (`jsonwebtoken` on the `aws-lc-rs`
 # backend, a C build), protected-resource metadata and scope decisions. Implies `server`; needs
@@ -151,6 +162,12 @@ web-time = "1.1"
 # Every other target has an OS random source, so the dispatch id always draws from it.
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
 getrandom = ">=0.3, <0.5"
+
+# `journal-file-shared` on Windows: attribute-only file identity (`volume_serial_number`,
+# `file_index`) via `GetFileInformationByHandle` so `FileJournalSink::shared` keeps its handle
+# across appends and still detects rotation or replacement without unsafe code (#3097).
+[target.'cfg(windows)'.dependencies]
+same-file = { version = "1.0", optional = true }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = "0.3"

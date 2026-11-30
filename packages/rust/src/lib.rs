@@ -64,6 +64,7 @@
 // docs.rs builds with `--cfg docsrs` on nightly, where the `doc(cfg)` badges on
 // feature-gated items need the unstable `doc_cfg` feature.
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(test, allow(deprecated))]
 #![forbid(unsafe_code)]
 
 /// Compiles and runs the README examples as doctests.
@@ -84,6 +85,10 @@ pub mod cancellation;
 mod canonical;
 pub mod clock;
 pub mod commands;
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript-port connector types have no Rust implementation and will be removed in a later breaking release"
+)]
 pub mod connectors;
 pub mod context_fields;
 pub mod contexts;
@@ -96,6 +101,10 @@ pub mod frontmatter;
 pub mod handoff;
 pub mod idempotency;
 pub mod journal;
+#[deprecated(
+    since = "0.4.0",
+    note = "Unused TypeScript-port JSON-RPC types; use `afd::server` (feature `server`) for MCP serving. Will be removed in a later breaking release"
+)]
 pub mod mcp;
 mod meta_keys;
 pub mod metadata;
@@ -163,6 +172,7 @@ pub use result::{
 // RE-EXPORTS: Error types
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
 pub use errors::{
     create_error, error_codes, internal_error, is_command_error, is_command_recovery,
     not_found_error, rate_limit_error, timeout_error, validation_error, wrap_error, CommandError,
@@ -189,15 +199,16 @@ pub use commands::{
     validate_command_name, BoxFuture, CallGrant, CommandConfirmationMode, CommandContext,
     CommandDefinition, CommandExample, CommandHandler, CommandInterface, CommandMiddleware,
     CommandParameter, CommandRegistry, ExecutionTime, ExposeOptions, JsonSchema, JsonSchemaType,
-    McpInputSchema, McpTool, MiddlewareNext, TaskSupport, DEFAULT_COMMAND_TIMEOUT_MS,
-    DEFAULT_MAX_BATCH_PARALLELISM, DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_VALIDATION_ISSUES,
+    McpInputSchema, McpTool, MiddlewareNext, RegistryError, TaskSupport,
+    DEFAULT_COMMAND_TIMEOUT_MS, DEFAULT_MAX_BATCH_PARALLELISM, DEFAULT_MAX_BATCH_SIZE,
+    DEFAULT_MAX_VALIDATION_ISSUES,
 };
 
 pub use cancellation::{
     CancellationSignal, CancellationToken, Cancelled, MAX_PROGRESS_MESSAGE_BYTES,
 };
 
-pub use canonical::{approval_id, input_digest};
+pub use canonical::{approval_id, input_digest, CanonicalJsonError};
 pub use credentials::{
     credentials_binding, is_scope_token, principal_binding, Credentials, IncompleteCredentials,
 };
@@ -205,31 +216,42 @@ pub use idempotency::{
     check_idempotency_options, derive_idempotency_key, invalid_idempotency_key_error,
     is_idempotency_key, is_idempotency_support, IdempotencyOptions, IdempotencyRecord,
     IdempotencyRecordState, IdempotencyRequestKind, IdempotencyReservation,
-    IdempotencyReserveOutcome, IdempotencySettlement, IdempotencyStore, IdempotencySupport,
-    InMemoryIdempotencyStore, AFD_IDEMPOTENCY_KEY_META_KEY, DEFAULT_IDEMPOTENCY_LEASE_MS,
-    DEFAULT_IDEMPOTENCY_TTL_MS, IDEMPOTENT_REPLAY_KEY,
+    IdempotencyReserveOutcome, IdempotencySettlement, IdempotencyStore, IdempotencyStoreError,
+    IdempotencySupport, InMemoryIdempotencyStore, AFD_IDEMPOTENCY_KEY_META_KEY,
+    DEFAULT_IDEMPOTENCY_LEASE_MS, DEFAULT_IDEMPOTENCY_TTL_MS, IDEMPOTENT_REPLAY_KEY,
 };
 pub use meta_keys::{check_meta_entry, MCP_APPS_META_KEY};
+pub use middleware::MiddlewareError;
 pub use output_budget::{OutputBudget, AFD_OUTPUT_BUDGET_META_KEY, MAX_OUTPUT_BUDGET_BYTES};
 
 pub use contexts::{
-    get_context_commands, register_context_commands, ContextConfig, ContextStack,
+    get_context_commands, register_context_commands, ContextConfig, ContextError, ContextStack,
     AFD_CONTEXT_META_KEY, DEFAULT_CONTEXT_MAX_DEPTH,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// RE-EXPORTS: Connector types
+// RE-EXPORTS: Connector types (deprecated)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript-port connector types have no Rust implementation and will be removed in a later breaking release"
+)]
 pub use connectors::{
     GitHubConnectorOptions, Issue, IssueCreateOptions, IssueFilters, PackageManager,
     PackageManagerConnectorOptions, PrCreateOptions, PullRequest,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// RE-EXPORTS: MCP types
+// RE-EXPORTS: MCP types (deprecated)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
+#[deprecated(
+    since = "0.4.0",
+    note = "Unused TypeScript-port JSON-RPC types; use `afd::server` (feature `server`) for MCP serving. Will be removed in a later breaking release"
+)]
 pub use mcp::{
     audio_content, create_mcp_error_response, create_mcp_null_id_error_response,
     create_mcp_request, create_mcp_response, is_mcp_notification, is_mcp_request, is_mcp_response,
@@ -244,6 +266,7 @@ pub use mcp::{
 // RE-EXPORTS: Batch types
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
 pub use batch::{
     calculate_batch_confidence, create_batch_request, create_batch_result,
     create_failed_batch_result, is_batch_command, is_batch_request, is_batch_result, BatchCommand,
@@ -256,6 +279,7 @@ pub use batch::{
 // ═══════════════════════════════════════════════════════════════════════════════
 
 pub use stream_executor::{execute_stream, StreamExecutorOptions};
+#[allow(deprecated)]
 pub use streaming::{
     collect_stream_data, consume_stream, create_complete_chunk, create_data_chunk,
     create_error_chunk, create_progress_chunk, create_progress_chunk_with_steps,
@@ -268,6 +292,7 @@ pub use streaming::{
 // RE-EXPORTS: Pipeline types
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
 pub use pipeline::{
     aggregate_pipeline_alternatives, aggregate_pipeline_confidence, aggregate_pipeline_reasoning,
     aggregate_pipeline_sources, aggregate_pipeline_warnings, build_confidence_breakdown,
@@ -309,6 +334,7 @@ pub use builtin_names::{
 // RE-EXPORTS: Handoff types
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
 pub use handoff::{
     create_handoff, default_reconnect_policy, get_handoff_protocol, get_handoff_ttl, is_handoff,
     is_handoff_command, is_handoff_expired, is_handoff_protocol, is_reconnect_policy,
@@ -328,10 +354,10 @@ pub use journal::AsyncFileJournalSink;
 pub use journal::FileJournalSink;
 pub use journal::{
     create_context_digest, is_journal_entry, journal_actor, parse_journal, replay_journal,
-    serialize_journal, serialize_journal_entry, JournalContextDigest, JournalEntry, JournalRange,
-    JournalRecord, JournalRecorder, JournalRedactInfo, JournalSink, JournalTape, MemoryJournalSink,
-    ReplayDifference, ReplayDifferenceKind, ReplayEntryReport, ReplayJournalOptions, ReplayReport,
-    ReplayStatus,
+    serialize_journal, serialize_journal_entry, JournalContextDigest, JournalEntry, JournalError,
+    JournalRange, JournalRecord, JournalRecorder, JournalRedactInfo, JournalSink, JournalTape,
+    MemoryJournalSink, ReplayDifference, ReplayDifferenceKind, ReplayEntryReport,
+    ReplayJournalOptions, ReplayReport, ReplayStatus,
 };
 #[cfg(feature = "journal-file-shared")]
 #[cfg_attr(docsrs, doc(cfg(feature = "journal-file-shared")))]
@@ -362,17 +388,19 @@ pub use approval_display::{
 // ═══════════════════════════════════════════════════════════════════════════════
 
 pub use actor::{
-    is_actor, is_actor_kind, with_context_defaults, Actor, ActorKind, ContextDefaults, ACTOR_KINDS,
+    is_actor, is_actor_kind, with_context_defaults, Actor, ActorKind, ActorKindParseError,
+    ContextDefaults, ACTOR_KINDS,
 };
 pub use clock::{
-    fixed_clock, seeded_random, Clock, ClockInstant, ManualClock, RandomSource, SeededRandom,
-    SystemClock, SystemRandom, SYSTEM_CLOCK, SYSTEM_RANDOM,
+    fixed_clock, seeded_random, Clock, ClockInstant, ClockParseError, ManualClock, RandomSource,
+    SeededRandom, SystemClock, SystemRandom, SYSTEM_CLOCK, SYSTEM_RANDOM,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // RE-EXPORTS: Telemetry types
 // ═══════════════════════════════════════════════════════════════════════════════
 
+#[allow(deprecated)]
 pub use telemetry::{create_telemetry_event, is_telemetry_event, TelemetryEvent, TelemetrySink};
 
 // ═══════════════════════════════════════════════════════════════════════════════

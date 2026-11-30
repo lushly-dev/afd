@@ -20,8 +20,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use afd::{
-    CommandRegistry, FileJournalSink, JournalEntry, JournalRange, JournalRecord, JournalRecorder,
-    JournalSink,
+    CommandRegistry, FileJournalSink, JournalEntry, JournalError, JournalRange, JournalRecord,
+    JournalRecorder, JournalSink,
 };
 use async_trait::async_trait;
 
@@ -102,13 +102,14 @@ impl PrivateFile {
 
 #[async_trait]
 impl JournalSink for PrivateFile {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
-        self.prepare()
-            .map_err(|error| format!("the journal could not be made private: {error}"))?;
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
+        self.prepare().map_err(|error| {
+            JournalError::io(format!("the journal could not be made private: {error}"))
+        })?;
         self.file.append(record).await
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         self.file.read(range).await
     }
 }

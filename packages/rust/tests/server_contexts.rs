@@ -344,5 +344,21 @@ fn with_contexts_reserves_the_context_command_names() {
         .with_contexts(vec![ContextConfig::new("a")])
         .err()
         .unwrap();
-    assert_eq!(error, "Reserved context command name: afd-context-list");
+    assert_eq!(
+        error.to_string(),
+        "Reserved context command name: afd-context-list"
+    );
+}
+
+#[test]
+fn with_contexts_preserves_registry_error_as_source() {
+    use std::error::Error;
+    let error = McpServer::new(Arc::new(CommandRegistry::new()), "x", "1")
+        .with_contexts(vec![])
+        .err()
+        .expect("with_contexts should reject empty contexts");
+    assert!(
+        error.source().is_some(),
+        "expected Error::source() to preserve RegistryError, got {error:?}"
+    );
 }

@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::credentials::Credentials;
 
 use super::resource::{audience_accepts, check_https_url};
-use super::RuleCode;
+use super::{AuthConfigError, RuleCode};
 
 /// The largest clock skew a verifier may allow, in seconds.
 pub const MAX_CLOCK_SKEW_S: u64 = 300;
@@ -39,9 +39,9 @@ impl TokenRules {
     ///
     /// # Errors
     /// `resource` is not an absolute `https` URL without user information, query or fragment.
-    pub fn new(resource: impl Into<String>) -> Result<Self, String> {
+    pub fn new(resource: impl Into<String>) -> Result<Self, AuthConfigError> {
         let resource = resource.into();
-        check_https_url("resource", &resource)?;
+        check_https_url("resource", &resource).map_err(AuthConfigError::InvalidUrl)?;
         Ok(Self {
             resource,
             clock_skew_s: DEFAULT_CLOCK_SKEW_S,
@@ -56,11 +56,11 @@ impl TokenRules {
     ///
     /// # Errors
     /// More than [`MAX_CLOCK_SKEW_S`].
-    pub fn with_clock_skew_s(mut self, seconds: u64) -> Result<Self, String> {
+    pub fn with_clock_skew_s(mut self, seconds: u64) -> Result<Self, AuthConfigError> {
         if seconds > MAX_CLOCK_SKEW_S {
-            return Err(format!(
+            return Err(AuthConfigError::InvalidOption(format!(
                 "[AFD] a clock skew of {seconds} seconds is more than the {MAX_CLOCK_SKEW_S} allowed"
-            ));
+            )));
         }
         self.clock_skew_s = seconds;
         Ok(self)
@@ -70,9 +70,11 @@ impl TokenRules {
     ///
     /// # Errors
     /// Zero.
-    pub fn with_max_token_lifetime_s(mut self, seconds: u64) -> Result<Self, String> {
+    pub fn with_max_token_lifetime_s(mut self, seconds: u64) -> Result<Self, AuthConfigError> {
         if seconds == 0 {
-            return Err("[AFD] the maximum token lifetime must be at least 1 second".to_owned());
+            return Err(AuthConfigError::InvalidOption(
+                "[AFD] the maximum token lifetime must be at least 1 second".to_owned(),
+            ));
         }
         self.max_token_lifetime_s = seconds;
         Ok(self)
@@ -82,12 +84,12 @@ impl TokenRules {
     ///
     /// # Errors
     /// `prefix` is not a scope token.
-    pub fn with_scope_prefix(mut self, prefix: impl Into<String>) -> Result<Self, String> {
+    pub fn with_scope_prefix(mut self, prefix: impl Into<String>) -> Result<Self, AuthConfigError> {
         let prefix = prefix.into();
         if !crate::credentials::is_scope_token(&prefix) {
-            return Err(format!(
+            return Err(AuthConfigError::InvalidScope(format!(
                 "[AFD] scope prefix {prefix:?} is not an OAuth scope token"
-            ));
+            )));
         }
         self.scope_prefix = Some(prefix);
         Ok(self)
@@ -97,9 +99,11 @@ impl TokenRules {
     ///
     /// # Errors
     /// Zero.
-    pub fn with_scope_limit(mut self, limit: usize) -> Result<Self, String> {
+    pub fn with_scope_limit(mut self, limit: usize) -> Result<Self, AuthConfigError> {
         if limit == 0 {
-            return Err("[AFD] the scope limit must be at least 1".to_owned());
+            return Err(AuthConfigError::InvalidOption(
+                "[AFD] the scope limit must be at least 1".to_owned(),
+            ));
         }
         self.scope_limit = limit;
         Ok(self)

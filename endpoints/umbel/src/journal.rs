@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afd::{
-    Clock, JournalEntry, JournalFileLock, JournalLockError, JournalRange, JournalRecord,
-    JournalSink, serialize_journal_entry,
+    Clock, JournalEntry, JournalError, JournalFileLock, JournalLockError, JournalRange,
+    JournalRecord, JournalSink, serialize_journal_entry,
 };
 use async_trait::async_trait;
 use umbel_store::state::{EventLog, JournalAppend, StateError};
@@ -173,20 +173,26 @@ impl WorkspaceJournalSink {
 
 #[async_trait]
 impl JournalSink for WorkspaceJournalSink {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
         let log = Arc::clone(&self.log);
         let timeout = self.lock_timeout_ms;
         let space = candidate_space(&record.result).filter(|space| self.spaces.contains(space));
         crate::store::store_blocking(move || append(log.as_ref(), record, space.as_ref(), timeout))
             .await
-            .map_err(|error| format!("The journal append did not finish: {error}"))?
+            .map_err(|error| {
+                JournalError::other(format!("The journal append did not finish: {error}"))
+            })?
+            .map_err(JournalError::io)
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         let log = Arc::clone(&self.log);
         let timeout = self.lock_timeout_ms;
         crate::store::store_blocking(move || read_range(log.as_ref(), range, timeout))
             .await
-            .map_err(|error| format!("The journal read did not finish: {error}"))?
+            .map_err(|error| {
+                JournalError::other(format!("The journal read did not finish: {error}"))
+            })?
+            .map_err(JournalError::io)
     }
 }

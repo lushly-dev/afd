@@ -13,6 +13,7 @@ use crate::commands::CommandContext;
 /// What kind of principal is calling: a person, an AI agent, a service, a script or a test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ActorKind {
     /// A person.
     Human,
@@ -54,18 +55,35 @@ impl fmt::Display for ActorKind {
     }
 }
 
-impl FromStr for ActorKind {
-    type Err = String;
+/// Why parsing an [`ActorKind`] from a string failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActorKindParseError {
+    /// The input did not match any known [`ActorKind`] wire name.
+    UnknownKind(String),
+}
 
-    fn from_str(value: &str) -> Result<Self, String> {
+impl fmt::Display for ActorKindParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownKind(value) => write!(
+                f,
+                "Unknown actor kind '{value}': expected human, agent, service, script or test"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ActorKindParseError {}
+
+impl FromStr for ActorKind {
+    type Err = ActorKindParseError;
+
+    fn from_str(value: &str) -> Result<Self, ActorKindParseError> {
         ACTOR_KINDS
             .into_iter()
             .find(|kind| kind.as_str() == value)
-            .ok_or_else(|| {
-                format!(
-                    "Unknown actor kind '{value}': expected human, agent, service, script or test"
-                )
-            })
+            .ok_or_else(|| ActorKindParseError::UnknownKind(value.to_owned()))
     }
 }
 
@@ -240,7 +258,11 @@ mod tests {
         }
         assert!(!is_actor_kind("robot"));
         assert!(!is_actor_kind("Agent"));
-        assert!("robot".parse::<ActorKind>().unwrap_err().contains("robot"));
+        assert!("robot"
+            .parse::<ActorKind>()
+            .unwrap_err()
+            .to_string()
+            .contains("robot"));
     }
 
     #[test]

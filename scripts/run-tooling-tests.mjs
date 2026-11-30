@@ -70,6 +70,7 @@ export const testFiles = [
 	'scripts/factory-units.test.mjs',
 	'scripts/factory-site-server.test.mjs',
 	'scripts/cargo-target.test.mjs',
+	'scripts/rust-semver-release-type.test.mjs',
 	'scripts/rust-sweep.test.mjs',
 	'scripts/umbel-components.test.mjs',
 	'scripts/ci/check-workflow-yaml.test.mjs',

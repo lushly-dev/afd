@@ -74,12 +74,16 @@ pub fn get_bootstrap_commands(registry: &Arc<CommandRegistry>) -> Vec<CommandDef
 /// # Errors
 /// Returns an error, and registers nothing, if a command with one of the
 /// bootstrap names is already registered.
-pub fn register_bootstrap_commands(registry: &Arc<CommandRegistry>) -> Result<(), String> {
+pub fn register_bootstrap_commands(
+    registry: &Arc<CommandRegistry>,
+) -> Result<(), crate::RegistryError> {
     if let Some(name) = BOOTSTRAP_COMMAND_NAMES
         .iter()
         .find(|name| registry.has(name))
     {
-        return Err(format!("Command '{name}' is already registered"));
+        return Err(crate::RegistryError::DuplicateCommand(format!(
+            "Command '{name}' is already registered"
+        )));
     }
     for command in get_bootstrap_commands(registry) {
         registry.register(command)?;
@@ -328,7 +332,8 @@ mod tests {
 
         let error = register_bootstrap_commands(&registry).unwrap_err();
 
-        assert!(error.contains("afd-help"), "{error}");
+        assert!(matches!(error, crate::RegistryError::DuplicateCommand(_)));
+        assert!(error.to_string().contains("afd-help"), "{error}");
         assert_eq!(registry.list().len(), before);
     }
 

@@ -296,6 +296,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for StreamChunk<T> {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /// Options for streaming commands.
+#[deprecated(
+    since = "0.4.0",
+    note = "Unused TypeScript-port type; use `StreamExecutorOptions` with `execute_stream` instead"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamOptions {
@@ -328,6 +332,7 @@ fn default_progress_interval() -> u64 {
     100
 }
 
+#[allow(deprecated)]
 impl Default for StreamOptions {
     fn default() -> Self {
         Self {
@@ -377,6 +382,10 @@ impl<T> Default for StreamCallbacks<T> {
 }
 
 /// Marker metadata for commands that support streaming.
+#[deprecated(
+    since = "0.4.0",
+    note = "Unused TypeScript-port type with no Rust runtime consumer; will be removed in a later breaking release"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamableCommand {
@@ -397,12 +406,17 @@ pub struct StreamableCommand {
 }
 
 /// Simple timeout tracker for streaming operations.
+#[deprecated(
+    since = "0.4.0",
+    note = "Unused TypeScript-port type; use `StreamExecutorOptions::with_timeout_ms` instead"
+)]
 #[derive(Debug, Clone)]
 pub struct TimeoutController {
     started_at: Instant,
     timeout: Duration,
 }
 
+#[allow(deprecated)]
 impl TimeoutController {
     /// Create a new timeout controller.
     pub fn new(timeout_ms: u64) -> Self {
@@ -510,36 +524,63 @@ fn has_type(json: &serde_json::Value, expected: &str) -> bool {
 }
 
 /// Check if a value is a ProgressChunk.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `StreamChunk::Progress` directly instead"
+)]
 pub fn is_progress_chunk<T: Serialize>(value: &T) -> bool {
     chunk_type(value)
         .is_some_and(|json| has_type(&json, "progress") && json.get("progress").is_some())
 }
 
 /// Check if a value is a DataChunk.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `StreamChunk::Data` directly instead"
+)]
 pub fn is_data_chunk<T: Serialize>(value: &T) -> bool {
     chunk_type(value).is_some_and(|json| has_type(&json, "data") && json.get("data").is_some())
 }
 
 /// Check if a value is a CompleteChunk.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `StreamChunk::Complete` directly instead"
+)]
 pub fn is_complete_chunk<T: Serialize>(value: &T) -> bool {
     chunk_type(value)
         .is_some_and(|json| has_type(&json, "complete") && json.get("totalChunks").is_some())
 }
 
 /// Check if a value is an ErrorChunk.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `StreamChunk::Error` directly instead"
+)]
 pub fn is_error_chunk<T: Serialize>(value: &T) -> bool {
     chunk_type(value).is_some_and(|json| has_type(&json, "error") && json.get("error").is_some())
 }
 
 /// Check if a value is any type of StreamChunk.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `StreamChunk` with serde directly instead"
+)]
 pub fn is_stream_chunk<T: Serialize>(value: &T) -> bool {
-    is_progress_chunk(value)
-        || is_data_chunk(value)
-        || is_complete_chunk(value)
-        || is_error_chunk(value)
+    #[allow(deprecated)]
+    {
+        is_progress_chunk(value)
+            || is_data_chunk(value)
+            || is_complete_chunk(value)
+            || is_error_chunk(value)
+    }
 }
 
 /// Check if a value is a streamable command marker.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; will be removed in a later breaking release"
+)]
 pub fn is_streamable_command<T: Serialize>(value: &T) -> bool {
     if let Ok(json) = serde_json::to_value(value) {
         json.get("streamable") == Some(&serde_json::json!(true))
@@ -611,6 +652,11 @@ where
 }
 
 /// Create a timeout controller for stream operations.
+#[deprecated(
+    since = "0.4.0",
+    note = "Unused TypeScript-port helper; use `StreamExecutorOptions::with_timeout_ms` instead"
+)]
+#[allow(deprecated)]
 pub fn create_timeout_controller(timeout_ms: u64) -> TimeoutController {
     TimeoutController::new(timeout_ms)
 }
@@ -627,6 +673,7 @@ pub fn collect_stream_data<T: Clone>(chunks: &[StreamChunk<T>]) -> Vec<T> {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};

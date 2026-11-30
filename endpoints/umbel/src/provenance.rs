@@ -247,7 +247,7 @@ pub fn effective_principal(actor: &Actor) -> Option<String> {
         (_, ActorKind::Agent) => format!("agent:{}", actor.id.as_deref()?),
         (_, ActorKind::Service) => format!("service:{}", actor.id.as_deref()?),
         (_, ActorKind::Script) => format!("script:{}", actor.id.as_deref()?),
-        (_, ActorKind::Test) => return None,
+        (_, _) => return None,
     };
     parse_principal(&text).is_ok().then_some(text)
 }

@@ -26,6 +26,7 @@ use std::collections::HashMap;
 /// Supported handoff protocols.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum HandoffProtocol {
     /// WebSocket protocol (ws:// or wss://)
     Websocket,
@@ -505,6 +506,10 @@ pub fn create_handoff(options: CreateHandoffOptions) -> HandoffResult {
 }
 
 /// Check if a value is a reconnect policy.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `ReconnectPolicy` with serde directly instead"
+)]
 pub fn is_reconnect_policy<T: Serialize>(value: &T) -> bool {
     if let Ok(json) = serde_json::to_value(value) {
         matches!(json.get("allowed"), Some(serde_json::Value::Bool(_)))
@@ -526,6 +531,7 @@ pub fn is_reconnect_policy<T: Serialize>(value: &T) -> bool {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 

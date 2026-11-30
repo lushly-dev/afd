@@ -1166,7 +1166,12 @@ pub type CommandExecutor = Arc<
 // TYPE GUARDS
 
 /// Type guard to check if a value is a PipelineRequest.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `PipelineRequest` with serde directly instead"
+)]
 pub fn is_pipeline_request(value: &serde_json::Value) -> bool {
+    #[allow(deprecated)]
     value
         .get("steps")
         .and_then(serde_json::Value::as_array)
@@ -1174,6 +1179,10 @@ pub fn is_pipeline_request(value: &serde_json::Value) -> bool {
 }
 
 /// Type guard to check if a value is a PipelineStep.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `PipelineStep` with serde directly instead"
+)]
 pub fn is_pipeline_step(value: &serde_json::Value) -> bool {
     value
         .get("command")
@@ -1181,6 +1190,10 @@ pub fn is_pipeline_step(value: &serde_json::Value) -> bool {
 }
 
 /// Type guard to check if a value is a PipelineResult.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `PipelineResult` with serde directly instead"
+)]
 pub fn is_pipeline_result(value: &serde_json::Value) -> bool {
     value.as_object().is_some_and(|obj| {
         obj.contains_key("metadata") && obj.get("steps").is_some_and(|s| s.is_array())
@@ -1188,6 +1201,10 @@ pub fn is_pipeline_result(value: &serde_json::Value) -> bool {
 }
 
 /// Type guard to check if a value is a PipelineCondition.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; deserialize `PipelineCondition` with serde directly instead"
+)]
 pub fn is_pipeline_condition(value: &serde_json::Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
@@ -1213,51 +1230,91 @@ pub fn is_pipeline_condition(value: &serde_json::Value) -> bool {
 }
 
 /// Type guard for `$exists` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Exists` directly instead"
+)]
 pub fn is_exists_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Exists { .. })
 }
 
 /// Type guard for `$eq` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Eq` directly instead"
+)]
 pub fn is_eq_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Eq { .. })
 }
 
 /// Type guard for `$ne` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Ne` directly instead"
+)]
 pub fn is_ne_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Ne { .. })
 }
 
 /// Type guard for `$gt` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Gt` directly instead"
+)]
 pub fn is_gt_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Gt { .. })
 }
 
 /// Type guard for `$gte` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Gte` directly instead"
+)]
 pub fn is_gte_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Gte { .. })
 }
 
 /// Type guard for `$lt` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Lt` directly instead"
+)]
 pub fn is_lt_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Lt { .. })
 }
 
 /// Type guard for `$lte` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Lte` directly instead"
+)]
 pub fn is_lte_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Lte { .. })
 }
 
 /// Type guard for `$and` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::And` directly instead"
+)]
 pub fn is_and_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::And { .. })
 }
 
 /// Type guard for `$or` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Or` directly instead"
+)]
 pub fn is_or_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Or { .. })
 }
 
 /// Type guard for `$not` conditions.
+#[deprecated(
+    since = "0.4.0",
+    note = "TypeScript type-guard port; match on `PipelineCondition::Not` directly instead"
+)]
 pub fn is_not_condition(condition: &PipelineCondition) -> bool {
     matches!(condition, PipelineCondition::Not { .. })
 }
@@ -1404,4 +1461,5 @@ fn resolution_limit_failure(
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests;

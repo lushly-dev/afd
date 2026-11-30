@@ -129,7 +129,8 @@ async fn whole_schema_discovery_matches_dispatch_and_registration_is_atomic() {
             CommandDefinition::new("test-rejected", "Rejected", vec![], Echo),
             json!({"properties":{"value":{"uniqueItems":true}}}),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(rejected.contains("uniqueItems"));
     assert!(rejected.contains("#/properties/value/uniqueItems"));
     assert!(!registry.has("test-rejected"));
@@ -281,7 +282,8 @@ async fn legacy_registration_rejects_invalid_patterns_and_treats_format_as_annot
             vec![pattern_param],
             Echo,
         ))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("pattern"));
     assert!(error.contains("#/properties/value/pattern"));
     assert!(!registry.has("test-rejected"));
@@ -407,7 +409,8 @@ async fn boolean_schemas_register_below_the_root_only() {
                 CommandDefinition::new("thing-root", "Root", vec![], Echo),
                 root,
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             refused.contains("must be a JSON Schema object"),
             "{refused}"

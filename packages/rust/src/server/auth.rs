@@ -9,7 +9,7 @@
 //! Streamable HTTP service behind its [`BearerLayer`], both from the same server:
 //!
 //! ```no_run
-//! # fn run(keys: afd::server::auth::StaticKeys) -> Result<(), String> {
+//! # fn run(keys: afd::server::auth::StaticKeys) -> Result<(), Box<dyn std::error::Error>> {
 //! use std::sync::Arc;
 //! use afd::server::auth::{
 //!     Authorization, JwtIssuer, JwtVerifier, ProtectedResource, SigningAlgorithm, TokenRules,
@@ -112,7 +112,7 @@ pub use claims::{
     MAX_CLAIM_CHARS, MAX_CLOCK_SKEW_S,
 };
 pub use dispatch::{PreDispatch, PreDispatchCheck, ScopeChallenge};
-pub use jwks::{JwksKeySource, JwksKeySourceOptions, JwksLoader};
+pub use jwks::{JwksKeySource, JwksKeySourceOptions, JwksLoadError, JwksLoader};
 pub use jwt::{
     is_compact_jws, ClientCertificate, Jwk, JwtIssuer, JwtVerifier, KeyError, KeySource,
     SigningAlgorithm, StaticKeys,
@@ -122,6 +122,41 @@ pub use resource::{audience_accepts, ProtectedResource, PROTECTED_RESOURCE_WELL_
 pub use scopes::{
     request_decision, static_decision, RequestDecision, ScopeDecision, ScopeResolver,
 };
+
+/// Why constructing an OAuth 2.1 authorization component ([`ProtectedResource`], [`TokenRules`],
+/// [`Jwk`], [`StaticKeys`], [`JwtIssuer`], [`JwtVerifier`], [`JwksKeySource`], [`ScopeChallenge`]
+/// or [`Authorization`]) failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthConfigError {
+    /// A resource or issuer URL is not a valid absolute `https` URL.
+    InvalidUrl(String),
+    /// A scope or scope prefix is not a valid OAuth scope token, or was duplicated.
+    InvalidScope(String),
+    /// A numeric limit, timeout, staleness window or verifier/metadata setting is invalid.
+    InvalidOption(String),
+    /// A JWK or JWKS document is malformed or contains duplicate/empty `kid` entries.
+    InvalidJwk(String),
+    /// A JWT issuer alias, algorithm list or verifier issuer list is invalid or duplicated.
+    InvalidIssuer(String),
+    /// A `WWW-Authenticate` [`ScopeChallenge`] scheme or parameter is invalid.
+    InvalidChallenge(String),
+}
+
+impl fmt::Display for AuthConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidUrl(message)
+            | Self::InvalidScope(message)
+            | Self::InvalidOption(message)
+            | Self::InvalidJwk(message)
+            | Self::InvalidIssuer(message)
+            | Self::InvalidChallenge(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for AuthConfigError {}
 
 /// The default cap on a request body the bearer layer reads (1 MiB, as [`HttpOptions`]).
 ///
@@ -355,17 +390,19 @@ impl Authorization {
     pub fn new(
         metadata: ProtectedResource,
         verifier: impl TokenVerifier + 'static,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AuthConfigError> {
         if let Some(rules) = verifier.rules() {
             if rules.resource() != metadata.resource() {
-                return Err(format!(
+                return Err(AuthConfigError::InvalidOption(format!(
                     "[AFD] the verifier accepts the audience {:?} but the metadata publishes the resource {:?}",
                     rules.resource(),
                     metadata.resource()
-                ));
+                )));
             }
             if rules.require_bound_tokens() != metadata.bound_tokens_required() {
-                return Err("[AFD] the verifier and the metadata disagree on whether certificate-bound tokens are required".to_owned());
+                return Err(AuthConfigError::InvalidOption(
+                    "[AFD] the verifier and the metadata disagree on whether certificate-bound tokens are required".to_owned(),
+                ));
             }
         }
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -384,7 +421,7 @@ impl Authorization {
     ///
     /// # Errors
     /// A scope that is not a scope token.
-    pub fn with_required_scopes<I, S>(mut self, scopes: I) -> Result<Self, String>
+    pub fn with_required_scopes<I, S>(mut self, scopes: I) -> Result<Self, AuthConfigError>
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -393,7 +430,9 @@ impl Authorization {
         for scope in scopes {
             let scope = scope.into();
             if !crate::credentials::is_scope_token(&scope) {
-                return Err(format!("[AFD] scope {scope:?} is not an OAuth scope token"));
+                return Err(AuthConfigError::InvalidScope(format!(
+                    "[AFD] scope {scope:?} is not an OAuth scope token"
+                )));
             }
             if !required.contains(&scope) {
                 required.push(scope);
@@ -699,12 +738,7 @@ pub(crate) fn execution_check(auth: &Arc<Authorization>) -> Option<ScopeCheck> {
 
 /// The Streamable HTTP service behind its bearer layer, as
 /// [`McpServer::authorized_http_service`] builds it.
-pub type AuthorizedHttpService = BearerService<
-    rmcp::transport::streamable_http_server::StreamableHttpService<
-        McpServer,
-        rmcp::transport::streamable_http_server::session::local::LocalSessionManager,
-    >,
->;
+pub type AuthorizedHttpService = BearerService<super::McpHttpService>;
 
 impl McpServer {
     /// Authorize requests with `authorization` (`spec/authorization.md`; see
@@ -733,7 +767,7 @@ impl McpServer {
     pub fn authorized_http_service(
         &self,
         options: super::HttpOptions,
-    ) -> Result<AuthorizedHttpService, String> {
+    ) -> Result<AuthorizedHttpService, super::ServerError> {
         let layer = self.bearer_layer()?;
         let service = self.try_streamable_http_service(options)?;
         Ok(tower_layer::Layer::layer(&layer, service))
@@ -746,10 +780,13 @@ impl McpServer {
     ///
     /// # Errors
     /// The server has no [`Self::with_authorization`].
-    pub fn bearer_layer(&self) -> Result<BearerLayer, String> {
-        let auth = self.inner.auth.clone().ok_or(
-            "[AFD] bearer_layer needs with_authorization: the server has no authorization configured",
-        )?;
+    pub fn bearer_layer(&self) -> Result<BearerLayer, super::ServerError> {
+        let auth = self.inner.auth.clone().ok_or_else(|| {
+            super::ServerError::AuthorizationNotConfigured(
+                "[AFD] bearer_layer needs with_authorization: the server has no authorization configured"
+                    .to_owned(),
+            )
+        })?;
         Ok(BearerLayer::new(PreDispatchCheck::new(self.clone(), auth)))
     }
 
@@ -764,10 +801,13 @@ impl McpServer {
     ///
     /// # Errors
     /// The server has no [`Self::with_authorization`].
-    pub fn pre_dispatch_check(&self) -> Result<PreDispatchCheck, String> {
-        let auth = self.inner.auth.clone().ok_or(
-            "[AFD] pre_dispatch_check needs with_authorization: the server has no authorization configured",
-        )?;
+    pub fn pre_dispatch_check(&self) -> Result<PreDispatchCheck, super::ServerError> {
+        let auth = self.inner.auth.clone().ok_or_else(|| {
+            super::ServerError::AuthorizationNotConfigured(
+                "[AFD] pre_dispatch_check needs with_authorization: the server has no authorization configured"
+                    .to_owned(),
+            )
+        })?;
         Ok(PreDispatchCheck::new(self.clone(), auth))
     }
 

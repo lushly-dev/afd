@@ -3,6 +3,52 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// Why registering a command or configuring a [`CommandRegistry`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistryError {
+    /// A command name does not follow `domain-action` kebab-case.
+    InvalidCommandName(String),
+    /// A command with the same name is already registered.
+    DuplicateCommand(String),
+    /// A command's validation or advertised JSON Schema is invalid or uses unsupported keywords.
+    InvalidSchema(String),
+    /// An extra `_meta` entry breaks the key rule (`spec/mcp-resources.md`, T2).
+    InvalidMeta(String),
+    /// An output budget declaration is malformed or out of bounds.
+    InvalidOutputBudget(String),
+    /// A declared scope is not a valid OAuth scope token.
+    InvalidScope(String),
+    /// A command definition combines incompatible settings (for example `task` with a person gate).
+    InvalidDefinition(String),
+    /// A registry limit (`max_batch_size`, `max_batch_parallelism`, `max_validation_issues`) is
+    /// invalid.
+    InvalidLimit(String),
+    /// Idempotency options break `spec/idempotency.md` S8.
+    InvalidIdempotency(String),
+    /// Context declarations or context fields are invalid.
+    InvalidContext(String),
+}
+
+impl fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCommandName(message)
+            | Self::DuplicateCommand(message)
+            | Self::InvalidSchema(message)
+            | Self::InvalidMeta(message)
+            | Self::InvalidOutputBudget(message)
+            | Self::InvalidScope(message)
+            | Self::InvalidDefinition(message)
+            | Self::InvalidLimit(message)
+            | Self::InvalidIdempotency(message)
+            | Self::InvalidContext(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
 // COMMAND REGISTRY
 
 /// Registry for managing and executing command definitions.
@@ -200,9 +246,11 @@ impl CommandRegistry {
     }
 
     /// Set the maximum number of commands accepted in a single batch (default: 500).
-    pub fn set_max_batch_size(&self, max: usize) -> Result<(), String> {
+    pub fn set_max_batch_size(&self, max: usize) -> Result<(), RegistryError> {
         if max == 0 {
-            return Err("max_batch_size must be at least 1".to_string());
+            return Err(RegistryError::InvalidLimit(
+                "max_batch_size must be at least 1".to_string(),
+            ));
         }
         write_lock(&self.limits).max_batch_size = max;
         Ok(())
@@ -214,9 +262,11 @@ impl CommandRegistry {
     }
 
     /// Set the maximum `options.parallelism` accepted in a single batch (default: 16).
-    pub fn set_max_batch_parallelism(&self, max: usize) -> Result<(), String> {
+    pub fn set_max_batch_parallelism(&self, max: usize) -> Result<(), RegistryError> {
         if max == 0 {
-            return Err("max_batch_parallelism must be at least 1".to_string());
+            return Err(RegistryError::InvalidLimit(
+                "max_batch_parallelism must be at least 1".to_string(),
+            ));
         }
         write_lock(&self.limits).max_batch_parallelism = max;
         Ok(())
@@ -228,9 +278,11 @@ impl CommandRegistry {
     }
 
     /// Set the maximum number of validation issues reported per `VALIDATION_ERROR` (default: 100).
-    pub fn set_max_validation_issues(&self, max: usize) -> Result<(), String> {
+    pub fn set_max_validation_issues(&self, max: usize) -> Result<(), RegistryError> {
         if max == 0 {
-            return Err("max_validation_issues must be at least 1".to_string());
+            return Err(RegistryError::InvalidLimit(
+                "max_validation_issues must be at least 1".to_string(),
+            ));
         }
         write_lock(&self.limits).max_validation_issues = max;
         Ok(())
@@ -260,18 +312,25 @@ impl CommandRegistry {
     /// [`CommandDefinition::with_scopes`] is not a scope token, or the command may run as a task
     /// ([`CommandDefinition::with_task`]) beside `confirm_prompt`, an approval policy other than
     /// `not-required`, or a `confirmation_mode`.
-    pub fn register(&self, command: CommandDefinition) -> Result<(), String> {
+    pub fn register(&self, command: CommandDefinition) -> Result<(), RegistryError> {
         validate_command_name(&command.name)?;
         validate_tool_meta(&command)?;
         validate_output_budget(&command)?;
         validate_scopes(&command)?;
         validate_person_gates(&command)?;
-        let schema = crate::schema_validation::parameters_to_schema(&command.parameters)?;
-        let validator = Arc::new(crate::schema_validation::CompiledSchema::compile(&schema)?);
+        let schema = crate::schema_validation::parameters_to_schema(&command.parameters)
+            .map_err(RegistryError::InvalidSchema)?;
+        let validator = Arc::new(
+            crate::schema_validation::CompiledSchema::compile(&schema)
+                .map_err(RegistryError::InvalidSchema)?,
+        );
 
         let mut commands = write_lock(&self.commands);
         if commands.by_name.contains_key(&command.name) {
-            return Err(format!("Command '{}' is already registered", command.name));
+            return Err(RegistryError::DuplicateCommand(format!(
+                "Command '{}' is already registered",
+                command.name
+            )));
         }
         commands.validators.insert(command.name.clone(), validator);
         commands
@@ -291,7 +350,7 @@ impl CommandRegistry {
         &self,
         command: CommandDefinition,
         schema: serde_json::Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), RegistryError> {
         self.register_whole(command, schema, None)
     }
 
@@ -300,16 +359,19 @@ impl CommandRegistry {
         command: CommandDefinition,
         schema: serde_json::Value,
         advertised: Option<serde_json::Value>,
-    ) -> Result<(), String> {
+    ) -> Result<(), RegistryError> {
         // A boolean schema is allowed below the root, but a command's input is an object
         // (spec/validation.md).
         if !schema.is_object() {
-            return Err(format!(
+            return Err(RegistryError::InvalidSchema(format!(
                 "Command '{}': an input schema must be a JSON Schema object",
                 command.name
-            ));
+            )));
         }
-        let validator = Arc::new(crate::schema_validation::CompiledSchema::compile(&schema)?);
+        let validator = Arc::new(
+            crate::schema_validation::CompiledSchema::compile(&schema)
+                .map_err(RegistryError::InvalidSchema)?,
+        );
         validate_command_name(&command.name)?;
         validate_tool_meta(&command)?;
         validate_output_budget(&command)?;
@@ -317,7 +379,10 @@ impl CommandRegistry {
         validate_person_gates(&command)?;
         let mut commands = write_lock(&self.commands);
         if commands.by_name.contains_key(&command.name) {
-            return Err(format!("Command '{}' is already registered", command.name));
+            return Err(RegistryError::DuplicateCommand(format!(
+                "Command '{}' is already registered",
+                command.name
+            )));
         }
         commands.validators.insert(command.name.clone(), validator);
         commands
@@ -352,12 +417,12 @@ impl CommandRegistry {
         command: CommandDefinition,
         validation: serde_json::Value,
         advertised: serde_json::Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), RegistryError> {
         if advertised.get("type").and_then(serde_json::Value::as_str) != Some("object") {
-            return Err(format!(
+            return Err(RegistryError::InvalidSchema(format!(
                 "Command '{}': the advertised input schema must be a JSON object whose type is \"object\"",
                 command.name
-            ));
+            )));
         }
         self.register_whole(command, validation, Some(advertised))
     }
@@ -503,7 +568,7 @@ impl CommandRegistry {
     /// MCP server checks again against its own default deadline when it starts. A default
     /// deadline set later with [`Self::set_default_timeout_ms`] is not checked again: set the step
     /// after it.
-    pub fn set_idempotency(&self, options: crate::IdempotencyOptions) -> Result<(), String> {
+    pub fn set_idempotency(&self, options: crate::IdempotencyOptions) -> Result<(), RegistryError> {
         let step =
             crate::idempotency::step::IdempotencyStep::new(options, self.default_timeout_ms())?;
         *write_lock(&self.idempotency) = Some(Arc::new(step));
@@ -547,9 +612,9 @@ impl CommandRegistry {
     pub fn set_context_fields(
         &self,
         fields: impl IntoIterator<Item = ContextField>,
-    ) -> Result<(), String> {
+    ) -> Result<(), RegistryError> {
         let fields: Vec<ContextField> = fields.into_iter().collect();
-        let validators = check_context_fields(&fields)?;
+        let validators = check_context_fields(&fields).map_err(RegistryError::InvalidContext)?;
         *write_lock(&self.context_fields) = Arc::new((fields, validators));
         Ok(())
     }
@@ -635,24 +700,24 @@ impl CommandRegistry {
 
 /// Refuse a command whose output budget declaration is out of bounds, naming the command and the
 /// field (`spec/output-budgets.md`, B1).
-fn validate_output_budget(command: &CommandDefinition) -> Result<(), String> {
+fn validate_output_budget(command: &CommandDefinition) -> Result<(), RegistryError> {
     match &command.output_budget {
-        Some(budget) => budget
-            .check()
-            .map_err(|reason| format!("Command '{}': {reason}", command.name)),
+        Some(budget) => budget.check().map_err(|reason| {
+            RegistryError::InvalidOutputBudget(format!("Command '{}': {reason}", command.name))
+        }),
         None => Ok(()),
     }
 }
 
 /// Refuse a command whose `scopes` hold something that is not a scope token, naming the command
 /// and the scope (`spec/authorization.md`, "Scopes").
-fn validate_scopes(command: &CommandDefinition) -> Result<(), String> {
+fn validate_scopes(command: &CommandDefinition) -> Result<(), RegistryError> {
     for scope in command.scopes.iter().flatten() {
         if !crate::credentials::is_scope_token(scope) {
-            return Err(format!(
+            return Err(RegistryError::InvalidScope(format!(
                 "Command '{}': scope {scope:?} is not an OAuth scope token (one or more visible ASCII characters other than '\"' and '\\', RFC 6749 3.3)",
                 command.name
-            ));
+            )));
         }
     }
     Ok(())
@@ -664,7 +729,7 @@ fn validate_scopes(command: &CommandDefinition) -> Result<(), String> {
 /// A command that may run as a task (`task: optional` or `required`) is refused beside any of
 /// the three, naming the command and the setting (`spec/tasks.md`: a task
 /// never asks a person, so no AFD task is ever `input_required`).
-fn validate_person_gates(command: &CommandDefinition) -> Result<(), String> {
+fn validate_person_gates(command: &CommandDefinition) -> Result<(), RegistryError> {
     let task = command.task_support();
     if !task.allows_task() {
         return Ok(());
@@ -683,19 +748,20 @@ fn validate_person_gates(command: &CommandDefinition) -> Result<(), String> {
         None
     };
     match gate {
-        Some(gate) => Err(format!(
+        Some(gate) => Err(RegistryError::InvalidDefinition(format!(
             "Command '{}': task \"{task}\" cannot be combined with {gate}: a task never asks a person (spec/tasks.md)",
             command.name
-        )),
+        ))),
         None => Ok(()),
     }
 }
 
 /// Refuse a command whose extra tool `_meta` breaks the key rule, naming the command and the key.
-fn validate_tool_meta(command: &CommandDefinition) -> Result<(), String> {
+fn validate_tool_meta(command: &CommandDefinition) -> Result<(), RegistryError> {
     for (key, value) in command.tool_meta.iter().flatten() {
-        crate::meta_keys::check_meta_entry(key, value, true)
-            .map_err(|reason| format!("Command '{}': {reason}", command.name))?;
+        crate::meta_keys::check_meta_entry(key, value, true).map_err(|reason| {
+            RegistryError::InvalidMeta(format!("Command '{}': {reason}", command.name))
+        })?;
     }
     Ok(())
 }

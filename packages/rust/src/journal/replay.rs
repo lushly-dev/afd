@@ -107,6 +107,7 @@ impl ReplayJournalOptions {
 /// How a replayed entry compares with the recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ReplayStatus {
     /// The replayed result equals the recorded one.
     Same,
@@ -119,6 +120,7 @@ pub enum ReplayStatus {
 /// What kind of difference a [`ReplayDifference`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ReplayDifferenceKind {
     /// Both have a value, and they differ.
     Changed,
@@ -452,7 +454,9 @@ fn replay_call(
     seed: &str,
     fields: Vec<(String, Value)>,
 ) -> Result<ReplayCall, String> {
-    let start = ClockInstant::parse(&entry.timestamp)?.as_millis();
+    let start = ClockInstant::parse(&entry.timestamp)
+        .map_err(|error| error.to_string())?
+        .as_millis();
     let tape = entry.tape.clone().unwrap_or_default();
     let random = Arc::new(TapeRandom::new(
         tape.random,
@@ -517,7 +521,7 @@ fn replay_call(
 /// an interface this implementation does not have.
 ///
 /// ```rust
-/// # async fn example(registry: afd::CommandRegistry, text: &str) -> Result<(), String> {
+/// # async fn example(registry: afd::CommandRegistry, text: &str) -> Result<(), Box<dyn std::error::Error>> {
 /// use afd::{parse_journal, replay_journal, ReplayJournalOptions};
 ///
 /// let entries = parse_journal(text)?;

@@ -46,6 +46,7 @@ pub use token::canonical_json;
 /// Whether one call needs a human's approval before its handler runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ApprovalDecision {
     /// The call runs without approval.
     NotRequired,
@@ -64,6 +65,7 @@ pub type ApprovalPolicyFn =
 /// other policy with `APPROVAL_UNAVAILABLE` before the handler runs (a function is not evaluated
 /// then).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ApprovalPolicy {
     /// Never hold the call.
     NotRequired,

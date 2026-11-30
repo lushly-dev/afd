@@ -483,7 +483,7 @@ fn router(
         )))
 }
 
-fn invalid_surface(message: String) -> HostError {
+pub(crate) fn invalid_surface(message: impl std::fmt::Display) -> HostError {
     HostError::config_invalid(
         "mcp.first_class_tools",
         &format!("is not valid: {message}"),
@@ -516,9 +516,9 @@ pub(crate) fn protected_resource(workspace: &Workspace) -> Result<ProtectedResou
         .map(|issuer| issuer.issuer.as_str())
         .collect();
     ProtectedResource::new(resource, servers)
-        .map_err(|message| invalid("auth.issuers", message))?
+        .map_err(|message| invalid("auth.issuers", message.to_string()))?
         .with_scopes_supported([format!("{}:read", config.auth.scope_prefix)])
-        .map_err(|message| invalid("auth.scope_prefix", message))
+        .map_err(|message| invalid("auth.scope_prefix", message.to_string()))
         .map(|metadata| metadata.with_bound_tokens_required(config.auth.require_bound_tokens))
 }
 
@@ -626,9 +626,7 @@ fn oauth_router(
     // Tasks in the shared store (section 12.2), so any process behind the URL answers for them.
     let authorized = crate::shared::tasks::serve(server.clone(), workspace, policy, clock)?
         .with_authorization(authorization);
-    let bearer = authorized
-        .bearer_layer()
-        .map_err(|message| invalid_surface(message.to_owned()))?;
+    let bearer = authorized.bearer_layer().map_err(invalid_surface)?;
     let service = authorized
         .try_streamable_http_service(options)
         .map_err(invalid_surface)?;

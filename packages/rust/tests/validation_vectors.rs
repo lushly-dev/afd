@@ -49,13 +49,14 @@ async fn shared_validation_vectors() {
         let command = CommandDefinition::new("test-echo", "Echo validated input", vec![], Echo);
         let registered = registry.register_with_schema(command, case["schema"].clone());
         if let Err(error) = registered {
+            let error_text = error.to_string();
             let optional = case["optionalKeywords"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{id}: {error}"));
             assert!(
                 optional
                     .iter()
-                    .any(|keyword| error.contains(keyword.as_str().unwrap())),
+                    .any(|keyword| error_text.contains(keyword.as_str().unwrap())),
                 "{id}: {error}"
             );
             assert!(!registry.has("test-echo"));

@@ -8,7 +8,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::actor::Actor;
-use crate::canonical::{self, Inexact};
+use crate::canonical::{self, CanonicalJsonError};
 pub(crate) use crate::canonical::{base64url_decode, base64url_encode};
 
 /// Stable JSON for binding a token to an input: object keys sorted at every depth (by UTF-16
@@ -20,13 +20,8 @@ pub(crate) use crate::canonical::{base64url_decode, base64url_encode};
 ///
 /// # Errors
 /// The value holds an integer that a 64-bit float cannot represent exactly.
-pub fn canonical_json(value: &Value) -> Result<String, String> {
-    canonical::exact(value).map_err(|inexact| match inexact {
-        Inexact::BeyondSixtyFourBits => "Cannot bind an approval to a number beyond 64 bits".into(),
-        Inexact::UnsafeInteger => {
-            "Cannot bind an approval to an integer that a 64-bit float cannot hold exactly".into()
-        }
-    })
+pub fn canonical_json(value: &Value) -> Result<String, CanonicalJsonError> {
+    canonical::exact(value).map_err(CanonicalJsonError::from)
 }
 
 /// The actor fields a token is bound to. `label` is display text, so it is left out.

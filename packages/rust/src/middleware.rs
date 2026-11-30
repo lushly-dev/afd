@@ -322,6 +322,32 @@ fn backoff(retry: u32, base_ms: u64, max_ms: u64) -> u64 {
     base_ms.saturating_mul(factor).min(max_ms)
 }
 
+/// Why constructing a stock middleware ([`create_retry_middleware`],
+/// [`create_rate_limit_middleware`], `create_approval_middleware`) failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MiddlewareError {
+    /// A required Cargo feature is disabled (for example `native` when `RetryOptions::sleep` is
+    /// omitted).
+    UnsupportedFeature(String),
+    /// A middleware option value is out of range.
+    InvalidOption(String),
+    /// An approval secret does not meet the minimum length.
+    InvalidSecret(String),
+}
+
+impl std::fmt::Display for MiddlewareError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedFeature(message)
+            | Self::InvalidOption(message)
+            | Self::InvalidSecret(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MiddlewareError {}
+
 /// Retries a failure whose error code `should_retry` accepts, with capped exponential backoff
 /// and optional jitter, at most `max_retries` times, and returns the last result. A call whose
 /// cancellation signal fires stops waiting and returns the last failure. Each attempt runs the
@@ -343,7 +369,9 @@ fn backoff(retry: u32, base_ms: u64, max_ms: u64) -> u64 {
 ///
 /// # Errors
 /// Without the `native` feature, a missing `sleep` is refused, since nothing could wait.
-pub fn create_retry_middleware(options: RetryOptions) -> Result<CommandMiddleware, String> {
+pub fn create_retry_middleware(
+    options: RetryOptions,
+) -> Result<CommandMiddleware, MiddlewareError> {
     let sleep = match options.sleep {
         Some(sleep) => sleep,
         None => default_sleep()?,
@@ -418,15 +446,17 @@ fn repeatable(declaration: crate::approval::admission::RetryDeclaration) -> bool
 }
 
 #[cfg(feature = "native")]
-fn default_sleep() -> Result<SleepFn, String> {
+fn default_sleep() -> Result<SleepFn, MiddlewareError> {
     Ok(Arc::new(|ms| {
         Box::pin(tokio::time::sleep(std::time::Duration::from_millis(ms)))
     }))
 }
 
 #[cfg(not(feature = "native"))]
-fn default_sleep() -> Result<SleepFn, String> {
-    Err("Retry middleware needs the native feature or RetryOptions::sleep".to_string())
+fn default_sleep() -> Result<SleepFn, MiddlewareError> {
+    Err(MiddlewareError::UnsupportedFeature(
+        "Retry middleware needs the native feature or RetryOptions::sleep".to_string(),
+    ))
 }
 
 /// Waits `ms`, ending early when the call's cancellation signal fires: `false` when it did.
@@ -505,9 +535,11 @@ struct Windows {
 /// `window_ms` or `max_keys` is not positive.
 pub fn create_rate_limit_middleware(
     options: RateLimitOptions,
-) -> Result<CommandMiddleware, String> {
+) -> Result<CommandMiddleware, MiddlewareError> {
     if options.window_ms <= 0 || options.max_keys == 0 {
-        return Err("Rate limit max_keys and window_ms must be positive".to_string());
+        return Err(MiddlewareError::InvalidOption(
+            "Rate limit max_keys and window_ms must be positive".to_string(),
+        ));
     }
     let key_fn: KeyFn = options
         .key_fn

@@ -330,8 +330,9 @@ async fn construction_failures_match_the_shared_cases() {
         let server = build(&cases, &failure["config"], &runs);
         let id = &failure["id"];
         let error = server.validate().expect_err(&format!("{id} must fail"));
+        let error_text = error.to_string();
         if let Some(entry) = failure["entry"].as_str() {
-            assert!(error.contains(&format!("'{entry}'")), "{id}: {error}");
+            assert!(error_text.contains(&format!("'{entry}'")), "{id}: {error}");
         }
 
         // Every way of starting the server refuses it with the same message.
@@ -370,7 +371,7 @@ async fn construction_failures_match_the_shared_cases() {
                 response["error"]["message"]
                     .as_str()
                     .unwrap()
-                    .contains(&error),
+                    .contains(&error_text),
                 "{id} {method}: {response}"
             );
             assert!(response["result"].is_null(), "{id} {method}: {response}");
@@ -397,7 +398,7 @@ fn entries_are_checked_in_order_so_the_first_over_the_cap_is_named() {
     ];
     let server = build(&cases, &config, &runs).with_first_class_tools(nine);
     // The cap comes before the later entries' own faults.
-    let error = server.validate().unwrap_err();
+    let error = server.validate().unwrap_err().to_string();
     assert!(error.contains("'admin-reset'"), "{error}");
     assert!(
         error.contains(&MAX_FIRST_CLASS_TOOLS.to_string()),
@@ -413,7 +414,11 @@ fn a_command_registered_after_the_set_is_still_checked_at_the_start() {
     let server = McpServer::new(Arc::new(registry), "late", "1.0.0")
         .with_tool_strategy(ToolStrategy::Hybrid)
         .with_first_class_tools(["note-list"]);
-    assert!(server.validate().unwrap_err().contains("'note-list'"));
+    assert!(server
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("'note-list'"));
     let late = registry_of(&cases, &runs);
     let server = McpServer::new(Arc::clone(&late), "late", "1.0.0")
         .with_first_class_tools(["note-list"])

@@ -117,6 +117,19 @@ pub fn is_approver(engine: &Engine, context: &CommandContext) -> bool {
 /// made. The engine refuses to start with such a registry.
 pub fn registry(engine: &Arc<Engine>) -> Result<Arc<CommandRegistry>, String> {
     let registry = Arc::new(CommandRegistry::new());
+    register_all(&registry, engine).map_err(|error| error.to_string())?;
+    let broken = rules::check(&registry);
+    if !broken.is_empty() {
+        return Err(broken.join("\n"));
+    }
+    install_middleware(&registry, engine)?;
+    Ok(registry)
+}
+
+fn register_all(
+    registry: &Arc<CommandRegistry>,
+    engine: &Arc<Engine>,
+) -> Result<(), afd::RegistryError> {
     // Commands are registered here, a step at a time.
     registry.register(commands::rebuild(Arc::clone(engine)))?;
     registry.register(commands::sync(Arc::clone(engine)))?;
@@ -178,13 +191,8 @@ pub fn registry(engine: &Arc<Engine>) -> Result<Arc<CommandRegistry>, String> {
     registry.register(replysets::show(Arc::clone(engine)))?;
     registry.register(replysets::preview(Arc::clone(engine)))?;
     registry.register(replysets::send(Arc::clone(engine)))?;
-    afd::register_bootstrap_commands(&registry)?;
-    let broken = rules::check(&registry);
-    if !broken.is_empty() {
-        return Err(broken.join("\n"));
-    }
-    install_middleware(&registry, engine)?;
-    Ok(registry)
+    afd::register_bootstrap_commands(registry)?;
+    Ok(())
 }
 
 /// Installs the engine's production middleware (pre-approval check, non-approver
@@ -212,7 +220,8 @@ pub fn install_middleware(registry: &CommandRegistry, engine: &Arc<Engine>) -> R
                     commands::approval_summary(&engine, command, input, context.clock().now())
                 }
             }),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     registry.add_middleware(pre_approval_check(Arc::clone(engine)));
     registry.add_middleware(strip_non_approver_token(Arc::clone(engine)));
     registry.add_middleware(gate);

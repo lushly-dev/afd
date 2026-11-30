@@ -242,6 +242,7 @@ impl ResourceContents {
 
 /// Why [`ResourceProvider::read`] gave no content.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResourceReadError {
     /// The provider serves no resource at that URI: `-32602` with `data.uri`.
     NotFound,
@@ -355,7 +356,7 @@ pub(super) fn check_entries(entries: &[ResourceEntry]) -> Result<(), String> {
             )));
         }
         for (key, value) in &entry.meta {
-            check_meta_entry(key, value, false).map_err(|reason| fail(&reason))?;
+            check_meta_entry(key, value, false).map_err(|reason| fail(&reason.to_string()))?;
         }
         if let Some(content) = &entry.content {
             if entry.size != Some(content.bytes.len() as u64) {

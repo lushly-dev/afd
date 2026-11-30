@@ -174,7 +174,8 @@ fn registration_refuses_keys_the_server_sets_itself_naming_the_command_and_key()
                 CommandDefinition::new("hello-greet", "Greet", vec![], Echo)
                     .with_tool_meta(key, json!(1)),
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("hello-greet") && error.contains(key),
             "{error}"
@@ -186,7 +187,8 @@ fn registration_refuses_keys_the_server_sets_itself_naming_the_command_and_key()
                     .with_tool_meta(key, json!(1)),
                 json!({ "type": "object" }),
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("hello-greet") && error.contains(key),
             "{error}"
@@ -251,7 +253,8 @@ fn the_advertised_schema_must_be_an_object_schema_and_nothing_else_is_checked() 
                 validation(),
                 bad,
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("wrap-count") && error.contains("advertised"),
             "{label}: {error}"
@@ -265,7 +268,8 @@ fn the_advertised_schema_must_be_an_object_schema_and_nothing_else_is_checked() 
             advertised(),
             advertised(),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("oneOf"), "{error}");
     assert!(!registry.has("wrap-count"));
     // Unsupported keywords are fine in the advertised schema.

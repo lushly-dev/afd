@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{FileJournalSink, JournalEntry, JournalRange, JournalRecord, JournalSink};
+use super::{
+    FileJournalSink, JournalEntry, JournalError, JournalRange, JournalRecord, JournalSink,
+};
 
 /// A [`FileJournalSink`] that runs its blocking file calls on Tokio's blocking pool
 /// (`tokio::task::spawn_blocking`), so an append (one write, and with
@@ -60,8 +62,8 @@ impl AsyncFileJournalSink {
     /// Run `call` on the blocking pool, after the calls that arrived before it.
     async fn run<T: Send + 'static>(
         &self,
-        call: impl FnOnce(&FileJournalSink) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
+        call: impl FnOnce(&FileJournalSink) -> Result<T, JournalError> + Send + 'static,
+    ) -> Result<T, JournalError> {
         let turn = Arc::clone(&self.order).lock_owned().await;
         let inner = Arc::clone(&self.inner);
         // The turn moves into the blocking call: if this future is dropped while the call runs,
@@ -72,20 +74,20 @@ impl AsyncFileJournalSink {
         })
         .await
         .unwrap_or_else(|error| {
-            Err(self
-                .inner
-                .describe(format!("the journal call did not finish: {error}")))
+            Err(JournalError::Io(self.inner.describe(format!(
+                "the journal call did not finish: {error}"
+            ))))
         })
     }
 }
 
 #[async_trait]
 impl JournalSink for AsyncFileJournalSink {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
         self.run(move |sink| sink.append_blocking(record)).await
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         self.run(move |sink| sink.read_blocking(range)).await
     }
 }

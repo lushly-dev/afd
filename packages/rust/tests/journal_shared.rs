@@ -152,7 +152,7 @@ fn append_locked_with_another_sinks_lock_is_refused() {
     let (one, two) = (state_dir("own"), state_dir("other"));
     let (a, b) = (sink(one.path()), sink(two.path()));
     let lock = b.lock().unwrap();
-    let error = a.append_locked(&lock, record("a")).unwrap_err();
+    let error = a.append_locked(&lock, record("a")).unwrap_err().to_string();
     assert!(error.contains("not on this sink's lock file"), "{error}");
     assert!(!one.path().join("journal.jsonl").exists());
     drop(lock);
@@ -233,4 +233,32 @@ fn the_lock_is_held_across_appends_to_other_files() {
     assert_eq!((first.seq, second.seq), (1, 2));
     let other: PathBuf = dir.path().join("journal.jsonl");
     assert_eq!(seqs(&other), [1, 2]);
+}
+
+#[tokio::test]
+async fn malformed_complete_tail_line_reports_file_relative_line_number() {
+    let dir = state_dir("corrupt-tail");
+    let path = dir.path().join("journal.jsonl");
+    let sink = sink(dir.path());
+    assert_eq!(sink.append(record("a")).await.unwrap().seq, 1);
+    assert_eq!(sink.append(record("b")).await.unwrap().seq, 2);
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{{\"not\":\"an entry\"}}").unwrap();
+    }
+    let err = sink.append(record("c")).await.unwrap_err();
+    match err {
+        afd::JournalError::Parse { line, message } => {
+            assert_eq!(line, 3, "expected file-relative line 3, got: {message}");
+            assert!(
+                message.contains("Journal line 3"),
+                "expected message to name line 3, got: {message}"
+            );
+        }
+        other => panic!("expected JournalError::Parse, got {other:?}"),
+    }
 }

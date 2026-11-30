@@ -371,7 +371,7 @@ impl JournalRecorder {
         };
         if let Some(record) = record {
             if let Err(error) = self.sink.append(record).await {
-                self.report(&error);
+                self.report(&error.to_string());
             }
         }
     }

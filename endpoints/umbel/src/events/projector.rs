@@ -16,7 +16,7 @@ use super::error::EventsError;
 use super::event::{Event, candidate_space};
 use super::projection::event_of;
 use crate::workspace::{SpaceId, Workspace};
-use afd::{Clock, JournalEntry, JournalRange, JournalRecord, JournalSink};
+use afd::{Clock, JournalEntry, JournalError, JournalRange, JournalRecord, JournalSink};
 use async_trait::async_trait;
 use std::sync::Arc;
 use umbel_store::ReaderFilter;
@@ -321,12 +321,18 @@ struct JournalOnlySink {
 
 #[async_trait]
 impl JournalSink for JournalOnlySink {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
-        self.projector.append_journal_only(record).await
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
+        self.projector
+            .append_journal_only(record)
+            .await
+            .map_err(JournalError::io)
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
-        self.projector.read_journal(range).await
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
+        self.projector
+            .read_journal(range)
+            .await
+            .map_err(JournalError::io)
     }
 }
 
@@ -346,7 +352,7 @@ impl ProjectingSink {
 
 #[async_trait]
 impl JournalSink for ProjectingSink {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
         let command = record.command.clone();
         let trace = record.trace_id.clone().unwrap_or_default();
         let space = candidate_space(&record.result)
@@ -360,7 +366,7 @@ impl JournalSink for ProjectingSink {
         Ok(entry)
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         self.inner.read(range).await
     }
 }

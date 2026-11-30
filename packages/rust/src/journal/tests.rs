@@ -232,11 +232,20 @@ fn parse_errors_name_the_line() {
     let good = serialize_journal_entry(&entry(1));
     let error = parse_journal(&format!("{good}\n{{oops\n")).unwrap_err();
     assert!(
-        error.starts_with("Journal line 2 is not valid JSON"),
+        matches!(error, JournalError::Parse { line: 2, .. })
+            && error
+                .to_string()
+                .starts_with("Journal line 2 is not valid JSON"),
         "{error}"
     );
     let error = parse_journal(&format!("{good}\n\n{{\"seq\":2}}\n")).unwrap_err();
-    assert_eq!(error, "Journal line 3 is not a journal entry");
+    assert_eq!(
+        error,
+        JournalError::Parse {
+            line: 3,
+            message: "Journal line 3 is not a journal entry".to_owned(),
+        }
+    );
 }
 
 #[test]
@@ -566,7 +575,11 @@ mod shared_sink {
         let sink = sink_in(&dir).with_lock_timeout(Duration::from_millis(30));
         let held = sink.lock().unwrap();
         let error = sink.append(record()).await.unwrap_err();
-        assert!(error.contains("not acquired within"), "{error}");
+        assert!(
+            matches!(error, JournalError::Lock(_))
+                && error.to_string().contains("not acquired within"),
+            "{error}"
+        );
         drop(held);
         assert_eq!(sink.append(record()).await.unwrap().seq, 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -578,12 +591,14 @@ mod shared_sink {
         let (a, b) = (sink_in(&one), sink_in(&two));
         let lock = b.lock().unwrap();
         let error = a.append_locked(&lock, record()).unwrap_err();
+        let message = error.to_string();
+        assert!(matches!(error, JournalError::Lock(_)), "{error}");
         assert!(
-            error.contains(&*one.join("state/lock").to_string_lossy()),
+            message.contains(&*one.join("state/lock").to_string_lossy()),
             "{error}"
         );
         assert!(
-            error.contains(&*two.join("state/lock").to_string_lossy()),
+            message.contains(&*two.join("state/lock").to_string_lossy()),
             "{error}"
         );
         assert!(!one.join("state/journal.jsonl").exists());
@@ -592,6 +607,230 @@ mod shared_sink {
         assert_eq!(a.append_locked(&lock, record()).unwrap().seq, 2);
         let _ = std::fs::remove_dir_all(&one);
         let _ = std::fs::remove_dir_all(&two);
+    }
+
+    #[tokio::test]
+    async fn reuses_the_kept_handle_across_appends_and_interleaved_writers() {
+        let dir = temp_dir();
+        let (a, b) = (sink_in(&dir), sink_in(&dir));
+        for expected in 1..=5 {
+            assert_eq!(a.append(record()).await.unwrap().seq, expected);
+        }
+        assert_eq!(a.shared_open_count(), 1);
+        // A second sink appending to the same file also keeps its own handle, and both still
+        // see each other's tail without reopening.
+        assert_eq!(b.append(record()).await.unwrap().seq, 6);
+        assert_eq!(a.append(record()).await.unwrap().seq, 7);
+        assert_eq!(b.append(record()).await.unwrap().seq, 8);
+        assert_eq!(a.shared_open_count(), 1);
+        assert_eq!(b.shared_open_count(), 1);
+        assert_eq!(
+            seqs_in(&dir.join("state/journal.jsonl")),
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reopens_after_rotation_without_writing_to_the_rotated_file() {
+        let dir = temp_dir();
+        let path = dir.join("state/journal.jsonl");
+        let rotated = dir.join("state/journal.1.jsonl");
+        let sink = sink_in(&dir);
+
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.append(record()).await.unwrap().seq, 2);
+        assert_eq!(sink.shared_open_count(), 1);
+
+        // Rotate the file out from under the kept handle.
+        std::fs::rename(&path, &rotated).unwrap();
+
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.shared_open_count(), 2);
+        assert_eq!(sink.append(record()).await.unwrap().seq, 2);
+        assert_eq!(sink.shared_open_count(), 2);
+
+        // The rotated archive was never touched after rotation.
+        assert_eq!(seqs_in(&rotated), [1, 2]);
+        assert_eq!(seqs_in(&path), [1, 2]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reopens_after_atomic_replacement_and_deletion() {
+        let dir = temp_dir();
+        let path = dir.join("state/journal.jsonl");
+        let staged = dir.join("state/journal.tmp");
+        let sink = sink_in(&dir);
+
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.shared_open_count(), 1);
+
+        // Replace `path` atomically with a new file seeded at seq 10.
+        let seeded = format!("{}\n", serialize_journal_entry(&entry(10)));
+        std::fs::write(&staged, &seeded).unwrap();
+        std::fs::rename(&staged, &path).unwrap();
+
+        assert_eq!(sink.append(record()).await.unwrap().seq, 11);
+        assert_eq!(sink.shared_open_count(), 2);
+        assert_eq!(seqs_in(&path), [10, 11]);
+
+        // Delete `path` while the sink still holds its handle, then append again.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.shared_open_count(), 3);
+        assert_eq!(seqs_in(&path), [1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sees_in_place_truncation_through_the_kept_handle() {
+        let dir = temp_dir();
+        let path = dir.join("state/journal.jsonl");
+        let sink = sink_in(&dir);
+
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.append(record()).await.unwrap().seq, 2);
+        assert_eq!(sink.shared_open_count(), 1);
+
+        // Truncate the same file in place; identity is unchanged, tail resets to empty.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.shared_open_count(), 1);
+        assert_eq!(seqs_in(&path), [1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rotation_under_the_shared_lock_never_loses_or_misroutes_an_append() {
+        let dir = temp_dir();
+        let path = dir.join("state/journal.jsonl");
+        let rotated = dir.join("state/journal.rotated.jsonl");
+        let writer_sink = sink_in(&dir);
+        let rotator_sink = sink_in(&dir);
+
+        // Seed the file so the writer holds an open handle before rotation contends.
+        let lock = writer_sink.lock().unwrap();
+        assert_eq!(writer_sink.append_locked(&lock, record()).unwrap().seq, 1);
+        drop(lock);
+        assert_eq!(writer_sink.shared_open_count(), 1);
+
+        let writer_count = 30usize;
+        let rotator_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_flag = std::sync::Arc::clone(&rotator_done);
+        let rotated_path = rotated.clone();
+        let active_path = path.clone();
+
+        let rotator = std::thread::spawn(move || {
+            let lock = rotator_sink.lock().unwrap();
+            std::fs::rename(&active_path, &rotated_path).unwrap();
+            drop(lock);
+            done_flag.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        let mut appended = 0usize;
+        for _ in 0..writer_count {
+            let lock = writer_sink.lock().unwrap();
+            writer_sink.append_locked(&lock, record()).unwrap();
+            drop(lock);
+            appended += 1;
+        }
+        rotator.join().unwrap();
+        assert!(rotator_done.load(std::sync::atomic::Ordering::Acquire));
+
+        // Capture the rotated file's exact seqs right after rotation + contention, then append
+        // once more to prove the kept handle points to the active file, not the rotated archive.
+        let archive_before = seqs_in(&rotated);
+        let lock = writer_sink.lock().unwrap();
+        writer_sink.append_locked(&lock, record()).unwrap();
+        drop(lock);
+
+        let archive_after = seqs_in(&rotated);
+        let active_seqs = seqs_in(&path);
+        assert_eq!(
+            archive_before, archive_after,
+            "rotated archive must never receive writes after rotation"
+        );
+        assert_eq!(
+            archive_after.len() + active_seqs.len(),
+            1 + appended + 1,
+            "every acknowledged append must live in either the archive or active journal"
+        );
+        assert_eq!(writer_sink.shared_open_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reopens_cleanly_after_deletion_across_two_sinks() {
+        let dir = temp_dir();
+        let path = dir.join("state/journal.jsonl");
+        let a = sink_in(&dir);
+        let b = sink_in(&dir);
+
+        assert_eq!(a.append(record()).await.unwrap().seq, 1);
+        assert_eq!(b.append(record()).await.unwrap().seq, 2);
+        assert_eq!(a.shared_open_count(), 1);
+        assert_eq!(b.shared_open_count(), 1);
+
+        // Delete the file while both sinks retain handles (under the shared lock).
+        {
+            let _lock = a.lock().unwrap();
+            std::fs::remove_file(&path).unwrap();
+        }
+
+        // On Unix both sinks reopen immediately. On Windows, the first sink's reopen can fail
+        // with an I/O error while the second sink still holds its handle (leaving the first
+        // sink's slot cleared), and once the second sink drops its handle on mismatch, both
+        // recover cleanly.
+        let first = a.append(record()).await;
+        let second = b.append(record()).await;
+        if first.is_err() {
+            // Second sink released the final handle and recreated the file.
+            assert_eq!(second.unwrap().seq, 1);
+            assert_eq!(a.append(record()).await.unwrap().seq, 2);
+            assert_eq!(seqs_in(&path), [1, 2]);
+        } else {
+            assert_eq!(first.unwrap().seq, 1);
+            assert_eq!(second.unwrap().seq, 2);
+            assert_eq!(seqs_in(&path), [1, 2]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn malformed_complete_tail_reports_file_relative_line_number() {
+        let dir = temp_dir();
+        let path = dir.join("state/journal.jsonl");
+        let sink = sink_in(&dir);
+
+        assert_eq!(sink.append(record()).await.unwrap().seq, 1);
+        assert_eq!(sink.append(record()).await.unwrap().seq, 2);
+        // Append a malformed complete 3rd line (with trailing newline).
+        {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{{\"not\":\"an entry\"}}").unwrap();
+        }
+        let err = sink.append(record()).await.unwrap_err();
+        match err {
+            crate::JournalError::Parse { line, message } => {
+                assert_eq!(line, 3, "expected file-relative line 3, got: {message}");
+                assert!(
+                    message.contains("Journal line 3"),
+                    "expected message to name line 3, got: {message}"
+                );
+            }
+            other => panic!("expected JournalError::Parse, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -724,11 +963,11 @@ struct FailingSink;
 
 #[async_trait]
 impl JournalSink for FailingSink {
-    async fn append(&self, _record: JournalRecord) -> Result<JournalEntry, String> {
-        Err("disk full".to_string())
+    async fn append(&self, _record: JournalRecord) -> Result<JournalEntry, JournalError> {
+        Err(JournalError::io("disk full"))
     }
 
-    async fn read(&self, _range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, _range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         Ok(Vec::new())
     }
 }

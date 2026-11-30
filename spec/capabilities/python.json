@@ -236,7 +236,7 @@
 		},
 		"single.journal-replay": {
 			"status": "yes",
-			"note": "([#425](https://github.com/lushly-dev/afd/issues/425)): `MemoryJournalSink`, `FileJournalSink`, `create_journal_middleware` and `replay_journal`; reads, writes and replays `spec/wire/journal.jsonl`",
+			"note": "([#425](https://github.com/lushly-dev/afd/issues/425)): `MemoryJournalSink`, `FileJournalSink` (single-writer, opens per append, #3097), `create_journal_middleware` and `replay_journal`; reads, writes and replays `spec/wire/journal.jsonl`",
 			"evidence": [
 				"python/src/afd/core/journal.py",
 				"python/src/afd/server/journal.py",

@@ -271,6 +271,50 @@ impl JournalRange {
     }
 }
 
+/// Why a [`JournalSink`] operation or [`parse_journal`] failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JournalError {
+    /// A journal line was not valid JSON or not a [`JournalEntry`].
+    Parse {
+        /// 1-based line number of the failing line.
+        line: usize,
+        /// Human-readable description of the parse error.
+        message: String,
+    },
+    /// Underlying file or storage I/O failure.
+    Io(String),
+    /// A shared journal lock could not be acquired or did not match the sink.
+    Lock(String),
+    /// Any other sink-specific failure.
+    Other(String),
+}
+
+impl JournalError {
+    /// Wrap a storage or I/O message as [`Self::Io`].
+    pub fn io(message: impl Into<String>) -> Self {
+        Self::Io(message.into())
+    }
+
+    /// Wrap a custom sink error message as [`Self::Other`].
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::Other(message.into())
+    }
+}
+
+impl std::fmt::Display for JournalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse { message, .. }
+            | Self::Io(message)
+            | Self::Lock(message)
+            | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for JournalError {}
+
 /// Storage for a journal: append entries and read them back in order.
 ///
 /// The sink assigns `seq`, so a journal reopened after a restart continues its numbering.
@@ -279,10 +323,10 @@ impl JournalRange {
 #[async_trait]
 pub trait JournalSink: Send + Sync {
     /// Append `record` with the next `seq` and return the stored entry.
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String>;
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError>;
 
     /// Entries in `range`, in `seq` order.
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String>;
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError>;
 }
 
 /// A journal held in memory, for tests and short-lived sessions.
@@ -328,7 +372,7 @@ impl MemoryJournalSink {
 
 #[async_trait]
 impl JournalSink for MemoryJournalSink {
-    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, String> {
+    async fn append(&self, record: JournalRecord) -> Result<JournalEntry, JournalError> {
         let mut entries = self.lock();
         let seq = entries.last().map_or(0, |entry| entry.seq) + 1;
         let entry = record.into_entry(seq);
@@ -336,7 +380,7 @@ impl JournalSink for MemoryJournalSink {
         Ok(entry)
     }
 
-    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, String> {
+    async fn read(&self, range: JournalRange) -> Result<Vec<JournalEntry>, JournalError> {
         Ok(range.select(&self.lock()))
     }
 }
@@ -576,17 +620,22 @@ pub fn serialize_journal(entries: &[JournalEntry]) -> String {
 ///
 /// # Errors
 /// Returns a message naming the line when a line is not JSON or not a [`JournalEntry`].
-pub fn parse_journal(text: &str) -> Result<Vec<JournalEntry>, String> {
+pub fn parse_journal(text: &str) -> Result<Vec<JournalEntry>, JournalError> {
     let mut entries = Vec::new();
     for (index, line) in text.split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.trim().is_empty() {
             continue;
         }
-        let value: Value = serde_json::from_str(line)
-            .map_err(|error| format!("Journal line {} is not valid JSON: {error}", index + 1))?;
-        let entry = entry_from_value(value)
-            .ok_or_else(|| format!("Journal line {} is not a journal entry", index + 1))?;
+        let line_no = index + 1;
+        let value: Value = serde_json::from_str(line).map_err(|error| JournalError::Parse {
+            line: line_no,
+            message: format!("Journal line {line_no} is not valid JSON: {error}"),
+        })?;
+        let entry = entry_from_value(value).ok_or_else(|| JournalError::Parse {
+            line: line_no,
+            message: format!("Journal line {line_no} is not a journal entry"),
+        })?;
         entries.push(entry);
     }
     Ok(entries)

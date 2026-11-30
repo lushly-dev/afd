@@ -24,6 +24,7 @@ use super::ConfirmationMode;
 /// `ApprovalRelay::McpElicitation`; and the spent single-use tokens (or `HumanRelay` decisions)
 /// of each approval middleware without a shared `ApprovalNonceStore`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServerInstances {
     /// One process serves every request, so the per-process defaults are enough. Silences the
     /// one-time HTTP warning.

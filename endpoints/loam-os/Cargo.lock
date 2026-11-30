@@ -30,6 +30,7 @@ dependencies = [
  "regex",
  "rmcp",
  "ryu-js",
+ "same-file",
  "saphyr-parser",
  "serde",
  "serde_json",
