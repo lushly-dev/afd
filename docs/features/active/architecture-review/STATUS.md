@@ -59,7 +59,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1744](https://github.com/lushly-dev/afd/issues/1744) server: pin the MCP SDK and add guard tests for the internals AFD patches
 
-- [#1745](https://github.com/lushly-dev/afd/issues/1745) core: one canonical JSON implementation instead of four
+- [#1745](https://github.com/lushly-dev/afd/issues/1745) core: one canonical JSON implementation instead of four; on branch fleet/1745-canonical-json (the lane opens the pull request); Python's journal encoder moved to UTF-16 order in #3205 (for #3140)
 
 - [#1746](https://github.com/lushly-dev/afd/issues/1746) server: stop recomputing tool lists, context-field schemas and the SDK server on every request; merged in #2660
 

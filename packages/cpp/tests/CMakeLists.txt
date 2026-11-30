@@ -10,6 +10,7 @@ add_executable(
     batch_test.cpp
     batch_vectors_test.cpp
     bootstrap_test.cpp
+    canonical_json_vectors_test.cpp
     command_test.cpp
     context_fields_test.cpp
     context_test.cpp

@@ -400,6 +400,12 @@ const HOST_IMPORTS =
  *   at `fd26a61c8` with esbuild 0.28.2, post-change host, approval, tool-surface and every-export
  *   measure 60,699 / 77,574 / 101,889 / 140,849 bytes; raised to 61,000, 77,900, 102,200 and
  *   141,200.
+ *   One canonical JSON (#1745, under D115): the journal's context digest and context-field cap
+ *   use core's `canonical-json.ts` instead of encoders of their own, so the host and tool-surface
+ *   bundles now carry it. Measured on `main` at `7273973a8` 60,705 / 101,570 bytes, and 61,154 /
+ *   102,019 with the change rebased onto `5a8f47aa0`, with esbuild 0.28.2; the host raised to
+ *   61,200, the tool surface within 102,200. The approval and every-export bundles already
+ *   carried it.
  * - 48.0 KB for a host that also imports `createApprovalMiddleware`.
  * - 68.6 KB for a host that also imports `createDirectToolSurface`: the router, the tool
  *   list, the meta-tools, `lazy-tools` and `bootstrap/`.
@@ -412,7 +418,7 @@ const DIRECT_BUDGETS = [
 	{
 		what: 'a host that imports the registry, the journal and defineCommand',
 		imports: HOST_IMPORTS,
-		bytes: 61_000,
+		bytes: 61_200,
 	},
 	{
 		what: 'the same host with the approval middleware',

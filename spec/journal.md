@@ -37,7 +37,7 @@ Keys are camelCase. Optional fields that are not set are omitted, never `null`.
 | `actor` | object | no | The caller: `kind` (`human`, `agent`, `service`, `script` or `test`), and `id`, `label` and `onBehalfOf` when set. No other actor field is kept |
 | `contextDigest` | object | yes | `hash`, and `interface` when set (below) |
 | `context` | object | no | The values of the [declared context fields](#declared-context-fields) marked `journal: true` that the call had, by field name. Omitted when there are none |
-| `contextOmitted` | string[] | no | The names of such fields whose value was too large to keep, sorted. Omitted when there are none |
+| `contextOmitted` | string[] | no | The names of such fields whose value was too large to keep or has no canonical JSON form, sorted. Omitted when there are none |
 | `outputBudget` | integer ≥ 1 | no | The call's effective [output budget](./output-budgets.md#b8-the-journal). Omitted when the call had none |
 | `result` | `CommandResult` | yes | The result, `metadata` included (the shapes in [`wire/`](./wire/README.md)) |
 | `durationMs` | number | yes | Duration of the call through the rest of the middleware chain |
@@ -145,6 +145,8 @@ whitespace, numbers as JavaScript writes them). A larger value is left out of `c
 entry stays bounded, the omission is visible, and every value in `context` is the real one.
 JavaScript writes `1.0` as `1`, `1e21` as `1e+21` and `-0` as `0`, and an integer beyond 2^53 − 1
 as the double it reads (`99999999999999999` as `100000000000000000`).
+A value with no canonical JSON form, such as a cycle (only trusted code can set one) or a non-finite
+number (a caller's `1e400` reads as one), is left out the same way: recording never fails the call.
 [`vectors/journal-context-cap.json`](./vectors/journal-context-cap.json) has values on either side
 of the cap.
 

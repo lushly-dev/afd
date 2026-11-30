@@ -1396,6 +1396,24 @@ Decided by step 7 (2026-11-01), in the order the owner set:
    templates' CSS is inside the JavaScript measures. A follow-up records how
    to bring the kernel back toward 150,000.
 
+#### Amendment for #1745: one canonical JSON in the journal
+
+Approved by the owner on 2026-11-30 as a rule: #1745's size-limit raises are this branch's growth
+over `main` when it lands, rounded up to the next hundred
+([the approval](https://github.com/lushly-dev/afd/issues/1745#issuecomment-7272637450)). The
+journal's context digest and its declared-context-field cap now use `afd-core`'s strict canonical
+JSON (`canonical-json.ts`) instead of encoders of their own, and the kernel's direct registry
+bundles the journal. Measured with `pnpm -F @lushly-dev/loam-web budget` against the same build of
+`main` at `ab1ca2993` (re-measured after the branch was rebased on 2026-12-05):
+
+| Row | Ceiling before | Measured on `main` | Measured with #1745 | Growth, rounded up | Ceiling |
+| --- | --- | --- | --- | --- | --- |
+| `jsMinified`, JavaScript before first paint, minified | 366,000 | 365,984 | 366,430 | 500 | 366,500 |
+| `jsGzip`, JavaScript before first paint, gzip | 109,700 | 109,662 | 109,829 | 200 | 109,900 |
+| `kernelMinified`, `@lushly-dev/loam-kernel` alone | 177,600 | 177,567 | 178,231 | 700 | 178,300 |
+
+Each raise is the smallest hundred that passes, within the growth the rule allows.
+
 ### 8.2 The accelerator admission rule (D37)
 
 The reference workspace is `createReferenceWorkspace({ seed, size })` in the
