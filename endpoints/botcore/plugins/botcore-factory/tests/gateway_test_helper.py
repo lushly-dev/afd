@@ -1,0 +1,191 @@
+"""In-process factory gateway harness backed by ``FakeGitHub`` and real ``BundleUploads``.
+
+Used by port tests (``test_real_world.py``, ``test_real_gateway.py``, ``test_lane_merge_queue.py``,
+``test_handoff.py``, ``test_lane_git.py``) so ``GhGitHub`` and ``CliGit`` run against the real
+gateway hosts, routes, bundle validation and ``FakeGitHub`` without starting an HTTP server.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from afd import Actor
+from afd.core.commands import CommandContext
+from botcore.context import ExecutionContext
+
+from botcore_factory.gateway.cache import CachedGitHub
+from botcore_factory.gateway.commands import ROUTES
+from botcore_factory.gateway.config import GatewayConfig
+from botcore_factory.gateway.github import FakeGitHub, fake_world
+from botcore_factory.gateway.harness import ROUTE_ACTORS
+from botcore_factory.gateway.hosts import build_gateway_host
+from botcore_factory.gateway.service import Gateway
+from botcore_factory.gateway.state import GatewayState
+from botcore_factory.gateway.uploads import BundleUploads, mirror_contains, mirror_path
+
+
+class _MirroringFakeGitHub(FakeGitHub):
+    """``FakeGitHub`` that also pushes uploaded commits from the gateway mirror into a test's
+    bare ``origin`` repository when ``origin`` is provided."""
+
+    def __init__(self, path: Path, *, bot: str, data_dir: Path, origin: Path | None) -> None:
+        super().__init__(path, bot=bot)
+        self._data_dir = data_dir
+        self._origin = origin
+
+    def update_ref(self, repo: str, ref: str, head: str, expected: str | None) -> None:
+        super().update_ref(repo, ref, head, expected)
+        if self._origin is not None:
+            mirror = mirror_path(self._data_dir, repo)
+            if (mirror / "HEAD").exists():
+                subprocess.run(
+                    [
+                        "git",
+                        "--git-dir",
+                        str(mirror),
+                        "push",
+                        "--force",
+                        str(self._origin),
+                        f"{head}:{ref}",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+
+class RouteClient:
+    """``GatewayClient`` bound to one route of a ``FakeGatewayHarness``."""
+
+    def __init__(self, harness: FakeGatewayHarness, route: str) -> None:
+        self._harness = harness
+        self.route = route
+
+    def call(
+        self,
+        command: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        on_behalf_of: str | None = None,
+    ) -> dict[str, Any]:
+        return self._harness.call(self.route, command, arguments or {}, on_behalf_of=on_behalf_of)
+
+    def upload(self, data: bytes, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._harness.upload(self.route, data, params or {})
+
+
+class FakeGatewayHarness:
+    """Real gateway routes + ``BundleUploads`` + ``FakeGitHub`` in one temp directory."""
+
+    def __init__(  # noqa: PLR0913 - test harness configuration options
+        self,
+        root: Path,
+        *,
+        repo: str = "lushly-dev/afd",
+        fixture: dict[str, Any] | None = None,
+        owner: str = "Falkicon",
+        owner_emails: list[str] | None = None,
+        origin: Path | None = None,
+        required_check: str = "ci-ok",
+        required_on_main: bool = True,
+        config_extra: dict[str, Any] | None = None,
+    ) -> None:
+        self.root = root
+        self.repo = repo
+        self.data_dir = root / "gateway-data"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.github_file = self.data_dir / "github.json"
+        self.config = GatewayConfig(
+            repositories=[repo],
+            owner=owner,
+            bot="factory-bot[bot]",
+            owner_emails=owner_emails
+            or ["owner@example.org", "owner@example.com", "fixture@localhost"],
+            required_check={"name": required_check, "requiredOnMain": required_on_main},
+            merge_methods={repo: "squash"},
+            **(config_extra or {}),
+        )
+        base_fixture = {
+            "now": "2030-01-01T12:00:00Z",
+            "labels": [
+                "status:planned",
+                "status:in-progress",
+                "status:triage",
+                "needs:decision",
+                "needs:ux",
+                "type:bug",
+                "priority:1",
+                "execution:focused",
+                "area:botcore",
+            ],
+            "allowedMergeMethods": ["squash", "rebase"],
+            **(fixture or {}),
+        }
+        world = fake_world(base_fixture, repo)
+        self.github_file.write_text(json.dumps(world, indent=2), encoding="utf-8")
+        self.raw_github = _MirroringFakeGitHub(
+            self.github_file, bot=self.config.bot, data_dir=self.data_dir, origin=origin
+        )
+        self.github = CachedGitHub(self.raw_github, self.config.cache.graphql_seconds)
+        self.state = GatewayState(self.data_dir)
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.uploads_log: list[tuple[str, dict[str, Any]]] = []
+        ctx = ExecutionContext(self.data_dir, profile="remote-caller")
+
+        def contains(r: str, head: str, commit: str) -> bool:
+            return mirror_contains(self.data_dir, r, head, commit)
+
+        self._hosts = {
+            route: build_gateway_host(
+                route,
+                ctx,
+                github=self.github,
+                config=self.config,
+                state=self.state,
+                contains=contains,
+            )
+            for route in ROUTES
+        }
+        self._uploads = BundleUploads(
+            Gateway(self.github, self.config, self.state, "owner"),
+            self.data_dir,
+        )
+
+    def client(self, route: str = "owner") -> RouteClient:
+        return RouteClient(self, route)
+
+    def world_data(self) -> dict[str, Any]:
+        return json.loads(self.github_file.read_text(encoding="utf-8"))
+
+    def edit_world(self, mutator: Any) -> None:
+        data = self.world_data()
+        mutator(data)
+        self.github_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        self.raw_github.refresh()
+        self.github.forget(self.repo)
+
+    def call(
+        self,
+        route: str,
+        command: str,
+        arguments: dict[str, Any],
+        *,
+        on_behalf_of: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append((route, command, dict(arguments)))
+        base_actor = ROUTE_ACTORS[route]
+        actor = Actor(kind=base_actor.kind, id=base_actor.id, on_behalf_of=on_behalf_of)
+        result = asyncio.run(
+            self._hosts[route].execute(command, arguments, CommandContext(actor=actor))
+        )
+        return result.model_dump(mode="json", exclude_none=True)
+
+    def upload(self, route: str, data: bytes, params: dict[str, Any]) -> dict[str, Any]:
+        self.uploads_log.append((route, dict(params)))
+        actor = ROUTE_ACTORS[route]
+        result = self._uploads.receive(route, actor, data, params)
+        return result.model_dump(mode="json", exclude_none=True)

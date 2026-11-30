@@ -1,0 +1,622 @@
+"""GitHub port for the real world: writes and gateway reads through the factory gateway,
+plus read-only ``gh`` where no gateway read exists yet. Nothing falls back to ``gh`` for
+a write.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import Any
+
+from botcore_factory.claims import Claim
+from botcore_factory.github_rerun import GitHubRerunMixin, _latest_check_run
+from botcore_factory.real_gateway import GatewayBridge, GatewayClient, strip_closing_lines
+from botcore_factory.real_run import Run, parse_json
+from botcore_factory.world import (
+    Comment,
+    GatewayError,
+    Issue,
+    MergeProgress,
+    PullRequest,
+    WorldError,
+)
+
+READ_LIMIT = 2000  # Issues or PRs per read; a read that reaches it may be cut short.
+ISSUE_FIELDS = "number,title,state,labels,assignees,createdAt"
+_GITHUB_ORIGIN = re.compile(
+    r"^(?:https?://(?:[^/@\s]+@)?github\.com/|ssh://(?:[^/@\s]+@)?github\.com/"
+    r"|(?:[^/@\s:]+@)?github\.com:)"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE,
+)
+
+
+def _issue(raw: dict[str, Any]) -> Issue:
+    return Issue(
+        number=raw["number"],
+        title=raw.get("title", ""),
+        labels=tuple(label["name"] for label in raw.get("labels") or []),
+        assignees=tuple(person["login"] for person in raw.get("assignees") or []),
+        created_at=raw.get("createdAt", ""),
+        state=raw.get("state", "OPEN"),
+    )
+
+
+def _origin_url(run: Run, cwd: str | None = None) -> str | None:
+    prefix = ["git", "-C", cwd] if cwd else ["git"]
+    try:
+        url = run([*prefix, "remote", "get-url", "origin"]).strip()
+    except WorldError:
+        return None
+    return url or None
+
+
+def _parse_github_origin(url: str | None) -> str | None:
+    if not url:
+        return None
+    matched = _GITHUB_ORIGIN.search(url)
+    return matched.group(1) if matched else None
+
+
+def _origin_repo(run: Run, cwd: str | None = None) -> str | None:
+    return _parse_github_origin(_origin_url(run, cwd))
+
+
+def _gateway_check_state(checks: Sequence[dict[str, Any]], name: str) -> str | None:
+    mine = [run for run in checks if run.get("name") == name]
+    if not mine:
+        return None
+    latest = mine[-1]
+    if latest.get("status") != "completed":
+        return "pending"
+    conclusion = latest.get("conclusion")
+    if conclusion == "success":
+        return "success"
+    return "cancelled" if conclusion in ("cancelled", "stale", "skipped") else "failure"
+
+
+class GhGitHub(GitHubRerunMixin):
+    """GitHub through the factory gateway (writes and gateway reads) and read-only ``gh``
+    where no gateway read exists yet. Nothing falls back to ``gh`` for a write."""
+
+    def __init__(
+        self,
+        run: Run,
+        *,
+        gateway: GatewayBridge | GatewayClient | None = None,
+        repository: str | None = None,
+    ) -> None:
+        self.run = run
+        self._gateway = gateway if isinstance(gateway, GatewayBridge) else GatewayBridge(gateway)
+        self._repository: str | None = repository
+
+    def repository(self) -> str:
+        if self._repository is None:
+            try:
+                data = parse_json(
+                    self.run(["gh", "repo", "view", "--json", "nameWithOwner"]), "gh repo"
+                )
+                self._repository = data["nameWithOwner"]
+            except WorldError:
+                found = _origin_repo(self.run)
+                if not found:
+                    raise
+                self._repository = found
+        return self._repository
+
+    def list_issues(self) -> list[Issue]:
+        rows = parse_json(
+            self.run(
+                [
+                    "gh",
+                    "issue",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    str(READ_LIMIT),
+                    "--json",
+                    ISSUE_FIELDS,
+                ]
+            ),
+            "gh issue list",
+        )
+        if len(rows) >= READ_LIMIT:
+            raise WorldError(f"gh returned {len(rows)} issues, the read limit; the list may be cut")
+        return [_issue(row) for row in rows]
+
+    def get_issue(self, number: int) -> Issue:
+        data = self._gateway.call("issue-get", {"repo": self.repository(), "number": number})
+        return Issue(
+            number=int(data.get("number", number)),
+            title=str(data.get("title", "")),
+            labels=tuple(str(label) for label in data.get("labels") or ()),
+            assignees=tuple(str(person) for person in data.get("assignees") or ()),
+            created_at=str(data.get("createdAt") or ""),
+            state=str(data.get("state", "open")).upper(),
+        )
+
+    def comments(self, number: int) -> list[Comment]:
+        repo = self.repository()
+        out: list[Comment] = []
+        cursor: str | None = None
+        while True:
+            args: dict[str, Any] = {"repo": repo, "number": number, "limit": 100}
+            if cursor is not None:
+                args["cursor"] = cursor
+            data = self._gateway.call("comment-list", args)
+            for item in data.get("comments") or ():
+                out.append(
+                    Comment(
+                        str(item.get("id", "")),
+                        str(item.get("text", "")),
+                        str(item.get("author") or ""),
+                        str(item.get("at") or ""),
+                    )
+                )
+            next_cursor = data.get("nextCursor")
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = str(next_cursor)
+        return out
+
+    def list_claims(self, stale: bool | None = None) -> dict[int, Claim]:
+        args: dict[str, Any] = {"repo": self.repository()}
+        if stale is not None:
+            args["stale"] = stale
+        data = self._gateway.call("claim-list", args)
+        claims: dict[int, Claim] = {}
+        for row in data.get("claims") or ():
+            holder = row.get("holder") or {}
+            branch = str(holder.get("branch") or "")
+            machine = str(holder.get("machine") or "")
+            lease = str(row.get("leaseUntil") or "")
+            if branch and machine and lease:
+                claims[int(row["number"])] = Claim(branch, machine, lease)
+        return claims
+
+    def claim_issues(
+        self,
+        numbers: Sequence[int],
+        branch: str,
+        machine: str,
+        lease_hours: float | None = None,
+    ) -> bool:
+        args: dict[str, Any] = {
+            "repo": self.repository(),
+            "numbers": [int(n) for n in numbers],
+            "holder": {"branch": branch, "machine": machine},
+        }
+        if lease_hours is not None:
+            args["lease_hours"] = float(lease_hours)
+        self._gateway.call("issue-claim", args)
+        return True
+
+    def release_issue(self, number: int, branch: str, machine: str, reason: str) -> bool:
+        self._gateway.call(
+            "issue-release",
+            {
+                "repo": self.repository(),
+                "number": int(number),
+                "holder": {"branch": branch, "machine": machine},
+                "reason": reason,
+            },
+        )
+        return True
+
+    def edit_labels(self, number: int, add: Sequence[str] = (), remove: Sequence[str] = ()) -> None:
+        self._gateway.call(
+            "issue-label",
+            {
+                "repo": self.repository(),
+                "number": int(number),
+                "add": list(add),
+                "remove": list(remove),
+            },
+        )
+
+    def assign_issue(self, number: int, assignee: str = "@me") -> None:
+        self._gateway.call(
+            "issue-set",
+            {
+                "repo": self.repository(),
+                "number": int(number),
+                "add_assignees": [assignee],
+            },
+        )
+
+    def add_comment(self, number: int, body: str) -> Comment:
+        data = self._gateway.call(
+            "issue-comment",
+            {"repo": self.repository(), "number": int(number), "body": body},
+        )
+        url = str(data.get("url") or "")
+        comment_id = url.rsplit("#issuecomment-", 1)[-1] if "#issuecomment-" in url else url
+        return Comment(comment_id, body, "", "")
+
+    def open_pull_requests(self) -> list[PullRequest]:
+        rows = parse_json(
+            self.run(
+                [
+                    "gh",
+                    "pr",
+                    "list",
+                    "--state",
+                    "open",
+                    "--limit",
+                    str(READ_LIMIT),
+                    "--json",
+                    "number,headRefName,closingIssuesReferences",
+                ]
+            ),
+            "gh pr list",
+        )
+        if len(rows) >= READ_LIMIT:
+            raise WorldError(f"gh returned {len(rows)} PRs, the read limit; the list may be cut")
+        return [
+            PullRequest(
+                row["number"],
+                row.get("headRefName", ""),
+                tuple(ref["number"] for ref in row.get("closingIssuesReferences") or []),
+            )
+            for row in rows
+        ]
+
+    def get_variable(self, name: str) -> str | None:
+        try:
+            return self.run(["gh", "variable", "get", name]).strip()
+        except WorldError as exc:
+            if "not found" in str(exc).lower():
+                return None
+            raise
+
+    def set_variable(self, name: str, value: str) -> None:
+        self._gateway.call(
+            "variable-set",
+            {"repo": self.repository(), "name": name, "value": value},
+        )
+
+    def signed_in(self) -> bool:
+        try:
+            self.run(["gh", "auth", "status"])
+        except WorldError:
+            return False
+        return True
+
+    def gateway_ready(self) -> bool:
+        try:
+            self._gateway.call("gateway-status")
+        except (GatewayError, WorldError):
+            return False
+        return True
+
+    def required_checks(self, branch: str) -> list[str]:
+        """Required status checks from branch protection and from rulesets, together."""
+        repository = self.repository()
+        checks: set[str] = set()
+        try:
+            raw = self.run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{repository}/branches/{branch}/protection/required_status_checks",
+                ]
+            )
+            checks |= set(parse_json(raw, "gh api").get("contexts") or [])
+        except WorldError as exc:
+            if "404" not in str(exc) and "not protected" not in str(exc).lower():
+                raise
+        rules = parse_json(
+            self.run(["gh", "api", f"repos/{repository}/rules/branches/{branch}"]), "gh"
+        )
+        for rule in rules:
+            if rule.get("type") == "required_status_checks":
+                for check in (rule.get("parameters") or {}).get("required_status_checks", []):
+                    checks.add(check.get("context", ""))
+        return sorted(name for name in checks if name)
+
+    def comment_pr(self, pr: int, body: str) -> None:
+        self._gateway.call(
+            "issue-comment",
+            {"repo": self.repository(), "number": int(pr), "body": body},
+        )
+
+    def _open_pr_info(self, branch: str, base: str) -> tuple[int, str] | None:
+        found = parse_json(
+            self.run(
+                [
+                    "gh",
+                    "pr",
+                    "list",
+                    "--head",
+                    branch,
+                    "--base",
+                    base,
+                    "--state",
+                    "open",
+                    "--json",
+                    "number,title,isCrossRepository",
+                ]
+            ),
+            "gh pr list",
+        )
+        # A fork's branch of the same name is not the lane's.
+        own = [pr for pr in found if not pr.get("isCrossRepository")]
+        if not own:
+            return None
+        return int(own[0]["number"]), str(own[0].get("title") or branch)
+
+    def set_open_pr_body(
+        self,
+        branch: str,
+        body: str,
+        base: str = "main",
+        *,
+        title: str | None = None,
+        closes: Sequence[int] | None = None,
+    ) -> int | None:
+        info = self._open_pr_info(branch, base)
+        if info is None:
+            return None
+        number, existing_title = info
+        clean_body, resolved_closes = strip_closing_lines(body, closes)
+        self._gateway.call(
+            "pr-open",
+            {
+                "repo": self.repository(),
+                "branch": branch,
+                "base": base,
+                "title": title or existing_title,
+                "body": clean_body,
+                "closes": resolved_closes,
+            },
+        )
+        return number
+
+    def open_pr(
+        self,
+        branch: str,
+        title: str,
+        body: str,
+        base: str = "main",
+        closes: Sequence[int] | None = None,
+    ) -> int:
+        clean_body, resolved_closes = strip_closing_lines(body, closes)
+        data = self._gateway.call(
+            "pr-open",
+            {
+                "repo": self.repository(),
+                "branch": branch,
+                "base": base,
+                "title": title,
+                "body": clean_body,
+                "closes": resolved_closes,
+            },
+        )
+        return int(data["number"])
+
+    def record_verification(self, head: str, passed: bool, summary: str) -> None:
+        self._gateway.call(
+            "verification-record",
+            {
+                "repo": self.repository(),
+                "head": head,
+                "result": "passed" if passed else "failed",
+                "summary": summary,
+            },
+        )
+
+    def check_status(self, pr: int, name: str, head: str) -> str:
+        """The check run (else the commit status) called ``name`` on ``head`` itself.
+
+        Uses gateway ``pr-status`` when ``head`` is the PR's head and ``name`` appears in its
+        check runs; falls back to read-only ``gh api`` for merge-queue group commits (whose SHA
+        differs from the PR's head) or legacy commit statuses.
+        """
+        data = self._gateway.call("pr-status", {"repo": self.repository(), "number": int(pr)})
+        if str(data.get("head") or "") == head and "checks" in data:
+            found = _gateway_check_state(data.get("checks") or (), name)
+            if found is not None:
+                return found
+            required = data.get("requiredCheck")
+            if isinstance(required, dict) and required.get("name") == name:
+                state = required.get("state")
+                if state == "passed":
+                    return "success"
+                if state == "failed":
+                    return "failure"
+                if state in ("running", "stalled"):
+                    return "pending"
+            # Check runs did not name ``name``; check read-only commit statuses if available.
+            return self._commit_status_only(head, name)
+        return self._gh_check_status(head, name)
+
+    def _commit_status_only(self, head: str, name: str) -> str:
+        repository = self.repository()
+        raw = self.run(
+            [
+                "gh",
+                "api",
+                f"repos/{repository}/commits/{head}/status",
+                "--paginate",
+                "--slurp",
+            ]
+        )
+        if not raw.strip():
+            return "missing"
+        parsed = parse_json(raw, "gh api status")
+        pages = parsed if isinstance(parsed, list) else [parsed]
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            for status in page.get("statuses", []):
+                if status.get("context") == name:
+                    state = status.get("state")
+                    return {"success": "success", "pending": "pending"}.get(state, "failure")
+        return "missing"
+
+    def _gh_check_status(self, head: str, name: str) -> str:
+        repository = self.repository()
+        runs = parse_json(
+            self.run(["gh", "api", f"repos/{repository}/commits/{head}/check-runs?per_page=100"]),
+            "gh api check-runs",
+        ).get("check_runs", [])
+        mine = [run for run in runs if run.get("name") == name]
+        if mine:
+            latest = _latest_check_run(mine)
+            if latest.get("status") != "completed":
+                return "pending"
+            conclusion = latest.get("conclusion")
+            if conclusion == "success":
+                return "success"
+            return "cancelled" if conclusion in ("cancelled", "stale", "skipped") else "failure"
+        return self._commit_status_only(head, name)
+
+    def merge_pr(self, pr: int, head: str) -> None:
+        """Merge or queue ``pr`` at ``head`` through gateway ``pr-merge``."""
+        self._gateway.call(
+            "pr-merge",
+            {"repo": self.repository(), "number": int(pr), "head": head},
+        )
+
+    def pr_state(self, pr: int) -> str:
+        data = self._gateway.call("pr-status", {"repo": self.repository(), "number": int(pr)})
+        return str(data.get("state", "open")).upper()
+
+    def enqueue_pr(self, pr: int, head: str) -> None:
+        """Add ``pr`` to its base's merge queue at ``head`` through gateway ``pr-merge``
+        with ``enqueue_only=True`` (never enables auto-merge)."""
+        self._gateway.call(
+            "pr-merge",
+            {"repo": self.repository(), "number": int(pr), "head": head, "enqueue_only": True},
+        )
+
+    def finalize_merged_pr(self, pr: int, head: str) -> None:
+        """Run gateway ``pr-merge``'s idempotent post-merge cleanup on an already-merged PR."""
+        self._gateway.call(
+            "pr-merge",
+            {"repo": self.repository(), "number": int(pr), "head": head},
+        )
+
+    def merge_progress(self, pr: int) -> MergeProgress:
+        """Read the PR's merge state and merge-queue entry through gateway ``pr-status``."""
+        data = self._gateway.call("pr-status", {"repo": self.repository(), "number": int(pr)})
+        raw_mq = data.get("mergeQueue")
+        mq: dict[str, Any] = raw_mq if isinstance(raw_mq, dict) else {}
+        raw_removed = mq.get("removed")
+        removed: dict[str, Any] = raw_removed if isinstance(raw_removed, dict) else {}
+        return MergeProgress(
+            state=str(data.get("state", "open")).upper(),
+            head=str(data.get("head") or ""),
+            queue_required=bool(mq.get("required")),
+            queued=bool(mq.get("queued")),
+            waiting=bool(data.get("autoMerge")),
+            queue_state=str(mq.get("state") or ""),
+            position=mq.get("position"),
+            group_head=str(mq.get("groupHead") or ""),
+            removed_at=str(removed.get("at") or ""),
+            removal_reason=str(removed.get("reason") or ""),
+            removed_commit=str(removed.get("commit") or ""),
+        )
+
+    def commit_message(self, commit: str) -> str:
+        path = f"repos/{self.repository()}/commits/{commit}"
+        data = parse_json(self.run(["gh", "api", path]), "gh api commit")
+        return str((data.get("commit") or {}).get("message") or "")
+
+    def merge_commit(self, pr: int) -> str | None:
+        data = parse_json(self.run(["gh", "pr", "view", str(pr), "--json", "mergeCommit"]), "gh pr")
+        return (data.get("mergeCommit") or {}).get("oid") or None
+
+    def commit_checks(self, commit: str) -> dict[str, str]:
+        """Each check run name's worst state across the workflows (check suites) that ran it,
+        the latest run of each within a suite; then each workflow run, as ``workflow: <name>``,
+        so a job GitHub has not created yet still holds the answer at ``pending``."""
+        repository = self.repository()
+        runs = self._pages(f"repos/{repository}/commits/{commit}/check-runs", "check_runs")
+        latest: dict[tuple[Any, str], dict[str, Any]] = {}
+        for run in runs:
+            key = ((run.get("check_suite") or {}).get("id"), run.get("name", ""))
+            if (run.get("started_at") or "") >= (latest.get(key, {}).get("started_at") or ""):
+                latest[key] = run
+        checks: dict[str, str] = {}
+        for (_, name), run in latest.items():
+            _worst(checks, name, _run_state(run))
+        statuses = parse_json(
+            self.run(["gh", "api", f"repos/{repository}/commits/{commit}/status"]),
+            "gh api status",
+        ).get("statuses", [])
+        seen = set()
+        for status in statuses:  # Newest first: the first of each context is its state.
+            name = status.get("context", "")
+            if name not in seen:
+                seen.add(name)
+                state = {"success": "success", "pending": "pending"}.get(status.get("state"))
+                _worst(checks, name, state or "failure")
+        workflows = self._pages(
+            f"repos/{repository}/actions/runs?head_sha={commit}", "workflow_runs"
+        )
+        for run in workflows:
+            _worst(checks, f"workflow: {run.get('name', '')}", _run_state(run))
+        return checks
+
+    def _pages(self, path: str, key: str) -> list[dict[str, Any]]:
+        """Every item of a paged list; a read that stops short raises."""
+        items: list[dict[str, Any]] = []
+        separator = "&" if "?" in path else "?"
+        for page in range(1, 11):
+            found = parse_json(
+                self.run(["gh", "api", f"{path}{separator}per_page=100&page={page}"]),
+                f"gh api {key}",
+            )
+            batch = found.get(key, [])
+            items += batch
+            if len(items) >= found.get("total_count", len(items)) or not batch:
+                break
+        if len(items) < found.get("total_count", len(items)):
+            raise WorldError(f"{path} lists more {key} than were read")
+        return items
+
+    def create_issue(self, title: str, body: str, labels: Sequence[str] = ()) -> int:
+        data = self._gateway.call(
+            "issue-create",
+            {
+                "repo": self.repository(),
+                "title": title,
+                "body": body,
+                "labels": list(labels),
+            },
+        )
+        return int(data["number"])
+
+    def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
+        data = self._gateway.call(
+            "pr-revert",
+            {"repo": self.repository(), "numbers": [int(pr)], "reason": note},
+        )
+        reverts = data.get("revertPrs") or []
+        if not reverts:
+            raise WorldError(f"Gateway pr-revert returned no revert PR for #{pr}")
+        return int(reverts[0]["number"])
+
+
+#: A state's weight: the worst of several runs of one name is what that name is.
+_WEIGHT = {"success": 0, "skipped": 1, "cancelled": 2, "pending": 3, "failure": 4}
+
+
+def _worst(checks: dict[str, str], name: str, state: str) -> None:
+    if _WEIGHT[state] >= _WEIGHT.get(checks.get(name, "success"), 0):
+        checks[name] = state
+
+
+def _run_state(run: dict[str, Any]) -> str:
+    """A check run's or workflow run's state."""
+    if run.get("status") != "completed":
+        return "pending"
+    conclusion = run.get("conclusion")
+    if conclusion in ("success", "neutral"):
+        return "success"
+    if conclusion == "skipped":
+        return "skipped"
+    return "cancelled" if conclusion in ("cancelled", "stale") else "failure"

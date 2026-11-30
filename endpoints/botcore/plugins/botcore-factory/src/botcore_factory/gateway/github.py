@@ -77,6 +77,8 @@ class GitHub(Protocol):
     def pulls(self, repo: str) -> list[dict[str, Any]]: ...
     def repo_labels(self, repo: str) -> list[str]: ...
     def set_labels(self, repo: str, number: int, labels: list[str]) -> None: ...
+    def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None: ...
+    def add_assignees(self, repo: str, number: int, assignees: list[str]) -> list[str]: ...
     def comments(self, repo: str, number: int) -> list[dict[str, Any]]: ...
     def add_comment(self, repo: str, number: int, body: str) -> dict[str, Any]: ...
     def create_issue(
@@ -118,7 +120,9 @@ class GitHub(Protocol):
         ``HeadMoved`` with its current head otherwise."""
         ...
 
-    def create_pull(self, repo: str, branch: str, title: str, body: str) -> int:
+    def create_pull(
+        self, repo: str, branch: str, title: str, body: str, *, base: str = "main"
+    ) -> int:
         """Open a pull request; GitHub links the issues its body's closing lines name."""
         ...
 
@@ -151,6 +155,7 @@ class GitHub(Protocol):
         ...
 
     def check_runs(self, repo: str, head: str) -> list[dict[str, Any]]: ...
+    def commit_statuses(self, repo: str, head: str) -> list[dict[str, Any]]: ...
     def create_check_run(self, repo: str, head: str, run: dict[str, Any]) -> None: ...
     def variable(self, repo: str, name: str) -> str | None: ...
     def set_variable(self, repo: str, name: str, value: str) -> None: ...
@@ -185,6 +190,7 @@ GITHUB_KEYS = {
     "pullRequests",
     "claimComments",
     "checkRuns",
+    "commitStatuses",
     "variables",
     "issueEvents",
     "issueComments",
@@ -196,6 +202,29 @@ GITHUB_KEYS = {
 }
 
 
+def _parse_int_id(raw_id: Any) -> int | None:
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return raw_id
+    if isinstance(raw_id, str) and raw_id.isascii() and raw_id.isdigit():
+        return int(raw_id)
+    return None
+
+
+def _max_comment_id(data: dict[str, Any]) -> int:
+    """Largest numeric comment id present anywhere in a fake GitHub fixture."""
+    highest = 0
+    comments = (
+        [c for i in data.get("issues", []) for c in i.get("comments", [])]
+        + [c for p in data.get("pullRequests", []) for c in p.get("comments", [])]
+        + list(data.get("issueComments", []))
+    )
+    for comment in comments:
+        parsed = _parse_int_id(comment.get("id"))
+        if parsed is not None:
+            highest = max(highest, parsed)
+    return highest
+
+
 def fake_world(data: dict[str, Any], repo: str) -> dict[str, Any]:
     """Normalise a fixture's GitHub part: branches become refs, claim comments become
     comments on their issues with the marker their author wrote. Idempotent."""
@@ -205,10 +234,11 @@ def fake_world(data: dict[str, Any], repo: str) -> dict[str, Any]:
     for branch, head in world.pop("branches", {}).items():
         refs[f"refs/heads/{branch}"] = head
     issues = {issue["number"]: issue for issue in world.setdefault("issues", [])}
-    next_id = 80_000
     for issue in issues.values():
         issue.setdefault("comments", [])
         issue.setdefault("labels", [])
+    world.setdefault("pullRequests", [])
+    next_id = max(80_000, _max_comment_id(world))
     for claim in world.pop("claimComments", []):
         issue = issues.get(claim["number"])
         if issue is None:
@@ -222,10 +252,10 @@ def fake_world(data: dict[str, Any], repo: str) -> dict[str, Any]:
                 "body": marker(claim["marker"], claim["claim"]),
             }
         )
-    world.setdefault("pullRequests", [])
     world.setdefault("checkRuns", {})
+    world.setdefault("commitStatuses", {})
     world.setdefault("variables", {})
-    world["nextCommentId"] = max(next_id, 90_000)
+    world["nextCommentId"] = max(next_id, _max_comment_id(world), 90_000)
     return world
 
 
@@ -318,8 +348,9 @@ class FakeGitHub:
         return list(self._check(repo).get("labels", []))
 
     def comments(self, repo: str, number: int) -> list[dict[str, Any]]:
-        issue = self._issue(self._check(repo), number)
-        items: list[dict[str, Any]] = copy.deepcopy(issue.get("comments", [])) if issue else []
+        data = self._check(repo)
+        target = self._issue(data, number) or self._pull(data, number)
+        items: list[dict[str, Any]] = copy.deepcopy(target.get("comments", [])) if target else []
         return items
 
     def ref(self, repo: str, ref: str) -> str | None:
@@ -351,6 +382,11 @@ class FakeGitHub:
                 runs += copy.deepcopy(pull.get("checks", []))
         extra: list[dict[str, Any]] = copy.deepcopy(data.get("checkRuns", {}).get(head, []))
         return runs + extra
+
+    def commit_statuses(self, repo: str, head: str) -> list[dict[str, Any]]:
+        data = self._check(repo)
+        statuses: list[dict[str, Any]] = copy.deepcopy(data.get("commitStatuses", {}).get(head, []))
+        return statuses
 
     def variable(self, repo: str, name: str) -> str | None:
         val = self._check(repo).get("variables", {}).get(name)
@@ -415,17 +451,41 @@ class FakeGitHub:
                 raise KeyError(f"unknown issue or pull request #{number}")
             target["labels"] = list(labels)
 
+    def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None:
+        with self._write(repo) as data:
+            target = self._issue(data, number) or self._pull(data, number)
+            if target is None:
+                raise KeyError(f"unknown issue or pull request #{number}")
+            target["assignees"] = list(assignees)
+
+    def add_assignees(self, repo: str, number: int, assignees: list[str]) -> list[str]:
+        with self._write(repo) as data:
+            target = self._issue(data, number) or self._pull(data, number)
+            if target is None:
+                raise KeyError(f"unknown issue or pull request #{number}")
+            current = list(target.get("assignees", []))
+            seen = {login.lower() for login in current}
+            for login in assignees:
+                if login.lower() not in seen:
+                    current.append(login)
+                    seen.add(login.lower())
+            target["assignees"] = current
+            return list(current)
+
     def add_comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
         with self._write(repo) as data:
-            data["nextCommentId"] = data.get("nextCommentId", 90_000) + 1
+            base_id = max(int(data.get("nextCommentId", 90_000)), _max_comment_id(data))
+            data["nextCommentId"] = base_id + 1
             comment = {
                 "id": data["nextCommentId"],
                 "author": self.bot,
                 "at": data.get("now"),
                 "body": body,
             }
-            issue = self._require_issue(data, number)
-            issue.setdefault("comments", []).append(comment)
+            target = self._issue(data, number) or self._pull(data, number)
+            if target is None:
+                raise KeyError(f"unknown issue or pull request #{number}")
+            target.setdefault("comments", []).append(comment)
             return copy.deepcopy(comment)
 
     def create_issue(
@@ -491,7 +551,9 @@ class FakeGitHub:
                 raise HeadMoved(refs.get(ref) or "")
             refs[ref] = head
 
-    def create_pull(self, repo: str, branch: str, title: str, body: str, **extra: Any) -> int:
+    def create_pull(
+        self, repo: str, branch: str, title: str, body: str, *, base: str = "main", **extra: Any
+    ) -> int:
         with self._write(repo) as data:
             number = self._next_number(data)
             data["pullRequests"].append(
@@ -499,6 +561,7 @@ class FakeGitHub:
                     "number": number,
                     "state": "open",
                     "branch": branch,
+                    "base": base,
                     "head": data.get("refs", {}).get(f"refs/heads/{branch}")
                     or fake_head(f"{branch}:{number}"),
                     "title": title,
@@ -605,5 +668,5 @@ def _closes(body: str) -> list[int]:
     return [int(n) for n in re.findall(r"(?im)^closes #(\d+)$", body or "")]
 
 
-def comment_url(repo: str, number: int, comment_id: Any) -> str:
-    return f"https://github.com/{repo}/issues/{number}#issuecomment-{comment_id}"
+def comment_url(repo: str, number: int, comment_id: Any, *, kind: str = "issues") -> str:
+    return f"https://github.com/{repo}/{kind}/{number}#issuecomment-{comment_id}"

@@ -33,6 +33,7 @@ EVENT_FIELDS = (
     "steps",
     "excused",
     "needsOwner",
+    "drainPendingHost",
     "at",
     "open",
 )

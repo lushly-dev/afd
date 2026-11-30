@@ -32,7 +32,7 @@ from typing import Any
 from botcore_factory import dials, experience, lane_machine, loam_os, wake
 from botcore_factory.claims import format_time
 from botcore_factory.lane import Step, step
-from botcore_factory.lane_base import AT_THE_FRONT
+from botcore_factory.lane_base import AT_THE_FRONT, LaneTrouble
 from botcore_factory.lock import HostLock, LaneLocked
 from botcore_factory.records import make
 from botcore_factory.runtime import EXTERNAL, Factory, Refusal, call
@@ -510,7 +510,8 @@ def resume(factory: Factory) -> list[str]:
                 factory.world.validation_lock.reconcile(repo, pid, active)
                 factory.world.validation_lock.withdraw_waiter(repo, pid)
         for entry in [e for e in state["queue"] if e.get("state") in AT_THE_FRONT]:
-            with contextlib.suppress(WorldError):  # Read again by the first step.
+            with contextlib.suppress(WorldError, LaneTrouble):
+                # Read and finalize again on the first step if GitHub or the gateway is down.
                 progress = factory.world.github.merge_progress(entry["pr"])
                 if progress.state == "MERGED":
                     resumed.land(entry, merged_head=progress.head)

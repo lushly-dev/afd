@@ -25,6 +25,49 @@ class WorldError(Exception):
     """An outside read or write failed, or returned something that cannot be trusted."""
 
 
+class GatewayError(WorldError):
+    """The factory gateway refused a call with a structured AFD error."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        suggestion: str = "",
+        details: dict[str, Any] | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.error_message = message
+        self.suggestion = suggestion
+        self.details = details or {}
+        self.retryable = retryable
+
+
+class GatewayUnavailable(GatewayError):
+    """The factory gateway cannot be reached or is not configured; never fall back to gh."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        suggestion: str = (
+            "Start or verify the factory gateway and check FACTORY_GATEWAY_URL, "
+            "FACTORY_GATEWAY_ROUTE and FACTORY_GATEWAY_TOKEN_FILE "
+            "(docs/operations/factory-gateway.md); do not write through gh"
+        ),
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            "GATEWAY_UNAVAILABLE",
+            message,
+            suggestion=suggestion,
+            details=details,
+            retryable=True,
+        )
+
+
 @dataclass(frozen=True)
 class Issue:
     """An issue as GitHub reports it."""
@@ -244,6 +287,27 @@ class GitHub(Protocol):
 
     def comments(self, number: int) -> list[Comment]: ...
 
+    def list_claims(self, stale: bool | None = None) -> dict[int, Any] | None:
+        """All claims from gateway ``claim-list`` keyed by issue number, or None when the
+        port does not serve ``claim-list`` (fixture world falls back to comment scanning)."""
+        ...
+
+    def claim_issues(
+        self,
+        numbers: Sequence[int],
+        branch: str,
+        machine: str,
+        lease_hours: float | None = None,
+    ) -> bool:
+        """Claim ``numbers`` together through gateway ``issue-claim``; returns True when
+        handled atomically, or False when the caller should fall back to fixture primitives."""
+        ...
+
+    def release_issue(self, number: int, branch: str, machine: str, reason: str) -> bool:
+        """Release ``number`` through gateway ``issue-release``; returns True when handled,
+        or False when the caller should fall back to fixture primitives."""
+        ...
+
     def edit_labels(
         self, number: int, add: Sequence[str] = (), remove: Sequence[str] = ()
     ) -> None: ...
@@ -268,14 +332,43 @@ class GitHub(Protocol):
         """The status checks required on ``branch`` (branch protection and rulesets)."""
         ...
 
-    def set_open_pr_body(self, branch: str, body: str, base: str = "main") -> int | None:
+    def set_open_pr_body(
+        self,
+        branch: str,
+        body: str,
+        base: str = "main",
+        *,
+        title: str | None = None,
+        closes: Sequence[int] = (),
+    ) -> int | None:
         """Give the open PR from ``branch`` to ``base`` (never a fork's) ``body``, its title
-        unchanged; its number, or None when there is none. The lane calls it before pushing a
-        repair, so the run the edit starts is on the older head and the push's supersedes it."""
+        unchanged unless ``title`` is passed; its number, or None when there is none. The lane
+        calls it before pushing a repair, so the run the edit starts is on the older head and
+        the push's supersedes it."""
         ...
 
-    def open_pr(self, branch: str, title: str, body: str, base: str = "main") -> int:
+    def open_pr(
+        self,
+        branch: str,
+        title: str,
+        body: str,
+        base: str = "main",
+        closes: Sequence[int] | None = None,
+    ) -> int:
         """Open a PR from ``branch`` to ``base``, or return an open one's number on that base."""
+        ...
+
+    def gateway_ready(self) -> bool:
+        """True when the factory gateway is configured and reachable (always True in fixtures)."""
+        ...
+
+    def finalize_merged_pr(self, pr: int, head: str) -> None:
+        """Idempotent post-merge gateway cleanup (releases claims and ``status:in-progress`` for
+        a PR that merged asynchronously in a merge queue)."""
+        ...
+
+    def record_verification(self, head: str, passed: bool, summary: str) -> None:
+        """Record the lane's validation of ``head`` as ``factory/verification``."""
         ...
 
     def comment_pr(self, pr: int, body: str) -> None:

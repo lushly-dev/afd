@@ -850,86 +850,157 @@ PROGRESS_QUEUED = {
 }
 
 
-def progress_of(node) -> tuple[MergeProgress, FakeRun]:
-    run = FakeRun(
+def _gateway_progress(tmp_path, pull_row: dict | None) -> tuple[MergeProgress, object]:
+    from gateway_test_helper import FakeGatewayHarness
+
+    fixture = {"pullRequests": [pull_row]} if pull_row is not None else {"pullRequests": []}
+    gw = FakeGatewayHarness(tmp_path, repo="o/r", fixture=fixture)
+    github = GhGitHub(FakeRun(), gateway=gw.client("lane"), repository="o/r")
+    return github.merge_progress(7), gw
+
+
+def test_merge_progress_reads_the_queue_entry_from_one_graphql_call(tmp_path):
+    progress, gw = _gateway_progress(
+        tmp_path,
         {
-            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
-            "gh api graphql": json.dumps({"data": {"repository": {"pullRequest": node}}}),
-        }
+            "number": 7,
+            "state": "open",
+            "branch": "fix/a",
+            "head": "a" * 40,
+            "mergeable": "MERGEABLE",
+            "mergeQueue": {
+                "required": True,
+                "queued": True,
+                "state": "AWAITING_CHECKS",
+                "position": 2,
+                "groupHead": "g1",
+            },
+        },
     )
-    return GhGitHub(run).merge_progress(7), run
-
-
-def test_merge_progress_reads_the_queue_entry_from_one_graphql_call():
-    progress, run = progress_of(PROGRESS_QUEUED)
     assert progress == MergeProgress(
         state="OPEN",
+        head="a" * 40,
         queue_required=True,
         queued=True,
         queue_state="AWAITING_CHECKS",
         position=2,
         group_head="g1",
     )
-    args = run.calls[-1][0]
-    assert args[:3] == ["gh", "api", "graphql"]
-    assert args[-6:] == ["-f", "owner=o", "-f", "name=r", "-F", "number=7"]
-    query = next(part for part in args if part.startswith("query="))
-    for field in ("isMergeQueueEnabled", "mergeQueueEntry", "REMOVED_FROM_MERGE_QUEUE_EVENT"):
-        assert field in query
+    assert gw.calls == [("lane", "pr-status", {"repo": "o/r", "number": 7})]
 
 
-def test_merge_progress_reads_merged_removed_and_auto_merge():
-    merged, _ = progress_of(
+def test_merge_progress_reads_merged_removed_and_auto_merge(tmp_path):
+    merged, _ = _gateway_progress(
+        tmp_path / "merged",
         {
-            "state": "MERGED",
-            "isMergeQueueEnabled": False,
-            "isInMergeQueue": False,
-            "autoMergeRequest": None,
-            "mergeQueueEntry": None,
-            "timelineItems": {"nodes": [{"createdAt": "2026-11-19T11:19:35Z", "reason": "merged"}]},
-        }
+            "number": 7,
+            "state": "merged",
+            "branch": "fix/a",
+            "head": "a" * 40,
+            "mergedAt": "2026-11-19T11:19:35Z",
+        },
     )
     assert (merged.state, merged.pending) == ("MERGED", False)
-    assert (merged.removed_at, merged.removal_reason) == ("2026-11-19T11:19:35Z", "merged")
-    waiting, _ = progress_of(
+    waiting, _ = _gateway_progress(
+        tmp_path / "waiting",
         {
-            "state": "OPEN",
-            "isMergeQueueEnabled": True,
-            "isInMergeQueue": False,
-            "autoMergeRequest": {"enabledAt": "2026-11-19T11:00:00Z"},
-            "mergeQueueEntry": None,
-            "timelineItems": {"nodes": []},
-        }
+            "number": 7,
+            "state": "open",
+            "branch": "fix/a",
+            "head": "a" * 40,
+            "autoMerge": True,
+            "mergeQueue": {
+                "required": True,
+                "queued": False,
+                "removed": {
+                    "at": "2026-11-19T11:00:00Z",
+                    "reason": "failed_checks",
+                    "commit": "g1",
+                },
+            },
+        },
     )
     assert (waiting.queued, waiting.waiting, waiting.pending) == (False, True, True)
+    assert (waiting.removed_at, waiting.removal_reason, waiting.removed_commit) == (
+        "2026-11-19T11:00:00Z",
+        "failed_checks",
+        "g1",
+    )
 
 
-def test_merge_progress_without_a_pull_request_is_an_error_not_an_open_one():
+def test_merge_progress_without_a_pull_request_is_an_error_not_an_open_one(tmp_path):
     with pytest.raises(WorldError, match="no pull request 7"):
-        progress_of(None)
+        _gateway_progress(tmp_path, None)
 
 
-def test_the_real_enqueue_is_the_mutation_bound_to_the_head():
-    answers = {
-        "gh pr view": json.dumps({"id": "PR_1"}),
-        "gh api graphql": json.dumps(
-            {"data": {"enqueuePullRequest": {"mergeQueueEntry": {"state": "QUEUED"}}}}
-        ),
-    }
-    run = FakeRun(answers)
-    GhGitHub(run).enqueue_pr(7, "abc")
-    args = run.calls[-1][0]
-    assert args[-4:] == ["-f", "id=PR_1", "-f", "head=abc"]
-    query = next(part for part in args if part.startswith("query="))
-    assert "enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head})" in query
-    assert not any("merge" in part and "auto" in part.lower() for part in args[:3])
-    refused = {
-        "data": {"enqueuePullRequest": None},
-        "errors": [{"type": "UNPROCESSABLE", "message": "expected head oid does not match"}],
-    }
-    run = FakeRun({**answers, "gh api graphql": json.dumps(refused)})
-    with pytest.raises(WorldError, match="expected head oid does not match"):
-        GhGitHub(run).enqueue_pr(7, "abc")
+def test_the_real_enqueue_is_the_mutation_bound_to_the_head(tmp_path):
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    gw = FakeGatewayHarness(
+        tmp_path,
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 7,
+                    "state": "open",
+                    "branch": "fix/a",
+                    "head": head,
+                    "mergeable": "MERGEABLE",
+                    "mergeQueue": {"required": True, "queued": False},
+                }
+            ],
+            "checkRuns": {
+                head: [
+                    {"name": "ci-ok", "status": "completed", "conclusion": "success"},
+                ]
+            },
+        },
+    )
+    github = GhGitHub(FakeRun(), gateway=gw.client("lane"), repository="o/r")
+    github.record_verification(head, True, "pnpm verify passed")
+    github.enqueue_pr(7, head)
+    assert gw.calls[-1] == (
+        "lane",
+        "pr-merge",
+        {"repo": "o/r", "number": 7, "head": head, "enqueue_only": True},
+    )
+    assert github.merge_progress(7).queued is True
+
+    # Moving the PR head causes gateway pr-merge to refuse with HEAD_MOVED.
+    with pytest.raises(WorldError, match="HEAD_MOVED"):
+        github.enqueue_pr(7, "b" * 40)
+
+
+def test_enqueue_pr_refuses_pending_checks_without_enabling_auto_merge(tmp_path):
+    """Astra B10: enqueue_pr refuses CHECKS_NOT_PASSED when a rerun starts before enqueue, and
+    never silently enables auto-merge."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    head = "a" * 40
+    pending_gw = FakeGatewayHarness(
+        tmp_path / "pending",
+        repo="o/r",
+        fixture={
+            "pullRequests": [
+                {
+                    "number": 8,
+                    "state": "open",
+                    "branch": "fix/b",
+                    "head": head,
+                    "mergeable": "MERGEABLE",
+                    "mergeQueue": {"required": True, "queued": False},
+                }
+            ],
+            "checkRuns": {head: [{"name": "ci-ok", "status": "in_progress", "conclusion": None}]},
+        },
+    )
+    pending_gh = GhGitHub(FakeRun(), gateway=pending_gw.client("lane"), repository="o/r")
+    pending_gh.record_verification(head, True, "pnpm verify passed")
+    with pytest.raises(WorldError, match="CHECKS_NOT_PASSED"):
+        pending_gh.enqueue_pr(8, head)
+    assert not pending_gw.raw_github.pull("o/r", 8).get("autoMerge")
 
 
 def test_a_commit_s_message_is_read_whole():

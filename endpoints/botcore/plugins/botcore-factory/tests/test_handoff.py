@@ -337,8 +337,11 @@ def test_real_cli_git_handoff_refs_round_trip(tmp_path: Path, monkeypatch: pytes
     cell_run(["git", "commit", "-m", "fix: remote change"])
     head = cell_run(["git", "rev-parse", "HEAD"]).strip()
 
-    lane_git = CliGit(lane_run, str(lane_repo))
-    cell_git = CliGit(cell_run, str(cell_repo))
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin)
+    lane_git = CliGit(lane_run, str(lane_repo), gateway=gw.client("lane"), repository=gw.repo)
+    cell_git = CliGit(cell_run, str(cell_repo), gateway=gw.client("cell"), repository=gw.repo)
 
     # Empty state before anything is published.
     assert lane_git.handoff_inbox() == []
@@ -629,7 +632,10 @@ def test_ingest_inbox_ordering_bad_sha_malformed_and_retry_idempotency(
     run(["git", "commit", "--allow-empty", "-m", "init"])
     head = run(["git", "rev-parse", "HEAD"]).strip()
     run(["git", "remote", "add", "origin", str(origin)])
-    git = CliGit(run, str(repo))
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin)
+    git = CliGit(run, str(repo), gateway=gw.client("cell"), repository=gw.repo)
     git.push_handoff_inbox(
         str(repo), "real-id", "fix/ok", head, {"id": "spoofed-id", "branch": "fix/ok", "head": head}
     )

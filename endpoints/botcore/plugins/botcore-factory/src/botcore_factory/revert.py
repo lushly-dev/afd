@@ -14,8 +14,8 @@ from typing import Any
 
 from botcore_factory import records
 from botcore_factory.claims import format_time
-from botcore_factory.runtime import EXTERNAL, STOP, Factory, Refusal, call, fix_input
-from botcore_factory.world import WorldError
+from botcore_factory.runtime import EXTERNAL, RETRY, STOP, Factory, Refusal, call, fix_input
+from botcore_factory.world import GatewayUnavailable, WorldError
 
 
 def _is_pr_int(value: Any) -> bool:
@@ -126,6 +126,19 @@ def lane_revert(
     for pr in numbers:
         try:
             revert_pr = factory.world.github.revert_pr(pr, cleaned_reason, base=base)
+        except GatewayUnavailable as exc:
+            if created:
+                _record_reverts(factory, created, cleaned_reason)
+            opened = ", ".join(f"#{item['revertPr']}" for item in created) or "none"
+            raise Refusal(
+                "GATEWAY_UNAVAILABLE",
+                f"Opening revert PR for #{pr} failed: {exc}. Opened before it: {opened}",
+                "Start or check the factory gateway (docs/operations/factory-gateway.md) and "
+                "retry the remaining PRs with lane-revert; do not write through gh",
+                recovery=RETRY,
+                revertPrs=[item["revertPr"] for item in created],
+                **exc.details,
+            ) from exc
         except WorldError as exc:
             if created:
                 _record_reverts(factory, created, cleaned_reason)
@@ -133,7 +146,7 @@ def lane_revert(
             raise Refusal(
                 "WRITE_FAILED",
                 f"Opening revert PR for #{pr} failed: {exc}. Opened before it: {opened}",
-                "Check `gh auth status` and git origin, then retry the remaining PRs with "
+                "Check gateway status and git origin, then retry the remaining PRs with "
                 "lane-revert",
                 recovery=EXTERNAL,
                 revertPrs=[item["revertPr"] for item in created],

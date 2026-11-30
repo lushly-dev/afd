@@ -46,6 +46,7 @@ class _HostFactory:
         self._target = context.target if context else None
         self._world = bindings.world
         self._state_base = bindings.state_base
+        self._default_route = bindings.default_route
         self._factory: Factory | None = None
 
     def get(self) -> Factory:
@@ -60,7 +61,12 @@ class _HostFactory:
             if world is None:
                 from botcore_factory.real_world import real_world
 
-                world = real_world(target, config=self._config)
+                world = real_world(
+                    target,
+                    config=self._config,
+                    default_route=self._default_route,
+                    base_branch=self._config.base_branch,
+                )
             self._factory = Factory(world, self._config, target, self._state_base)
         return self._factory
 

@@ -27,6 +27,8 @@ from botcore_factory.gateway.github import GitHub
 WRITES = frozenset(
     {
         "set_labels",
+        "set_assignees",
+        "add_assignees",
         "add_comment",
         "create_issue",
         "set_issue_type",

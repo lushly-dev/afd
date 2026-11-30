@@ -296,8 +296,10 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
         number: Number,
         type: Name | None = issue_tree.KEEP,
         parent: Number | None = issue_tree.KEEP,
+        assignees: list[Name] | None = issue_tree.KEEP,
+        add_assignees: list[Name] | None = issue_tree.KEEP,
     ) -> CommandResult[Any]:
-        """Change or clear an issue's type or parent; returns both, before and after.
+        """Change or clear an issue's type, parent or assignees; returns before and after.
 
         Args:
             repo: owner/name of a repository this gateway serves.
@@ -306,8 +308,16 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
                 the type is unchanged.
             parent: An issue in this repository, which replaces any parent it has; null
                 detaches it. Left out, the parent is unchanged.
+            assignees: Logins to replace assignees with (``@me`` resolves to the repository
+                owner); empty or null clears assignees. Left out, assignees are unchanged.
+            add_assignees: Logins to add without removing existing assignees (``@me`` resolves
+                to the repository owner). Uses GitHub's additive assignees endpoint.
         """
-        return await write(lambda: issue_tree.issue_set(get(), repo, number, type, parent))
+        return await write(
+            lambda: issue_tree.issue_set(
+                get(), repo, number, type, parent, assignees, add_assignees
+            )
+        )
 
     return {
         "gateway-status": gateway_status,
@@ -327,7 +337,13 @@ def _reads_claims_and_issues(route: str, get: Callable[[], Gateway], host: str) 
 def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
     run, write = _run, _writer(get)
 
-    async def branch_push(repo: Repo, ref: Name, head: Sha, bundle: Name) -> CommandResult[Any]:
+    async def branch_push(
+        repo: Repo,
+        ref: Name,
+        head: Sha,
+        bundle: Name,
+        expected_head: Sha | None = None,
+    ) -> CommandResult[Any]:
         """Push one ref from an uploaded git bundle; cells and sessions push only
         refs/factory/queue/<branch>, which hands the branch to the lane.
 
@@ -340,11 +356,18 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             ref: The full ref, refs/heads/<branch> or refs/factory/queue/<branch>.
             head: The full 40-character SHA to push; the bundle must contain it.
             bundle: The upload id.
+            expected_head: Optional lease SHA for the lane's folded repair push to
+                refs/heads/<branch> (refused HEAD_MOVED if origin moved from it).
         """
-        return await write(lambda: get().branch_push(repo, ref, head, bundle))
+        return await write(lambda: get().branch_push(repo, ref, head, bundle, expected_head))
 
     async def pr_open(
-        repo: Repo, branch: Name, title: Name, body: str, closes: list[int] | None = None
+        repo: Repo,
+        branch: Name,
+        title: Name,
+        body: str,
+        closes: list[int] | None = None,
+        base: Name = "main",
     ) -> CommandResult[Any]:
         """Open the branch's pull request, or update the open one; the gateway writes the
         closing lines.
@@ -355,8 +378,9 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             title: The title.
             body: The body, without closing keywords, checked for secrets.
             closes: The issues it closes.
+            base: The target base branch (defaults to ``main``).
         """
-        return await write(lambda: get().pr_open(repo, branch, title, body, closes or []))
+        return await write(lambda: get().pr_open(repo, branch, title, body, closes or [], base))
 
     async def verification_record(
         repo: Repo, head: Sha, result: Literal["passed", "failed"], summary: str
@@ -372,7 +396,11 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
         return await write(lambda: get().verification_record(repo, head, result, summary))
 
     async def pr_merge(
-        repo: Repo, number: int, head: Sha, cancel: bool = False
+        repo: Repo,
+        number: int,
+        head: Sha,
+        cancel: bool = False,
+        enqueue_only: bool = False,
     ) -> CommandResult[Any]:
         """Merge a pull request at the head the lane validated, at once or by auto-merge bound
         to that head, by the repository's merge method; cancel turns auto-merge off. Where main
@@ -384,8 +412,12 @@ def _lane_and_records(get: Callable[[], Gateway]) -> dict[str, Any]:
             number: The pull request.
             head: The full SHA to merge; any other head is refused.
             cancel: Turn auto-merge off instead, as the lane does when it ejects a branch.
+            enqueue_only: Behind a merge queue, enqueue only when the required check has passed
+                and never enable auto-merge (refuses CHECKS_NOT_PASSED if checks are pending).
         """
-        return await write(lambda: get().pr_merge(repo, number, head, cancel))
+        return await write(
+            lambda: get().pr_merge(repo, number, head, cancel, enqueue_only=enqueue_only)
+        )
 
     async def pr_revert(
         repo: Repo, numbers: Annotated[list[int], Field(min_length=1, max_length=10)], reason: str

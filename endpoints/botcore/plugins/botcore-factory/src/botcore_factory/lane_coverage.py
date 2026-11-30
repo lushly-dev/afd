@@ -22,7 +22,7 @@ from botcore_factory.lane_base import (
 )
 from botcore_factory.runtime import Refusal
 from botcore_factory.validation_lock import parse_job_handle
-from botcore_factory.world import LANE_HOST_VARIABLE, WorldError, nvmrc_version
+from botcore_factory.world import LANE_HOST_VARIABLE, GatewayError, WorldError, nvmrc_version
 
 INSTALL_TIMEOUT_SECONDS = 1800
 
@@ -323,12 +323,27 @@ class Coverage(StepBase):
         owed = self.coverage_owed() or self.lane.get("uncheckedMerges")
         if not idle or owed or self.lane.get("coverage"):
             return
-        if any(e.get("type") == "queue-empty" and is_open(e) for e in self.state["events"]):
-            return
         detail = None
+        extra: dict[str, Any] = {}
         target = self.lane.get("drainTo")
-        if self.lane.get("draining") and target:
-            self.world.github.set_variable(LANE_HOST_VARIABLE, target)
+        drained = bool(self.lane.get("draining") and target)
+        if drained:
+            try:
+                self.world.github.set_variable(LANE_HOST_VARIABLE, str(target))
+                detail = f"The lane host moved to {target}"
+            except GatewayError as exc:
+                if exc.code not in ("FORBIDDEN", "UNKNOWN_COMMAND", "COMMAND_NOT_FOUND"):
+                    raise
+                # The lane route does not serve variable-set (foreman/owner only): stop cleanly
+                # and hand the variable update to the foreman via the queue-empty event.
+                detail = (
+                    f"Queue drained for {target}; run lane-host-set on foreman/owner to update "
+                    f"{LANE_HOST_VARIABLE}"
+                )
+                extra["drainPendingHost"] = target
             self.lane.update(draining=False, drainTo=None, stopRequested="moved")
-            detail = f"The lane host moved to {target}"
-        self.event("queue-empty", detail=detail)
+        if not drained and any(
+            e.get("type") == "queue-empty" and is_open(e) for e in self.state["events"]
+        ):
+            return
+        self.event("queue-empty", detail=detail, **extra)

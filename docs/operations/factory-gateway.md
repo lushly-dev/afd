@@ -140,6 +140,13 @@ sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin to
 write the token makes. Move a token to another machine over SSH, never through chat or a pull
 request.
 
+When `lane-start` launches the detached `botcore_factory.lane_main` process from a foreman shell,
+`lane_main` binds `FACTORY_GATEWAY_ROUTE=lane` and reads `FACTORY_GATEWAY_LANE_TOKEN_FILE` (else
+`~/.config/factory-gateway/lane.token` when present) so the lane never runs on a foreman token
+(unless already launched with `FACTORY_GATEWAY_ROUTE=lane` or `owner`). If a lane drains on the
+`/lane` route, which does not serve `variable-set`, `queue-empty` stops the lane cleanly and sets
+`drainPendingHost` for the foreman's `lane-host-set`.
+
 ```bash
 sudo -u _factorygw /Library/FactoryGateway/app/venv/bin/factory-gateway-admin token list \
   --data /Library/FactoryGateway/data
@@ -406,10 +413,14 @@ configuration change.
 ## Install from nothing
 
 1. **The App.** In the organization's settings, create a GitHub App with no webhook and these
-   repository permissions: actions and metadata read; actions variables, checks, contents,
-   issues, pull requests and workflows read and write. Install it on the repositories the
+   repository permissions: actions, commit statuses and metadata read; actions variables, checks,
+   contents, issues, pull requests and workflows read and write. Install it on the repositories the
    gateway serves only. Note the App ID and the installation ID (the number at the end of the
    installation's settings URL).
+   *(Upgrading an existing installation: add **Commit statuses: read** under Repository permissions
+   and accept the permission update on the installation so `pr-merge` with `enqueue_only` can read
+   legacy commit statuses on private repositories; without it, the gateway surfaces `GITHUB_REFUSED`
+   naming the missing permission.)*
 2. **The key.** On the App's settings page, under Credentials, then Key pairs, generate a
    private key. GitHub downloads a `.pem` file. It never goes into chat, a pull request or a
    repository: an agent that installs the gateway takes it through its harness's secret prompt.

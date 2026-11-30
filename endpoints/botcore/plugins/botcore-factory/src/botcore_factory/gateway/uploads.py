@@ -220,7 +220,9 @@ class BundleUploads:
         live = [
             record
             for record in self.gateway.state.get("uploads", {}).values()
-            if record.get("route") == route and record.get("by") == actor.id
+            if record.get("route") == route
+            and record.get("by") == actor.id
+            and not record.get("consumed")
         ]
         if len(live) >= MAX_LIVE_UPLOADS:
             return error(

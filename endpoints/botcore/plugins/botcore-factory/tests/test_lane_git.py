@@ -76,13 +76,21 @@ def test_push_uses_the_worktree_record_accepted_by_the_real_pre_push_decision(
         ),
         encoding="utf-8",
     )
-    git = CliGit(run)
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=remote)
+    git = CliGit(run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
+    # The local pre-push decision script still rejects a checkout without a verify record and
+    # accepts the slot's record.
     with pytest.raises(WorldError, match="no verify record"):
-        git.push_head(str(repo), "wrong-checkout", base, None)
+        run(
+            ["git", "-C", str(repo), "push", "origin", f"{base}:refs/heads/wrong-checkout"],
+        )
     git.push_head(str(slot), "candidate", head, None)
     assert (
         run(["git", "--git-dir", str(remote), "rev-parse", "refs/heads/candidate"]).strip() == head
     )
+    assert any(cmd == "branch-push" for _, cmd, _ in gw.calls)
     run(["git", "-C", str(slot), "checkout", "--detach", base])
     with pytest.raises(WorldError, match="no longer holds"):
         git.push_head(str(slot), "reused", head, None)
@@ -426,7 +434,10 @@ def test_a_kept_checkout_still_pushes_with_its_record_and_is_removed_after(tmp_p
     head = run(["git", "rev-parse", "HEAD"]).strip()
     run(["git", "checkout", "--detach", base])
     (repo / ".git" / "info" / "exclude").write_text("node_modules/\n", encoding="utf-8")
-    git = CliGit(run, str(repo))
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=remote)
+    git = CliGit(run, str(repo), gateway=gw.client("lane"), repository=gw.repo)
     slot = git.prepare_slot("1", "", head)
     (Path(slot) / "node_modules").mkdir()
     (Path(slot) / "node_modules" / "installed").write_text("x", encoding="utf-8")
@@ -661,19 +672,24 @@ def test_a_merged_slot_is_folded_into_one_commit_of_its_own_on_the_base(tmp_path
         monkeypatch.delenv(key)
     run(["git", "config", "--unset", "core.hooksPath"])
 
-    # Published, then repaired: the repair's fold replaces the published one under the lease.
+    # Published, then repaired: the repair's fold replaces the published one under the lease
+    # through gateway branch-push (expected_head).
+    from gateway_test_helper import FakeGatewayHarness
+
     remote = tmp_path / "remote.git"
     run(["git", "init", "-q", "--bare", str(remote)])
     run(["git", "remote", "add", "origin", str(remote)])
-    git.push_head(slot, "feat", folded.head, None)
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=remote)
+    lane_git = CliGit(run, str(fixture.repo), gateway=gw.client("lane"), repository=gw.repo)
+    lane_git.push_head(slot, "feat", folded.head, None)
     run(["git", "checkout", "-q", "feat"])
     repaired = fixture.commit("g.txt", "g\n", "fix: g")
     run(["git", "checkout", "-q", "main"])
-    slot = git.prepare_slot("1", "", repaired)
-    assert git.merge_main(slot, main).clean
-    again = git.fold(slot, main)
+    slot = lane_git.prepare_slot("1", "", repaired)
+    assert lane_git.merge_main(slot, main).clean
+    again = lane_git.fold(slot, main)
     assert again.head not in ("", folded.head) and log(again.head, "%P") == main
-    git.push_head(slot, "feat", again.head, folded.head)
+    lane_git.push_head(slot, "feat", again.head, folded.head)
     assert run(["git", "ls-remote", str(remote), "refs/heads/feat"]).split()[0] == again.head
 
 

@@ -37,6 +37,8 @@ def readiness(factory: Factory) -> list[str]:
     missing = []
     if not world.github.signed_in():
         missing.append("gh sign-in")
+    if not world.github.gateway_ready():
+        missing.append("factory gateway")
     if not world.git.origin_reachable():
         missing.append("origin fetch")
     commands = [
@@ -211,6 +213,7 @@ def _recover(factory: Factory, state: dict[str, Any]) -> dict[str, Any]:
                 "ejections": 0,
                 # From the public claim, so the machine's alias, not its name as cells.py keeps.
                 "machine": claim.machine,
+                "claimMachine": claim.machine,
                 "leaseUntil": claim.lease_until,
                 "recovered": True,
             },

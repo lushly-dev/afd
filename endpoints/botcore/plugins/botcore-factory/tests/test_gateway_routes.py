@@ -1825,3 +1825,1749 @@ def test_gateway_status_reports_read_only_token_age_when_present(run):
         result = gateway(route, "gateway-status")
         assert result.success, result
         assert result.data["ages"] == {"appKey": 86400, "token": 1800, "readOnlyToken": 43200}
+
+
+def test_issue_set_assignees_and_issue_comment_on_pull_request(run):
+    gateway = run()
+    # Foreman and owner can set assignees via issue-set, resolving @me to config.owner.
+    assigned = gateway("foreman", "issue-set", repo=REPO, number=101, assignees=["@me"])
+    assert assigned.success, assigned
+    assert assigned.data["assignees"] == ["example-owner"]
+    assert assigned.data["changed"] is True
+    # Repeating with the same assignee is idempotent (changed=False).
+    again = gateway("owner", "issue-set", repo=REPO, number=101, assignees=["example-owner"])
+    assert again.success and again.data["changed"] is False
+    # Cells and lane cannot call issue-set.
+    assert not gateway("cell", "issue-set", repo=REPO, number=101, assignees=["@me"]).success
+    assert not gateway("lane", "issue-set", repo=REPO, number=101, assignees=["@me"]).success
+
+    # issue-comment works on an open pull request number as well as an issue, uses /pull/ URL,
+    # and appears in PR-filtered gateway-audit.
+    commented = gateway("lane", "issue-comment", repo=REPO, number=47, body="Experience note")
+    assert commented.success, commented
+    assert "/pull/47#issuecomment-" in commented.data["url"]
+    pr47 = next(p for p in gateway.github()["pullRequests"] if p["number"] == 47)
+    assert any(c["body"] == "Experience note" for c in pr47.get("comments", []))
+    audit_pr = gateway("owner", "gateway-audit", repo=REPO, pr=47)
+    assert audit_pr.success and any(
+        e["command"] == "issue-comment" and e["target"] == "pr#47" for e in audit_pr.data["entries"]
+    )
+
+
+def test_branch_push_expected_head_refuses_unowned_branch_replace(run):
+    """Opus I4: an unowned branch that the gateway never pushed cannot be force-replaced with
+    expected_head."""
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        refs={"refs/heads/fix/unowned": first},
+        uploads={
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    unowned = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/unowned",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert not unowned.success and unowned.error.code == "NOT_FAST_FORWARD"
+
+
+def test_branch_push_expected_head_refuses_missing_ref_with_head_moved(run):
+    """Opus I5 / Astra B4: a lease on a missing/deleted branch refuses HEAD_MOVED with head=None
+    instead of recreating the branch."""
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    missing = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/deleted",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert not missing.success and missing.error.code == "HEAD_MOVED"
+    assert missing.error.details["head"] is None
+
+
+def test_branch_push_expected_head_allows_leased_replace_on_lane_and_rejects_stale_lease(run):
+    """#3464: folded repairs replace a lane's own published head under expected_head; a stale
+    lease is refused HEAD_MOVED, and omitting expected_head keeps fast-forward enforcement."""
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-first": {
+                "repo": REPO,
+                "heads": [first],
+                "commits": [{"sha": first, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    # Push fix/fold first through the gateway so the lane owns it.
+    initial = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/fold",
+        head=first,
+        bundle="bundle-first",
+    )
+    assert initial.success
+
+    # Without expected_head, a non-fast-forward replace is still refused.
+    nff = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/fold",
+        head=sibling,
+        bundle="bundle-sibling",
+    )
+    assert not nff.success and nff.error.code == "NOT_FAST_FORWARD"
+
+    # With a wrong expected_head, refused with HEAD_MOVED.
+    stale = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/fold",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head="0" * 40,
+    )
+    assert not stale.success and stale.error.code == "HEAD_MOVED"
+
+    # With the matching expected_head, the lane replaces its own previously pushed head.
+    ok = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/fold",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert ok.success and ok.data["head"] == sibling and ok.data["changed"] is True
+    assert gateway.github()["refs"]["refs/heads/fix/fold"] == sibling
+
+
+def test_pr_merge_enqueue_only_refuses_pending_checks_without_auto_merge(run):
+    """enqueue_only refuses CHECKS_NOT_PASSED instead of enabling autoMerge."""
+    gateway = behind_a_queue(run, 47, PR47_HEAD)
+    refused = gateway("lane", "pr-merge", repo=REPO, number=47, head=PR47_HEAD, enqueue_only=True)
+    assert not refused.success and refused.error.code == "CHECKS_NOT_PASSED"
+    pr47 = next(p for p in gateway.github()["pullRequests"] if p["number"] == 47)
+    assert pr47.get("autoMerge") is False
+
+
+def test_consumed_uploads_do_not_exhaust_live_upload_quota(tmp_path):
+    """Astra I16: six consecutive uploads + pushes by the same actor succeed because consumed
+    uploads leave MAX_LIVE_UPLOADS while preserving retry safety."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.real_run import make_runner
+    from botcore_factory.real_world import CliGit
+
+    origin = tmp_path / "origin.git"
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    runner = make_runner(str(repo_dir))
+    runner(["git", "init", "--bare", "-q", str(origin)])
+    runner(["git", "init", "-q", "--initial-branch=main"])
+    runner(["git", "config", "user.name", "Owner"])
+    runner(["git", "config", "user.email", "owner@example.org"])
+    (repo_dir / "f.txt").write_text("0\n", encoding="utf-8")
+    runner(["git", "add", "f.txt"])
+    runner(["git", "commit", "-q", "-m", "base"])
+    runner(["git", "remote", "add", "origin", str(origin)])
+    runner(["git", "push", "-q", "origin", "main"])
+
+    gw = FakeGatewayHarness(tmp_path / "gw", origin=origin)
+    git = CliGit(runner, str(repo_dir), gateway=gw.client("lane"), repository=gw.repo)
+    for i in range(1, 7):
+        (repo_dir / "f.txt").write_text(f"{i}\n", encoding="utf-8")
+        runner(["git", "add", "f.txt"])
+        runner(["git", "commit", "-q", "-m", f"commit {i}"])
+        head = runner(["git", "rev-parse", "HEAD"]).strip()
+        git.push_head(str(repo_dir), "fix/quota", head, None)
+    assert gw.raw_github.ref(gw.repo, "refs/heads/fix/quota") == head
+
+
+def test_branch_push_leased_replace_replay_succeeds_after_lost_response(run):
+    """Astra Pass 2 B2: replaying a successful leased repair push with the old expected_head
+    succeeds idempotently when the ref still stands at the requested head, while deleted or
+    independently moved refs are still refused HEAD_MOVED."""
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    other = "f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5"
+    gateway = run(
+        uploads={
+            "bundle-first": {
+                "repo": REPO,
+                "heads": [first],
+                "commits": [{"sha": first, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    assert gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/replay",
+        head=first,
+        bundle="bundle-first",
+    ).success
+    pushed = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/replay",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert pushed.success and pushed.data["changed"] is True
+
+    # Lost-response replay with the same expected_head succeeds idempotently (changed=False).
+    replayed = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/replay",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert (
+        replayed.success and replayed.data["changed"] is False and replayed.data["head"] == sibling
+    )
+
+    # If the ref independently moved elsewhere, the same replay is refused HEAD_MOVED.
+    gateway.edit(lambda d: d["refs"].update({"refs/heads/fix/replay": other}))
+    moved = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/replay",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert not moved.success and moved.error.code == "HEAD_MOVED"
+
+
+def test_pr_merge_enqueue_only_matches_lane_check_run_and_commit_status_rules(run):
+    """Astra Pass 2 B6: enqueue_only accepts a passing legacy commit status when no check run
+    matches, and refuses neutral/skipped check runs (matching the lane's check_status rules)."""
+    # Legacy commit status passes when no check run matches.
+    gw_status = behind_a_queue(run, 47, PR47_HEAD)
+    gw_status.edit(
+        lambda d: (
+            d["checkRuns"].update({PR47_HEAD: []}),
+            d["commitStatuses"].update({PR47_HEAD: [{"context": "ci-ok", "state": "success"}]}),
+            next(p for p in d["pullRequests"] if p["number"] == 47).update(
+                checks=[], mergeable="MERGEABLE"
+            ),
+        )
+    )
+    ok = gw_status("lane", "pr-merge", repo=REPO, number=47, head=PR47_HEAD, enqueue_only=True)
+    assert ok.success and ok.data["state"] == "queued"
+
+    # Neutral and skipped conclusions are refused under enqueue_only (never treated as passed).
+    for conclusion in ("neutral", "skipped"):
+        gw_bad = behind_a_queue(run, 47, PR47_HEAD)
+        gw_bad.edit(
+            lambda d, c=conclusion: (
+                d["checkRuns"].update(
+                    {PR47_HEAD: [{"name": "ci-ok", "status": "completed", "conclusion": c}]}
+                ),
+                next(p for p in d["pullRequests"] if p["number"] == 47).update(
+                    checks=[], mergeable="MERGEABLE"
+                ),
+            )
+        )
+        refused = gw_bad(
+            "lane", "pr-merge", repo=REPO, number=47, head=PR47_HEAD, enqueue_only=True
+        )
+        assert not refused.success and refused.error.code == "CHECKS_NOT_PASSED", conclusion
+
+
+def test_legacy_release_replay_preserves_surviving_claim_label(tmp_path):
+    """Astra Pass 3 B1: releasing one of two trusted legacy claims preserves status:in-progress
+    and returns the actual retained label, and replaying that exact release keeps status:in-progress
+    rather than replacing it with status:planned."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    claim_a = (
+        '<!-- botcore-factory:claim {"branch": "fix/a", "leaseUntil": "2030-01-01T14:00:00Z", '
+        '"machine": "box-a"} -->\nClaim A'
+    )
+    claim_b = (
+        '<!-- botcore-factory:claim {"branch": "fix/b", "leaseUntil": "2030-01-01T14:00:00Z", '
+        '"machine": "box-b"} -->\nClaim B'
+    )
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        owner="Falkicon",
+        config_extra={
+            "cutover": {
+                "from": "2030-01-01T09:00:00Z",
+                "legacyUntil": "2030-01-05T00:00:00Z",
+                "legacyAuthor": "Falkicon",
+                "legacyMarkers": ["botcore-factory:claim"],
+            }
+        },
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "issues": [
+                {
+                    "number": 801,
+                    "title": "Two legacy claims",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 1,
+                            "author": "Falkicon",
+                            "at": "2030-01-01T08:10:00Z",
+                            "body": claim_a,
+                        },
+                        {
+                            "id": 2,
+                            "author": "Falkicon",
+                            "at": "2030-01-01T08:20:00Z",
+                            "body": claim_b,
+                        },
+                    ],
+                }
+            ],
+        },
+    )
+    args = {
+        "repo": gw.repo,
+        "number": 801,
+        "holder": {"branch": "fix/b", "machine": "box-b"},
+        "reason": "done",
+    }
+    first = gw.client("foreman").call("issue-release", args)
+    assert first["success"] and first["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 801)["labels"]
+
+    # Replaying the exact same release must NOT strip status:in-progress while fix/a is live.
+    replay = gw.client("foreman").call("issue-release", args)
+    assert replay["success"] and replay["data"]["changed"] is False
+    assert replay["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 801)["labels"]
+    assert "status:planned" not in gw.raw_github.issue(gw.repo, 801)["labels"]
+
+
+def test_legacy_release_enforces_trusted_author_cutover_and_holder_machine(tmp_path):
+    """Astra Pass 3 B2: untrusted commenters, post-cutover markers, and mismatched holder machines
+    are refused by legacy release (only trusted cutover claims by the matching holder or owner force
+    succeed)."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    untrusted_claim = (
+        '<!-- botcore-factory:claim {"branch": "fix/spoof", "leaseUntil": "2030-01-01T14:00:00Z", '
+        '"machine": "box"} -->\nSpoofed'
+    )
+    trusted_claim = (
+        '<!-- botcore-factory:claim {"branch": "fix/real", "leaseUntil": "2030-01-01T14:00:00Z", '
+        '"machine": "box-a"} -->\nReal'
+    )
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        owner="Falkicon",
+        config_extra={
+            "cutover": {
+                "from": "2030-01-01T09:00:00Z",
+                "legacyUntil": "2030-01-05T00:00:00Z",
+                "legacyAuthor": "Falkicon",
+                "legacyMarkers": ["botcore-factory:claim"],
+            }
+        },
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "issues": [
+                {
+                    "number": 802,
+                    "title": "Untrusted commenter",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 1,
+                            "author": "random-user",
+                            "at": "2030-01-01T08:00:00Z",
+                            "body": untrusted_claim,
+                        }
+                    ],
+                },
+                {
+                    "number": 803,
+                    "title": "Wrong machine on trusted legacy claim",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 2,
+                            "author": "Falkicon",
+                            "at": "2030-01-01T08:00:00Z",
+                            "body": trusted_claim,
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+    spoof = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 802,
+            "holder": {"branch": "fix/spoof", "machine": "box"},
+            "reason": "steal",
+        },
+    )
+    assert not spoof["success"] and spoof["error"]["code"] == "NOT_CLAIMED"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 802)["labels"]
+
+    wrong_machine = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 803,
+            "holder": {"branch": "fix/real", "machine": "wrong-box"},
+            "reason": "mismatch",
+        },
+    )
+    assert not wrong_machine["success"] and wrong_machine["error"]["code"] == "NOT_HOLDER"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 803)["labels"]
+
+
+def test_branch_push_leased_replace_reconciles_when_github_ack_was_lost(run, monkeypatch):
+    """Astra Pass 3 B4: if GitHub applies a leased push and then raises GitHubUnavailable before
+    acknowledging it, the retry with the old expected_head reconciles and succeeds instead of
+    refusing HEAD_MOVED."""
+    from botcore_factory.gateway.github import FakeGitHub, GitHubUnavailable
+
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-first": {
+                "repo": REPO,
+                "heads": [first],
+                "commits": [{"sha": first, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    assert gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/lost-ack",
+        head=first,
+        bundle="bundle-first",
+    ).success
+
+    real_update = FakeGitHub.update_ref
+    dropped = {"once": False}
+
+    def drop_ack(self, repo, ref, head, expected):
+        real_update(self, repo, ref, head, expected)
+        if not dropped["once"] and head == sibling:
+            dropped["once"] = True
+            raise GitHubUnavailable("connection reset after GitHub updated ref", sent=True)
+
+    monkeypatch.setattr(FakeGitHub, "update_ref", drop_ack)
+    failed = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/lost-ack",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert not failed.success and failed.error.code == "GITHUB_UNAVAILABLE"
+    assert gateway.github()["refs"]["refs/heads/fix/lost-ack"] == sibling
+
+    # Retry with the original expected_head reconciles the persisted intent and succeeds.
+    retried = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/lost-ack",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert retried.success and retried.data["head"] == sibling and retried.data["changed"] is False
+
+
+def test_branch_push_replay_publishes_missing_review_check(run, monkeypatch):
+    """Astra Pass 3 B5: if review check publication fails after a leased push, retrying branch-push
+    reconciles and publishes the missing review check without creating duplicates."""
+    from botcore_factory.gateway.github import FakeGitHub, GitHubUnavailable
+
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-first": {
+                "repo": REPO,
+                "heads": [first],
+                "commits": [{"sha": first, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    assert gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/review-heal",
+        head=first,
+        bundle="bundle-first",
+    ).success
+    assert gateway(
+        "owner",
+        "review-record",
+        repo=REPO,
+        branch="fix/review-heal",
+        head=sibling,
+        lanes=[{"lane": "code", "model": "gpt-6.2-astra", "effort": "high", "verdict": "pass"}],
+    ).success
+
+    real_check = FakeGitHub.create_check_run
+    failed_once = {"done": False}
+
+    def fail_review_check(self, repo, head, run_data):
+        if not failed_once["done"] and head == sibling:
+            failed_once["done"] = True
+            raise GitHubUnavailable("check-run write interrupted", sent=True)
+        return real_check(self, repo, head, run_data)
+
+    monkeypatch.setattr(FakeGitHub, "create_check_run", fail_review_check)
+    interrupted = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/review-heal",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert not interrupted.success and interrupted.error.code == "GITHUB_UNAVAILABLE"
+
+    # Replay reconciles the missing review check and publishes it.
+    healed = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/review-heal",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert healed.success and len(healed.data["checksPublished"]) == 1
+    assert healed.data["checksPublished"][0]["conclusion"] == "success"
+
+    # A second replay does not duplicate the already-published check run.
+    second = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/review-heal",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert second.success and second.data["checksPublished"] == []
+
+
+def test_issue_set_add_assignees_returns_actual_post_write_state_and_skips_noop(tmp_path):
+    """Astra Pass 3 B13: add_assignees returns GitHub's actual post-write assignees (including
+    concurrent additions), and re-adding an already-assigned login reports changed=False without
+    spending write budget."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        owner="Falkicon",
+        fixture={
+            "issues": [
+                {"number": 810, "title": "Concurrent assignees", "state": "open", "assignees": []}
+            ]
+        },
+    )
+    real_add = gw.raw_github.add_assignees
+
+    def interleaved_add(repo, number, logins):
+        # Simulate another assignee added on GitHub right between issue-get and POST /assignees.
+        real_add(repo, number, ["collaborator"])
+        return real_add(repo, number, logins)
+
+    gw.raw_github.add_assignees = interleaved_add  # type: ignore[method-assign]
+    added = gw.client("foreman").call(
+        "issue-set", {"repo": gw.repo, "number": 810, "add_assignees": ["@me"]}
+    )
+    assert added["success"] and added["data"]["changed"] is True
+    assert added["data"]["assignees"] == ["collaborator", "Falkicon"]
+    assert added["data"]["addedAssignees"] == ["Falkicon"]
+
+    # Re-adding an already-assigned user is a no-op (changed=False, zero write budget spent).
+    writes_before = list(gw.state.get("writes", []))
+    noop = gw.client("foreman").call(
+        "issue-set", {"repo": gw.repo, "number": 810, "add_assignees": ["@me"]}
+    )
+    assert noop["success"] and noop["data"]["changed"] is False
+    assert noop["data"]["addedAssignees"] == []
+    assert gw.state.get("writes", []) == writes_before
+
+
+def test_branch_push_leased_replace_retries_after_pre_update_github_failure(run, monkeypatch):
+    """Astra Pass 4 B1: if GitHub fails BEFORE updating the ref on a leased replacement, the
+    identical retry still sees the last confirmed head and succeeds (never NOT_FAST_FORWARD)."""
+    from botcore_factory.gateway.github import FakeGitHub, GitHubUnavailable
+
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-first": {
+                "repo": REPO,
+                "heads": [first],
+                "commits": [{"sha": first, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    assert gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/pre-fail",
+        head=first,
+        bundle="bundle-first",
+    ).success
+
+    real_update = FakeGitHub.update_ref
+    failed = {"once": False}
+
+    def fail_before_write(self, repo, ref, head, expected):
+        if not failed["once"] and head == sibling:
+            failed["once"] = True
+            raise GitHubUnavailable("503 before ref update", sent=False)
+        return real_update(self, repo, ref, head, expected)
+
+    monkeypatch.setattr(FakeGitHub, "update_ref", fail_before_write)
+    outage = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/pre-fail",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert not outage.success and outage.error.code == "GITHUB_UNAVAILABLE"
+
+    retried = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/pre-fail",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert retried.success and retried.data["changed"] is True and retried.data["head"] == sibling
+
+
+def _two_legacy_claims_harness(tmp_path, *, labels=None, extra_comments=None):
+    from gateway_test_helper import FakeGatewayHarness
+
+    claim_a = (
+        '<!-- botcore-factory:claim {"branch": "fix/a", "leaseUntil": "2030-01-01T14:00:00Z", '
+        '"machine": "box-a"} -->\nClaim A'
+    )
+    claim_b = (
+        '<!-- botcore-factory:claim {"branch": "fix/b", "leaseUntil": "2030-01-01T14:00:00Z", '
+        '"machine": "box-b"} -->\nClaim B'
+    )
+    comments = [
+        {"id": 1, "author": "Falkicon", "at": "2030-01-01T08:10:00Z", "body": claim_a},
+        {"id": 2, "author": "Falkicon", "at": "2030-01-01T08:20:00Z", "body": claim_b},
+        *(extra_comments or []),
+    ]
+    return FakeGatewayHarness(
+        tmp_path / "gw",
+        owner="Falkicon",
+        config_extra={
+            "cutover": {
+                "from": "2030-01-01T09:00:00Z",
+                "legacyUntil": "2030-01-05T00:00:00Z",
+                "legacyAuthor": "Falkicon",
+                "legacyMarkers": ["botcore-factory:claim"],
+            }
+        },
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "issues": [
+                {
+                    "number": 850,
+                    "title": "Two legacy claims",
+                    "state": "open",
+                    "labels": ["status:in-progress"] if labels is None else list(labels),
+                    "comments": comments,
+                }
+            ],
+        },
+    )
+
+
+def test_releasing_newer_legacy_claim_leaves_survivor_visible_in_claim_list(tmp_path):
+    """Astra Pass 4 B2: releasing the newer of two live legacy claims leaves the older claim
+    visible in claim-list and protected against a third branch calling issue-claim."""
+    gw = _two_legacy_claims_harness(tmp_path)
+    rel = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "done",
+        },
+    )
+    assert rel["success"]
+    claims = gw.client("foreman").call("claim-list", {"repo": gw.repo})["data"]["claims"]
+    assert len(claims) == 1 and claims[0]["holder"] == {"branch": "fix/a", "machine": "box-a"}
+    steal = gw.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/c", "machine": "box-c"},
+        },
+    )
+    assert not steal["success"] and steal["error"]["code"] == "ALREADY_CLAIMED"
+
+
+def test_older_legacy_holder_releases_first_and_owner_can_force_release_survivor(tmp_path):
+    """Astra Pass 4 B3: with two live legacy claims, the older holder can release first, and
+    after the newer holder releases, an owner force-release releases the surviving holder."""
+    gw1 = _two_legacy_claims_harness(tmp_path / "one")
+    rel_old = gw1.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw1.repo,
+            "number": 850,
+            "holder": {"branch": "fix/a", "machine": "box-a"},
+            "reason": "done",
+        },
+    )
+    assert rel_old["success"] and rel_old["data"]["changed"] is True
+
+    gw2 = _two_legacy_claims_harness(tmp_path / "two")
+    assert gw2.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw2.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "done",
+        },
+    )["success"]
+    forced = gw2.client("owner").call(
+        "issue-release",
+        {
+            "repo": gw2.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "force-clear",
+            "force": True,
+        },
+    )
+    assert forced["success"] and forced["data"]["changed"] is True
+    assert gw2.client("owner").call("claim-list", {"repo": gw2.repo})["data"]["claims"] == []
+    assert "status:planned" in gw2.raw_github.issue(gw2.repo, 850)["labels"]
+
+
+def test_releasing_bot_renewed_legacy_claim_preserves_surviving_legacy_claim(tmp_path):
+    """Astra Pass 4 B4: renewing the newer legacy holder through the gateway and then releasing it
+    still preserves status:in-progress while the older legacy claim is live."""
+    gw = _two_legacy_claims_harness(tmp_path)
+    renewed = gw.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+        },
+    )
+    assert renewed["success"]
+    rel = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "done",
+        },
+    )
+    assert rel["success"] and rel["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 850)["labels"]
+    assert "status:planned" not in gw.raw_github.issue(gw.repo, 850)["labels"]
+
+
+def test_post_cutover_legacy_author_release_comment_is_ignored(tmp_path):
+    """Astra Pass 4 B5: an owner-authored release comment written after cutover.start has no
+    authority and must not remove a surviving legacy claim from label decisions."""
+    post_cutover_release = (
+        '<!-- botcore-factory:release {"branch": "fix/a", "machine": "box-a"} -->\nReleased'
+    )
+    gw = _two_legacy_claims_harness(
+        tmp_path,
+        extra_comments=[
+            {
+                "id": 3,
+                "author": "Falkicon",
+                "at": "2030-01-01T09:30:00Z",
+                "body": post_cutover_release,
+            }
+        ],
+    )
+    rel = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "done",
+        },
+    )
+    assert rel["success"] and rel["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 850)["labels"]
+
+
+def test_survivor_release_reports_actual_retained_label_when_status_missing(tmp_path):
+    """Astra Pass 4 B6: when a status label was manually removed from an open issue, releasing one
+    of two live claims reports record.label=None (not a fabricated status:planned)."""
+    gw = _two_legacy_claims_harness(tmp_path, labels=[])
+    rel = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "done",
+        },
+    )
+    assert rel["success"] and rel["data"]["record"]["label"] is None
+    assert gw.raw_github.issue(gw.repo, 850)["labels"] == []
+
+
+def test_branch_push_replay_compares_latest_app_review_check_after_verdict_flip(run):
+    """Astra Pass 4 B7: recording pass -> fail -> pass on one head and replaying branch-push
+    compares the latest App-published factory/review check and publishes the new success."""
+    head = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-h": {
+                "repo": REPO,
+                "heads": [head],
+                "commits": [{"sha": head, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            }
+        }
+    )
+    assert gateway(
+        "owner",
+        "review-record",
+        repo=REPO,
+        branch="fix/flip",
+        head=head,
+        lanes=[{"lane": "code", "model": "m", "effort": "high", "verdict": "pass"}],
+    ).success
+    first = gateway(
+        "lane", "branch-push", repo=REPO, ref="refs/heads/fix/flip", head=head, bundle="bundle-h"
+    )
+    assert first.success and first.data["checksPublished"][0]["conclusion"] == "success"
+
+    assert gateway(
+        "owner",
+        "review-record",
+        repo=REPO,
+        branch="fix/flip",
+        head=head,
+        lanes=[{"lane": "code", "model": "m", "effort": "high", "verdict": "fail"}],
+    ).success
+    second = gateway(
+        "lane", "branch-push", repo=REPO, ref="refs/heads/fix/flip", head=head, bundle="bundle-h"
+    )
+    assert second.success and second.data["checksPublished"][0]["conclusion"] == "failure"
+
+    assert gateway(
+        "owner",
+        "review-record",
+        repo=REPO,
+        branch="fix/flip",
+        head=head,
+        lanes=[{"lane": "code", "model": "m", "effort": "high", "verdict": "pass"}],
+    ).success
+    third = gateway(
+        "lane", "branch-push", repo=REPO, ref="refs/heads/fix/flip", head=head, bundle="bundle-h"
+    )
+    assert third.success and len(third.data["checksPublished"]) == 1
+    assert third.data["checksPublished"][0]["conclusion"] == "success"
+    runs = gateway.github()["checkRuns"][head]
+    assert [r["conclusion"] for r in runs] == ["success", "failure", "success"]
+
+
+def test_branch_push_reconcile_review_charges_spend_only_when_creating_check(tmp_path):
+    """Astra Pass 4 B8: an unchanged-ref push charges write budget when reconciliation publishes a
+    new review check, while an already-published replay spends nothing."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.gateway.harness import ROUTE_ACTORS
+
+    head = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gw = FakeGatewayHarness(tmp_path / "gw")
+    gw.state.put(
+        "uploads",
+        {
+            "bundle-r": {
+                "repo": gw.repo,
+                "heads": [head],
+                "commits": [{"sha": head, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "route": "lane",
+                "by": ROUTE_ACTORS["lane"].id,
+            }
+        },
+    )
+    assert gw.client("lane").call(
+        "branch-push",
+        {"repo": gw.repo, "ref": "refs/heads/fix/spend", "head": head, "bundle": "bundle-r"},
+    )["success"]
+    assert gw.client("owner").call(
+        "review-record",
+        {
+            "repo": gw.repo,
+            "branch": "fix/spend",
+            "head": head,
+            "lanes": [{"lane": "code", "model": "m", "effort": "high", "verdict": "pass"}],
+        },
+    )["success"]
+
+    writes_before = len(gw.state.get("writes", []))
+    created = gw.client("lane").call(
+        "branch-push",
+        {"repo": gw.repo, "ref": "refs/heads/fix/spend", "head": head, "bundle": "bundle-r"},
+    )
+    assert created["success"] and len(created["data"]["checksPublished"]) == 1
+    writes_after_create = len(gw.state.get("writes", []))
+    assert writes_after_create == writes_before + 1
+
+    # Already-published replay is free (no extra write budget spent).
+    noop = gw.client("lane").call(
+        "branch-push",
+        {"repo": gw.repo, "ref": "refs/heads/fix/spend", "head": head, "bundle": "bundle-r"},
+    )
+    assert noop["success"] and noop["data"]["checksPublished"] == []
+    assert len(gw.state.get("writes", [])) == writes_after_create
+
+
+def test_issue_set_add_assignees_matches_case_insensitively_with_github_spelling(tmp_path):
+    """Astra Pass 4 B11: add_assignees compares logins case-insensitively and returns GitHub's
+    canonicalized spelling; repeating with different case is a no-op spending zero writes."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        fixture={
+            "issues": [{"number": 860, "title": "Canonical case", "state": "open", "assignees": []}]
+        },
+    )
+    real_add = gw.raw_github.add_assignees
+
+    def canonical_add(repo, number, logins):
+        return real_add(repo, number, [login.lower() for login in logins])
+
+    gw.raw_github.add_assignees = canonical_add  # type: ignore[method-assign]
+    first = gw.client("foreman").call(
+        "issue-set", {"repo": gw.repo, "number": 860, "add_assignees": ["OcToCaT"]}
+    )
+    assert first["success"] and first["data"]["changed"] is True
+    assert first["data"]["assignees"] == ["octocat"]
+    assert first["data"]["addedAssignees"] == ["octocat"]
+
+    writes_before = list(gw.state.get("writes", []))
+    second = gw.client("foreman").call(
+        "issue-set", {"repo": gw.repo, "number": 860, "add_assignees": ["OcToCaT"]}
+    )
+    assert second["success"] and second["data"]["changed"] is False
+    assert second["data"]["addedAssignees"] == []
+    assert gw.state.get("writes", []) == writes_before
+
+
+def test_failed_fast_forward_on_unowned_branch_never_grants_lease_ownership(run, monkeypatch):
+    """Astra Pass 5 B1: a failed fast-forward attempt on an unowned branch must NOT grant
+    non-fast-forward replacement ownership via pending.previous."""
+    from botcore_factory.gateway.github import FakeGitHub, GitHubUnavailable
+
+    base = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
+    ff_head = "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1"
+    sibling = "c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2"
+    gateway = run(
+        refs={"refs/heads/fix/unowned-ff": base},
+        uploads={
+            "bundle-ff": {
+                "repo": REPO,
+                "heads": [ff_head],
+                "ancestors": [base],
+                "commits": [{"sha": ff_head, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    real_update = FakeGitHub.update_ref
+
+    def fail_ff(self, repo, ref, head, expected):
+        if head == ff_head:
+            raise GitHubUnavailable("503 before ref update", sent=False)
+        return real_update(self, repo, ref, head, expected)
+
+    monkeypatch.setattr(FakeGitHub, "update_ref", fail_ff)
+    failed = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/unowned-ff",
+        head=ff_head,
+        bundle="bundle-ff",
+    )
+    assert not failed.success and failed.error.code == "GITHUB_UNAVAILABLE"
+
+    # Now attempting a non-fast-forward leased replace of 'base' MUST still be refused.
+    steal = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/unowned-ff",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=base,
+    )
+    assert not steal.success and steal.error.code == "NOT_FAST_FORWARD"
+
+
+def test_unleased_push_lost_ack_reconciles_so_next_leased_repair_succeeds(run, monkeypatch):
+    """Astra Pass 5 B2: when an initial unleased push succeeds on GitHub but loses its ack, the
+    identical unleased retry reconciles and confirms the head so the next leased repair succeeds."""
+    from botcore_factory.gateway.github import FakeGitHub, GitHubUnavailable
+
+    first = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-first": {
+                "repo": REPO,
+                "heads": [first],
+                "commits": [{"sha": first, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sibling": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+    real_update = FakeGitHub.update_ref
+    dropped = {"once": False}
+
+    def drop_initial_ack(self, repo, ref, head, expected):
+        real_update(self, repo, ref, head, expected)
+        if not dropped["once"] and head == first:
+            dropped["once"] = True
+            raise GitHubUnavailable("connection reset after initial push", sent=True)
+
+    monkeypatch.setattr(FakeGitHub, "update_ref", drop_initial_ack)
+    lost = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/unleased-ack",
+        head=first,
+        bundle="bundle-first",
+    )
+    assert not lost.success and lost.error.code == "GITHUB_UNAVAILABLE"
+
+    # Identical unleased retry succeeds AND confirms 'first' as owned by the gateway.
+    retried = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/unleased-ack",
+        head=first,
+        bundle="bundle-first",
+    )
+    assert retried.success and retried.data["changed"] is False
+
+    # Subsequent leased repair on 'first' must succeed (never NOT_FAST_FORWARD).
+    repaired = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/unleased-ack",
+        head=sibling,
+        bundle="bundle-sibling",
+        expected_head=first,
+    )
+    assert (
+        repaired.success and repaired.data["head"] == sibling and repaired.data["changed"] is True
+    )
+
+
+def test_older_live_legacy_holder_can_renew_and_survives_newer_expiry_in_claim_list(tmp_path):
+    """Astra Pass 5 B3: with two live legacy claims, the older holder can renew without
+    ALREADY_CLAIMED, and if the newer holder's renewal expires while the older lease still has
+    time left, claim-list still reports the live older holder."""
+    gw = _two_legacy_claims_harness(tmp_path)
+    # Older holder 'fix/a' renews cleanly.
+    renew_old = gw.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/a", "machine": "box-a"},
+            "lease_hours": 10.0,
+        },
+    )
+    assert renew_old["success"] and renew_old["data"]["claims"][0]["renewed"] is True
+
+    # Reset to a second harness where newer holder 'fix/b' gets a short renewal that expires
+    # while older legacy 'fix/a' (lease until 14:00) is still live at 12:00.
+    gw2 = _two_legacy_claims_harness(tmp_path / "exp")
+    short_renew = gw2.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw2.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "lease_hours": 1.0,
+        },
+    )
+    assert short_renew["success"]
+    # Advance clock to 12:00 (past fix/b's 11:00 expiry, before fix/a's 14:00 expiry).
+    with gw2.raw_github._write(gw2.repo) as data:
+        data["now"] = "2030-01-01T12:00:00Z"
+    claims = gw2.client("foreman").call("claim-list", {"repo": gw2.repo})["data"]["claims"]
+    assert len(claims) == 1
+    assert claims[0]["holder"] == {"branch": "fix/a", "machine": "box-a"}
+    assert claims[0]["stale"] is False
+
+
+def test_replaying_earlier_holders_release_after_second_release_is_idempotent(tmp_path):
+    """Astra Pass 5 B4: after holders A and B both release, replaying A's release returns
+    changed=False instead of NOT_CLAIMED."""
+    gw = _two_legacy_claims_harness(tmp_path)
+    args_a = {
+        "repo": gw.repo,
+        "number": 850,
+        "holder": {"branch": "fix/a", "machine": "box-a"},
+        "reason": "done-a",
+    }
+    args_b = {
+        "repo": gw.repo,
+        "number": 850,
+        "holder": {"branch": "fix/b", "machine": "box-b"},
+        "reason": "done-b",
+    }
+    assert gw.client("foreman").call("issue-release", args_a)["success"]
+    assert gw.client("foreman").call("issue-release", args_b)["success"]
+    replay_a = gw.client("foreman").call("issue-release", args_a)
+    assert replay_a["success"] and replay_a["data"]["changed"] is False
+
+
+def test_closed_issue_release_and_replay_report_consistent_retained_status_label(tmp_path):
+    """Astra Pass 5 B5: releasing a closed issue that retains status:triage reports
+    record.label='status:triage' on BOTH the initial release and its idempotent replay."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        fixture={
+            "issues": [
+                {
+                    "number": 870,
+                    "title": "Closed with triage",
+                    "state": "open",
+                    "labels": ["status:planned"],
+                }
+            ]
+        },
+    )
+    holder = {"branch": "fix/closed-triage", "machine": "box"}
+    assert gw.client("foreman").call(
+        "issue-claim", {"repo": gw.repo, "numbers": [870], "holder": holder}
+    )["success"]
+    with gw.raw_github._write(gw.repo) as data:
+        data["issues"][0]["state"] = "closed"
+        data["issues"][0]["labels"] = ["status:in-progress", "status:triage"]
+
+    args = {"repo": gw.repo, "number": 870, "holder": holder, "reason": "closed"}
+    first = gw.client("foreman").call("issue-release", args)
+    assert first["success"] and first["data"]["record"]["label"] == "status:triage"
+    replay = gw.client("foreman").call("issue-release", args)
+    assert replay["success"] and replay["data"]["changed"] is False
+    assert replay["data"]["record"]["label"] == "status:triage"
+
+
+def test_definitive_push_failure_restores_prior_pushed_ref_and_never_adopts_external_write(
+    run, monkeypatch
+):
+    """Astra Pass 6 B1: a definitively rejected ref update (GitHubUnavailable(sent=False) or
+    GitHubRefused) restores the prior pushedRefs record so a later retry never adopts an external
+    writer landing the same head as gateway-owned."""
+    from botcore_factory.gateway.github import FakeGitHub, GitHubUnavailable
+
+    head_ext = "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+    sibling = "e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4"
+    gateway = run(
+        uploads={
+            "bundle-ext": {
+                "repo": REPO,
+                "heads": [head_ext],
+                "commits": [{"sha": head_ext, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+            "bundle-sib": {
+                "repo": REPO,
+                "heads": [sibling],
+                "commits": [{"sha": sibling, "authorEmail": "owner@example.com"}],
+                "expiresAt": "2030-02-03T11:00:00Z",
+                "actor": "lane@workstation",
+            },
+        },
+    )
+
+    def fail_definitively(self, repo, ref, head, expected):
+        raise GitHubUnavailable("connect refused before sending", sent=False)
+
+    monkeypatch.setattr(FakeGitHub, "update_ref", fail_definitively)
+    failed = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/ext-landed",
+        head=head_ext,
+        bundle="bundle-ext",
+    )
+    assert not failed.success and failed.error.code == "GITHUB_UNAVAILABLE"
+
+    # Now an external writer independently lands head_ext on the branch.
+    monkeypatch.undo()
+    gateway.edit(lambda d: d["refs"].update({"refs/heads/fix/ext-landed": head_ext}))
+
+    # Retrying the unleased push succeeds (already at head_ext) but MUST NOT adopt ownership!
+    replay = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/ext-landed",
+        head=head_ext,
+        bundle="bundle-ext",
+    )
+    assert replay.success and replay.data["changed"] is False
+
+    # Therefore a subsequent non-fast-forward leased replace MUST still be refused.
+    steal = gateway(
+        "lane",
+        "branch-push",
+        repo=REPO,
+        ref="refs/heads/fix/ext-landed",
+        head=sibling,
+        bundle="bundle-sib",
+        expected_head=head_ext,
+    )
+    assert not steal.success and steal.error.code == "NOT_FAST_FORWARD"
+
+
+def test_renewing_both_legacy_holders_then_releasing_second_preserves_first_renewal(tmp_path):
+    """Astra Pass 6 B2: renewing BOTH live legacy holders through the gateway and then releasing
+    the second keeps status:in-progress and leaves the first renewal visible in claim-list."""
+    gw = _two_legacy_claims_harness(tmp_path)
+    assert gw.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/a", "machine": "box-a"},
+            "lease_hours": 4.0,
+        },
+    )["success"]
+    assert gw.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "lease_hours": 4.0,
+        },
+    )["success"]
+    rel_b = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 850,
+            "holder": {"branch": "fix/b", "machine": "box-b"},
+            "reason": "done-b",
+        },
+    )
+    assert rel_b["success"] and rel_b["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 850)["labels"]
+    claims = gw.client("foreman").call("claim-list", {"repo": gw.repo})["data"]["claims"]
+    assert len(claims) == 1 and claims[0]["holder"] == {"branch": "fix/a", "machine": "box-a"}
+
+
+def test_replaying_machine_a_release_after_machine_b_claims_same_branch_is_idempotent(tmp_path):
+    """Astra Pass 6 B3: after machine A releases a branch and machine B claims the same branch,
+    replaying A's release returns changed=False and preserves machine B's live claim."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        fixture={
+            "issues": [
+                {
+                    "number": 880,
+                    "title": "Reclaimed same branch",
+                    "state": "open",
+                    "labels": ["status:planned"],
+                }
+            ]
+        },
+    )
+    holder_a = {"branch": "fix/shared", "machine": "machine-a"}
+    holder_b = {"branch": "fix/shared", "machine": "machine-b"}
+    assert gw.client("foreman").call(
+        "issue-claim", {"repo": gw.repo, "numbers": [880], "holder": holder_a}
+    )["success"]
+    rel_a = {
+        "repo": gw.repo,
+        "number": 880,
+        "holder": holder_a,
+        "reason": "handed-off",
+    }
+    assert gw.client("foreman").call("issue-release", rel_a)["success"]
+    assert gw.client("foreman").call(
+        "issue-claim", {"repo": gw.repo, "numbers": [880], "holder": holder_b}
+    )["success"]
+
+    # Replaying machine A's release returns changed=False and leaves machine B holding #880.
+    replay = gw.client("foreman").call("issue-release", rel_a)
+    assert replay["success"] and replay["data"]["changed"] is False
+    assert replay["data"]["record"]["label"] == "status:in-progress"
+    claims = gw.client("foreman").call("claim-list", {"repo": gw.repo})["data"]["claims"]
+    assert len(claims) == 1 and claims[0]["holder"] == holder_b
+
+
+def test_release_retry_clears_in_progress_when_only_expired_standing_claim_remains(
+    tmp_path, monkeypatch
+):
+    """Astra Pass 6 B4: if the label write fails after the last live holder posts its release
+    comment, retrying the release clears status:in-progress even when an expired standing claim
+    remains on the issue."""
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    gw = _two_legacy_claims_harness(tmp_path)
+    # Renew fix/a via the gateway with a short lease (1h -> expires 11:00) while legacy fix/b
+    # stays live until 14:00.
+    assert gw.client("foreman").call(
+        "issue-claim",
+        {
+            "repo": gw.repo,
+            "numbers": [850],
+            "holder": {"branch": "fix/a", "machine": "box-a"},
+            "lease_hours": 1.0,
+        },
+    )["success"]
+    # Advance time to 12:00 so bot claim fix/a is expired while legacy fix/b is still live.
+    with gw.raw_github._write(gw.repo) as data:
+        data["now"] = "2030-01-01T12:00:00Z"
+
+    # Interrupt set_labels once right after fix/b's release comment is posted.
+    real_set_labels = gw.raw_github.set_labels
+    failed_once = {"done": False}
+
+    def fail_labels_once(repo, number, labels):
+        if not failed_once["done"]:
+            failed_once["done"] = True
+            raise GitHubUnavailable("label write dropped", sent=True)
+        return real_set_labels(repo, number, labels)
+
+    monkeypatch.setattr(gw.raw_github, "set_labels", fail_labels_once)
+    args_b = {
+        "repo": gw.repo,
+        "number": 850,
+        "holder": {"branch": "fix/b", "machine": "box-b"},
+        "reason": "done-b",
+    }
+    interrupted = gw.client("foreman").call("issue-release", args_b)
+    assert not interrupted["success"] and interrupted["error"]["code"] == "GITHUB_UNAVAILABLE"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 850)["labels"]
+
+    # Retry reconciles labels and clears status:in-progress -> status:planned.
+    healed = gw.client("foreman").call("issue-release", args_b)
+    assert healed["success"] and healed["data"]["changed"] is True
+    assert healed["data"]["record"]["label"] == "status:planned"
+    assert "status:planned" in gw.raw_github.issue(gw.repo, 850)["labels"]
+    assert "status:in-progress" not in gw.raw_github.issue(gw.repo, 850)["labels"]
+
+
+def test_replaying_superseded_release_after_later_claim_expires_preserves_in_progress(tmp_path):
+    """Astra Pass 7 B3: after holder A releases and holder B claims another branch, replaying A's
+    release after B's lease expires must NOT replace status:in-progress with status:planned."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "gw",
+        fixture={
+            "now": "2030-01-01T10:00:00Z",
+            "issues": [
+                {
+                    "number": 890,
+                    "title": "Superseded release replay",
+                    "state": "open",
+                    "labels": ["status:planned"],
+                }
+            ],
+        },
+    )
+    holder_a = {"branch": "fix/a", "machine": "box-a"}
+    holder_b = {"branch": "fix/b", "machine": "box-b"}
+    assert gw.client("foreman").call(
+        "issue-claim", {"repo": gw.repo, "numbers": [890], "holder": holder_a}
+    )["success"]
+    rel_a = {"repo": gw.repo, "number": 890, "holder": holder_a, "reason": "done-a"}
+    assert gw.client("foreman").call("issue-release", rel_a)["success"]
+
+    # Advance clock slightly so B's claim timestamp is strictly after A's release.
+    with gw.raw_github._write(gw.repo) as data:
+        data["now"] = "2030-01-01T10:05:00Z"
+    assert gw.client("foreman").call(
+        "issue-claim", {"repo": gw.repo, "numbers": [890], "holder": holder_b, "lease_hours": 1.0}
+    )["success"]
+
+    # Advance clock past B's lease expiry (11:05 -> 12:00).
+    with gw.raw_github._write(gw.repo) as data:
+        data["now"] = "2030-01-01T12:00:00Z"
+
+    replay_a = gw.client("foreman").call("issue-release", rel_a)
+    assert replay_a["success"] and replay_a["data"]["changed"] is False
+    assert replay_a["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw.raw_github.issue(gw.repo, 890)["labels"]
+    claims = gw.client("foreman").call("claim-list", {"repo": gw.repo})["data"]["claims"]
+    assert len(claims) == 1 and claims[0]["labelMatches"] is True
+
+
+def test_release_replay_breaks_same_second_timestamp_ties_by_comment_order(tmp_path, monkeypatch):
+    """Astra Pass 8 B3: same-second expired claim followed by release repairs labels on retry,
+    while same-second release followed by a later claim preserves status:in-progress."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    from botcore_factory.gateway.github import GitHubUnavailable
+
+    # Case 1: same-second expired claim (earlier comment) THEN release (later comment) with
+    # interrupted label write -> retry MUST clear status:in-progress to status:planned.
+    gw1 = FakeGatewayHarness(
+        tmp_path / "case1",
+        fixture={
+            "now": "2030-01-01T12:00:00Z",
+            "issues": [
+                {
+                    "number": 891,
+                    "title": "Same-second expired claim then release",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 10,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T12:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:claim {"branch": "fix/cur", '
+                                '"leaseUntil": "2030-01-01T14:00:00Z", "machine": "box-b"} -->'
+                            ),
+                        },
+                        {
+                            "id": 11,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T12:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:claim {"branch": "fix/old", '
+                                '"leaseUntil": "2030-01-01T12:00:00Z", "machine": "box-a"} -->'
+                            ),
+                        },
+                    ],
+                }
+            ],
+        },
+    )
+    real_labels = gw1.raw_github.set_labels
+    failed = {"once": False}
+
+    def drop_labels_once(repo, number, labels):
+        if not failed["once"]:
+            failed["once"] = True
+            raise GitHubUnavailable("label write dropped", sent=True)
+        return real_labels(repo, number, labels)
+
+    monkeypatch.setattr(gw1.raw_github, "set_labels", drop_labels_once)
+    rel_cur = {
+        "repo": gw1.repo,
+        "number": 891,
+        "holder": {"branch": "fix/cur", "machine": "box-b"},
+        "reason": "done",
+    }
+    interrupted = gw1.client("foreman").call("issue-release", rel_cur)
+    assert not interrupted["success"] and interrupted["error"]["code"] == "GITHUB_UNAVAILABLE"
+    healed = gw1.client("foreman").call("issue-release", rel_cur)
+    assert healed["success"] and healed["data"]["changed"] is True
+    assert healed["data"]["record"]["label"] == "status:planned"
+    assert "status:planned" in gw1.raw_github.issue(gw1.repo, 891)["labels"]
+
+    # Case 2: same-second release (earlier comment) THEN later claim (later comment, later expired)
+    # -> replay of earlier release MUST NOT clear status:in-progress.
+    gw2 = FakeGatewayHarness(
+        tmp_path / "case2",
+        fixture={
+            "now": "2030-01-01T12:00:00Z",
+            "issues": [
+                {
+                    "number": 892,
+                    "title": "Same-second release then later expired claim",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 20,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T10:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:claim {"branch": "fix/a", '
+                                '"leaseUntil": "2030-01-01T14:00:00Z", "machine": "box-a"} -->'
+                            ),
+                        },
+                        {
+                            "id": 21,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T10:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:release {"branch": "fix/a", '
+                                '"machine": "box-a", "reason": "done"} -->'
+                            ),
+                        },
+                        {
+                            "id": 22,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T10:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:claim {"branch": "fix/b", '
+                                '"leaseUntil": "2030-01-01T11:00:00Z", "machine": "box-b"} -->'
+                            ),
+                        },
+                    ],
+                }
+            ],
+        },
+    )
+    replay_a = gw2.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw2.repo,
+            "number": 892,
+            "holder": {"branch": "fix/a", "machine": "box-a"},
+            "reason": "done",
+        },
+    )
+    assert replay_a["success"] and replay_a["data"]["changed"] is False
+    assert replay_a["data"]["record"]["label"] == "status:in-progress"
+    assert "status:in-progress" in gw2.raw_github.issue(gw2.repo, 892)["labels"]
+
+
+def test_fake_github_allocates_comment_ids_above_seeded_ids_for_same_second_release(tmp_path):
+    """Astra Pass 9 B2: FakeGitHub allocates new comment IDs above any seeded comment ID so a
+    same-second issue-release sorts after a high-ID seeded claim and clears claim-list."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "seeded-high-id",
+        fixture={
+            "now": "2030-01-01T12:00:00Z",
+            "issues": [
+                {
+                    "number": 893,
+                    "title": "Seeded high-ID claim released in same second",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": 123456,
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T12:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:claim {"branch": "fix/high", '
+                                '"leaseUntil": "2030-01-01T14:00:00Z", "machine": "box-a"} -->'
+                            ),
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    rel = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 893,
+            "holder": {"branch": "fix/high", "machine": "box-a"},
+            "reason": "done",
+        },
+    )
+    assert rel["success"] and rel["data"]["changed"] is True
+    comments = gw.raw_github.comments(gw.repo, 893)
+    assert len(comments) == 2
+    assert int(comments[-1]["id"]) > 123456
+    listed = gw.client("foreman").call("claim-list", {"repo": gw.repo})
+    assert listed["success"]
+    assert all(c["number"] != 893 for c in listed["data"]["claims"])
+
+
+def test_fake_github_and_claim_ordering_ignore_non_ascii_digit_comment_ids(tmp_path):
+    """Astra Pass 10 I1: a seeded non-ASCII digit comment ID like '²' (where str.isdigit() is
+    True but int() raises ValueError) does not crash fake_world, add_comment, or claim ordering."""
+    from gateway_test_helper import FakeGatewayHarness
+
+    gw = FakeGatewayHarness(
+        tmp_path / "unicode-digit-id",
+        fixture={
+            "now": "2030-01-01T12:00:00Z",
+            "issueComments": [{"id": "²", "author": "alice", "at": "2030-01-01T11:00:00Z"}],
+            "issues": [
+                {
+                    "number": 894,
+                    "title": "Non-ASCII digit comment id",
+                    "state": "open",
+                    "labels": ["status:in-progress"],
+                    "comments": [
+                        {
+                            "id": "²",
+                            "author": "factory-bot[bot]",
+                            "at": "2030-01-01T12:00:00Z",
+                            "body": (
+                                '<!-- botcore-factory:claim {"branch": "fix/sup", '
+                                '"leaseUntil": "2030-01-01T14:00:00Z", "machine": "box-a"} -->'
+                            ),
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    rel = gw.client("foreman").call(
+        "issue-release",
+        {
+            "repo": gw.repo,
+            "number": 894,
+            "holder": {"branch": "fix/sup", "machine": "box-a"},
+            "reason": "done",
+        },
+    )
+    assert rel["success"] and rel["data"]["changed"] is True
+    listed = gw.client("foreman").call("claim-list", {"repo": gw.repo})
+    assert listed["success"]
+    assert all(c["number"] != 894 for c in listed["data"]["claims"])

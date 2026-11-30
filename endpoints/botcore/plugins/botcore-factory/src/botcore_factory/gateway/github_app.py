@@ -278,7 +278,14 @@ class GitHubApp:
         return response.json() if response.content else None
 
     def _pages(
-        self, url: str, params: dict[str, Any] | None = None, limit: int | None = None
+        self,
+        url: str,
+        params: dict[str, Any] | None = None,
+        limit: int | None = None,
+        *,
+        items_key: str = "check_runs",
+        none: tuple[int, ...] = (),
+        denied_hint: str | None = None,
     ) -> list[dict[str, Any]]:
         """Every item a paginated REST list returns, following its Link header."""
         items: list[dict[str, Any]] = []
@@ -286,10 +293,15 @@ class GitHubApp:
         query: dict[str, Any] | None = {"per_page": 100, **(params or {})}
         while next_url and (limit is None or len(items) < limit):
             response = self._send("GET", next_url, params=query)
+            if response.status_code in none:
+                return items
             if response.status_code != 200:
-                raise GitHubRefused(response.status_code, _message(response))
+                message = _message(response)
+                if denied_hint and response.status_code in (401, 403):
+                    message = f"{denied_hint}: {message}"
+                raise GitHubRefused(response.status_code, message)
             body = response.json()
-            items += body if isinstance(body, list) else body.get("check_runs", [])
+            items += body if isinstance(body, list) else body.get(items_key, [])
             next_url = response.links.get("next", {}).get("url")
             if next_url and not next_url.startswith(f"{API}/"):
                 raise GitHubRefused(0, "a page link left the GitHub API")
@@ -372,6 +384,7 @@ class GitHubApp:
             "body": node["body"],
             "labels": [label["name"] for label in node["labels"]["nodes"]],
             "assignees": [a["login"] for a in node["assignees"]["nodes"]],
+            **({"createdAt": node["createdAt"]} if node.get("createdAt") else {}),
             "author": {
                 "login": _login(node.get("author")),
                 "association": node["authorAssociation"],
@@ -431,7 +444,29 @@ class GitHubApp:
     def check_runs(self, repo: str, head: str) -> list[dict[str, Any]]:
         rows = self._pages(f"/repos/{repo}/commits/{head}/check-runs")
         runs = [_check_shape(row) for row in rows]
-        return sorted(runs, key=lambda run: (run.get("queuedAt") or "", run["id"]))
+        return sorted(
+            runs,
+            key=lambda run: (
+                run.get("status") != "completed" and not run.get("queuedAt"),
+                run.get("queuedAt") or "",
+                run["id"],
+            ),
+        )
+
+    def commit_statuses(self, repo: str, head: str) -> list[dict[str, Any]]:
+        rows = self._pages(
+            f"/repos/{repo}/commits/{head}/status",
+            items_key="statuses",
+            none=(404,),
+            denied_hint=(
+                "commit statuses read denied (grant 'Commit statuses: read' to the GitHub App)"
+            ),
+        )
+        return [
+            {"context": str(row.get("context") or ""), "state": str(row.get("state") or "")}
+            for row in rows
+            if isinstance(row, dict)
+        ]
 
     def variable(self, repo: str, name: str) -> str | None:
         body = self._call(
@@ -498,6 +533,21 @@ class GitHubApp:
     def set_labels(self, repo: str, number: int, labels: list[str]) -> None:
         self._call("PUT", f"/repos/{repo}/issues/{number}/labels", json={"labels": list(labels)})
 
+    def set_assignees(self, repo: str, number: int, assignees: list[str]) -> None:
+        self._call("PATCH", f"/repos/{repo}/issues/{number}", json={"assignees": list(assignees)})
+
+    def add_assignees(self, repo: str, number: int, assignees: list[str]) -> list[str]:
+        row = self._call(
+            "POST",
+            f"/repos/{repo}/issues/{number}/assignees",
+            json={"assignees": list(assignees)},
+        )
+        if isinstance(row, dict) and isinstance(row.get("assignees"), list):
+            return [
+                str(a["login"]) for a in row["assignees"] if isinstance(a, dict) and a.get("login")
+            ]
+        return list(assignees)
+
     def add_comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
         row = self._call("POST", f"/repos/{repo}/issues/{number}/comments", json={"body": body})
         return _rest_comment(row)
@@ -542,9 +592,28 @@ class GitHubApp:
         """Push ``head`` from the mirror to ``ref``, only if GitHub still has ``expected``
         there (None: only if the ref does not exist)."""
         mirror = uploads.mirror_path(self.data_dir, repo)
+        try:
+            has_head = (mirror / "HEAD").is_file()
+        except OSError as exc:
+            raise GitHubUnavailable(
+                f"git push: local mirror for {repo} is inaccessible: {exc}", sent=False
+            ) from None
+        if not has_head:
+            raise GitHubUnavailable(f"git push: local mirror for {repo} is missing", sent=False)
         lease = f"--force-with-lease={ref}:{expected or ''}"
         try:
-            with uploads.mirror_lock(mirror):
+            env = self._git_env()
+        except GitHubUnavailable as exc:
+            # Credential acquisition failed before git ran: nothing was sent to the remote.
+            raise GitHubUnavailable(str(exc), sent=False) from None
+        try:
+            lock = uploads.mirror_lock(mirror)
+        except OSError as exc:
+            raise GitHubUnavailable(
+                f"git push: local mirror for {repo} is inaccessible: {exc}", sent=False
+            ) from None
+        try:
+            with lock:
                 uploads.git(
                     mirror,
                     "push",
@@ -553,7 +622,7 @@ class GitHubApp:
                     lease,
                     f"{self._git_url}/{repo}.git",
                     f"{head}:{ref}",
-                    env=self._git_env(),
+                    env=env,
                 )
         except uploads.GitError as exc:
             text = f"{exc}\n{exc.output}".strip()
@@ -563,9 +632,24 @@ class GitHubApp:
                 text,
             ):
                 raise HeadMoved(self.ref(repo, ref) or "") from None
-            if re.search(r"unable to access|Could not resolve|timed out|ran out of time", text):
-                raise GitHubUnavailable(f"git push: {_redact(text)}") from None
-            raise GitHubRefused(0, f"git push: {_redact(text)}") from None
+            if re.search(
+                r"Could not resolve|Failed to connect|Connection refused|"
+                r"Network is unreachable|No route to host|not a git repository|"
+                r"cannot change to|src refspec .* does not match",
+                text,
+                re.IGNORECASE,
+            ):
+                raise GitHubUnavailable(f"git push: {_redact(text)}", sent=False) from None
+            if re.search(
+                r"(?:^|\n)!\s+\[(?:remote )?rejected\]|"
+                r"(?:^|\n)!\t[^\n]*\t\[(?:remote )?rejected\]|"
+                r"Authentication failed|returned error: 40[134]\b|"
+                r"Repository not found|Permission to .* denied",
+                text,
+                re.IGNORECASE,
+            ):
+                raise GitHubRefused(0, f"git push: {_redact(text)}") from None
+            raise GitHubUnavailable(f"git push: {_redact(text)}", sent=True) from None
 
     def fetch_main(self, repo: str, deadline: float | None = None) -> None:
         """Bring the mirror's ``main`` to GitHub's, so a bundle's new commits are counted
@@ -611,11 +695,13 @@ class GitHubApp:
             "GIT_CONFIG_VALUE_1": "false",
         }
 
-    def create_pull(self, repo: str, branch: str, title: str, body: str) -> int:
+    def create_pull(
+        self, repo: str, branch: str, title: str, body: str, *, base: str = "main"
+    ) -> int:
         row = self._call(
             "POST",
             f"/repos/{repo}/pulls",
-            json={"head": branch, "base": "main", "title": title, "body": body},
+            json={"head": branch, "base": base, "title": title, "body": body},
         )
         return int(row["number"])
 
@@ -772,6 +858,7 @@ def _pull_shape(node: dict[str, Any], bot: str) -> dict[str, Any]:
         "state": node["state"].lower(),
         # A fork's branch is not this repository's: ":" keeps it from matching any branch.
         "branch": f"fork:{node['headRefName']}" if fork else node["headRefName"],
+        "base": node.get("baseRefName") or "main",
         "head": node["headRefOid"],
         "title": node["title"],
         "body": node["body"],
@@ -787,16 +874,20 @@ def _pull_shape(node: dict[str, Any], bot: str) -> dict[str, Any]:
     removed = ((node.get("timelineItems") or {}).get("nodes") or [None])[-1]
     if node.get("isMergeQueueEnabled") or node.get("isInMergeQueue") or entry or removed:
         # Only where the base has a merge queue, as GitHub says; absent everywhere else.
+        group_head = (entry.get("headCommit") or {}).get("oid")
         shape["mergeQueue"] = {
             "required": bool(node.get("isMergeQueueEnabled")),
             "queued": bool(node.get("isInMergeQueue") or entry),
             **({"state": entry["state"]} if entry.get("state") else {}),
             **({"position": entry["position"]} if entry.get("position") is not None else {}),
+            **({"groupHead": group_head} if group_head else {}),
         }
         if removed:  # The last time a queue let it go: a merge is logged as one too.
+            before_oid = (removed.get("beforeCommit") or {}).get("oid")
             shape["mergeQueue"]["removed"] = {
                 "at": removed.get("createdAt"),
                 "reason": removed.get("reason"),
+                **({"commit": before_oid} if before_oid else {}),
             }
     revert = _REVERT_BRANCH.match(node["headRefName"] or "")
     if revert and not fork and author == bot:  # Only the gateway's own reverts count.
@@ -895,16 +986,16 @@ _COMMENTS = """comments(last: 100) {
       pageInfo { hasPreviousPage }
       nodes { databaseId createdAt body author { __typename login } }
     }"""
-_ISSUE_FIELDS = f"""number state title body authorAssociation
+_ISSUE_FIELDS = f"""number state title body createdAt authorAssociation
     author {{ __typename login }}
     labels(first: 100) {{ nodes {{ name }} }}
     assignees(first: 20) {{ nodes {{ login }} }}
     {_COMMENTS}"""
-_PULL_FIELDS = """number state title body headRefName headRefOid mergeable mergeStateStatus
-    mergedAt author { __typename login } autoMergeRequest { enabledAt }
-    isMergeQueueEnabled isInMergeQueue mergeQueueEntry { state position }
+_PULL_FIELDS = """number state title body headRefName baseRefName headRefOid mergeable
+    mergeStateStatus mergedAt author { __typename login } autoMergeRequest { enabledAt }
+    isMergeQueueEnabled isInMergeQueue mergeQueueEntry { state position headCommit { oid } }
     timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-      nodes { ... on RemovedFromMergeQueueEvent { createdAt reason } }
+      nodes { ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } } }
     }
     isCrossRepository
     labels(first: 100) { nodes { name } }
