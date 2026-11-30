@@ -5,7 +5,7 @@
  * output (doctest, Catch2, GoogleTest, and per-case CTest discovery).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, utimesSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
@@ -849,7 +849,7 @@ export function cppRunCompleted(log, { discovered = false } = {}) {
 		if (/^(?:All tests passed|test cases:\s+\d+\s+\|)/.test(line)) return true;
 		if (/^\[={10}\]\s+\d+\s+tests?\s+from\s+\d+\s+test\s+(?:suites?|cases?)\s+ran\./.test(line))
 			return true;
-		if (discovered && /^\d+%\s+tests passed,\s+\d+\s+tests failed out of\s+\d+/.test(line))
+		if (discovered && /^\d+%\s+tests passed(?:,\s+\d+\s+tests failed)?\s+out of\s+\d+/.test(line))
 			return true;
 	}
 	return false;
@@ -936,6 +936,76 @@ export function cppCaseMatches(reported, expected, { file = null } = {}) {
 
 export const LIST_TIMEOUT_MS = 60_000;
 
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Ensures every existing file in `paths` inside `worktree` has a modification time in a strictly
+ * later whole second than `sinceMs`. Build tools with 1-second timestamp resolution (such as
+ * Apple's GNU Make 3.81, CMake's default generator on macOS) otherwise treat a file written in the
+ * same second as the preceding build as up to date and skip recompiling it (#3394).
+ */
+export async function ensureNewerMtimes(
+	worktree,
+	paths,
+	sinceMs,
+	{ sleep = delay, now = () => Date.now(), interrupted = () => null } = {}
+) {
+	if (!paths.length || !Number.isFinite(sinceMs)) return;
+	const files = [...new Set(paths)]
+		.map((rel) => join(worktree, rel))
+		.filter((full) => existsSync(full));
+	if (files.length === 0) return;
+	const targetSec = Math.floor(sinceMs / 1000) + 1;
+	const targetMs = targetSec * 1000;
+	const needsBump = files.some((full) => Math.floor(statSync(full).mtimeMs / 1000) < targetSec);
+	if (!needsBump) return;
+	const waitMs = targetMs - now() + 25;
+	if (waitMs > 0 && waitMs <= 1200) {
+		await sleep(waitMs);
+		if (interrupted()) throw interrupted();
+	}
+	const stamp = new Date(Math.max(now(), targetMs));
+	for (const full of files) {
+		if (existsSync(full)) utimesSync(full, stamp, stamp);
+	}
+}
+
+/**
+ * Parses `ctest --show-only=json-v1` output into active (non-DISABLED) test entries, or returns an
+ * error message when the output cannot be read or lacks the expected schema.
+ */
+export function parseCtestJson(raw, { discovered = false } = {}) {
+	let spec;
+	try {
+		spec = JSON.parse(raw);
+	} catch {
+		return { tests: [], error: 'ctest --show-only=json-v1 returned no JSON' };
+	}
+	if (!Array.isArray(spec?.tests)) {
+		return {
+			tests: [],
+			error: 'ctest --show-only=json-v1 returned an unrecognized format (missing tests array)',
+		};
+	}
+	const tests = spec.tests.filter((entry) => {
+		const props = Array.isArray(entry?.properties) ? entry.properties : [];
+		return !props.some((prop) => prop?.name === 'DISABLED' && prop?.value === true);
+	});
+	if (tests.length === 0) return { tests: [], error: null };
+	if (discovered) {
+		const named = tests.filter((entry) => typeof entry?.name === 'string' && entry.name.trim());
+		if (named.length === 0)
+			return { tests: [], error: 'ctest --show-only=json-v1 listed tests with no names' };
+		return { tests: named, error: null };
+	}
+	const runnable = tests.filter(
+		(entry) => Array.isArray(entry?.command) && entry.command.length > 0
+	);
+	if (runnable.length === 0)
+		return { tests: [], error: 'ctest --show-only=json-v1 listed no runnable test command' };
+	return { tests: runnable, error: null };
+}
+
 /**
  * Queries CTest (`--show-only=json-v1`) for the target's test command and lists the target's
  * active (compiled-in, unskipped, non-disabled) test cases.
@@ -963,18 +1033,10 @@ export function listActiveCppCases(
 				: String(error.stderr || error.message).split('\n')[0];
 		return { cases: new Set(), error: `ctest --show-only=json-v1 failed: ${why}` };
 	}
-	let spec;
-	try {
-		spec = JSON.parse(raw);
-	} catch {
-		return { cases: new Set(), error: 'ctest --show-only=json-v1 returned no JSON' };
-	}
-	const tests = (Array.isArray(spec?.tests) ? spec.tests : []).filter((entry) => {
-		const props = Array.isArray(entry.properties) ? entry.properties : [];
-		return !props.some((prop) => prop.name === 'DISABLED' && prop.value === true);
-	});
-	if (tests.length === 0) return { cases: new Set(), error: 'ctest listed no matching tests' };
-	if (discovered) return { cases: new Set(tests.map((entry) => entry.name)) };
+	const parsed = parseCtestJson(raw, { discovered });
+	if (parsed.error) return { cases: new Set(), error: parsed.error };
+	if (parsed.tests.length === 0) return { cases: new Set() };
+	if (discovered) return { cases: new Set(parsed.tests.map((entry) => entry.name.trim())) };
 
 	const cases = new Set();
 	const listFlag =
@@ -983,8 +1045,7 @@ export function listActiveCppCases(
 			: framework === 'catch2'
 				? '--list-tests'
 				: '--list-test-cases';
-	for (const entry of tests) {
-		if (!Array.isArray(entry.command) || entry.command.length === 0) continue;
+	for (const entry of parsed.tests) {
 		const [file, ...cmdArgs] = entry.command;
 		const props = Array.isArray(entry.properties) ? entry.properties : [];
 		const workDir = props.find((prop) => prop.name === 'WORKING_DIRECTORY')?.value || cwd;
@@ -1090,10 +1151,11 @@ export function classifyCppResult(
  * `failed-otherwise` result if a post-overlay step fails, or null when the target built cleanly.
  */
 export async function rebuildCppTargets(
-	{ builds, jobs, written, worktree, groupCwd, env, log, steps },
+	{ builds, jobs, written, worktree, groupCwd, env, log, steps, builtAt },
 	{ runStep, readFailures, botcore, interrupted }
 ) {
 	if (written.length === 0) return null;
+	await ensureNewerMtimes(worktree, written, builtAt, { interrupted });
 	const cmakeChanged = written.some((path) =>
 		/(?:^|\/)(?:CMakeLists\.txt|CMakePresets\.json)$|\.cmake$/i.test(path)
 	);
@@ -1188,11 +1250,11 @@ export async function runCppTestStep(
  * settling every job in the group (single entry point for `runGroup` in `findings-prove.mjs`).
  */
 export async function runCppGroup(
-	{ builds, rest, jobs, written, worktree, groupCwd, env, log, steps },
+	{ builds, rest, jobs, written, worktree, groupCwd, env, log, steps, builtAt },
 	{ runStep, readFailures, botcore, interrupted, settle, notRun }
 ) {
 	const failed = await rebuildCppTargets(
-		{ builds, jobs, written, worktree, groupCwd, env, log, steps },
+		{ builds, jobs, written, worktree, groupCwd, env, log, steps, builtAt },
 		{ runStep, readFailures, botcore, interrupted }
 	);
 	if (failed) {

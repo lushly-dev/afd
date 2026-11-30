@@ -1,12 +1,12 @@
 /** scripts/check-tailnet-literals.mjs: tailnet addresses stay out of tracked files (#2472). */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import test, { after } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { ALLOWED_IPV4, findLiterals, run } from './check-tailnet-literals.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ALLOWED_IPV4, findLiterals, isEntry, run } from './check-tailnet-literals.mjs';
 
 const script = join(dirname(fileURLToPath(import.meta.url)), 'check-tailnet-literals.mjs');
 // Built at run time, so this file holds no literal the check would refuse.
@@ -167,6 +167,114 @@ test('run as a script, the exit code is the result', () => {
 	const result = spawnSync(process.execPath, [script, '--root', root], { encoding: 'utf8' });
 	assert.equal(result.status, 1, result.stderr);
 	assert.match(result.stderr, /a\.md:1:1/);
+});
+
+test('run through a symlink or junction still scans (#3289)', () => {
+	const root = repo({ 'a.md': `${PLANTED}\n` });
+	const dir = mkdtempSync(join(tmpdir(), 'tailnet-link-'));
+	roots.push(dir);
+	const link = join(dir, 'scripts');
+	symlinkSync(dirname(script), link, 'junction');
+	const linked = spawnSync(
+		process.execPath,
+		[join(link, 'check-tailnet-literals.mjs'), '--root', root],
+		{ encoding: 'utf8' }
+	);
+	assert.equal(linked.status, 1, linked.stderr);
+	assert.match(linked.stderr, /a\.md:1:1/);
+
+	// Smoke check on case-insensitive hosts; Windows drive/directory case mismatch is pinned in isEntry below.
+	const upperScripts = join(dirname(dirname(script)), 'SCRIPTS', 'check-tailnet-literals.mjs');
+	if (existsSync(upperScripts)) {
+		const cased = spawnSync(process.execPath, [upperScripts, '--root', root], { encoding: 'utf8' });
+		assert.equal(cased.status, 1, cased.stderr);
+		assert.match(cased.stderr, /a\.md:1:1/);
+	}
+});
+
+test('isEntry compares real paths and handles Windows case differences (#3289)', () => {
+	const url = pathToFileURL(script).href;
+	assert.equal(isEntry(script, url), true);
+	assert.equal(isEntry('', url), false);
+	assert.equal(isEntry(undefined, url), false);
+	assert.equal(isEntry(join(dirname(script), 'does-not-exist.mjs'), url), false);
+	assert.equal(isEntry(join(dirname(script), 'check-tailnet-literals.test.mjs'), url), false);
+
+	const dir = mkdtempSync(join(tmpdir(), 'tailnet-entry-'));
+	roots.push(dir);
+	const link = join(dir, 'linked');
+	symlinkSync(dirname(script), link, 'junction');
+	assert.equal(isEntry(join(link, 'check-tailnet-literals.mjs'), url), true);
+
+	// Fallback path when native realpath throws: Windows compares case-insensitively, POSIX does not.
+	const lower = win32.join('c:', 'repo', 'scripts', 'check-tailnet-literals.mjs');
+	const upper = win32.join('C:', 'Repo', 'SCRIPTS', 'check-tailnet-literals.mjs');
+	const returnCased = (target) => (target === lower ? lower : upper);
+	const failNative = () => {
+		throw new Error('ENOSYS');
+	};
+	assert.equal(
+		isEntry(lower, url, {
+			realpath: failNative,
+			fallbackRealpath: returnCased,
+			platform: 'win32',
+		}),
+		true
+	);
+	assert.equal(
+		isEntry(lower, url, {
+			realpath: failNative,
+			fallbackRealpath: returnCased,
+			platform: 'linux',
+		}),
+		false
+	);
+});
+
+test('isEntry compares primary realpath output case-insensitively on Windows (#3289)', () => {
+	const url = pathToFileURL(script).href;
+	const lower = win32.join('c:', 'repo', 'scripts', 'check-tailnet-literals.mjs');
+	const upper = win32.join('C:', 'Repo', 'SCRIPTS', 'check-tailnet-literals.mjs');
+	const returnCased = (target) => (target === lower ? lower : upper);
+	assert.equal(isEntry(lower, url, { realpath: returnCased, platform: 'win32' }), true);
+	assert.equal(isEntry(lower, url, { realpath: returnCased, platform: 'linux' }), false);
+});
+
+test('named root-relative Windows paths resolve against cwd, not the process drive (#3289)', () => {
+	const cwd = win32.join('D:', 'repo');
+	const expected = win32.join('D:', 'docs', 'staged.md');
+	const seen = [];
+	const out = quiet();
+	const code = run(['\\docs\\staged.md'], {
+		cwd,
+		pathOps: win32,
+		isFile: (target) => {
+			seen.push(target);
+			return target === expected;
+		},
+		read: (target) => {
+			assert.equal(target, expected);
+			return Buffer.from(`${PLANTED}\n`);
+		},
+		...out,
+	});
+	assert.deepEqual(seen, [expected]);
+	assert.equal(code, 1);
+	assert.equal(out.lines[0], `../docs/staged.md:1:1: ${PLANTED}`);
+
+	// Drive-qualified path on another drive stays on its own drive.
+	const otherDrive = win32.join('E:', 'other.md');
+	const otherOut = quiet();
+	assert.equal(
+		run([otherDrive], {
+			cwd,
+			pathOps: win32,
+			isFile: (target) => target === otherDrive,
+			read: () => Buffer.from(`${PLANTED}\n`),
+			...otherOut,
+		}),
+		1
+	);
 });
 
 test("this repository's tracked files hold no tailnet address", () => {

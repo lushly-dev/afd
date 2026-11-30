@@ -40,7 +40,7 @@ import {
 	withLock,
 } from './findings.mjs';
 import { checkFor, suitesOf } from './findings-checks.mjs';
-import { overlayCppJob, runCppGroup } from './findings-cpp.mjs';
+import { ensureNewerMtimes, overlayCppJob, runCppGroup } from './findings-cpp.mjs';
 import {
 	belongsTo,
 	bounded,
@@ -527,6 +527,7 @@ async function proveTree({ tree, commit, jobs }, context) {
 			if (state.interrupted) throw state.interrupted;
 		}
 		let index = 0;
+		const worktreeBuild = { restored: [], builtAt: null };
 		for (const group of groups.values()) {
 			index += 1;
 			const began = now();
@@ -538,6 +539,7 @@ async function proveTree({ tree, commit, jobs }, context) {
 				botcore,
 				err,
 				installed,
+				worktreeBuild,
 				log: (name) => join(logs, `${index}-${name}.log`),
 			});
 			lines.push(
@@ -733,7 +735,10 @@ function restore(written, { worktree, wtGit, base }) {
 }
 
 /** Runs one check for its jobs and answers each. */
-async function runGroup(group, { worktree, wtGit, base, env, botcore, err, installed, log }) {
+async function runGroup(
+	group,
+	{ worktree, wtGit, base, env, botcore, err, installed, worktreeBuild, log }
+) {
 	const steps = [];
 	const items = [];
 	const settle = (job, result) => items.push({ job, result });
@@ -745,6 +750,16 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 	err(`findings: ${group.id}: ${group.jobs.length} finding(s) in one run`);
 	const builds = group.steps.filter((step) => step.kind === 'build');
 	const rest = group.steps.filter((step) => step.kind !== 'build' && step.kind !== null);
+	if (
+		worktreeBuild?.restored.length &&
+		builds.length > 0 &&
+		group.jobs.some((job) => job.checks?.some((check) => check.cpp))
+	) {
+		await ensureNewerMtimes(worktree, worktreeBuild.restored, worktreeBuild.builtAt, {
+			interrupted: () => state.interrupted,
+		});
+		worktreeBuild.restored = [];
+	}
 	// The reviewed state is built before the check is added, so "does not build" is about it.
 	for (const [n, step] of builds.entries()) {
 		steps.push(step.label);
@@ -763,6 +778,7 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 			return { items, steps };
 		}
 	}
+	const builtAt = Date.now();
 	// Two findings naming one test file cannot be told apart by the reader's names.
 	const owners = new Map();
 	for (const job of group.jobs)
@@ -800,7 +816,7 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 		}
 		if (jobs.some((job) => job.cpp)) {
 			await runCppGroup(
-				{ builds, rest, jobs, written, worktree, groupCwd: group.cwd, env, log, steps },
+				{ builds, rest, jobs, written, worktree, groupCwd: group.cwd, env, log, steps, builtAt },
 				{ runStep, readFailures, botcore, interrupted: () => state.interrupted, settle, notRun }
 			);
 			return { items, steps };
@@ -908,6 +924,10 @@ async function runGroup(group, { worktree, wtGit, base, env, botcore, err, insta
 		return { items, steps };
 	} finally {
 		restore(written, { worktree, wtGit, base });
+		if (worktreeBuild && written.length > 0 && jobs.some((job) => job.cpp)) {
+			worktreeBuild.restored = [...new Set([...worktreeBuild.restored, ...written])];
+			worktreeBuild.builtAt = Date.now();
+		}
 	}
 }
 

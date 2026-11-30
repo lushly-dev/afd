@@ -28,8 +28,8 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ALLOWED_IPV4 = Object.freeze([
@@ -87,8 +87,17 @@ function trackedFiles(root) {
 	return out.split('\0').filter(Boolean);
 }
 
-export function run(argv, { cwd = process.cwd(), error = console.error } = {}) {
-	let root = cwd;
+export function run(
+	argv,
+	{
+		cwd = process.cwd(),
+		error = console.error,
+		pathOps = path,
+		read = readFileSync,
+		isFile = (target) => existsSync(target) && statSync(target).isFile(),
+	} = {}
+) {
+	let root = pathOps.resolve(cwd);
 	const files = [];
 	for (let i = 0; i < argv.length; i++) {
 		if (argv[i] === '--root') {
@@ -96,7 +105,7 @@ export function run(argv, { cwd = process.cwd(), error = console.error } = {}) {
 				error('--root needs a directory');
 				return 2;
 			}
-			root = resolve(cwd, argv[++i]);
+			root = pathOps.resolve(cwd, argv[++i]);
 		} else if (argv[i].startsWith('--')) {
 			error(`Unknown option ${argv[i]}`);
 			return 2;
@@ -107,29 +116,27 @@ export function run(argv, { cwd = process.cwd(), error = console.error } = {}) {
 	const explicit = files.length > 0;
 	let paths;
 	if (explicit) {
-		paths = files
-			.map((file) => (isAbsolute(file) ? file : resolve(cwd, file)))
-			.filter((path) => existsSync(path) && statSync(path).isFile());
+		paths = files.map((file) => pathOps.resolve(cwd, file)).filter((target) => isFile(target));
 	} else {
 		try {
-			paths = trackedFiles(root).map((file) => join(root, file));
+			paths = trackedFiles(root).map((file) => pathOps.join(root, file));
 		} catch (cause) {
 			error(`Could not list the files git tracks in ${root}: ${cause.message}`);
 			return 1;
 		}
-		paths = paths.filter((path) => existsSync(path) && statSync(path).isFile());
+		paths = paths.filter((target) => isFile(target));
 		if (paths.length === 0) {
 			error(`No tracked files to scan in ${root}.`);
 			return 1;
 		}
 	}
 	const findings = [];
-	for (const path of paths) {
-		const buffer = readFileSync(path);
+	for (const target of paths) {
+		const buffer = read(target);
 		if (isBinary(buffer)) continue;
 		for (const hit of findLiterals(buffer.toString('utf8'))) {
 			// The repository's own spelling of a path, `/`-separated on Windows too.
-			const named = relative(root, path).split(sep).join('/');
+			const named = pathOps.relative(root, target).split(pathOps.sep).join('/');
 			findings.push(`${named}:${hit.line}:${hit.column}: ${hit.literal}`);
 		}
 	}
@@ -144,6 +151,34 @@ export function run(argv, { cwd = process.cwd(), error = console.error } = {}) {
 	return 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/**
+ * Whether `entry` (`process.argv[1]`) refers to `moduleUrl` (`import.meta.url`).
+ * Uses native real paths so junctions, symlinks and Windows/macOS path-case differences
+ * cannot skip the scan (#3289).
+ */
+export function isEntry(
+	entry = process.argv[1],
+	moduleUrl = import.meta.url,
+	{
+		realpath = realpathSync.native,
+		fallbackRealpath = realpathSync,
+		platform = process.platform,
+	} = {}
+) {
+	if (!entry) return false;
+	const modulePath = fileURLToPath(moduleUrl);
+	const same = (a, b) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+	try {
+		return same(realpath(entry), realpath(modulePath));
+	} catch {
+		try {
+			return same(fallbackRealpath(entry), fallbackRealpath(modulePath));
+		} catch {
+			return false;
+		}
+	}
+}
+
+if (isEntry()) {
 	process.exitCode = run(process.argv.slice(2));
 }
