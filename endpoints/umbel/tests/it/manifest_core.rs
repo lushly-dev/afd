@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jsonschema::error::ValidationErrorKind;
-use jsonschema::{Retrieve, Uri, Validator};
+use jsonschema::{OutputUnit, Retrieve, Uri, Validator};
 use serde_json::{Value, json};
 use umbel::plugins::{MANIFEST_VERSIONS, mount_command_name};
 
@@ -109,10 +109,84 @@ fn segment(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
+/// What a property keyword (`properties`, `patternProperties`, `additionalProperties`) evaluated,
+/// kept or dropped: its instance location, its evaluation path and the names.
+struct Evaluated {
+    at: String,
+    path: String,
+    names: BTreeSet<String>,
+}
+
+fn evaluated(validator: &Validator, instance: &Value) -> Vec<Evaluated> {
+    fn walk(unit: OutputUnit<'_>, found: &mut Vec<Evaluated>) {
+        let path = unit.evaluation_path().as_str();
+        if matches!(
+            path.rsplit('/').next(),
+            Some("properties" | "patternProperties" | "additionalProperties")
+        ) {
+            let names: BTreeSet<String> = [unit.annotations(), unit.dropped_annotations()]
+                .into_iter()
+                .flatten()
+                .filter_map(|annotations| annotations.value().as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            found.push(Evaluated {
+                at: unit.instance_location().as_str().to_owned(),
+                path: path.to_owned(),
+                names,
+            });
+        }
+        for child in unit.children() {
+            walk(child, found);
+        }
+    }
+    let mut found = Vec::new();
+    walk(validator.evaluate(instance).root(), &mut found);
+    found
+}
+
+/// The unexpected names of an `unevaluatedProperties` refusal at `at`, reached by `path`, as Ajv
+/// gives them.
+///
+/// Since 0.62 the crate follows the specification and counts no member a failing subschema
+/// evaluated, so when the core's `$ref` fails on one value it names every key that `$ref` covers
+/// as well. Ajv counts what a `$ref` evaluated whether it fails or not, and names the one value.
+/// This leaves out only the names a property keyword reached from the schema object holding
+/// `unevaluatedProperties` through `$ref`s alone evaluated, at the same instance location. A
+/// failed `anyOf` or `oneOf` branch, which Ajv does not count, and a cousin's evaluations stay
+/// out of sight as before.
+fn unevaluated<'a>(
+    unexpected: &'a [String],
+    at: &str,
+    path: &str,
+    evaluated: &[Evaluated],
+) -> impl Iterator<Item = &'a String> {
+    let holder = format!(
+        "{}/",
+        path.rsplit_once('/').map_or("", |(holder, _)| holder)
+    );
+    let known: BTreeSet<String> = evaluated
+        .iter()
+        .filter(|unit| {
+            unit.at == at
+                && unit.path.strip_prefix(&holder).is_some_and(|rest| {
+                    let mut segments: Vec<&str> = rest.split('/').collect();
+                    segments.pop();
+                    !segments.is_empty() && segments.iter().all(|segment| *segment == "$ref")
+                })
+        })
+        .flat_map(|unit| unit.names.iter().cloned())
+        .collect();
+    unexpected.iter().filter(move |key| !known.contains(*key))
+}
+
 /// The pointers of the keys a validator's refusal names: the missing or unexpected key for
 /// `required`, `unevaluatedProperties` and `additionalProperties`, and the value's own location
 /// for anything else, as the Node test reads Ajv's errors.
 fn named(validator: &Validator, instance: &Value) -> BTreeSet<String> {
+    let evaluated = evaluated(validator, instance);
     let mut keys = BTreeSet::new();
     for error in validator.iter_errors(instance) {
         let at = error.instance_path().as_str().to_owned();
@@ -120,8 +194,14 @@ fn named(validator: &Validator, instance: &Value) -> BTreeSet<String> {
             ValidationErrorKind::Required { property } => {
                 keys.insert(format!("{at}/{}", segment(property.as_str().unwrap())));
             }
-            ValidationErrorKind::UnevaluatedProperties { unexpected }
-            | ValidationErrorKind::AdditionalProperties { unexpected } => {
+            ValidationErrorKind::UnevaluatedProperties { unexpected } => {
+                let path = error.evaluation_path().as_str();
+                keys.extend(
+                    unevaluated(unexpected, &at, path, &evaluated)
+                        .map(|key| format!("{at}/{}", segment(key))),
+                );
+            }
+            ValidationErrorKind::AdditionalProperties { unexpected } => {
                 keys.extend(
                     unexpected
                         .iter()
@@ -148,6 +228,7 @@ fn every_core_case_answers_as_written_naming_the_keys_it_gives() {
             .entry(against.to_owned())
             .or_insert_with(|| cases.validator(against));
         let accepted = case["accepted"].as_bool().unwrap();
+        assert_eq!(validator.is_valid(&case["fragment"]), accepted, "{id}");
         let keys = named(validator, &case["fragment"]);
         assert_eq!(keys.is_empty(), accepted, "{id}: named {keys:?}");
         if accepted {
@@ -164,6 +245,32 @@ fn every_core_case_answers_as_written_naming_the_keys_it_gives() {
     // A file that lost its cases would pass the loop above.
     assert!(cases.cases().len() >= 200, "{} cases", cases.cases().len());
     assert!(refusals >= 150, "{refusals} refusals");
+}
+
+#[test]
+fn a_key_only_a_failed_any_of_branch_declares_is_still_named() {
+    // Ajv counts no property a failed `anyOf` branch declared, so `leaked` stays unexpected; only
+    // what a `$ref` evaluated is counted whether it fails or not.
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "anyOf": [
+            {
+                "properties": { "leaked": true, "a": true, "b": true },
+                "required": ["a", "b"]
+            },
+            {
+                "properties": { "a": true, "b": true, "c": true },
+                "required": ["a", "b", "c"]
+            }
+        ],
+        "unevaluatedProperties": false
+    });
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let instance = json!({ "leaked": 1 });
+    assert!(!validator.is_valid(&instance));
+    let keys = named(&validator, &instance);
+    assert!(keys.contains("/leaked"), "{keys:?}");
 }
 
 #[test]
