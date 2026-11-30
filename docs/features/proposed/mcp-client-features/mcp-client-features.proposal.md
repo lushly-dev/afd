@@ -189,7 +189,10 @@ Each issue's live state, dependencies and deferral reason live in [STATUS.md](ST
    [`spec/tasks.md`](../../../../spec/tasks.md) forbids `task:
    "optional"` or `"required"` alongside `confirmPrompt`, non-default `approval` or
    `confirmationMode`. Revisiting it changes the trust model (who answers, principal binding and
-   timeout handling) and would start with a separate proposal.
+   timeout handling) and would start with a separate proposal. Decided by the owner on 2026-11-26:
+   allow it. The separate proposal is
+   [task-input-required.proposal.md](task-input-required.proposal.md), and `spec/tasks.md` holds
+   the rule as the `tasks` profile's pending 1.1.
 
 ## Sources
 
