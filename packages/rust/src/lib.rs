@@ -414,12 +414,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The AFD contract version (`spec/VERSION` in the repository) this crate implements.
 ///
-/// The contract covers the wire shapes, the pipeline variables, the behavior vectors and the todo
-/// conformance suite that every AFD language shares. Its `MAJOR.MINOR` version is independent of
-/// [`VERSION`]: implementations that report the same contract version are meant to agree on
-/// everything it covers. It reads `1.0-rc` until every language loads every vector file. `afd-help`
-/// reports it as `contractVersion`.
-pub const CONTRACT_VERSION: &str = "1.0-rc";
+/// It is the version of the contract's core (result and errors, dispatch, validation, batch and
+/// pipeline, exposure and the meta-tools) that every AFD language shares; each profile has its own
+/// version in `spec/registry.json`. Its `MAJOR.MINOR` version is independent of [`VERSION`]:
+/// implementations that report the same contract version are meant to agree on everything the
+/// core covers. `afd-help` reports it as `contractVersion`.
+pub const CONTRACT_VERSION: &str = "1.0";
 pub use contract::{
     build_server_contract, parse_server_contract, ServerContract, ServerContractProfile,
     CONTRACT_META_KEY, RUST_SUPPORTED_PROFILES,

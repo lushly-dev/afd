@@ -1,0 +1,7 @@
+---
+"afd-spec": patch
+---
+
+Core 1.0 is declared ([#1926](https://github.com/lushly-dev/afd/issues/1926)): [`VERSION`](./VERSION) reads `1.0`, and so do the four constants (`AFD_CONTRACT_VERSION`, `afd.CONTRACT_VERSION`, `afd::CONTRACT_VERSION` and `afd::contract_version`), which `afd-help` returns as `contractVersion` and every MCP server advertises as `version` in `_meta["dev.afd/contract"]`. The owner decided on 2026-11-21 to declare it now (decision AR2 of the architecture review, answering #1735 and #541), and set no new condition. The `1.0-rc` condition, every language loading every vector file, is retired as fulfilled: a file some language does not load is kept outside `vectors/`. The version is the core's (result and errors, dispatch, validation, batch and pipeline, exposure and the meta-tools); each of the 13 profiles in [`registry.json`](./registry.json) keeps its own version, `1.0` for all of them.
+
+What changes on the wire is that string. [`vectors/contract-advertisement.json`](./vectors/contract-advertisement.json) (its `coreVersion` and the versions in its cases), the two handshake cases in [`protocol-conformance.json`](./protocol-conformance.json) and the example in [`tool-strategies.md`](./tool-strategies.md#contract-advertisement) now carry `1.0`. No rule, fixture, wire field or error code changes. A plugin manifest's `afd_contract` is still accepted when its major matches the host's, so a plugin that names `1.0-rc` or `1.0` loads in a host that follows either.

@@ -11,7 +11,7 @@ tables are historical; current publishing rules belong to the `cut-release` skil
 | --- | --- | --- |
 | Independent releases on npm, PyPI, crates.io and C++ tags | Initial releases done | [npm/Python receipts](../../../operations/stabilization-release.md), [Rust/C++ receipts](../../../operations/native-first-releases.md). Later manifest changes do not prove a new publication |
 | README and site show every implementation's live version | Partial | The blanket badge was removed; site/deploy-time versions remain [#551](https://github.com/lushly-dev/afd/issues/551), open |
-| Contract version file, four constants and drift checks | Done at `1.0-rc`; core 1.0 decided 2026-11-21, declaration open | `spec/VERSION`, `scripts/check-versions.mjs`, Alfred's contract check; decided in [#541](https://github.com/lushly-dev/afd/issues/541), declared by [#1926](https://github.com/lushly-dev/afd/issues/1926), open |
+| Contract version file, four constants and drift checks | Done; core 1.0 declared | `spec/VERSION`, `scripts/check-versions.mjs`, Alfred's contract check; decided 2026-11-21 in [#541](https://github.com/lushly-dev/afd/issues/541), declared by [#1926](https://github.com/lushly-dev/afd/issues/1926) |
 | Version check runs in the TypeScript gate | Done | `lefthook.yml`, `scripts/check-versions.mjs` |
 | Four release paths documented | Done | `.claude/skills/cut-release/SKILL.md` |
 

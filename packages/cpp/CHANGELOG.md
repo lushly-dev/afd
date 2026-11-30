@@ -6,6 +6,7 @@ All notable changes to afd-cpp are documented here. The package is versioned ind
 
 ### Changed
 
+- **`afd::contract_version` is now `"1.0"`**: the AFD contract's core is declared 1.0 ([#1926](https://github.com/lushly-dev/afd/issues/1926)). `afd-help` returns it as `contractVersion`, and `afd::mcp_stdio` advertises it as `version` in `_meta["dev.afd/contract"]`. It reads `"1.0"` where it read `"1.0-rc"`; each profile's version is unchanged at `"1.0"`.
 - **Tri-state `CommandDefinition::mutation` and MCP `readOnlyHint` ([#1741](https://github.com/lushly-dev/afd/issues/1741)):** `CommandDefinition::mutation` is now `std::optional<bool>` (default `std::nullopt`). Unset omits `_meta.mutation`, `annotations.readOnlyHint`, `afd-help` `full`'s `mutation`, and `**Mutation:**` in `afd-docs`; `false` advertises `annotations.readOnlyHint: true` and `_meta.mutation: false`; `true` advertises `readOnlyHint: false` and `destructiveHint`. **Breaking (API/ABI):** callers checking `definition.mutation` as a `bool` must compare against `true`/`false` or call `value_or(false)`.
 - **Static-only ABI, `inline namespace v0_3`, interface exception/RTTI flags, and trapping `Expected` ([#1769](https://github.com/lushly-dev/afd/issues/1769)):**
   - `afd::afd` and `afd::mcp_stdio` are explicitly `STATIC` libraries with `POSITION_INDEPENDENT_CODE ON`; `packages/cpp/README.md` records the static-only ABI decision.

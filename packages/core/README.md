@@ -88,10 +88,12 @@ The server package records entries (`createJournalMiddleware`) and replays them
 
 ### Contract version
 
-`AFD_CONTRACT_VERSION` is the version of the AFD contract this package implements: the
-wire shapes, pipeline variables, behavior vectors and conformance suite that the
-TypeScript, Python, Rust and C++ implementations share (`spec/VERSION`). It is
-independent of the package version. `afd-help` reports it as `contractVersion`.
+`AFD_CONTRACT_VERSION` is the version of the AFD contract's core this package implements
+(`spec/VERSION`): result and errors, dispatch, validation, batch and pipeline, exposure and
+the meta-tools, which the TypeScript, Python, Rust and C++ implementations share. Each
+profile has its own version in `spec/registry.json`. It is independent of the package
+version. `afd-help` reports it as `contractVersion`, and the server advertises it as
+`version` in `_meta["dev.afd/contract"]`.
 
 ```typescript
 import { AFD_CONTRACT_VERSION } from '@lushly-dev/afd-core';

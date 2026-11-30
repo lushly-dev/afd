@@ -322,7 +322,7 @@ promises before calling a tool:
 {
   "_meta": {
     "dev.afd/contract": {
-      "version": "1.0-rc",
+      "version": "1.0",
       "profiles": {
         "app-calls": { "version": "1.0" },
         "output-budgets": { "version": "1.0" },

@@ -1,19 +1,19 @@
 {
 	"description": "Shared vectors for AFD contract advertisement in _meta[\"dev.afd/contract\"] (spec/tool-strategies.md#contract-advertisement, #1927): server emission and key ordering, lenient client parsing, and plain MCP client interoperability.",
 	"metaKey": "dev.afd/contract",
-	"coreVersion": "1.0-rc",
+	"coreVersion": "1.0",
 	"builder": [
 		{
 			"id": "empty-profiles",
 			"description": "No active profiles produces an empty profiles object",
-			"version": "1.0-rc",
+			"version": "1.0",
 			"profiles": {},
-			"expectJson": "{\"version\":\"1.0-rc\",\"profiles\":{}}"
+			"expectJson": "{\"version\":\"1.0\",\"profiles\":{}}"
 		},
 		{
 			"id": "sorted-profile-keys",
 			"description": "Profile keys are emitted in ascending Unicode code-point order",
-			"version": "1.0-rc",
+			"version": "1.0",
 			"profiles": {
 				"tasks": "1.0",
 				"approvals": "1.0",
@@ -22,7 +22,7 @@
 				"output-budgets": "1.0"
 			},
 			"expectKeys": ["app-calls", "approvals", "http", "output-budgets", "tasks"],
-			"expectJson": "{\"version\":\"1.0-rc\",\"profiles\":{\"app-calls\":{\"version\":\"1.0\"},\"approvals\":{\"version\":\"1.0\"},\"http\":{\"version\":\"1.0\"},\"output-budgets\":{\"version\":\"1.0\"},\"tasks\":{\"version\":\"1.0\"}}}"
+			"expectJson": "{\"version\":\"1.0\",\"profiles\":{\"app-calls\":{\"version\":\"1.0\"},\"approvals\":{\"version\":\"1.0\"},\"http\":{\"version\":\"1.0\"},\"output-budgets\":{\"version\":\"1.0\"},\"tasks\":{\"version\":\"1.0\"}}}"
 		}
 	],
 	"server": [
@@ -125,7 +125,7 @@
 			"description": "Valid contract with multiple profiles parses cleanly",
 			"meta": {
 				"dev.afd/contract": {
-					"version": "1.0-rc",
+					"version": "1.0",
 					"profiles": {
 						"approvals": { "version": "1.0" },
 						"output-budgets": { "version": "1.0" },
@@ -134,7 +134,7 @@
 				}
 			},
 			"expect": {
-				"version": "1.0-rc",
+				"version": "1.0",
 				"profiles": {
 					"approvals": { "version": "1.0" },
 					"output-budgets": { "version": "1.0" },
@@ -161,7 +161,7 @@
 			"description": "Unrecognized profile ID '__proto__' is preserved as an own property without mutating prototypes",
 			"meta": {
 				"dev.afd/contract": {
-					"version": "1.0-rc",
+					"version": "1.0",
 					"profiles": {
 						"__proto__": { "version": "1.0" },
 						"approvals": { "version": "1.0" }
@@ -169,7 +169,7 @@
 				}
 			},
 			"expect": {
-				"version": "1.0-rc",
+				"version": "1.0",
 				"profiles": {
 					"__proto__": { "version": "1.0" },
 					"approvals": { "version": "1.0" }
