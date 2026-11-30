@@ -30,6 +30,11 @@ updates:
       # jest-dom is another of those helpers, pinned at the 6.9.1 Storybook 10.6 depends on,
       # so it too moves only by hand, with Storybook's own dependency on it.
       - dependency-name: '@testing-library/jest-dom'
+      # Specimen's `@testing-library/dom` range is the `^10.4.1` Storybook 10.6 depends on, and
+      # optional-peers.ts and build-waste.test.ts pin it, so every bump moves by hand with
+      # Storybook's. Dependabot's ignore cannot name one workspace package, so
+      # violet-elements' range moves by hand too, and so does a fix for an advisory.
+      - dependency-name: '@testing-library/dom'
       # packages/auth's `@convex-dev/auth-v0` alias holds the 0.0.x line the adapter still
       # supports until the next AFD major drops it (#3006). `@convex-dev/auth` itself moves.
       - dependency-name: '@convex-dev/auth-v0'
