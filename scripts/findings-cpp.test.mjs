@@ -8,6 +8,8 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +31,9 @@ import {
 	cppRunCompleted,
 	ctestNameRegex,
 	ctestTargetStep,
+	ensureNewerMtimes,
 	parseCmakeCommands,
+	parseCtestJson,
 	parseListedCppCases,
 	splitCommandArgs,
 } from './findings-cpp.mjs';
@@ -584,6 +588,147 @@ test cases: 1 | 0 passed | 1 failed
 			{ result: 'failed-otherwise', why: 'the disk is full' }
 		);
 	});
+
+	it('recognizes CTest 4.x summaries and reports unreadable ctest JSON plainly (#3394)', () => {
+		assert.equal(cppRunCompleted('100% tests passed out of 1\n', { discovered: true }), true);
+		assert.equal(
+			cppRunCompleted('100% tests passed, 0 tests failed out of 1\n', { discovered: true }),
+			true
+		);
+		assert.equal(
+			cppRunCompleted('50% tests passed, 1 tests failed out of 2\n', { discovered: true }),
+			true
+		);
+		assert.equal(cppRunCompleted('100% tests passed out of 1\n', { discovered: false }), false);
+
+		assert.match(parseCtestJson('not json').error, /returned no JSON/);
+		assert.match(parseCtestJson('{}').error, /unrecognized format \(missing tests array\)/);
+		assert.match(
+			parseCtestJson('{"tests":[{"name":"a","command":[]}]}').error,
+			/no runnable test command/
+		);
+		assert.match(
+			parseCtestJson('{"tests":[{"command":["/bin/t"]}]}', { discovered: true }).error,
+			/listed tests with no names/
+		);
+		const valid = parseCtestJson(
+			JSON.stringify({
+				kind: 'ctestInfo',
+				version: { major: 1, minor: 0 },
+				tests: [
+					{
+						name: 'disabled_case',
+						command: ['/bin/t'],
+						properties: [{ name: 'DISABLED', value: true }],
+					},
+					{ name: 'active_case', command: ['/bin/t', '--flag'], properties: [] },
+				],
+			})
+		);
+		assert.equal(valid.error, null);
+		assert.deepEqual(
+			valid.tests.map((entry) => entry.name),
+			['active_case']
+		);
+
+		const sampleJob = {
+			cppCases: [{ target: 'afd_tests', path: 't.cpp', name: 'adds two' }],
+		};
+		const badJsonRes = classifyCppResult(sampleJob, {
+			failedCases: [],
+			completed: true,
+			activeCases: new Set(),
+			activeError: parseCtestJson('not json').error,
+			passedExit: true,
+		});
+		assert.equal(badJsonRes.result, 'failed-otherwise');
+		assert.match(badJsonRes.why, /could not confirm the added cases ran.*returned no JSON/);
+	});
+
+	it('treats empty or all-DISABLED ctest JSON lists as no active cases without error (#3394)', () => {
+		assert.deepEqual(parseCtestJson('{"tests":[]}'), { tests: [], error: null });
+		assert.deepEqual(
+			parseCtestJson(
+				JSON.stringify({
+					tests: [{ name: 'only_disabled', properties: [{ name: 'DISABLED', value: true }] }],
+				})
+			),
+			{ tests: [], error: null }
+		);
+		const sampleJob = {
+			cppCases: [{ target: 'afd_tests', path: 't.cpp', name: 'adds two' }],
+		};
+		const emptyTestsRes = classifyCppResult(sampleJob, {
+			failedCases: [],
+			completed: true,
+			activeCases: new Set(),
+			activeError: parseCtestJson('{"tests":[]}').error,
+			passedExit: true,
+		});
+		assert.equal(emptyTestsRes.result, 'failed-otherwise');
+		assert.match(emptyTestsRes.why, /the added cases did not run \(adds two\)/);
+	});
+
+	it('advances overlaid file mtimes past the build second for 1-second Make tools (#3394)', async () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-mtime-')));
+		temporary.push(dir);
+		const file = join(dir, 'test.cpp');
+		writeFileSync(file, '// v1\n');
+		const baseSec = 1_700_000_100;
+		const sameSecStamp = new Date(baseSec * 1000 + 200);
+		utimesSync(file, sameSecStamp, sameSecStamp);
+
+		// Same integer second as the build -> waits for next second and advances mtime.
+		const slept = [];
+		let clock = baseSec * 1000 + 400;
+		await ensureNewerMtimes(dir, ['test.cpp'], baseSec * 1000 + 350, {
+			now: () => clock,
+			sleep: async (ms) => {
+				slept.push(ms);
+				clock += ms;
+			},
+		});
+		assert.equal(slept.length, 1);
+		assert.ok(slept[0] > 0 && slept[0] <= 1200, `unexpected wait: ${slept[0]}`);
+		assert.ok(
+			Math.floor(statSync(file).mtimeMs / 1000) >= baseSec + 1,
+			'mtime must move to a strictly later whole second'
+		);
+
+		// Already in a strictly later second -> no wait and no touch.
+		const sleptAgain = [];
+		await ensureNewerMtimes(dir, ['test.cpp'], baseSec * 1000 + 900, {
+			now: () => (baseSec + 2) * 1000,
+			sleep: async (ms) => {
+				sleptAgain.push(ms);
+			},
+		});
+		assert.deepEqual(sleptAgain, []);
+
+		// Backward clock jump -> does not hang sleeping, still advances mtime past sinceMs.
+		utimesSync(file, sameSecStamp, sameSecStamp);
+		const sleptBack = [];
+		await ensureNewerMtimes(dir, ['test.cpp'], baseSec * 1000 + 500, {
+			now: () => (baseSec - 60) * 1000,
+			sleep: async (ms) => {
+				sleptBack.push(ms);
+			},
+		});
+		assert.deepEqual(sleptBack, []);
+		assert.ok(Math.floor(statSync(file).mtimeMs / 1000) >= baseSec + 1);
+
+		// Interruption during wait propagates immediately.
+		utimesSync(file, sameSecStamp, sameSecStamp);
+		const sig = new Error('interrupted');
+		await assert.rejects(
+			ensureNewerMtimes(dir, ['test.cpp'], baseSec * 1000 + 350, {
+				now: () => baseSec * 1000 + 400,
+				sleep: async () => {},
+				interrupted: () => sig,
+			}),
+			sig
+		);
+	});
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -840,11 +985,11 @@ describe('prove C++ end-to-end', () => {
 			line.steps.join('\n')
 		);
 		const byFinding = Object.fromEntries(line.items.map((item) => [item.finding, item]));
-		assert.equal(byFinding['1'].result, 'failed-as-expected');
+		assert.equal(byFinding['1'].result, 'failed-as-expected', byFinding['1'].why);
 		assert.deepEqual(byFinding['1'].cases, ['fixture_tests: adds two']);
-		assert.equal(byFinding['2'].result, 'passed-without-the-change');
+		assert.equal(byFinding['2'].result, 'passed-without-the-change', byFinding['2'].why);
 		assert.deepEqual(byFinding['2'].cases, ['fixture_tests: cannot fail']);
-		assert.equal(byFinding['3'].result, 'failed-otherwise');
+		assert.equal(byFinding['3'].result, 'failed-otherwise', byFinding['3'].why);
 		assert.match(byFinding['3'].why, /did not run \(never compiled\)/);
 
 		// Example with a newly added C++ test file + --with cpp/tests/CMakeLists.txt.
@@ -877,7 +1022,7 @@ describe('prove C++ end-to-end', () => {
 		);
 		assert.equal(newFileRes.code, 0, newFileRes.out);
 		const newFileRun = JSON.parse(newFileRes.out).runs[0];
-		assert.equal(newFileRun.items[0].result, 'failed-as-expected');
+		assert.equal(newFileRun.items[0].result, 'failed-as-expected', newFileRun.items[0].why);
 		assert.deepEqual(newFileRun.items[0].cases, ['fixture_tests: extra adds']);
 
 		// Example whose added test fails to compile on the reviewed state -> failed-otherwise.
@@ -948,7 +1093,7 @@ describe('prove C++ end-to-end', () => {
 		});
 		assert.equal(coveredRes.code, 0, coveredRes.out);
 		const coveredRun = JSON.parse(coveredRes.out).runs[0];
-		assert.equal(coveredRun.items[0].result, 'failed-as-expected');
+		assert.equal(coveredRun.items[0].result, 'failed-as-expected', coveredRun.items[0].why);
 		assert.deepEqual(coveredRun.items[0].cases, ['fixture_tests: covers add']);
 		assert.ok(
 			!coveredRun.steps.some((step) => step.includes('--target')),
@@ -980,5 +1125,85 @@ describe('prove C++ end-to-end', () => {
 		const brokenRun = JSON.parse(brokenRes.out).runs[0];
 		assert.equal(brokenRun.items[0].result, 'could-not-replay');
 		assert.match(brokenRun.items[0].why, /reviewed state does not build/);
+	});
+
+	it('recompiles restored C++ files between groups in one worktree (#3394)', {
+		skip: needs({ cmake: hasCmake, uv: hasUv }),
+	}, async () => {
+		assertTools({ cmake: hasCmake, uv: hasUv });
+		const fx = cppFixture();
+		const tree = fx.cli(['snapshot']).out;
+		const added = fx.cli(
+			[
+				'add',
+				'--report',
+				'-',
+				'--reviewer',
+				'Claude Opus 5.5',
+				'--effort',
+				'high',
+				'--dispositions',
+				'valid,valid',
+			],
+			[
+				'BLOCKER cpp/calc.cpp:2 — add subtracts. Evidence: read. Fix: plus. Class: logic',
+				'BLOCKER cpp/calc.cpp:2 — covered baseline. Evidence: read. Fix: none. Class: logic',
+			].join('\n')
+		);
+		assert.equal(added.code, 0, added.out);
+
+		// Finding 1 overlays a failing case; Finding 2 is a second group (covered, overlay=false)
+		// sharing fixture_tests in the same worktree. After Group 1 restores add_test.cpp, Group 2
+		// must recompile it so Group 1's overlaid failure never leaks into Group 2's run.
+		writeFileSync(
+			join(fx.root, 'cpp/calc.cpp'),
+			'#include "calc.hpp"\nint add(int a, int b) { return a + b; }\n'
+		);
+		writeFileSync(
+			join(fx.root, 'cpp/tests/add_test.cpp'),
+			'#include "calc.hpp"\n#include "mini_doctest.h"\nTEST_CASE("keeps zero") { CHECK(add(0, 0) == 0); }\nTEST_CASE("adds two") { CHECK(add(1, 2) == 3); }\n'
+		);
+		fx.cli([
+			'amend',
+			'--finding',
+			'1',
+			'--decision',
+			'check-added',
+			'--tests',
+			'cpp/tests/add_test.cpp',
+		]);
+		fx.cli([
+			'amend',
+			'--finding',
+			'2',
+			'--decision',
+			'no-check',
+			'--reason',
+			'covered',
+			'--covered-by',
+			'cpp/tests/pass_test.cpp',
+		]);
+
+		const state = join(dirname(fx.root), `${basename(fx.root)}-state`);
+		const proofRoot = join(dirname(fx.root), `${basename(fx.root)}-proofs`);
+		temporary.push(state, proofRoot);
+		const res = await prove([], {
+			root: fx.root,
+			botcore: fakeBotcoreWithReader(fx.root),
+			stateDir: state,
+			proofRoot,
+			err: () => {},
+		});
+		assert.equal(res.code, NOT_PROVEN, res.out);
+		const runs = readProofs(proofRecordPath(state, 'fixture/repo'));
+		assert.equal(runs.length, 2, 'overlay and covered findings run as two groups on one tree');
+		assert.equal(runs[0].tree, tree);
+		assert.equal(runs[1].tree, tree);
+		const byFinding = Object.fromEntries(
+			runs.flatMap((entry) => entry.items).map((item) => [item.finding, item])
+		);
+		assert.equal(byFinding['1'].result, 'failed-as-expected', byFinding['1'].why);
+		assert.equal(byFinding['2'].result, 'passed-without-the-change', byFinding['2'].why);
+		assert.equal(byFinding['2'].why, 'the check passed on the reviewed state');
 	});
 });
