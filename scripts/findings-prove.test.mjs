@@ -25,6 +25,7 @@ import {
 	cargoCasesRun,
 	caseTitle,
 	classifyFailure,
+	clockWatch,
 	commandPaths,
 	commandResult,
 	LEFT,
@@ -766,7 +767,7 @@ describe("telling a finding's failures apart", () => {
 // node:test's list of failing tests as Botcore's does, and its proof removal removes the worktree.
 
 /** Botcore's two commands as the proof calls them, recording each call. */
-function fakeBotcore(root, calls, { onRemove, keep = false } = {}) {
+function fakeBotcore(root, calls, { onRemove, onRead, keep = false } = {}) {
 	return async (args, { input } = {}) => {
 		calls.push(args);
 		if (args[0] === 'disk-remove-proof') {
@@ -788,6 +789,7 @@ function fakeBotcore(root, calls, { onRemove, keep = false } = {}) {
 			};
 		}
 		if (args[0] === 'failing-tests-read') {
+			onRead?.();
 			// As Botcore's CLI: --file reads only inside the call's target, so the log comes on stdin.
 			if (args.includes('--file') || input === undefined)
 				return {
@@ -924,6 +926,7 @@ async function proveIn(fx, argv, options = {}) {
 		stateDir: state,
 		proofRoot: join(fx.root, '..', `${basename(fx.root)}-proofs`),
 		err: () => {},
+		sleep: options.sleep,
 	});
 	temporary.push(join(fx.root, '..', `${basename(fx.root)}-proofs`));
 	const record = proofRecordPath(state, 'fixture/repo');
@@ -979,6 +982,216 @@ describe('prove', () => {
 		assert.equal(fx.git(['worktree', 'list', '--porcelain']).match(/^worktree /gm).length, 1);
 		// A finding with its proof is not proven again unless named.
 		assert.match((await proveIn(fx, [])).result.out, /no finding waits for a proof/);
+	});
+
+	it('records nothing for a tree whose wall clock was stepped back during a group', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds two', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		// The wall clock steps back 10 s while Botcore reads the group's log.
+		let offset = 0;
+		const calls = [];
+		const state = `${fx.root}-clock-state`;
+		const proofs = `${fx.root}-clock-proofs`;
+		temporary.push(state, proofs);
+		await assert.rejects(
+			prove([], {
+				root: fx.root,
+				botcore: fakeBotcore(fx.root, calls, {
+					onRead: () => {
+						offset = -10_000;
+					},
+				}),
+				stateDir: state,
+				proofRoot: proofs,
+				err: () => {},
+				clock: { now: () => Date.now() + offset, elapsed: () => performance.now() },
+			}),
+			/wall clock fell \d+ms behind a monotonic one .* run prove again/
+		);
+		assert.deepEqual(readProofs(proofRecordPath(state, 'fixture/repo')), []);
+		assert.equal(readState(recordPath(fx.git, fx.root, 'work')).findings.get('1').proof, null);
+	});
+
+	it('sees a step forward that only a step exit samples, and the step back after it', async () => {
+		const fx = fixture();
+		const flag = `${fx.root}-clock-forward`;
+		temporary.push(flag);
+		reviewed(fx, [
+			{
+				files: {
+					// The command marks the clock forward as it ends; the fake clock reads that once.
+					'scripts/gate.mjs': `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(flag)}, '');\n`,
+				},
+				amend: ['--decision', 'check-added', '--command', 'node scripts/gate.mjs'],
+			},
+		]);
+		const state = `${fx.root}-forward-state`;
+		const proofs = `${fx.root}-forward-proofs`;
+		temporary.push(state, proofs);
+		// The monotonic clock stands still, so no reading is ever retried and the one forward
+		// reading cannot be spent on a try that is thrown away.
+		const now = () => {
+			if (!existsSync(flag)) return Date.now();
+			rmSync(flag);
+			return Date.now() + 60_000;
+		};
+		await assert.rejects(
+			prove(['--with', 'scripts/gate.mjs'], {
+				root: fx.root,
+				botcore: fakeBotcore(fx.root, []),
+				stateDir: state,
+				proofRoot: proofs,
+				err: () => {},
+				clock: { now, elapsed: () => 0 },
+			}),
+			/wall clock fell \d+ms behind a monotonic one/
+		);
+		assert.equal(existsSync(flag), false, 'the step exit read the clock');
+		assert.deepEqual(readProofs(proofRecordPath(state, 'fixture/repo')), []);
+	});
+
+	it('sees a step forward and back inside one step, which only its each-second samples see', async () => {
+		const fx = fixture();
+		const forward = `${fx.root}-clock-ahead`;
+		const seen = `${fx.root}-clock-seen`;
+		temporary.push(forward, seen);
+		reviewed(fx, [
+			{
+				files: {
+					// The clock reads 10 s ahead mid-command until a sample has read it (or 10 s pass),
+					// then is back, and the command ends 1.5 s later.
+					'scripts/gate.mjs': [
+						"import { existsSync, rmSync, writeFileSync } from 'node:fs';",
+						`writeFileSync(${JSON.stringify(forward)}, '');`,
+						'const until = Date.now() + 10_000;',
+						'const wait = () => {',
+						`	if (!existsSync(${JSON.stringify(seen)}) && Date.now() < until) return setTimeout(wait, 50);`,
+						`	rmSync(${JSON.stringify(forward)});`,
+						'	setTimeout(() => {}, 1500);',
+						'};',
+						'wait();',
+						'',
+					].join('\n'),
+				},
+				amend: ['--decision', 'check-added', '--command', 'node scripts/gate.mjs'],
+			},
+		]);
+		const state = `${fx.root}-tick-state`;
+		const proofs = `${fx.root}-tick-proofs`;
+		temporary.push(state, proofs);
+		const now = () => {
+			if (!existsSync(forward)) return Date.now();
+			writeFileSync(seen, '');
+			return Date.now() + 10_000;
+		};
+		await assert.rejects(
+			prove(['--with', 'scripts/gate.mjs'], {
+				root: fx.root,
+				botcore: fakeBotcore(fx.root, []),
+				stateDir: state,
+				proofRoot: proofs,
+				err: () => {},
+				clock: { now, elapsed: () => performance.now() },
+			}),
+			/wall clock fell \d+ms behind a monotonic one/
+		);
+		assert.deepEqual(readProofs(proofRecordPath(state, 'fixture/repo')), []);
+	});
+
+	it('sees a step forward that only the overlay stamp samples, and the step back after it', async () => {
+		const fx = fixture();
+		const started = `${fx.root}-command-started`;
+		temporary.push(started);
+		reviewed(fx, [
+			{
+				files: {
+					// The command marks that it has started; the clock reads forward only before that.
+					'scripts/gate.mjs': `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(started)}, '');\n`,
+				},
+				amend: ['--decision', 'check-added', '--command', 'node scripts/gate.mjs'],
+			},
+		]);
+		const state = `${fx.root}-stamp-state`;
+		const proofs = `${fx.root}-stamp-proofs`;
+		temporary.push(state, proofs);
+		// Forward from the overlay's write of scripts/gate.mjs until the command starts.
+		const overlaid = () =>
+			existsSync(proofs) &&
+			readdirSync(proofs).some((dir) => existsSync(join(proofs, dir, 'scripts/gate.mjs')));
+		let forwardReads = 0;
+		const now = () => {
+			if (existsSync(started) || !overlaid()) return Date.now();
+			forwardReads += 1;
+			return Date.now() + 10_000;
+		};
+		await assert.rejects(
+			prove(['--with', 'scripts/gate.mjs'], {
+				root: fx.root,
+				botcore: fakeBotcore(fx.root, []),
+				stateDir: state,
+				proofRoot: proofs,
+				err: () => {},
+				clock: { now, elapsed: () => performance.now() },
+			}),
+			/wall clock fell \d+ms behind a monotonic one/
+		);
+		assert.ok(forwardReads > 0, 'the stamp read the clock between the overlay and the command');
+		assert.deepEqual(readProofs(proofRecordPath(state, 'fixture/repo')), []);
+	});
+
+	it('records nothing for a group stopped while it read its results', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: { 'scripts/add.test.mjs': test('adds two', 'assert.equal(add(1, 2), 3);') },
+				amend: ['--decision', 'check-added', '--tests', 'scripts/add.test.mjs'],
+			},
+		]);
+		// The stop lands after the step has exited, while Botcore reads its log: readFailures sees it.
+		let stopped = 0;
+		const { result, lines, findings } = await proveIn(fx, [], {
+			onRead: () => {
+				stopped += 1;
+				process.emit('SIGINT', 'SIGINT');
+			},
+		});
+		assert.equal(stopped, 1, 'the reader ran once');
+		assert.equal(result.code, 130, result.out);
+		assert.match(result.out, /stopped by SIGINT/);
+		assert.deepEqual(lines, []);
+		assert.equal(findings.get('1').proof, null);
+	});
+
+	it('records nothing for a command group stopped while its overlay waited to be stamped', async () => {
+		const fx = fixture();
+		reviewed(fx, [
+			{
+				files: {
+					'scripts/gate.mjs':
+						"import { add } from './add.mjs';\nprocess.exit(add(1, 1) === 2 ? 0 : 1);\n",
+				},
+				amend: ['--decision', 'check-added', '--command', 'node scripts/gate.mjs'],
+			},
+		]);
+		// A command may build, so its overlaid file waits for the next second before it is stamped
+		// (#3414); the stop lands in that wait.
+		const waits = [];
+		const { result, lines, findings } = await proveIn(fx, ['--with', 'scripts/gate.mjs'], {
+			sleep: async (ms) => {
+				waits.push(ms);
+				process.emit('SIGINT', 'SIGINT');
+			},
+		});
+		assert.equal(waits.length, 1, 'the overlay waited once');
+		assert.equal(result.code, 130, result.out);
+		assert.match(result.out, /stopped by SIGINT/);
+		assert.deepEqual(lines, []);
+		assert.equal(findings.get('1').proof, null);
 	});
 
 	it('marks the worktree for Botcore as it makes it', async () => {
@@ -1686,5 +1899,156 @@ process.exitCode = result.code;
 		);
 		assert.equal(ran.status, 2, ran.stderr);
 		assert.match(ran.stderr, /prove takes no --bogus/);
+	});
+});
+
+describe('clockWatch', () => {
+	const clocks = (wall) => {
+		const c = { wall, mono: 0 };
+		c.now = () => c.wall;
+		c.elapsed = () => c.mono;
+		c.pass = (mono, wall = mono) => {
+			c.mono += mono;
+			c.wall += wall;
+		};
+		return c;
+	};
+
+	it('holds nothing against a clock that runs with the monotonic one', () => {
+		const c = clocks(1_000_000);
+		const watch = clockWatch(c);
+		c.pass(60_000);
+		assert.equal(watch.behind(), 0);
+	});
+
+	it('keeps a step back a sample saw, however long ago it was', () => {
+		const c = clocks(1_000_000);
+		const watch = clockWatch(c);
+		c.pass(2_000, 1_800);
+		// A step exits.
+		watch.sample();
+		c.pass(120_000);
+		// Less the 12 ms a slew could have done in the 2 s.
+		assert.equal(watch.behind(), 188);
+	});
+
+	it('sees a step back that a step forward before it hides from the start', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		c.pass(1_000, 13_000);
+		watch.sample();
+		c.pass(1_000, -7_000);
+		assert.equal(watch.behind(), 8_000 - 6);
+	});
+
+	it('allows a small offset slewed back at 0.5 ms a second', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		for (let n = 0; n < 100; n++) {
+			c.pass(10_000, 10_000 - 5);
+			watch.sample();
+		}
+		assert.equal(watch.behind(), 0);
+	});
+
+	it('allows a 2 s offset slewed back at 5 ms a second, sampled each second', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		for (let n = 0; n < 400; n++) {
+			c.pass(1_000, 995);
+			watch.sample();
+		}
+		assert.equal(watch.behind(), 0);
+	});
+
+	it('allows a 10 s slew at 5 ms a second on clocks 50 ppm apart', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		for (let n = 0; n < 2_000; n++) {
+			c.pass(1_000, 995 - 0.05);
+			watch.sample();
+		}
+		assert.equal(watch.behind(), 0);
+	});
+
+	it('does not hold a step forward against the clock', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		c.pass(1_000, 3_600_000);
+		assert.equal(watch.behind(), 0);
+	});
+
+	it('skips a reading whose every try is paused, rather than call it a step back', () => {
+		const c = clocks(0);
+		let pausing = false;
+		let reads = 0;
+		const watch = clockWatch({
+			now: () => c.wall,
+			elapsed: () => {
+				// While pausing, 200 ms pass (on both clocks) before each closing monotonic read.
+				reads += 1;
+				if (pausing && reads % 2 === 0) c.pass(200);
+				return c.mono;
+			},
+		});
+		c.pass(1_000);
+		pausing = true;
+		watch.sample();
+		pausing = false;
+		assert.equal(watch.behind(), 0);
+	});
+
+	it('reads again when the first try is paused, and keeps the step forward it then reads', () => {
+		const c = clocks(0);
+		let widen = false;
+		let reads = 0;
+		const watch = clockWatch({
+			now: () => c.wall,
+			elapsed: () => {
+				reads += 1;
+				// The first try's closing monotonic read comes 10 ms late (on both clocks).
+				if (widen && reads === 2) c.pass(10);
+				return c.mono;
+			},
+		});
+		c.pass(1_000);
+		// A step forward that only this paused sample can see, then the step back after it.
+		c.wall += 5_000;
+		widen = true;
+		reads = 0;
+		watch.sample();
+		widen = false;
+		c.wall -= 5_000;
+		c.pass(1_000);
+		assert.equal(watch.behind(), 5_000 - 6);
+	});
+
+	it('sees a slow clock stepped back by 2 s after a long proof', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		// 10 ppm slow for ten minutes, sampled every two.
+		for (let n = 0; n < 5; n++) {
+			c.pass(120_000, 120_000 - 1.2);
+			watch.sample();
+		}
+		c.pass(1_000, 1_000 - 2_000);
+		assert.equal(watch.behind(), 2_000 - 6);
+	});
+
+	it('does not trust a 1 s drop across a 200 s gap, slew or not', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		c.pass(200_000, 200_000 - 1_000);
+		assert.equal(watch.behind(), 1_000);
+	});
+
+	it('adds up drops that are each within the allowance', () => {
+		const c = clocks(0);
+		const watch = clockWatch(c);
+		for (let n = 0; n < 10; n++) {
+			c.pass(10, 10 - 40);
+			watch.sample();
+		}
+		assert.ok(watch.behind() > 390, String(watch.behind()));
 	});
 });

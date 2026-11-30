@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -822,9 +823,64 @@ function fakeBotcoreWithReader(root) {
 	};
 }
 
-function cppFixture() {
+/**
+ * A `make` that sees whole-second timestamps, as macOS's /usr/bin/make (GNU Make 3.81) does: it
+ * rounds every file under the CMake project (the build folder's parent) down to its second, runs
+ * the real make, then stamps what that build wrote with the time it ended. The stamp puts the
+ * objects in the second a write straight after the build lands in, so a Linux runner's make 4.x
+ * trusts that write on nearly every run, not only when the compile and the write share a second.
+ */
+function wholeSecondMake() {
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-make-')));
+	temporary.push(dir);
+	const stamp = join(dir, 'stamp.mjs');
+	writeFileSync(
+		stamp,
+		`import { lstatSync, readdirSync, utimesSync } from 'node:fs';
+import { join } from 'node:path';
+const [mode, root, since] = process.argv.slice(2);
+const end = Date.now() / 1000;
+const walk = (dir) => {
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		if (entry.name === '.git') continue;
+		const path = join(dir, entry.name);
+		if (entry.isDirectory()) walk(path);
+		else if (entry.isFile()) {
+			const stat = lstatSync(path);
+			if (mode === 'round') utimesSync(path, stat.atime, Math.floor(stat.mtimeMs / 1000));
+			else if (stat.mtimeMs >= Number(since)) utimesSync(path, stat.atime, end);
+		}
+	}
+};
+walk(root);
+`
+	);
+	const node = JSON.stringify(process.execPath);
+	const make = join(dir, 'make');
+	writeFileSync(
+		make,
+		[
+			'#!/bin/sh',
+			'root="$(pwd)/.."',
+			`since=$(${node} -p 'Date.now()')`,
+			`${node} ${JSON.stringify(stamp)} round "$root" || exit 1`,
+			'make "$@"',
+			'code=$?',
+			`${node} ${JSON.stringify(stamp)} stamp "$root" "$since" || exit 1`,
+			'exit $code',
+			'',
+		].join('\n')
+	);
+	chmodSync(make, 0o755);
+	return make;
+}
+
+function cppFixture({ make = null } = {}) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'afd-cpp-prove-')));
 	temporary.push(root);
+	const configure = make
+		? `cmake -S . -B build -G "Unix Makefiles" -DCMAKE_MAKE_PROGRAM="${make}"`
+		: 'cmake -S . -B build';
 	const git = gitIn(root);
 	git(['init', '--quiet', '--initial-branch', 'work']);
 	git(['config', 'user.name', 'Fixture']);
@@ -837,11 +893,11 @@ function cppFixture() {
 	writeFileSync(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - "none/*"\n');
 	writeFileSync(
 		join(root, '.github/workflows/cpp.yml'),
-		"name: C++\non:\n  pull_request:\n    paths:\n      - 'cpp/**'\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cmake -S . -B build\n        working-directory: cpp\n      - run: cmake --build build\n        working-directory: cpp\n      - run: ctest --test-dir build -C Debug --output-on-failure\n        working-directory: cpp\n"
+		`name: C++\non:\n  pull_request:\n    paths:\n      - 'cpp/**'\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${configure}\n        working-directory: cpp\n      - run: cmake --build build\n        working-directory: cpp\n      - run: ctest --test-dir build -C Debug --output-on-failure\n        working-directory: cpp\n`
 	);
 	writeFileSync(
 		join(root, 'scripts/affected/suites.generated.mjs'),
-		"export const SUITES = [{ workflow: 'cpp.yml', tools: ['cmake'], steps: [{ cwd: 'cpp', run: 'cmake -S . -B build' }, { cwd: 'cpp', run: 'cmake --build build' }, { cwd: 'cpp', run: 'ctest --test-dir build -C Debug --output-on-failure' }] }];\n"
+		`export const SUITES = [{ workflow: 'cpp.yml', tools: ['cmake'], steps: [{ cwd: 'cpp', run: ${JSON.stringify(configure)} }, { cwd: 'cpp', run: 'cmake --build build' }, { cwd: 'cpp', run: 'ctest --test-dir build -C Debug --output-on-failure' }] }];\n`
 	);
 	writeFileSync(
 		join(root, 'cpp/CMakeLists.txt'),
@@ -1206,4 +1262,160 @@ describe('prove C++ end-to-end', () => {
 		assert.equal(byFinding['2'].result, 'passed-without-the-change', byFinding['2'].why);
 		assert.equal(byFinding['2'].why, 'the check passed on the reviewed state');
 	});
+
+	// A make that compares whole seconds (macOS's 3.81, emulated here so a Linux runner fails the
+	// same way) trusts a source written in the second its object was built (#3394).
+	const wholeSeconds = {
+		skip:
+			needs({ cmake: hasCmake, uv: hasUv }) ||
+			(process.platform === 'win32' && 'the whole-second make is a POSIX shell script'),
+	};
+
+	it(
+		'rebuilds the overlaid C++ test even when make compares whole seconds',
+		wholeSeconds,
+		async () => {
+			assertTools({ cmake: hasCmake, uv: hasUv });
+			const fx = cppFixture({ make: wholeSecondMake() });
+			fx.cli(['snapshot']);
+			const added = fx.cli(
+				[
+					'add',
+					'--report',
+					'-',
+					'--reviewer',
+					'Claude Opus 5.5',
+					'--effort',
+					'high',
+					'--dispositions',
+					'valid',
+				],
+				'BLOCKER cpp/calc.cpp:2 — add subtracts. Evidence: read. Fix: plus. Class: logic'
+			);
+			assert.equal(added.code, 0, added.out);
+			writeFileSync(
+				join(fx.root, 'cpp/calc.cpp'),
+				'#include "calc.hpp"\nint add(int a, int b) { return a + b; }\n'
+			);
+			writeFileSync(
+				join(fx.root, 'cpp/tests/add_test.cpp'),
+				'#include "calc.hpp"\n#include "mini_doctest.h"\nTEST_CASE("adds two") { CHECK(add(1, 2) == 3); }\n'
+			);
+			const amended = fx.cli([
+				'amend',
+				'--finding',
+				'1',
+				'--decision',
+				'check-added',
+				'--tests',
+				'cpp/tests/add_test.cpp',
+			]);
+			assert.equal(amended.code, 0, amended.out);
+			const stateDir = `${fx.root}-state`;
+			const proofRoot = `${fx.root}-proofs`;
+			temporary.push(stateDir, proofRoot);
+			// The overlay misses the build's second by chance on some runs, so three runs, not one.
+			for (let run = 0; run < 3; run++) {
+				const res = await prove(['--finding', '1', '--json'], {
+					root: fx.root,
+					botcore: fakeBotcoreWithReader(fx.root),
+					stateDir,
+					proofRoot,
+					err: () => {},
+				});
+				const [item] = JSON.parse(res.out).runs.flatMap((r) => r.items);
+				assert.equal(item.result, 'failed-as-expected', JSON.stringify(item));
+				assert.deepEqual(item.cases, ['fixture_tests: adds two']);
+			}
+		}
+	);
+
+	// An earlier group's command can build the same objects in the second before this group's
+	// restore, and the next group's reviewed build would then reuse them.
+	it(
+		'proves a C++ finding the same after a command that built its library',
+		wholeSeconds,
+		async () => {
+			assertTools({ cmake: hasCmake, uv: hasUv });
+			const make = wholeSecondMake();
+			const fx = cppFixture({ make });
+			const header = 'cpp/private.hpp';
+			writeFileSync(join(fx.root, header), '#error the reviewed state does not build\n');
+			writeFileSync(
+				join(fx.root, 'cpp/calc.cpp'),
+				'#include "private.hpp"\n#include "calc.hpp"\nint add(int a, int b) { return a - b; }\n'
+			);
+			fx.git(['add', 'cpp']);
+			fx.git(['commit', '--quiet', '-m', 'reviewed state does not build']);
+			fx.cli(['snapshot']);
+			const added = fx.cli(
+				[
+					'add',
+					'--report',
+					'-',
+					'--reviewer',
+					'Claude Opus 5.5',
+					'--effort',
+					'high',
+					'--dispositions',
+					'valid,valid',
+				],
+				[
+					'BLOCKER cpp/calc.cpp:3 — custom command. Evidence: read. Fix: plus. Class: logic',
+					'BLOCKER cpp/calc.cpp:3 — add subtracts. Evidence: read. Fix: plus. Class: logic',
+				].join('\n')
+			);
+			assert.equal(added.code, 0, added.out);
+			writeFileSync(join(fx.root, header), '// builds\n');
+			writeFileSync(
+				join(fx.root, 'cpp/tests/add_test.cpp'),
+				'#include "calc.hpp"\n#include "mini_doctest.h"\nTEST_CASE("adds correctly") { CHECK(add(2, 3) == 5); }\n'
+			);
+			for (const [finding, flag, value] of [
+				[
+					'1',
+					'--command',
+					`cmake -S cpp -B cpp/build -G "Unix Makefiles" -DCMAKE_MAKE_PROGRAM="${make}" && cmake --build cpp/build --target calc`,
+				],
+				['2', '--tests', 'cpp/tests/add_test.cpp'],
+			]) {
+				const amended = fx.cli([
+					'amend',
+					'--finding',
+					finding,
+					'--decision',
+					'check-added',
+					flag,
+					value,
+				]);
+				assert.equal(amended.code, 0, amended.out);
+			}
+			const stateDir = `${fx.root}-state`;
+			const proofRoot = `${fx.root}-proofs`;
+			temporary.push(stateDir, proofRoot);
+			const results = async (findings) => {
+				const res = await prove(['--finding', findings, '--with', header, '--json'], {
+					root: fx.root,
+					botcore: fakeBotcoreWithReader(fx.root),
+					stateDir,
+					proofRoot,
+					err: () => {},
+				});
+				return Object.fromEntries(
+					JSON.parse(res.out)
+						.runs.flatMap((r) => r.items)
+						.map((item) => [item.finding, item])
+				);
+			};
+			const alone = await results('2');
+			assert.equal(alone['2'].result, 'could-not-replay', JSON.stringify(alone));
+			assert.match(alone['2'].why, /reviewed state does not build/);
+			// The restore misses the command's second by chance on some runs, so three runs, not one.
+			for (let run = 0; run < 3; run++) {
+				const batched = await results('1,2');
+				assert.equal(batched['1'].result, 'passed-without-the-change', JSON.stringify(batched));
+				assert.equal(batched['2'].result, alone['2'].result, JSON.stringify(batched));
+			}
+		}
+	);
 });

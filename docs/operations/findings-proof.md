@@ -140,9 +140,26 @@ test definitions (`TEST_CASE`, `TEST_CASE_FIXTURE`, `TEST_CASE_TEMPLATE`, `SCENA
 (or every case in the reviewed file for a `covered` reason).
 
 The planned configure and build steps run on the reviewed state first (`could-not-replay` if the
-reviewed state does not build). After the overlay, only the affected target is rebuilt
-(`cmake --build ... --target <target>`; a compile error here is `failed-otherwise`, since the
-reviewed state built cleanly), and `ctest` runs filtered to that target with `--output-on-failure`.
+reviewed state does not build). In a group that builds (a build step or a command), the files the
+overlay writes, and the files a restore puts back before the next such group, are stamped in a
+later second than the last step's writes, since macOS's `/usr/bin/make` (GNU Make 3.81) compares
+whole seconds and would trust a same-second write. The wall clock is read against a monotonic clock
+each second through the proof, at each step's exit, before each stamp and after each group (a
+reading is taken again when its monotonic reads are more than 5 ms apart, and skipped after five
+such tries). Between two readings, a drop beyond what a slew can do (0.6% of the interval: macOS
+slews by at most 5 ms a second, plus room for the clocks' rate difference) adds to a running excess
+that a rise pays back; an excess over 50 ms means the clock was stepped back, and the run stops
+with an error: nothing is recorded for that tree or any later one, so run prove again. A slew at up
+to 5 ms a second passes while readings come each second; a drop of more than 50 ms across a gap of
+over 5 s between readings (a blocked event loop) also stops the run, since it could be a step back.
+Not seen: a step back within 50 ms plus 0.6% of the time between two readings (about 56 ms at one a
+second), and two clock steps between readings that net to no step back (forward, then back by
+less). Building C++ from clean outputs instead of stamps would remove both limits
+([lushly-dev/afd#3442](https://github.com/lushly-dev/afd/issues/3442)).
+
+After the overlay, only the affected target is rebuilt (`cmake --build ... --target <target>`; a
+compile error here is `failed-otherwise`, since the reviewed state built cleanly), and `ctest` runs
+filtered to that target with `--output-on-failure`.
 Failing case names are read from the framework's output (doctest, Catch2, GoogleTest, or per-case
 CTest discovery) and matched against the finding's added cases, so pre-existing failures in the same
 target do not prove a new case. When none of the added cases failed, the target's active case list

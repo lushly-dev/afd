@@ -1151,11 +1151,10 @@ export function classifyCppResult(
  * `failed-otherwise` result if a post-overlay step fails, or null when the target built cleanly.
  */
 export async function rebuildCppTargets(
-	{ builds, jobs, written, worktree, groupCwd, env, log, steps, builtAt },
+	{ builds, jobs, written, worktree, groupCwd, env, log, steps },
 	{ runStep, readFailures, botcore, interrupted }
 ) {
 	if (written.length === 0) return null;
-	await ensureNewerMtimes(worktree, written, builtAt, { interrupted });
 	const cmakeChanged = written.some((path) =>
 		/(?:^|\/)(?:CMakeLists\.txt|CMakePresets\.json)$|\.cmake$/i.test(path)
 	);
@@ -1250,11 +1249,11 @@ export async function runCppTestStep(
  * settling every job in the group (single entry point for `runGroup` in `findings-prove.mjs`).
  */
 export async function runCppGroup(
-	{ builds, rest, jobs, written, worktree, groupCwd, env, log, steps, builtAt },
+	{ builds, rest, jobs, written, worktree, groupCwd, env, log, steps },
 	{ runStep, readFailures, botcore, interrupted, settle, notRun }
 ) {
 	const failed = await rebuildCppTargets(
-		{ builds, jobs, written, worktree, groupCwd, env, log, steps, builtAt },
+		{ builds, jobs, written, worktree, groupCwd, env, log, steps },
 		{ runStep, readFailures, botcore, interrupted }
 	);
 	if (failed) {
