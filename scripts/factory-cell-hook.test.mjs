@@ -29,8 +29,58 @@ import {
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const HOOK_SCRIPT = join(REPO_ROOT, 'scripts', 'factory-cell-hook.mjs');
 
+// On Windows the hook checks a secret file's ACL against the user named in the env it is
+// given, so a test's minimal env carries that identity there (and nowhere else).
+const winIdentity =
+	process.platform === 'win32'
+		? { USERNAME: process.env.USERNAME, USERDOMAIN: process.env.USERDOMAIN }
+		: {};
+
+// A user's temp folder need not be private on Windows (a sandbox group may hold access to
+// it), so each fixture folder grants access to the user, SYSTEM and Administrators only.
+function makePrivateDir(dir) {
+	if (process.platform !== 'win32') return dir;
+	const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
+	const res = spawnSync(
+		'icacls',
+		[
+			dir,
+			'/inheritance:r',
+			'/grant:r',
+			`${user}:(OI)(CI)(F)`,
+			'*S-1-5-18:(OI)(CI)(F)',
+			'*S-1-5-32-544:(OI)(CI)(F)',
+		],
+		{ encoding: 'utf8', windowsHide: true }
+	);
+	assert.equal(res.status, 0, `icacls could not make ${dir} private: ${res.stderr}`);
+	// `/grant:r` leaves other principals' explicit entries, such as a sandbox group's. Remove
+	// each one the hook itself would refuse, so the folder is private by the hook's own rule.
+	const identity = {
+		username: process.env.USERNAME,
+		domain: process.env.USERDOMAIN,
+		filePath: dir,
+	};
+	for (let attempt = 0; attempt < 16; attempt++) {
+		const listing = spawnSync('icacls', [dir], { encoding: 'utf8', windowsHide: true });
+		assert.equal(listing.status, 0, `icacls could not list ${dir}: ${listing.stderr}`);
+		const verdict = isWindowsAclPrivate(listing.stdout, identity);
+		if (verdict.ok) return dir;
+		// A SID with no name prints bare, and icacls reads it as a SID only with a leading `*`.
+		const principal = /^S-1-\d/u.test(verdict.principal)
+			? `*${verdict.principal}`
+			: verdict.principal;
+		const removed = spawnSync('icacls', [dir, '/remove:g', principal], {
+			encoding: 'utf8',
+			windowsHide: true,
+		});
+		assert.equal(removed.status, 0, `icacls could not remove ${verdict.principal} from ${dir}`);
+	}
+	assert.fail(`${dir} still is not private after removing 16 principals`);
+}
+
 function makeTempWorktree(branch = 'feat/test-branch', repo = 'lushly-dev/afd') {
-	const dir = mkdtempSync(join(tmpdir(), 'afd-cell-hook-'));
+	const dir = makePrivateDir(mkdtempSync(join(tmpdir(), 'afd-cell-hook-')));
 	const gitDir = join(dir, '.git');
 	mkdirSync(gitDir, { recursive: true });
 	writeFileSync(join(gitDir, 'HEAD'), `ref: refs/heads/${branch}\n`, 'utf8');
@@ -263,7 +313,11 @@ describe('factory-cell-hook: Windows PowerShell coverage and ACL parsing', () =>
 		const dir = makeTempWorktree('cell/win-ps');
 		const { tokenFile } = makePrivateTokenFile(dir);
 		try {
-			const env = { FACTORY_CELL: '1', FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile };
+			const env = {
+				FACTORY_CELL: '1',
+				...winIdentity,
+				FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
+			};
 			for (const cmd of [
 				'& git push origin HEAD',
 				'. git push origin HEAD',
@@ -387,6 +441,36 @@ describe('factory-cell-hook: Windows PowerShell coverage and ACL parsing', () =>
 			assert.equal(res.ok, false);
 			assert.ok(calls.some((c) => c[0] === 'icacls' && c.includes('/inheritance:r')));
 			assert.ok(!readFileSync(dest, 'utf8').includes(secret));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	// The cases above feed icacls output to the parser; this one runs the real ACL on Windows.
+	it('refuses a real token file another principal can read, or one checked as another user', {
+		skip: process.platform !== 'win32' && 'real Windows ACLs only',
+	}, () => {
+		const dir = makeTempWorktree('cell/real-acl');
+		const { tokenFile, secret } = makePrivateTokenFile(dir);
+		const env = { ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile };
+		try {
+			assert.deepEqual(loadReadOnlyToken({ env }), {
+				ok: true,
+				token: secret,
+				source: tokenFile,
+			});
+			const otherUser = loadReadOnlyToken({ env: { ...env, USERNAME: 'not-the-owner' } });
+			assert.equal(otherUser.ok, false);
+			assert.match(otherUser.error, /not private on Windows/u);
+
+			const shared = spawnSync('icacls', [tokenFile, '/grant', '*S-1-1-0:(R)'], {
+				encoding: 'utf8',
+				windowsHide: true,
+			});
+			assert.equal(shared.status, 0, shared.stderr);
+			const everyone = loadReadOnlyToken({ env });
+			assert.equal(everyone.ok, false);
+			assert.match(everyone.error, /not private on Windows/u);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -549,6 +633,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'session-start',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -565,6 +650,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -579,6 +665,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'session-start',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						CLAUDE_ENV_FILE: envFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
@@ -601,6 +688,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -619,6 +707,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -633,6 +722,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'session-start',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -649,6 +739,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{
 					mode: 'claude',
 					env: {
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						FACTORY_CELL_SESSION_DIR: sessionDir,
 					},
@@ -664,6 +755,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					{
 						mode: 'session-start',
 						env: {
+							...winIdentity,
 							FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 							CLAUDE_ENV_FILE: envFile,
 							FACTORY_CELL_SESSION_DIR: sessionDir,
@@ -678,6 +770,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'session-start',
 							env: {
+								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -694,6 +787,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'claude',
 							env: {
+								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -712,6 +806,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					{
 						mode: 'session-start',
 						env: {
+							...winIdentity,
 							FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 							CLAUDE_ENV_FILE: envFile,
 							FACTORY_CELL_SESSION_DIR: sessionDir,
@@ -728,6 +823,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'session-start',
 							env: {
+								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -744,6 +840,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'claude',
 							env: {
+								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								FACTORY_CELL_SESSION_DIR: sessionDir,
 							},
@@ -765,6 +862,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 						{
 							mode: 'session-start',
 							env: {
+								...winIdentity,
 								FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 								CLAUDE_ENV_FILE: envFile,
 								FACTORY_CELL_SESSION_DIR: immSessionDir,
@@ -784,6 +882,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 							{
 								mode: 'session-start',
 								env: {
+									...winIdentity,
 									FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 									FACTORY_CELL_SESSION_DIR: immSessionDir,
 								},
@@ -800,6 +899,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 							{
 								mode: 'claude',
 								env: {
+									...winIdentity,
 									FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 									FACTORY_CELL_SESSION_DIR: immSessionDir,
 								},
@@ -830,6 +930,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: 'owner_inherited_write_token',
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: missingTokenFile,
 					},
 				}
@@ -842,7 +943,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{ cwd: dir },
 				{
 					mode: 'codex-session-start',
-					env: { FACTORY_CELL: '1', FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+					env: { FACTORY_CELL: '1', ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
 				}
 			);
 			assert.equal(codexStartMissing.configured, false);
@@ -852,7 +953,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 				{ tool_name: 'Bash', tool_input: { command: 'gh issue view 3465' }, cwd: dir },
 				{
 					mode: 'codex',
-					env: { FACTORY_CELL: '1', FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+					env: { FACTORY_CELL: '1', ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
 				}
 			);
 			assert.equal(codexReadMissing.allow, false);
@@ -866,6 +967,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: 'owner_inherited_write_token',
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					},
 				}
@@ -881,6 +983,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: secret,
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					},
 				}
@@ -895,6 +998,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					env: {
 						FACTORY_CELL: '1',
 						GH_TOKEN: secret,
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					},
 				}
@@ -916,7 +1020,9 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 		try {
 			// Source: world-readable refused
 			chmodSync(tokenFile, 0o644);
-			const badPerms = loadReadOnlyToken({ env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile } });
+			const badPerms = loadReadOnlyToken({
+				env: { ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile },
+			});
 			assert.equal(badPerms.ok, false);
 			assert.match(badPerms.error, /chmod 600/);
 			assert.ok(!badPerms.error.includes(secret));
@@ -925,7 +1031,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 			chmodSync(tokenFile, 0o600);
 			symlinkSync(tokenFile, linkToken);
 			const symlinked = loadReadOnlyToken({
-				env: { FACTORY_CELL_READ_ONLY_TOKEN_FILE: linkToken },
+				env: { ...winIdentity, FACTORY_CELL_READ_ONLY_TOKEN_FILE: linkToken },
 			});
 			assert.equal(symlinked.ok, false);
 			assert.match(symlinked.error, /symlink/);
@@ -947,6 +1053,7 @@ describe('factory-cell-hook: credential provenance & SessionStart descriptor sec
 					mode: 'session-start',
 					env: {
 						FACTORY_CELL: '1',
+						...winIdentity,
 						FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 						CLAUDE_ENV_FILE: linkEnvFile,
 					},
@@ -1100,6 +1207,7 @@ describe('factory-cell-hook: CLI end-to-end (Claude & Codex, including subdirect
 			try {
 				const env = {
 					FACTORY_CELL: '1',
+					...winIdentity,
 					FACTORY_CELL_READ_ONLY_TOKEN_FILE: tokenFile,
 					GH_TOKEN: secret,
 				};
