@@ -30,8 +30,12 @@ For the others the newest line wins, and a verify run's line with its end over o
 
 from __future__ import annotations
 
+import hashlib
 import re
+from typing import TYPE_CHECKING
 
+from botcore.commands.gate_outcome.block import path_problem
+from botcore.commands.gate_outcome.checks import local_id
 from botcore.commands.gate_outcome.record import (
     CLASSES,
     DECISIONS,
@@ -44,12 +48,18 @@ from botcore.commands.gate_outcome.record import (
     path_ok,
 )
 
+if TYPE_CHECKING:
+    from botcore.commands.gate_outcome.checks import Known
+
 REVIEW_RULES = 1  # the version of the rules a review line is made by
 PROOF_RULES = 1
 VERIFY_RULES = 1
 ISSUE_RULES = 1
 REVIEW_STATUS = ("reviewed", "unreviewed", "unreadable")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:+()/-]{0,99}")
+_PROOF_SCOPE = re.compile(r"[A-Za-z0-9@][A-Za-z0-9 ._:+/@-]{0,99}")
+DIGEST_PREFIX = "digest:"
+_DIGEST_VALUE = re.compile(r"digest:[0-9a-f]{16}")
 # Why a Review section's block could not be read, as a fixed list: no text of the body is kept
 BLOCK_PROBLEMS = (
     "no-block", "several-blocks", "several-sections", "fence", "not-closed", "not-json",
@@ -118,6 +128,111 @@ def kept_proof(value: object) -> object:
     return value
 
 
+def is_digest(value: object) -> bool:
+    """Whether `value` is a deterministic digest token replacing unresolved free text."""
+    return isinstance(value, str) and _DIGEST_VALUE.fullmatch(value) is not None
+
+
+def digest_text(value: str) -> str:
+    """A deterministic digest token for text that does not resolve to a known check or path."""
+    return DIGEST_PREFIX + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def _repo_path(value: object, limit: int = 400) -> bool:
+    """A path-shaped repository path safe for the record: no control characters, spaces or
+    traversal."""
+    return _text(value, limit) and not path_problem(value)
+
+
+def _path_list(value: str) -> str | None:
+    """A comma-separated list of path-shaped repository paths (each holding `/` or `.`),
+    within the 300-character finding-text limit, or None."""
+    parts = [part.strip() for part in value.split(",")]
+    if not parts or any(
+        not _repo_path(part) or ("/" not in part and "." not in part) for part in parts
+    ):
+        return None
+    joined = ", ".join(parts)
+    if len(joined) <= 300:  # noqa: PLR2004
+        return joined
+    compact = ",".join(parts)
+    return compact if len(compact) <= 300 else None  # noqa: PLR2004
+
+
+def resolve_covered_by(
+    value: str, known: Known | None, seen: dict[str, set[str]] | None = None
+) -> str:
+    """Keep `covered_by` when it names a known check or valid repository test path(s);
+    otherwise replace it with a deterministic digest token."""
+    if is_digest(value):
+        return value
+    if known is not None and not known.error and known.has_check(value, seen):
+        return value
+    paths = _path_list(value)
+    if paths is not None:
+        return paths
+    return digest_text(value)
+
+
+def resolve_command(
+    value: str, known: Known | None, seen: dict[str, set[str]] | None = None
+) -> str:
+    """Keep a command string when it resolves to a known check or command at the default
+    branch's tip; otherwise replace it with a deterministic digest token."""
+    if is_digest(value):
+        return value
+    if known is not None and not known.error:
+        if known.has_check(value, seen) or value in known.commands:
+            return value
+    return digest_text(value)
+
+
+def resolve_proof_check(
+    value: str | None, known: Known | None, seen: dict[str, set[str]] | None = None
+) -> str | None:
+    """Keep a proof's `check` when it is null, a known check/workflow (with optional safe
+    scope), or `command: <known command>`; digest anything unresolved."""
+    if value is None or is_digest(value):
+        return value
+    if value.startswith("command: "):
+        cmd = value.removeprefix("command: ")
+        return f"command: {resolve_command(cmd, known, seen)}"
+    if known is not None and not known.error:
+        if known.has_check(value, seen) or value in known.files:
+            return value
+        if value.endswith(")") and " (" in value:
+            workflow, _, rest = value.partition(" (")
+            scope = rest[:-1]
+            if (
+                workflow in known.files
+                and _PROOF_SCOPE.fullmatch(scope) is not None
+                and len(scope.split()) <= 3  # noqa: PLR2004
+            ):
+                return value
+    return digest_text(value)
+
+
+def resolve_proof_step(
+    value: str, known: Known | None, seen: dict[str, set[str]] | None = None
+) -> str:
+    """Keep a proof step command when it is known at the default branch's tip, else digest."""
+    return resolve_command(value, known, seen)
+
+
+def resolve_verify_step_name(workflow: str, job: str | None, name: str, known: Known | None) -> str:
+    """Keep a verify step's `name` when it names a known local check or workflow step;
+    otherwise replace it with a deterministic digest token."""
+    if is_digest(name):
+        return name
+    if known is not None and not known.error:
+        if job is None:
+            if local_id(name) in known.local_entries or local_id(name) in known.local:
+                return name
+        elif known.has_step_name(workflow, name):
+            return name
+    return digest_text(name)
+
+
 def _added(value: object) -> bool:
     if not isinstance(value, dict) or len(value) != 1:
         return False
@@ -127,7 +242,7 @@ def _added(value: object) -> bool:
     return (
         isinstance(tests, list)
         and 0 < len(tests) <= 100  # noqa: PLR2004
-        and all(_text(test, 400) for test in tests)
+        and all(_repo_path(test) for test in tests)
     )
 
 
@@ -142,7 +257,7 @@ def checked_finding(finding: object) -> dict | None:  # noqa: C901, PLR0911 - on
         return None
     if finding.get("label") not in LABELS or finding.get("class") not in (*CLASSES, *TEST_REQUESTS):
         return None
-    if not _text(finding.get("file"), 400) or not lines_ok(finding.get("lines")):
+    if not _repo_path(finding.get("file")) or not lines_ok(finding.get("lines")):
         return None
     if finding.get("disposition") not in DISPOSITIONS:
         return None
@@ -241,7 +356,7 @@ def checked_item(item: object) -> dict | None:
         tests = item.get("tests")
         if not isinstance(tests, list) or len(tests) > 100:  # noqa: PLR2004
             return None
-        if not all(_text(test, 400) for test in tests):
+        if not all(_repo_path(test) for test in tests):
             return None
         out["tests"] = tests
     return out
@@ -296,6 +411,12 @@ def _step(value: object) -> bool:
     return result is None or result in STEP_RESULTS
 
 
+def _step_seconds(value: object) -> bool:
+    return value is None or (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 10**6  # noqa: PLR2004
+    )
+
+
 def _verify(line: dict, base: dict) -> dict | None:  # noqa: PLR0911 - one check per field
     run = line.get("run")
     if not isinstance(run, str) or not _RUN.fullmatch(run) or base["id"] != f"verify:{run}":
@@ -314,8 +435,18 @@ def _verify(line: dict, base: dict) -> dict | None:  # noqa: PLR0911 - one check
     steps = line.get("steps")
     if not (isinstance(steps, list) and len(steps) <= MAX_STEPS and all(map(_step, steps))):
         return None
+    seconds = line.get("seconds")
+    if seconds is not None and not (
+        isinstance(seconds, list)
+        and len(seconds) == len(steps)
+        and all(map(_step_seconds, seconds))
+    ):
+        return None
     keys = ("run", "started", "tree", "tree_at_end", "head", "clean", "node", "status", "steps")
-    return {**base, **{key: line.get(key) for key in keys}}
+    out = {**base, **{key: line.get(key) for key in keys}}
+    if seconds is not None:
+        out["seconds"] = seconds
+    return out
 
 
 def _issue(line: dict, base: dict) -> dict | None:

@@ -58,6 +58,8 @@ NOT_SEEN = (
     "Findings on pull requests that were closed without merging",
     "Defects no reviewer reported and no fix commit closed an issue for",
     "A proof run on another machine whose record is not in the shared folder: it reads as claimed",
+    "Commands, covering checks and local step names not known at the default branch's tip are "
+    "kept as digests (digest:<hex>)",
 )
 
 

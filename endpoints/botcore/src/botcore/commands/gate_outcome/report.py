@@ -56,6 +56,8 @@ from botcore.commands.gate_outcome.report_areas import (
 from botcore.commands.gate_outcome.report_checks import (
     by_check,
     close_checks,
+    local_runs_in_window,
+    local_totals,
     observed_ids,
     observed_jobs,
 )
@@ -64,7 +66,7 @@ from botcore.commands.skill_usage.store import InvalidMachine, local
 from botcore.config import GateOutcomeConfig, config_table
 
 EVENTS = ("pull_request", "merge_group", "schedule", "push", "workflow_dispatch")
-WHERE = (*EVENTS, "local")  # the plan's values; `local` is not collected yet
+WHERE = (*EVENTS, "local")  # the plan's values; `local` goes with `by: check` from `runs`
 BY = ("workflow", "check", "area", "class", "decision")  # the plan's groupings
 BY_BUILT = BY
 EVIDENCE_BY = ("class", "decision")  # the groupings report_classes.py gives
@@ -77,7 +79,7 @@ GOES_WITH = {
     "class": ("finding_class", "area", "check", "decision", "pull_request"),
     "decision": ("check", "area", "due"),
 }
-SOURCES = ("ci", "main", "reviews", "runs")  # the plan's; this botcore collects `ci`, `main`
+SOURCES = ("ci", "main", "reviews", "runs")
 SORTS = ("minutes", "failed", "runs")
 # The largest limit keeps the widest answer (by check, every event) under the local server's
 # cut of 100,000 characters: 79,201 characters at 75 on a whole day of this repository's runs
@@ -101,8 +103,7 @@ AFTER = ("failed", "cancelled", "unknown")  # what came before a pass on a later
 NOT_SEEN = (
     f"A run rerun more than {SETTLE.days} days after its day ended, until a rebuild "
     "(gate-outcome-collect --rebuild)",
-    "Local runs by check: pnpm verify's runs answer for a finding's state (by class), and "
-    "work before pnpm verify is not collected",
+    "Work before pnpm verify is not collected",
 )
 
 
@@ -144,15 +145,16 @@ def _check_inputs(  # noqa: PLR0911, PLR0913 - one refusal per input
             f"by {' or '.join(others)}",
         )
     if where is not None and where not in WHERE:
+        choices = ", ".join(WHERE) if by == "check" else ", ".join(EVENTS)
         return _validation(
             f"where must be one of {', '.join(WHERE)}",
-            f"Pass where as one of {', '.join(EVENTS)}, or leave it out for every event",
+            f"Pass where as one of {choices}, or leave it out for every event",
         )
-    if where == "local":
+    if where == "local" and by != "check":
         return _validation(
-            "This botcore does not report local runs by workflow or by check yet: pnpm "
-            "verify's runs answer for the checks on a finding's state, by class",
-            f"Pass where as one of {', '.join(EVENTS)}, or leave it out for every event",
+            "where: local is reported by check (from the runs source), not by workflow",
+            f"Pass by: check with where: local, or pass where as one of {', '.join(EVENTS)} "
+            "for by: workflow",
         )
     for name in ("workflow", "check", "area"):
         if filters.get(name) is not None and not isinstance(filters[name], str):
@@ -286,6 +288,10 @@ def _known_workflows(record: Record, known: Known | None = None) -> dict[str, se
             found.setdefault(name.lower(), set()).add(line["workflow"])
     for file in known.files if known else ():
         found.setdefault(file.lower(), set()).add(f".github/workflows/{file}")
+    for line in record.verifies.values():
+        for step in line["steps"]:
+            file = _file(step[0])
+            found.setdefault(file.lower(), set()).add(f".github/workflows/{file}")
     return found
 
 
@@ -384,8 +390,9 @@ async def gate_outcome_report(  # noqa: PLR0913 - the command's inputs
             and the escapes they close), `class` (review findings of merged pull requests and
             escapes, by the class of defect: what got through, most first) or `decision` (the
             decision files at the default branch's tip, newest first, with what came after).
-        where: Only runs of this event: `pull_request`, `merge_group`, `schedule`, `push` or
-            `workflow_dispatch`. Left out, every one of them. Goes with both groupings.
+        where: Only runs of this event: `pull_request`, `merge_group`, `schedule`, `push`,
+            `workflow_dispatch`, or `local` (with `by: check`, from the `runs` source). Left out,
+            every CI event (and `local` rows with `by: check` when `runs` is collected).
         workflow: Only this workflow, by its name (`CI`) or its file (`ci.yml`). Goes with
             both groupings.
         check: Only this check, written as its id (`ci.yml / TypeScript (Node 26.x) / Quality
@@ -618,7 +625,8 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
         return record_unavailable(repo_folder(base, repo), exc)
     known = read_known(root) if by == "check" else None
     if check is not None and known is not None:
-        ids = set(known.ids(observed_jobs(record))) | observed_ids(record, known)
+        seen = observed_jobs(record)
+        ids = set(known.ids(seen, include_local=True)) | observed_ids(record, known, seen)
         if check not in ids:
             close = close_checks(check, ids)
             return error(
@@ -626,9 +634,9 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
                 f"No check '{check}' is known or on record",
                 suggestion=(f"Closest: {'; '.join(close)}. " if close else "")
                 + f"{len(ids)} checks are known; pass one as its id is written, "
-                "<workflow file> / <job> / <step>[ / <command>], or leave check out to list them. "
-                "The legs of a job whose matrix an expression decides are known by the names a "
-                "collection has seen: run gate-outcome-collect first",
+                "<workflow file> / <job> / <step>[ / <command>] or local / <name>, or leave "
+                "check out to list them. The legs of a job whose matrix an expression decides "
+                "are known by the names a collection has seen: run gate-outcome-collect first",
             )
     units = None
     if by == "area":
@@ -697,28 +705,41 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
 
     machines: dict[str, dict] = {}
     newest: datetime | None = None
+    newest_runs: datetime | None = None
     for machine, state in sorted(record.states.items()):
         collected = state.get("collected_at")
         ci: dict = state["ci"] if isinstance(state.get("ci"), dict) else {}
         main: dict = state["main"] if isinstance(state.get("main"), dict) else {}
+        runs_entry: dict = state["runs"] if isinstance(state.get("runs"), dict) else {}
         machines[machine] = {"collected_at": collected, "ci": ci.get("status"),
                              "main": main.get("status")}  # fmt: skip
+        if runs_entry:
+            machines[machine]["runs"] = runs_entry.get("status")
         if ci.get("why"):
             machines[machine]["why"] = ci["why"]
         if main.get("why"):
             machines[machine]["main_why"] = main["why"]
         # How old the source this report rests on is: each source says when it was read
-        source, held = ("main", main) if by == "area" else ("ci", ci)
+        source, held = (
+            ("main", main)
+            if by == "area"
+            else ("runs", runs_entry)
+            if by == "check" and where == "local"
+            else ("ci", ci)
+        )
         when = held.get("at") or (collected if held and source == "ci" else None)
         moment = parse_time(when)
         if source == "ci" and moment is not None and (newest is None or moment > newest):
             newest = moment
+        runs_moment = parse_time(runs_entry.get("at"))
+        if runs_moment is not None and (newest_runs is None or runs_moment > newest_runs):
+            newest_runs = runs_moment
         if moment is None or now - moment > STALE_AFTER:
             warnings.append(
                 f"{machine} last collected {source} {when or 'never'}: run gate-outcome-collect "
                 f"with sources: [{source}] for current numbers"
             )
-    ci_warnings = by != "area"  # a report by area rests on the main source alone
+    ci_warnings = by != "area" and where != "local"  # a report by area or local rests elsewhere
     hint = ""
     if missing:
         named = sorted({begun.date().isoformat() for begun, _ in missing})
@@ -803,8 +824,44 @@ def _report_sync(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one report
         return success(data, reasoning=reasoning)
     if by == "check":
         assert known is not None
+        if where is None and sources["runs"] != "absent":
+            data["coverage"]["events"] = [*EVENTS, "local"]
+            data["coverage"]["collected"]["runs"] = {
+                "newest": newest_runs.isoformat() if newest_runs else None,
+                "age_hours": round((now - newest_runs).total_seconds() / 3600, 1)
+                if newest_runs
+                else None,
+            }
+        if where == "local":
+            runs_status = sources["runs"]
+            data["coverage"]["collected"] = {
+                "runs": {
+                    "newest": newest_runs.isoformat() if newest_runs else None,
+                    "age_hours": round((now - newest_runs).total_seconds() / 3600, 1)
+                    if newest_runs
+                    else None,
+                }
+            }
+            local_finished, _ = local_runs_in_window(record, window, wanted)
+            if runs_status == "absent":
+                data["totals"] = None
+                reach = min((now.date() - first).days + 1, MAX_DAYS)
+                warnings.append(
+                    f"runs is absent: nothing of {first} to {last} was collected, so no figure "
+                    f"is given. Run gate-outcome-collect with sources: [runs] and since_days "
+                    f"{reach}"
+                )
+            else:
+                data["totals"] = local_totals(local_finished)
         by_check(data, record, known, scan, verdicts, where, wanted, check, sort, limit,
-                 status)  # fmt: skip
+                 status, window=window, runs_status=sources["runs"])  # fmt: skip
+        if where == "local":
+            return success(
+                data,
+                reasoning=f"{len(data['rows'])} of {len(data['rows']) + data['more']['rows']} "
+                f"local check rows and {data['more']['not_observed'] + len(data['not_observed'])} "
+                f"checks not observed, {first} to {last}; runs is {sources['runs']}",
+            )
         return success(
             data,
             reasoning=f"{len(data['rows'])} of {len(data['rows']) + data['more']['rows']} check "

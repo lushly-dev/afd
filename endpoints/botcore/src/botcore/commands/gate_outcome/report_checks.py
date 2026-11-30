@@ -1,14 +1,15 @@
-"""`gate-outcome-report` by check: each check's runs in each event, how they ended, what they
-cost, the quiet ones marked, and the checks known that the record has no run of.
+"""`gate-outcome-report` by check: each check's runs in each event (including `local`, from
+the `runs` source), how they ended, what they cost, the quiet ones marked, and the checks known
+that the record has no run of.
 
-A check's rows come only from runs whose jobs and steps are in the record (`coverage.
+A CI check's rows come only from runs whose jobs and steps are in the record (`coverage.
 steps_share` says what share that is). A step GitHub marks skipped, or one that never started,
 is `not-run`, apart, and is not a run of that check. The commands of a hook group step are
 checks of their own and the step is not: a command ends as its step did, except where the
 step's summary was read, which says how each command ended and its seconds. A failed group
 step whose summary could not be read leaves its commands' ends unknown, and they are counted as
-`result_unknown`, never guessed. Local runs are not collected yet, so every row says `local:
-absent`.
+`result_unknown`, never guessed. Local rows (`where: local`) come from the `runs` source's
+`verify` lines (`pnpm verify`).
 """
 
 from __future__ import annotations
@@ -17,9 +18,11 @@ import difflib
 from collections import Counter
 from dataclasses import dataclass, field
 
-from botcore.commands.gate_outcome.checks import Known, check_id, housekeeping, label_of
+from botcore.commands.gate_outcome.checks import Known, check_id, housekeeping, label_of, local_id
 from botcore.commands.gate_outcome.collect import share
-from botcore.commands.gate_outcome.record import RULES
+from botcore.commands.gate_outcome.evidence import resolve_verify_step_name
+from botcore.commands.gate_outcome.evidence_read import leg_of
+from botcore.commands.gate_outcome.record import RULES, parse_time
 
 STEP_ENDS = {
     "success": "passed",
@@ -56,6 +59,7 @@ class CheckRow:
     seconds: float = 0.0
     timed: int = 0  # runs whose seconds are known
     later: Counter = field(default_factory=Counter)
+    local: str | dict | None = "absent"
 
     @property
     def runs(self) -> int:
@@ -74,14 +78,15 @@ class CheckRow:
             data[end] = self.counts[end]
         if self.counts["other"]:
             data["other"] = self.counts["other"]
-        if self.command is not None:
+        if self.command is not None or self.unknown:
             data["result_unknown"] = self.unknown
         data["passed_on_later_attempt"] = sum(self.later.values())
         data["passed_after"] = {kind: self.later[kind] for kind in AFTER}
         data["minutes"] = round(self.seconds / 60, 1)
         data["timed"] = self.timed
         data["quiet"] = self.counts["passed"] > 0 and not self.counts["failed"] and not self.unknown
-        data["local"] = "absent"
+        if self.where != "local" and self.local is not None:
+            data["local"] = self.local
         data["known"] = self.known
         over = self.counts["passed"] + self.counts["failed"]
         if over < MIN_RATE:
@@ -90,6 +95,18 @@ class CheckRow:
             data["rates"] = "given"
             data["failed_per_100_completed"] = round(100 * self.counts["failed"] / over, 1)
         return data
+
+    def local_summary(self) -> dict:
+        summary: dict = {
+            "runs": self.runs,
+            "passed": self.counts["passed"],
+            "failed": self.counts["failed"],
+            "cancelled": self.counts["cancelled"],
+            "not-run": self.counts["not-run"],
+        }
+        if self.command is not None or self.unknown:
+            summary["result_unknown"] = self.unknown
+        return summary
 
 
 def observed_jobs(record) -> dict[str, set[str]]:  # noqa: ANN001 - a Record
@@ -107,9 +124,73 @@ def observed_jobs(record) -> dict[str, set[str]]:  # noqa: ANN001 - a Record
     return seen
 
 
-def observed_ids(record, known: Known) -> set[str]:  # noqa: ANN001 - a Record
-    """The id of every step the record's shapes hold, as a check of a run would be named, and
-    of every check a folded day holds."""
+_LOCAL_COMMAND_END: dict[str, str | None] = {
+    "passed": "passed",
+    "failed": "failed",
+    "not-run": None,
+    "unknown": "unknown",
+}
+
+
+def verify_outcomes(
+    line: dict, known: Known | None, seen: dict[str, set[str]]
+) -> dict[str, tuple[str, float | None, str, str, str, str | None]]:
+    """Every check a single local `verify` run planned: id -> (end, seconds, workflow, job,
+    step, command)."""
+    changed = line["tree_at_end"] is not None and line["tree_at_end"] != line["tree"]
+    step_seconds: list[float | None] = line.get("seconds") or []
+    planned: dict[str, tuple[list[str | None], list[float], str, str, str, str | None]] = {}
+    for index, entry in enumerate(line["steps"]):
+        workflow, job, leg, step, name, result, _cwd, commands = entry
+        took = step_seconds[index] if index < len(step_seconds) else None
+        ran_took = (
+            float(took) if took is not None and result in ("passed", "failed", "stopped") else None
+        )
+        if job is None:
+            kept_name = resolve_verify_step_name(workflow, None, name, known)
+            ident = local_id(kept_name)
+            bucket = planned.setdefault(ident, ([], [], workflow, "local", kept_name, None))
+            bucket[0].append(result)
+            if ran_took is not None:
+                bucket[1].append(ran_took)
+            continue
+        leg_name = leg_of(known, workflow, job, leg, line["node"], seen)
+        base = check_id(workflow, leg_name, step)
+        if commands:
+            for cmd, end in commands:
+                told = _LOCAL_COMMAND_END[end] if result is not None else None
+                ident = check_id(base, cmd)
+                bucket = planned.setdefault(ident, ([], [], workflow, leg_name, step, cmd))
+                bucket[0].append(told)
+            continue
+        bucket = planned.setdefault(base, ([], [], workflow, leg_name, step, None))
+        bucket[0].append(result)
+        if ran_took is not None:
+            bucket[1].append(ran_took)
+    found: dict[str, tuple[str, float | None, str, str, str, str | None]] = {}
+    for ident, (results, times, workflow, job_name, step_label, cmd) in planned.items():
+        if changed or "unknown" in results:
+            end = "unknown"
+        elif "failed" in results:
+            end = "failed"
+        elif "stopped" in results:
+            end = "cancelled"
+        elif None in results:
+            end = "not-run"
+        else:
+            end = "passed"
+        seconds = sum(times) if times and end in RAN else None
+        found[ident] = (end, seconds, workflow, job_name, step_label, cmd)
+    return found
+
+
+def observed_ids(
+    record,
+    known: Known,
+    seen: dict[str, set[str]] | None = None,  # noqa: ANN001 - a Record
+) -> set[str]:
+    """The id of every step the record's shapes hold, as a check of a run would be named, of
+    every check a folded day holds, and of every check a local verify run planned."""
     found: set[str] = set()
     for shape in record.shapes.values():
         file = _file(shape["workflow"])
@@ -126,6 +207,9 @@ def observed_ids(record, known: Known) -> set[str]:  # noqa: ANN001 - a Record
                     found.add(check_id(file, job_name, label))
     # and every check a folded day holds, as it was named when the day was folded
     found.update(line["check"] for line in record.folds.values() if line["kind"] == "folded-check")
+    jobs_seen = seen if seen is not None else observed_jobs(record)
+    for line in record.verifies.values():
+        found.update(verify_outcomes(line, known, jobs_seen))
     return found
 
 
@@ -349,28 +433,141 @@ class Tally:
                 "created": created, "ended": "failed",
             })  # fmt: skip
 
+    def add_verify(
+        self,
+        line: dict,
+        known: Known | None,
+        seen: dict[str, set[str]],
+        wanted: set[str] | None,
+    ) -> None:
+        """One finished local `pnpm verify` run: its checks, each with `where: local`."""
+        for ident, (end, seconds, workflow, job_name, step_label, command) in verify_outcomes(
+            line, known, seen
+        ).items():
+            if (
+                wanted is not None
+                and workflow not in wanted
+                and (f".github/workflows/{workflow}" not in wanted)
+            ):
+                continue
+            if self.check is not None and ident != self.check:
+                continue
+            key = (ident, "local")
+            row = self.rows.get(key)
+            if row is None:
+                verdict = (
+                    workflow in self.verdicts or f".github/workflows/{workflow}" in self.verdicts
+                )
+                row = self.rows[key] = CheckRow(
+                    ident, workflow, job_name, step_label, command, "local",
+                    known=ident in self.known_ids, verdict=verdict, local=None,
+                )  # fmt: skip
+            if end == "unknown":
+                row.unknown += 1
+                continue
+            row.counts[end] += 1
+            if seconds is not None:
+                row.seconds += seconds
+                row.timed += 1
+            if end == "failed" and (self.check == ident or self.every):
+                self.examples.setdefault(ident, []).append({
+                    "run": line["run"], "where": "local", "created": line["started"],
+                    "ended": "failed", "tree": line["tree"],
+                })  # fmt: skip
 
-def by_check(  # noqa: C901, PLR0913 - the rows, what was not observed, coverage
+
+def local_runs_in_window(record, window, wanted: set[str] | None) -> tuple[list[dict], list[str]]:  # noqa: ANN001
+    """Finished local verify runs in `window` (filtered by `wanted` workflows if given), and
+    the run ids of any verify runs in `window` with no end line (still going)."""
+    finished: list[dict] = []
+    going: list[str] = []
+    ordered_runs = sorted(
+        record.verifies.values(), key=lambda entry: (entry["started"], entry["run"])
+    )
+    for line in ordered_runs:
+        started = parse_time(line["started"])
+        if started is None or not window.since <= started < window.until:
+            continue
+        if wanted is not None and not any(
+            step[0] in wanted or f".github/workflows/{step[0]}" in wanted for step in line["steps"]
+        ):
+            continue
+        if line["status"] is None:
+            going.append(line["run"])
+            continue
+        finished.append(line)
+    return finished, going
+
+
+def local_totals(finished: list[dict]) -> dict:
+    """Totals over finished local verify runs in scope."""
+    counts: Counter = Counter()
+    for line in finished:
+        status = line["status"]
+        counts["cancelled" if status == "stopped" else status] += 1
+    data: dict = {
+        "runs": len(finished),
+        "passed": counts["passed"],
+        "failed": counts["failed"],
+        "cancelled": counts["cancelled"],
+    }
+    over = counts["passed"] + counts["failed"]
+    if over < MIN_RATE:
+        data["rates"] = "too-few"
+    else:
+        data["rates"] = "given"
+        data["failed_per_100_completed"] = round(100 * counts["failed"] / over, 1)
+    return data
+
+
+def by_check(  # noqa: C901, PLR0912, PLR0913 - the rows, what was not observed, coverage
     data: dict, record, known: Known, scan, verdicts: set[str],  # noqa: ANN001
     where: str | None, wanted: set[str] | None, check: str | None, sort: str, limit: int,
-    status: str,
+    status: str, window=None, runs_status: str = "absent",  # noqa: ANN001
 ) -> None:  # fmt: skip
     """Replace a report's rows with check rows, and add `not_observed` and what they rest on.
     `scan` is the report's pass over the window: its runs, and its folded days' lines."""
-    known_ids = known.ids(observed_jobs(record)) if not known.error else {}
+    seen = observed_jobs(record)
+    include_local = where in (None, "local")
+    known_ids = known.ids(seen, include_local=include_local) if not known.error else {}
     tally = Tally(_Attempts(record, known), known_ids, verdicts, check)
-    for latest, held in scan.finished:
-        tally.add(latest, held)
-    days = scan.folded_days
-    for line in scan.folded:
-        tally.add_folded_workflow(line)
-    for line in sorted(record.folds.values(), key=lambda line: line["id"]):
-        if (
-            line["kind"] == "folded-check" and line["day"] in days
-            and (where is None or line["event"] == where)
-            and (wanted is None or line["workflow"] in wanted)
-        ):  # fmt: skip
-            tally.add_folded_check(line)
+    if where != "local":
+        for latest, held in scan.finished:
+            tally.add(latest, held)
+        days = scan.folded_days
+        for line in scan.folded:
+            tally.add_folded_workflow(line)
+        for line in sorted(record.folds.values(), key=lambda line: line["id"]):
+            if (
+                line["kind"] == "folded-check" and line["day"] in days
+                and (where is None or line["event"] == where)
+                and (wanted is None or line["workflow"] in wanted)
+            ):  # fmt: skip
+                tally.add_folded_check(line)
+
+    local_finished: list[dict] = []
+    local_going: list[str] = []
+    if window is not None:
+        local_finished, local_going = local_runs_in_window(record, window, wanted)
+    if where in (None, "local"):
+        for line in local_finished:
+            tally.add_verify(line, known, seen, wanted)
+    if where != "local" and runs_status != "absent":
+        if where is None:
+            local_by_id = {
+                row.check: row.local_summary()
+                for row in tally.rows.values()
+                if row.where == "local"
+            }
+        else:
+            local_tally = Tally(_Attempts(record, known), known_ids, verdicts, check)
+            for line in local_finished:
+                local_tally.add_verify(line, known, seen, wanted)
+            local_by_id = {row.check: row.local_summary() for row in local_tally.rows.values()}
+        for row in tally.rows.values():
+            if row.where != "local":
+                row.local = local_by_id.get(row.check, "not-observed")
+
     rows, ran, read = tally.rows, tally.ran, tally.read
 
     key_of = {
@@ -386,14 +583,17 @@ def by_check(  # noqa: C901, PLR0913 - the rows, what was not observed, coverage
     for identifier, (file, job, step, _command) in sorted(known_ids.items()):
         if identifier in seen_ids or (check is not None and identifier != check):
             continue
-        if wanted is not None and f".github/workflows/{file}" not in wanted:
+        if wanted is not None and f".github/workflows/{file}" not in wanted and file not in wanted:
             continue
-        why = _why(status, file, job, where, ran, read, (tally.jobs_seen, tally.jobs_skipped))
-        if "${{" in step and status != "absent":
-            why = (
-                "its name holds an expression the workflow file cannot evaluate, so a run "
-                "names it otherwise and its rows go by that name"
-            )
+        if where == "local" or job == "local":
+            why = _why_local(runs_status, len(local_finished))
+        else:
+            why = _why(status, file, job, where, ran, read, (tally.jobs_seen, tally.jobs_skipped))
+            if "${{" in step and status != "absent":
+                why = (
+                    "its name holds an expression the workflow file cannot evaluate, so a run "
+                    "names it otherwise and its rows go by that name"
+                )
         not_observed.append({"check": identifier, "workflow": file, "why": why})
 
     data["rows"] = [row.to_json() for row in ordered[:limit]]
@@ -402,7 +602,7 @@ def by_check(  # noqa: C901, PLR0913 - the rows, what was not observed, coverage
                     "not_observed": max(0, len(not_observed) - limit)}  # fmt: skip
     if check is not None:
         examples = tally.examples.get(check, [])
-        examples.sort(key=lambda example: (example["created"], example["run"]), reverse=True)
+        examples.sort(key=lambda example: (example["created"], str(example["run"])), reverse=True)
         data["examples"] = examples[:limit]
         data["more"]["examples"] = max(0, len(examples) - limit)
     coverage = data["coverage"]
@@ -420,6 +620,14 @@ def by_check(  # noqa: C901, PLR0913 - the rows, what was not observed, coverage
         "checks": len(known_ids),
         "problems": known.problems,
     }
+    if where in (None, "local") and window is not None:
+        coverage["verify_runs"] = len(local_finished) + len(local_going)
+    if where in (None, "local") and local_going:
+        listed = ", ".join(local_going[:5])
+        data["warnings"].append(
+            f"{len(local_going)} local verify runs have no end line and are in no count "
+            f"(runs {listed}{' and more' if len(local_going) > 5 else ''})"  # noqa: PLR2004
+        )
     if known.error:
         coverage["known"]["error"] = known.error
         data["warnings"].append(
@@ -427,6 +635,17 @@ def by_check(  # noqa: C901, PLR0913 - the rows, what was not observed, coverage
         )
     for problem in known.problems:
         data["warnings"].append(f"{problem}: its checks are not known")
+
+
+def _why_local(runs_status: str, local_runs: int) -> str:
+    if runs_status == "absent":
+        return (
+            "runs is absent: nothing of the window was collected "
+            "(run gate-outcome-collect with sources: [runs])"
+        )
+    if not local_runs:
+        return "no local pnpm verify run in the window"
+    return f"it ran in none of the {_runs(local_runs)} local pnpm verify runs in the window"
 
 
 def _why(  # noqa: PLR0913 - what was seen of a check's workflow

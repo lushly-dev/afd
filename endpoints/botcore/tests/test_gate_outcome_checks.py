@@ -773,3 +773,251 @@ def test_a_step_whose_name_the_file_cannot_evaluate_says_so(bench: Bench) -> Non
     data = ok(report_cmd(days=7, by="check", workflow="named.yml"))
     (entry,) = data["not_observed"]
     assert "cannot evaluate" in entry["why"]
+
+
+# ── Local checks in the by-check report (#3324) ─────────────────────────────
+
+
+def test_known_ids_includes_local_checks_and_by_check_lists_them_under_where_local(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from botcore.commands.gate_outcome import runs
+
+    suites_file = (
+        "export const SUITES = "
+        + json.dumps(
+            [
+                {
+                    "workflow": "beds.yml",
+                    "steps": [
+                        {
+                            "run": "pnpm test:beds",
+                            "origin": {"job": "test", "leg": "test", "step": "pnpm test:beds"},
+                        },
+                        {"run": "pnpm local:lint", "origin": None},
+                        {"run": "pnpm local:unused", "origin": None},
+                    ],
+                }
+            ]
+        )
+        + ";\n"
+    )
+    bench.tip({**FILES, "scripts/affected/suites.generated.mjs": suites_file})
+    known = checks.read_known(bench.checkout)
+    assert "local / beds.yml: pnpm local:lint" in known.ids({})
+    assert "local / beds.yml: pnpm local:lint" not in known.ids({}, include_local=False)
+
+    # Collect CI only first: local-only checks must NOT appear as not observed by CI
+    bench.github.make_jobs = _beds_jobs
+    bench.github.add(workflow="beds", conclusion="success")
+    ok(collect_cmd(since_days=7, sources=["ci"]))
+    ci_report = ok(report_cmd(days=7, by="check", where="pull_request"))
+    assert not any(e["check"].startswith("local / ") for e in ci_report["not_observed"])
+    assert by_check(ci_report)["beds.yml / test / pnpm test:beds"]["local"] == "absent"
+
+    # where="local" before runs are collected: no rows, totals None, explained by runs absent
+    local_empty = ok(report_cmd(days=7, by="check", where="local"))
+    assert local_empty["rows"] == [] and local_empty["totals"] is None
+    assert "local / beds.yml: pnpm local:lint" in unseen(local_empty)
+    assert "runs is absent" in unseen(local_empty)["local / beds.yml: pnpm local:lint"]
+    assert any(w.startswith("runs is absent") for w in local_empty["warnings"])
+    assert not any(w.startswith("ci is absent") for w in local_empty["warnings"])
+
+    # where="local" with by="workflow" is still refused
+    err = refused(report_cmd(days=7, by="workflow", where="local"), "VALIDATION_ERROR")
+    assert "by: check" in err.suggestion and "pull_request" in err.suggestion
+
+    # Write local verify runs (one passed, one failed with duration, one still going)
+    monkeypatch.setenv(runs.RUNS_ENV, str(tmp_path / "verify"))
+    vfolder = tmp_path / "verify" / "afd" / "verify-runs" / "bench-org" / "beds"
+    vfolder.mkdir(parents=True)
+    run1 = "00000001-0000-4000-8000-000000000001"
+    run2 = "00000002-0000-4000-8000-000000000002"
+    run3 = "00000003-0000-4000-8000-000000000003"
+    tree = "a" * 40
+    steps = [
+        {
+            "name": "beds.yml: pnpm test:beds",
+            "workflow": "beds.yml",
+            "run": "pnpm test:beds",
+            "origin": {"job": "test", "leg": "test", "step": "pnpm test:beds"},
+        },
+        {"name": "beds.yml: pnpm local:lint", "workflow": "beds.yml", "run": "pnpm local:lint",
+         "origin": None},
+    ]  # fmt: skip
+    vlines = [
+        {"v": 1, "kind": "plan", "run": run1, "at": iso(day(2)), "started": iso(day(2)),
+         "tree": tree, "head": None, "clean": True, "runtime": {"node": "v26.0.0"}, "steps": steps},
+        {"v": 1, "kind": "step", "run": run1, "index": 0, "result": "passed", "seconds": 60.0},
+        {"v": 1, "kind": "step", "run": run1, "index": 1, "result": "passed", "seconds": 30.0},
+        {"v": 1, "kind": "end", "run": run1, "status": "passed", "tree_at_end": tree},
+        {"v": 1, "kind": "plan", "run": run2, "at": iso(day(1)), "started": iso(day(1)),
+         "tree": tree, "head": None, "clean": True, "runtime": {"node": "v26.0.0"}, "steps": steps},
+        {"v": 1, "kind": "step", "run": run2, "index": 0, "result": "passed", "seconds": 60.0},
+        {"v": 1, "kind": "step", "run": run2, "index": 1, "result": "failed", "seconds": 90.0},
+        {"v": 1, "kind": "end", "run": run2, "status": "failed", "tree_at_end": tree},
+        {"v": 1, "kind": "plan", "run": run3, "at": iso(day(0)), "started": iso(day(0)),
+         "tree": tree, "head": None, "clean": True, "runtime": {"node": "v26.0.0"}, "steps": steps},
+    ]  # fmt: skip
+    (vfolder / runs.RUNS_FILE).write_text(
+        "".join(json.dumps(line) + "\n" for line in vlines), encoding="utf-8"
+    )
+    ok(collect_cmd(since_days=7, sources=["runs"]))
+
+    # Report by check with where="local"
+    local_report = ok(report_cmd(days=7, by="check", where="local", workflow="beds.yml"))
+    assert local_report["totals"] == {
+        "runs": 2,
+        "passed": 1,
+        "failed": 1,
+        "cancelled": 0,
+        "rates": "too-few",
+    }
+    assert local_report["coverage"]["verify_runs"] == 3  # noqa: PLR2004
+    assert any("have no end line" in w for w in local_report["warnings"])
+    rows = by_check(local_report)
+    lint = rows["local / beds.yml: pnpm local:lint"]
+    assert (lint["where"], lint["runs"], lint["passed"], lint["failed"]) == ("local", 2, 1, 1)
+    assert (lint["minutes"], lint["timed"], lint["known"]) == (2.0, 2, True)
+    assert "local" not in lint
+    beds_local = rows["beds.yml / test / pnpm test:beds"]
+    assert (
+        beds_local["where"],
+        beds_local["runs"],
+        beds_local["passed"],
+        beds_local["minutes"],
+    ) == ("local", 2, 2, 2.0)
+    assert "local / beds.yml: pnpm local:unused" in unseen(local_report)
+    assert "local pnpm verify runs" in unseen(local_report)["local / beds.yml: pnpm local:unused"]
+
+    # Filtering to one local check gives its failed verify run as an example
+    one_local = ok(
+        report_cmd(days=7, by="check", where="local", check="local / beds.yml: pnpm local:lint")
+    )
+    assert [e["run"] for e in one_local["examples"]] == [run2]
+    assert one_local["examples"][0]["where"] == "local"
+
+    # CI rows now carry the local summary beside CI counts, and unfiltered by="check" shows both
+    ci_with_local = ok(report_cmd(days=7, by="check", where="pull_request"))
+    assert by_check(ci_with_local)["beds.yml / test / pnpm test:beds"]["local"] == {
+        "runs": 2,
+        "passed": 2,
+        "failed": 0,
+        "cancelled": 0,
+        "not-run": 0,
+    }
+    assert by_check(ci_with_local)["beds.yml / test / pnpm lint:beds"]["local"] == "not-observed"
+    combined = ok(report_cmd(days=7, by="check", workflow="beds.yml"))
+    pairs = {(r["check"], r["where"]) for r in combined["rows"]}
+    assert ("beds.yml / test / pnpm test:beds", "pull_request") in pairs
+    assert ("beds.yml / test / pnpm test:beds", "local") in pairs
+    assert ("local / beds.yml: pnpm local:lint", "local") in pairs
+
+
+def test_local_report_coverage_unknown_and_where_suggestion(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from botcore.commands.gate_outcome import runs
+
+    bench.tip(FILES)
+    bench.github.make_jobs = _beds_jobs
+    bench.github.add(workflow="beds", conclusion="success")
+    ok(collect_cmd(since_days=7, sources=["ci"]))
+
+    monkeypatch.setenv(runs.RUNS_ENV, str(tmp_path / "verify"))
+    vfolder = tmp_path / "verify" / "afd" / "verify-runs" / "bench-org" / "beds"
+    vfolder.mkdir(parents=True)
+    run_changed = "00000004-0000-4000-8000-000000000004"
+    tree = "a" * 40
+    steps = [
+        {
+            "name": "beds.yml: pnpm test:beds",
+            "workflow": "beds.yml",
+            "run": "pnpm test:beds",
+            "origin": {"job": "test", "leg": "test", "step": "pnpm test:beds"},
+        }
+    ]
+    vlines = [
+        {
+            "v": 1,
+            "kind": "plan",
+            "run": run_changed,
+            "at": iso(day(1)),
+            "started": iso(day(1)),
+            "tree": tree,
+            "head": None,
+            "clean": True,
+            "runtime": {"node": "v26.0.0"},
+            "steps": steps,
+        },
+        {
+            "v": 1,
+            "kind": "step",
+            "run": run_changed,
+            "index": 0,
+            "result": "passed",
+            "seconds": 10.0,
+        },
+        {"v": 1, "kind": "end", "run": run_changed, "status": "passed", "tree_at_end": "b" * 40},
+    ]
+    (vfolder / runs.RUNS_FILE).write_text("".join(json.dumps(x) + "\n" for x in vlines))
+    ok(collect_cmd(since_days=7, sources=["runs"]))
+
+    # Unfiltered by="check" includes local in coverage.events and runs freshness in collected
+    combined = ok(report_cmd(days=7, by="check", workflow="beds.yml"))
+    assert "local" in combined["coverage"]["events"]
+    assert combined["coverage"]["collected"]["runs"]["newest"] is not None
+
+    # where="local" reports runs freshness under coverage.collected (not ci)
+    local_report = ok(report_cmd(days=7, by="check", where="local", workflow="beds.yml"))
+    assert local_report["coverage"]["collected"]["runs"]["newest"] is not None
+    assert "ci" not in local_report["coverage"]["collected"]
+
+    # Unknown where with by="check" mentions local in its suggestion
+    bad_where = refused(report_cmd(days=7, by="check", where="bogus"), "VALIDATION_ERROR")
+    assert "local" in bad_where.suggestion
+
+    # Local verify run whose tree changed mid-run adds result_unknown to CI rows' local summary
+    ci_unknown = ok(report_cmd(days=7, by="check", where="pull_request"))
+    assert by_check(ci_unknown)["beds.yml / test / pnpm test:beds"]["local"]["result_unknown"] == 1
+
+
+def test_unfiltered_by_check_warns_about_unfinished_local_verify_runs(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from botcore.commands.gate_outcome import runs
+
+    bench.tip(FILES)
+    bench.github.make_jobs = _beds_jobs
+    bench.github.add(workflow="beds", conclusion="success")
+    ok(collect_cmd(since_days=7, sources=["ci"]))
+
+    monkeypatch.setenv(runs.RUNS_ENV, str(tmp_path / "verify"))
+    vfolder = tmp_path / "verify" / "afd" / "verify-runs" / "bench-org" / "beds"
+    vfolder.mkdir(parents=True)
+    run_going = "00000005-0000-4000-8000-000000000005"
+    plan = {
+        "v": 1,
+        "kind": "plan",
+        "run": run_going,
+        "at": iso(day(0)),
+        "started": iso(day(0)),
+        "tree": "a" * 40,
+        "head": None,
+        "clean": True,
+        "runtime": {"node": "v26.0.0"},
+        "steps": [
+            {
+                "name": "beds.yml: pnpm test:beds",
+                "workflow": "beds.yml",
+                "run": "pnpm test:beds",
+                "origin": {"job": "test", "leg": "test", "step": "pnpm test:beds"},
+            }
+        ],
+    }
+    (vfolder / runs.RUNS_FILE).write_text(json.dumps(plan) + "\n")
+    ok(collect_cmd(since_days=7, sources=["runs"]))
+
+    unfiltered = ok(report_cmd(days=7, by="check", workflow="beds.yml"))
+    assert unfiltered["coverage"]["verify_runs"] == 1
+    assert any("local verify runs have no end line" in w for w in unfiltered["warnings"])

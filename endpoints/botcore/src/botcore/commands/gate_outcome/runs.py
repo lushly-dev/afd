@@ -25,10 +25,18 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from botcore.commands.disk.steps import doing
-from botcore.commands.gate_outcome.evidence import VERIFY_RULES, checked_evidence
+from botcore.commands.gate_outcome.evidence import (
+    VERIFY_RULES,
+    checked_evidence,
+    resolve_verify_step_name,
+)
 from botcore.commands.gate_outcome.record import Record, parse_time, repo_parts
+
+if TYPE_CHECKING:
+    from botcore.commands.gate_outcome.checks import Known
 
 RUNS_ENV = "AFD_VERIFY_RUNS_STATE"
 RUNS_FILE = "runs.jsonl"
@@ -67,13 +75,14 @@ def _origin(step: dict) -> tuple[str | None, str | None, str | None]:
     return (origin["job"], leg, named) if named else (None, None, None)
 
 
-def verify_line(run: str, lines: list[dict], at: str) -> dict | None:
+def verify_line(run: str, lines: list[dict], at: str, known: Known | None = None) -> dict | None:
     """One run's line from its plan, step and end lines, or None when it has no usable plan."""
     plan = next((line for line in lines if line.get("kind") == "plan"), None)
     if plan is None or not isinstance(plan.get("steps"), list):
         return None
     ended: dict[int, str] = {}
     groups: dict[int, list] = {}
+    durations: dict[int, float] = {}
     # A failed step's retry (`--retry-failed`) is its result: one that passed passed, a flake
     ordered = [*(x for x in lines if x.get("kind") == "step"),
                *(x for x in lines if x.get("kind") == "retry")]  # fmt: skip
@@ -82,6 +91,9 @@ def verify_line(run: str, lines: list[dict], at: str) -> dict | None:
         result = line.get("result")
         if type(index) is int and isinstance(result, str):
             ended[index] = result
+            took = line.get("seconds")
+            if isinstance(took, (int, float)) and not isinstance(took, bool) and 0 <= took < 10**6:  # noqa: PLR2004
+                durations[index] = round(durations.get(index, 0.0) + float(took), 2)
             group = line.get("group")
             commands = group.get("commands") if isinstance(group, dict) else None
             if isinstance(commands, list):
@@ -91,33 +103,51 @@ def verify_line(run: str, lines: list[dict], at: str) -> dict | None:
                 ]  # fmt: skip
     end: dict = next((line for line in lines if line.get("kind") == "end"), {})
     steps = []
+    step_seconds: list[float | None] = []
     for index, step in enumerate(plan["steps"]):
         if not isinstance(step, dict):
             return None
         job, leg, named = _origin(step)
-        name, cwd = step.get("name"), step.get("cwd")
-        steps.append([step.get("workflow"), job, leg, named,
-                      name[:300] if isinstance(name, str) else name, ended.get(index),
+        workflow, name, cwd = step.get("workflow"), step.get("name"), step.get("cwd")
+        kept_name = (
+            resolve_verify_step_name(workflow, job, name[:300], known)
+            if isinstance(workflow, str) and isinstance(name, str)
+            else name
+        )
+        steps.append([workflow, job, leg, named, kept_name, ended.get(index),
                       cwd if isinstance(cwd, str) and cwd not in ("", ".") else None,
                       groups.get(index)])  # fmt: skip
+        step_seconds.append(durations.get(index))
     runtime: dict = plan["runtime"] if isinstance(plan.get("runtime"), dict) else {}
-    return checked_evidence({
+    payload: dict = {
         "id": f"verify:{run}", "kind": "verify", "v": VERIFY_RULES, "at": at, "run": run,
         "started": plan.get("started"), "tree": plan.get("tree"),
         "tree_at_end": end.get("tree_at_end"), "head": plan.get("head"),
         "clean": plan.get("clean") is True, "node": runtime.get("node"),
         "status": end.get("status"), "steps": steps,
-    })  # fmt: skip
+    }  # fmt: skip
+    if any(value is not None for value in step_seconds):
+        payload["seconds"] = step_seconds
+    return checked_evidence(payload)
 
 
 def _same(line: dict, held: dict | None) -> bool:
     if held is None:
         return False
     keys = ("started", "tree", "tree_at_end", "head", "clean", "node", "status", "steps")
-    return all(line[key] == held[key] for key in keys)
+    return all(line[key] == held[key] for key in keys) and line.get("seconds") == held.get(
+        "seconds"
+    )
 
 
-def read_runs(repo: str, record: Record, start: datetime, now: datetime, at: str) -> RunsRead:
+def read_runs(
+    repo: str,
+    record: Record,
+    start: datetime,
+    now: datetime,
+    at: str,
+    known: Known | None = None,
+) -> RunsRead:
     """The verify runs this machine recorded that started in the window, each as a line where
     the record does not hold it as it is now."""
     folder = runs_dir(repo)
@@ -148,7 +178,7 @@ def read_runs(repo: str, record: Record, start: datetime, now: datetime, at: str
             continue
         by_run.setdefault(line["run"], []).append(line)
     for run, lines in by_run.items():
-        made = verify_line(run, lines, at)
+        made = verify_line(run, lines, at, known)
         if made is None:
             out.unreadable += 1
             continue

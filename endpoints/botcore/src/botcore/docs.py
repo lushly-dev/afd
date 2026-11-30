@@ -458,9 +458,14 @@ first, as the limit permits. Each log read is one counted request.
   state folder's `proofs`), each run once into a `proof` line, so a proof one machine ran reaches
   every machine through the shared folder; then, through GraphQL, the state of every issue a
   deferred finding names (in a block or a decision file), a newer `issue` line when it changed.
-  A limit reached while listing still reads the pull requests listed, and gives `reached`
-  (`pages`, `pull_requests`). Its entry: `found` (pull requests merged in the window), `added`
-  (review lines written),
+  A limit reached while listing still reads the pull requests listed, saves a local-only
+  continuation cursor (cleared on completion, `rebuild: true`, or a wider `since_days`), and
+  gives `reached` (`phase` `tail` or `head`, `page` next unread page, `pages` read in this
+  collection, `pull_requests` merged in the window read in this collection). A resumed listing
+  finishes the `tail` and then sweeps `head` from page 1 down to the previous sweep's start
+  (repeating until a head sweep from page 1 finishes uninterrupted) before recording the span
+  complete. Its entry: `found` (pull requests merged in the window), `added` (review lines
+  written),
   `proofs` (`status`, `found`, `added`, `unreadable`), `issues` (`found`, `added`), `edited`
   (pull requests whose block changed after it was first read) and `why`. Without `gh` it is
   `absent` (with only `reviews` asked for, `SERVICE_UNAVAILABLE`); a limit reached is `partly`.
@@ -515,16 +520,21 @@ first, as the limit permits. Each log read is one counted request.
   text. Lines carry the rules' version; a steps line made by older rules is read again.
   `review` lines (`review:<pull request>`): `pr`, `merged`, `first_read`, `status`, `why`,
   `block` (a digest of its lines), `edited`, `passes` (`[pass, tree, reviewer, effort]`) and
-  `findings`, each with the block's keys but a declined improvement's `reason`, which is prose.
+  `findings`, each with the block's keys but a declined improvement's `reason`, which is prose;
+  `added.command` and `covered_by` are kept when they resolve to a known check, command or
+  repository test path and replaced with `digest:<16hex>` otherwise.
   `proof` lines (`proof:<run>`): `run`, `started`, `tree`, `commit`, `source`, `check`, `steps`
   (the commands it ran) and `items` (`finding`, `kind`, `tests` or `command`, `covered`,
-  `result`), never its `why` or cases. `verify` lines (`verify:<run>`): `run`, `started`, `tree`,
-  `tree_at_end`, `head`, `clean`, `node`, `status` (null until its end is read) and `steps`
-  (`[workflow, job, leg, step, name, result]`: the origin's job, leg and step, null for a step of
-  its own, and `passed`, `failed`, `stopped` or null where it did not run). `issue` lines
+  `result`), never its `why` or cases, with unresolved `check`, `steps` and `command` values
+  kept as digests. `verify` lines (`verify:<run>`): `run`, `started`, `tree`,
+  `tree_at_end`, `head`, `clean`, `node`, `status` (null until its end is read), `steps`
+  (`[workflow, job, leg, step, name, result, cwd, commands]`: the origin's job, leg and step,
+  null for a step of its own, and `passed`, `failed`, `stopped` or null where it did not run,
+  with unresolved step names kept as digests) and optional `seconds`. `issue` lines
   (`issue:<number>`): `number`, `state`, `labels`. None of these is folded.
   `state.json` beside it holds the spans listed, the commits that landed each day (`main.days`),
-  the spans `reviews` and `runs` read whole (`spans`) and how the last collection ended.
+  the spans `reviews` and `runs` read whole (`spans`), a local-only `reviews_continuation`
+  cursor when a pull request listing stopped at a limit, and how the last collection ended.
 - The fold. At the end of each collection, under its lock, every whole UTC day more than 180
   days before today that is wholly collected (every moment of it listed, every earlier attempt
   on record, every attempt that ran with its steps or on record as one GitHub no longer gives)
@@ -574,8 +584,9 @@ Read-only. For the window of `days` whole UTC days whose last is `ending_days_ag
 today (today 25 Nov, `days: 7, ending_days_ago: 2` is 17 to 23 Nov), one row for each workflow,
 or each check, and event, a run counted once as its latest attempt, by its creation time.
 - `by`: `workflow`, `check`, `area`, `class` or `decision`. `where`: one of `pull_request`,
-  `merge_group`, `schedule`, `push`, `workflow_dispatch` (`local` is refused: local runs answer
-  for a finding's state, by class, and are not counted by check yet); left out, all five.
+  `merge_group`, `schedule`, `push`, `workflow_dispatch`, or `local` (with `by: check`, from
+  the `runs` source; refused with `by: workflow`); left out, every CI event (and `local` rows
+  with `by: check` when `runs` is collected).
   `workflow`: a workflow by its name or its file. `check`: a check by its id.
   `sort`: `minutes` (wall time by workflow, step time by check; the default),
   `failed` or `runs`, largest first. `limit`: 1 to 75, for each list; `more` says how many each
@@ -617,14 +628,17 @@ or each check, and event, a run counted once as its latest attempt, by its creat
   `result_unknown` (a command whose failed group step's summary could not be read: never
   guessed), `passed_on_later_attempt` and `passed_after`, `minutes` (step time; a command's
   only from a summary that was read), `timed` (runs whose time is known), `quiet` (it passed
-  and never failed), `local: absent` (local runs are not counted by check), `known` (at the tip)
-  and `rates` as above. A check's rows come only from runs whose steps are on record
-  (`coverage.steps_share`). `not_observed`: each known check with no row, with `why` (ci
-  absent, no run of its workflow, its job skipped or not run, its steps not read yet, a name
-  the file cannot evaluate), never a
-  row of zeros. With `check`, `examples` are the attempts it failed in, newest first, an
-  earlier attempt of a run included (`latest` says whether it was the run's last). A check
-  that is not known or on record is `INVALID_INPUT` with the closest ids and how many are known.
+  and never failed), `local` (on CI rows: `absent` when `runs` is absent, `not-observed`, or a
+  local count summary; local-only rows carry `where: local`), `known` (at the tip) and `rates`
+  as above. Local-only steps from generated suites (`local / <name>`) are in the inventory for
+  `where: local` and unfiltered `by: check`, never listed as not observed by CI events. A
+  check's rows come only from runs whose steps are on record (`coverage.steps_share`), and
+  local rows from finished `verify` runs. `not_observed`: each known check with no row, with
+  `why` (ci or runs absent, no run of its workflow, its job skipped or not run, its steps not
+  read yet, a name the file cannot evaluate), never a row of zeros. With `check`, `examples`
+  are the attempts it failed in, newest first, an earlier attempt of a run included (`latest`
+  says whether it was the run's last). A check that is not known or on record is
+  `INVALID_INPUT` with the closest ids and how many are known.
 - By area (from the `main` source; a commit is in the window by when it landed). One row for
   each unit (or `repository`) with fix commits, most first, then by name; a commit that touches
   more than one unit counts in each of them: `area` (a unit's folder or `repository`),
