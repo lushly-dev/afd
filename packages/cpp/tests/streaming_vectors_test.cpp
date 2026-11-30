@@ -1,19 +1,12 @@
-#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <afd/afd.hpp>
 #include <doctest.h>
 
 namespace streaming_vectors_test {
-
-afd::Json load_vectors(const char* filename) {
-    const std::string path = std::string(AFD_VECTORS_DIR) + "/" + filename;
-    std::ifstream in(path);
-    REQUIRE_MESSAGE(in.good(), "could not open " << path);
-    return afd::Json::parse(in);
-}
 
 afd::StreamChunk to_chunk(const afd::Json& raw) {
     const std::string type = raw.at("type").get<std::string>();
@@ -49,7 +42,7 @@ afd::StreamChunk to_chunk(const afd::Json& raw) {
 } // namespace streaming_vectors_test
 
 TEST_CASE("spec/vectors/streaming.json: executor") {
-    const afd::Json vectors = streaming_vectors_test::load_vectors("streaming.json");
+    const afd::Json vectors = afd_test::load_vectors("streaming.json");
     for (const auto& tc : vectors.at("executor")) {
         const std::string id = tc.at("id").get<std::string>();
         INFO("case: " << id);
@@ -144,7 +137,7 @@ TEST_CASE("spec/vectors/streaming.json: executor") {
 }
 
 TEST_CASE("spec/vectors/streaming.json: consumer") {
-    const afd::Json vectors = streaming_vectors_test::load_vectors("streaming.json");
+    const afd::Json vectors = afd_test::load_vectors("streaming.json");
     for (const auto& tc : vectors.at("consumer")) {
         const std::string id = tc.at("id").get<std::string>();
         INFO("case: " << id);

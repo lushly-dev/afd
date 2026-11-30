@@ -4,29 +4,14 @@
 // applicable, and the cases are skipped here.
 #include "afd/afd.hpp"
 
-#include <fstream>
-#include <iterator>
 #include <string>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
-namespace human_relay_vectors {
-
-afd::Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
-
-} // namespace human_relay_vectors
-
 TEST_CASE("human-relay.json: C++ has no relay") {
-    const auto vectors = human_relay_vectors::load("human-relay.json");
-    REQUIRE(vectors.at("gaps").contains("cpp"));
-    CHECK(vectors.at("gaps").at("cpp").get<std::string>() ==
-          "not applicable: afd::mcp_stdio has no HumanRelay");
+    const auto vectors = afd_test::load_vectors("human-relay.json");
+    CHECK(afd_test::documented_gap(vectors) == "not applicable: afd::mcp_stdio has no HumanRelay");
     const auto pending = vectors.at("pending").size();
     const auto invalid = vectors.at("invalid").size();
     CHECK(pending > 0);

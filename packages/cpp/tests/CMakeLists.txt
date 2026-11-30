@@ -47,6 +47,7 @@ add_executable(
     stream_test.cpp
     streaming_vectors_test.cpp
     tool_meta_test.cpp
+    vector_harness_test.cpp
     vectors_test.cpp
     wire_fixtures_test.cpp)
 if(AFD_JOURNAL_FILE)

@@ -20,9 +20,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
-#include <initializer_list>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -39,6 +36,7 @@
 #include "detail/approval_admission.hpp"
 #include "detail/idempotency.hpp"
 #include "detail/sha256.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 #if defined(__cpp_exceptions) || defined(_CPPUNWIND)
@@ -52,16 +50,8 @@ using afd::Json;
 
 namespace idempotency_vectors {
 
-afd::Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
-
 const Json& vectors() {
-    static const Json loaded = idempotency_vectors::load("idempotency.json");
+    static const Json loaded = afd_test::load_vectors("idempotency.json");
     return loaded;
 }
 
@@ -77,16 +67,7 @@ afd::Json to_json(const afd::CommandResult& result) {
 }
 
 /// The member of `value` at `path`, or `null` when there is none.
-Json member(const Json& value, std::initializer_list<const char*> path) {
-    const Json* at = &value;
-    for (const char* name : path) {
-        if (!at->is_object() || !at->contains(name)) {
-            return nullptr;
-        }
-        at = &at->at(name);
-    }
-    return *at;
-}
+using afd_test::member;
 
 std::optional<afd::IdempotencySupport> support(const Json& command) {
     if (!command.contains("idempotency")) {
@@ -105,32 +86,13 @@ afd::Actor actor_of(const Json& actor) {
 }
 
 #if AFD_HAS_MCP_STDIO
-Json modern_meta() {
-    return Json{{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
-                {"io.modelcontextprotocol/clientCapabilities", Json::object()}};
-}
-
 /// The CommandResult of one modern `tools/call` on `server`, with `meta` merged into `_meta`.
 Json tool_call(afd::mcp::StdioServer& server, const std::string& name, const Json& arguments,
                const Json& meta = Json::object()) {
-    Json request_meta = modern_meta();
-    if (meta.is_object()) {
-        request_meta.update(meta);
-    }
-    const Json request{
-        {"jsonrpc", "2.0"},
-        {"id", 1},
-        {"method", "tools/call"},
-        {"params", {{"name", name}, {"arguments", arguments}, {"_meta", request_meta}}}};
-    const auto out = server.handle_message(afd::wire::serialize(request));
-    REQUIRE(out.has_value());
-    const Json reply = Json::parse(*out);
-    REQUIRE_MESSAGE(reply.contains("result"), reply.dump());
-    const Json& result = reply.at("result");
-    if (result.contains("structuredContent")) {
-        return result.at("structuredContent");
-    }
-    return Json::parse(result.at("content").at(0).at("text").get<std::string>());
+    return afd_test::tool_result(afd_test::send_rpc(
+        server, afd_test::rpc_request("tools/call", {{"name", name},
+                                                     {"arguments", arguments},
+                                                     {"_meta", afd_test::modern_meta(meta)}})));
 }
 #endif
 
@@ -139,7 +101,7 @@ Json tool_call(afd::mcp::StdioServer& server, const std::string& name, const Jso
 using namespace idempotency_vectors;
 
 TEST_CASE("idempotency.json no longer lists C++ as a documented gap") {
-    CHECK_FALSE(vectors().at("gaps").contains("cpp"));
+    afd_test::expect_no_gap(vectors());
     CHECK(meta_key() == "dev.afd/idempotencyKey");
     CHECK(meta_key() == afd::afd_idempotency_key_meta_key);
 }
@@ -550,23 +512,12 @@ void check_call(const Json& value, const Json& e, const std::string& where) {
         }
         return;
     }
-    if (e.contains("success")) {
-        CHECK(member(value, {"success"}) == e.at("success"));
-    }
-    if (e.contains("data")) {
-        CHECK(member(value, {"data"}) == e.at("data"));
-    }
-    if (e.contains("code")) {
-        CHECK(member(value, {"error", "code"}) == e.at("code"));
-    }
+    afd_test::expect_result(value, e);
     if (e.contains("message")) {
         CHECK(member(value, {"error", "message"}) == e.at("message"));
     }
     if (e.contains("suggestion")) {
         CHECK(member(value, {"error", "suggestion"}) == e.at("suggestion"));
-    }
-    if (e.contains("retryable")) {
-        CHECK(member(value, {"error", "retryable"}) == e.at("retryable"));
     }
     if (e.contains("recovery")) {
         CHECK(member(value, {"error", "recovery"}) == e.at("recovery"));

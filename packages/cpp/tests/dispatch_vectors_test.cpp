@@ -6,8 +6,6 @@
 #include "afd/mcp_stdio.hpp"
 #endif
 
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -16,17 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
 namespace dispatch_vectors {
-
-afd::Json load_vectors(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
 
 afd::Interface interface_from(std::string_view name) {
     if (name == "palette") {
@@ -212,8 +203,8 @@ std::optional<std::string> command_version_from(const afd::Json& vectors, std::s
 } // namespace dispatch_vectors
 
 TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
-    const afd::Json vectors = dispatch_vectors::load_vectors("dispatch.json");
-    CHECK_FALSE(vectors.at("gaps").contains("cpp"));
+    const afd::Json vectors = afd_test::load_vectors("dispatch.json");
+    afd_test::expect_no_gap(vectors);
 
     std::size_t executed = 0;
     for (const auto& test_case : vectors.at("cases")) {
@@ -258,15 +249,8 @@ TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
             built.registry->execute(call.at("command").get<std::string>(), call.at("input"), ctx);
         const auto& expected = test_case.at("expect");
 
-        CHECK(result.success == expected.at("success").get<bool>());
-        if (expected.contains("code")) {
-            REQUIRE(result.error.has_value());
-            CHECK(result.error->code == expected.at("code").get<std::string>());
-        }
-        if (expected.contains("retryable")) {
-            REQUIRE(result.error.has_value());
-            CHECK(result.error->retryable == expected.at("retryable").get<bool>());
-        }
+        REQUIRE(expected.contains("success"));
+        afd_test::expect_result(result, expected);
         if (expected.contains("recovery")) {
             REQUIRE(result.error.has_value());
             CHECK(dispatch_vectors::recovery_json(result.error->recovery) ==
@@ -275,9 +259,6 @@ TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
         if (expected.contains("message")) {
             REQUIRE(result.error.has_value());
             CHECK(result.error->message == expected.at("message").get<std::string>());
-        }
-        if (expected.contains("data")) {
-            CHECK(result.data == expected.at("data"));
         }
 
         const auto expected_hooks = expected.at("hooks").get<std::vector<std::string>>();
@@ -322,7 +303,7 @@ TEST_CASE("single-command dispatch order matches spec/vectors/dispatch.json") {
 
 #ifdef AFD_HAS_MCP_STDIO
 TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
-    const afd::Json vectors = dispatch_vectors::load_vectors("dispatch.json");
+    const afd::Json vectors = afd_test::load_vectors("dispatch.json");
     std::size_t executed = 0;
 
     for (const auto& test_case : vectors.at("cases")) {
@@ -344,31 +325,14 @@ TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
         if (call.contains("confirm")) {
             args["confirm"] = call.at("confirm");
         }
-        const afd::Json request{
-            {"jsonrpc", "2.0"},
-            {"id", 1},
-            {"method", "tools/call"},
-            {"params",
-             {{"name", "afd-call"},
-              {"arguments", std::move(args)},
-              {"_meta",
-               {{"io.modelcontextprotocol/protocolVersion", "2026-07-28"},
-                {"io.modelcontextprotocol/clientCapabilities", afd::Json::object()}}}}}};
-
-        const auto raw = (*server)->handle_message(afd::wire::serialize(request));
-        REQUIRE(raw.has_value());
-        const auto response = afd::Json::parse(*raw);
-        const auto text = response.at("result").at("content").at(0).at("text").get<std::string>();
-        const auto result = afd::Json::parse(text);
+        const afd::Json result = afd_test::tool_text(afd_test::send_rpc(
+            **server, afd_test::rpc_request("tools/call", {{"name", "afd-call"},
+                                                           {"arguments", std::move(args)},
+                                                           {"_meta", afd_test::modern_meta()}})));
 
         const auto& expected = test_case.at("expect");
-        CHECK(result.at("success") == expected.at("success"));
-        if (expected.contains("code")) {
-            CHECK(result.at("error").at("code") == expected.at("code"));
-        }
-        if (expected.contains("retryable")) {
-            CHECK(result.at("error").at("retryable") == expected.at("retryable"));
-        }
+        REQUIRE(expected.contains("success"));
+        afd_test::expect_result(result, expected);
         if (expected.contains("recovery")) {
             // On the wire, no recovery is an absent member, never `null`.
             const auto& error = result.at("error");
@@ -376,9 +340,6 @@ TEST_CASE("MCP dispatch-order cases match spec/vectors/dispatch.json") {
             if (expected.at("recovery").is_null()) {
                 CHECK_FALSE(error.contains("recovery"));
             }
-        }
-        if (expected.contains("data")) {
-            CHECK(result.at("data") == expected.at("data"));
         }
         const auto expected_hooks = expected.at("hooks").get<std::vector<std::string>>();
         CHECK(built.trace->hooks == expected_hooks);

@@ -9,40 +9,15 @@
 #include "afd/mcp_stdio.hpp"
 #endif
 
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
 
+#include "vector_harness.hpp"
 #include <doctest.h>
 
-namespace execution_controls_vectors {
-namespace {
-
-afd::Json load(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
-
-const afd::Json& find_case(const afd::Json& vectors, std::string_view id) {
-    for (const auto& entry : vectors.at("cases")) {
-        if (entry.at("id").get<std::string>() == id) {
-            return entry;
-        }
-    }
-    FAIL("missing case in execution-controls.json: " << id);
-    return vectors.at("cases").at(0);
-}
-
-} // namespace
-} // namespace execution_controls_vectors
-
 TEST_CASE("execution-controls vectors pin normative defaults and have no C++ gaps") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
     const afd::Json& defaults = vectors.at("defaults");
     CHECK(defaults.at("defaultTimeoutMs").get<int>() == 30000);
 #if defined(AFD_HAS_MCP_STDIO)
@@ -54,7 +29,7 @@ TEST_CASE("execution-controls vectors pin normative defaults and have no C++ gap
     CHECK(defaults.at("maxValidationIssues").get<std::size_t>() ==
           afd::default_max_validation_issues);
 
-    CHECK_FALSE(vectors.at("gaps").contains("cpp"));
+    afd_test::expect_no_gap(vectors);
 
     for (const auto& entry : vectors.at("cases")) {
         const std::string control = entry.at("control").get<std::string>();
@@ -68,9 +43,8 @@ TEST_CASE("execution-controls vectors pin normative defaults and have no C++ gap
 
 TEST_CASE(
     "execution-controls per-call deadline times out a handler that never polls cancellation") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
-    const afd::Json& entry =
-        execution_controls_vectors::find_case(vectors, "per-call-deadline-timeout");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
+    const afd::Json& entry = afd_test::find_case(vectors.at("cases"), "per-call-deadline-timeout");
     const afd::Json& call = entry.at("call");
     const afd::Json& expected = entry.at("expect");
 
@@ -111,9 +85,8 @@ TEST_CASE(
 
 #if defined(AFD_HAS_MCP_STDIO)
 TEST_CASE("execution-controls server default deadline applies when call omits timeout") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
-    const afd::Json& entry =
-        execution_controls_vectors::find_case(vectors, "server-default-deadline");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
+    const afd::Json& entry = afd_test::find_case(vectors.at("cases"), "server-default-deadline");
     const afd::Json& call = entry.at("call");
     const afd::Json& expected = entry.at("expect");
 
@@ -140,18 +113,13 @@ TEST_CASE("execution-controls server default deadline applies when call omits ti
                    .default_timeout_ms = entry.at("server").at("defaultTimeoutMs").get<double>()});
     REQUIRE(server.has_value());
 
-    const afd::Json request = {{"jsonrpc", "2.0"},
-                               {"id", 1},
-                               {"method", "tools/call"},
-                               {"params", {{"name", call.at("command")}}}};
-    const auto reply = (*server)->handle_message(afd::wire::serialize(request));
-    REQUIRE(reply.has_value());
-    const auto parsed = afd::parse_bounded(*reply);
-    REQUIRE(parsed.has_value());
-    const afd::Json& body = parsed->at("result").at("structuredContent");
-    CHECK(body.at("success").get<bool>() == expected.at("success").get<bool>());
-    CHECK(body.at("error").at("code").get<std::string>() == expected.at("code").get<std::string>());
-    CHECK(body.at("error").at("retryable").get<bool>() == expected.at("retryable").get<bool>());
+    const afd::Json response = afd_test::send_rpc(
+        **server, afd_test::rpc_request("tools/call", {{"name", call.at("command")}}));
+    const afd::Json body = afd_test::rpc_result(response).at("structuredContent");
+    REQUIRE(expected.contains("success"));
+    REQUIRE(expected.contains("code"));
+    REQUIRE(expected.contains("retryable"));
+    afd_test::expect_result(body, expected);
     CHECK(signal_aborted == expected.at("signalAborted").get<bool>());
     CHECK(body.at("error").at("details").at("command") == call.at("command"));
     CHECK(body.at("error").at("details").at("timeoutMs") ==
@@ -212,9 +180,9 @@ TEST_CASE("StdioServer default_timeout_ms preserves JournalContextDigest hashes 
 #endif
 
 TEST_CASE("execution-controls pre-cancelled single command runs neither middleware nor handler") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
     const afd::Json& entry =
-        execution_controls_vectors::find_case(vectors, "pre-cancelled-single-command");
+        afd_test::find_case(vectors.at("cases"), "pre-cancelled-single-command");
     const afd::Json& call = entry.at("call");
     const afd::Json& expected = entry.at("expect");
 
@@ -339,8 +307,8 @@ TEST_CASE("CommandRegistry snapshots timeout_ms and turns late exceptions into T
 }
 
 TEST_CASE("execution-controls pre-cancelled batch starts no command") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
-    const afd::Json& entry = execution_controls_vectors::find_case(vectors, "pre-cancelled-batch");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
+    const afd::Json& entry = afd_test::find_case(vectors.at("cases"), "pre-cancelled-batch");
     const afd::Json& expected = entry.at("expect");
 
     auto clock = std::make_shared<afd::ManualClock>();
@@ -373,12 +341,12 @@ TEST_CASE("execution-controls pre-cancelled batch starts no command") {
 }
 
 TEST_CASE("execution-controls batch size and parallelism limits") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
     for (const char* case_id :
          {"batch-at-max-size-allowed", "batch-over-max-size-refused",
           "batch-at-max-parallelism-allowed", "batch-over-max-parallelism-refused"}) {
         CAPTURE(case_id);
-        const afd::Json& entry = execution_controls_vectors::find_case(vectors, case_id);
+        const afd::Json& entry = afd_test::find_case(vectors.at("cases"), case_id);
         const auto max_size = entry.at("limits").at("maxBatchSize").get<std::size_t>();
         const auto max_parallelism =
             entry.at("limits").at("maxBatchParallelism").get<std::size_t>();
@@ -421,11 +389,11 @@ TEST_CASE("execution-controls batch size and parallelism limits") {
 }
 
 TEST_CASE("execution-controls validation issue cap") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
     for (const char* case_id :
          {"validation-issues-at-cap-not-truncated", "validation-issues-over-cap-truncated"}) {
         CAPTURE(case_id);
-        const afd::Json& entry = execution_controls_vectors::find_case(vectors, case_id);
+        const afd::Json& entry = afd_test::find_case(vectors.at("cases"), case_id);
         const auto limit = entry.at("limit").get<std::size_t>();
         const auto invalid_count = entry.at("invalidItemCount").get<std::size_t>();
         const afd::Json& expected = entry.at("expect");
@@ -482,7 +450,7 @@ TEST_CASE("CommandRegistry::create rejects zero execution-control limits") {
 }
 
 TEST_CASE("execution-controls retry middleware repeats a mutation only with the option (#2673)") {
-    const afd::Json vectors = execution_controls_vectors::load("execution-controls.json");
+    const afd::Json vectors = afd_test::load_vectors("execution-controls.json");
     std::vector<std::string> ids;
     for (const auto& entry : vectors.at("cases")) {
         if (entry.at("control").get<std::string>() != "retryMutation") {

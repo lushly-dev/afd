@@ -4,30 +4,17 @@
 // (spec/journal.md, "Declared context fields").
 #include "afd/afd.hpp"
 
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "detail/canonical_json.hpp"
 #include "detail/context_fields.hpp"
+#include "vector_harness.hpp"
 #include <doctest.h>
 
-namespace {
-
-afd::Json load_vectors(const char* name) {
-    std::ifstream in(std::string(AFD_VECTORS_DIR) + "/" + name, std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-    auto parsed = afd::parse_bounded(text);
-    REQUIRE_MESSAGE(parsed.has_value(), name);
-    return *parsed;
-}
-
-} // namespace
-
 TEST_CASE("journal context cap vectors measure and keep values as TypeScript does") {
-    const afd::Json vectors = load_vectors("journal-context-cap.json");
+    const afd::Json vectors = afd_test::load_vectors("journal-context-cap.json");
     CHECK(vectors.at("maxBytes").get<std::size_t>() == afd::detail::max_journal_context_bytes);
     const auto field = vectors.at("field").get<std::string>();
     REQUIRE_FALSE(vectors.at("cases").empty());
