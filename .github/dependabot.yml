@@ -27,11 +27,9 @@ updates:
       - dependency-name: '@types/chai'
         update-types:
           - version-update:semver-major
-      # jest-dom is another of those helpers, so its majors move by hand with Storybook's.
-      # Storybook 10.6 bundles 6.9.1; the 7.0.1 pin predates this hold.
+      # jest-dom is another of those helpers, pinned at the 6.9.1 Storybook 10.6 depends on,
+      # so it too moves only by hand, with Storybook's own dependency on it.
       - dependency-name: '@testing-library/jest-dom'
-        update-types:
-          - version-update:semver-major
       # packages/auth's `@convex-dev/auth-v0` alias holds the 0.0.x line the adapter still
       # supports until the next AFD major drops it (#3006). `@convex-dev/auth` itself moves.
       - dependency-name: '@convex-dev/auth-v0'

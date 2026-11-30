@@ -14,7 +14,7 @@ export const OPTIONAL_PEERS = {
 	/** `@lushly-dev/specimen/test`, the helpers a retained story's play imports. */
 	test: {
 		'@testing-library/dom': '^10.4.1',
-		'@testing-library/jest-dom': '7.0.1',
+		'@testing-library/jest-dom': '6.9.1',
 		'@testing-library/user-event': '^14.6.13',
 		'@types/chai': '^5.2.2',
 		'@vitest/expect': '3.2.4',

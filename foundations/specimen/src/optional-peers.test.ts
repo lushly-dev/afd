@@ -32,7 +32,7 @@ describe('optional peers', () => {
 	it('name one install command for everything a feature needs', () => {
 		expect(optionalPeerInstall('build')).toBe('npm install --save-dev "vite@^8.3.0"');
 		expect(optionalPeerInstall('test')).toContain('"@vitest/expect@3.2.4"');
-		expect(optionalPeerInstall('test')).toContain('"@testing-library/jest-dom@7.0.1"');
+		expect(optionalPeerInstall('test')).toContain('"@testing-library/jest-dom@6.9.1"');
 	});
 });
 
