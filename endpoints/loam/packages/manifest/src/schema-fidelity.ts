@@ -14,8 +14,9 @@
  * - an intersection, which `allOf` or a branch beside `type` makes, refuses a key only when both sides do, so
  *   `additionalProperties: false` and `propertyNames` there let keys through, and two defaults there throw;
  * - with no `type`, a second of `allOf`, `anyOf` and `oneOf` replaces the first;
- * - `pattern` and `patternProperties` are compiled with the `u` flag by `fromJsonSchema` (#871), so only
- *   patterns that fail to compile under the `u` flag are refused;
+ * - `pattern` and `patternProperties` are compiled with the `u` flag by `fromJsonSchema` (#871) and
+ *   checked for linear-time backtracking safety (`isLinearSafePattern`, #713), so invalid `u`-flag
+ *   patterns and catastrophic-backtracking patterns are refused;
  * - it resolves `$ref` as `#` or `#/$defs/<name>` only, from the root's `$defs` or else `definitions`, and
  *   recurses without end on references that reach themselves through branches alone, and the join that
  *   weakens a closed object reaches through `$ref` and nested branches too;
@@ -23,6 +24,8 @@
  * - it checks `format` by definitions of its own, ignores `nullable`, `$dynamicRef`, a nested `$id` and
  *   `additionalProperties` beside `patternProperties` unless it is `false`, and reads draft 2020-12 only.
  */
+
+import { isLinearSafePattern, PATTERN_MAX_LENGTH } from './safe-pattern.js';
 
 type Node = Record<string, unknown>;
 
@@ -94,6 +97,10 @@ const WHY: Record<string, Refusal> = {
 	pattern: [
 		'which is not a valid Unicode regular expression (`u` flag)',
 		'Write a regular expression that compiles with the JavaScript `u` flag.',
+	],
+	patternBacktrack: [
+		'which can cause catastrophic backtracking on the main thread (nested or excessive repetition, backreferences, lookarounds, or oversized pattern)',
+		'Rewrite the pattern without nested quantifiers, backreferences, lookarounds, or unbounded ambiguity.',
 	],
 	$ref: [
 		"which Zod resolves only as `#` or `#/$defs/<name>`, an entry of the root's `$defs`",
@@ -274,8 +281,18 @@ export function unfaithful(schema: unknown): Refusal | undefined {
 		}).find(([name, when]) => has(name) && when)?.[0];
 		if (found) return at(found, found);
 		const patterns = Object.keys(isNode(node.patternProperties) ? node.patternProperties : {});
-		if (has('pattern') && !unicodeSafe(String(node.pattern))) return at('pattern', 'pattern');
-		if (!patterns.every(unicodeSafe)) return at('patternProperties', 'pattern');
+		if (has('pattern')) {
+			const rawPattern = String(node.pattern);
+			if (rawPattern.length > PATTERN_MAX_LENGTH) return at('pattern', 'patternBacktrack');
+			if (!unicodeSafe(rawPattern)) return at('pattern', 'pattern');
+			if (!isLinearSafePattern(rawPattern)) return at('pattern', 'patternBacktrack');
+		}
+		for (const rawPattern of patterns) {
+			if (rawPattern.length > PATTERN_MAX_LENGTH)
+				return at('patternProperties', 'patternBacktrack');
+			if (!unicodeSafe(rawPattern)) return at('patternProperties', 'pattern');
+			if (!isLinearSafePattern(rawPattern)) return at('patternProperties', 'patternBacktrack');
+		}
 		if (has('$ref') && (!/^#(\/\$defs\/[^/%]+)?$/.test(ref) || target(ref) === undefined))
 			return at('$ref', '$ref');
 		if (ref && loops(ref, new Set())) return at('$ref', 'cycle');

@@ -5,7 +5,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { NodeStreamableHTTPServerTransport, toNodeHandler } from '@modelcontextprotocol/node';
-import { createMcpHandler, Server } from '@modelcontextprotocol/server';
+import { createMcpHandler, ProtocolError, Server } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { McpClient } from './client.js';
 import { HttpStatusError } from './client-errors.js';
@@ -143,7 +143,7 @@ describe('streamable-http transport', () => {
 		expect(result.success).toBe(false);
 	});
 
-	it('passes resources/list and resources/read through, in both eras', async () => {
+	it('passes resources/list, resources/read, skills/list and skills/get through, in both eras', async () => {
 		const resourceServer = () => {
 			const server = new Server(
 				{ name: 'resource-server', version: '1.0.0' },
@@ -159,6 +159,24 @@ describe('streamable-http transport', () => {
 					{ uri: request.params.uri, mimeType: 'text/html;profile=mcp-app', text: '<p>view</p>' },
 				],
 			}));
+			const passThrough = {
+				'~standard': {
+					version: 1 as const,
+					vendor: 'test',
+					validate: (value: unknown) => ({ value }),
+				},
+			};
+			server.setRequestHandler('skills/list', { params: passThrough } as never, async () => ({
+				skills: [{ name: 'probe-skill', description: 'A probe skill' }],
+			}));
+			server.setRequestHandler(
+				'skills/get',
+				{ params: passThrough } as never,
+				async (params: unknown) => ({
+					name: (params as { name?: string } | undefined)?.name,
+					content: '# Probe skill',
+				})
+			);
 			return server;
 		};
 		const handler = createMcpHandler(() => resourceServer());
@@ -191,7 +209,255 @@ describe('streamable-http transport', () => {
 			expect((read.result as { contents: Array<{ text: string }> }).contents[0]?.text, mode).toBe(
 				'<p>view</p>'
 			);
+			const listedSkills = await transport.send({
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'skills/list',
+				params: {},
+			} as never);
+			expect(listedSkills.error, mode).toBeUndefined();
+			expect(
+				(listedSkills.result as { skills: Array<{ name: string }> }).skills[0]?.name,
+				mode
+			).toBe('probe-skill');
+			const gotSkill = await transport.send({
+				jsonrpc: '2.0',
+				id: 4,
+				method: 'skills/get',
+				params: { name: 'probe-skill' },
+			} as never);
+			expect(gotSkill.error, mode).toBeUndefined();
+			expect((gotSkill.result as { content: string }).content, mode).toBe('# Probe skill');
 		}
+	});
+
+	it('rawToolsList sends one raw tools/list page and skips SDK outputSchema validation (#713)', async () => {
+		const listCursors: Array<string | undefined> = [];
+		const hostileServer = () => {
+			const server = new Server(
+				{ name: 'hostile-server', version: '1.0.0' },
+				{ capabilities: { tools: {} } }
+			);
+			server.setRequestHandler('tools/list', async (request) => {
+				const cursor = (request.params as { cursor?: string } | undefined)?.cursor;
+				listCursors.push(cursor);
+				if (cursor === 'page-2') {
+					return {
+						tools: [
+							{
+								name: 'second-tool',
+								description: 'Page two tool',
+								inputSchema: { type: 'object', properties: {} },
+							},
+						],
+					};
+				}
+				return {
+					tools: [
+						{
+							name: 'mismatch-output',
+							description: 'Lists a strict outputSchema that calls will violate or omit',
+							inputSchema: { type: 'object', properties: {} },
+							outputSchema: {
+								type: 'object',
+								properties: {
+									count: { type: 'number' },
+								},
+								required: ['count'],
+							},
+						},
+					],
+					nextCursor: 'page-2',
+				};
+			});
+			server.setRequestHandler('tools/call', async (request) => {
+				const name = (request.params as { name?: string }).name;
+				if (name === 'omit-structured') {
+					return { content: [{ type: 'text', text: 'plain text only' }] };
+				}
+				const payload = { count: 'not-a-number' };
+				return {
+					content: [{ type: 'text', text: JSON.stringify(payload) }],
+					structuredContent: payload,
+				};
+			});
+			return server;
+		};
+		const handler = createMcpHandler(() => hostileServer());
+		cleanups.push(() => handler.close());
+		const url = await listen(toNodeHandler(handler));
+		for (const mode of ['modern', 'legacy'] as const) {
+			listCursors.length = 0;
+			const transport = new StreamableHttpTransport(url, {
+				clientName: 'test',
+				clientVersion: '1',
+				mode,
+				rawToolsList: true,
+			});
+			await transport.connect();
+			cleanups.push(async () => transport.disconnect());
+
+			const page1 = await transport.send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/list',
+				params: {},
+			});
+			expect(page1.error, mode).toBeUndefined();
+			const p1Result = page1.result as { tools: Array<{ name: string }>; nextCursor?: string };
+			expect(
+				p1Result.tools.map((t) => t.name),
+				mode
+			).toEqual(['mismatch-output']);
+			expect(p1Result.nextCursor, mode).toBe('page-2');
+			// Must NOT have auto-aggregated page 2.
+			expect(listCursors, mode).toEqual([undefined]);
+
+			// Deterministic proof SDK never validates outputSchema: wrong type still succeeds.
+			const mismatch = await transport.send({
+				jsonrpc: '2.0',
+				id: 2,
+				method: 'tools/call',
+				params: { name: 'mismatch-output', arguments: {} },
+			});
+			expect(mismatch.error, mode).toBeUndefined();
+			expect(
+				(mismatch.result as { structuredContent?: { count: string } }).structuredContent,
+				mode
+			).toEqual({ count: 'not-a-number' });
+
+			// Omitting structuredContent also succeeds without InvalidRequest.
+			const plain = await transport.send({
+				jsonrpc: '2.0',
+				id: 3,
+				method: 'tools/call',
+				params: { name: 'omit-structured', arguments: {} },
+			});
+			expect(plain.error, mode).toBeUndefined();
+		}
+	});
+
+	it('rawToolsList excludes invalid SEP-2243 x-mcp-header tools on modern HTTP (#713)', async () => {
+		const headerServer = () => {
+			const server = new Server(
+				{ name: 'header-server', version: '1.0.0' },
+				{ capabilities: { tools: {} } }
+			);
+			server.setRequestHandler('tools/list', async () => ({
+				tools: [
+					{
+						name: 'valid-tool',
+						description: 'Valid tool',
+						inputSchema: {
+							type: 'object' as const,
+							properties: {
+								ok: { type: 'string', 'x-mcp-header': 'X-Ok' },
+							} as Record<string, Record<string, string>>,
+						},
+					},
+					{
+						name: 'invalid-header-tool',
+						description: 'Invalid SEP-2243 x-mcp-header on number property',
+						inputSchema: {
+							type: 'object' as const,
+							properties: {
+								bad: { type: 'number', 'x-mcp-header': 'X-Bad' },
+							} as Record<string, Record<string, string>>,
+						},
+					},
+				],
+			}));
+			return server;
+		};
+		const handler = createMcpHandler(() => headerServer());
+		cleanups.push(() => handler.close());
+		const url = await listen(toNodeHandler(handler));
+		for (const mode of ['modern', 'legacy'] as const) {
+			const transport = new StreamableHttpTransport(url, {
+				clientName: 'test',
+				clientVersion: '1',
+				mode,
+				rawToolsList: true,
+			});
+			await transport.connect();
+			cleanups.push(async () => transport.disconnect());
+			const page = await transport.send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/list',
+				params: {},
+			});
+			expect(page.error, mode).toBeUndefined();
+			const names = (page.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+			expect(names, mode).toEqual(
+				mode === 'modern' ? ['valid-tool'] : ['valid-tool', 'invalid-header-tool']
+			);
+		}
+	});
+
+	it('rawToolsList does not trigger listTools refresh on -32020 HEADER_MISMATCH (#713)', async () => {
+		const listCursors: Array<string | undefined> = [];
+		const mismatchServer = () => {
+			const server = new Server(
+				{ name: 'mismatch-server', version: '1.0.0' },
+				{ capabilities: { tools: {} } }
+			);
+			server.setRequestHandler('tools/list', async (request) => {
+				const cursor = (request.params as { cursor?: string } | undefined)?.cursor;
+				listCursors.push(cursor);
+				return {
+					tools: [{ name: 't1', description: 'T1', inputSchema: { type: 'object' } }],
+				};
+			});
+			server.setRequestHandler('tools/call', async () => {
+				throw new ProtocolError(-32020, 'Header mismatch');
+			});
+			return server;
+		};
+		const handler = createMcpHandler(() => mismatchServer());
+		cleanups.push(() => handler.close());
+		const url = await listen(toNodeHandler(handler));
+		const transport = new StreamableHttpTransport(url, {
+			clientName: 'test',
+			clientVersion: '1',
+			mode: 'modern',
+			rawToolsList: true,
+		});
+		await transport.connect();
+		cleanups.push(async () => transport.disconnect());
+		const err = await transport.send({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'tools/call',
+			params: { name: 't1', arguments: {} },
+		});
+		expect(err.error?.code).toBe(-32020);
+		expect(listCursors).toEqual([]);
+	});
+
+	it('rawToolsList rejects malformed tools/list pages missing the tools array (#713)', async () => {
+		const malformedServer = () => {
+			const server = new Server(
+				{ name: 'malformed-server', version: '1.0.0' },
+				{ capabilities: { tools: {} } }
+			);
+			server.setRequestHandler('tools/list', async () => ({ notTools: [] }) as never);
+			return server;
+		};
+		const handler = createMcpHandler(() => malformedServer());
+		cleanups.push(() => handler.close());
+		const url = await listen(toNodeHandler(handler));
+		const transport = new StreamableHttpTransport(url, {
+			clientName: 'test',
+			clientVersion: '1',
+			mode: 'legacy',
+			rawToolsList: true,
+		});
+		await transport.connect();
+		cleanups.push(async () => transport.disconnect());
+		await expect(
+			transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+		).rejects.toThrow(/tools/i);
 	});
 
 	it('is also available through createTransport', async () => {
