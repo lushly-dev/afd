@@ -28,6 +28,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from botcore.commands.gate_outcome.decisions import Decisions, Entry, file_ref
 from botcore.commands.gate_outcome.evidence_read import (
@@ -52,6 +54,10 @@ from botcore.commands.gate_outcome.record import (
 )
 from botcore.commands.gate_outcome.report_areas import main_coverage
 from botcore.commands.gate_outcome.units import Units
+
+if TYPE_CHECKING:
+    from botcore.commands.gate_outcome.checks import Known
+    from botcore.commands.gate_outcome.report_decisions import DecisionTracker
 
 MIN_RATE = 10  # valid findings a rate needs (the plan: no rate on fewer than 10 findings)
 NOT_SEEN = (
@@ -302,13 +308,23 @@ def _about_check(entry: Entry, check: str) -> bool:
         return data["sets"].get("covered_by") == check
     target = data.get("target")
     if isinstance(target, dict) and "workflow" in target:
-        return check in (target.get("check"), target.get("job"), target.get("workflow"))
+        if check in (target.get("check"), target.get("job"), target.get("workflow")):
+            return True
+        prefix = f"{target['workflow']} / "
+        if check.startswith(prefix) and target.get("check") is None:
+            tjob = target.get("job")
+            if tjob is None:
+                return True
+            job_part = check[len(prefix) :].split(" / ", 1)[0]
+            if job_part == tjob or job_part.startswith(f"{tjob} ("):
+                return True
     return False
 
 
 def decision_row(  # noqa: PLR0913 - one decision and what came after
     entry: Entry, record: Record, evidence: Evidence, units: Units | None, today: date,
     found: dict[tuple[int, str], Finding], now: datetime | None = None,
+    tracker: DecisionTracker | None = None,
 ) -> dict:  # fmt: skip
     data = entry.data
     row: dict = {
@@ -323,8 +339,11 @@ def decision_row(  # noqa: PLR0913 - one decision and what came after
         "state": "holding" if entry.standing else "superseded",
         "replaces": data.get("replaces"),
     }
+    if data.get("replaces"):
+        row["supersedes"] = data["replaces"]
     if not entry.standing:
         row["replaced_by"] = entry.replaced_by
+        row["superseded_by"] = entry.replaced_by
     if entry.kind == "check-added":
         examples = data["examples"]
         results = Counter((one.get("proof") or {}).get("result") or "none" for one in examples)
@@ -374,6 +393,8 @@ def decision_row(  # noqa: PLR0913 - one decision and what came after
             row["approved"] = data["approved"]
         if isinstance(data.get("replay"), dict):
             row["replay"] = data["replay"]
+        if tracker is not None:
+            tracker.enrich(entry, row)
     return row
 
 
@@ -413,10 +434,15 @@ def _later(target: dict, day: date, evidence: Evidence, main: bool) -> dict:
 def by_decision(  # noqa: PLR0913 - one report
     data: dict, record: Record, evidence: Evidence, decisions: Decisions, units: Units | None,
     area: str | None, check: str | None, due: bool | None, limit: int, now: datetime,
+    root: Path | None = None, known: Known | None = None, window=None,  # noqa: ANN001
+    include_undecided: bool = True,
 ) -> str:  # fmt: skip
     """Fill `data` with a row for each decision, newest first; the answer's reasoning."""
+    from botcore.commands.gate_outcome.report_decisions import DecisionTracker, find_undecided
+
     today = now.date()
     found = {(f.pr, f.ident): f for f in evidence.findings}
+    tracker = DecisionTracker(root, record, known, decisions, now)
     entries = sorted(decisions.entries, key=lambda entry: entry.id)
     entries.sort(key=lambda entry: entry.data["date"], reverse=True)
     rows = []
@@ -425,20 +451,33 @@ def by_decision(  # noqa: PLR0913 - one report
             continue
         if check is not None and not _about_check(entry, check):
             continue
-        row = decision_row(entry, record, evidence, units, today, found, now)
+        row = decision_row(entry, record, evidence, units, today, found, now, tracker=tracker)
         if due is not None and row["due"] != due:
             continue
         rows.append(row)
     shown = rows[:limit]
     data["rows"] = shown
     data["more"] = {"rows": len(rows) - len(shown)}
+    undecided = (
+        find_undecided(root, decisions, window.since, window.until)
+        if include_undecided and root is not None and window is not None
+        else []
+    )
+    if check is not None:
+        wf_prefix = check.split(" / ", 1)[0]
+        undecided = [item for item in undecided if item["workflow"] == wf_prefix]
+    data["undecided"] = undecided[:limit]
+    if len(undecided) > limit:
+        data["more"]["undecided"] = len(undecided) - limit
     kinds = Counter(row["kind"] for row in rows)
     data["totals"] = {
         "decisions": len(rows),
         "kinds": dict(sorted(kinds.items())),
         "holding": sum(row["state"] == "holding" for row in rows),
         "kept": sum(row["state"] == "kept" for row in rows),
+        "contradicted": sum(row["state"] == "contradicted" for row in rows),
         "superseded": sum(row["state"] == "superseded" for row in rows),
         "due": sum(row["due"] for row in rows),
+        "undecided": len(undecided),
     }
     return f"{len(rows)} decisions at {decisions.ref or 'no default branch'}, newest first"

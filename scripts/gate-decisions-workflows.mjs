@@ -534,7 +534,7 @@ export function parseWorkflow(text) {
 function globToRegex(pattern) {
 	let out = '^';
 	for (let i = 0; i < pattern.length; ) {
-		if (pattern.startsWith('**/', i)) {
+		if (pattern.startsWith('**/', i) && (i === 0 || pattern[i - 1] === '/')) {
 			out += '(?:.*/)?';
 			i += 3;
 		} else if (pattern.startsWith('**', i)) {

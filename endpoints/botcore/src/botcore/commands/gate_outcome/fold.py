@@ -420,7 +420,7 @@ def _hold_back(  # noqa: PLR0913 - what decides whether a day folds
     return fresh
 
 
-def fold_record(  # noqa: C901, PLR0912, PLR0913 - one fold, start to end
+def fold_record(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one fold, start to end
     folder: Path,
     record: Record,
     known,
@@ -509,19 +509,34 @@ def fold_record(  # noqa: C901, PLR0912, PLR0913 - one fold, start to end
         if known_day is None or newest["attempt"] > known_day[0]:
             run_day[run] = (newest["attempt"], day_of(newest["created"]))
     days = fresh | already
+    live_heads: set[str] = set()
+    for own in parsed:
+        if own is not None and own["kind"] == "run" and own.get("head"):
+            day = run_day.get(own["run"], (0, None))[1]
+            if day is None or day not in days:
+                live_heads.add(own["head"])
+    for run_id, newest in latest.items():
+        if newest.get("head"):
+            day = run_day.get(run_id, (0, None))[1]
+            if day is None or day not in days:
+                live_heads.add(newest["head"])
     kept: list[bytes] = []
     own_folded: set[str] = set()
     dropped_days: set[str] = set()
+    dropped_paths = False
     for text, own in zip(raw, parsed, strict=True):
         if own is not None and own["kind"] in RAW:
             day = run_day.get(own["run"], (0, None))[1]
             if day is not None and day in days:
                 dropped_days.add(day)
                 continue
+        if own is not None and own["kind"] == "paths" and own["head"] not in live_heads:
+            dropped_paths = True
+            continue
         if own is not None and own["kind"] in ("folded-workflow", "folded-check"):
             own_folded.add(own["id"])
         kept.append(text if text.endswith(b"\n") else text + b"\n")
-    if not made and not dropped_days:
+    if not made and not dropped_days and not dropped_paths:
         return {"folded": [], "not_folded": not_folded} if not_folded else None
     # A day another machine folded keeps its lines here too, so the day is not lost with that
     # machine's copy

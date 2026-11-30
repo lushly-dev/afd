@@ -2289,4 +2289,32 @@ jobs:
 			true
 		);
 	});
+
+	it('allows drafting with pending-owner via add, while checkFolder refuses pending-owner', () => {
+		const repo = workflowRepo();
+		const wrote = repo.add('trigger-narrowed', [
+			'--id',
+			'shed-draft',
+			'--workflow',
+			'shed.yml',
+			'--evidence',
+			'Replay skipped 10 runs',
+			'--expected',
+			'Skip docs runs',
+			'--look-again',
+			'90d',
+			'--approved-by',
+			'pending-owner',
+			'--approved-at',
+			ON,
+			'--approved-how',
+			'drafted by gate-outcome-replay',
+		]);
+		assert.equal(wrote.entry.approved.by, 'pending-owner');
+		const checked = checkFolder({ root: repo.dir, git: repo.git, env });
+		assert.ok(
+			checked.problems.some((p) => p.includes('shed-draft.json') && p.includes('pending-owner')),
+			`expected pending-owner refusal, got: ${checked.problems.join('; ')}`
+		);
+	});
 });

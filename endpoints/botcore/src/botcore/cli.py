@@ -530,6 +530,24 @@ SHAPES: dict[str, CliShape] = {
             "rebuild": "Ask GitHub again for everything in the window, whatever the record holds",
         },
     ),
+    "gate_outcome_replay": CliShape(
+        options={"paths": ("--path",), "events": ("--event",)},
+        types={
+            "days": click.IntRange(1, 365),
+            "events": click.Choice(
+                ["pull_request", "merge_group", "schedule", "push", "workflow_dispatch"]
+            ),
+        },
+        help={
+            "workflow": "Workflow file (such as shed.yml) or display name",
+            "days": "Whole UTC days to replay, ending today: 1 to 365",
+            "job": "Optional job id or name in the workflow",
+            "paths": "Proposed pull_request.paths glob filter; repeat for several",
+            "events": "Proposed trigger event; repeat for several",
+            "from_branch": "Read the proposed trigger/event change from the working tree vs tip",
+            "decision_out": "Path inside the repository to draft a format-2 decision JSON file",
+        },
+    ),
     "gate_outcome_report": CliShape(
         options={"due": ("--due/--not-due",)},
         types={

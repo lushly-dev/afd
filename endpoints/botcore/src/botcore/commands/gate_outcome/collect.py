@@ -42,8 +42,13 @@ from botcore.commands.gate_outcome.pairs import (
     extract_runner_image_digest,
     runner_digest,
 )
+from botcore.commands.gate_outcome.pairs_diff import (
+    GITHUB_COMPARE_FILE_CAP,
+    normalize_repo_path,
+)
 from botcore.commands.gate_outcome.record import (
     LOCK_FILE,
+    MAX_HEAD_PATHS,
     RULES,
     RUN_FACTS,
     Record,
@@ -55,6 +60,7 @@ from botcore.commands.gate_outcome.record import (
     publish,
     repo_folder,
     repo_parts,
+    repo_path_ok,
     save_state,
     shape_digest,
     stamp,
@@ -779,6 +785,155 @@ class Collection:
             if not job[4]:
                 self._read_summary(run, *job)
 
+    def paths_left(self) -> list[tuple[str, str]]:
+        """Unique `(base, head)` pairs for completed change-triggered runs in the window whose
+        changed paths are not yet on record (or stale on rebuild), newest first."""
+        head_bases: dict[str, set[str]] = {}
+        for line in self.record.runs.values():
+            if line.get("head") and line.get("base"):
+                head_bases.setdefault(line["head"], set()).add(line["base"])
+        inferred_base = {
+            head: next(iter(bases)) for head, bases in head_bases.items() if len(bases) == 1
+        }
+        wanted: dict[tuple[str, str], str] = {}
+        for run in self.record.runs.values():
+            if not (
+                self.in_window(run)
+                and run["status"] == "completed"
+                and run["conclusion"] not in NOT_RUN
+                and run["event"] in ("pull_request", "merge_group")
+            ):
+                continue
+            head = run.get("head")
+            base = run.get("base") or (inferred_base.get(head) if head else None)
+            if not base or not head:
+                continue
+            identifier = f"paths:{base}:{head}"
+            held = self.record.paths.get(identifier)
+            if not self._stale(held):
+                continue
+            pair = (base, head)
+            created = run.get("created") or ""
+            if created > wanted.get(pair, ""):
+                wanted[pair] = created
+        return sorted(wanted, key=lambda pair: (wanted[pair], pair[1], pair[0]), reverse=True)
+
+    def _read_head_paths(self, base: str, head: str) -> None:  # noqa: C901, PLR0912 - status cases
+        identifier = f"paths:{base}:{head}"
+        held = self.record.paths.get(identifier)
+        at = self._at()
+        if base == head:
+            line = checked(
+                {
+                    "id": identifier,
+                    "kind": "paths",
+                    "v": RULES,
+                    "at": at,
+                    "base": base,
+                    "head": head,
+                    "status": "read",
+                    "files": [],
+                }
+            )
+            if line is not None:
+                self._write([line])
+            return
+        try:
+            body = self.gh.get(f"compare/{base}...{head}")
+        except NotFound:
+            if held is not None and held.get("status") == "read":
+                line = checked({**held, "at": at})
+            else:
+                line = checked(
+                    {
+                        "id": identifier,
+                        "kind": "paths",
+                        "v": RULES,
+                        "at": at,
+                        "base": base,
+                        "head": head,
+                        "status": "gone",
+                        "files": [],
+                    }
+                )
+            if line is not None:
+                self._write([line])
+            return
+        except github.SourceUnreadable as exc:
+            msg = str(exc)
+            if "answered 401 " in msg or "answered 403 " in msg:
+                raise
+            if held is not None and held.get("status") == "read":
+                line = checked({**held, "at": at})
+            else:
+                line = checked(
+                    {
+                        "id": identifier,
+                        "kind": "paths",
+                        "v": RULES,
+                        "at": at,
+                        "base": base,
+                        "head": head,
+                        "status": "unreadable",
+                        "files": [],
+                    }
+                )
+            if line is not None:
+                self._write([line])
+            return
+        raw_files = body.get("files")
+        if not isinstance(raw_files, list):
+            if held is not None and held.get("status") == "read":
+                line = checked({**held, "at": at})
+            else:
+                line = checked(
+                    {
+                        "id": identifier,
+                        "kind": "paths",
+                        "v": RULES,
+                        "at": at,
+                        "base": base,
+                        "head": head,
+                        "status": "unreadable",
+                        "files": [],
+                    }
+                )
+            if line is not None:
+                self._write([line])
+            return
+        seen: set[str] = set()
+        for item in raw_files:
+            if not isinstance(item, dict):
+                continue
+            for key in ("filename", "previous_filename"):
+                raw = item.get(key)
+                if isinstance(raw, str):
+                    norm = normalize_repo_path(raw)
+                    if repo_path_ok(norm):
+                        seen.add(norm)
+        ordered = sorted(seen)
+        truncated = len(raw_files) >= GITHUB_COMPARE_FILE_CAP or len(ordered) > MAX_HEAD_PATHS
+        payload: dict = {
+            "id": identifier,
+            "kind": "paths",
+            "v": RULES,
+            "at": at,
+            "base": base,
+            "head": head,
+            "status": "read",
+            "files": ordered[:MAX_HEAD_PATHS],
+        }
+        if truncated:
+            payload["truncated"] = True
+        line = checked(payload)
+        if line is not None:
+            self._write([line])
+
+    def paths(self) -> None:
+        self.step = "paths"
+        for base, head in self.paths_left():
+            self._read_head_paths(base, head)
+
     def reached(self) -> dict:
         window = (self.now - self.start).total_seconds()
         have = listed_spans(self.record, self.now, self.rebuild)
@@ -796,6 +951,7 @@ class Collection:
             "failed_summaries_left": sum(job[4] for _, job in summaries),
             "failed_test_logs_left": len(self.failed_test_logs_left()),
             "passed_summaries_left": sum(not job[4] for _, job in summaries),
+            "paths_left": len(self.paths_left()),
         }
 
 
@@ -1057,9 +1213,13 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
                 elif isinstance(found["ci"].get("reached"), dict):
                     found["ci"]["reached"]["pairs_left"] = pair_outcome.pairs_left
                     state["ci"]["reached"] = dict(found["ci"]["reached"])
-            elif ci_whole:
-                rebuilt("ci")
-    elif ci_whole:
+                ci_whole = False
+
+    if "ci" in found and found["ci"]["status"] == "read":
+        paths_whole = _collect_ci_paths(collection, found["ci"], state, requests)
+        ci_whole = ci_whole and paths_whole
+
+    if ci_whole:
         rebuilt("ci")
 
     folded = (
@@ -1202,3 +1362,37 @@ def _collect_ci(
     collection.state["ci"] = {k: v for k, v in source.items() if k in ("status", "why", "reached")}
     collection.state["ci"]["at"] = stamp(record_now())
     return source, bool(whole)
+
+
+def _collect_ci_paths(collection: Collection, source: dict, state: dict, requests: int) -> bool:
+    """Collect changed file paths per unique (base, head) after failure pairing finishes."""
+    why: str | None = None
+    added_before = collection.added
+    try:
+        collection.paths()
+    except Stop as stop:
+        why = {
+            "requests": f"requests: reached the limit of {requests} requests",
+            "allowance": "allowance: the account's hourly GitHub allowance is down to half",
+        }[stop.why]
+    except github.ServiceUnavailable as exc:
+        why = f"gh: GitHub could not be read ({exc})"
+    except (github.SourceUnreadable, NotFound) as exc:
+        why = f"github: GitHub stopped answering as expected ({exc})"
+    source["added"] = source.get("added", 0) + (collection.added - added_before)
+    paths_left = len(collection.paths_left())
+    if why is None and paths_left == 0:
+        return True
+    reached = dict(collection.reached())
+    reached.pop("listed_whole", None)
+    reached["step"] = "paths"
+    source["status"] = "partly"
+    source["why"] = why or "the window is not all read"
+    source["reached"] = reached
+    state["ci"] = {
+        "status": "partly",
+        "why": source["why"],
+        "reached": reached,
+        "at": stamp(record_now()),
+    }
+    return False

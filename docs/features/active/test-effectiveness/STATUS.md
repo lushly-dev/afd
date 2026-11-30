@@ -399,7 +399,10 @@ The owner's decisions 2 and 3 were made on 2026-11-29. Order: #3490 follows #332
   `botcore-factory`.
 
 - `gate-outcome-replay` and full `--by decision` tracking (`holding`, `kept`, `contradicted`,
-  `superseded`, `due`, `since`, `undecided`), with scenarios 07 and 08 (#3491): not started.
+  `superseded`, `due`, `since`, `undecided`), with scenarios 07 and 08 (#3491): implemented in
+  `gate_outcome/replay.py`, `gate_outcome/report_decisions.py`, `gate_outcome/collect.py` (`paths`
+  lines), `gate_outcome/record.py`, and `gate_outcome/report_classes.py`; scenarios 07 and 08 run
+  in `test_gate_outcome_scenarios.py` with zero `WAITING` entries.
 
 - `triage-issues` reading contradicted and due decisions and filing sub-issues under #1387
   (#3492): not started.

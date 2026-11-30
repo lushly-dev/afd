@@ -184,13 +184,14 @@ class World:
         self.next_run += 1
         run_id = self.next_run
         names = {"beds": "Beds", "shed": "Shed"}
+        head_num = run_id if event == "merge_group" else 100 + (run_id % 120)
         base = {
             "id": run_id,
             "name": names[workflow],
             "path": f".github/workflows/{workflow}.yml",
             "event": event,
             "status": "completed",
-            "head_sha": sha(run_id),
+            "head_sha": sha(head_num),
             "head_branch": f"gh-readonly-queue/main/pr-{run_id % 500}-{sha(42)}"
             if event == "merge_group"
             else f"feature/{run_id}",
@@ -411,6 +412,7 @@ def build(scenario: str) -> dict:
     import world_compare
     import world_findings
     import world_pairs
+    import world_replay
 
     if scenario[:3] in world_findings.WORLDS:
         return world_findings.WORLDS[scenario[:3]]()
@@ -418,6 +420,8 @@ def build(scenario: str) -> dict:
         return world_pairs.WORLDS[scenario[:3]]()
     if scenario[:3] in world_compare.WORLDS:
         return world_compare.WORLDS[scenario[:3]]()
+    if scenario[:3] in world_replay.WORLDS:
+        return world_replay.WORLDS[scenario[:3]]()
     if scenario.startswith("01-"):
         return scenario_01()
     if scenario.startswith("02-"):

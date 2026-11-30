@@ -1,6 +1,8 @@
-# JTBD scenario for the Test effectiveness proposal. The data is invented. Nothing is built, so
-# this file is checked, not run. Once built it runs against a prepared repository, a recorded
-# set of API answers and a record.
+# JTBD scenario for the Test effectiveness proposal. The data is invented. It runs in Botcore's
+# core tests (endpoints/botcore/tests/test_gate_outcome_scenarios.py) through AFD's scenario
+# runner, against a prepared repository, recorded GitHub Actions answers, local pnpm verify runs,
+# and a temporary record; the world it reads is described in
+# endpoints/botcore/tests/scenarios/gate_outcome/world_replay.py.
 name: Replay a narrower trigger or a move to daily before deciding
 description: >-
   When I propose a narrower trigger or a move to daily, I want the runs it would have saved

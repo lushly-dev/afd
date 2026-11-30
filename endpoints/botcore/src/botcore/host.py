@@ -1098,6 +1098,14 @@ TOOL_POLICIES = {
     "docs_preflight": CommandPolicy(_SUBPROCESS, _SUBPROCESS),
     # gh api and git fetch, appended to the gate outcome record in the user's home.
     "gate_outcome_collect": CommandPolicy(("subprocess", "service", "history-write"), _GITHUB),
+    "gate_outcome_replay": CommandPolicy(
+        lambda args: (
+            ("subprocess", "source-write") if args.get("decision_out") else ("subprocess",)
+        ),
+        _SUBPROCESS,
+        paths=("decision_out",),
+        possible_effects=("subprocess", "source-write"),
+    ),
     "gate_outcome_report": CommandPolicy(_SUBPROCESS, _SUBPROCESS),  # git remote, git show
     # Reads one log, given as text or a file inside the target (the handler checks): read-only.
     "failing_tests_read": CommandPolicy(),

@@ -801,6 +801,14 @@ function standingOf(read) {
 export function checkFolder({ root, folder = FOLDER, git = gitIn(root), env = process.env }) {
 	const read = readFolder(resolve(root, folder));
 	const problems = checkEntries(read);
+	for (const { file, entry } of read.entries) {
+		if (!entry || typeof entry !== 'object' || typeof entry.approved?.by !== 'string') continue;
+		if (entry.approved.by.trim().toLowerCase() === 'pending-owner') {
+			problems.push(
+				`${file}: draft decision still carries placeholder approval ("pending-owner"); get owner approval and rewrite the entry before merging`
+			);
+		}
+	}
 	const notes = [];
 	// Refuse any symlink along the path from root to folder (e.g. `scripts/policy` -> elsewhere).
 	if (!read.missing && !read.symlink) {

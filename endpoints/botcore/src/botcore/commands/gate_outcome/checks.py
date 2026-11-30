@@ -363,11 +363,12 @@ def _glob(pattern: str) -> re.Pattern[str]:
     while index < len(pattern):
         char = pattern[index]
         if pattern.startswith("**", index):
-            out += ".*"
-            index += 2
-            if pattern.startswith("/", index):
-                out = out[:-2] + "(?:.*/)?"
-                index += 1
+            if pattern.startswith("**/", index) and (index == 0 or pattern[index - 1] == "/"):
+                out += "(?:.*/)?"
+                index += 3
+            else:
+                out += ".*"
+                index += 2
             continue
         out += "[^/]*" if char == "*" else "[^/]" if char == "?" else re.escape(char)
         index += 1

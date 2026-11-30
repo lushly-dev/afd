@@ -519,7 +519,10 @@ first, as the limit permits. Each log read is one counted request.
   with any unverified free text digested and never raw log output), optional `images` (16-hex
   digests of each job's observed runner OS/image from its `Set up job` header) and optional
   `unreadable_jobs` (when a later rebuild sees an expired or unreadable log while keeping the
-  previously read names). `commit` lines (`commit:<revision>`, made by the
+  previously read names). `paths` lines (`paths:<base>:<head>`): the sorted, bounded (at most
+  300) relative repository paths changed between `base` and `head` from GitHub's compare API
+  (never file contents or diff hunks), with `status` (`read`, `gone`, `unreadable`) and
+  optional `truncated: true`. `commit` lines (`commit:<revision>`, made by the
   main source's rules, `v` 2): `sha`, `landed`, `type` (`fix` or `revert`), `pr`, `files` (how
   many), `units`, `records_only`, `test_paths` (at most 100) and `tests` (how many), `closes`
   (by its message), `found_by` (`[channel, class, issue or null]`), `found_by_unread`,
@@ -783,14 +786,19 @@ branch tip as of today in both windows rather than historical snapshots.
   formats 1 and 2, as `scripts/gate-decisions.mjs` writes them), newest first, whatever its date;
   a file of a newer format, of another kind or without the script's stamp is left out and warned
   of. A row: `decision` (its id), `kind`, `date`, `days_since`, `target`, `files`, `look_again`,
-  `due` (its day to look again has come), `state` (`holding`, `kept`, or `superseded` with
-  `replaced_by`), `replaces`; for `check-added`, `added`, `examples`, `proofs` (by result, and
-  `none`), `proof_runs` and `later` (the findings and escapes of its class in its area from the
-  day after it, whatever the window); for `finding`, `sets`, `proof_run`, `on_record`; for
-  `found-by`, `lines`, `on_record`; for workflow/check kinds (`trigger-narrowed`,
-  `moved-to-daily`, `kept`, `restored`, `retired`), `schedule`, `approved`, and `replay` where
-  present. Filters: `area`, `check`, `due`. `totals`: `decisions`, `kinds`, `holding`, `kept`,
-  `superseded`, `due`.
+  `due` (its day to look again has come), `state` (`holding`, `kept`, `contradicted`, or
+  `superseded` with `superseded_by` / `replaced_by`), `replaces` (and `supersedes` when set);
+  for `check-added`, `added`, `examples`, `proofs` (by result, and `none`), `proof_runs` and
+  `later` (the findings and escapes of its class in its area from the day after it, whatever the
+  window); for `finding`, `sets`, `proof_run`, `on_record`; for `found-by`, `lines`, `on_record`;
+  for workflow/check kinds (`trigger-narrowed`, `moved-to-daily`, `kept`, `restored`, `retired`),
+  `schedule`, `approved`, and `replay` where present, plus `scheduled_failures` and
+  `contradicted_by` on `moved-to-daily` (when a scheduled run fails and does not pass on another
+  attempt at the same commit), `since` (`{runs_skipped, minutes}`) on narrowing kinds, and
+  `failures_elsewhere` on `trigger-narrowed`. Top-level `undecided` lists workflow narrowings
+  landed on the default branch in the window without a covering narrowing decision entry.
+  Filters: `area`, `check`, `due`. `totals`: `decisions`, `kinds`, `holding`, `kept`,
+  `contradicted`, `superseded`, `due`, `undecided`.
 - `window` (`days`, `ending_days_ago`, `first_day`, `last_day`, `since`, `until`); `coverage`:
   `sources.ci` (`read` when every moment of the window was listed and every run that ran has
   its steps, `absent` when nothing of it was, else `partly`), `collected.ci` (`newest`
@@ -815,6 +823,34 @@ branch tip as of today in both windows rather than historical snapshots.
   names and how many are known; a filter that does not go with `by`), `NOT_COLLECTED` (no machine's
   record holds this repository), `NO_WORKSPACE`,
   `RECORD_UNAVAILABLE`, `MACHINE_SETTINGS_INVALID`.
+
+## gate_outcome_replay(workflow, days=60, job=None, paths=None, events=None, from_branch=False,
+##   decision_out=None)
+Replays a proposed workflow path filter, event change, or working-tree workflow diff over the
+collected CI and local history before deciding. Reads the record and working-tree YAML, runs git,
+and with `decision_out` runs the repository's `scripts/gate-decisions.mjs`.
+- Inputs: `workflow` (file such as `shed.yml` or display name), `days` (1 to 365, default 60),
+  optional `job` (job id or name; not combined with `paths`, which skips the whole workflow), and
+  exactly one proposal of `paths` (patterns supporting only `*`, `**` and a leading `!`, as the
+  merge queue job reads), `events` (drawn from `pull_request`, `merge_group`, `schedule`, `push`,
+  `workflow_dispatch`), or `from_branch: true` (reads the proposed path/event change from the
+  working tree's `.github/workflows/<workflow>` compared with the merge base of HEAD and the
+  default branch). Optional `decision_out` writes a draft format-2 gate decision JSON file inside
+  `scripts/policy/gate-decisions/` (through `scripts/gate-decisions.mjs` when present).
+- Result: `proposed`, `runs_considered`, `runs_skipped`, `minutes` (whole minutes), `failures`
+  (delayed failure streaks grouped by pair label, with `also_failed_elsewhere` on catches),
+  `still_ran` (other non-verdict workflows that ran on the skipped changes; job-level proposals do
+  not list sibling jobs of the same workflow here, though `also_failed_elsewhere` counts them),
+  `not_replayed`
+  (when more than 10% of runs could not be replayed, totals are omitted and `rates` is `too-few`),
+  `local` (`{runs, failed}` from `pnpm verify`, or `absent`, with a warning when quiet in CI and
+  failing locally), `decisions` (standing decisions on the target), `warnings`, `rates` (`given`
+  with `skipped_per_100_runs` on 20 replayed runs or more, else `too-few`), and `written` when
+  `decision_out` is given.
+- Errors: `VALIDATION_ERROR`, `INVALID_INPUT` (unknown workflow/job with closest names,
+  unsupported queue glob syntax, multiple or missing proposals, no branch diff, invalid or
+  existing `decision_out`), `NOT_COLLECTED`, `NO_WORKSPACE`, `RECORD_UNAVAILABLE`,
+  `MACHINE_SETTINGS_INVALID`.
 """,
     "failing-tests": """\
 # Failing Test Commands
