@@ -71,6 +71,7 @@ import type {
 import { type AppliedProjection, applyDeployment } from './apply-deployment.js';
 import { DOCUMENT_KIT } from './command-kit.js';
 import { type Bus, createBus } from './events.js';
+import { wirePagehideSaves } from './pagehide-saves.js';
 import { createLateScope, documentChainOf, type LateScopeDeps } from './scope-change.js';
 import { createShellCommands, paletteGroupOf, type ShellCommandDeps } from './shell-commands.js';
 import { createShellOpen, type ShellOpenParts } from './shell-open.js';
@@ -283,6 +284,8 @@ export interface LateParts {
 	appGated(instance: string): boolean;
 	/** Migrate legacy `loam.appearance` into `loam.settings` via `setting-set` (3.6; skipped in replay). */
 	migrate(run: (name: string, input: unknown) => Promise<CommandResult>): Promise<void>;
+	/** Blind-write staging store for dirty editors on `pagehide`, drained on boot (#3399). */
+	pagehideSaves: import('../types.js').PagehideSaveStoreV1;
 }
 
 /**
@@ -391,6 +394,12 @@ export async function createLateParts(
 			: (settledFor ?? undefined);
 	};
 	const bus = createBus(deps, shellPerson);
+	const { store: pagehideSaves, scheduleDrain } = wirePagehideSaves(
+		deps,
+		documents,
+		shellPerson,
+		reportLate
+	);
 	// Keyed by the person the shell is for, once `session-settle` is built; the adapter's until then (4.4, B2).
 	const quiet =
 		deps.personal && personalWrites(deps.personal, deps.store, deps.viewState, shellPerson);
@@ -1286,8 +1295,12 @@ export async function createLateParts(
 				clock: deps.clock,
 				copied: sessions?.copied,
 				after: (name) => {
-					if (name.startsWith('auth-')) sessions?.afterAuth();
-					else if (MEMBERSHIP_CHANGING_COMMANDS.includes(name)) sessions?.membershipChanged();
+					if (name.startsWith('auth-')) {
+						sessions?.afterAuth();
+						sessions?.follow(scheduleDrain);
+					} else if (name === 'session-settle' && shellPerson() !== undefined) {
+						void scheduleDrain();
+					} else if (MEMBERSHIP_CHANGING_COMMANDS.includes(name)) sessions?.membershipChanged();
 					// A sponsor a call found no member, as `member-remove`'s: their agent members are suspended by a
 					// top-level `agent-member-settle` after its entry, and the next call waits for it (4.4, 8.3).
 					if (agentMembers.pending()) sessions?.follow(() => agentMembers.flush());
@@ -1326,11 +1339,17 @@ export async function createLateParts(
 		hidden: (apps) => new Set(apps.filter((app) => !app.available).map((app) => app.instance)),
 		experimentOpen: (experiment) => experiments?.open(experiment) === true,
 		appGated: (instance) => experiments?.gated(instance) === true,
+		pagehideSaves,
 		async migrate(run) {
 			try {
 				await (settings as Settings).migrate(run);
 			} catch (cause) {
 				// As the apply: a failure fails the move alone, which the next stage B tries again.
+				reportLate(cause);
+			}
+			try {
+				await pagehideSaves.drain();
+			} catch (cause) {
 				reportLate(cause);
 			}
 		},

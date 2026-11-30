@@ -52,6 +52,9 @@ pub(crate) struct StepScript {
     pub(crate) requests: Vec<String>,
     /// Whether its relay ends while it runs, after its requests, as one that crashed would.
     pub(crate) ends_relay: bool,
+    /// Open a connection for this `CONNECT` request and flood its queue while keeping the fake
+    /// carrier alive on undrained output, as Docker/Podman `exec` do (#3374).
+    pub(crate) stall_relay: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +97,16 @@ impl FakeContainer {
             commands: Vec::new(),
             down: false,
         }
+    }
+}
+
+/// Optional hook run when `RelayIo::stop` stops a relay (for tests holding dials open).
+#[derive(Clone)]
+struct RelayStopHook(Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for RelayStopHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RelayStopHook(..)")
     }
 }
 
@@ -179,6 +192,10 @@ struct RuntimeState {
     /// Each container's relay while one runs, and why starting one fails, when it does.
     relays: BTreeMap<String, Relay>,
     relay_error: Option<String>,
+    /// Optional hook run when `RelayIo::stop` stops a relay (e.g. to release held test dials).
+    relay_stop_hook: Option<RelayStopHook>,
+    /// Optional hook run in `stall_relay` after sending CONNECT so tests can synchronize on `dial`.
+    relay_stall_wait_hook: Option<RelayStopHook>,
     /// Whether stopping what a step left running waits until [`FakeRuntime::release_stops`],
     /// and how many stops are waiting: the gap between two steps, held open.
     hold_stops: bool,
@@ -408,6 +425,16 @@ impl FakeRuntime {
         locked(&self.state)
             .processes
             .insert(container.to_owned(), processes);
+    }
+
+    /// Run `hook` whenever `RelayIo::stop` ends a relay.
+    pub(crate) fn on_relay_stop(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        locked(&self.state).relay_stop_hook = Some(RelayStopHook(hook));
+    }
+
+    /// Run `hook` during `stall_relay` after sending `CONNECT` to wait for the worker to enter `dial`.
+    pub(crate) fn on_relay_stall_wait(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        locked(&self.state).relay_stall_wait_hook = Some(RelayStopHook(hook));
     }
 
     /// Make the output file `path` of a checkout of `head` hold `text`.
@@ -1001,6 +1028,14 @@ impl Runtime for FakeRuntime {
                     .answers
                     .push((step.label.clone(), request.clone(), status));
             }
+            if let Some(request) = &script.stall_relay
+                && let Some(relay) = &relay
+            {
+                let wait_hook = locked(&self.state).relay_stall_wait_hook.clone();
+                let wait_fn = wait_hook.as_ref().map(|RelayStopHook(f)| f.as_ref());
+                network::flood_stalled(relay, request, wait_fn);
+                std::thread::sleep(Duration::from_millis(25));
+            }
             if script.ends_relay
                 && let Some(relay) = &relay
             {
@@ -1142,7 +1177,14 @@ impl Runtime for FakeRuntime {
         if !state.containers.contains_key(container) {
             return Err(RuntimeError::new(format!("no such container: {container}")));
         }
-        let (io, relay) = network::open()?;
+        let (mut io, relay) = network::open()?;
+        if let Some(RelayStopHook(hook)) = state.relay_stop_hook.clone() {
+            let stop = io.stop;
+            io.stop = Box::new(move || {
+                stop();
+                hook();
+            });
+        }
         state.relays.insert(container.to_owned(), relay);
         Ok(io)
     }

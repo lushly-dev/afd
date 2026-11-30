@@ -450,6 +450,9 @@ struct Shared {
     live: AtomicUsize,
     /// Set when the tunnel closes: nothing is counted, dialed or carried after it.
     closing: AtomicBool,
+    /// Latched when the reader blocks behind a connection's full queue, so [`Tunnel::lost_at_step_end`]
+    /// knows the relay's output may be undrained and its carrier still waiting on it (#3374).
+    backpressured: AtomicBool,
     /// When the reader saw the relay end, and why, if it did before the tunnel closed.
     ended: Mutex<Option<(Instant, String)>>,
     /// Every upstream socket open now, so closing the tunnel shuts them, which ends any read or
@@ -693,6 +696,7 @@ impl Proxy {
             dialer: Arc::clone(&self.dialer),
             live: AtomicUsize::new(0),
             closing: AtomicBool::new(false),
+            backpressured: AtomicBool::new(false),
             ended: Mutex::new(None),
             sockets: Mutex::new(HashMap::new()),
         });
@@ -767,8 +771,12 @@ fn read(shared: &Arc<Shared>, from_machine: &mut impl Read) -> Lost {
             Ok(Some((frame::DATA, id, payload))) => {
                 let queue = locked(&shared.queues).get(&id).cloned();
                 // Waited for outside the lock, so a full queue holds up only this reader, and a
-                // worker that stops drops its queue, which ends the wait.
-                if let Some(queue) = queue {
+                // worker that stops drops its queue, which ends the wait. Latch `backpressured`
+                // before blocking so `lost_at_step_end` knows output may still sit undrained (#3374).
+                if let Some(queue) = queue
+                    && let Err(mpsc::TrySendError::Full(payload)) = queue.try_send(payload)
+                {
+                    shared.backpressured.store(true, Ordering::SeqCst);
                     let _ = queue.send(payload);
                 }
             }
@@ -847,22 +855,45 @@ impl Tunnel {
     /// seen the relay end. The process is asked first and its answer fixes the cutoff, so an
     /// exit or an end read after it is not the step's (#3285).
     ///
-    /// What it cannot see: a relay that ended in the machine while the reader, held up behind a
-    /// connection's full queue, had stopped draining its output, which Docker's and Podman's
-    /// `exec` wait for before they exit; that reads as not lost (#3374).
-    pub fn lost_at_step_end(&self) -> Option<String> {
+    /// When both say running and the reader fell behind a connection's full queue, Docker's and
+    /// Podman's `exec` stay alive until the relay's output is drained; `in_machine`, when given,
+    /// asks [`Runtime::processes`] directly whether the relay still runs in the machine (#3374).
+    pub fn lost_at_step_end(&self, in_machine: Option<(&dyn Runtime, &str)>) -> Option<String> {
         let carrier = (self.ended)();
-        self.lost_with(carrier, Instant::now())
+        self.lost_with(carrier, Instant::now(), in_machine)
     }
 
     /// [`Self::lost_at_step_end`] given what the carrier said and the cutoff it fixed.
-    fn lost_with(&self, carrier: Option<String>, at: Instant) -> Option<String> {
+    fn lost_with(
+        &self,
+        carrier: Option<String>,
+        at: Instant,
+        in_machine: Option<(&dyn Runtime, &str)>,
+    ) -> Option<String> {
         if let Some((when, why)) = locked(&self.shared.ended).as_ref()
             && *when <= at
         {
             return Some(why.clone());
         }
-        carrier
+        if carrier.is_some() {
+            return carrier;
+        }
+        if self.shared.backpressured.load(Ordering::SeqCst)
+            && let Some((runtime, container)) = in_machine
+        {
+            return match runtime.processes(container) {
+                Ok(processes) if processes.iter().any(|p| is_relay_process(&p.command)) => None,
+                Ok(_) => Some(
+                    "the relay ended while the host's reader waited on a full connection"
+                        .to_owned(),
+                ),
+                // The host cannot tell whether its relay still runs: not the branch's doing.
+                Err(error) => Some(format!(
+                    "the relay could not be checked while the host's reader waited on a full connection: {error}"
+                )),
+            };
+        }
+        None
     }
 
     fn end(&mut self) -> Lost {
@@ -881,6 +912,14 @@ impl Tunnel {
         locked(&self.shared.queues).clear();
         self.done.recv_timeout(CLOSE_WAIT).ok().flatten()
     }
+}
+
+/// Whether a process listing's command line is the host's relay ([`crate::runtime::NODE`]
+/// running [`crate::runtime::RELAY`]).
+pub fn is_relay_process(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .eq([crate::runtime::NODE, crate::runtime::RELAY])
 }
 
 impl Drop for Tunnel {
@@ -1137,7 +1176,7 @@ mod tests {
         let relay = relay();
         relay.gone.store(true, Ordering::SeqCst);
         assert_eq!(
-            relay.tunnel.lost_at_step_end().as_deref(),
+            relay.tunnel.lost_at_step_end(None).as_deref(),
             Some("the relay's process ended")
         );
     }
@@ -1152,7 +1191,7 @@ mod tests {
             .write_all(&encode(b'?', 1, &[]))
             .unwrap();
         read_to_its_end(&relay);
-        let lost = relay.tunnel.lost_at_step_end();
+        let lost = relay.tunnel.lost_at_step_end(None);
         assert_eq!(lost.as_deref(), Some("the relay sent a frame of type `?`"));
     }
 
@@ -1162,19 +1201,292 @@ mod tests {
         // What the carrier said, and the cutoff it fixed, when the step's end was seen.
         let carrier = (relay.tunnel.ended)();
         let at = Instant::now();
-        assert_eq!(relay.tunnel.lost_with(carrier.clone(), at), None);
+        assert_eq!(relay.tunnel.lost_with(carrier.clone(), at, None), None);
         // Then its stream ends and its carrier exits, both after that cutoff.
         drop(locked(&relay.stream).take());
         relay.gone.store(true, Ordering::SeqCst);
         read_to_its_end(&relay);
         let seen = locked(&relay.tunnel.shared.ended).as_ref().unwrap().0;
         assert!(seen > at);
-        assert_eq!(relay.tunnel.lost_with(carrier, at), None);
+        assert_eq!(relay.tunnel.lost_with(carrier, at, None), None);
     }
 
     #[test]
     fn a_relay_still_running_when_the_step_ends_is_not_lost() {
         let relay = relay();
-        assert_eq!(relay.tunnel.lost_at_step_end(), None);
+        assert_eq!(relay.tunnel.lost_at_step_end(None), None);
+    }
+
+    #[test]
+    fn is_relay_process_matches_exact_node_and_relay_paths() {
+        assert!(is_relay_process(&format!(
+            "{} {}",
+            crate::runtime::NODE,
+            crate::runtime::RELAY
+        )));
+        assert!(is_relay_process(&format!(
+            "  {}   {}  ",
+            crate::runtime::NODE,
+            crate::runtime::RELAY
+        )));
+        assert!(!is_relay_process("node /usr/local/lib/loam-os/relay.mjs"));
+        assert!(!is_relay_process(&format!(
+            "{} {} --extra",
+            crate::runtime::NODE,
+            crate::runtime::RELAY
+        )));
+        assert!(!is_relay_process("pnpm verify"));
+    }
+
+    /// A dialer that holds `dial` open until released, so a connection's worker never drains its
+    /// queue and the relay reader blocks behind it (#3374).
+    struct HoldingDialer {
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl Dialer for HoldingDialer {
+        fn dial(&self, _host: &str, _port: u16) -> io::Result<TcpStream> {
+            let (lock, wake) = &*self.gate;
+            let mut open = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while !*open {
+                open = wake
+                    .wait(open)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            Err(io::Error::new(io::ErrorKind::ConnectionRefused, "released"))
+        }
+    }
+
+    /// Minimal `Runtime` stub answering `processes()` for `#3374` unit tests.
+    struct ProcessProbe {
+        calls: AtomicUsize,
+        answer: Mutex<Result<Vec<crate::runtime::Process>, crate::runtime::RuntimeError>>,
+    }
+
+    impl ProcessProbe {
+        fn new(answer: Result<Vec<crate::runtime::Process>, crate::runtime::RuntimeError>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                answer: Mutex::new(answer),
+            }
+        }
+    }
+
+    impl Runtime for ProcessProbe {
+        fn kind(&self) -> &str {
+            "docker"
+        }
+        fn version(&self) -> Result<String, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn labelled(&self) -> Result<crate::runtime::Labelled, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn made_by(
+            &self,
+            _dispatch: &str,
+        ) -> Result<crate::runtime::Labelled, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn create_volume(
+            &self,
+            _name: &str,
+            _machine: &str,
+            _made_by: Option<&str>,
+        ) -> Result<(), crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn create_container(
+            &self,
+            _spec: &crate::runtime::ContainerSpec,
+        ) -> Result<(), crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn remove_container(&self, _name: &str) -> Result<bool, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn remove_volume(&self, _name: &str) -> Result<bool, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn run_step(
+            &self,
+            _container: &str,
+            _step: &crate::runtime::StepSpec,
+            _log: &std::path::Path,
+        ) -> Result<crate::runtime::StepExit, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn kept_exits(
+            &self,
+            _container: &str,
+            _run: &str,
+        ) -> Result<BTreeMap<String, i32>, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn running(&self, _container: &str) -> Result<bool, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn stop_steps(&self, _container: &str) -> Result<(), crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn usage(
+            &self,
+            _container: &str,
+        ) -> Result<crate::runtime::Usage, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn disk(&self) -> Result<crate::runtime::Disk, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn disk_usage(
+            &self,
+            _machine: Option<&crate::runtime::MachineDisk>,
+        ) -> Result<crate::runtime::DiskUsage, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn trim(&self) -> Result<Option<u64>, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn memory(
+            &self,
+            _container: &str,
+        ) -> Result<crate::runtime::Memory, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn process_count(&self, _container: &str) -> Result<u64, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn processes(
+            &self,
+            _container: &str,
+        ) -> Result<Vec<crate::runtime::Process>, crate::runtime::RuntimeError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            locked(&self.answer).clone()
+        }
+        fn open_relay(&self, _container: &str) -> Result<RelayIo, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn copy_in(
+            &self,
+            _container: &str,
+            _source: &std::path::Path,
+            _target: &str,
+        ) -> Result<(), crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+        fn copy_out(
+            &self,
+            _container: &str,
+            _root: &str,
+            _path: &str,
+            _target: &std::path::Path,
+            _max_bytes: u64,
+        ) -> Result<crate::runtime::Copied, crate::runtime::RuntimeError> {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn a_relay_that_ended_while_reader_waits_on_a_full_queue_is_lost() {
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let proxy = Proxy::new(Arc::new(HoldingDialer {
+            gate: Arc::clone(&gate),
+        }));
+        let (from_machine, mut to_host) = io::pipe().unwrap();
+        let (_from_host, to_machine) = io::pipe().unwrap();
+        to_host
+            .write_all(&encode(frame::HELLO, 0, b"40000"))
+            .unwrap();
+        // A carrier that stays alive until its output is drained, as Docker's and Podman's `exec`
+        // do: `ended` still answers `None` even after the relay has died in the machine (#3374).
+        let stream = Arc::new(Mutex::new(Some(to_host)));
+        let stopping = Arc::clone(&stream);
+        let release_gate = Arc::clone(&gate);
+        let tunnel = proxy
+            .attach(
+                RelayIo {
+                    from_machine: Box::new(from_machine),
+                    to_machine: Box::new(to_machine),
+                    stop: Box::new(move || {
+                        drop(locked(&stopping).take());
+                        let (lock, wake) = &*release_gate;
+                        *lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                        wake.notify_all();
+                    }),
+                    ended: Box::new(|| None),
+                },
+                &["registry.npmjs.org".to_owned()],
+            )
+            .unwrap();
+
+        // Without backpressure, `processes` is never called.
+        let uncalled = ProcessProbe::new(Ok(Vec::new()));
+        assert_eq!(
+            tunnel.lost_at_step_end(Some((&uncalled, "loam-os-m-1"))),
+            None
+        );
+        assert_eq!(uncalled.calls.load(Ordering::SeqCst), 0);
+
+        // Open one connection whose worker blocks in `dial`, then send enough DATA frames to fill
+        // its `QUEUE` and stall the reader on the next `send`.
+        {
+            let mut guard = locked(&stream);
+            let out = guard.as_mut().unwrap();
+            out.write_all(&encode(frame::OPEN, 1, &[])).unwrap();
+            out.write_all(&encode(
+                frame::DATA,
+                1,
+                b"CONNECT registry.npmjs.org:443 HTTP/1.1\r\nHost: registry.npmjs.org:443\r\n\r\n",
+            ))
+            .unwrap();
+            for _ in 0..=(QUEUE + 1) {
+                out.write_all(&encode(frame::DATA, 1, b"x")).unwrap();
+            }
+            out.flush().unwrap();
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !tunnel.shared.backpressured.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "the reader never hit backpressure");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The relay ended in the machine while the carrier stayed alive on undrained output:
+        // `processes` lists no relay -> reported as lost.
+        let absent = ProcessProbe::new(Ok(Vec::new()));
+        assert_eq!(
+            tunnel
+                .lost_at_step_end(Some((&absent, "loam-os-m-1")))
+                .as_deref(),
+            Some("the relay ended while the host's reader waited on a full connection")
+        );
+        assert_eq!(absent.calls.load(Ordering::SeqCst), 1);
+
+        // Control: when the relay is still listed in the container, it is not lost.
+        let present = ProcessProbe::new(Ok(vec![crate::runtime::Process {
+            pid: 42,
+            command: format!("{} {}", crate::runtime::NODE, crate::runtime::RELAY),
+            cpu_percent: 0.1,
+            memory_bytes: 1024,
+            elapsed_seconds: Some(2),
+        }]));
+        assert_eq!(
+            tunnel.lost_at_step_end(Some((&present, "loam-os-m-1"))),
+            None
+        );
+        assert_eq!(present.calls.load(Ordering::SeqCst), 1);
+
+        // Probe error fails closed to host fault rather than blaming the branch.
+        let failed = ProcessProbe::new(Err(crate::runtime::RuntimeError::new("daemon busy")));
+        let why = tunnel
+            .lost_at_step_end(Some((&failed, "loam-os-m-1")))
+            .expect("probe error must report lost");
+        assert!(why.contains("daemon busy"), "{why}");
+        assert_eq!(failed.calls.load(Ordering::SeqCst), 1);
+
+        let _ = tunnel.close();
     }
 }

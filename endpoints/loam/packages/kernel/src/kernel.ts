@@ -1317,6 +1317,9 @@ export async function createKernelParts(
 		async flush() {
 			if (!disposed) await viewState.flush();
 		},
+		get pagehideSaves() {
+			return lateParts?.pagehideSaves;
+		},
 		async dispose() {
 			if (disposed) return;
 			disposed = true;

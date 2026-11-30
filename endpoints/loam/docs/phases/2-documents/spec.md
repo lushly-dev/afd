@@ -644,7 +644,7 @@ Each reads its scope's record and writes it in one step, after its last wait, so
 - **The hook.** An editor's `save()` writes through its own commands. **The shell has no save command:** a type's instance commands are what write, and an agent saves by calling them.
 - **`autosave_ms`.** `editor-dirty-set { dirty: true }` starts the chrome's timer, which calls `save()` when it ends. Every further edit restarts it. With none, Mod+S calls it. **Mod+S is a new kind of binding,** `{ chord: 'Mod+S', save: true }`, since `ShellKeybindingV0` holds a `command` or `focus` (`keybindings.ts:7-18`) and the shell has no save command; it joins `SHELL_RESERVED_CHORDS_V1` and `SHELL_KEYBINDINGS_V0` together, whose test holds them equal. `keybindingFor` skips it. The chrome calls `preventDefault` only when an editor is the active owner, and Mod+S with a type that saves itself still flushes it.
 - **Closing a dirty tab.** The chrome calls `save()` first when the type autosaves. When it does not, or `save()` rejects, it opens a phase 1 modal: `Close without saving?`, confirm `Discard`, `danger`, cancel `Keep editing`. Three buttons wait for phase 4. **Amended by phase 4's step 6 (A-P2-1):** the close prompt is [phase 4's 7.3](../4-settings/spec.md#73-the-close-prompt-881): only the person's own close opens it, the kernel's `editor-close` of a dirty tab from a person's gesture, with Save (the default, the editor's `save()`), Discard (`danger`) and Cancel or Escape; an agent's or a port's `editor-close` gets `EDITOR_TAB_DIRTY`, with no modal. A draft whose tab the kernel no longer holds is asked the same three in the shell's own modal. A tab another's call closes, an agent's `discard: true` among them, saves an editor still unsaved first; when that save rejects, a `danger` toast says so and the editor keeps its draft in a tab of its document, unsaved, for the person to save or discard, and a parked editor whose save rejects goes back into its tab. A draft is lost after its toast only in the cases Status deviation 16 lists: main has left that scope's area, the person changes scope, the page goes, the reopen's `stay` is refused, or every group the reopen can reach already holds the document with an unsaved editor or is full (amended by step 10).
-- **Reload and `pagehide`.** The chrome calls `save()` of every dirty editor on `pagehide`, without waiting, as it flushes view-state. #660's fix covers view-state's flush only: a save still awaits IndexedDB events before its content is requested, so it can be lost on a reload ([#3399](https://github.com/lushly-dev/afd/issues/3399)). An edit lost so is what a type accepts by choosing a long `autosave_ms`.
+- **Reload and `pagehide`.** On `pagehide`, the chrome first stages every dirty native editor that implements `pendingSave()` (such as `notes-editor`) into `editor-pagehide-save` via a synchronous blind-write `POST` batch so it commits under IndexedDB without waiting for an event ([#3399](https://github.com/lushly-dev/afd/issues/3399)), and then calls `save()` on every dirty editor without waiting, clearing the staged row if the live save completes, on `pageshow`, or on Discard. On the next boot (and after sign-in or `session-settle` in `provider` mode), stage B drains staged rows belonging to the active workspace and person through the real command pipeline (`runNow`), checking app ownership, document binding, and `updatedAt <= stagedAt` so older drafts never overwrite newer saves. Editors that do not implement `pendingSave()` (such as sandboxed view editors) keep the async `save()` path alone.
 - **`save()` failing.** The tab stays dirty, and the failure is a `danger` toast, with its code and suggestion, as a surface's command failing is (9.6).
 
 ### 5.6 The editor contract
@@ -662,11 +662,15 @@ export interface DocumentRefV1 {
 }
 export interface DocumentChangeV1 { readonly document: string; readonly command: string; readonly seq?: number }
 
+export interface EditorPendingSaveV1 { readonly command: string; readonly input: Record<string, unknown> }
+
 /** Assigned before it connects. Every hook is optional, and all are called by the shell. */
 export interface LoamEditorElementV1 extends LoamSurfaceElementV1 {
 	document?: DocumentRefV1;
 	/** Write through the type's own commands. Rejecting keeps the tab dirty. */
 	save?(): Promise<void>;
+	/** Synchronous snapshot of the save command to stage on `pagehide`, or `null` when clean (#3399). */
+	pendingSave?(): EditorPendingSaveV1 | null;
 	/** Called before the element is dropped. Not given a time limit. */
 	dispose?(): void | Promise<void>;
 	/** Another call changed this document: re-read it. Called on every open editor of it, this one's own calls included (5.7). */

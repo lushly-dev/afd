@@ -18,6 +18,7 @@ import {
 	type DocumentRefV1,
 	EDITOR_DIRTY_EVENT,
 	EDITOR_SELECTION_EVENT,
+	type EditorPendingSaveV1,
 	type LoamEditorElementV1,
 } from '@lushly-dev/loam-sdk';
 import { linkChanges, linkToken } from './links.js';
@@ -271,6 +272,7 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 	/** The save in flight: one at a time, so two never overlap and a re-read never meets a half-written draft. */
 	#writing: Promise<void> = Promise.resolve();
 	#reading: Promise<void> | null = null;
+	#loaded = false;
 
 	constructor() {
 		super();
@@ -331,8 +333,16 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			this.embeds = [...content.embeds];
 		}
 		if (first) {
+			const typed = this.draft !== '';
 			this.#saved = text;
-			this.#replace(text);
+			this.#loaded = true;
+			// Do not clobber edits the person already typed before the initial read returned.
+			if (!typed) {
+				this.#replace(text);
+			} else if (text !== '' && text !== this.draft) {
+				this.#theirs = text;
+				this.conflict = true;
+			}
 			return;
 		}
 		// The store holds the draft itself, as after this editor's own save: clean, with no conflict.
@@ -396,6 +406,16 @@ export class NotesEditor extends FASTElement implements LoamEditorElementV1 {
 			new CustomEvent(EDITOR_SELECTION_EVENT, { detail: range, bubbles: true, composed: true })
 		);
 		return true;
+	}
+
+	/** Synchronous snapshot of the unsaved draft for `pagehide` staging (#3399). */
+	pendingSave(): EditorPendingSaveV1 | null {
+		const id = this.document?.id;
+		if (!id || !this.#loaded || !this.dirty) return null;
+		return {
+			command: 'notes-content-set',
+			input: { document: id, text: this.draft, embeds: [...this.embeds] },
+		};
 	}
 
 	/** Write the draft through `notes-content-set`; rejecting keeps the tab dirty (5.5). */

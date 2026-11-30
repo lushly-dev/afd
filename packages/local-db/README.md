@@ -95,10 +95,14 @@ tests written against the memory adapter describe production behavior:
   failed. `HttpAdapter` sends the batch as one `POST /batch`, so the server must implement the
   same semantics.
 - **`IndexedDbAdapter` lands a batch of blind writes on unload.** It requests every `POST`
-  without `createOnly` and every `DELETE` at once, and a batch of only those commits without
-  waiting for an IndexedDB event (`IDBTransaction.commit()`), so once the connection is open (any
-  earlier call opens it) a batch called in `pagehide` needs no event after the page unloads. `update()`, and a batch with a `GET`, `PUT`, `PATCH` or `createOnly` `POST`, read
-  first and wait for that event, so they can be lost when called as the page unloads.
+  without `createOnly` and every `DELETE` at once, caches its open `IDBDatabase` handle so the
+  transaction starts without awaiting a microtask, and commits a batch of only blind writes
+  without waiting for an IndexedDB event (`IDBTransaction.commit()`). Both `IndexedDbAdapter` and
+  `SqliteAdapter` set `orderedWrites = true`, telling callers such as `@lushly-dev/afd-view-state`
+  that overlapping `batch()` calls are applied in call order so a `pagehide` flush does not have
+  to wait for an earlier in-flight batch's completion event ([#3403](https://github.com/lushly-dev/afd/issues/3403)).
+  `update()`, and a batch with a `GET`, `PUT`, `PATCH` or `createOnly` `POST`, read first and wait
+  for that event, so they can be lost when called as the page unloads.
 - **Errors** reject with `DataAdapterError` (`status`, `code`: `NOT_FOUND`, `CONFLICT`,
   `INVALID_NAME`, `INVALID_PATH` or `HTTP_<status>`; `IndexedDbAdapter` adds
   `STORAGE_UNAVAILABLE` and `STORAGE_ERROR`).

@@ -17,11 +17,14 @@ function isNotFoundError(error: unknown): boolean {
  * Batches rapid state changes into debounced adapter writes.
  * Internal module — not exported from the package.
  *
- * Flushes are single-flight: each flush is chained after the previous one, so
- * writes for an ID never overlap and the last state scheduled is the last one
- * written, whatever order the network completes requests in. A flush requested
- * while another is running re-runs afterwards for the state that changed
- * meanwhile. `destroy()` waits for every queued flush.
+ * By default flushes are single-flight: each flush is chained after the previous
+ * one, so writes for an ID never overlap and the last state scheduled is the last
+ * one written, whatever order the network completes requests in. When the adapter
+ * sets `orderedWrites: true` (for example `IndexedDbAdapter`), a flush with pending
+ * changes starts its `batch` immediately without waiting for an in-flight batch's
+ * completion event, relying on the adapter's FIFO write order and `flushedGeneration`
+ * so a `pagehide` flush lands on unload (#3403). `destroy()` waits for every queued
+ * or in-flight flush.
  *
  * A flush writes every pending record in one `batch` of `POST`s, which replace each record whole and read
  * nothing first, so `IndexedDbAdapter` requests them all at once and a flush started in `pagehide` lands
@@ -35,15 +38,19 @@ export class DebouncedPersistence {
 	private pending = new Map<string, Record<string, unknown>>();
 	/** Per ID, renewed by every `schedule` and `discard`: a failed write is kept only while it is unchanged. */
 	private generation = new Map<string, number>();
+	/** Per ID, the latest generation already sent to `writeAll` or discarded, so an earlier fallback never overwrites it. */
+	private flushedGeneration = new Map<string, number>();
 	private changes = 0;
 	/** IDs whose failure is logged: each is logged once, until a write of it succeeds. */
 	private logged = new Set<string>();
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private destroyed = false;
 	/** The end of the flush chain. Never rejects. */
-	private tail: Promise<unknown> = Promise.resolve();
+	private tail: Promise<ViewStateFlushResult> = Promise.resolve({ failed: [] });
 	/** A flush that is queued but has not taken its snapshot of `pending` yet. */
 	private queued: Promise<ViewStateFlushResult> | null = null;
+	/** True while a failed batch's per-record fallback is running, so no flush overlaps it. */
+	private fallingBack = false;
 
 	constructor(
 		private readonly adapter: NonNullable<ViewStateRegistryOptions['adapter']>,
@@ -73,21 +80,31 @@ export class DebouncedPersistence {
 			clearTimeout(this.timer);
 			this.timer = null;
 		}
+		// When the adapter guarantees FIFO batch order (e.g. IndexedDB's readwrite transactions),
+		// start the batch immediately instead of waiting for an in-flight flush's completion event,
+		// which a page unloading in `pagehide` never receives (#3403). When nothing is pending, fall
+		// through to the chain so any failure still re-queuing in `tail` is drained and reported,
+		// without setting `queued` to block a later `pagehide` flush.
+		if (this.adapter.orderedWrites && this.pending.size > 0 && !this.fallingBack) {
+			return this.flushOrdered();
+		}
 		// A queued flush has not read `pending` yet, so it will include this state.
 		if (this.queued) return this.queued;
 
 		const run = this.tail.then(() => {
-			this.queued = null;
+			if (this.queued === run) this.queued = null;
 			return this.drain();
 		});
-		this.queued = run;
+		if (!this.adapter.orderedWrites || this.fallingBack) this.queued = run;
 		this.tail = run;
 		return run;
 	}
 
 	/** Forget a write not yet made for `id`, as a hydrate that applied the stored state does. */
 	discard(id: string): void {
-		this.generation.set(id, ++this.changes);
+		const next = ++this.changes;
+		this.generation.set(id, next);
+		this.flushedGeneration.set(id, next);
 		this.pending.delete(id);
 	}
 
@@ -96,22 +113,69 @@ export class DebouncedPersistence {
 		return this.flush();
 	}
 
-	private async drain(): Promise<ViewStateFlushResult> {
-		const entries = [...this.pending.entries()].map(
-			([id, value]) => [id, value, this.generation.get(id)] as const
-		);
+	private takePending(): ReadonlyArray<
+		readonly [string, Record<string, unknown>, number | undefined]
+	> {
+		const entries = [...this.pending.entries()].map(([id, value]) => {
+			const gen = this.generation.get(id);
+			if (gen !== undefined) this.flushedGeneration.set(id, gen);
+			return [id, value, gen] as const;
+		});
 		this.pending.clear();
+		return entries;
+	}
+
+	private flushOrdered(): Promise<ViewStateFlushResult> {
+		const entries = this.takePending();
+		const previous = this.tail;
+		const written = this.writeAll(entries);
+		const run = previous.then(async (prev): Promise<ViewStateFlushResult> => {
+			let failed: string[] = [];
+			if (await written) {
+				for (const [id] of entries) this.logged.delete(id);
+			} else {
+				({ failed } = await this.fallback(entries));
+			}
+			// If the preceding flush failed and put records back in `pending`, retry them now so
+			// every flush still reports any unsaved record left behind by an earlier flush.
+			if (prev.failed.length > 0 && this.pending.size > 0) {
+				const retry = await this.drain();
+				if (retry.failed.length > 0) {
+					failed = [...new Set([...failed, ...retry.failed])];
+				}
+			}
+			return { failed };
+		});
+		this.tail = run;
+		return run;
+	}
+
+	private async drain(): Promise<ViewStateFlushResult> {
+		const entries = this.takePending();
 		if (entries.length === 0) return { failed: [] };
 		if (await this.writeAll(entries)) {
 			for (const [id] of entries) this.logged.delete(id);
 			return { failed: [] };
 		}
+		return this.fallback(entries);
+	}
+
+	private async fallback(
+		entries: readonly (readonly [string, Record<string, unknown>, number | undefined])[]
+	): Promise<ViewStateFlushResult> {
 		const failed: string[] = [];
-		for (const [id, value, generation] of entries) {
-			if (await this.write(id, value)) continue;
-			failed.push(id);
-			// Kept for the next flush, unless a newer state or a hydrate replaced it while it was being written.
-			if (this.generation.get(id) === generation) this.pending.set(id, value);
+		this.fallingBack = true;
+		try {
+			for (const [id, value, generation] of entries) {
+				// Skip entries already superseded by a newer dispatched batch or discard.
+				if (this.flushedGeneration.get(id) !== generation) continue;
+				if (await this.write(id, value)) continue;
+				failed.push(id);
+				// Kept for the next flush, unless a newer state or a hydrate replaced it while it was being written.
+				if (this.generation.get(id) === generation) this.pending.set(id, value);
+			}
+		} finally {
+			this.fallingBack = false;
 		}
 		return { failed };
 	}

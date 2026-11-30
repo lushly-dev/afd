@@ -113,6 +113,7 @@ function storageError(error: unknown, action: string): DataAdapterError {
  * ```
  */
 export class SqliteAdapter implements DataAdapter {
+	readonly orderedWrites = true;
 	/** The database file. */
 	readonly path: string;
 	/** Whether the adapter only reads (see {@link SqliteAdapterOptions.readOnly}). */

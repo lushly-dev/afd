@@ -175,6 +175,8 @@ export class LoamEditorFrame extends FASTElement {
 	kind: 'native' | 'view' = 'native';
 	#mount: LoamMount | LoamViewFrame | null = null;
 	#parked: Offsets = [];
+	#instance = '';
+	#documentRef: DocumentRefV1 | null = null;
 
 	constructor() {
 		super();
@@ -246,6 +248,8 @@ export class LoamEditorFrame extends FASTElement {
 		element: string,
 		reference: DocumentRefV1
 	): Promise<void> {
+		this.#instance = instance;
+		this.#documentRef = reference;
 		try {
 			await host.ensureActivated(instance);
 		} catch (cause) {
@@ -303,6 +307,26 @@ export class LoamEditorFrame extends FASTElement {
 	/** The type's `save()`, or nothing for one with none. */
 	async save(): Promise<void> {
 		await this.editor?.save?.();
+	}
+
+	/** Synchronous snapshot of the editor's unsaved command for `pagehide` staging (#3399). */
+	pendingSave(): import('@lushly-dev/loam-kernel').StageEditorSaveInputV1 | null {
+		const ref = this.#documentRef;
+		if (!ref || !this.#instance) return null;
+		const pending = this.editor?.pendingSave?.();
+		if (!pending) return null;
+		return {
+			document: ref.id,
+			scope: ref.scope,
+			instance: this.#instance,
+			command: pending.command,
+			input: pending.input,
+		};
+	}
+
+	/** The document id opened in this frame, if any. */
+	get documentId(): string | undefined {
+		return this.#documentRef?.id;
 	}
 
 	/** Another call changed the document (5.7). */

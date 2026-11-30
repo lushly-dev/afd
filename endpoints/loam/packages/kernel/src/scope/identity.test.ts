@@ -728,6 +728,47 @@ describe("a person's pending write (the step 1 review's I1)", () => {
 		});
 	});
 
+	it('requests and commits a pagehide flush behind an in-flight flush over IndexedDB (#3403)', async () => {
+		const factory = new IDBFactory();
+		const store = new IndexedDbAdapter({ name: 'pagehide-overlap', indexedDB: factory });
+		const personal = personalStore(store, () => BEA);
+		const registry = new ViewStateRegistry({ adapter: personal });
+		personalWrites(personal, store, registry, () => BEA);
+		expect(personal.orderedWrites).toBe(true);
+		let scope: Record<string, unknown> = {};
+		registry.register('loam.scope', {
+			get: () => scope,
+			set: (partial) => {
+				scope = { ...scope, ...partial };
+			},
+		});
+		// Open the database before `pagehide`, as a running page has already done.
+		await store.update('settings', personalRecordId('loam.scope', BEA), {
+			value: { project: 'initial' },
+		});
+		const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+		const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+		try {
+			// Earlier flush (e.g. 300 ms debounce) starts and is still awaiting IndexedDB oncomplete.
+			registry.set('loam.scope', { project: 'prj_one' });
+			const first = registry.flush();
+			// State changes again and pagehide calls flush() while the earlier flush is in flight.
+			registry.set('loam.scope', { project: 'prj_two' });
+			const second = registry.flush();
+			// Both batches requested and committed synchronously before any IndexedDB event.
+			expect(put).toHaveBeenCalledTimes(2);
+			expect(commit).toHaveBeenCalledTimes(2);
+			expect(await first).toEqual({ failed: [] });
+			expect(await second).toEqual({ failed: [] });
+		} finally {
+			vi.restoreAllMocks();
+		}
+		const reloaded = new IndexedDbAdapter({ name: 'pagehide-overlap', indexedDB: factory });
+		expect(await reloaded.get('settings', personalRecordId('loam.scope', BEA))).toMatchObject({
+			value: { project: 'prj_two' },
+		});
+	});
+
 	it('is written before a sign-in or sign-out changes the person', async () => {
 		const made = await providerWorkspace();
 		await signIn(made.kernel, 'bea@example.com');

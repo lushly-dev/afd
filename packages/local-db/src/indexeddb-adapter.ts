@@ -91,10 +91,14 @@ function settle<T>(request: IDBRequest<T>, action: string): Promise<T> {
  * ```
  */
 export class IndexedDbAdapter implements DataAdapter {
+	/** IndexedDB runs overlapping `readwrite` transactions on the store in creation order (#3403). */
+	readonly orderedWrites = true;
 	/** The database name. */
 	readonly name: string;
 	private readonly factory: IDBFactory | undefined;
 	private connection: Promise<IDBDatabase> | undefined;
+	/** The open database, so once open a blind-write batch starts and commits synchronously in `pagehide`. */
+	private db: IDBDatabase | undefined;
 
 	constructor(options: IndexedDbAdapterOptions) {
 		if (typeof options?.name !== 'string' || options.name === '') {
@@ -219,6 +223,7 @@ export class IndexedDbAdapter implements DataAdapter {
 	async close(): Promise<void> {
 		const connection = this.connection;
 		this.connection = undefined;
+		this.db = undefined;
 		if (connection) (await connection.catch(() => undefined))?.close();
 	}
 
@@ -272,13 +277,17 @@ export class IndexedDbAdapter implements DataAdapter {
 					return;
 				}
 				const forget = () => {
-					if (this.connection === opening) this.connection = undefined;
+					if (this.connection === opening) {
+						this.connection = undefined;
+						this.db = undefined;
+					}
 				};
 				db.onversionchange = () => {
 					db.close();
 					forget();
 				};
 				db.onclose = forget;
+				if (this.connection === opening) this.db = db;
 				resolve(db);
 			};
 			request.onerror = () => reject(storageError(request.error, 'open the database'));
@@ -301,7 +310,7 @@ export class IndexedDbAdapter implements DataAdapter {
 		mode: IDBTransactionMode,
 		work: (store: IDBObjectStore, rollback: () => void, commit: () => void) => Promise<T>
 	): Promise<T> {
-		const db = await this.open();
+		const db = this.db ?? (await this.open());
 		let transaction: IDBTransaction;
 		try {
 			transaction = db.transaction(STORE, mode);
