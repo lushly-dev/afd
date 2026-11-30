@@ -849,6 +849,677 @@ def test_rerun_check_refuses_skipped_or_non_actions_checks():
             GhGitHub(run).rerun_check(612, "ci-ok", "abc")
 
 
+def test_rerun_check_if_cancelled_siblings_reruns_cancelled_siblings_before_failed_check():
+    """lushly-dev/afd#3501: when ci-ok failed because a sibling pull_request workflow was
+    cancelled and all other siblings passed, re-run the cancelled sibling first, then ci-ok."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
+    run = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:01:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                        },
+                        {
+                            "id": 11,
+                            "name": "TypeScript",
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/150/job/1",
+                        },
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 180,
+                            "workflow_id": 2,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(run).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
+    assert [args for args, _ in run.calls if "POST" in args] == [
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    ]
+
+
+def test_rerun_check_if_cancelled_siblings_refuses_real_failures_and_missing_cancellations():
+    """Never re-run when another sibling workflow failed, when no sibling was cancelled, or when a
+    fail-fast/external check run had a real failure inside a cancelled workflow."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
+    ci_ok_failed = {
+        "id": 10,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2030-01-01T09:01:00Z",
+        "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+    }
+    cases = [
+        # Sibling workflow 2 really failed alongside cancelled workflow 1.
+        (
+            [ci_ok_failed],
+            [
+                {
+                    "id": 150,
+                    "workflow_id": 1,
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "pull_requests": [{"number": 612}],
+                },
+                {
+                    "id": 180,
+                    "workflow_id": 2,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "pull_requests": [{"number": 612}],
+                },
+                {
+                    "id": 200,
+                    "workflow_id": 3,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "pull_requests": [{"number": 612}],
+                },
+            ],
+        ),
+        # No sibling workflow was cancelled (ci-ok failed on its own without any cancelled sibling).
+        (
+            [ci_ok_failed],
+            [
+                {
+                    "id": 180,
+                    "workflow_id": 2,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "pull_requests": [{"number": 612}],
+                },
+                {
+                    "id": 200,
+                    "workflow_id": 3,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "pull_requests": [{"number": 612}],
+                },
+            ],
+        ),
+        # Fail-fast job inside a cancelled workflow concluded failure.
+        (
+            [
+                ci_ok_failed,
+                {
+                    "id": 12,
+                    "name": "Unit tests",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "started_at": "2030-01-01T09:00:00Z",
+                    "details_url": "https://github.com/o/r/actions/runs/150/job/2",
+                },
+            ],
+            [
+                {
+                    "id": 150,
+                    "workflow_id": 1,
+                    "status": "completed",
+                    "conclusion": "cancelled",
+                    "pull_requests": [{"number": 612}],
+                },
+                {
+                    "id": 200,
+                    "workflow_id": 3,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "pull_requests": [{"number": 612}],
+                },
+            ],
+        ),
+    ]
+    for check_runs, wf_runs in cases:
+        run = FakeRun(
+            {
+                "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+                checks_cmd: json.dumps({"total_count": len(check_runs), "check_runs": check_runs}),
+                runs_cmd: json.dumps({"total_count": len(wf_runs), "workflow_runs": wf_runs}),
+            }
+        )
+        assert GhGitHub(run).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is False
+        assert [args for args, _ in run.calls if "POST" in args] == []
+
+
+def test_rerun_check_if_cancelled_siblings_skips_live_target_and_raises_on_raced_check():
+    """Never double-rerun a live target workflow; raise WorldError if ci-ok raced out of failure."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
+    live_target = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                        }
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 201,
+                            "workflow_id": 3,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(live_target).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
+    assert [args for args, _ in live_target.calls if "POST" in args] == [
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"]
+    ]
+    for status, conclusion in (
+        ("in_progress", None),
+        ("completed", "success"),
+        ("completed", "cancelled"),
+    ):
+        raced = FakeRun(
+            {
+                "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+                checks_cmd: json.dumps(
+                    {
+                        "total_count": 1,
+                        "check_runs": [
+                            {
+                                "id": 10,
+                                "name": "ci-ok",
+                                "status": status,
+                                "conclusion": conclusion,
+                                "started_at": "2030-01-01T09:00:00Z",
+                                "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                            }
+                        ],
+                    }
+                ),
+            }
+        )
+        with pytest.raises(WorldError):
+            GhGitHub(raced).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc")
+
+
+def test_rerun_check_if_cancelled_siblings_does_not_shadow_same_job_name_across_workflows():
+    """F1: same-named jobs across workflows (e.g. 'Affected units') must not shadow each other,
+    while a later passing retry inside the same workflow run still supersedes an earlier failure."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
+    ci_ok_failed = {
+        "id": 10,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2030-01-01T09:03:00Z",
+        "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+    }
+    # loam.yml (run 150) failed Affected units, then violet.yml (run 160) passed Affected units
+    # later. Grouping by job name alone would shadow run 150's failure and trigger a false rerun.
+    shadowed = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "check_runs": [
+                        ci_ok_failed,
+                        {
+                            "id": 11,
+                            "name": "Affected units",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/150/job/1",
+                        },
+                        {
+                            "id": 12,
+                            "name": "Affected units",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2030-01-01T09:02:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/160/job/2",
+                        },
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 160,
+                            "workflow_id": 2,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(shadowed).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is False
+    assert [args for args, _ in shadowed.calls if "POST" in args] == []
+
+    # Within the SAME workflow run (run 160), attempt 2 passing supersedes attempt 1's failure.
+    same_run_retried = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "check_runs": [
+                        ci_ok_failed,
+                        {
+                            "id": 11,
+                            "name": "Affected units",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/160/job/1",
+                        },
+                        {
+                            "id": 12,
+                            "name": "Affected units",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "started_at": "2030-01-01T09:02:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/160/job/2",
+                        },
+                    ],
+                }
+            ),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 160,
+                            "workflow_id": 2,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(same_run_retried).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
+    assert [args for args, _ in same_run_retried.calls if "POST" in args] == [
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    ]
+
+
+def test_rerun_check_if_cancelled_siblings_recovers_after_partial_rerun_on_resume():
+    """F2: if sibling rerun POST succeeded before ci-ok POST failed with a transient error,
+    lane-resume sees the sibling at run_attempt > 1 and re-runs ci-ok instead of ejecting."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
+    check_payload = json.dumps(
+        {
+            "total_count": 1,
+            "check_runs": [
+                {
+                    "id": 10,
+                    "name": "ci-ok",
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "started_at": "2030-01-01T09:01:00Z",
+                    "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                }
+            ],
+        }
+    )
+    # Case 1: sibling is now in_progress at run_attempt 2; Case 2: sibling finished success at
+    # run_attempt 2 after ci-ok started. Both re-run only ci-ok (run 200).
+    for sibling in (
+        {
+            "id": 150,
+            "workflow_id": 1,
+            "status": "in_progress",
+            "conclusion": None,
+            "run_attempt": 2,
+            "pull_requests": [{"number": 612}],
+        },
+        {
+            "id": 150,
+            "workflow_id": 1,
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 2,
+            "updated_at": "2030-01-01T09:05:00Z",
+            "pull_requests": [{"number": 612}],
+        },
+    ):
+        resumed = FakeRun(
+            {
+                "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+                checks_cmd: check_payload,
+                runs_cmd: json.dumps(
+                    {
+                        "total_count": 2,
+                        "workflow_runs": [
+                            sibling,
+                            {
+                                "id": 200,
+                                "workflow_id": 3,
+                                "status": "completed",
+                                "conclusion": "failure",
+                                "pull_requests": [{"number": 612}],
+                            },
+                        ],
+                    }
+                ),
+            }
+        )
+        assert GhGitHub(resumed).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
+        assert [args for args, _ in resumed.calls if "POST" in args] == [
+            ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"]
+        ]
+
+    # Case 3: a sibling re-run that finished BEFORE ci-ok started is not a partial rerun.
+    stale_attempt = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: check_payload,
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "run_attempt": 2,
+                            "updated_at": "2030-01-01T08:50:00Z",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(stale_attempt).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is False
+    assert [args for args, _ in stale_attempt.calls if "POST" in args] == []
+
+
+def test_rerun_check_if_cancelled_siblings_returns_false_on_neutral_check():
+    """F3: check_status maps neutral to failure, so neutral must return False (not raise
+    WorldError and loop forever on lane-resume)."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    run = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps(
+                {
+                    "total_count": 1,
+                    "check_runs": [
+                        {
+                            "id": 10,
+                            "name": "ci-ok",
+                            "status": "completed",
+                            "conclusion": "neutral",
+                            "started_at": "2030-01-01T09:00:00Z",
+                            "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+                        }
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(run).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is False
+    assert [args for args, _ in run.calls if "POST" in args] == []
+
+
+def test_rerun_check_if_cancelled_siblings_edge_cases():
+    """Covers in-progress sibling alongside cancelled sibling, other-PR cancellation ignored,
+    non-Actions/empty check runs returning False, and completed-success target raising."""
+    checks_cmd = "gh api repos/o/r/commits/abc/check-runs?per_page=100&page=1"
+    runs_cmd = "gh api repos/o/r/actions/runs?head_sha=abc&event=pull_request&per_page=100&page=1"
+    ci_ok_failed = {
+        "id": 10,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2030-01-01T09:01:00Z",
+        "details_url": "https://github.com/o/r/actions/runs/200/job/999",
+    }
+    # In-progress sibling alongside cancelled sibling still reruns cancelled sibling + target.
+    in_progress = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps({"total_count": 1, "check_runs": [ci_ok_failed]}),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 160,
+                            "workflow_id": 2,
+                            "status": "in_progress",
+                            "conclusion": None,
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(in_progress).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is True
+    assert [args for args, _ in in_progress.calls if "POST" in args] == [
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/150/rerun"],
+        ["gh", "api", "--method", "POST", "repos/o/r/actions/runs/200/rerun"],
+    ]
+
+    # Another PR's cancelled workflow on the same SHA is ignored.
+    other_pr = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps({"total_count": 1, "check_runs": [ci_ok_failed]}),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 2,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 999}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    assert GhGitHub(other_pr).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is False
+
+    # Empty check runs or non-Actions URL return False cleanly.
+    for payload in (
+        [],
+        [
+            {
+                "id": 10,
+                "name": "ci-ok",
+                "status": "completed",
+                "conclusion": "failure",
+                "started_at": "2030-01-01T09:01:00Z",
+                "details_url": "https://external.example/build/1",
+            }
+        ],
+    ):
+        non_actions = FakeRun(
+            {
+                "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+                checks_cmd: json.dumps({"total_count": len(payload), "check_runs": payload}),
+            }
+        )
+        assert GhGitHub(non_actions).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc") is False
+
+    # Target workflow already superseded by a newer completed/success run raises WorldError.
+    target_succeeded = FakeRun(
+        {
+            "gh repo view": json.dumps({"nameWithOwner": "o/r"}),
+            checks_cmd: json.dumps({"total_count": 1, "check_runs": [ci_ok_failed]}),
+            runs_cmd: json.dumps(
+                {
+                    "total_count": 3,
+                    "workflow_runs": [
+                        {
+                            "id": 150,
+                            "workflow_id": 1,
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 200,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "pull_requests": [{"number": 612}],
+                        },
+                        {
+                            "id": 201,
+                            "workflow_id": 3,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "pull_requests": [{"number": 612}],
+                        },
+                    ],
+                }
+            ),
+        }
+    )
+    with pytest.raises(WorldError, match="already completed as success"):
+        GhGitHub(target_succeeded).rerun_check_if_cancelled_siblings(612, "ci-ok", "abc")
+
+
 def test_an_open_pr_for_the_branch_is_reused_but_never_a_fork_s():
     run = FakeRun({"gh pr list": json.dumps([{"number": 77, "isCrossRepository": False}])})
     assert GhGitHub(run).open_pr("fix/a", "t", "b") == 77

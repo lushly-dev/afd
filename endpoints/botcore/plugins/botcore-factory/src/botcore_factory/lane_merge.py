@@ -67,9 +67,9 @@ from botcore_factory.world import LANE_HOST_VARIABLE, MergeProgress, WorldError
 #: entry nor auto-merge before it is taken to have left the queue (GitHub's reads can trail
 #: its writes).
 QUEUE_GRACE_MINUTES = 2.0
-#: How long a re-run of a body-edit-cancelled required check may still read as the old attempt's
-#: ``cancelled`` while GitHub cancels the older head's edit run and creates the new attempt's
-#: check run (lushly-dev/afd#3292).
+#: How long a re-run of a body-edit-affected required check may still read as the old attempt's
+#: ``cancelled`` (#3292) or ``failure`` (#3501) while GitHub cancels the older head's edit run
+#: and creates the new attempt's check run.
 RERUN_GRACE_MINUTES = 2.0
 #: How long a pull request that left the queue must stay open before it is ejected. GitHub logs
 #: a merge as a removal too, a second before the pull request reads as merged, so the first
@@ -307,42 +307,17 @@ class Merging(Advancing):
             self.same_head(entry, progress)
             self.enter_queue(entry, progress, progress.removed_at)
             return
-        if status != "cancelled":
+        pending_rerun = entry.get("cancelledRerunPending")
+        pending_status = "cancelled" if pending_rerun is True else pending_rerun
+        if pending_status and status != pending_status:
             entry.pop("cancelledRerunPending", None)
+            pending_status = None
         if status == "failure":
-            self.eject(entry, "ci-failed", f"{check} failed on PR {pr} at {head}")
+            self._handle_failed_check(entry, pr, check, head, pending_status)
             return
         if status == "cancelled":
-            if entry.get("bodyEditedHead") == head and entry.get("cancelledRerunHead") != head:
-                try:
-                    github.rerun_check(pr, check, head)
-                except WorldError as exc:
-                    entry["checkSince"] = self.at
-                    raise LaneTrouble(
-                        f"{check} was cancelled on PR {pr}; re-running it failed: {exc}"
-                    ) from exc
-                entry["cancelledRerunHead"] = head
-                entry["cancelledRerunAt"] = self.at
-                entry["cancelledRerunPending"] = True
-                entry["checkSince"] = self.at
-                self.actions.append(
-                    f"re-ran cancelled {check} on PR {pr} at {head} after body edit"
-                )
-                return
-            if (
-                entry.get("cancelledRerunHead") == head
-                and entry.get("cancelledRerunPending")
-                and self.minutes(entry.get("cancelledRerunAt")) <= RERUN_GRACE_MINUTES
-            ):
-                return
-            entry["checkSince"] = self.at
-            entry.pop("cancelledRerunPending", None)
-            if entry.get("cancelledRerunHead") == head:
-                raise LaneTrouble(
-                    f"{check} was cancelled on PR {pr} at {head} after the lane already re-ran it "
-                    "once; re-run it, then lane-resume"
-                )
-            raise LaneTrouble(f"{check} was cancelled on PR {pr}; re-run it, then lane-resume")
+            self._handle_cancelled_check(entry, pr, check, head, pending_status)
+            return
         if status != "success":
             limit = self.dial("lane.checkTimeoutMinutes")
             if self.minutes(entry.get("checkSince")) > limit:
@@ -364,6 +339,79 @@ class Merging(Advancing):
             self._hold_experience(entry)
             return
         self.merge(entry, progress)
+
+    def _handle_failed_check(
+        self,
+        entry: dict[str, Any],
+        pr: int,
+        check: str,
+        head: str,
+        pending_status: Any,
+    ) -> None:
+        if entry.get("bodyEditedHead") == head and entry.get("cancelledRerunHead") != head:
+            try:
+                reran = self.world.github.rerun_check_if_cancelled_siblings(pr, check, head)
+            except WorldError as exc:
+                entry["checkSince"] = self.at
+                raise LaneTrouble(
+                    f"{check} failed on PR {pr} after body edit; checking or re-running "
+                    f"cancelled sibling workflows failed: {exc}"
+                ) from exc
+            if reran:
+                entry["cancelledRerunHead"] = head
+                entry["cancelledRerunAt"] = self.at
+                entry["cancelledRerunPending"] = "failure"
+                entry["checkSince"] = self.at
+                self.actions.append(
+                    f"re-ran cancelled sibling workflows and {check} on PR {pr} at {head} "
+                    "after body edit"
+                )
+                return
+        if (
+            entry.get("cancelledRerunHead") == head
+            and pending_status == "failure"
+            and self.minutes(entry.get("cancelledRerunAt")) <= RERUN_GRACE_MINUTES
+        ):
+            return
+        entry.pop("cancelledRerunPending", None)
+        self.eject(entry, "ci-failed", f"{check} failed on PR {pr} at {head}")
+
+    def _handle_cancelled_check(
+        self,
+        entry: dict[str, Any],
+        pr: int,
+        check: str,
+        head: str,
+        pending_status: Any,
+    ) -> None:
+        if entry.get("bodyEditedHead") == head and entry.get("cancelledRerunHead") != head:
+            try:
+                self.world.github.rerun_check(pr, check, head)
+            except WorldError as exc:
+                entry["checkSince"] = self.at
+                raise LaneTrouble(
+                    f"{check} was cancelled on PR {pr}; re-running it failed: {exc}"
+                ) from exc
+            entry["cancelledRerunHead"] = head
+            entry["cancelledRerunAt"] = self.at
+            entry["cancelledRerunPending"] = "cancelled"
+            entry["checkSince"] = self.at
+            self.actions.append(f"re-ran cancelled {check} on PR {pr} at {head} after body edit")
+            return
+        if (
+            entry.get("cancelledRerunHead") == head
+            and pending_status == "cancelled"
+            and self.minutes(entry.get("cancelledRerunAt")) <= RERUN_GRACE_MINUTES
+        ):
+            return
+        entry["checkSince"] = self.at
+        entry.pop("cancelledRerunPending", None)
+        if entry.get("cancelledRerunHead") == head:
+            raise LaneTrouble(
+                f"{check} was cancelled on PR {pr} at {head} after the lane already re-ran it "
+                "once; re-run it, then lane-resume"
+            )
+        raise LaneTrouble(f"{check} was cancelled on PR {pr}; re-run it, then lane-resume")
 
     def _hold_experience(self, entry: dict[str, Any]) -> None:
         """Hold a green UI PR for owner experience review (``experience.hold``)."""

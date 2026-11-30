@@ -225,6 +225,19 @@ class FixtureGitHub:
         )
         self.store.save()
 
+    def rerun_check_if_cancelled_siblings(self, pr: int, name: str, head: str) -> bool:
+        """When ``outcomes.cancelledSiblings[branch]`` is truthy (and not ``fail: ...``),
+        delegate to ``rerun_check`` and return True; otherwise return False."""
+        found = self._prs()[str(pr)]
+        branch = found["branch"]
+        _fail(self.store, "cancelledSiblings", branch)
+        raw = self.store.data.get("outcomes", {}).get("cancelledSiblings")
+        has_cancelled = bool(raw.get(branch, False)) if isinstance(raw, dict) else bool(raw)
+        if not has_cancelled:
+            return False
+        self.rerun_check(pr, name, head)
+        return True
+
     def merge_pr(self, pr: int, head: str) -> None:
         """``outcomes.mergePr[branch]``: ``fail: ...`` refuses; ``lands-then-fail: ...`` merges
         and still reports a failure, as a timed-out API call can.
