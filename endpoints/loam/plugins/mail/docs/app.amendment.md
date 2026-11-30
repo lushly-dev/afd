@@ -10,10 +10,12 @@ This document continues the plugin specification's decisions (M30 to M40) from M
 
 ## Status
 
-- **State:** draft, revised after two independent reviews (Gemini 4 Neon `high` and Claude Opus 5.5
-  `high`, both "revise", 2026-11-30), every finding fixed ([3.3](#33-reviewed-and-walked)).
-  Questions [Q1 to Q5](#questions-for-the-owner) are open with the owner. Issue
-  [#3459](https://github.com/lushly-dev/afd/issues/3459), a sub-issue of epic
+- **State:** approved 2026-11-30 when the owner answered [Q1 to Q5](#questions-for-the-owner),
+  each as recommended: Q1 (c), Q2 (b), Q3 (b), Q4 (b), Q5 confirmed. Merged as
+  [#3523](https://github.com/lushly-dev/afd/pull/3523) after two independent reviews (Gemini 4 Neon
+  `high` and Claude Opus 5.5 `high`, both "revise", 2026-11-30), every finding fixed
+  ([3.3](#33-reviewed-and-walked)). Issue [#3459](https://github.com/lushly-dev/afd/issues/3459),
+  under epic [#3473](https://github.com/lushly-dev/afd/issues/3473), which took over from
   [#1547](https://github.com/lushly-dev/afd/issues/1547).
 - **Written:** 2026-11-29, against `main` at `57d4102aa`, on `t3/mail-epic-icloud-live-changes`;
   **revised** 2026-11-30 with `main` merged in at `76f8cc6b6`. Loam's phase 5 milestones A and B
@@ -61,7 +63,8 @@ This document continues the plugin specification's decisions (M30 to M40) from M
 - **Not verified:** the exact count of JSON values in `mail-draft-show`'s result at the shell's
   200-value ceiling (section 5.3 gives a reviewer's count; F7i pins it).
 - **Scenario files:** twelve, one per job, in [`scenarios/app/`](scenarios/app/), checked with AFD's
-  parser, the dry-run validation and the coverage report (section 3.2); none is run yet.
+  parser, the dry-run validation and the coverage report (section 3.2). The three tagged `slice` run
+  in `loam-plugins.yml` from F7a; each other runs from the pull request its tag names (3.2).
 
 ## Terms
 
@@ -255,6 +258,16 @@ first draft said neither could be asserted, as phase 5's line 199 still does (se
 
 The files assert shapes read from the engine's code; F7a's first run against `loam-mail serve`
 confirms them and fixes any file that does not pass.
+
+**Run by F7a** on 2026-11-30 against `loam-mail serve` on the new `mail-f-base`, each file through
+`scripts/run-scenarios.mjs`: the three `slice` files pass, and run in `loam-plugins.yml` as
+`run-scenarios.mjs --tag slice docs/scenarios/app`, to which each later pull request adds its tag.
+Of the rest, `act-on-a-stream` and `remove-agent-claim`, which rest on the seed's new record,
+story and dates, pass, and so do `decide-a-proposal`, `send-new-mail` and `snooze-a-thread`; the
+other four stop at the first step that calls what their engine pull request adds:
+`change-and-undo` at E6's `account` on a hit, `read-stranger-safely` at E5's
+`mail-message-render`, `review-reply-set` at E1's `mail-replyset-list`, and `screen-senders` at
+E3's `mail-sender-screen-batch-show`. No file needed a change.
 
 ### 3.3 Reviewed and walked
 
@@ -563,7 +576,7 @@ carries a suggestion in the engine's words.
 | E3 | **`mail-sender-screen-batch`**, new (Q1 (c)), beside `mail-sender-screen`, which stays as it is (the terminal's, one sender or address, `mine` included, no prompt). It takes `decisions` (1 to the bound, each `{ sender, decision }` with a known sender's id and `in`, `out` or `undecided`) and `digest`; it is listed over MCP, `ApprovalPolicy::Required`, and released by the terminal or an approver's evidence, as the four are. Its result is `{ decisions: [{ sender, decision, previous, changed }], changed }`, each sender's decision before (which undoes it) and how many held messages changed class, and their total. **`mail-sender-screen-batch-show`**, new, is its preview, taking `decisions` and an optional `digest`: `{ decisions: [{ sender, decision, current, changes, written, content: { trust, address, name } }], digest }`. Refusals, each before any hold: `VALIDATION_ERROR` for a missing `digest` or `decisions`; `INVALID_INPUT` for an empty list, a sender named twice ("Name each sender once."), more than the bound ("Split the decisions into batches of at most N."), `mine` ("Say an address is yours at the terminal with mail-sender-screen."), or in or out on an address that is the person's; `SENDER_NOT_FOUND` ("Run mail-sender-list with waiting to see the senders."); `SCREENING_NOT_READY` (retryable, as the engine's 7.3 words it); `PREVIEW_CHANGED` ("Read it again with mail-sender-screen-batch-show and ask the person again."); `PREVIEW_TOO_LARGE`. The bound is as many decisions as fit Loam's 200 values and 64 KiB, pinned by a test as D175's is. The entry's `preview` is `{ command = "mail-sender-screen-batch-show", input = ["decisions", "digest"] }` | V4, V6, Q1 | M31 and plugin 5.1's rule ("one of the four" becomes five); phase 5's 7.2 list (section 11, N2); engine 7.3 |
 | E4 | **An approver dismisses any open proposal or suggestion** (Q3 (b)): `mail-operation-dismiss` and `mail-sender-dismiss` accept a call from an approver for any caller's open proposal or suggestion, as from the person at the terminal | V6, Q3 | Engine 7.3 and 9.4 |
 | E5 | **`mail-message-render`** (Q2 (b)), a read (`cli`, `mcp`): a message's cleaned HTML (the engine's 6.4) and its remote references in a labelled part, **whole, never windowed**, with `MOST_BUDGET` (1.75 MiB) as its default and largest budget, for a person at the terminal or an approver over HTTP; `FORBIDDEN` for any other caller ("Read the message's visible text with mail-message-open."). `cid:` images of the message are inlined as `data:` addresses, each up to 256 KiB and all within the budget; an image past either is left out and named in `leftOut`. HTML that does not fit with every image left out is not given: the result has `html: null` and `leftOut: ["html"]`, and the app shows the visible text. Hidden text is not given apart | V2, Q2 | Engine 6.4 and 11 |
-| E6 | **An account on each listed message**, additive: `message_item` (`mail-thread-open`, `mail-message-list`, `mail-story-open`) and `mail-search`'s hits gain `account`, the account whose mailboxes show the message. No field changes, so every caller keeps working. Mailboxes are not added: a change takes ids and finds each copy (the engine's 9.1), and `mail-label` needs the account alone | 4.1, V2, V3, V5 | Engine 11 |
+| E6 | **An account on each listed message**, additive: `message_item` (`mail-thread-open`, `mail-message-list`, `mail-story-open`) and `mail-search`'s hits gain `account`, the account whose mailboxes show the message; and `mail-thread-list`'s threads gain `lastSenderAddress` beside `lastSender`, and `mail-search`'s hits `senderAddress` beside `sender`, so a list and a search show a sender's address beside its name (section 6; 12, point 7). No field changes, so every caller keeps working. Mailboxes are not added: a change takes ids and finds each copy (the engine's 9.1), and `mail-label` needs the account alone | 4.1, V2, V3, V5 | Engine 11 |
 | E7 | **`mail-outbound-settle`**, new, a local mutation (`cli`, `mcp`): `{ outbound, went }` for a send of unknown outcome. `went: true` marks the attempt and its draft or reply `sent`; `went: false` marks the attempt `failed` and returns the draft or reply to `open` at a new revision, so a new send needs a new approval. An unsubscribe attempt (`kind = 'unsubscribe'`) is marked `sent` or `failed` and nothing is reopened: unsubscribing again is a new confirmation from `mail-unsubscribe-show`. For a person at the terminal or an approver over HTTP, `FORBIDDEN` for any other caller ("Only the person settles a send of unknown outcome."); an attempt not `unknown` is `INVALID_INPUT` ("Run mail-status to see the sends of unknown outcome."). Exposed to `apps` alone in Loam's entry | V1, job 10 | Engine 9.5, 10.3 and 11 |
 
 E2, E3, E5 and E7 change what a person approves, what leaves the engine or what can be sent again,
@@ -606,6 +619,17 @@ alone until the engine's Windows and Linux stores exist.
    `jobs-first.md` says expectations do not resolve step references. AFD's TypeScript runner now
    does both (`packages/testing/src/parsers/yaml.ts`, `runner/p14-scenario-runner.test.ts`); the
    Python runner resolves no step reference in an expectation. The files here use both (3.2).
+7. **Section 6's "a sender's display name is always shown with its address"** holds in V2, whose
+   reads give both. `mail-thread-list`'s `lastSender` and `mail-search`'s `sender` give one value,
+   the name or, when there is none, the address (`store/derived.rs`, `index.rs`), so V1's rows and
+   V3's hits show that value as the last sender, escaped, and the address is beside the name once
+   the thread is open (F7a). E6 now gives both on a listed item, an additive change F7b builds;
+   the app then shows the address beside the name in V1 and V3.
+8. **A-T2 renders no element or attribute from content** is checked, in F7a, on the views' logic
+   and their source: the app's tests run under Node with no DOM, so they feed each view's model
+   hostile results and assert the text it shows, and assert that the templates bind only text and
+   never `innerHTML`, `href`, `src`, `style` or an event attribute. A test in a browser belongs with
+   A-T12's content frame (F7m).
 
 ## 13. Implementation plan
 
@@ -621,7 +645,7 @@ needs them.
 | PR | Contents | Needs |
 | --- | --- | --- |
 | F7a | **The frame and reading.** Section 3's scenario files run in `loam-plugins.yml`, those tagged `slice` from here and each other from the pull request its tag names; the `mail-f-base` seed gains 3.2's record, proposed story and dates; the manifest's `events` grant and the reads of 5.1 that exist; their entries in `loam-plugin.toml` and the README (5.2); the app's routes and navigation; V1 (the inbox merged across accounts, a mailbox, its snoozed threads, `mail-policy-show`) and V2 for reading (F6's reply kept), V3; records beside a message; M45's update loop; section 6's text rules as a shared helper; tests A-T1 to A-T3, A-T8 and A-T9 | F6; Loam's phase 5 step 10 (merged) |
-| F7b | **Engine: an account on each listed message** (E6) | F7a's scenarios |
+| F7b | **Engine: an account on each listed message** (E6), and the listed sender's address beside its name in `mail-thread-list` and `mail-search` (E6; 12, point 7) | F7a's scenarios |
 | F7c | **Changing the mailbox.** Section 4.1 from V1, V2 and V3: ids and selections, one call per account, Undo of the last action's operations, approval in place for a change or an undo over a limit; V7 with Undo, Resume and Cancel chosen from `mail-operation-show`; the changes' entries with `{ apps = true }` (M49); A-T4 to A-T6 | F7a, F7b |
 | F7d | **Engine: an approver dismisses** (E4) | Q3 (b) |
 | F7e | **Waiting for you** (V6): proposals with their preview, approve and dismiss; sender suggestions; proposed stories and records removed (job 11); the counts in V1 | F7c; F7d under Q3 (b) |
@@ -689,6 +713,9 @@ Plugin Q3 kept them at the terminal until after Loam's milestone A, which was re
 a session of many decisions takes a few confirmations, and the batch is exposed to the app alone.
 **Confidence:** medium.
 
+**Answer (the owner, 2026-11-30):** (c), the batch command with one confirmation per batch;
+`mail-sender-screen` stays as it is at the terminal.
+
 ### Q2. A message's HTML
 
 Over the mount the app gets a message's visible text only. Newsletters and receipts read poorly as
@@ -708,6 +735,8 @@ text.
 **Recommendation:** (b), ordered last so the text app ships first. Phase 5's job 9 ("so that Loam
 can be my only mail client") needs mail readable as its sender laid it out, and the engine already
 cleans it. **Confidence:** medium.
+
+**Answer (the owner, 2026-11-30):** (b), the cleaned HTML in a sandboxed Loam frame, built last.
 
 ### Q3. Removing what another agent proposed
 
@@ -733,6 +762,9 @@ terminal. The same holds for sender suggestions, records and proposed stories.
 records and stories shape views rather than wait for a decision, so their removal stays with their
 proposer. **Confidence:** medium.
 
+**Answer (the owner, 2026-11-30):** (b), an approver may dismiss any open proposal or sender
+suggestion.
+
 ### Q4. Reply sets larger than Loam can confirm
 
 Loam's confirmation shows a set's send while it has at most 17 replies to send (D175). A larger set
@@ -753,6 +785,8 @@ Loam's confirmation shows a set's send while it has at most 17 replies to send (
 **Recommendation:** (b). The set keeps one set of answers and one audit, every reply sent was
 shown whole, and callers that send the whole set are unchanged. **Confidence:** medium.
 
+**Answer (the owner, 2026-11-30):** (b), send part of a set.
+
 ### Q5. The jobs and their order
 
 Section 3's twelve jobs are ranked: decide a proposal; send only what I saw; read a stranger's mail
@@ -765,3 +799,5 @@ answer many at once; know what needs me; remove an agent's claim; no agent appro
 - The confirmed ranking decides what is built after F7c.
 
 **Confidence:** medium.
+
+**Answer (the owner, 2026-11-30):** keep the twelve jobs and their ranking.

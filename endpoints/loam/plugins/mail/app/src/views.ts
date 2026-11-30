@@ -1,0 +1,525 @@
+/**
+ * @fileoverview The main surface's templates and styles: navigation, V1 (home and lists), V2 (a thread, read and
+ * replied to) and V3 (search). Every value from mail is bound as text, which FAST sets as a text node and never parses
+ * as markup; none is bound to an attribute, so no `href`, `src` or `style` carries content (the app's amendment,
+ * section 6). What came from mail sits under a label that says so, apart from the engine's facts in the app's words.
+ */
+
+import { css, html, repeat, when } from '@lushly-dev/fast-element';
+import type { MailReply } from './elements.js';
+import type { MailboxItem, ThreadRow } from './lists.js';
+import type { MessageView, RecordShown } from './reading.js';
+import type { HitRow } from './search.js';
+import type { ShownLink } from './text.js';
+
+interface Field extends HTMLElement {
+	value: string;
+}
+
+export const typedValue = (event: Event): string => (event.target as Field | null)?.value ?? '';
+
+const textLine = html<string>`<li>${(line) => line}</li>`;
+
+const mailboxTemplate = html<MailboxItem, MailReply>`
+	<li>
+		<violet-button
+			class="nav-mailbox"
+			appearance="quiet"
+			aria-pressed="${(m, c) => String(c.parent.isMailbox(m.mailbox))}"
+			@click="${(m, c) => c.parent.go(`mailbox/${m.mailbox}`)}"
+			>${(m) => m.name}</violet-button
+		>
+	</li>
+`;
+
+const rowTemplate = html<ThreadRow, MailReply>`
+	<li class="item" data-unread="${(r) => String(r.unread)}">
+		<violet-button
+			class="open-thread"
+			appearance="quiet"
+			@click="${(r, c) => c.parent.go(`thread/${r.thread}`)}"
+			>${(r) => r.subject}</violet-button
+		>
+		<p class="sender" dir="auto">${(r) => r.lastSender}</p>
+		<p class="snippet" dir="auto">${(r) => r.snippet}</p>
+		<p class="meta">
+			${(r) => [r.when, r.unread ? 'Unread' : '', r.count, r.snoozed].filter(Boolean).join(' · ')}
+		</p>
+	</li>
+`;
+
+const hitTemplate = html<HitRow, MailReply>`
+	<li class="item">
+		<violet-button
+			class="open-thread"
+			appearance="quiet"
+			@click="${(h, c) => c.parent.go(`thread/${h.thread}`)}"
+			>${(h) => h.subject}</violet-button
+		>
+		<p class="sender" dir="auto">${(h) => h.sender}</p>
+		<p class="snippet" dir="auto">${(h) => h.snippet}</p>
+		<p class="meta">${(h) => h.when}</p>
+	</li>
+`;
+
+const listsTemplate = html<MailReply>`
+	<section class="status" aria-labelledby="status-title">
+		<h2 id="status-title">What needs you</h2>
+		<ul class="lines">
+			${repeat((x) => x.summary, textLine)}
+		</ul>
+		<ul class="lines meta">
+			${repeat((x) => x.limits, textLine)}
+		</ul>
+	</section>
+	<nav class="mailboxes" aria-label="Mailboxes">
+		<p class="label">Your mailboxes, named as your provider names them</p>
+		<ul class="plain">
+			${repeat((x) => x.mailboxes, mailboxTemplate)}
+		</ul>
+	</nav>
+	<section class="list" aria-labelledby="list-title" aria-busy="${(x) => String(x.listLoading)}">
+		<div class="row">
+			<h2 id="list-title" dir="auto">${(x) => x.listTitle}</h2>
+			${when(
+				(x) => x.view.view === 'mailbox',
+				html<MailReply>`<violet-button
+					class="snoozed"
+					appearance="secondary"
+					aria-pressed="${(x) => String(x.view.view === 'mailbox' && x.view.snoozed)}"
+					@click="${(x) => x.toggleSnoozed()}"
+					>Snoozed</violet-button
+				>`
+			)}
+		</div>
+		<p class="label">From mail, as received: each thread's subject, last sender and text</p>
+		${when(
+			(x) => x.rows.length === 0 && !x.listLoading,
+			html<MailReply>`<violet-empty-state heading="No threads here"></violet-empty-state>`
+		)}
+		<ol class="items">
+			${repeat((x) => x.rows, rowTemplate)}
+		</ol>
+		${when(
+			(x) => x.listMore,
+			html<MailReply>`<violet-button
+				class="more"
+				appearance="secondary"
+				?disabled="${(x) => x.listLoading}"
+				@click="${(x) => x.nextPage()}"
+				>Show more</violet-button
+			>`
+		)}
+	</section>
+`;
+
+const searchTemplate = html<MailReply>`
+	<section class="search" aria-labelledby="search-title" aria-busy="${(x) => String(x.searchLoading)}">
+		<h2 id="search-title">Search all your mail</h2>
+		<div class="row" role="search">
+			<violet-text-field
+				class="query"
+				label="Words to find"
+				autocomplete="off"
+				:value="${(x) => x.query}"
+				@input="${(x, c) => x.typeQuery(typedValue(c.event))}"
+				@change="${(x) => x.runSearch()}"
+			></violet-text-field>
+			<violet-button
+				class="run-search"
+				appearance="primary"
+				?disabled="${(x) => x.searchLoading}"
+				@click="${(x) => x.runSearch()}"
+				>Search</violet-button
+			>
+		</div>
+		${when(
+			(x) => x.hits.length > 0,
+			html<MailReply>`<p class="label">From mail, as received: each message's subject, sender and text</p>`
+		)}
+		<ol class="items">
+			${repeat((x) => x.hits, hitTemplate)}
+		</ol>
+		${when(
+			(x) => x.searchMore,
+			html<MailReply>`<violet-button
+				class="more"
+				appearance="secondary"
+				?disabled="${(x) => x.searchLoading}"
+				@click="${(x) => x.nextHits()}"
+				>Show more</violet-button
+			>`
+		)}
+	</section>
+`;
+
+const linkTemplate = html<ShownLink>`
+	<li>
+		<p class="target" dir="ltr">${(l) => l.target}</p>
+		<p class="meta">${(l) => l.host}</p>
+		${when((l) => !!l.mark, html<ShownLink>`<p class="warning">${(l) => l.mark}</p>`)}
+	</li>
+`;
+
+const recordTemplate = html<RecordShown>`
+	<li class="record">
+		<p class="fact">${(r) => r.about}</p>
+		<p class="label">Its fields and the passages it rests on, from mail</p>
+		<ul class="plain">
+			${repeat((r) => r.fields, html<string>`<li dir="auto">${(f) => f}</li>`)}
+		</ul>
+		<ul class="plain passages">
+			${repeat((r) => r.passages, html<string>`<li dir="auto">${(p) => p}</li>`)}
+		</ul>
+	</li>
+`;
+
+const openedTemplate = html<MessageView, MailReply>`
+	<p class="meta">To: ${(m) => m.opened?.to ?? ''}</p>
+	${when((m) => !!m.opened?.cc, html<MessageView>`<p class="meta">Cc: ${(m) => m.opened?.cc ?? ''}</p>`)}
+	${when(
+		(m) => !!m.opened?.replyTo,
+		html<MessageView>`<p class="meta">Replies go to: ${(m) => m.opened?.replyTo ?? ''}</p>`
+	)}
+	<p class="message-body" dir="auto">${(m) => m.opened?.text ?? ''}</p>
+	${repeat((m) => m.opened?.notes ?? [], html<string>`<p class="meta">${(n) => n}</p>`)}
+	${when(
+		(m) => !!m.opened?.more,
+		html<MessageView, MailReply>`<violet-button
+			class="read-more"
+			appearance="secondary"
+			@click="${(m, c) => c.parent.readMessage(m.message, true)}"
+			>Read on</violet-button
+		>`
+	)}
+	${when(
+		(m) => (m.opened?.links.length ?? 0) > 0,
+		html<MessageView>`
+			<p class="label">Its links, which this app does not open: where each goes</p>
+			<ul class="plain links">
+				${repeat((m) => m.opened?.links ?? [], linkTemplate)}
+			</ul>
+			${when(
+				(m) => (m.opened?.linksLeftOut ?? 0) > 0,
+				html<MessageView>`<p class="meta">${(m) => `${m.opened?.linksLeftOut} more links not listed`}</p>`
+			)}
+		`
+	)}
+	${when(
+		(m) => (m.opened?.files.length ?? 0) > 0,
+		html<MessageView>`
+			<p class="label">Its files, by name: open them at the terminal</p>
+			<ul class="plain">
+				${repeat((m) => m.opened?.files ?? [], html<string>`<li dir="auto">${(f) => f}</li>`)}
+			</ul>
+		`
+	)}
+`;
+
+const messageTemplate = html<MessageView, MailReply>`
+	<li class="message" aria-busy="${(m) => String(m.reading)}">
+		<p class="sender" dir="auto">${(m) => m.from}</p>
+		<p class="meta">${(m) => m.when}</p>
+		<ul class="plain facts">
+			${repeat((m) => m.facts, html<string>`<li class="fact">${(f) => f}</li>`)}
+		</ul>
+		<p class="message-subject" dir="auto">${(m) => m.subject}</p>
+		${when((m) => !!m.opened, openedTemplate)}
+		${when(
+			(m) => !m.opened,
+			html<MessageView, MailReply>`
+				<p class="snippet" dir="auto">${(m) => m.snippet}</p>
+				<violet-button
+					class="read"
+					appearance="secondary"
+					?disabled="${(m) => m.reading}"
+					@click="${(m, c) => c.parent.readMessage(m.message, false)}"
+					>Read</violet-button
+				>
+			`
+		)}
+		${when((m) => !!m.failed, html<MessageView>`<p class="danger">${(m) => `Not read: ${m.failed?.text ?? ''}`}</p>`)}
+		${when(
+			(m) => m.records.length > 0,
+			html<MessageView>`
+				<ul class="plain records" aria-label="Records agents made about this message">
+					${repeat((m) => m.records, recordTemplate)}
+				</ul>
+			`
+		)}
+	</li>
+`;
+
+const replyTemplate = html<MailReply>`
+	<section class="reply" aria-labelledby="reply-title" aria-busy="${(x) => String(x.busy)}">
+		<h2 id="reply-title">Reply</h2>
+		<violet-text-field
+			class="to"
+			?readonly="${(x) => x.locked}"
+			label="To"
+			supporting-text="Addresses, separated by commas"
+			autocomplete="off"
+			:value="${(x) => x.to}"
+			@input="${(x, c) => x.type('to', typedValue(c.event))}"
+		></violet-text-field>
+		<violet-text-field
+			class="subject"
+			?readonly="${(x) => x.locked}"
+			label="Subject"
+			autocomplete="off"
+			:value="${(x) => x.subject}"
+			@input="${(x, c) => x.type('subject', typedValue(c.event))}"
+		></violet-text-field>
+		<violet-text-area
+			class="body"
+			?readonly="${(x) => x.locked}"
+			label="Message"
+			rows="8"
+			:value="${(x) => x.body}"
+			@input="${(x, c) => x.type('body', typedValue(c.event))}"
+		></violet-text-area>
+		${when(
+			(x) => x.cc.length > 0,
+			html<MailReply>`<violet-text-field
+				class="cc"
+				readonly
+				label="Cc"
+				supporting-text="Set elsewhere: this app sends it as it is"
+				:value="${(x) => x.cc}"
+			></violet-text-field>`
+		)}
+		${when(
+			(x) => x.bcc.length > 0,
+			html<MailReply>`<violet-text-field
+				class="bcc"
+				readonly
+				label="Bcc"
+				supporting-text="Set elsewhere: this app sends it as it is"
+				:value="${(x) => x.bcc}"
+			></violet-text-field>`
+		)}
+		<p class="meta">${(x) => x.draftLine}</p>
+		<div class="row" role="group" aria-label="Reply actions">
+			<violet-button
+				class="save"
+				appearance="secondary"
+				?disabled="${(x) => x.busy || x.locked}"
+				@click="${(x) => x.save()}"
+				>Save draft</violet-button
+			>
+			<violet-button
+				class="send"
+				appearance="primary"
+				?disabled="${(x) => x.busy || x.locked}"
+				@click="${(x) => x.send()}"
+				>Send</violet-button
+			>
+		</div>
+	</section>
+`;
+
+const threadTemplate = html<MailReply>`
+	<p class="notice" role="status" data-tone="${(x) => x.notice?.tone ?? 'info'}">${(x) => x.noticeText}</p>
+	${when(
+		(x) => x.messages.length > 0,
+		html<MailReply>`
+			<section class="thread" aria-labelledby="thread-title">
+				<p class="label">
+					From mail, as received: the thread's subject, and each message's sender, recipients, text, links and files
+				</p>
+				<h2 id="thread-title" dir="auto">${(x) => x.threadTitle}</h2>
+				${when((x) => !!x.recordsNote, html<MailReply>`<p class="meta">${(x) => x.recordsNote}</p>`)}
+				<ol class="messages">
+					${repeat((x) => x.views, messageTemplate)}
+				</ol>
+				${when(
+					(x) => x.cut,
+					html<MailReply>`<p class="meta">
+						This thread is longer than the app reads, so the reply answers the last message shown
+					</p>`
+				)}
+			</section>
+			${replyTemplate}
+		`
+	)}
+`;
+
+export const mainTemplate = html<MailReply>`
+	<header class="bar">
+		<h1>Mail</h1>
+		<nav class="row" aria-label="Mail">
+			<violet-button
+				class="nav-inbox"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'inbox')}"
+				@click="${(x) => x.go('inbox')}"
+				>Inbox</violet-button
+			>
+			<violet-button
+				class="nav-search"
+				appearance="quiet"
+				aria-pressed="${(x) => String(x.view.view === 'search')}"
+				@click="${(x) => x.go('search')}"
+				>Search</violet-button
+			>
+		</nav>
+		<div class="row" role="group" aria-label="Open a thread">
+			<violet-text-field
+				class="thread-id"
+				label="Thread"
+				inputmode="numeric"
+				autocomplete="off"
+				:value="${(x) => x.threadText}"
+				@input="${(x, c) => x.typeThread(typedValue(c.event))}"
+			></violet-text-field>
+			<violet-button
+				class="open"
+				appearance="secondary"
+				?disabled="${(x) => x.busy}"
+				@click="${(x) => x.openTyped()}"
+				>Open</violet-button
+			>
+		</div>
+	</header>
+	<div class="row">
+		<p class="view-notice" role="status" data-tone="${(x) => x.viewTone}">${(x) => x.viewNotice}</p>
+		${when(
+			(x) => x.canRetry,
+			html<MailReply>`<violet-button class="retry" appearance="secondary" @click="${(x) => x.retry()}"
+				>Retry</violet-button
+			>`
+		)}
+	</div>
+	${when((x) => x.view.view === 'inbox' || x.view.view === 'mailbox', listsTemplate)}
+	${when((x) => x.view.view === 'search', searchTemplate)}
+	${when((x) => x.view.view === 'thread', threadTemplate)}
+`;
+
+export const mainStyles = css`
+	:host {
+		display: grid;
+		gap: var(--violet-space-stack-section);
+		align-content: start;
+		padding: var(--violet-space-layout-page);
+		color: var(--violet-color-text-primary);
+		font-size: var(--violet-type-body-size);
+		line-height: var(--violet-type-body-line);
+	}
+	h1,
+	h2,
+	p,
+	ol,
+	ul {
+		margin: 0;
+	}
+	h1 {
+		font-family: var(--violet-font-family-heading);
+		font-size: var(--violet-type-heading-section-size);
+		line-height: var(--violet-type-heading-section-line);
+		font-weight: var(--violet-type-heading-section-weight);
+	}
+	h2 {
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-type-label-weight);
+		overflow-wrap: anywhere;
+	}
+	.bar,
+	.status,
+	.mailboxes,
+	.list,
+	.search,
+	.thread,
+	.reply {
+		display: grid;
+		gap: var(--violet-space-stack-group);
+	}
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+		align-items: end;
+	}
+	.plain,
+	.lines,
+	.items,
+	.messages {
+		display: grid;
+		gap: var(--violet-space-stack-tight);
+		padding: 0;
+		list-style: none;
+	}
+	.mailboxes .plain {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--violet-space-inline-tight);
+	}
+	.items > li,
+	.messages > li {
+		display: grid;
+		gap: var(--violet-space-stack-tight);
+		padding: var(--violet-space-layout-panel);
+		/* A card is a surface step with the card shadow, no drawn edge (Refined, D159); forced colors draws the border. */
+		border: 1px solid transparent;
+		border-radius: var(--violet-radius-control);
+		background: var(--violet-color-surface-card);
+		box-shadow: var(--violet-shadow-card);
+	}
+	.sender {
+		font-size: var(--violet-type-label-size);
+		line-height: var(--violet-type-label-line);
+		font-weight: var(--violet-type-label-weight);
+		overflow-wrap: anywhere;
+	}
+	.message-subject,
+	.snippet,
+	.target {
+		overflow-wrap: anywhere;
+	}
+	.message-body {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.record {
+		display: grid;
+		gap: var(--violet-space-stack-tight);
+		padding-inline-start: var(--violet-space-inline-group);
+		border-inline-start: var(--violet-space-inline-hairline) solid var(--violet-color-border-subtle);
+	}
+	.meta,
+	.label,
+	.fact {
+		color: var(--violet-color-text-secondary);
+		font-size: var(--violet-type-caption-size);
+		line-height: var(--violet-type-caption-line);
+	}
+	.warning,
+	.danger,
+	.notice[data-tone='danger'],
+	.view-notice[data-tone='danger'] {
+		color: var(--violet-color-state-danger-text);
+	}
+	.notice[data-tone='success'] {
+		color: var(--violet-color-state-success-text);
+	}
+	@media (forced-colors: active) {
+		:host,
+		.meta,
+		.label,
+		.fact,
+		.warning,
+		.danger,
+		.notice[data-tone],
+		.view-notice[data-tone] {
+			color: CanvasText;
+		}
+		.items > li,
+		.messages > li {
+			border-color: CanvasText;
+			background: Canvas;
+		}
+		.record {
+			border-inline-start-color: CanvasText;
+		}
+	}
+`;

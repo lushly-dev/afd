@@ -62,14 +62,74 @@ preview = { command = "mail-replyset-preview", input = ["replyset", "revision"] 
 [engine.mount.commands."mail-replyset-submit"]
 expose = { agent = true }
 
-# Commands the native mail app (`mailapp`) invokes through its `calls` grant
-# (`mail-draft-send` is already exposed to `apps` above).
+# Commands the native mail app (`mailapp`) calls through its `calls` grant (the app's amendment, 5.1
+# and 5.2; the held four above are among them). A command named here takes its exposure from its own
+# table alone, so each read keeps `agent` and `palette`, which the instance gives every unnamed
+# command, beside `apps`.
+[engine.mount.commands."mail-status"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-account-list"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-message-list"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-thread-list"]
+expose = { agent = true, palette = true, apps = true }
+
 [engine.mount.commands."mail-thread-open"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-message-open"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-search"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-sender-list"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-sender-show"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-story-list"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-story-open"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-story-changes"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-policy-show"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-operation-list"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-operation-show"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-record-list"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-draft-list"]
 expose = { agent = true, palette = true, apps = true }
 
 [engine.mount.commands."mail-draft-show"]
 expose = { agent = true, palette = true, apps = true }
 
+[engine.mount.commands."mail-unsubscribe-show"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-replyset-show"]
+expose = { agent = true, palette = true, apps = true }
+
+[engine.mount.commands."mail-replyset-preview"]
+expose = { agent = true, palette = true, apps = true }
+
+# The reply the copilot drafts (phase 5's P5-A9) and the mail app writes.
 [engine.mount.commands."mail-draft-create"]
 expose = { agent = true, palette = true, apps = true }
 

@@ -486,6 +486,33 @@ mod with_feature {
             .unwrap()
             .to_string();
 
+        // The mail app's additions (its amendment, 3.2): the agent token's record on message 8,
+        // and its proposed story on message 7, listed after the notifications' stream, which is
+        // dated after the INBOX and so the newest story.
+        let records = Local(&registry)
+            .run("mail-record-list", json!({ "message": 8 }), true, None)
+            .await;
+        assert!(records.success, "{records:?}");
+        let records = records.data.unwrap()["records"].clone();
+        assert_eq!(records.as_array().unwrap().len(), 1, "{records}");
+        assert_eq!(records[0]["type"], "request");
+        assert_eq!(records[0]["proposer"]["token"], json!(agent_id));
+        assert_eq!(
+            records[0]["content"]["passages"][0],
+            "Can you send the invoice?"
+        );
+        let stories = Local(&registry)
+            .run("mail-story-list", json!({}), true, None)
+            .await;
+        assert!(stories.success, "{stories:?}");
+        let stories = stories.data.unwrap()["stories"].clone();
+        assert_eq!(stories.as_array().unwrap().len(), 2, "{stories}");
+        assert_eq!(stories[0]["by"], "list");
+        assert_eq!(stories[0]["messages"], 120);
+        assert_eq!(stories[1]["by"], "proposed");
+        assert_eq!(stories[1]["proposer"]["token"], json!(agent_id));
+        assert_eq!(stories[1]["content"]["title"], "Thursday plans");
+
         // Send a draft replying to Ada through the scripted SMTP server and
         // check `received.jsonl` records it once.
         let created = Local(&registry)

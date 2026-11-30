@@ -46,6 +46,31 @@ let engine: MailEngine;
 let model: MailModel;
 let bearer = '';
 
+/** The reads the mail app calls, each exposed to apps by name (the mail plugin's README entry; its amendment, 5.2). */
+const MAIL_APP_READS = [
+	'mail-status',
+	'mail-account-list',
+	'mail-message-list',
+	'mail-thread-list',
+	'mail-thread-open',
+	'mail-message-open',
+	'mail-search',
+	'mail-sender-list',
+	'mail-sender-show',
+	'mail-story-list',
+	'mail-story-open',
+	'mail-story-changes',
+	'mail-policy-show',
+	'mail-operation-list',
+	'mail-operation-show',
+	'mail-record-list',
+	'mail-draft-list',
+	'mail-draft-show',
+	'mail-unsubscribe-show',
+	'mail-replyset-show',
+	'mail-replyset-preview',
+];
+
 /** The entry the mail README's step 4 gives, with this run's port and token, the mail app beside it, and the model. */
 async function deployment(): Promise<string> {
 	const directory = await mkdtemp(join(tmpdir(), 'loam-desktop-mail-model-'));
@@ -86,8 +111,8 @@ async function deployment(): Promise<string> {
 			...held('mail-unsubscribe', 'mail-unsubscribe-show', ['message', 'digest']),
 			...held('mail-replyset-send', 'mail-replyset-preview', ['replyset', 'revision']),
 			...command('mail-replyset-submit', ['expose = { agent = true }']),
-			...reachable('mail-thread-open'),
-			...reachable('mail-draft-show'),
+			// The mail app's reads and its reply, as the plugin's README entry names them (its amendment, 5.2).
+			...MAIL_APP_READS.flatMap(reachable),
 			...reachable('mail-draft-create'),
 			...reachable('mail-draft-update'),
 			'[apps.mailapp]',
