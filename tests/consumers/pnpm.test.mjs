@@ -166,6 +166,30 @@ test('verifies scoped a>b overrides against snapshots when b is truncated and co
 	);
 });
 
+/**
+ * Builds an isolated offline pnpm environment (cold store/cache/state/home and unreachable proxy).
+ * Disables pnpm's `manage-package-manager-versions` so a cold `PNPM_HOME` does not ask the local
+ * fixture registry for `/pnpm` when `packageManager` differs from the ambient `pnpm` version
+ * (#3443), and disables `package-manager-strict` so strict pnpm versions/configs do not reject the
+ * deliberate mismatch.
+ */
+function coldOfflineEnv(registry, coldPnpm) {
+	return registry.env({
+		PNPM_HOME: join(coldPnpm, 'home'),
+		pnpm_config_store_dir: join(coldPnpm, 'store'),
+		pnpm_config_cache_dir: join(coldPnpm, 'cache'),
+		pnpm_config_state_dir: join(coldPnpm, 'state'),
+		pnpm_config_manage_package_manager_versions: 'false',
+		npm_config_manage_package_manager_versions: 'false',
+		pnpm_config_package_manager_strict: 'false',
+		npm_config_package_manager_strict: 'false',
+		HTTP_PROXY: 'http://127.0.0.1:1',
+		HTTPS_PROXY: 'http://127.0.0.1:1',
+		http_proxy: 'http://127.0.0.1:1',
+		https_proxy: 'http://127.0.0.1:1',
+	});
+}
+
 test('startOfflineRegistry serves installed packages and platform stubs and installs offline with a cold pnpm cache', async (t) => {
 	const workspace = mkdtempSync(join(tmpdir(), 'afd-offline-reg-ws-'));
 	const consumer = mkdtempSync(join(tmpdir(), 'afd-offline-reg-consumer-'));
@@ -310,16 +334,7 @@ test('startOfflineRegistry serves installed packages and platform stubs and inst
 		assert.equal(writtenManifest.packageManager, repoPin);
 	}
 
-	const env = registry.env({
-		PNPM_HOME: join(coldPnpm, 'home'),
-		pnpm_config_store_dir: join(coldPnpm, 'store'),
-		pnpm_config_cache_dir: join(coldPnpm, 'cache'),
-		pnpm_config_state_dir: join(coldPnpm, 'state'),
-		HTTP_PROXY: 'http://127.0.0.1:1',
-		HTTPS_PROXY: 'http://127.0.0.1:1',
-		http_proxy: 'http://127.0.0.1:1',
-		https_proxy: 'http://127.0.0.1:1',
-	});
+	const env = coldOfflineEnv(registry, coldPnpm);
 	const result = spawnTool('pnpm', ['install', '--ignore-scripts', '--prefer-offline'], {
 		cwd: consumer,
 		encoding: 'utf8',
@@ -355,4 +370,71 @@ test('startOfflineRegistry serves installed packages and platform stubs and inst
 	assert.ok(!listing.includes('node_modules/.bin/'), `leaked .bin shim:\n${listing}`);
 	const names = execFileSync(tarCommand(), ['-tzf', tgzFile], { encoding: 'utf8' });
 	assert.ok(names.includes(`package/${longRel}`), `missing PAX long path:\n${names}`);
+});
+
+test('coldOfflineEnv lets startOfflineRegistry install offline when packageManager differs from ambient pnpm', async (t) => {
+	const workspace = mkdtempSync(join(tmpdir(), 'afd-offline-mismatch-ws-'));
+	const consumer = mkdtempSync(join(tmpdir(), 'afd-offline-mismatch-consumer-'));
+	const coldPnpm = mkdtempSync(join(tmpdir(), 'afd-offline-mismatch-pnpm-'));
+	t.after(() => {
+		rmSync(workspace, { recursive: true, force: true });
+		rmSync(consumer, { recursive: true, force: true });
+		rmSync(coldPnpm, { recursive: true, force: true });
+	});
+
+	const pkgDir = join(
+		workspace,
+		'node_modules',
+		'.pnpm',
+		'@fixture+pinned@1.0.0',
+		'node_modules',
+		'@fixture',
+		'pinned'
+	);
+	mkdirSync(pkgDir, { recursive: true });
+	writeFileSync(
+		join(pkgDir, 'package.json'),
+		JSON.stringify({
+			name: '@fixture/pinned',
+			version: '1.0.0',
+			type: 'module',
+			main: './index.js',
+		})
+	);
+	writeFileSync(join(pkgDir, 'index.js'), 'export const ok = "mismatch-offline-ok";\n');
+
+	const registry = await startOfflineRegistry(workspace);
+	t.after(() => registry.close());
+
+	const ambient = spawnTool('pnpm', ['--version'], { cwd: consumer, encoding: 'utf8' });
+	assert.equal(ambient.status, 0, `failed to read ambient pnpm version:\n${ambient.stderr}`);
+	const mismatchedPin = ambient.stdout.trim() === '12.0.0' ? 'pnpm@12.0.1' : 'pnpm@12.0.0';
+	writeFileSync(
+		join(consumer, 'package.json'),
+		`${JSON.stringify(
+			{
+				name: 'offline-mismatch-consumer',
+				private: true,
+				type: 'module',
+				packageManager: mismatchedPin,
+				dependencies: { '@fixture/pinned': '^1.0.0' },
+			},
+			null,
+			2
+		)}\n`
+	);
+
+	const result = spawnTool('pnpm', ['install', '--ignore-scripts', '--prefer-offline'], {
+		cwd: consumer,
+		encoding: 'utf8',
+		env: coldOfflineEnv(registry, coldPnpm),
+	});
+	assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+
+	const imported = execFileSync(
+		process.execPath,
+		['--input-type=module', '-e', 'import { ok } from "@fixture/pinned"; console.log(ok);'],
+		{ cwd: consumer, encoding: 'utf8' }
+	).trim();
+	assert.equal(imported, 'mismatch-offline-ok');
 });
