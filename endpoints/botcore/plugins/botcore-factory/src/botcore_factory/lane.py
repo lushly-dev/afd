@@ -45,7 +45,7 @@ import hashlib
 import re
 from typing import Any
 
-from botcore_factory import capacity, change_report, job, queue
+from botcore_factory import capacity, change_report, handoff, job, queue
 from botcore_factory.adapter import matches
 from botcore_factory.cells import disk_short, threads
 from botcore_factory.events import is_open
@@ -75,13 +75,25 @@ REVIEW_REFUSED = 3
 
 
 class Step(Merging, Coverage):
+    pending_inbox_deletes: list[tuple[str, str | None]]
+    pending_status_publish: tuple[dict[str, Any], str, bool] | None
+
     def run(self) -> list[str]:
+        self.pending_inbox_deletes = []
+        self.pending_status_publish = None
         failed = False
         try:
             self.poll_validations()
             self.poll_coverage()
             self.poll_unchecked()
             if not self.lane.get("paused"):
+                inbox_actions, deletes = handoff.ingest_inbox(
+                    self.factory,
+                    self.state,
+                    release_slot_lock=lambda slot: self.release_host_hold(f"slot:{slot}"),
+                )
+                self.actions.extend(inbox_actions)
+                self.pending_inbox_deletes.extend(deletes)
                 self.queue_held()
                 self.advance_front()
                 self.sweep_kept()
@@ -89,6 +101,7 @@ class Step(Merging, Coverage):
                     self.start_validations()
                     self.start_coverage()
                 self.queue_empty()
+            self.pending_status_publish = handoff.prepare_status_publish(self.factory, self.state)
         except LaneTrouble as trouble:
             failed = True
             self.trouble(str(trouble))
@@ -757,6 +770,7 @@ class Step(Merging, Coverage):
         self.event(
             "gate-change-held",
             branch=branch,
+            machine=(cell or {}).get("machine") or entry.get("machine"),
             reason=change_report.GATE_CHANGE_HOLD,
             detail=detail,
             lines=lines,
@@ -796,20 +810,35 @@ class Step(Merging, Coverage):
                 "check each cell's review with the base's verifier"
             )
         worktree = (self.cell(entry["branch"]) or {}).get("worktree")
-        if not worktree:
+        if worktree:
+            try:
+                self.world.git.head(worktree)
+            except WorldError as exc:
+                self.eject(entry, "review-unverified", f"Its worktree {worktree} is gone: {exc}")
+                return False
+            target_worktree = worktree
+        elif entry.get("reviewRecord"):
+            try:
+                target_worktree = self.world.git.prepare_slot(
+                    "review-remote", entry["branch"], entry["head"]
+                )
+                self.world.git.write_review_record(target_worktree, str(entry["reviewRecord"]))
+            except WorldError as exc:
+                if BAD_REVISION.search(str(exc)):
+                    self.eject(entry, "review-unverified", str(exc))
+                    return False
+                raise LaneTrouble(
+                    f"Preparing remote review slot for {entry['branch']} failed: {exc}"
+                ) from exc
+        else:
             self.eject(entry, "review-unverified", "No worktree is recorded for its cell")
-            return False
-        try:
-            self.world.git.head(worktree)
-        except WorldError as exc:
-            self.eject(entry, "review-unverified", f"Its worktree {worktree} is gone: {exc}")
             return False
         try:
             checkout = self.world.git.prepare_slot(REVIEW_SLOT, "", base)
         except WorldError as exc:
             raise LaneTrouble(f"Preparing the review slot at {base} failed: {exc}") from exc
         argv = [
-            part.replace("{head}", entry["head"]).replace("{worktree}", worktree)
+            part.replace("{head}", entry["head"]).replace("{worktree}", target_worktree)
             for part in command
         ]
         try:
@@ -833,4 +862,8 @@ class Step(Merging, Coverage):
 def step(factory: Factory) -> list[str]:
     """One step of the loop; what it did."""
     with factory.store.update("lane step") as state:
-        return Step(factory, state).run()
+        runner = Step(factory, state)
+        actions = runner.run()
+    handoff.flush_inbox_deletes(factory, runner.pending_inbox_deletes)
+    handoff.commit_status_publish(factory, runner.pending_status_publish)
+    return actions

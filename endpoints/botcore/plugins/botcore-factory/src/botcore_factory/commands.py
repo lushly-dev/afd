@@ -27,7 +27,7 @@ POLICIES: dict[str, CommandPolicy] = {
     "issue_check": CommandPolicy(("subprocess",), capabilities=GITHUB),
     # Reads GitHub; notices a dead lane (lane-stopped), which writes the lane state.
     "lane_status": CommandPolicy(("subprocess", "history-write"), capabilities=GITHUB),
-    "cell_register": CommandPolicy(("subprocess", "service", "history-write"), GITHUB),
+    "cell_register": CommandPolicy(("subprocess", "service", "history-write"), GIT),
     "dial_get": CommandPolicy(("inspect",)),
     "dial_set": CommandPolicy(
         lambda args: (
@@ -99,6 +99,7 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
         thread: str | None = None,
         session: str | None = None,
         related_because: str | None = None,
+        machine: str | None = None,
     ) -> CommandResult[Any]:
         """Claim issues for a new cell on GitHub and assign it a plan: the highest pace among
         the plans whose provider cells.providers admits (Claude and Antigravity by default,
@@ -115,12 +116,16 @@ def make_commands(get: Callable[[], Factory]) -> list[Callable[..., Any]]:
             session: The foreman's own session (its T3 Code thread id), which holds the lane.
             related_because: Required with more than one issue: what the package shares, such
                 as the files it edits, so one PR beats separate cells that would conflict.
+            machine: Optional probed host alias from lane-host-list when the cell runs on
+                another machine; defaults to this host.
         """
 
         def body() -> CommandResult[Any]:
             factory = get()
             guard = foreman.acting(factory, session, "cell-register")
-            cell = cells.register(factory, issues, branch, route, thread, related_because, guard)
+            cell = cells.register(
+                factory, issues, branch, route, thread, related_because, guard, machine
+            )
             return success(
                 {"cell": cell},
                 reasoning=f"Claimed {', '.join(f'#{n}' for n in issues)} for {branch} on "

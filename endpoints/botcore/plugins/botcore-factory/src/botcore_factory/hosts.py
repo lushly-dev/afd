@@ -17,8 +17,16 @@ from botcore.host import CommandHost, build_host
 from botcore_factory.runtime import bind
 from botcore_factory.world import World
 
-#: What a cell may call. The lane-handoff commands join as they land.
-CELL_COMMANDS = ("issue_check", "lane_enqueue", "lane_status")
+#: What a cell may call: local enqueue, status, intake check, and the Phase 3 handoff commands.
+CELL_COMMANDS = (
+    "issue_check",
+    "lane_enqueue",
+    "lane_handoff",
+    "lane_handoff_status",
+    "lane_handoff_sync",
+    "lane_handoff_watch",
+    "lane_status",
+)
 HOSTS = ("factory", "factory-cell")
 
 

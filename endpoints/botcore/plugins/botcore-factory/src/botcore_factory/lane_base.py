@@ -331,16 +331,18 @@ class StepBase:
                 else {}
             ),
         )
+        cell = self.cell(branch)
+        machine = cell.get("machine") if cell is not None else entry.get("machine")
         self.event(
             "ejected",
             branch=branch,
+            machine=machine,
             reason=cause,
             detail=lines[0],
             lines=lines,
             logPath=log,
             excused=excuse,
         )
-        cell = self.cell(branch)
         if cell is not None:
             from botcore_factory.cells import holding_seats  # cells imports this module.
 
@@ -357,7 +359,12 @@ class StepBase:
                 }
             limit = self.dial("cells.maxEjections")
             if excuse is None and counted_ejections(cell) >= limit:
-                self.event("ejection-limit", branch=branch, detail=ejection_detail(cell, limit))
+                self.event(
+                    "ejection-limit",
+                    branch=branch,
+                    machine=machine,
+                    detail=ejection_detail(cell, limit),
+                )
                 # It waits on the owner now, and frees its seat (lushly-dev/afd#1593).
                 if full and len(holding_seats(self.state)) < self.dial("cells.max"):
                     self.event("queue-room", detail=f"A seat is free: {branch} waits on the owner")

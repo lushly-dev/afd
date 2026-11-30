@@ -10,6 +10,7 @@ from conftest import REPO_ROOT
 
 from botcore_factory import CELL_COMMANDS, FactoryPlugin
 from botcore_factory.commands import POLICIES
+from botcore_factory.handoff_commands import HANDOFF_POLICIES
 from botcore_factory.lane_commands import LANE_POLICIES
 
 EVERY = sorted(
@@ -27,6 +28,10 @@ EVERY = sorted(
         "issue_check",
         "lane_drop",
         "lane_enqueue",
+        "lane_handoff",
+        "lane_handoff_status",
+        "lane_handoff_sync",
+        "lane_handoff_watch",
         "lane_host_list",
         "lane_host_probe",
         "lane_host_set",
@@ -58,7 +63,7 @@ def test_the_plugin_registers_commands_policies_and_a_docs_topic():
     registry = PluginRegistry()
     FactoryPlugin().register(registry)
     assert sorted(command.__name__ for command in registry.commands) == EVERY
-    assert registry.policies == {**POLICIES, **LANE_POLICIES}
+    assert registry.policies == {**POLICIES, **LANE_POLICIES, **HANDOFF_POLICIES}
     assert "issue_check(numbers?, limit?, cursor?)" in registry.docs["factory"]
 
 

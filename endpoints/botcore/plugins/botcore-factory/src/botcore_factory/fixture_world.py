@@ -50,6 +50,8 @@ WORLD_KEYS = frozenset(
         "plans",
         "worktrees",
         "originQueueRefs",
+        "originInbox",
+        "handoffStatus",
         "processes",
         "pullRequests",
         "variables",

@@ -37,6 +37,7 @@ from botcore_factory.world import (
     MergeProgress,
     Plan,
     PullRequest,
+    SyncResult,
     WorldError,
 )
 
@@ -437,6 +438,116 @@ class FixtureGit:
         _fail(self.store, "deleteHostRecord", host_id)
         machines = self.store.data.get("machines", [])
         self.store.data["machines"] = [m for m in machines if m.get("id") != host_id]
+        self.store.save()
+
+    def publish_handoff_status(self, payload: dict[str, Any]) -> None:
+        _fail(self.store, "publishHandoffStatus")
+        self.store.data["handoffStatus"] = json.loads(json.dumps(payload))
+        self.store.save()
+
+    def read_handoff_status(self) -> dict[str, Any] | None:
+        _fail(self.store, "readHandoffStatus")
+        raw = self.store.data.get("handoffStatus")
+        if not isinstance(raw, dict):
+            return None
+        parsed: dict[str, Any] = json.loads(json.dumps(raw))
+        return parsed
+
+    def publish_inbox(self, branch: str, payload: dict[str, Any]) -> None:
+        _fail(self.store, "publishInbox", branch)
+        inbox = self.store.data.setdefault("originInbox", {})
+        inbox[branch] = json.loads(json.dumps(payload))
+        self.store.save()
+
+    def inbox_items(self) -> list[dict[str, Any]]:
+        _fail(self.store, "inboxItems")
+        inbox = self.store.data.get("originInbox", {})
+        if not isinstance(inbox, dict):
+            return []
+        items: list[dict[str, Any]] = []
+        for ref_branch, item in inbox.items():
+            if isinstance(item, dict):
+                copied = json.loads(json.dumps(item))
+                copied.setdefault("_refBranch", ref_branch)
+                items.append(copied)
+            else:
+                items.append(
+                    {"_refBranch": ref_branch, "_corrupt": True, "_error": "not an object"}
+                )
+        return items
+
+    def delete_inbox(self, branch: str, expected_head: str | None = None) -> None:
+        _fail(self.store, "deleteInbox", branch)
+        inbox = self.store.data.get("originInbox", {})
+        if not isinstance(inbox, dict) or branch not in inbox:
+            return
+        entry = inbox[branch]
+        if (
+            expected_head is not None
+            and isinstance(entry, dict)
+            and entry.get("head") != expected_head
+        ):
+            return
+        inbox.pop(branch, None)
+        self.store.save()
+
+    def sync_worktree(self, worktree: str, branch: str) -> SyncResult:
+        _fail(self.store, "syncWorktree", branch)
+        wt = self._worktree(worktree)
+        lane_head = wt.get("laneHead")
+        if not lane_head:
+            lane_head = self.store.data.get("pushed", {}).get(branch)
+        if not lane_head:
+            queue_ref = next(
+                (
+                    r
+                    for r in self.store.data.get("originQueueRefs", [])
+                    if r.get("branch") == branch
+                ),
+                None,
+            )
+            if queue_ref and queue_ref.get("head"):
+                lane_head = queue_ref["head"]
+        local_head = str(wt.get("head", ""))
+        if not lane_head:
+            return SyncResult(
+                head=local_head, worktree_head=local_head, fast_forwarded=False, lane_ref=None
+            )
+        fetched = str(lane_head)
+        lane_ref = f"refs/factory/lane/{branch}"
+        fast_forwarded = not self.uncommitted(worktree) and not wt.get("diverged", False)
+        if fast_forwarded:
+            wt["head"] = fetched
+            self.store.save()
+        return SyncResult(
+            head=fetched,
+            worktree_head=str(wt.get("head", "")),
+            fast_forwarded=fast_forwarded,
+            lane_ref=lane_ref,
+        )
+
+    def read_review_record(self, worktree: str) -> str | None:
+        wt = self._worktree(worktree)
+        review = wt.get("review")
+        if not isinstance(review, dict):
+            return None
+        return json.dumps(review)
+
+    def write_review_record(self, worktree: str, content: str) -> None:
+        try:
+            parsed = json.loads(content)
+        except ValueError:
+            parsed = {}
+        if worktree.startswith("slots/"):
+            slot = self._slot(worktree)
+            self.store.data.setdefault("worktrees", {})[worktree] = {
+                "branch": slot.get("branch"),
+                "head": slot.get("head"),
+                "review": parsed if isinstance(parsed, dict) else {},
+            }
+        else:
+            wt = self._worktree(worktree)
+            wt["review"] = parsed if isinstance(parsed, dict) else {}
         self.store.save()
 
     def origin_reachable(self) -> bool:

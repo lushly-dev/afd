@@ -159,6 +159,16 @@ class FoldOutcome:
 
 
 @dataclass(frozen=True)
+class SyncResult:
+    """Outcome of fetching the lane's copy of a branch into a remote cell's worktree."""
+
+    head: str
+    worktree_head: str
+    fast_forwarded: bool
+    lane_ref: str | None = None
+
+
+@dataclass(frozen=True)
 class MergeProgress:
     """Where a pull request stands, read after the lane asked GitHub to merge it.
 
@@ -385,6 +395,41 @@ class Git(Protocol):
 
     def delete_host_record(self, host_id: str) -> None:
         """Delete ``refs/factory/hosts/<host_id>`` on origin; absent is already done."""
+        ...
+
+    def publish_handoff_status(self, payload: dict[str, Any]) -> None:
+        """Publish the public-safe handoff status snapshot to ``refs/factory/handoff/status``."""
+        ...
+
+    def read_handoff_status(self) -> dict[str, Any] | None:
+        """Read ``refs/factory/handoff/status`` from origin, or None when absent."""
+        ...
+
+    def publish_inbox(self, branch: str, payload: dict[str, Any]) -> None:
+        """Publish a remote cell's handoff request to ``refs/factory/inbox/<branch>`` on origin."""
+        ...
+
+    def inbox_items(self) -> list[dict[str, Any]]:
+        """Read every pending handoff request under ``refs/factory/inbox/*`` on origin."""
+        ...
+
+    def delete_inbox(self, branch: str, expected_head: str | None = None) -> None:
+        """Delete ``refs/factory/inbox/<branch>`` on origin (only if its head matches
+        ``expected_head`` when given); absent is already done."""
+        ...
+
+    def sync_worktree(self, worktree: str, branch: str) -> SyncResult:
+        """Fetch the lane's copy of ``branch`` into ``worktree`` (fast-forwarding when clean
+        and linear, else updating ``refs/factory/lane/<branch>``) and report whether ``HEAD``
+        advanced."""
+        ...
+
+    def read_review_record(self, worktree: str) -> str | None:
+        """Read ``afd-review-record.json`` from ``worktree``'s git directory, or None."""
+        ...
+
+    def write_review_record(self, worktree: str, content: str) -> None:
+        """Write ``afd-review-record.json`` into ``worktree``'s git directory (never its tree)."""
         ...
 
     def origin_reachable(self) -> bool: ...

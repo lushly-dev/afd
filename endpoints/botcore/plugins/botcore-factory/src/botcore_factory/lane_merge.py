@@ -244,7 +244,9 @@ class Merging(Advancing):
     def pr_body(self, entry: dict[str, Any]) -> str:
         cell = self.cell(entry["branch"]) or {}
         text = ""
-        if cell.get("worktree") and entry.get("bodyFile"):
+        if entry.get("inlineBody"):
+            text = str(entry["inlineBody"])
+        elif cell.get("worktree") and entry.get("bodyFile"):
             text = self.world.git.read_file(cell["worktree"], entry["bodyFile"]) or ""
         closes = "\n".join(f"Closes #{n}" for n in entry.get("issues", []))
         verified = (
@@ -671,7 +673,12 @@ class Merging(Advancing):
         if cell is not None:
             self.state["cells"].remove(cell)
         through = ", through the merge queue" if waited else ""
-        self.event("merged", branch=branch, detail=f"PR {pr}{through}")
+        self.event(
+            "merged",
+            branch=branch,
+            machine=(cell or {}).get("machine") or entry.get("machine"),
+            detail=f"PR {pr}{through}",
+        )
         if without_check:
             self.event(
                 "merged-without-check",

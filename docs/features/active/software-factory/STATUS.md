@@ -370,6 +370,36 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Phase 3 remote cell handoff commands and `origin` ref transport, 2026-11-30
+
+Branch `lush/factory-phase3-handoff-3527`, for
+[#3527](https://github.com/lushly-dev/afd/issues/3527) (sub-issue of
+[#1549](https://github.com/lushly-dev/afd/issues/1549)):
+
+- **Commands on `factory` and `factory-cell`:** Added `lane-handoff-status`, `lane-handoff`,
+  `lane-handoff-watch` and `lane-handoff-sync` (`handoff.py`, `handoff_commands.py`), plus an
+  optional `machine` alias parameter on `cell-register` so the foreman on the lane host can
+  register remote cells. `lane-enqueue` on a non-lane host now directs the caller to
+  `lane-handoff` when a lane host is set.
+- **Cross-machine `origin` ref transport:** Across separate machines without a shared state
+  directory, the lane publishes a public-safe snapshot (machine aliases and allowlisted remote-cell
+  event metadata only; never raw hostnames, local paths, thread IDs, `lane-error`, or free-form
+  `detail`/`lines`/`suspects`) to `refs/factory/handoff/status` outside the state lock whenever
+  remote snapshot content changes (and one final cleared snapshot when the last remote cell leaves,
+  so single-host fleets pay zero extra pushes). Remote cells run local checks, push
+  `refs/factory/queue/<branch>` and `refs/factory/inbox/<branch>` (with inline PR body and
+  `afd-review-record.json`), and `Step.run` ingests inbox refs, verifies remote review records
+  with the base's own `review_evidence` verifier in a detached slot checkout, and flushes inbox
+  deletes after state commit.
+- **Event filtering and sync:** `lane-handoff-watch` delivers open events belonging to the calling
+  machine's cells once per consumer (polling `origin` at 5 s with bounded, lane-qualified delivery
+  tracking); `lane-handoff-sync` fetches `refs/heads/<branch>` first (falling back to
+  `refs/factory/queue/<branch>`), reports `worktreeHead`/`fastForwarded`/`laneRef`, and guards
+  `attempts/*.log` path containment while marking materialized excerpts.
+- **Evidence:** Job 13 (`13-hand-off-from-another-machine`) passes in `test_scenarios.py`; unit
+  tests and real-git `CliGit` bare-`origin` round-trip tests pass in `test_handoff.py`. Not yet
+  run live across two physical machines (waits on Phase 2).
+
 #### Host validation capacity measurement and `suggestedSlots`, 2026-11-30
 
 Pull request [#3509](https://github.com/lushly-dev/afd/pull/3509), for
@@ -832,7 +862,7 @@ for the real output and re-check the fixes before shipping the branch.
 | 0. Prerequisites | Done 2026-11-13 | The proposal's [Phases](software-factory.proposal.md#phases): intake (#1100), `ci-ok` (#1123, #1136), the pre-push `pnpm verify` record (#1127), the Windows workstation (#1115, #1121, #1130, #1134) |
 | 1. The plugin, one slot | In progress | One line per piece under [Phase 1](#phase-1-the-plugin-one-slot) |
 | 2. Concurrency | Not started | After Phase 1's measured run |
-| 3. Cells on other machines | Not started | After Phase 2 |
+| 3. Cells on other machines | In progress | One line per piece under [Phase 3](#phase-3-cells-on-other-machines) |
 | 4. Lushly moves on | Not started | A Lushly adapter at parity with Lushly's `scripts/merge-lane.mjs` |
 | 5. The improvement loop | In progress (guardrail prerequisite) | One line per piece under [Phase 5](#phase-5-the-improvement-loop); loop itself starts after Phase 2 |
 
@@ -876,6 +906,15 @@ same rules as Phase 1's lines. Phase 2 starts after Phase 1's measured run (#327
 - The re-validate-on-moved-main rule: on `main`, a branch is validated again only when main moved under files it touches (#1353), and after the rerun limit its pull request's required check stands in (#1369). Not yet run live above one slot.
 
 - One measured AFD fleet run at `lane.slots` 2, its numbers reported beside Phase 1's, and `lane.slots` set to what the result supports (#3457): not done.
+
+## Phase 3. Cells on other machines
+
+One line per piece, as the [proposal](software-factory.proposal.md#phases) lists them; the
+same rules as Phase 1's lines. Live cross-machine runs start after Phase 2.
+
+- Remote cell handoff (`lane-handoff-status`, `lane-handoff`, `lane-handoff-watch`, `lane-handoff-sync`, `origin` ref status/inbox transport and job 13): built on branch `lush/factory-phase3-handoff-3527` for #3527; verified with fixture and real-git tests (`test_handoff.py`, `test_scenarios.py`). Not yet run live across two machines.
+
+- One live multi-machine fleet run with a remote cell handing off to the lane host: not done (waits on Phase 2).
 
 ## Phase 5. The improvement loop
 

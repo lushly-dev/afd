@@ -67,8 +67,7 @@ def _check_host(factory: Factory) -> None:
         raise Refusal(
             "NOT_LANE_HOST",
             f"This machine ({me}) is not the lane host: {where}",
-            f"Stop and tell the foreman: cells run on the lane host ({lane_host}) and call "
-            "lane-enqueue there, since handing a branch over from another machine is not built yet"
+            f"Use lane-handoff from this machine to hand the branch to {lane_host}'s lane"
             if lane_host
             else "Stop and tell the foreman, who chooses the lane host with lane-host-set",
             recovery=EXTERNAL,
@@ -356,7 +355,7 @@ def _admit(
         state["queue"].insert(index, entry)
         return "queued", index + 1, None
     if len(state["queue"]) >= most:
-        state["held"].append({**entry, "holdReason": "queue-full"})
+        state["held"].append({**entry, "state": "held", "holdReason": "queue-full"})
         return "held", len(state["held"]), "queue-full"
     state["queue"].append(entry)
     return "queued", len(state["queue"]), None
@@ -377,14 +376,20 @@ def _find_cell(state: dict[str, Any], branch: str) -> dict[str, Any]:
 
 
 def enqueue(
-    factory: Factory, worktree: str, title: str | None, body_file: str | None
+    factory: Factory,
+    worktree: str,
+    title: str | None,
+    body_file: str | None,
+    *,
+    allow_remote: bool = False,
 ) -> dict[str, Any]:
     """The checks run outside the state lock (the cheap stages take minutes); the worktree is
     read again under it, so what joins the queue is the head that was checked."""
     branch, head = _worktree(factory, worktree)
     _check_inputs(factory, branch, body_file)
     cell = _find_cell(factory.store.read(), branch)
-    _check_host(factory)
+    if not allow_remote:
+        _check_host(factory)
     _check_clean(factory, worktree)
     _check_review(factory, worktree, head)
     _check_body(factory, worktree, body_file or cell.get("bodyFile"))
@@ -473,6 +478,7 @@ def enqueue(
                 now,
                 "gate-change-held",
                 branch=branch,
+                machine=cell.get("machine"),
                 reason=gate_hold,
                 detail=detail,
                 lines=lines,

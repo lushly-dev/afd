@@ -200,9 +200,11 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   until related issues are computed), `staleClaims[] {number, branch, machine, leaseUntil}`
   (expired leases, or a claim label with no claim comment), `held[] {number, reasons}`.
   Refuses `READ_FAILED`: a failed GitHub read is never an empty answer.
-- `cell_register(issues, branch, route, thread?, session?, related_because?)` -> `cell {branch,
-  issues, route, thread, plan, planProvider, state, ejections, registeredAt, leaseUntil, machine,
-  relatedBecause?}`. More than one issue is a package the foreman names: up to
+- `cell_register(issues, branch, route, thread?, session?, related_because?, machine?)` -> `cell
+  {branch, issues, route, thread, plan, planProvider, state, ejections, registeredAt, leaseUntil,
+  machine, relatedBecause?}`. Pass `machine` (a probed host alias from `lane-host-list`) to assign
+  the cell to another machine (refuses `NOT_FOUND` if not probed). More than one issue is a package
+  the foreman names: up to
   `cells.issuesMax` dispatchable issues that share files, with `related_because` saying what
   they share; one PR then replaces cells that would conflict in the queue. Refusals, checked in this
   order: `VALIDATION_ERROR` for an empty `session`, `FOREMAN_STALE` (a newer session took the
@@ -278,6 +280,29 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   command failed or printed invalid JSON), `MERGE_QUEUED` (the branch's pull request is in
   GitHub's merge queue, which locks the branch), `HEAD_MOVED` (the worktree changed while the checks
   ran; they run outside the state lock), `WRITE_FAILED`. A refusal writes nothing.
+- `lane_handoff_status(limit?, cursor?)` -> `host {id, isLaneHost, laneHost}`, `cellsActive`,
+  `queue[]`, `held[]`, `cells[]` (this machine's active cells): readable from any machine
+  (including cells on non-lane hosts via `factory-cell`); non-lane hosts read
+  `refs/factory/handoff/status` from origin first (falling back to local state only when no
+  remote snapshot exists). Refuses `READ_FAILED`.
+- `lane_handoff(worktree, title?, body_file?)` -> as `lane_enqueue`, from a machine that is not
+  the lane host (served on both `factory` and `factory-cell`). Runs clean, review, body, gate,
+  pre-queue, and test-change checks locally, pushes `refs/factory/queue/<branch>` and
+  `refs/factory/inbox/<branch>` (carrying the inline PR body and worktree review record for the
+  lane's base verifier). Refuses `NOT_FOUND`, `IGNORED_BRANCH`, `BODY_FILE_OUTSIDE`,
+  `HOST_NOT_SET`, `READ_FAILED`, `WRONG_MACHINE`, `MERGE_QUEUED`, `DIRTY_WORKTREE`,
+  `NOT_CONFIGURED`, `REVIEW_MISSING`, `BODY_INVALID`, `BODY_CHECK_FAILED`,
+  `GATE_EDIT_IN_REPAIR`, `GATE_CHECK_FAILED`, `PREQUEUE_FAILED`, `TEST_CHANGES_FAILED`,
+  `HEAD_MOVED`, and `WRITE_FAILED`.
+- `lane_handoff_watch(consumer, timeout_ms?)` -> `events[]` (open events for this machine's
+  cells not yet delivered to `consumer`), or `{events: [], timedOut: true}`. Over MCP pass at
+  most 300000 ms. Served on both `factory` and `factory-cell`. Refuses `VALIDATION_ERROR`.
+- `lane_handoff_sync(worktree)` -> `branch`, `head`, `worktreeHead`, `fastForwarded`, `laneRef`,
+  `logPath` (plus `reason`, `detail`, `excerpt` when applicable): fetches the lane's copy of the
+  branch (`refs/heads/<branch>` first, else `refs/factory/queue/<branch>`) into the worktree
+  (fast-forwarding when clean and linear, else keeping `refs/factory/lane/<branch>`) and resolves
+  the latest ejection log under `attempts/`. Served on both `factory` and `factory-cell`. Refuses
+  `NOT_FOUND` and `SYNC_FAILED`.
 - `lane_wait(consumer, timeout_ms?, session?)` -> `events[] {id, type, branch?, reason?,
   detail?, logPath?, status}` or `{events: [], timedOut: true}`. No limit without `timeout_ms`;
   over MCP pass at most 300000. As `foreman`, refuses `FOREMAN_STALE` for a superseded session

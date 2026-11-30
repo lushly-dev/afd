@@ -9,8 +9,8 @@ for ``gh`` and ``git`` without calling them.
 
 from __future__ import annotations
 
+import contextlib
 import errno
-import json
 import os
 import re
 import stat
@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from botcore_factory.adapter import _slot_clean_path
+from botcore_factory.real_handoff_git import HandoffGitMixin
 from botcore_factory.real_run import Run, make_runner, parse_json, resolve_program, run_process
 from botcore_factory.real_system import (
     HttpWebhook,
@@ -498,7 +499,6 @@ class GhGitHub:
         return int(url.rstrip("/").rsplit("/", 1)[-1])
 
     def revert_pr(self, pr: int, note: str, base: str = "main") -> int:
-        import contextlib
         import tempfile
 
         commit = self.merge_commit(pr)
@@ -595,7 +595,7 @@ _PLAIN_DIFF = (
 )
 
 
-class CliGit:
+class CliGit(HandoffGitMixin):
     """git in the target checkout. Host records are fetched from origin's refs/factory/hosts."""
 
     def __init__(self, run: Run, target: str = ".") -> None:
@@ -730,31 +730,11 @@ class CliGit:
 
     def publish_host_record(self, record: HostRecord) -> None:
         """A one-file commit on refs/factory/hosts/<id>, made without touching the checkout."""
-        body = json.dumps(record.describe(), indent=2, sort_keys=True) + "\n"
-        blob = self.run(["git", "hash-object", "-w", "--stdin"], body).strip()
-        tree = self.run(["git", "mktree"], f"100644 blob {blob}\thost.json\n").strip()
-        commit = self.run(
-            [
-                "git",
-                "-c",
-                "user.name=botcore-factory",
-                "-c",
-                "user.email=factory@localhost",
-                "commit-tree",
-                tree,
-                "-m",
-                f"Readiness of {record.id}",
-            ]
-        ).strip()
-        self.run(
-            [
-                "git",
-                "push",
-                "--force",
-                "--quiet",
-                "origin",
-                f"{commit}:refs/factory/hosts/{record.id}",
-            ]
+        self._publish_json_ref(
+            f"refs/factory/hosts/{record.id}",
+            "host.json",
+            f"Readiness of {record.id}",
+            record.describe(),
         )
 
     def origin_reachable(self) -> bool:

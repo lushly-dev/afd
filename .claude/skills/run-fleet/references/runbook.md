@@ -2,8 +2,11 @@
 
 Detail for [`run-fleet`](../SKILL.md). `factory` is the plugin's command line, run from the
 repository root (`uv run --frozen --project endpoints/botcore/plugins/botcore-factory factory call
-...`); a cell uses `factory-cell`, which offers only `lane-status`, `issue-check` and
-`lane-enqueue`. The first `uv run` in a worktree builds that worktree's own plugin environment.
+...`); a cell uses `factory-cell`, which offers `lane-status`, `issue-check`, `lane-enqueue` and
+the remote handoff commands (`lane-handoff-status`, `lane-handoff`, `lane-handoff-watch`,
+`lane-handoff-sync`). Cells on a machine other than the lane host use `lane-handoff` instead of
+`lane-enqueue` (and `lane-handoff-sync` after an ejection). The first `uv run` in a worktree
+builds that worktree's own plugin environment.
 
 ## The cell brief
 

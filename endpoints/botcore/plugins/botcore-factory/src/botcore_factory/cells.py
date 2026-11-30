@@ -419,6 +419,33 @@ def _check_capacity(factory: Factory, state: dict[str, Any]) -> PlanChoice:
     return choice
 
 
+def _resolve_machine(factory: Factory, machine: str | None) -> str:
+    """Resolve the target machine for a cell (this host by default, or a known remote alias)."""
+    world = factory.world
+    if machine is None:
+        return world.machine.id()
+    target = machine.strip()
+    if not target:
+        raise Refusal(
+            "VALIDATION_ERROR",
+            "machine is empty",
+            "Pass a machine alias from lane-host-list, or leave machine out for this host",
+            recovery=fix_input("machine"),
+        )
+    if target in world.machine.names():
+        return world.machine.id()
+    known = {record.id for record in world.git.host_records()}
+    if target not in known:
+        raise Refusal(
+            "NOT_FOUND",
+            f"No readiness record for {target}",
+            "lane-host-list shows the machines that have published one; run lane-host-probe "
+            "on a new machine first",
+            recovery=call("lane-host-list"),
+        )
+    return target
+
+
 def register(
     factory: Factory,
     issues: list[int],
@@ -427,14 +454,18 @@ def register(
     thread: str | None,
     related_because: str | None = None,
     guard: Callable[[dict[str, Any]], None] | None = None,
+    machine: str | None = None,
 ) -> dict[str, Any]:
     """Claim ``issues`` for a new cell on ``branch`` and record it; the cell is returned.
 
     More than one issue is a package the foreman names: ``related_because`` says why they share
     a cell, and ``cells.issuesMax`` caps the count. ``guard`` (the foreman's session check) runs
-    first inside the transaction.
+    first inside the transaction. Pass ``machine`` (a probed host alias) to assign the cell to
+    another machine.
     """
     _validate(issues, branch, route)
+    target_machine = _resolve_machine(factory, machine)
+    pending_status = None
     with factory.store.update(f"cell-register {branch}") as state:
         if guard is not None:
             guard(state)
@@ -471,8 +502,8 @@ def register(
             "ejections": 0,
             "registeredAt": format_time(now),
             "leaseUntil": claim.lease_until,
-            # The cell's own record keeps the machine's name; only the public claim uses the alias.
-            "machine": world.machine.id(),
+            # Local cells keep the host's id; remote cells keep their probed machine alias.
+            "machine": target_machine,
         }
         package = {"relatedBecause": (related_because or "").strip()} if len(issues) > 1 else {}
         cell.update(package)
@@ -497,6 +528,12 @@ def register(
                 **package,
             )
         )
+        from botcore_factory import handoff
+
+        pending_status = handoff.prepare_status_publish(factory, state)
+    from botcore_factory import handoff
+
+    handoff.commit_status_publish(factory, pending_status)
     return cell
 
 
@@ -858,6 +895,12 @@ def drop(
         factory.store.append_record(
             records.make("dropped", now, state["lane"].get("runId"), branch=branch, reason=reason)
         )
+        from botcore_factory import handoff
+
+        pending_status = handoff.prepare_status_publish(factory, state)
+    from botcore_factory import handoff
+
+    handoff.commit_status_publish(factory, pending_status)
     return {"dropped": True, "released": released, "answered": answered}
 
 

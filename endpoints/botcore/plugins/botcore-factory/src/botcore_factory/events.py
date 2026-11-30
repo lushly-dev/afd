@@ -24,6 +24,7 @@ EVENT_FIELDS = (
     "id",
     "type",
     "branch",
+    "machine",
     "reason",
     "detail",
     "lines",
