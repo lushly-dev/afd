@@ -623,6 +623,28 @@ export async function runGroup(command, args, { commands, ...options }) {
 }
 
 /**
+ * Fails a verify that ends before it reports: an exit with code 0 before `reported()` is called
+ * becomes 1, with a line that says so. Whatever ends the process early, an empty event loop with
+ * a step still pending or a `process.exit(0)`, it cannot then read as a pass (#3475), where a
+ * validate step exited 0 with only the plan printed.
+ */
+export function failUnlessReported({ proc = process, log = (line) => console.error(line) } = {}) {
+	let done = false;
+	const onExit = (code) => {
+		if (done || (code ?? proc.exitCode ?? 0) !== 0) return;
+		log('[verify] ended before it reported its steps, so it fails (#3475)');
+		proc.exitCode = 1;
+	};
+	proc.on('exit', onExit);
+	return {
+		reported() {
+			done = true;
+			proc.off('exit', onExit);
+		},
+	};
+}
+
+/**
  * Runs a plan and records it to its end: the steps (`runPlan`), then, however they ended, `report`
  * given the results and the run's `end` line with the tree taken again (`treeAtEnd`). Resolves
  * with the results, or throws the first failure verify stopped at, with `results` on it.
