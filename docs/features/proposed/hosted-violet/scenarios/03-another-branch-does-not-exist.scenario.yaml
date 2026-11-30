@@ -1,0 +1,90 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key:
+# its id, the node it is bound to and its scopes.
+#
+# Not expressible here: that the refusal for another branch's node is word for word the refusal
+# for a missing node, on every command. The registry-wide test (proposal, section 5.2) holds
+# that.
+
+name: Another branch does not exist
+description: >-
+  When a key bound to one branch asks for a node in another, the answer is the same as for a node
+  that does not exist, so that the shape of the tree does not leak.
+job: another-branch-does-not-exist
+tags: [slice, b2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The first client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The second client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: Client A's key opens its own node
+    command: violet-node-get
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        node: { id: client-a }
+  - description: It cannot open client B's node
+    command: violet-node-get
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-b }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: A node that really is missing answers with the same code
+    command: violet-node-get
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-z }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: It cannot open its own ancestor as a node either
+    command: violet-node-get
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: base }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: A write key cannot write outside its branch
+    command: violet-token-add
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input: { node: client-b, token: color.brand.primary, value: "#000000" }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: It cannot borrow from another branch by copying
+    command: violet-token-copy
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input: { node: client-a, token: color.accent, from: client-b }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: Nor write on its ancestor
+    command: violet-token-add
+    scope: { key: client-a-agent, node: client-a, scopes: [read, write] }
+    input: { node: base, token: color.brand.primary, value: "#000000" }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }

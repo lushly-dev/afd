@@ -1,0 +1,66 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented.
+
+name: A client leaves, and its keys end with its branch
+description: >-
+  When a client leaves, I want removing its branch to end every key bound inside it, so that no
+  key outlives the branch it was made for.
+job: offboard-a-client
+tags: [slice, b2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: A product under it
+    command: violet-node-create
+    input: { parent: client-a, id: client-a-web, type: product }
+    expect: { success: true }
+  - description: A key on the branch
+    command: violet-key-create
+    input: { id: client-a-build, name: Client A build, node: client-a, scopes: [read] }
+    expect: { success: true }
+  - description: A key on the product
+    command: violet-key-create
+    input: { id: client-a-site, name: Client A site, node: client-a-web, scopes: ["tokens:read"] }
+    expect: { success: true }
+  - description: A key on the base, which stays
+    command: violet-key-create
+    input: { id: base-audit, name: Auditor, node: base, scopes: ["audit:read"] }
+    expect: { success: true }
+  - description: The keys inside the branch are those on it and on what is under it
+    command: violet-key-list
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        keys:
+          minLength: 2
+          maxLength: 2
+          containsAll: [{ id: client-a-build }, { id: client-a-site }]
+  - description: The branch is removed with what is under it, and the result says which keys ended
+    command: violet-node-delete
+    input: { node: client-a, force: true }
+    expect:
+      success: true
+      data:
+        revokedKeys:
+          minLength: 2
+          maxLength: 2
+          containsAll: [client-a-build, client-a-site]
+  - description: Both keys are revoked, and the base's is not
+    command: violet-key-list
+    input: {}
+    expect:
+      success: true
+      data:
+        keys:
+          containsAll:
+            - { id: client-a-build, revokedAt: { exists: true } }
+            - { id: client-a-site, revokedAt: { exists: true } }
+            - { id: base-audit, revokedAt: { notExists: true } }

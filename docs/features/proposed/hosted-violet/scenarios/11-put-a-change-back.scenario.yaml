@@ -1,0 +1,82 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key.
+
+name: Put a shared node back as it was
+description: >-
+  When a change turns out wrong after it applied, I want to put the node back as it was, so that
+  consumers return to the earlier values on their next sync.
+job: put-a-change-back
+tags: [e2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: A client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: A change is proposed
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#2244ee" }
+    expect: { success: true }
+  - description: The reviewer applies it
+    command: violet-proposal-apply
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[3].data.id }}" }
+    expect:
+      success: true
+      data:
+        status: applied
+  - description: Its inverse is proposed, pointing at the change it undoes
+    command: violet-proposal-revert
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { id: "${{ steps[3].data.id }}", reason: Failed contrast on client A }
+    expect:
+      success: true
+      data:
+        id: { exists: true }
+        status: open
+        revertOf: "${{ steps[3].data.id }}"
+  - description: The reviewer applies the inverse like any other proposal
+    command: violet-proposal-apply
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[5].data.id }}" }
+    expect:
+      success: true
+      data:
+        status: applied
+  - description: The client's next export carries the earlier value again
+    command: violet-export
+    scope: { key: client-a-build, node: client-a, scopes: ["export:read"] }
+    input: { node: client-a, format: css }
+    expect:
+      success: true
+      data:
+        content: { contains: "#3355ff" }
+  - description: Another change is proposed and left open
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#101010" }
+    expect: { success: true }
+  - description: A change that never applied has nothing to revert
+    command: violet-proposal-revert
+    scope: { key: author-agent, scopes: [read, write] }
+    input: { id: "${{ steps[8].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: CONFLICT
+        suggestion: { contains: violet-proposal-decline }

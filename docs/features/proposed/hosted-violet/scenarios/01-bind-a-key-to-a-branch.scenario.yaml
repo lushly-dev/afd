@@ -1,0 +1,70 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented: an agency's tree, `base` with `client-a` (and its `client-a-web`) and
+# `client-b` under it. Steps with no `scope` run as an unbound key with the `*` scope, which
+# behaves as today. A step's `scope` is what the service derives from the caller's key: its id,
+# the node it is bound to and its scopes.
+
+name: Bind a key to one client's branch
+description: >-
+  When a client's team needs the tree, I want to make a key bound to that client's node, so that
+  the team reaches its branch and nothing beside it.
+job: bind-a-key-to-a-branch
+tags: [slice, b2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: The first client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The second client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-b, type: custom }
+    expect: { success: true }
+  - description: A key is made for the first branch, and its token is shown this once
+    command: violet-key-create
+    input: { id: client-a-build, name: Client A build, node: client-a, scopes: [read] }
+    expect:
+      success: true
+      data:
+        id: client-a-build
+        token: { matches: '^[0-9a-f]{64}$' }
+        node: client-a
+        scopes: [read]
+  - description: The list shows the key and its node, and never a token or a hash
+    command: violet-key-list
+    input: {}
+    expect:
+      success: true
+      data:
+        keys:
+          containsMatch: { id: client-a-build, node: client-a }
+          every: { token: { notExists: true }, tokenHash: { notExists: true } }
+  - description: With that key the team opens its branch
+    command: violet-node-get
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-a }
+    expect:
+      success: true
+      data:
+        node: { id: client-a }
+  - description: And nothing beside it
+    command: violet-node-get
+    scope: { key: client-a-build, node: client-a, scopes: [read] }
+    input: { node: client-b }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }
+  - description: A key cannot be bound to a node that does not exist
+    command: violet-key-create
+    input: { id: typo, name: Typo, node: client-z, scopes: [read] }
+    expect:
+      success: false
+      error:
+        code: NODE_NOT_FOUND
+        suggestion: { contains: violet-node-list }

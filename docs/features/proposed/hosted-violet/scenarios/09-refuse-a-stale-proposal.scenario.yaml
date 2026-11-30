@@ -1,0 +1,68 @@
+# Draft JTBD scenario for the Hosted Violet proposal. The commands and their shapes are proposals.
+# The data is invented. A step's `scope` is what the service derives from the caller's key.
+
+name: A proposal whose effect has changed is not applied
+description: >-
+  When the tree has changed since a change was proposed, so that applying it would do something
+  other than what the reviewer saw, I want the apply refused, so that nobody approves one effect
+  and gets another.
+job: refuse-a-stale-proposal
+tags: [e2]
+
+steps:
+  - description: The shared base
+    command: violet-node-create
+    input: { parent: null, id: base, type: shared }
+    expect: { success: true }
+  - description: A client's branch
+    command: violet-node-create
+    input: { parent: base, id: client-a, type: custom }
+    expect: { success: true }
+  - description: The base sets the brand colour
+    command: violet-token-add
+    input: { node: base, token: color.brand.primary, value: "#3355ff" }
+    expect: { success: true }
+  - description: The base is marked protected
+    command: violet-node-update
+    input: { node: base, protected: true }
+    expect: { success: true }
+  - description: A change to the base is proposed; it would change the client too
+    command: violet-proposal-create
+    scope: { key: author-agent, scopes: [read, write] }
+    input:
+      node: base
+      changes:
+        - { operation: override, token: color.brand.primary, value: "#2244ee" }
+    expect:
+      success: true
+      data:
+        impact:
+          summary:
+            effects: { changes: 2, shielded: 0 }
+  - description: Meanwhile the client overrides the colour, so the proposal no longer reaches it
+    command: violet-token-override
+    input: { node: client-a, token: color.brand.primary, value: "#aa0033" }
+    expect: { success: true }
+  - description: Applying it is refused, and the reviewer is pointed at who must propose it again
+    command: violet-proposal-apply
+    scope: { key: design-lead, scopes: [read, "changes:approve"] }
+    input: { id: "${{ steps[4].data.id }}" }
+    expect:
+      success: false
+      error:
+        code: CONFLICT
+        suggestion: { contains: violet-proposal-get }
+  - description: The base is unchanged
+    command: violet-token-lineage
+    input: { node: base, token: color.brand.primary }
+    expect:
+      success: true
+      data:
+        value: "#3355ff"
+  - description: The proposal is marked stale, not applied
+    command: violet-proposal-get
+    input: { id: "${{ steps[4].data.id }}" }
+    expect:
+      success: true
+      data:
+        status: stale

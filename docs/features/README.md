@@ -93,6 +93,7 @@ Cross-language gaps (TypeScript, Python, Rust, C++) are tracked in [Language Par
 | [Chat History Panel](./proposed/chat-history-panel/) | Chat history UI component |
 | [Code Client](./proposed/code-client/) | Code-based client research |
 | [Design to Code](./proposed/design-to-code/) | Figma-to-code generation pipeline |
+| [Hosted Violet](./proposed/hosted-violet/STATUS.md) | One Violet token tree served from a hosted instance to many repositories at build time and to live themes in the browser, each consumer limited to its own part of the tree, under epic [#3629](https://github.com/lushly-dev/afd/issues/3629): the API service in this repository, keys bound to a node, a proved deployment and review before a change to a shared node applies. [Proposal](./proposed/hosted-violet/hosted-violet.proposal.md) |
 | [MCP Client Features](./proposed/mcp-client-features/STATUS.md) | Readiness of AFD servers, Botcore and Umbel for Claude's MCP client features (Skills over MCP, Tasks, Elicitation, tool search and tracked File Uploads) under epic [#2497](https://github.com/lushly-dev/afd/issues/2497). [Proposal](./proposed/mcp-client-features/mcp-client-features.proposal.md) |
 | [MCP Progress](./proposed/mcp-progress/mcp-progress.proposal.md) | A progress hook on the command context, delivered as MCP progress notifications, `/stream` chunks and DirectClient callbacks (MCP follow-on, rank 3) |
 | [Multi-Tool Registration](./proposed/multi-tool-registration/) | Batch MCP tool registration |

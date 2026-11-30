@@ -7,8 +7,8 @@
  * for `@lushly-dev/afd-testing` (never importing built `dist/` artifacts).
  * Checks YAML syntax, strict scenario schema, unsupported fields, expectation
  * matchers, P14 fields (`clock`, `actor`, `advanceClockMs`, `alternatives`,
- * `warnings`, `sources`, `error.details`), a step's `meta` and an expectation's
- * `metadata`, and step-reference ordering.
+ * `warnings`, `sources`, `error.details`), a step's `scope`, its `meta` and an
+ * expectation's `metadata`, and step-reference ordering.
  *
  * Usage:
  *   node scripts/check-doc-scenarios.mjs [<file>...]
@@ -53,6 +53,7 @@ const STEP_KEYS = [
 	'expect',
 	'continueOnFailure',
 	'actor',
+	'scope',
 	'advanceClockMs',
 	'follow',
 ];
@@ -338,9 +339,21 @@ function validateActor(raw, stepNum) {
 	optionalString(raw.onBehalfOf, `Step ${stepNum} 'actor.onBehalfOf'`);
 }
 
+/**
+ * A step's `scope` (spec/scenarios.md, step-level `actor` and `scope`): a non-empty string or
+ * an object, as `parseStepScope` in packages/testing/src/parsers/yaml.ts reads it.
+ */
+function validateScope(step, stepNum) {
+	if (!('scope' in step) || step.scope === undefined) return;
+	const scope = step.scope;
+	if (typeof scope === 'string' ? scope.trim() !== '' : isPlainObject(scope)) return;
+	failShape(`Step ${stepNum} 'scope' must be a non-empty string or an object`);
+}
+
 function validateStepReferences(step, stepIndex) {
 	const serialized = JSON.stringify([
 		step.input,
+		step.scope,
 		step.meta,
 		step.expect,
 		isPlainObject(step.follow) ? step.follow.input : undefined,
@@ -437,6 +450,7 @@ export function validateScenarioYaml(source) {
 				failShape(`Step ${stepNum} 'continueOnFailure' must be true or false`);
 			}
 			validateActor(step.actor, stepNum);
+			validateScope(step, stepNum);
 			if (step.advanceClockMs !== undefined && step.advanceClockMs !== null) {
 				if (
 					typeof step.advanceClockMs !== 'number' ||
