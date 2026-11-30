@@ -477,6 +477,55 @@ how to record a decision with `event-resolve` and its `note` argument.
 
 The lane host, its slots, Node and the other toolchains.
 
+#### Host roles: a dedicated Linux lane host, cells on Linux agent runners, 2026-11-30
+
+The owner's decisions of 2026-11-30, made while the always-on Mac's lane drained its last
+branches (#1597, #1745, #1747). The lane had moved from the workstation to the always-on Mac on 2026-11-28, after
+console events and load kept ending it on Windows; these decisions move it again:
+
+- **One dedicated Linux lane host takes both lanes**, AFD's and Lushly's script lane, arriving
+  2026-12-01 (16 cores / 32 threads, 64 GB, a separate 4 TB build drive). The two lanes share
+  the host validation lock there as they did on the always-on Mac. If `waitingOnHostLock`
+  becomes the bottleneck, the first answer is a lock per lane (a separate
+  `LUSHLY_FACTORY_HOST_LOCK_DIR` for each lane's process), each capped by its own systemd
+  slice; a second lane host is bought only on a week of measured contention.
+- **Cells run on Linux agent runners**, not on the lane host: a main runner (10 cores / 20
+  threads, 62 GB) and two smaller ones for overflow. The foreman stays on the lane host, where
+  the lane's state lives, starts cells on the runners with `t3_thread_launch` worktrees, and
+  the cells enqueue with `lane-handoff`. The first such cell is Phase 3's
+  [live cross-machine proof](#phase-3-cells-on-other-machines); `run-fleet` changes once it lands.
+- **The workstation and the laptop carry no fleet load.** The workstation is the owner's
+  main machine and the laptop travels. The always-on Mac's lane drains to the workstation's
+  host record (`lane-host-set` with `drain`), which only records the host: nobody starts the
+  lane there. One more `lane-host-set` moves it on to the Linux lane host once that host
+  has its runbook notes and readiness record. Lushly's lane moves from the always-on Mac
+  straight to the Linux lane host.
+- **The always-on Mac leaves lane and coding work** for administrative agents and the
+  owner's local Umbel. Its CPU is far weaker than the new hosts', so run times and the rates
+  of load-sensitive failures measured on it overstate what the Linux lane host will show;
+  that host's first week of `lane-report` numbers is the new baseline.
+
+What the drain found on the always-on Mac, for the Linux lane host's setup:
+
+- **#3478:** corepack's user-wide default `pnpm` there was 10.32.1, which ignores the
+  offline consumer test's registry setting. The lane ran with its own `COREPACK_HOME`
+  defaulting to the repository's `pnpm` 12.22.0, and the test then passed.
+- **#3605:** since #3557 the plugin imports `httpx`, which only its extras install, so a
+  plain `uv sync` leaves `factory` unable to load, in the primary checkout and in every cell
+  worktree. Each plugin environment is synced with `--extra gateway` until #3605 is fixed.
+- **#3645:** the factory's GitHub writes and branch pushes now go through the factory gateway
+  and fail closed with `GATEWAY_UNAVAILABLE`, and a host's readiness needs the gateway. Each
+  host needs its route's token before it can serve: `lane` and `foreman` on the lane host,
+  `cell` on each agent runner. A foreman shell with no gateway route cannot even read
+  `lane-status`.
+- **#3521:** the Loam host's oversized-body test failed about one run in two under load,
+  excused on every branch it ejected; #3547 fixed it on 2026-11-30.
+- **#3608:** `lane-handoff` pushes `refs/factory/inbox/*` from the agent runner, and the lane
+  host pushes `refs/factory/handoff/*` and deletes queue and inbox refs, straight to `origin`.
+  A cell runs on a read-only GitHub token, so its inbox push fails: the first live hand-off
+  waits on #3608. Each runner also needs the cells' `read-only.token`
+  ([factory gateway runbook](../../../operations/factory-gateway.md#cells-read-only-token-and-hooks)).
+
 #### Host validation capacity measurement and `suggestedSlots`, 2026-11-30
 
 Pull request [#3509](https://github.com/lushly-dev/afd/pull/3509), for
@@ -971,7 +1020,7 @@ conflict when two branches change adjacent lines.
 
 - Revert and park (`lane-revert`, `cell-park`, `owner-queue` parked-question tracking, jobs 11 and 16): pull request #3526 for #3508 (completes all Phase 1 `slice` jobs).
 
-- One measured AFD fleet run on the workstation, with its numbers reported, after the webhook wake and experience review: not done.
+- One measured AFD fleet run on the lane host, with its numbers reported, after the webhook wake and experience review: not done.
 
 ## Phase 2. Concurrency
 
@@ -993,7 +1042,7 @@ same rules as Phase 1's lines.
 
 - Remote hand-off commands (`lane-handoff`, `lane-handoff-status`, `lane-handoff-watch`, `lane-handoff-sync`), `refs/factory/inbox/*` and `refs/factory/handoff/*` git-ref transport, lane inbox ingestion and job 13 (#3515): pull request [#3528](https://github.com/lushly-dev/afd/pull/3528), checked with `test_handoff.py` and `test_scenarios.py`; not yet run across two live machines.
 
-- One live cross-machine fleet hand-off (a remote Mac mini or laptop cell handing off to the workstation's lane): not done.
+- One live cross-machine fleet hand-off (a cell on a Linux agent runner handing off to the Linux lane host's lane, per the [host roles of 2026-11-30](#host-roles-a-dedicated-linux-lane-host-cells-on-linux-agent-runners-2026-11-30)): not done.
 
 ## Phase 5. The improvement loop
 

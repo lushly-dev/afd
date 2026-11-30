@@ -117,6 +117,26 @@ that hits a usage limit stalls while holding its claim. Dials (`dial-get`, `dial
   `lane-stopped`, by starting the task (`Start-ScheduledTask <name>`) instead of `lane-start`,
   so the lane stays out of the foreman's process tree; then `event-resolve` the event.
 
-- **The always-on Mac** also runs Lushly's script lane. Both lanes take one host validation lock
+- **A host that also runs Lushly's script lane** (the always-on Mac, then the Linux lane
+  host): both lanes take one host validation lock
   (`~/.cache/lushly-factory/validation-lock.json`), so each waits for the other's validation;
   `lane-status` shows the wait as `waitingOnHostLock`, which is not a stall.
+
+- **Any lane host** whose user-wide corepack `pnpm` is older than the repository's
+  `packageManager` fails the offline consumer test (#3478): start the lane with its own
+  `COREPACK_HOME` whose default is the repository's `pnpm`.
+
+- **Every plugin environment** (the primary checkout's and each cell worktree's) is synced
+  with `uv sync --frozen --project endpoints/botcore/plugins/botcore-factory --extra gateway`
+  until #3605 is fixed; without the extra, `factory` and `factory-cell` cannot import `httpx`.
+
+- **Gateway tokens:** the factory's GitHub writes go through the factory gateway (#3645), so
+  the lane host needs `lane` and `foreman` route tokens, and a cell's machine a `cell` one
+  and the cells' `read-only.token`
+  ([Callers and tokens](../../../../docs/operations/factory-gateway.md#callers-and-tokens),
+  [Cells' read-only token](../../../../docs/operations/factory-gateway.md#cells-read-only-token-and-hooks)).
+  Without one, `lane-status` itself refuses `GATEWAY_UNAVAILABLE`.
+
+- **The workstation and the laptop** are not lane hosts or cell machines (owner, 2026-11-30).
+  A lane drained to the workstation's host record waits there unstarted until `lane-host-set`
+  moves it to the Linux lane host.

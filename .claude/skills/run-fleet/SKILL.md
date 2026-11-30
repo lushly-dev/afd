@@ -24,10 +24,10 @@ One foreman per lane. Pass your thread id as `session` to `cell-register`, `lane
 
 ## Start or pick up a run
 
-Run from the primary checkout on current `main`, on the lane host; cells run there too until `lane-handoff` exists. Then `lane-status`:
+Run from the primary checkout on current `main`, on the lane host; cells run there too until a cell on another machine has handed off with `lane-handoff` live (Phase 3). Then `lane-status`:
 
 - **No lane host:** `lane-host-probe`, then `lane-host-list`. Set only the ready host the owner named (`lane-host-set`); otherwise ask. A foreman elsewhere starts one there through T3 Code (`delegate_task` with its `environmentId`).
-- **Not running:** `lane-start`. Paused by its own trouble: fix what `pauseReason` names, then `lane-resume`. Never resume a pause the owner made.
+- **Not running:** `lane-start`, except on the workstation or the laptop, which are never lane hosts: a lane drained to the workstation waits there until `lane-host-set` moves it on ([host notes](references/runbook.md#host-notes)). Paused by its own trouble: fix what `pauseReason` names, then `lane-resume`. Never resume a pause the owner made.
 - **Open events first:** act on every `openEvents` entry, as [the runbook](references/runbook.md#events) says, before starting anything. A foreman that died may have read them.
 - Read the runbook's [host notes](references/runbook.md#host-notes) for the machine.
 - **Disk warnings:** pass any `diskWarnings` (too many idle worktrees, Cargo output nothing removes) on to the owner before starting cells. They never stop one.
