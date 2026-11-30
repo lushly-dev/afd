@@ -10,7 +10,9 @@ from botcore.config import (
 )
 from botcore.context import ExecutionContext
 from botcore.host import (
+    BOTCORE_POLICY_META_KEY,
     CDP_POLICIES,
+    EFFECT_METADATA,
     TOOL_POLICIES,
     CommandHost,
     CommandPolicy,
@@ -43,6 +45,8 @@ __all__ = [
     "ExecutionContext",
     "CommandHost",
     "CommandPolicy",
+    "BOTCORE_POLICY_META_KEY",
+    "EFFECT_METADATA",
     "HostSkills",
     "CDP_POLICIES",
     "TOOL_POLICIES",

@@ -247,11 +247,13 @@ own (#2703).
 command as its own MCP tool, named as the host serves it, beside AFD's five
 meta-tools. Callers
 may also pass `tool_strategy="grouped"` or `tool_strategy="hybrid"` (with
-`first_class_tools`). Each command tool publishes the catalog's `input_schema`
-as AFD's `advertised_input_schema` (so the host stays the sole validator) and
-carries annotations from the command's declared effects: `readOnlyHint` when
-every possible effect is `inspect`, otherwise `destructiveHint`, so a client's
-permission rules can tell a write from a read. A `**kwargs` handler is served,
+`first_class_tools`). Each command is built once by `CommandHost.definitions()` as an AFD
+`CommandDefinition` publishing the catalog's `input_schema` as AFD's
+`advertised_input_schema` (so the host stays the sole validator), the policy
+extension in `tool_meta["dev.botcore/policy"]`, and annotations derived from
+`EFFECT_METADATA`: `readOnlyHint` when every possible effect is `inspect`, and
+`destructiveHint` only for effects that overwrite or publish what a rerun
+cannot put back (`source-write`, `release-write`, `history-write`). A `**kwargs` handler is served,
 and an unknown or ill-typed input is refused with AFD's `VALIDATION_ERROR` and
 its `suggestedFields` instead of being dropped or refused by the SDK. A command
 named like a host's reserved tool (`<host>-run` even when raw Python is off, or

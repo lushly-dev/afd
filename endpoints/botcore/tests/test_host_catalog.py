@@ -422,3 +422,46 @@ async def test_refusal_precedes_effect_denial_and_open_handlers_take_any_key(tmp
     empty.register("lane_status", lane_status, CommandPolicy())
     result = await empty.execute("lane_status", {"lane": "main"})
     assert result.error.suggestion == "Remove lane. It takes no arguments"
+
+
+async def test_info_catalog_hides_mcp_private_commands_over_mcp_only(tmp_path):
+    from afd import ExposeOptions
+
+    from botcore.host import info_catalog
+
+    host = CommandHost("catsec", ExecutionContext(tmp_path, profile="trusted-local"))
+
+    async def public_read():
+        """Visible everywhere."""
+        return success({})
+
+    async def internal_only():
+        """Hidden from MCP callers."""
+        return success({})
+
+    host.register("public_read", public_read, CommandPolicy(("inspect",)))
+    host.register(
+        "internal_only",
+        internal_only,
+        CommandPolicy(("inspect",), expose=ExposeOptions(mcp=False, agent=True)),
+    )
+    host.register("info_catalog", info_catalog, CommandPolicy(("inspect",)))
+
+    # Local host.catalog() and direct host.execute("info_catalog") preserve internal commands.
+    local_names = {row["name"] for row in host.catalog()}
+    assert {"public_read", "internal_only", "info_catalog"} <= local_names
+    direct = await host.execute("info_catalog", {})
+    assert direct.success is True
+    assert "internal_only" in {row["name"] for row in direct.data["commands"]}
+
+    # Over MCP (afd-call and raw-Python), expose.mcp=False commands are omitted from info_catalog.
+    server = create_host_mcp_server(host, raw_python=True)
+    mcp_cat = content(await server.call_tool("afd-call", {"command": "info_catalog"}))
+    assert mcp_cat["success"] is True
+    mcp_names = {row["name"] for row in mcp_cat["data"]["commands"]}
+    assert "public_read" in mcp_names
+    assert "internal_only" not in mcp_names
+
+    raw_cat = content(await server.call_tool("catsec-run", {"code": "return await info_catalog()"}))
+    assert raw_cat["success"] is True
+    assert "internal_only" not in {row["name"] for row in raw_cat["data"]["commands"]}

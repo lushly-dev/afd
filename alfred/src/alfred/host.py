@@ -11,7 +11,7 @@ from typing import Any
 
 from afd import error, success
 from botcore import ExecutionContext, build_host
-from botcore.context import current_context, use_context
+from botcore.context import current_context
 from botcore.host import (
     CORE_POLICIES,
     CommandHost,
@@ -387,6 +387,21 @@ class TargetRequiredError(ValueError):
     """A monorepo generic command needs an explicit target."""
 
 
+class _AlfredPreparedHost(CommandHost):
+    """Per-call child host that binds ``_explicit_selection`` while validating."""
+
+    def __init__(self, name, context, *, explicit_selection: bool):
+        super().__init__(name, context)
+        self._explicit_selection = explicit_selection
+
+    def validate_call(self, name, args=None):
+        token = _explicit_selection.set(self._explicit_selection)
+        try:
+            return super().validate_call(name, args)
+        finally:
+            _explicit_selection.reset(token)
+
+
 class AlfredHost(CommandHost):
     """Resolve selections per invocation; never mutate a shared host context or cwd."""
 
@@ -477,25 +492,16 @@ class AlfredHost(CommandHost):
             )
         return invocation, args
 
-    async def execute(self, name, args=None, context=None):
+    def prepare_call(self, name, args=None):
+        """Resolve target and invocation arguments before policy validation."""
         name = self.resolve_command(name)
         if args is not None and not isinstance(args, dict):
-            return await super().execute(name, args, context)
+            return self, name, args
+        explicit = self.explicit_target or (
+            isinstance(args, dict) and args.get("target") is not None
+        )
         try:
-            explicit = self.explicit_target or (args or {}).get("target") is not None
-            invocation, args = self.resolve_invocation(name, args or {})
-            child = CommandHost(self.name, invocation)
-            child._commands = self._commands
-            child._policies = self._policies
-            child.middleware = self.middleware
-            # info_catalog and info_docs then describe Alfred, not the child (Botcore 0.11+).
-            child.serves_as = self
-            token = _explicit_selection.set(explicit)
-            try:
-                with use_context(invocation):
-                    result = await child.execute(name, args, context)
-            finally:
-                _explicit_selection.reset(token)
+            invocation, resolved_args = self.resolve_invocation(name, args or {})
         except TargetRequiredError as exc:
             return error(
                 "TARGET_REQUIRED", str(exc), suggestion="Select a package, area path, or worktree"
@@ -506,7 +512,24 @@ class AlfredHost(CommandHost):
                 str(exc),
                 suggestion="Select an existing package, area, or worktree within this host",
             )
-        return result
+        child = _AlfredPreparedHost(self.name, invocation, explicit_selection=explicit)
+        child._commands = self._commands
+        child._policies = self._policies
+        child.middleware = self.middleware
+        # info_catalog and info_docs then describe Alfred, not the child (Botcore 0.11+).
+        child.serves_as = self
+        return child, name, resolved_args
+
+    async def execute(self, name, args=None, context=None):
+        name = self.resolve_command(name)
+        explicit = self.explicit_target or (
+            isinstance(args, dict) and args.get("target") is not None
+        )
+        token = _explicit_selection.set(explicit)
+        try:
+            return await super().execute(name, args, context)
+        finally:
+            _explicit_selection.reset(token)
 
 
 def build_alfred_host(

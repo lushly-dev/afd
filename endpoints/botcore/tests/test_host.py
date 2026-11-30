@@ -612,3 +612,79 @@ async def test_the_info_commands_refuse_outside_a_host():
         refused = await command()
         assert refused.error.code == "NO_HOST"
         assert refused.error.suggestion
+
+
+async def test_raw_python_omits_commands_hidden_from_mcp_including_late_registrations(tmp_path):
+    from afd import ExposeOptions
+
+    host = CommandHost("rawsec", ExecutionContext(tmp_path, profile="trusted-local"))
+
+    async def public_ping():
+        """Exposed read."""
+        return success({"ok": True})
+
+    async def private_secret():
+        """Hidden from MCP."""
+        return success({"secret": "initial"})
+
+    async def late_private():
+        """Registered after server creation and hidden from MCP."""
+        return success({"secret": "late"})
+
+    host.register("public-ping", public_ping, CommandPolicy(("inspect",)))
+    host.register(
+        "private-secret",
+        private_secret,
+        CommandPolicy(("inspect",), expose=ExposeOptions(mcp=False, agent=True)),
+    )
+
+    server = create_host_mcp_server(host, raw_python=True)
+    host.register(
+        "late-private",
+        late_private,
+        CommandPolicy(("inspect",), expose=ExposeOptions(mcp=False, agent=True)),
+    )
+
+    ok = content(await server.call_tool("rawsec-run", {"code": "return await public_ping()"}))
+    assert ok["success"] is True and ok["data"] == {"ok": True}
+
+    blocked_initial = content(
+        await server.call_tool("rawsec-run", {"code": "return await private_secret()"})
+    )
+    assert blocked_initial["success"] is False
+    assert blocked_initial["error"]["code"] == "EXECUTION_ERROR"
+
+    blocked_late = content(
+        await server.call_tool("rawsec-run", {"code": "return await late_private()"})
+    )
+    assert blocked_late["success"] is False
+    assert blocked_late["error"]["code"] == "EXECUTION_ERROR"
+
+
+async def test_host_definitions_preserve_parameters_for_afd_docs(tmp_path):
+    host = CommandHost("docs-params", ExecutionContext(tmp_path))
+
+    async def item_create(title: str, priority: int = 1):
+        """Create a titled item."""
+        return success({"title": title, "priority": priority})
+
+    host.register("item-create", item_create, CommandPolicy(("config-write",)))
+
+    defn = host.definition("item-create")
+    by_name = {param.name: param for param in defn.parameters}
+    assert set(by_name) == {"title", "priority"}
+    assert by_name["title"].required is True
+    assert by_name["title"].type == "string"
+    assert by_name["priority"].required is False
+    assert by_name["priority"].type == "number"
+
+    server = create_host_mcp_server(host, bootstrap=True)
+    docs = content(
+        await server.call_tool(
+            "afd-call", {"command": "afd-docs", "input": {"command": "item-create"}}
+        )
+    )
+    assert docs["success"] is True, docs
+    markdown = docs["data"]["markdown"]
+    assert "| title | string | Yes |" in markdown
+    assert "| priority | number | No |" in markdown
