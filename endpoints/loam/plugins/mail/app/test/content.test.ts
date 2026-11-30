@@ -12,7 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { Lists } from '../src/lists.js';
 import { factsOf, Reading, recordOf } from '../src/reading.js';
 import { Search } from '../src/search.js';
-import { bodyText, escapeOf, linkOf, oneLine, who } from '../src/text.js';
+import { bodyText, escapeOf, linkOf, oneLine, who, whoListed } from '../src/text.js';
 import { listed, ok, scripted, statusOf } from './scripted.js';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
@@ -51,6 +51,17 @@ describe('A-T2: the shared text rules', () => {
 		expect(who(null)).toBe('Unknown sender');
 	});
 
+	it('shows a listed sender with its address, and an address that is the whole value once', () => {
+		expect(whoListed(`Bank${RLO}`, 'desk@evil.example')).toBe('Bank[U+202E] <desk@evil.example>');
+		// With no display name the engine gives the address as the name too.
+		expect(whoListed('ada@example.com', 'ada@example.com')).toBe('ada@example.com');
+		// A name that only looks like an address is still shown with the real one.
+		expect(whoListed('ceo@bank.example', 'desk@evil.example')).toBe(
+			'ceo@bank.example <desk@evil.example>'
+		);
+		expect(whoListed('', '')).toBe('Unknown sender');
+	});
+
 	it("shows a link's target as text, its host, and a mark when its text named another host", () => {
 		expect(
 			linkOf({
@@ -76,7 +87,7 @@ describe('A-T2: the shared text rules', () => {
 });
 
 describe('A-T2: each view shows hostile content as text', () => {
-	it('V1: a list row escapes the subject, sender and snippet', async () => {
+	it('V1: a list row escapes the subject, sender and snippet, and shows the address beside the name', async () => {
 		const { client } = scripted({
 			'mail-status': [ok(statusOf([1, 1]))],
 			'mail-account-list': [ok({ accounts: [{ account: 1, address: 'me@example.com' }] })],
@@ -91,6 +102,16 @@ describe('A-T2: each view shows hostile content as text', () => {
 								subject: HOSTILE,
 								snippet: HOSTILE,
 								lastSender: HOSTILE,
+								lastSenderAddress: `desk${RLO}@evil.example`,
+							},
+						}),
+						listed(6, 9, {
+							content: {
+								trust: 'content',
+								subject: 'Plain',
+								snippet: '',
+								lastSender: 'bare@example.com',
+								lastSenderAddress: 'bare@example.com',
 							},
 						}),
 					],
@@ -100,7 +121,12 @@ describe('A-T2: each view shows hostile content as text', () => {
 		});
 		const lists = new Lists(client);
 		await lists.open({ view: 'inbox' });
-		expect(lists.rows[0]).toMatchObject({ subject: SHOWN, snippet: SHOWN, lastSender: SHOWN });
+		expect(lists.rows[0]).toMatchObject({
+			subject: SHOWN,
+			snippet: SHOWN,
+			lastSender: `${SHOWN} <desk[U+202E]@evil.example>`,
+		});
+		expect(lists.rows[1]?.lastSender).toBe('bare@example.com');
 	});
 
 	it('V1: a mailbox name from the provider is escaped', async () => {
@@ -118,7 +144,7 @@ describe('A-T2: each view shows hostile content as text', () => {
 		expect(lists.mailboxes[0]?.name).toBe('In[U+202E]box');
 	});
 
-	it('V3: a hit escapes its words', async () => {
+	it('V3: a hit escapes its words and shows the address beside the name', async () => {
 		const { client } = scripted({
 			'mail-search': [
 				ok({
@@ -127,7 +153,25 @@ describe('A-T2: each view shows hostile content as text', () => {
 							message: 1,
 							thread: 1,
 							date: 1,
-							content: { trust: 'content', sender: HOSTILE, subject: HOSTILE, snippet: HOSTILE },
+							content: {
+								trust: 'content',
+								sender: HOSTILE,
+								senderAddress: `desk${RLO}@evil.example`,
+								subject: HOSTILE,
+								snippet: HOSTILE,
+							},
+						},
+						{
+							message: 2,
+							thread: 2,
+							date: 1,
+							content: {
+								trust: 'content',
+								sender: 'bare@example.com',
+								senderAddress: 'bare@example.com',
+								subject: 'Plain',
+								snippet: '',
+							},
 						},
 					],
 					nextCursor: null,
@@ -136,7 +180,12 @@ describe('A-T2: each view shows hostile content as text', () => {
 		});
 		const search = new Search(client);
 		await search.run('ada');
-		expect(search.hits[0]).toMatchObject({ sender: SHOWN, subject: SHOWN, snippet: SHOWN });
+		expect(search.hits[0]).toMatchObject({
+			sender: `${SHOWN} <desk[U+202E]@evil.example>`,
+			subject: SHOWN,
+			snippet: SHOWN,
+		});
+		expect(search.hits[1]?.sender).toBe('bare@example.com');
 	});
 
 	it('V2: a message shows its sender with the address, recipients, text, links and files as text', async () => {

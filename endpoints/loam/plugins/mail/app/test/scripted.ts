@@ -81,6 +81,7 @@ export const listed = (thread: number, lastDate: number, extra: Record<string, u
 		subject: `Thread ${thread}`,
 		snippet: '…',
 		lastSender: `Sender ${thread}`,
+		lastSenderAddress: `sender${thread}@example.com`,
 	},
 	...extra,
 });

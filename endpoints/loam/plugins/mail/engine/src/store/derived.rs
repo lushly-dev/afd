@@ -61,6 +61,9 @@ pub struct ThreadListed {
     pub snippet: String,
     /// The sender of its newest message: the name, or the address.
     pub last_sender: String,
+    /// The address of that sender, as the header wrote it; empty when the
+    /// message's row is not there, as during a rebuild.
+    pub last_sender_address: String,
 }
 
 /// A message a search found, with its thread.
@@ -78,6 +81,12 @@ pub struct Found {
     pub snippet: String,
     /// The message's sender: the name, or the address.
     pub sender: String,
+    /// The sender's address, as the header wrote it.
+    pub sender_address: String,
+    /// One account whose mailboxes show the message now: the lowest that
+    /// shows it outside junk and trash, else the lowest that shows it, or
+    /// `None` when none does (the rule of `read.rs`'s `account_of`).
+    pub account: Option<i64>,
 }
 
 /// A message read back from the log.
@@ -838,7 +847,9 @@ impl Store {
         let sql = if snoozed == Some(true) {
             "SELECT DISTINCT thread_place.thread_id, thread_place.last_date, thread_place.messages,
                     thread.messages, thread.attachments, thread.subject, thread.snippet,
-                    thread.last_sender, thread_place.unread
+                    thread.last_sender, thread_place.unread,
+                    (SELECT last.sender_address FROM envelope AS last
+                     WHERE last.message_id = thread.last_message)
              FROM snooze
              CROSS JOIN envelope AS snoozed ON snoozed.message_id = snooze.message_id
              CROSS JOIN thread_place ON thread_place.thread_id = snoozed.thread_id
@@ -855,7 +866,9 @@ impl Store {
         } else {
             "SELECT thread_place.thread_id, thread_place.last_date, thread_place.messages,
                     thread.messages, thread.attachments, thread.subject, thread.snippet,
-                    thread.last_sender, thread_place.unread
+                    thread.last_sender, thread_place.unread,
+                    (SELECT last.sender_address FROM envelope AS last
+                     WHERE last.message_id = thread.last_message)
              FROM thread_place JOIN thread ON thread.id = thread_place.thread_id
              WHERE thread_place.mailbox_id = ?1
                AND (thread_place.last_date, thread_place.thread_id) < (?2, ?3)
@@ -884,6 +897,7 @@ impl Store {
                     snippet: row.get(6)?,
                     last_sender: row.get(7)?,
                     unread: count(row.get(8)?),
+                    last_sender_address: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
                 })
             },
         )?;
@@ -906,7 +920,14 @@ impl Store {
         let mut statement = self.connection.prepare_cached(
             "SELECT envelope.thread_id, envelope.date, thread.subject, envelope.snippet,
                     CASE WHEN envelope.sender_name = '' THEN envelope.sender_address
-                         ELSE envelope.sender_name END
+                         ELSE envelope.sender_name END,
+                    envelope.sender_address,
+                    (SELECT mailbox.account_id FROM observation
+                     JOIN mailbox ON mailbox.id = observation.mailbox_id
+                     WHERE observation.message_id = envelope.message_id
+                       AND observation.ended_at IS NULL AND mailbox.gone_at IS NULL
+                     ORDER BY mailbox.role IN ('junk', 'trash'), mailbox.account_id
+                     LIMIT 1)
              FROM envelope JOIN thread ON thread.id = envelope.thread_id
              WHERE envelope.message_id = ?1",
         )?;
@@ -921,6 +942,8 @@ impl Store {
                         subject: row.get(2)?,
                         snippet: row.get(3)?,
                         sender: row.get(4)?,
+                        sender_address: row.get(5)?,
+                        account: row.get(6)?,
                     })
                 })
                 .optional()?;

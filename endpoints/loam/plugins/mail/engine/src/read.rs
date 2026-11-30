@@ -25,7 +25,7 @@ use crate::engine::Engine;
 use crate::fetch::{FetchError, fetch_body, fetch_part};
 use std::collections::HashMap;
 
-use crate::store::{Class, MailboxId, MessageId, MessageListed, StoreError, ThreadId};
+use crate::store::{Class, MailboxId, MessageId, MessageListed, Role, Shown, StoreError, ThreadId};
 
 /// The room a result's own fields need beside its items, in bytes.
 const ROOM: usize = 1024;
@@ -184,19 +184,15 @@ pub(crate) fn read_exposure() -> ExposeOptions {
     ExposeOptions::new().with_cli(true).with_mcp(true)
 }
 
-/// A message's evidence, as the engine vouches for it. Authentication
-/// results are given only when the account's own provider wrote them.
-fn evidence(engine: &Engine, listed: &MessageListed) -> Result<Value, StoreError> {
-    let provider = engine.with_store(|store| {
-        Ok(store
-            .where_shown(listed.message)?
-            .first()
-            .map(|shown| shown.provider.clone()))
-    })?;
+/// A message's evidence, as the engine vouches for it, from where it is
+/// shown now (`Store::where_shown`). Authentication results are given only
+/// when the account's own provider wrote them.
+fn evidence(shown: &[Shown], listed: &MessageListed) -> Value {
+    let provider = shown.first().map(|shown| shown.provider.as_str());
     let evidence = &listed.evidence;
     let trusted = provider.is_some_and(|provider| {
         !evidence.auth_server.is_empty()
-            && derive::trusted_authentication(&provider, &evidence.auth_server)
+            && derive::trusted_authentication(provider, &evidence.auth_server)
     });
     let authentication = trusted.then(|| {
         json!({
@@ -205,7 +201,7 @@ fn evidence(engine: &Engine, listed: &MessageListed) -> Result<Value, StoreError
             "dmarc": evidence.auth[2],
         })
     });
-    Ok(json!({
+    json!({
         "list": evidence.list,
         "unsubscribe": match evidence.unsubscribe {
             2 => "one-click",
@@ -219,21 +215,43 @@ fn evidence(engine: &Engine, listed: &MessageListed) -> Result<Value, StoreError
         "links": evidence.links,
         "mismatchedLinks": evidence.mismatched_links,
         "filesDiffering": evidence.files_differing,
-    }))
+    })
+}
+
+/// One account whose mailboxes show a message now (the app's amendment,
+/// E6). A message is its header block and size (4.2), so two accounts can
+/// hold the same one: an account that shows it outside junk and trash comes
+/// first, where a change by ids finds it, and the lowest of those; else the
+/// lowest that shows it at all; null when no mailbox shows it now. The
+/// search's query keeps the same rule (`Store::search`).
+fn account_of(shown: &[Shown]) -> Value {
+    let lowest = |kept: &dyn Fn(&Shown) -> bool| {
+        shown
+            .iter()
+            .filter(|shown| kept(shown))
+            .map(|shown| shown.account.0)
+            .min()
+    };
+    json!(
+        lowest(&|shown| !matches!(shown.role, Role::Junk | Role::Trash))
+            .or_else(|| lowest(&|_| true))
+    )
 }
 
 /// A message as a list shows it.
 pub(crate) fn message_item(engine: &Engine, listed: &MessageListed) -> Result<Value, StoreError> {
+    let shown = engine.with_store(|store| store.where_shown(listed.message))?;
     Ok(json!({
         "message": listed.message.0,
         "thread": listed.thread.0,
+        "account": account_of(&shown),
         "date": listed.date,
         "size": listed.size,
         "heldWhole": listed.held_whole,
         "heldInParts": listed.held_in_parts,
         "attachments": listed.attachments,
         "unparsed": listed.unparsed,
-        "evidence": evidence(engine, listed)?,
+        "evidence": evidence(&shown, listed),
         "content": content(json!({
             "sender": { "name": listed.sender_name, "address": listed.sender_address },
             "subject": listed.subject,
@@ -313,6 +331,7 @@ impl CommandHandler for ThreadList {
                             "subject": thread.subject,
                             "snippet": thread.snippet,
                             "lastSender": thread.last_sender,
+                            "lastSenderAddress": thread.last_sender_address,
                         })),
                     })
                 })
@@ -656,10 +675,7 @@ impl CommandHandler for MessageOpen {
             .map(derive::recipients)
             .unwrap_or_default();
         let reading = whole.as_deref().map(derive::reading);
-        let evidence = match evidence(engine, &listed) {
-            Ok(evidence) => evidence,
-            Err(error) => return failure(store_failure(&error)),
-        };
+        let evidence = evidence(&shown, &listed);
         let people = |list: &[(String, String)]| -> Value {
             list.iter()
                 .map(|(address, name)| json!({ "address": address, "name": name }))
@@ -1108,11 +1124,13 @@ impl CommandHandler for Search {
                 json!({
                     "message": hit.message.0,
                     "thread": hit.thread.0,
+                    "account": hit.account,
                     "date": hit.date,
                     "content": content(json!({
                         "subject": hit.subject,
                         "snippet": hit.snippet,
                         "sender": hit.sender,
+                        "senderAddress": hit.sender_address,
                     })),
                 })
             })

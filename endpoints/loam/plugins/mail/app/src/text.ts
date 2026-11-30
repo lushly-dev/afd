@@ -84,6 +84,20 @@ export function who(person: Person | null | undefined): string {
 	return 'Unknown sender';
 }
 
+/**
+ * A listed sender, as shown: `mail-thread-list`'s `lastSender` and `mail-search`'s `sender` give the name, or the
+ * address when there is none, and `lastSenderAddress` and `senderAddress` the address beside it (the amendment's E6;
+ * 12, point 7). A value that is the address itself names no one, so the address is shown once. The engine gives an
+ * empty address while the message is being derived again (and an engine before E6 none), so the value is then shown
+ * alone, as before E6, and not marked as having no address, which would be false when it is the address.
+ */
+export function whoListed(shown: unknown, address: unknown): string {
+	const named = typeof shown === 'string' ? shown : '';
+	const at = typeof address === 'string' ? address : '';
+	if (at.trim() === '') return oneLine(named).trim() || 'Unknown sender';
+	return who({ name: named === at ? '' : named, address: at });
+}
+
 /** One of `mail-message-open`'s links: no text, only where it goes and whether its text named another host. */
 export interface MailLink {
 	target?: string | null;

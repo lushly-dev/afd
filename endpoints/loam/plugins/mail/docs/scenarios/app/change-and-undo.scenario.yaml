@@ -5,7 +5,8 @@
 # in INBOX (mailbox 1), mailbox 5 "Archive", and mailbox 9 "Notifications" with 120 messages, and
 # the default policy: an agent changes at most 500 messages a call and trashes at most 50.
 # Its first step reads each hit's account, which the amendment's E6 adds, so the app can group a
-# choice by account; it passes from F7c, after F7b.
+# choice by account. Every step passes against the engine from F7b; it runs in CI from F7c, which
+# builds the app's side.
 # What a scenario cannot show: the approval of the change over a limit, confirmed by the person
 # (A-T5); that a choice spanning accounts is split by the app, since the seed has one account
 # (A-T4).
