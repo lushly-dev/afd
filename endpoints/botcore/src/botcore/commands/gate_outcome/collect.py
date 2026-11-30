@@ -36,6 +36,12 @@ from botcore.commands.gate_outcome import fold, github, record
 from botcore.commands.gate_outcome import main as main_source
 from botcore.commands.gate_outcome.checks import Job, Known, read_known
 from botcore.commands.gate_outcome.github import GitHub, NotFound, Stop
+from botcore.commands.gate_outcome.pairs import (
+    collect_pairs,
+    extract_ci_failing_tests,
+    extract_runner_image_digest,
+    runner_digest,
+)
 from botcore.commands.gate_outcome.record import (
     LOCK_FILE,
     RULES,
@@ -361,6 +367,23 @@ def steps_lines(
     pairs = [[place, ids[place]] for place in sorted(grouped) if type(ids[place]) is int]
     if pairs:
         line["groups"] = pairs
+    failed_jobs = [
+        [place, ids[place]]
+        for place, (job_end, step_ends) in enumerate(ends)
+        if type(ids[place]) is int
+        and (
+            job_end in ("failure", "timed_out")
+            or any(end in ("failure", "timed_out") for end in step_ends or [])
+        )
+    ]
+    if failed_jobs:
+        line["failed_jobs"] = failed_jobs
+    runners = [runner_digest(job.get("labels")) for job in ordered]
+    if any(r is not None for r in runners):
+        line["runners"] = runners
+    job_ids = [jid if type(jid) is int else None for jid in ids]
+    if any(jid is not None for jid in job_ids):
+        line["job_ids"] = job_ids
     return [line for line in (checked(shape), checked(line)) if line is not None]
 
 
@@ -407,6 +430,21 @@ class Collection:
         self.added = 0
         self.step = "lists"
         self.listed_now = 0  # spans listed whole by this collection
+        self._log_cache: dict[int, tuple[str | None, str | None]] = {}
+
+    def get_job_log(self, job_id: int) -> tuple[str | None, str | None]:
+        """Fetch a CI job log at most once per collection, caching `(text, err_status)`."""
+        cached = self._log_cache.get(job_id)
+        if cached is not None:
+            return cached
+        try:
+            result: tuple[str | None, str | None] = (self.gh.log(job_id), None)
+        except NotFound:
+            result = (None, "log-gone")
+        except github.LogUnreadable:
+            result = (None, "unreadable")
+        self._log_cache[job_id] = result
+        return result
 
     def _at(self) -> str:
         return stamp(record.now())
@@ -423,7 +461,7 @@ class Collection:
             return True
         at = parse_time(line["at"])
         created = parse_time(line.get("created")) if line["kind"] == "run" else None
-        if line["kind"] in ("steps", "group"):
+        if line["kind"] in ("steps", "group", "tests"):
             run = self.record.runs.get(f"run:{line['run']}:{line['attempt']}")
             created = parse_time(run["created"]) if run else None
         return self.rebuild is not None and self.rebuild.stale(at, created)
@@ -593,16 +631,70 @@ class Collection:
                 left.append((place, job_id, job_name, ran, failed))
         return left
 
+    def _write_job_tests(  # noqa: PLR0913 - structured test-log persistence
+        self,
+        run: dict,
+        job_name: str,
+        status: str,
+        total: int,
+        names: list[str],
+        image_digest: str | None = None,
+    ) -> None:
+        identifier = f"tests:{run['run']}:{run['attempt']}"
+        held = self.record.tests.get(identifier)
+        entries = {entry[0]: entry for entry in (held["jobs"] if held else [])}
+        images: dict[str, str | None] = {}
+        if held and isinstance(held.get("images"), list):
+            for entry, img in zip(held["jobs"], held["images"], strict=False):
+                images[entry[0]] = img
+        unreadable: dict[str, str] = {}
+        if held and isinstance(held.get("unreadable_jobs"), list):
+            for item in held["unreadable_jobs"]:
+                if isinstance(item, list) and len(item) == 2:  # noqa: PLR2004
+                    unreadable[item[0]] = item[1]
+
+        kept = entries.get(job_name)
+        if status not in ("read", "none") and kept is not None and kept[1] in ("read", "none"):
+            entries[job_name] = kept
+            unreadable[job_name] = status
+        else:
+            entries[job_name] = [job_name, status, total, names]
+            if status in ("read", "none"):
+                images[job_name] = image_digest
+                unreadable.pop(job_name, None)
+            else:
+                images.setdefault(job_name, None)
+                unreadable.pop(job_name, None)
+
+        ordered = sorted(entries)
+        payload: dict = {
+            "id": identifier,
+            "kind": "tests",
+            "v": RULES,
+            "at": self._at(),
+            "run": run["run"],
+            "attempt": run["attempt"],
+            "jobs": [entries[key] for key in ordered],
+        }
+        image_list = [images.get(key) for key in ordered]
+        if any(img is not None for img in image_list):
+            payload["images"] = image_list
+        unreadable_list = [[key, unreadable[key]] for key in ordered if key in unreadable]
+        if unreadable_list:
+            payload["unreadable_jobs"] = unreadable_list
+        line = checked(payload)
+        if line is not None:
+            self._write([line])
+
     def _read_summary(  # noqa: PLR0913 - one job of one attempt
-        self, run: dict, _place: int, job_id: int, job_name: str, ran: list, _failed: bool
+        self, run: dict, _place: int, job_id: int, job_name: str, ran: list, failed: bool
     ) -> None:
         commands: list[tuple[str, ...]] = [step.commands for _, step in ran]
-        try:
-            reads = read_steps(self.gh.log(job_id), commands)
-        except NotFound:  # logs expire
-            reads = [Read("log-gone", []) for _ in ran]
-        except github.LogUnreadable:  # GitHub answered, not with the log: said, and gone on
-            reads = [Read("unreadable", []) for _ in ran]
+        log_text, log_err = self.get_job_log(job_id)
+        if log_text is not None:
+            reads = read_steps(log_text, commands)
+        else:
+            reads = [Read(log_err or "unreadable", []) for _ in ran]
         identifier = f"group:{run['run']}:{run['attempt']}"
         held = self.record.groups.get(identifier)
         entries = {(entry[0], entry[1]): entry for entry in (held["steps"] if held else [])}
@@ -616,6 +708,50 @@ class Collection:
                         "steps": [entries[key] for key in sorted(entries)]})  # fmt: skip
         if line is not None:
             self._write([line])
+        if failed:
+            if log_text is not None:
+                status, total, names = extract_ci_failing_tests(log_text)
+                self._write_job_tests(
+                    run, job_name, status, total, names, extract_runner_image_digest(log_text)
+                )
+            elif log_err is not None:
+                self._write_job_tests(run, job_name, log_err, 0, [])
+
+    def failed_test_logs_left(self) -> list[tuple[dict, int, int, str]]:
+        """Failed CI jobs in the window whose failing test names have not been extracted yet."""
+        left: list[tuple[dict, int, int, str]] = []
+        for run in self.record.runs.values():
+            if not (self.in_window(run) and run["status"] == "completed"):
+                continue
+            steps = self.record.steps.get(f"steps:{run['run']}:{run['attempt']}")
+            if steps is None or not steps.get("failed_jobs"):
+                continue
+            shape = self.record.shapes.get(steps["shape"] or "")
+            if shape is None:
+                continue
+            held = self.record.tests.get(f"tests:{run['run']}:{run['attempt']}")
+            done = {entry[0] for entry in held["jobs"]} if held and not self._stale(held) else set()
+            for place, job_id in steps["failed_jobs"]:
+                if place >= len(shape["jobs"]):
+                    continue
+                job_name = shape["jobs"][place][0]
+                if job_name not in done:
+                    left.append((run, place, job_id, job_name))
+        left.sort(
+            key=lambda item: (item[0]["created"], item[0]["run"], item[0]["attempt"], item[1]),
+            reverse=True,
+        )
+        return left
+
+    def _read_failed_job_tests(self, run: dict, job_id: int, job_name: str) -> None:
+        log_text, log_err = self.get_job_log(job_id)
+        if log_text is None:
+            self._write_job_tests(run, job_name, log_err or "unreadable", 0, [])
+            return
+        status, total, names = extract_ci_failing_tests(log_text)
+        self._write_job_tests(
+            run, job_name, status, total, names, extract_runner_image_digest(log_text)
+        )
 
     def summaries_left(self) -> list[tuple[dict, tuple]]:
         """Every job left to read a summary from: failed ones first, then the others, newest
@@ -633,8 +769,15 @@ class Collection:
 
     def logs(self) -> None:
         self.step = "logs"
-        for run, job in self.summaries_left():
-            self._read_summary(run, *job)
+        summaries = self.summaries_left()
+        for run, job in summaries:
+            if job[4]:
+                self._read_summary(run, *job)
+        for run, _place, job_id, job_name in self.failed_test_logs_left():
+            self._read_failed_job_tests(run, job_id, job_name)
+        for run, job in summaries:
+            if not job[4]:
+                self._read_summary(run, *job)
 
     def reached(self) -> dict:
         window = (self.now - self.start).total_seconds()
@@ -651,6 +794,7 @@ class Collection:
             "attempts_left": len(self.attempts_left()),
             "steps_left": len(self.steps_left()),
             "failed_summaries_left": sum(job[4] for _, job in summaries),
+            "failed_test_logs_left": len(self.failed_test_logs_left()),
             "passed_summaries_left": sum(not job[4] for _, job in summaries),
         }
 
@@ -862,15 +1006,67 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
 
         found["runs"] = collect_runs(collection, repo)
 
+    ci_whole = False
     if "ci" in sources:
         outcome = _collect_ci(collection, requests, alone=sources == ["ci"], repo=repo)
         if isinstance(outcome, CommandResult):
             return outcome
-        found["ci"], whole = outcome
-        if whole:
-            rebuilt("ci")
+        found["ci"], ci_whole = outcome
 
-    folded = fold.fold_record(folder, record, known, now, here.machine) if "ci" in sources else None
+    pair_sources = [
+        s for s in sources if s in ("ci", "runs") and found.get(s, {}).get("status") != "absent"
+    ]
+    pair_counts: tuple[int, int, int] | None = None
+    pending_days: set[str] = set()
+    if pair_sources:
+        pair_outcome = collect_pairs(
+            collection, root or Path.cwd(), pair_sources, rebuild=rebuild, ci_rebuild=redo["ci"]
+        )
+        pair_counts = (pair_outcome.pairs, pair_outcome.unresolved, pair_outcome.superseded)
+        pending_days = pair_outcome.pending_days
+        if "ci" in found and found["ci"]["status"] != "absent":
+            if pair_outcome.stop_kind is not None:
+                if found["ci"]["status"] == "read":
+                    if pair_outcome.stop_kind == "service":
+                        why_pair = f"gh: GitHub could not be read ({pair_outcome.stop_detail})"
+                    elif pair_outcome.stop_kind == "source":
+                        why_pair = (
+                            f"github: GitHub stopped answering as expected "
+                            f"({pair_outcome.stop_detail})"
+                        )
+                    else:
+                        why_pair = {
+                            "requests": f"requests: reached the limit of {requests} requests",
+                            "allowance": (
+                                "allowance: the account's hourly GitHub allowance is down to half"
+                            ),
+                        }[pair_outcome.stop_kind]
+                    reached = dict(collection.reached())
+                    reached.pop("listed_whole", None)
+                    reached["step"] = "pairs"
+                    reached["pairs_left"] = pair_outcome.pairs_left
+                    found["ci"]["status"] = "partly"
+                    found["ci"]["why"] = why_pair
+                    found["ci"]["reached"] = reached
+                    state["ci"] = {
+                        "status": "partly",
+                        "why": why_pair,
+                        "reached": reached,
+                        "at": stamp(record_now()),
+                    }
+                elif isinstance(found["ci"].get("reached"), dict):
+                    found["ci"]["reached"]["pairs_left"] = pair_outcome.pairs_left
+                    state["ci"]["reached"] = dict(found["ci"]["reached"])
+            elif ci_whole:
+                rebuilt("ci")
+    elif ci_whole:
+        rebuilt("ci")
+
+    folded = (
+        fold.fold_record(folder, record, known, now, here.machine, hold_days=pending_days)
+        if "ci" in sources and found.get("ci", {}).get("status") != "absent"
+        else None
+    )
     state["collected_at"] = stamp(record_now())
     save_state(folder, state)
     data = {
@@ -885,6 +1081,8 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
         "sources": [found[source] for source in SOURCES if source in found],
         "requests_used": gh.used,
     }
+    if pair_counts is not None:
+        data["pairs"], data["unresolved"], data["superseded"] = pair_counts
     if gh.allowance is not None:
         data["allowance"] = gh.allowance
     if gh.graphql_allowance is not None:
@@ -992,6 +1190,7 @@ def _collect_ci(
         why is None and reached.pop("listed_whole")
         and not reached["attempts_left"] and not reached["steps_left"]
         and not reached["failed_summaries_left"]
+        and not reached["failed_test_logs_left"]
     )  # fmt: skip
     status = "read" if whole else "partly"
     going = sum(line["status"] != "completed" for line in collection.latest().values())

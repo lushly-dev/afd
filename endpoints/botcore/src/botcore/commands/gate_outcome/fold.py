@@ -51,7 +51,7 @@ _NAME_MAX = 300
 # a group's command is named by lefthook.yml, neither bounded but by these
 _LABEL_MAX = 4000
 _CHECK_MAX = 3 * _NAME_MAX + 2 * _LABEL_MAX
-RAW = ("run", "steps", "group")  # the kinds a fold takes in
+RAW = ("run", "steps", "group", "tests")  # the kinds a fold takes in
 
 
 def cutoff(now: datetime) -> str:
@@ -302,13 +302,22 @@ def whole_days(record: Record, days: set[str]) -> dict[str, str]:
             not_whole[day] = "an earlier attempt of a run is not on record"
             continue
         for line in held.values():
-            if (
-                line["status"] == "completed"
-                and line["conclusion"] not in NOT_RUN
-                and (f"steps:{line['run']}:{line['attempt']}" not in record.steps)
-            ):
-                not_whole[day] = "an attempt's steps are not read yet"
-                break
+            if line["status"] == "completed" and line["conclusion"] not in NOT_RUN:
+                steps_key = f"steps:{line['run']}:{line['attempt']}"
+                steps_line = record.steps.get(steps_key)
+                if steps_line is None:
+                    not_whole[day] = "an attempt's steps are not read yet"
+                    break
+                if steps_line.get("failed_jobs") and not steps_line.get("unreadable"):
+                    shape = record.shapes.get(steps_line.get("shape") or "")
+                    tests_line = record.tests.get(f"tests:{line['run']}:{line['attempt']}")
+                    done = {entry[0] for entry in tests_line["jobs"]} if tests_line else set()
+                    if shape is not None and any(
+                        place < len(shape["jobs"]) and shape["jobs"][place][0] not in done
+                        for place, _job_id in steps_line["failed_jobs"]
+                    ):
+                        not_whole[day] = "a failed job's test log is not read yet"
+                        break
     return not_whole
 
 
@@ -400,12 +409,14 @@ def _hold_back(  # noqa: PLR0913 - what decides whether a day folds
     return fresh
 
 
-def fold_record(  # noqa: C901, PLR0912 - one fold, start to end
+def fold_record(  # noqa: C901, PLR0912, PLR0913 - one fold, start to end
     folder: Path,
     record: Record,
     known,
     now: datetime,
     machine: str,  # noqa: ANN001 - a Known
+    *,
+    hold_days: set[str] | None = None,
 ) -> dict | None:
     """Fold this machine's record, under the collection's lock: the days before `cutoff`
     that are not folded yet, and its own lines of days another machine has folded, which it
@@ -435,6 +446,16 @@ def fold_record(  # noqa: C901, PLR0912 - one fold, start to end
             remedies[why] = remedy
 
     fresh = _hold_back(record, known, fresh, machine, now, hold)
+    if hold_days:
+        blocked = fresh & hold_days
+        if blocked:
+            hold(
+                blocked,
+                "a failure streak on these days still has pending pair work",
+                "Run gate-outcome-collect again until pairing finishes; the collection that does "
+                "folds these days",
+            )
+            fresh -= blocked
     made: list[dict] = []
     if fresh:
         made, broken = folded_lines(record, known, fresh, stamp(now))

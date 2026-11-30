@@ -159,7 +159,7 @@ def _end(results: list[str | None], changed: bool, ended: bool) -> str:
         return "unknown"  # the tree changed under the run, a signal stopped it, or not read
     if "failed" in results:
         return "failed"
-    if None in results:
+    if "skipped" in results or None in results:
         return "not-run" if ended else "unknown"  # with no end yet, it may still be going
     return "passed"
 

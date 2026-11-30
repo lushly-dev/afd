@@ -372,8 +372,10 @@ Order: #3487 has no dependency on #3324 or the other phase 3 pieces. #3488 follo
   `botcore-factory`, #3487): merged in #3511.
 
 - Reading CI failing test names, computing changed-file diff facts, pairing CI and local
-  failure-to-pass streaks, and classifying failure labels in `gate-outcome-collect` (#3488): not
-  started.
+  failure-to-pass streaks, and classifying failure labels in `gate-outcome-collect` (#3488):
+  implemented in `botcore.commands.gate_outcome` (`pairs_schema.py`, `pairs_diff.py`, `pairs.py`,
+  `tests` and `pair` record lines, observed runner image digests, passing-log verification,
+  `runs.jsonl` `failures` + `scope_id` ingestion, and `pairs`/`unresolved`/`superseded` counts).
 
 - Reporting failure labels, catches, `findings_passed`, and review comparison (`review-reported`,
   `review-missed`, `not-reviewed`) in `gate-outcome-report --by check`, with scenarios 06 and 10

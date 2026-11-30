@@ -65,17 +65,18 @@ from botcore.commands.skill_usage.store import Local
 
 STATE_ENV = "BOTCORE_GATE_OUTCOME_STATE"
 # The version of the rules lines are made by. 2: a passed attempt keeps its conclusions where
-# a job or step did not succeed, so a step that was skipped is told from one that passed
-RULES = 2
+# a job or step did not succeed, so a step that was skipped is told from one that passed.
+# 3: steps lines also keep failed_jobs (for failing-test log extraction) and runner label digests.
+RULES = 3
 RECORD_FILE = "record.jsonl"
 STATE_FILE = "state.json"
 LOCK_FILE = "collect.lock"
 SHARED_FOLDER = "gate-outcome"  # inside a machine's folder in the shared one
-KINDS = ("run", "shape", "steps", "group", "commit")
+KINDS = ("run", "shape", "steps", "group", "tests", "commit")
 FOLDED = ("folded-workflow", "folded-check")  # the fold's lines (fold.py)
-# The lines of review findings, proofs, local verify runs and the issues findings were
-# deferred to (evidence.py); never folded
-EVIDENCE = ("review", "proof", "verify", "issue")
+# The lines of review findings, proofs, local verify runs, deferred issues and failure-to-pass
+# pairs (evidence.py, pairs.py); never folded
+EVIDENCE = ("review", "proof", "verify", "issue", "pair")
 MAIN_RULES = 2  # the version of the rules a commit line is made by (2: records excluded)
 COMMIT_TYPES = ("fix", "revert")
 # How a `Found-by:` line says a bug was found, and its class: the plan's lists
@@ -102,6 +103,7 @@ COMMAND_ENDS = ("passed", "failed")
 COMMAND = re.compile(r"[A-Za-z0-9][A-Za-z0-9 :_.@+-]{0,99}")  # a command name the record keeps
 _PART = re.compile(r"[a-z0-9_][a-z0-9._-]{0,99}")
 _SHA = re.compile(r"[0-9a-f]{40}")
+_RUNNER_DIGEST = re.compile(r"[0-9a-f]{16}")
 _NAME_MAX = 300  # longer than any workflow, job or step name GitHub allows
 # The names Windows keeps for devices, which no folder can have
 _DEVICES = {
@@ -235,6 +237,10 @@ def checked(line: object) -> dict | None:  # noqa: C901, PLR0911, PLR0912 - one 
         return {**base, "workflow": workflow, "jobs": jobs}
     if kind == "commit":
         return _commit(line, base)
+    if kind == "tests":
+        from botcore.commands.gate_outcome.pairs import checked_tests
+
+        return checked_tests(line, base)
     run, attempt = line.get("run"), line.get("attempt")
     if not _count(run) or not _count(attempt) or identifier != f"{kind}:{run}:{attempt}":
         return None
@@ -256,12 +262,44 @@ def checked(line: object) -> dict | None:  # noqa: C901, PLR0911, PLR0912 - one 
         groups = line.get("groups")
         if not _opt(groups, lambda g: isinstance(g, list) and all(_pair(p) for p in g)):
             return None
+        failed_jobs = line.get("failed_jobs")
+        if not _opt(failed_jobs, lambda g: isinstance(g, list) and all(_pair(p) for p in g)):
+            return None
+        runners = line.get("runners")
+        if not _opt(
+            runners,
+            lambda r: (
+                isinstance(r, list)
+                and len(r) == len(seconds)
+                and all(
+                    v is None or (isinstance(v, str) and _RUNNER_DIGEST.fullmatch(v) is not None)
+                    for v in r
+                )
+            ),
+        ):
+            return None
+        job_ids = line.get("job_ids")
+        if not _opt(
+            job_ids,
+            lambda j: (
+                isinstance(j, list)
+                and len(j) == len(seconds)
+                and all(v is None or _count(v) for v in j)
+            ),
+        ):
+            return None
         unreadable = line.get("unreadable") is True
         out = {**base, "run": run, "attempt": attempt, "shape": shape, "seconds": seconds}
         if ends is not None:
             out["conclusions"] = ends
         if groups:
             out["groups"] = groups
+        if failed_jobs:
+            out["failed_jobs"] = failed_jobs
+        if runners is not None:
+            out["runners"] = runners
+        if job_ids is not None:
+            out["job_ids"] = job_ids
         if unreadable:
             out["unreadable"] = True
         return out
@@ -465,6 +503,10 @@ def _rank(line: dict, machine: str) -> tuple:
         known = not line.get("unreadable") or bool(line["seconds"])
     elif line["kind"] == "group":  # one that read a summary outranks one that could not
         known = sum(entry[2] == "read" for entry in line["steps"])  # type: ignore[assignment]
+    elif line["kind"] == "tests":
+        from botcore.commands.gate_outcome.pairs import tests_rank
+
+        known = tests_rank(line)  # type: ignore[assignment]
     else:
         known = line.get("status") != "unreadable"
     updated = line.get("updated") or "" if line["kind"] == "run" else ""
@@ -478,13 +520,16 @@ class Record:
     runs: dict[str, dict] = field(default_factory=dict)  # id -> newest run line
     steps: dict[str, dict] = field(default_factory=dict)  # id -> newest steps line
     groups: dict[str, dict] = field(default_factory=dict)  # id -> newest group line
+    tests: dict[str, dict] = field(default_factory=dict)  # id -> newest failing-tests line
     commits: dict[str, dict] = field(default_factory=dict)  # id -> newest commit line
     shapes: dict[str, dict] = field(default_factory=dict)  # digest -> shape line
     folds: dict[str, dict] = field(default_factory=dict)  # id -> newest folded line
     reviews: dict[str, dict] = field(default_factory=dict)  # id -> a pull request's findings
     proofs: dict[str, dict] = field(default_factory=dict)  # id -> a proof's run
     verifies: dict[str, dict] = field(default_factory=dict)  # id -> a local verify run
+    verify_machines: dict[str, str] = field(default_factory=dict)  # verify id -> source machine
     issues: dict[str, dict] = field(default_factory=dict)  # id -> a deferred finding's issue
+    pairs: dict[str, dict] = field(default_factory=dict)  # id -> failure-to-pass pair line
     states: dict[str, dict] = field(default_factory=dict)  # machine -> its state
     unreadable: dict[str, int] = field(default_factory=dict)  # machine -> lines not read
     partial: list[str] = field(default_factory=list)  # machines whose copy is not whole
@@ -503,10 +548,13 @@ class Record:
             self._ranks[line["id"]] = rank
             kept = self.folds if line["kind"] in FOLDED else {
                 "run": self.runs, "steps": self.steps, "group": self.groups,
-                "commit": self.commits, "review": self.reviews, "proof": self.proofs,
-                "verify": self.verifies, "issue": self.issues,
+                "tests": self.tests, "commit": self.commits, "review": self.reviews,
+                "proof": self.proofs, "verify": self.verifies, "issue": self.issues,
+                "pair": self.pairs,
             }[line["kind"]]  # fmt: skip
             kept[line["id"]] = line
+            if line["kind"] == "verify":
+                self.verify_machines[line["id"]] = machine
 
     def folded_days(self) -> set[str]:
         """The days (`YYYY-MM-DD`) any machine has folded."""
@@ -533,7 +581,7 @@ class Record:
             if held is None or line["attempt"] > held["attempt"]:
                 latest[line["run"]] = line
         gone = {run for run, line in latest.items() if day_of(line["created"]) in days}
-        for kept in (self.runs, self.steps, self.groups):
+        for kept in (self.runs, self.steps, self.groups, self.tests):
             for identifier in [i for i, line in kept.items() if line["run"] in gone]:
                 del kept[identifier]
 
@@ -541,7 +589,7 @@ class Record:
     def empty(self) -> bool:
         """Whether nothing was collected: no line, and no state that says a span was listed.
         A collection that stopped before it read anything leaves a state, and nothing else."""
-        held = self.runs or self.steps or self.commits or self.folds or self.reviews
+        held = self.runs or self.steps or self.commits or self.folds or self.reviews or self.pairs
         return not (held or self.proofs or self.verifies) and not any(
             (isinstance(state.get("lists"), dict) and state["lists"])
             or (isinstance(state.get("main"), dict) and state["main"].get("days"))
@@ -665,9 +713,9 @@ def publish(folder: Path, shared: Path, machine: str, repo: str) -> bool:
         newest.add(line, machine)
     kept = [
         *newest.shapes.values(), *newest.runs.values(), *newest.steps.values(),
-        *newest.groups.values(), *newest.commits.values(), *newest.folds.values(),
-        *newest.reviews.values(), *newest.proofs.values(), *newest.verifies.values(),
-        *newest.issues.values(),
+        *newest.groups.values(), *newest.tests.values(), *newest.commits.values(),
+        *newest.folds.values(), *newest.reviews.values(), *newest.proofs.values(),
+        *newest.verifies.values(), *newest.issues.values(), *newest.pairs.values(),
     ]  # fmt: skip
     record = b"".join(_serialize(line) for line in sorted(kept, key=lambda line: line["id"]))
     theirs = load_state(target).get("record_id")

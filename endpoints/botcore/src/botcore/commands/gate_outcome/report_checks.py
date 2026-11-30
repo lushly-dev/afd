@@ -22,7 +22,7 @@ from botcore.commands.gate_outcome.checks import Known, check_id, housekeeping, 
 from botcore.commands.gate_outcome.collect import share
 from botcore.commands.gate_outcome.evidence import resolve_verify_step_name
 from botcore.commands.gate_outcome.evidence_read import leg_of
-from botcore.commands.gate_outcome.record import RULES, parse_time
+from botcore.commands.gate_outcome.record import parse_time
 
 STEP_ENDS = {
     "success": "passed",
@@ -175,6 +175,8 @@ def verify_outcomes(
             end = "failed"
         elif "stopped" in results:
             end = "cancelled"
+        elif "skipped" in results:
+            end = "skipped"
         elif None in results:
             end = "not-run"
         else:
@@ -292,7 +294,7 @@ class _Attempts:
         if key not in self.cache:
             steps = self.record.steps.get(f"steps:{key[0]}:{key[1]}")
             shape = self.record.shapes.get((steps or {}).get("shape") or "")
-            older = steps is not None and steps["v"] < RULES and "conclusions" not in steps
+            older = steps is not None and steps["v"] < 2 and "conclusions" not in steps  # noqa: PLR2004
             if (
                 steps is None or shape is None or older
                 or (steps.get("unreadable") and not steps["seconds"])
@@ -375,7 +377,8 @@ class Tally:
             if end == "unknown":
                 row.unknown += 1
                 continue
-            row.counts[end] += 1
+            bucket = "not-run" if end == "skipped" else end
+            row.counts[bucket] += 1
             if seconds is not None:
                 row.seconds += seconds
                 row.timed += 1
@@ -465,7 +468,8 @@ class Tally:
             if end == "unknown":
                 row.unknown += 1
                 continue
-            row.counts[end] += 1
+            bucket = "not-run" if end == "skipped" else end
+            row.counts[bucket] += 1
             if seconds is not None:
                 row.seconds += seconds
                 row.timed += 1

@@ -19,11 +19,12 @@ own, `local / <name>`. A step's folder (`cwd`) is kept, to tell which files it i
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -75,8 +76,78 @@ def _origin(step: dict) -> tuple[str | None, str | None, str | None]:
     return (origin["job"], leg, named) if named else (None, None, None)
 
 
+def _parse_one_failures_line(line: dict, step_by_name: dict[str, list[int]]) -> dict | None:
+    """Validate and sanitize a single `kind == "failures"` line, or None if it holds no names."""
+    from botcore.commands.gate_outcome.pairs import sanitize_test_names
+
+    tests, unique_total = sanitize_test_names(line.get("tests"))
+    raw_total = line.get("total")
+    total = raw_total if type(raw_total) is int and raw_total >= unique_total else unique_total
+    raw_by_step = line.get("by_step")
+    by_step_items: list[tuple[int, list[str]]] = []
+    if isinstance(raw_by_step, dict):
+        mapped: dict[int, list[str]] = {}
+        for step_name, raw_names in raw_by_step.items():
+            if not isinstance(step_name, str) or step_name not in step_by_name:
+                continue
+            cleaned, _ = sanitize_test_names(raw_names)
+            if not cleaned:
+                continue
+            for idx in step_by_name[step_name]:
+                mapped.setdefault(idx, []).extend(cleaned)
+        for idx in sorted(mapped):
+            deduped, _ = sanitize_test_names(mapped[idx])
+            if deduped:
+                by_step_items.append((idx, deduped))
+    if not tests and not by_step_items:
+        return None
+    if not tests and by_step_items:
+        merged = [name for _idx, names in by_step_items for name in names]
+        tests, total_from_steps = sanitize_test_names(merged)
+        total = max(total, total_from_steps)
+    return {
+        "tests": tests,
+        "total": total,
+        "by_step": [[idx, names] for idx, names in by_step_items],
+    }
+
+
+def _failures_payload(lines: list[dict], plan_steps: list[dict]) -> dict | None:
+    """Sanitized `failures` payload from the latest valid `kind == "failures"` line for a run."""
+    step_by_name: dict[str, list[int]] = {}
+    for index, step in enumerate(plan_steps):
+        if isinstance(step, dict) and isinstance(step.get("name"), str):
+            step_by_name.setdefault(step["name"], []).append(index)
+    epoch = datetime.min.replace(tzinfo=UTC)
+    valid_candidates: list[tuple[tuple[datetime, int], dict]] = []
+    for pos, line in enumerate(lines):
+        if line.get("kind") != "failures":
+            continue
+        parsed = _parse_one_failures_line(line, step_by_name)
+        if parsed is None:
+            continue
+        when = parse_time(line.get("at")) or epoch
+        valid_candidates.append(((when, pos), parsed))
+    if not valid_candidates:
+        return None
+    valid_candidates.sort(key=lambda item: item[0])
+    return valid_candidates[-1][1]
+
+
+def _scope_digest(plan: dict) -> str | None:
+    """Opaque 16-hex digest of optional worktree/branch identity in `plan` (never raw names)."""
+    parts = [
+        value.strip()
+        for value in (plan.get("worktree"), plan.get("branch"))
+        if isinstance(value, str) and value.strip()
+    ]
+    if not parts:
+        return None
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 def verify_line(run: str, lines: list[dict], at: str, known: Known | None = None) -> dict | None:
-    """One run's line from its plan, step and end lines, or None when it has no usable plan."""
+    """One run's line from its plan, step, end and failures lines, or None without a plan."""
     plan = next((line for line in lines if line.get("kind") == "plan"), None)
     if plan is None or not isinstance(plan.get("steps"), list):
         return None
@@ -126,17 +197,29 @@ def verify_line(run: str, lines: list[dict], at: str, known: Known | None = None
         "clean": plan.get("clean") is True, "node": runtime.get("node"),
         "status": end.get("status"), "steps": steps,
     }  # fmt: skip
+    if isinstance(plan.get("base"), str):
+        payload["base"] = plan["base"]
+    scope_id = _scope_digest(plan)
+    if scope_id is not None:
+        payload["scope_id"] = scope_id
     if any(value is not None for value in step_seconds):
         payload["seconds"] = step_seconds
+    failures = _failures_payload(lines, plan["steps"])
+    if failures is not None:
+        payload["failures"] = failures
     return checked_evidence(payload)
 
 
 def _same(line: dict, held: dict | None) -> bool:
-    if held is None:
+    if held is None or held.get("v", 0) < line["v"]:
         return False
     keys = ("started", "tree", "tree_at_end", "head", "clean", "node", "status", "steps")
-    return all(line[key] == held[key] for key in keys) and line.get("seconds") == held.get(
-        "seconds"
+    return (
+        all(line[key] == held[key] for key in keys)
+        and line.get("base") == held.get("base")
+        and line.get("scope_id") == held.get("scope_id")
+        and line.get("seconds") == held.get("seconds")
+        and line.get("failures") == held.get("failures")
     )
 
 
@@ -178,6 +261,10 @@ def read_runs(
             continue
         by_run.setdefault(line["run"], []).append(line)
     for run, lines in by_run.items():
+        # A `failures`-only run (e.g., verify failed before startRun or another command ran)
+        # is ignored silently rather than counted as unreadable.
+        if all(line.get("kind") == "failures" for line in lines):
+            continue
         made = verify_line(run, lines, at, known)
         if made is None:
             out.unreadable += 1

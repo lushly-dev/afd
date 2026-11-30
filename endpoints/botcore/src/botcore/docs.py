@@ -506,11 +506,20 @@ first, as the limit permits. Each log read is one counted request.
   `shape` lines (`shape:<digest>`): a workflow's job and step names, once for each version of
   them. `steps` lines (`steps:<run id>:<attempt>`): the `shape`, the `seconds` of each job and
   step, their `conclusions` for an attempt that did not pass or where any job or step did not
-  succeed (one skipped included), and `groups` (each job with a group step: its place and
-  GitHub's job id). `group` lines (`group:<run id>:<attempt>`): for each group step whose log
+  succeed (one skipped included), `groups` (each job with a group step: its place and
+  GitHub's job id), `failed_jobs` (each failed job's place and id, for failing-test log
+  extraction), `job_ids` (each job's GitHub id) and `runners` (16-hex digests of each job's
+  requested runner labels, never raw labels).
+  `group` lines (`group:<run id>:<attempt>`): for each group step whose log
   was read, `[job, step, how the read ended (read, no-summary, mismatch, log-gone, unreadable),
   commands not kept, [[command, passed or failed, seconds], ...]]`; a command is kept only when
-  its group has it at the default branch's tip. `commit` lines (`commit:<revision>`, made by the
+  its group has it at the default branch's tip. `tests` lines (`tests:<run id>:<attempt>`): for
+  each failed CI job whose log was read, `[job, status (read, none, log-gone, unreadable), total,
+  [test name, ...]]` (bounded structured test identities from `botcore.failures.failing_tests`,
+  with any unverified free text digested and never raw log output), optional `images` (16-hex
+  digests of each job's observed runner OS/image from its `Set up job` header) and optional
+  `unreadable_jobs` (when a later rebuild sees an expired or unreadable log while keeping the
+  previously read names). `commit` lines (`commit:<revision>`, made by the
   main source's rules, `v` 2): `sha`, `landed`, `type` (`fix` or `revert`), `pr`, `files` (how
   many), `units`, `records_only`, `test_paths` (at most 100) and `tests` (how many), `closes`
   (by its message), `found_by` (`[channel, class, issue or null]`), `found_by_unread`,
@@ -527,14 +536,26 @@ first, as the limit permits. Each log read is one counted request.
   (the commands it ran) and `items` (`finding`, `kind`, `tests` or `command`, `covered`,
   `result`), never its `why` or cases, with unresolved `check`, `steps` and `command` values
   kept as digests. `verify` lines (`verify:<run>`): `run`, `started`, `tree`,
-  `tree_at_end`, `head`, `clean`, `node`, `status` (null until its end is read), `steps`
-  (`[workflow, job, leg, step, name, result, cwd, commands]`: the origin's job, leg and step,
-  null for a step of its own, and `passed`, `failed`, `stopped` or null where it did not run,
-  with unresolved step names kept as digests) and optional `seconds`. `issue` lines
-  (`issue:<number>`): `number`, `state`, `labels`. None of these is folded.
+  `tree_at_end`, `head`, optional `base`, optional `scope_id` (16-hex digest of the local
+  worktree/branch so separate worktrees on the same commit stay apart), `clean`, `node`, `status`
+  (null until its end is read), `steps` (`[workflow, job, leg, step, name, result, cwd,
+  commands]`: the origin's job, leg and step, null for a step of its own, and `passed`, `failed`,
+  `stopped`, `skipped` or null where it did not run, with unresolved step names kept as digests),
+  optional `seconds` and optional `failures` (bounded structured failing test identities from
+  `runs.jsonl` `failures` lines, with unverified text digested). `issue` lines
+  (`issue:<number>`): `number`, `state`, `labels`. `pair` lines (`pair:<source>:<digest>`):
+  one failure-to-pass streak (`source`, `check`, `workflow`, `where`, `pr`, `failed_run`,
+  `failed_attempt`, `failed_at`, `attempts`, `failed_head`, `failed_tree`, `passed_run`,
+  `passed_attempt`, `passed_at`, `passed_head`, `passed_tree`, `label` from `confirmed-catch`,
+  `likely-catch`, `tests-changed`, `tests-weakened`, `repeat-passed`, `base-moved`, `mixed`,
+  `unresolved`, `superseded`, `skipped`, `facts`, `tests_failed`, `tests_passed_later`,
+  `test_changes`, `changed_files`, `diff_status`). `gate-outcome-collect` returns `pairs`,
+  `unresolved` and `superseded` counts across the collected window whenever `ci` or `runs` is
+  collected. None of these is folded.
   `state.json` beside it holds the spans listed, the commits that landed each day (`main.days`),
   the spans `reviews` and `runs` read whole (`spans`), a local-only `reviews_continuation`
-  cursor when a pull request listing stopped at a limit, and how the last collection ended.
+  cursor when a pull request listing stopped at a limit, local-only `pr_states` and
+  `pair_retries` caches, and how the last collection ended.
 - The fold. At the end of each collection, under its lock, every whole UTC day more than 180
   days before today that is wholly collected (every moment of it listed, every earlier attempt
   on record, every attempt that ran with its steps or on record as one GitHub no longer gives)
