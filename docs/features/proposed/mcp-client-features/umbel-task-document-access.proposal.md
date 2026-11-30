@@ -6,7 +6,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed 2026-11-29; the owner chose it as the next design follow-up. Progress is in [STATUS.md](STATUS.md) |
+| Status | Proposed 2026-11-29 ([#3392](https://github.com/lushly-dev/afd/pull/3392)); its open question decided the same day (below). Implementation waits for [#3391](https://github.com/lushly-dev/afd/issues/3391). Progress is in [STATUS.md](STATUS.md) |
 | Epic | [#2497](https://github.com/lushly-dev/afd/issues/2497) |
 | Packages | `endpoints/umbel` (`src/shared/tasks.rs`, `src/access.rs`, the phase 5 specification) |
 | Raised by | GPT-6.2 Astra's review of [#3011](https://github.com/lushly-dev/afd/issues/3011), recorded in the phase 5 specification's Follow-ups (2026-11-28) |
@@ -107,9 +107,10 @@ task command that names documents would be another.
 | --- | --- |
 | 1 | After [#3391](https://github.com/lushly-dev/afd/issues/3391)'s fix. `src/shared/tasks.rs`: `tasks3` with `readers` (schema 3), recorded once at creation and checked in `get_for` on every read; the version 2 table replaced by an empty view; `src/shared/tasks/tests.rs` (a narrowed claim group finding a finished and a working task unknown, a refreshed token with its groups reading it, a pre-change row unknown, a new statement on a version 2 connection held open across the upgrade, running version 2's own row query, reading nothing, digests that differ per row for the same group) and `tests/it/tasks.rs` (end to end over two processes); the phase 5 specification's amendment, 12.2's rule for task commands, and its Follow-ups row marked done |
 
-## Open questions for the owner
+## Decisions
 
-1. **A document's own changes.** Accept that a result may name a document made private after the
-   command read that version, to a reader who first fetches it then, until the task's TTL ends? Recommendation: accept. The
-   reader's authorization at the run covered it, the window is an hour after the task finishes, and
-   B's cost falls on every poll without covering warnings and totals. Confidence: medium.
+1. **A document's own changes** (the owner, 2026-11-29): accepted. A result may name a document made
+   private after the command read that version, to a reader who first fetches it then, until the
+   task's TTL ends; ids are not re-checked on each poll (option B is not taken). The reader's
+   authorization at the run covered it, the window is an hour after the task finishes, and B's cost
+   would fall on every poll without covering warnings and totals.
