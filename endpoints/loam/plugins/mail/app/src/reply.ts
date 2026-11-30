@@ -24,6 +24,8 @@ export interface ThreadMessage {
 	date: number;
 	/** The engine's screening class (`known`, `unknown`, `bulk`, `blocked`), its own fact. */
 	class?: string;
+	/** An account whose mailboxes show it, or null when none does now (the amendment's E6). */
+	account?: number | null;
 	/** The engine's evidence about the message, its own facts (`reading.ts` words them). */
 	evidence?: Evidence;
 	content: {

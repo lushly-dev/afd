@@ -50,6 +50,12 @@ pub fn target_input(name: &str, input: &Value) -> Value {
         return json!({ "selection": selection });
     }
     if let Some(messages) = input.get("messages").filter(|v| v.is_array()) {
+        // A change by ids naming one account acts on that account's copies
+        // alone (step F7c, the app's amendment's E8): its policy is the
+        // account's, not the strictest of every account showing the ids.
+        if let Some(account) = input.get("account").and_then(Value::as_i64) {
+            return json!({ "account": account });
+        }
         return json!({ "messages": messages });
     }
     json!({})
@@ -712,6 +718,22 @@ mod tests {
 
     use super::*;
     use crate::store::{MOST_ASK_ABOVE, MOST_PER_CALL};
+
+    #[test]
+    fn a_change_by_ids_naming_an_account_asks_by_that_account_s_policy() {
+        assert_eq!(
+            target_input("mail-archive", &json!({ "messages": [3, 4], "account": 2 })),
+            json!({ "account": 2 })
+        );
+        assert_eq!(
+            target_input("mail-archive", &json!({ "messages": [3, 4] })),
+            json!({ "messages": [3, 4] })
+        );
+        assert_eq!(
+            target_input("mail-trash", &json!({ "selection": 5, "expectedCount": 9 })),
+            json!({ "selection": 5 })
+        );
+    }
 
     /// Input refused against the lenient policy is refused against every
     /// policy, so a call the approval does not hold can never change one.

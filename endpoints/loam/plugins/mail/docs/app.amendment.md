@@ -104,8 +104,8 @@ test sends a reply from it against the real engine on the desktop.
 **The engine** has every command this amendment's views call, with the exceptions section 10
 specifies as new work: an account on each listed message (E6), a list of reply sets (E1), a send of
 part of a reply set (E2, Q4), sender decisions in a batch released over MCP (E3, Q1), an approver's
-dismissal of another caller's proposal (E4, Q3), the cleaned HTML for the app (E5, Q2), and a way to
-settle a send of unknown outcome (E7). Three facts shape the views:
+dismissal of another caller's proposal (E4, Q3), the cleaned HTML for the app (E5, Q2), a way to
+settle a send of unknown outcome (E7), and a change by ids scoped to one account (E8, 12, point 9). Three facts shape the views:
 
 - **No HTML over the mount.** `mail-message-open` gives `html` and `hidden` only to a person at the
   terminal; any other caller asking for either gets `INVALID_INPUT`. The engine's 6.4 left "whether
@@ -274,6 +274,11 @@ against the engine, its first now reading `account` on a hit. It keeps its `f7c`
 it stands for is the app's 4.1, which F7c builds. The other three still stop where F7a recorded,
 and every file that passed then passes.
 
+**Run by F7c** on 2026-11-30, the same way, with E8: `change-and-undo` names the hit's account on
+its change by ids and gains a last step, an account that does not exist refused with
+`ACCOUNT_NOT_FOUND`; its fifteen steps pass, and it runs in `loam-plugins.yml` with the `slice`
+files (`--tag slice --tag f7c`).
+
 ### 3.3 Reviewed and walked
 
 Two independent readers, Gemini 4 Neon (`high`) and Claude Opus 5.5 (`high`), each given the
@@ -331,7 +336,7 @@ specified here.
 | V4 Screening | `screening` | 5 | `mail-sender-list { waiting: true }`; `mail-message-list { class: "unknown" }`; `mail-sender-show` (the decision, counts by class, open suggestions); `mail-status`'s `blockedLately`, so a wrong block is seen | Under Q1 (c): `mail-sender-screen-batch-show`, then `mail-sender-screen-batch` (held; E3). Under (b): `mail-sender-suggest`, then `mail-sender-accept` (held). Under (a): `mail-sender-suggest`, then the person decides at the terminal. `mail-sender-dismiss` of Loam's own suggestion in each |
 | V5 Stories | `stories`, `story/<id>` | 6, 11 | `mail-story-list`; `mail-story-open` (kinds, exceptions, members by cursor; a proposed story's proposer and each member's passage); `mail-story-changes { cursor }`, from the cursor M46 keeps; on `reset: true` (a rebuild, or a cursor of another store) it reads `mail-story-list` again and follows on from `nextCursor` | `mail-selection-create { story, account }` and a change of 4.1 on it, one per account; `mail-unsubscribe-show` and `mail-unsubscribe` on a member; `mail-story-dismiss` of a proposed story (Q3) |
 | V6 Waiting for you | `waiting` | 1, 5, 10, 11 | `mail-operation-list { proposed: true }`; `mail-operation-show { operation }`, the preview: command, proposer, the query labelled as content, counts by account, mailbox and class, and the line for mail from known senders; `mail-sender-list { suggested: true }` with `mail-sender-show` of each suggestion; proposed stories from `mail-story-list` | `mail-operation-approve { operation, digest }` (held); `mail-operation-dismiss` (Q3); for a suggestion, Q1's accept path: `mail-sender-screen-batch` with the suggested decision (Q1 (c)) or `mail-sender-accept` (Q1 (b)), each held, and `mail-sender-dismiss` (Q3); `mail-story-dismiss` (Q3) |
-| V7 Operations | `operation/<id>` | 4, 10 | `mail-operation-list`; `mail-operation-show` (`state`, `undoOf`, `undoneBy`, the proposal, counts, a page of items); `mail-operation-list { proposed: true }`, whose items' `undoOf` names an operation with an undo waiting, since `undoneBy` counts only an undo that has started | One action, chosen from those two reads: **Resume** (`mail-operation-resume`) when `state` is `stopped`; **Undo** (`mail-operation-undo`) when it is `done`, `undoneBy` is null and no proposed undo names it; nothing when an undo of it waits (V6); **Cancel** (`mail-operation-cancel`) while `running` |
+| V7 Operations | `operation/<id>` | 4, 10 | `mail-operation-list`; `mail-operation-show` (`state`, `undoOf`, `undoneBy`, the proposal, counts, a page of items); `mail-operation-list { proposed: true }`, whose items' `undoOf` names an operation with an undo waiting, since `undoneBy` counts only an undo that has started | One action, chosen from those two reads: **Resume** (`mail-operation-resume`) when `state` is `stopped`; **Undo** (`mail-operation-undo`) when it is `done`, `undoneBy` is null and no proposed undo names it; nothing when an undo of it waits (V6); **Cancel** (`mail-operation-cancel`) while `running`; **Approve** (`mail-operation-approve`, held) while it is a proposal, approval in place as 4.1 gives it, for any proposal V7 shows: Loam's confirmation in the slot still releases it, and V6 (F7e) is where proposals are listed and dismissed |
 | V8 Drafts | `drafts`, `draft/<id>` | 2 | `mail-draft-list` (open drafts, and discarded ones with when each goes); `mail-draft-show` | `mail-draft-create` (a new message: the account is asked for when there is more than one, and `answers` is absent), `-update`, `-discard`, `-restore`, `-send` (held) |
 | V9 Reply sets | `replysets`, `replyset/<id>` | 9 | `mail-replyset-list` (E1); `mail-replyset-show` (questions and answers, every reply with `differs`, its author and its inputs); `mail-replyset-preview`, what Send will confirm, read before Send so that a refusal is shown before the person presses it | `mail-replyset-create` from a story (`story`) or chosen messages (`messages`), without questions; `mail-replyset-update` (answers, the shared text, an edited reply); `mail-replyset-send` (held), always with `replies` (E2, Q4) |
 
@@ -342,10 +347,18 @@ specified here.
   choice, or "all of these", is a selection made from the view's own query (`mail-selection-create`
   with `account`, and the mailbox, class, sender, story or search text the view shows), whose
   `count` is shown and sent as `expectedCount` (the engine's [9.1](engine.spec.md#91-selections)).
+  A list leaves out the threads a snooze holds, so its selection does too: the inbox's and a
+  mailbox's "all of these" name `snoozed: false` (E9), and a mailbox's snoozed threads offer no
+  "all of these". A search shows snoozed mail, and its selection keeps it. A thread is read to the
+  end, as the reply reads it (20 pages of 200), and a longer one is said to be cut.
 - **One call per account** (M44). The inbox and search span accounts; the app groups the choice by
   each item's account (E6 for messages; the mailbox's account for a thread) and calls once for
   each. It never sends a change whose items span accounts, so `SELECTION_SPANS_ACCOUNTS` reaching
-  the person is a defect (A-T4).
+  the person is a defect (A-T4). A change by ids names that `account` (E8), so it acts on that
+  account's copies alone: a message two accounts show is changed where the person saw it, and a
+  thread's message another account holds is left out (12, point 9). More than 200 ids of one
+  account are sent 200 at a time, each call within the account. In V2 each message is changed in
+  the account E6 names for it, which the view says.
 - **Within the limits** each call runs inside the call, or as the server's work when larger, and its
   result names the operation. The app keeps the ids of every operation the last action made; Undo
   undoes each (`mail-operation-undo`), and V7 shows each one's progress.
@@ -356,7 +369,8 @@ specified here.
   Loam is one agent (plugin 8.3). A guarded account (M36, limits of 0) makes every change the person
   makes there a proposal.
 - **`mail-label`** offers the mailboxes `mail-status` lists for the same account; the engine
-  refuses a move into the sent mailbox.
+  refuses a move into the sent mailbox. The app offers Move only for a choice within one account,
+  and leaves the sent mailbox out.
 
 ## 5. The grant
 
@@ -583,9 +597,12 @@ carries a suggestion in the engine's words.
 | E5 | **`mail-message-render`** (Q2 (b)), a read (`cli`, `mcp`): a message's cleaned HTML (the engine's 6.4) and its remote references in a labelled part, **whole, never windowed**, with `MOST_BUDGET` (1.75 MiB) as its default and largest budget, for a person at the terminal or an approver over HTTP; `FORBIDDEN` for any other caller ("Read the message's visible text with mail-message-open."). `cid:` images of the message are inlined as `data:` addresses, each up to 256 KiB and all within the budget; an image past either is left out and named in `leftOut`. HTML that does not fit with every image left out is not given: the result has `html: null` and `leftOut: ["html"]`, and the app shows the visible text. Hidden text is not given apart | V2, Q2 | Engine 6.4 and 11 |
 | E6 | **An account on each listed message**, additive: `message_item` (`mail-thread-open`, `mail-message-list`, `mail-story-open`) and `mail-search`'s hits gain `account`, naming one of the accounts whose mailboxes show the message: the lowest that shows it outside junk and trash, else the lowest that shows it, null when none does now (the engine's 12.1). A message two accounts show is named by one of them, not both (section 12, point 9); and `mail-thread-list`'s threads gain `lastSenderAddress` beside `lastSender`, and `mail-search`'s hits `senderAddress` beside `sender`, so a list and a search show a sender's address beside its name (section 6; 12, point 7). No field changes, so every caller keeps working. Mailboxes are not added: a change takes ids and finds each copy (the engine's 9.1), and `mail-label` needs the account alone | 4.1, V2, V3, V5 | Engine 11 |
 | E7 | **`mail-outbound-settle`**, new, a local mutation (`cli`, `mcp`): `{ outbound, went }` for a send of unknown outcome. `went: true` marks the attempt and its draft or reply `sent`; `went: false` marks the attempt `failed` and returns the draft or reply to `open` at a new revision, so a new send needs a new approval. An unsubscribe attempt (`kind = 'unsubscribe'`) is marked `sent` or `failed` and nothing is reopened: unsubscribing again is a new confirmation from `mail-unsubscribe-show`. For a person at the terminal or an approver over HTTP, `FORBIDDEN` for any other caller ("Only the person settles a send of unknown outcome."); an attempt not `unknown` is `INVALID_INPUT` ("Run mail-status to see the sends of unknown outcome."). Exposed to `apps` alone in Loam's entry | V1, job 10 | Engine 9.5, 10.3 and 11 |
+| E8 | **A change by ids scoped to one account** (step F7c; 12, point 9): `mail-archive`, `mail-label`, `mail-mark` and `mail-trash` take an optional `account` with `messages` (not with a selection, which names its account when it is made: `INVALID_INPUT`). The change acts on that account's copies outside junk and trash alone; an id it shows nowhere is left out and not counted; when it shows none, `MESSAGE_NOT_FOUND`; an account that does not exist, `ACCOUNT_NOT_FOUND`. `asked` keeps `account`. Without it a change by ids is unchanged, so every caller keeps working; its exposure is unchanged | 4.1 | Engine 9.1 and 11 |
+| E9 | **A selection without snoozed mail** (step F7c, its review): `mail-selection-create` takes an optional `snoozed`, `false` for the mail of threads no snooze holds now and `true` for only that mail, as `mail-thread-list`'s `snoozed` divides a mailbox (a snooze holds while it is in the future and no mail has arrived in the thread since). It narrows another field and is never a query alone (`INVALID_INPUT`); with it, a selection is not of a whole mailbox, so it holds no unreturned message. Additive: every other caller is unchanged | 4.1 | Engine 9.1 and 11 |
 
 E2, E3, E5 and E7 change what a person approves, what leaves the engine or what can be sent again,
 so each has a trust review, as the plugin's F1 to F3 had.
+E8 and E9 only narrow what a change or a selection touches and change no exposure, so they have none.
 
 ## 11. What it needs from Loam
 
@@ -635,7 +652,7 @@ alone until the engine's Windows and Linux stores exist.
    hostile results and assert the text it shows, and assert that the templates bind only text and
    never `innerHTML`, `href`, `src`, `style` or an event attribute. A test in a browser belongs with
    A-T12's content frame (F7m).
-9. **A message two accounts show** (open, for F7c). A message is its header block and size (the
+9. **A message two accounts show.** A message is its header block and size (the
    engine's 4.2), so two accounts can hold the same one. E6's `account` names one of them (the
    engine's 12.1), but a change by ids acts on the message's copies in every account (the engine's
    9.1), so 4.1's grouping by `account` would send Loam's change of such a message across two
@@ -644,7 +661,16 @@ alone until the engine's Windows and Linux stores exist.
    builds 4.1. The options: an additive `accounts` list on a listed message, so the app sees the
    case and splits or refuses the choice; or a change scoped to one `account`, acting only on
    that account's copies of the ids it names, an additive input to the change commands, as
-   `mail-selection-create` already takes `account`.
+   `mail-selection-create` already takes `account`. **Resolved by F7c** with the second (E8). No
+   mechanism the engine had would do: a selection scopes "all of these" to one account
+   (`account`, and a mailbox of that account), but it takes no ids, and a thread is no query it
+   takes, so the person's choice of a few messages or threads had no way to stay in one account.
+   An `accounts` list alone would not do either: the app could see the case but could only refuse
+   it or change both copies, and the person's intent is "change it here", never the other
+   account's copy they did not see. E8 is one optional input, given to callers that ask for it,
+   with the copilot's exposure unchanged (M49). An id the account does not show is left out rather
+   than refused, since a thread spans accounts (the engine's 5.6) and a thread chosen in one
+   account's list is named by all its messages.
 
 ## 13. Implementation plan
 
@@ -661,9 +687,9 @@ needs them.
 | --- | --- | --- |
 | F7a | **The frame and reading.** Section 3's scenario files run in `loam-plugins.yml`, those tagged `slice` from here and each other from the pull request its tag names; the `mail-f-base` seed gains 3.2's record, proposed story and dates; the manifest's `events` grant and the reads of 5.1 that exist; their entries in `loam-plugin.toml` and the README (5.2); the app's routes and navigation; V1 (the inbox merged across accounts, a mailbox, its snoozed threads, `mail-policy-show`) and V2 for reading (F6's reply kept), V3; records beside a message; M45's update loop; section 6's text rules as a shared helper; tests A-T1 to A-T3, A-T8 and A-T9 | F6; Loam's phase 5 step 10 (merged) |
 | F7b | **Engine: an account on each listed message** (E6), and the listed sender's address beside its name in `mail-thread-list` and `mail-search` (E6; 12, point 7) | F7a's scenarios |
-| F7c | **Changing the mailbox.** Section 4.1 from V1, V2 and V3: ids and selections, one call per account, Undo of the last action's operations, approval in place for a change or an undo over a limit; V7 with Undo, Resume and Cancel chosen from `mail-operation-show`; the changes' entries with `{ apps = true }` (M49); A-T4 to A-T6. Open point first: a message two accounts show (section 12, point 9) | F7a, F7b |
+| F7c | **Changing the mailbox.** Section 4.1 from V1, V2 and V3: ids and selections, one call per account, Undo of the last action's operations, approval in place for a change or an undo over a limit; V7 with Undo, Resume and Cancel chosen from `mail-operation-show`; the changes' entries with `{ apps = true }` (M49); A-T4 to A-T6, A-T5 with a scripted client. Open point first: a message two accounts show (section 12, point 9), resolved by E8, the engine's `account` on a change by ids, built in this pull request, with E9 for "all of these" in a list. A-T5's run on the desktop suite moves to F7e: an undo over the limit needs a guarded account (limits of 0), which `loam-desktop`'s seed does not set and the desktop cannot set (`mail-policy-set` is the terminal's) | F7a, F7b |
 | F7d | **Engine: an approver dismisses** (E4) | Q3 (b) |
-| F7e | **Waiting for you** (V6): proposals with their preview, approve and dismiss; sender suggestions; proposed stories and records removed (job 11); the counts in V1 | F7c; F7d under Q3 (b) |
+| F7e | **Waiting for you** (V6): proposals with their preview, approve and dismiss; sender suggestions; proposed stories and records removed (job 11); the counts in V1; A-T5 on the desktop suite, with a guarded account in `loam-desktop`'s seed so that a change and its undo are both over the limit | F7c; F7d under Q3 (b) |
 | F7f | **Engine: sender decisions in a batch** (E3), with phase 5's 7.2 amended (N2); trust review | Q1 (c) |
 | F7g | **Screening and stories** (V4, V5): the queue and its decisions, Q1's accept path in V6, stories with changes since the stories' cursor (`localStorage` until N5), acting on a story, unsubscribing; A-T10, A-T14 | F7c; F7f under Q1 (c) |
 | F7h | **Engine: settling a send of unknown outcome** (E7); trust review | F7a |
@@ -689,7 +715,7 @@ Q2 (a), F7l, Loam N1 and F7m are not built.
 | A-T2 | Content as text | Each view, fed results whose labelled parts hold markup, script, an `href`, control characters, direction marks and default-ignorable characters, renders no element or attribute from them, shows the invisible ones as escapes in one-line values, shows each sender's address beside its name (in V1's rows and V3's hits too, from E6, F7b), and shows a link's target and host with a mark when `mismatched` |
 | A-T3 | No token | P5-A9's sixth test widened to every view: no approval token or bearer in the page, its storage (`localStorage` included), the app's log or the engine's log after each held call |
 | A-T4 | One call per account | A choice spanning two accounts, by ids, by threads and by "all of these", makes one call per account, each with its own selection and `expectedCount`; no call spans accounts |
-| A-T5 | Over a limit | On the desktop suite against the real engine: the person's change over the agent limit returns `proposed`; Approve raises one confirmation with `mail-operation-show`'s preview; the person's confirm runs it once; a decline leaves it waiting; an undo over the limit follows the same path |
+| A-T5 | Over a limit | On the desktop suite against the real engine (F7e): the person's change over the agent limit returns `proposed`; Approve raises one confirmation with `mail-operation-show`'s preview; the person's confirm runs it once; a decline leaves it waiting; an undo over the limit follows the same path. F7c drives the same path with a scripted client (`app/test/changes.test.ts`, `changes-overlap.test.ts`) |
 | A-T6 | Undo, cancel and resume | A change's Undo puts each message back, as the engine's 9.3 reports, for every operation the action made; V7 offers Resume for a stopped operation, Undo for a done one not undone, nothing while an undo waits; a second Undo is refused and shown in section 8's words; with a scripted client, a change that outlasts its call shows its progress, is cancelled after the batch in hand and resumed to its end |
 | A-T7 | Held calls from the app | For each held command of 5.3: one confirmation in the slot for the active app's gesture, with its preview; a confirm acts once, a decline not at all; an inactive app's call waits in the inbox and its outcome reaches the view by `confirmation-get` with `details.notification` and by its event; a target changed after the view's read is shown again and nothing acts; a `new` recipient is marked in the view; `MOUNT_UNREACHABLE` on a send offers no Retry |
 | A-T8 | Errors | Each code of section 8 gives its words and its action, the fallback included, and no engine suggestion is shown |

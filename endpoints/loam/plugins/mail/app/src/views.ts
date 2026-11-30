@@ -1,11 +1,13 @@
 /**
  * @fileoverview The main surface's templates and styles: navigation, V1 (home and lists), V2 (a thread, read and
- * replied to) and V3 (search). Every value from mail is bound as text, which FAST sets as a text node and never parses
+ * replied to), V3 (search), V7 (one operation), and the changes of 4.1 with the last action's outcome, Undo and
+ * Approve. Every value from mail is bound as text, which FAST sets as a text node and never parses
  * as markup; none is bound to an attribute, so no `href`, `src` or `style` carries content (the app's amendment,
  * section 6). What came from mail sits under a label that says so, apart from the engine's facts in the app's words.
  */
 
 import { css, html, repeat, when } from '@lushly-dev/fast-element';
+import type { Outcome, Waiting } from './changes.js';
 import type { MailReply } from './elements.js';
 import type { MailboxItem, ThreadRow } from './lists.js';
 import type { MessageView, RecordShown } from './reading.js';
@@ -17,6 +19,14 @@ interface Field extends HTMLElement {
 }
 
 export const typedValue = (event: Event): string => (event.target as Field | null)?.value ?? '';
+
+/** Whether a checkbox's change left it checked. */
+export const checkedOf = (event: Event): boolean =>
+	(event.target as { checked?: boolean } | null)?.checked === true;
+
+/** The value a select's change chose. */
+export const chosenOf = (event: Event): string =>
+	String((event as CustomEvent<{ value?: string }>).detail?.value ?? typedValue(event));
 
 const textLine = html<string>`<li>${(line) => line}</li>`;
 
@@ -34,6 +44,13 @@ const mailboxTemplate = html<MailboxItem, MailReply>`
 
 const rowTemplate = html<ThreadRow, MailReply>`
 	<li class="item" data-unread="${(r) => String(r.unread)}">
+		<violet-checkbox
+			class="choose"
+			?disabled="${(_, c) => c.parent.changing}"
+			?checked="${(r, c) => c.parent.isChosen(`t${r.thread}:${r.account}`)}"
+			@change="${(r, c) => c.parent.chooseThread(r, checkedOf(c.event))}"
+			>Choose</violet-checkbox
+		>
 		<violet-button
 			class="open-thread"
 			appearance="quiet"
@@ -50,6 +67,13 @@ const rowTemplate = html<ThreadRow, MailReply>`
 
 const hitTemplate = html<HitRow, MailReply>`
 	<li class="item">
+		<violet-checkbox
+			class="choose"
+			?disabled="${(_, c) => c.parent.changing}"
+			?checked="${(h, c) => c.parent.isChosen(`m${h.message}`)}"
+			@change="${(h, c) => c.parent.chooseHit(h, checkedOf(c.event))}"
+			>Choose</violet-checkbox
+		>
 		<violet-button
 			class="open-thread"
 			appearance="quiet"
@@ -60,6 +84,178 @@ const hitTemplate = html<HitRow, MailReply>`
 		<p class="snippet" dir="auto">${(h) => h.snippet}</p>
 		<p class="meta">${(h) => h.when}</p>
 	</li>
+`;
+
+const targetTemplate = html<MailboxItem>`
+	<violet-option value="${(m) => String(m.mailbox)}">${(m) => m.name}</violet-option>
+`;
+
+/** The changes of 4.1, on what is chosen, or on a thread's messages. */
+const actionsTemplate = html<MailReply>`
+	<violet-button
+		class="change-archive"
+		appearance="secondary"
+		?disabled="${(x) => x.changing}"
+		@click="${(x) => x.change('archive')}"
+		>Archive</violet-button
+	>
+	<violet-button
+		class="change-read"
+		appearance="secondary"
+		?disabled="${(x) => x.changing}"
+		@click="${(x) => x.change('read')}"
+		>Mark read</violet-button
+	>
+	<violet-button
+		class="change-unread"
+		appearance="secondary"
+		?disabled="${(x) => x.changing}"
+		@click="${(x) => x.change('unread')}"
+		>Mark unread</violet-button
+	>
+	<violet-button
+		class="change-flag"
+		appearance="secondary"
+		?disabled="${(x) => x.changing}"
+		@click="${(x) => x.change('flag')}"
+		>Flag</violet-button
+	>
+	<violet-button
+		class="change-unflag"
+		appearance="secondary"
+		?disabled="${(x) => x.changing}"
+		@click="${(x) => x.change('unflag')}"
+		>Clear flag</violet-button
+	>
+	${when(
+		(x) => x.moveTargets.length > 0,
+		html<MailReply>`<violet-select
+			class="move-to"
+			label="Move to"
+			?disabled="${(x) => x.changing}"
+			@change="${(x, c) => x.moveChosen(chosenOf(c.event))}"
+			>${repeat((x) => x.moveTargets, targetTemplate)}</violet-select
+		>`
+	)}
+	<violet-button
+		class="change-trash"
+		appearance="danger"
+		?disabled="${(x) => x.changing}"
+		@click="${(x) => x.change('trash')}"
+		>Move to trash</violet-button
+	>
+`;
+
+/** What is chosen in a list or a search, "all of these", and what can be done with it. */
+const choiceTemplate = html<MailReply>`
+	<div class="row choice" role="group" aria-label="Change what you chose">
+		<p class="meta" role="status">${(x) => x.choiceLine}</p>
+		${when(
+			(x) => x.canChooseAll && x.chosenAll === 0,
+			html<MailReply>`<violet-button
+				class="choose-all"
+				appearance="quiet"
+				?disabled="${(x) => x.changing}"
+				@click="${(x) => x.chooseAll()}"
+				>Choose all here</violet-button
+			>`
+		)}
+		${when(
+			(x) => x.chosen.length > 0 || x.chosenAll > 0,
+			html<MailReply>`${actionsTemplate}<violet-button
+					class="clear-choice"
+					appearance="quiet"
+					@click="${(x) => x.clearChoice()}"
+					>Clear</violet-button
+				>`
+		)}
+	</div>
+`;
+
+const outcomeTemplate = html<Outcome, MailReply>`
+	<li data-tone="${(o) => o.tone}">
+		<span>${(o) => o.text}</span>
+		${when(
+			(o) => o.operation !== null,
+			html<Outcome, MailReply>`<violet-button
+				class="see-operation"
+				appearance="quiet"
+				@click="${(o, c) => c.parent.go(`operation/${o.operation}`)}"
+				>See this change</violet-button
+			>`
+		)}
+	</li>
+`;
+
+const waitingTemplate = html<Waiting, MailReply>`
+	<li class="waiting">
+		<p>${(w) => w.text}</p>
+		<p class="meta" role="status">${(w) => w.note}</p>
+		<div class="row">
+			<violet-button
+				class="approve"
+				appearance="primary"
+				?disabled="${(w, c) => w.asking || c.parent.changing}"
+				@click="${(w, c) => c.parent.approve(w.operation)}"
+				>Approve</violet-button
+			>
+			<violet-button
+				class="see-operation"
+				appearance="quiet"
+				@click="${(w, c) => c.parent.go(`operation/${w.operation}`)}"
+				>See this change</violet-button
+			>
+		</div>
+	</li>
+`;
+
+/** The last action's outcome, its Undo, and what it made wait for approval (4.1, section 7). */
+const changesTemplate = html<MailReply>`
+	<section class="changes" aria-labelledby="changes-title" aria-busy="${(x) => String(x.changing)}">
+		<h2 id="changes-title">Your last change</h2>
+		<ul class="lines outcomes">
+			${repeat((x) => x.outcomes, outcomeTemplate)}
+		</ul>
+		${when(
+			(x) => x.canUndo,
+			html<MailReply>`<violet-button
+				class="undo"
+				appearance="secondary"
+				?disabled="${(x) => x.changing}"
+				@click="${(x) => x.undo()}"
+				>Undo</violet-button
+			>`
+		)}
+		${when(
+			(x) => x.waiting.length > 0,
+			html<MailReply>`
+				<p class="label">Over what an agent, Loam included, may change alone: approve it here, then confirm in Loam</p>
+				<ul class="plain">
+					${repeat((x) => x.waiting, waitingTemplate)}
+				</ul>
+			`
+		)}
+	</section>
+`;
+
+const operationTemplate = html<MailReply>`
+	<section class="operation" aria-labelledby="operation-title" aria-busy="${(x) => String(x.opBusy)}">
+		<h2 id="operation-title">${(x) => x.operationTitle}</h2>
+		<ul class="lines">
+			${repeat((x) => x.opLines, textLine)}
+		</ul>
+		${when(
+			(x) => x.opAction !== 'none',
+			html<MailReply>`<violet-button
+				class="operation-action"
+				appearance="${(x) => (x.opAction === 'approve' ? 'primary' : 'secondary')}"
+				?disabled="${(x) => x.opBusy || x.changing}"
+				@click="${(x) => x.actOnOperation()}"
+				>${(x) => x.opActionText}</violet-button
+			>`
+		)}
+		<p class="meta" role="status">${(x) => x.opNote}</p>
+	</section>
 `;
 
 const listsTemplate = html<MailReply>`
@@ -93,6 +289,7 @@ const listsTemplate = html<MailReply>`
 			)}
 		</div>
 		<p class="label">From mail, as received: each thread's subject, last sender and text</p>
+		${choiceTemplate}
 		${when(
 			(x) => x.rows.length === 0 && !x.listLoading,
 			html<MailReply>`<violet-empty-state heading="No threads here"></violet-empty-state>`
@@ -135,7 +332,8 @@ const searchTemplate = html<MailReply>`
 		</div>
 		${when(
 			(x) => x.hits.length > 0,
-			html<MailReply>`<p class="label">From mail, as received: each message's subject, sender and text</p>`
+			html<MailReply>`<p class="label">From mail, as received: each message's subject, sender and text</p>
+				${choiceTemplate}`
 		)}
 		<ol class="items">
 			${repeat((x) => x.hits, hitTemplate)}
@@ -332,6 +530,10 @@ const threadTemplate = html<MailReply>`
 				<ol class="messages">
 					${repeat((x) => x.views, messageTemplate)}
 				</ol>
+				<div class="row thread-changes" role="group" aria-label="Change this thread">
+					<p class="meta">Changes act on this thread's messages, each in the account that shows it</p>
+					${actionsTemplate}
+				</div>
 				${when(
 					(x) => x.cut,
 					html<MailReply>`<p class="meta">
@@ -390,9 +592,11 @@ export const mainTemplate = html<MailReply>`
 			>`
 		)}
 	</div>
+	${when((x) => x.outcomes.length > 0 || x.waiting.length > 0 || x.canUndo, changesTemplate)}
 	${when((x) => x.view.view === 'inbox' || x.view.view === 'mailbox', listsTemplate)}
 	${when((x) => x.view.view === 'search', searchTemplate)}
 	${when((x) => x.view.view === 'thread', threadTemplate)}
+	${when((x) => x.view.view === 'operation', operationTemplate)}
 `;
 
 export const mainStyles = css`
@@ -430,7 +634,10 @@ export const mainStyles = css`
 	.list,
 	.search,
 	.thread,
-	.reply {
+	.reply,
+	.changes,
+	.operation,
+	.waiting {
 		display: grid;
 		gap: var(--violet-space-stack-group);
 	}
@@ -499,8 +706,15 @@ export const mainStyles = css`
 	.view-notice[data-tone='danger'] {
 		color: var(--violet-color-state-danger-text);
 	}
-	.notice[data-tone='success'] {
+	.notice[data-tone='success'],
+	.outcomes [data-tone='success'] {
 		color: var(--violet-color-state-success-text);
+	}
+	.outcomes [data-tone='danger'] {
+		color: var(--violet-color-state-danger-text);
+	}
+	.items > li > .choose {
+		justify-self: start;
 	}
 	@media (forced-colors: active) {
 		:host,
@@ -510,7 +724,8 @@ export const mainStyles = css`
 		.warning,
 		.danger,
 		.notice[data-tone],
-		.view-notice[data-tone] {
+		.view-notice[data-tone],
+		.outcomes [data-tone] {
 			color: CanvasText;
 		}
 		.items > li,

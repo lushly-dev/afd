@@ -8,7 +8,9 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { Changes } from '../src/changes.js';
 import { Lists } from '../src/lists.js';
+import { OperationView } from '../src/operation.js';
 import { Reading } from '../src/reading.js';
 import { Reply } from '../src/reply.js';
 import { Search } from '../src/search.js';
@@ -76,6 +78,17 @@ describe('A-T3: no token in the app', () => {
 			'mail-record-list': [leaked('FORBIDDEN')],
 			'mail-message-open': [leaked('INVALID_INPUT')],
 			'mail-search': [leaked('INVALID_INPUT')],
+			'mail-operation-show': [
+				ok({
+					operation: 50,
+					command: 'mail-trash',
+					state: 'proposed',
+					messages: 120,
+					preview: { digest: 'd1', approvable: true },
+				}),
+			],
+			'mail-operation-approve': [leaked()],
+			'mail-operation-list': [leaked('FORBIDDEN')],
 		});
 		const reply = new Reply(client);
 		await reply.open(7);
@@ -87,7 +100,17 @@ describe('A-T3: no token in the app', () => {
 		await lists.open({ view: 'inbox' });
 		const search = new Search(client);
 		await search.run('x');
-		for (const state of [reply, reading, lists, search])
+		// F7c's held approval, offered in place and in V7.
+		const changes = new Changes(client);
+		await changes.offer(50);
+		await changes.approve(50);
+		const operation = new OperationView(client, changes);
+		await operation.open(50);
+		await operation.act();
+		expect(changes.waiting.map((each) => each.note)).toEqual([
+			"Mail couldn't do that: Only the person can release it",
+		]);
+		for (const state of [reply, reading, lists, search, changes, operation])
 			expect(JSON.stringify(state)).not.toContain(TOKEN);
 		expect(
 			JSON.stringify([
@@ -96,6 +119,10 @@ describe('A-T3: no token in the app', () => {
 				reading.recordsFailed,
 				lists.notice,
 				search.notice,
+				changes.outcomes,
+				changes.waiting,
+				operation.note,
+				operation.notice,
 			])
 		).not.toContain(TOKEN);
 	});

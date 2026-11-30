@@ -32,6 +32,8 @@ export interface SearchHit {
 export interface HitRow {
 	message: number;
 	thread: number;
+	/** Its account (E6), by which a change of it is sent (4.1); null when no mailbox shows it now. */
+	account: number | null;
 	/** The sender's name with its address beside it, or the address alone when it has no name (E6). */
 	sender: string;
 	subject: string;
@@ -44,6 +46,7 @@ export function hitOf(hit: SearchHit): HitRow {
 	return {
 		message: hit.message,
 		thread: hit.thread,
+		account: hit.account ?? null,
 		sender: whoListed(content.sender, content.senderAddress),
 		subject: oneLine(content.subject) || 'No subject',
 		snippet: oneLine(content.snippet),

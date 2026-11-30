@@ -1555,6 +1555,22 @@ from a query and then frozen:
   `SELECTION_MISMATCH`. The command changes the messages in the frozen set and no others: mail
   that arrived or matched after the selection was made is untouched.
 - **A list of ids** may hold at most 200. Anything larger goes through a selection.
+- **One account's copies** (step F7c, the app's amendment's 12, point 9). A list of ids acts on
+  each copy outside junk and trash, in every account that shows the message, so an agent's
+  change of a message two accounts show spans them and is refused (M36). With `account`, which
+  goes with `messages` only (a selection names its account when it is made), the change acts on
+  that account's copies alone. An id the account shows nowhere outside junk and trash is left out
+  and not counted, as a thread's message that another account holds; when it shows none of them
+  the call fails with `MESSAGE_NOT_FOUND`, and an account that does not exist with
+  `ACCOUNT_NOT_FOUND`. The operation's `asked` keeps `account`, and its undo puts back only the
+  copies it changed. Without `account` a list of ids acts as before.
+- **Without snoozed mail** (step F7c, the app's amendment's E9). `mail-selection-create` takes an
+  optional `snoozed`: `false` holds only the mail of threads no snooze holds now, as a mailbox's
+  list shows it, and `true` only the mail of those it holds. A snooze holds while its time is in
+  the future and no mail has arrived in its thread since it was set
+  ([9.5](#95-drafts-and-sending)). `snoozed` narrows another field and is never a query alone
+  (`INVALID_INPUT`); a selection naming it is not of a whole mailbox, so it holds no unreturned
+  message.
 
 **As step D1 built it** (migration 12):
 
@@ -2309,8 +2325,8 @@ says otherwise.
 | `mail-sender-dismiss` | C | Local | cli, mcp | The person's or the proposer's |
 | `mail-message-list` | C | Read | cli, mcp | Added by step C2 ([7.2](#72-the-screening-class)): one class's messages, newest first, paged by cursor, while a mailbox other than junk and trash shows them. Step F7b: each message gains `account` ([12.1](#121-content-labels)) |
 | `mail-story-list`, `mail-story-open`, `mail-story-changes` | C, E | Read | cli, mcp | Step C2's second part ([section 8](#8-stories)): the list newest first and the open paged by cursor, the open with a story's kinds and its exceptions; the changes with a cursor of the stories' epoch and a change's number. Step E2 ([10.2](#102-situation-and-cohort-stories)): includes active proposed stories (`by: "proposed"`, `proposed: true`, `proposer`, `proposedAt`) and each member's verified `passage` in `content`. Step F7b: each of `mail-story-open`'s messages gains `account` ([12.1](#121-content-labels)) |
-| `mail-selection-create` | D | Local | cli, mcp | Step D1 ([9.1](#91-selections)): the query's fields, the items it freezes, its counts and a labelled sample; ten a caller. Step F7b: each message of the sample gains `account`, as every listed message does ([12.1](#121-content-labels)) |
-| `mail-archive`, `mail-label`, `mail-mark`, `mail-trash` | D | Remote, undoable | cli, mcp | Under the policy; over a limit, a proposal ([9.4](#94-the-policy)). Step D1's second part ([9.2](#92-the-commands)): a selection with its count or up to 200 ids. Its third part: over a limit, the operation waits in `proposed`, five a caller |
+| `mail-selection-create` | D | Local | cli, mcp | Step D1 ([9.1](#91-selections)): the query's fields, the items it freezes, its counts and a labelled sample; ten a caller. Step F7b: each message of the sample gains `account`, as every listed message does ([12.1](#121-content-labels)). Step F7c: an optional `snoozed`, which leaves out or keeps only the mail of snoozed threads ([9.1](#91-selections)) |
+| `mail-archive`, `mail-label`, `mail-mark`, `mail-trash` | D | Remote, undoable | cli, mcp | Under the policy; over a limit, a proposal ([9.4](#94-the-policy)). Step D1's second part ([9.2](#92-the-commands)): a selection with its count or up to 200 ids. Its third part: over a limit, the operation waits in `proposed`, five a caller. Step F7c: with ids, an optional `account` acts on that account's copies alone ([9.1](#91-selections)) |
 | `mail-operation-approve` | D, F2a | Remote, undoable; a person (released) | cli, mcp | Runs an agent's proposal (M28). Step D1's third part; released over MCP in step F2a (`{ operation, digest }`, `ApprovalPolicy::Required`, pre-hold + transactional check, CLI auto-fills `digest`) |
 | `mail-operation-dismiss` | D | Local | cli, mcp | The person's or the proposer's. Step D1's third part: a change that never ran is dropped with its items; a resume proposed is stopped again |
 | `mail-operation-list`, `mail-operation-show` | D, F2a | Read | cli, mcp | Step D1's second part ([9.1](#91-selections)): the list newest first, the show with a page of items, both by cursor. Third part: `proposed` filter and proposal preview. Step F2a: `mail-operation-show` gains `MOST_BUDGET` default/max, `preview.proposal`, `preview.digest`, and optional `digest` preview-only mode (`PREVIEW_CHANGED`, `PREVIEW_TOO_LARGE`) |
@@ -2382,7 +2398,7 @@ message of `mail-thread-open`, `mail-message-list`, `mail-story-open` and
 `mail-selection-create`'s sample, and on each of `mail-search`'s hits. A message is its header
 block and size ([4.2](#42-what-makes-two-messages-the-same)), so two accounts can show the same
 message, and `account` then names one of them, not all: the lowest account that shows it in a
-mailbox other than junk and trash, where a change by ids finds it
+mailbox other than junk and trash, where a change by ids naming that `account` finds it
 ([9.1](#91-selections)), and else the lowest account that shows it at all. A mailbox the
 provider no longer lists shows nothing. It is null when no mailbox shows the message now (one of
 a thread whose copies are gone, or a hit the index still holds). A list's sender is a name or,

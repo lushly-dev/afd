@@ -129,6 +129,32 @@ expose = { agent = true, palette = true, apps = true }
 [engine.mount.commands."mail-replyset-preview"]
 expose = { agent = true, palette = true, apps = true }
 
+# The changes the mail app makes (the app's amendment, 4.1, F7c). Named for `apps` alone (M49): no
+# job needs the copilot to make them, and naming one with `agent = true` would give it to the copilot.
+[engine.mount.commands."mail-selection-create"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-archive"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-label"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-mark"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-trash"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-operation-undo"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-operation-resume"]
+expose = { apps = true }
+
+[engine.mount.commands."mail-operation-cancel"]
+expose = { apps = true }
+
 # The reply the copilot drafts (phase 5's P5-A9) and the mail app writes.
 [engine.mount.commands."mail-draft-create"]
 expose = { agent = true, palette = true, apps = true }

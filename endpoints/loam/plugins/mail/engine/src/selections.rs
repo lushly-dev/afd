@@ -37,6 +37,7 @@ const MOST_TEXT: usize = 512;
 /// The fields a query may name, as its input writes them.
 const FIELDS: &[&str] = &[
     "account", "mailbox", "sender", "story", "class", "after", "before", "unread", "text",
+    "snoozed",
 ];
 
 fn invalid(message: &str, suggestion: &str) -> Box<CommandError> {
@@ -61,6 +62,15 @@ fn query_input(input: &Value) -> Result<(SelectionQuery, Option<i64>), Box<Comma
             invalid(
                 "`unread` is true or false",
                 "Pass true for unread mail, false for read mail.",
+            )
+        })?),
+    };
+    let snoozed = match input.get("snoozed") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_bool().ok_or_else(|| {
+            invalid(
+                "`snoozed` is true or false",
+                "Pass false to leave out mail of snoozed threads, true for only that mail.",
             )
         })?),
     };
@@ -101,12 +111,13 @@ fn query_input(input: &Value) -> Result<(SelectionQuery, Option<i64>), Box<Comma
         before: safe_int("before")?,
         unread,
         text,
+        snoozed,
     };
     let sender = safe_int("sender")?;
     if query.is_empty() && sender.is_none() {
         return Err(invalid(
             "a selection names at least one of its fields",
-            "Name a mailbox, an account, a sender, a story, a class, dates, read or unread, or text.",
+            "Name a mailbox, an account, a sender, a story, a class, dates, read or unread, or text; `snoozed` only narrows one of them.",
         ));
     }
     if let (Some(after), Some(before)) = (query.after, query.before)
@@ -350,6 +361,11 @@ pub fn create(engine: Arc<Engine>) -> CommandDefinition {
                 "text",
                 JsonSchemaType::String,
                 "Mail whose subject or held text holds every one of these words, every match",
+            ),
+            field(
+                "snoozed",
+                JsonSchemaType::Boolean,
+                "false to leave out mail of threads a snooze holds now, as a mailbox's list does; true for only that mail. Narrows another field",
             ),
         ],
         Create { engine },
