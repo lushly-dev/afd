@@ -20,7 +20,7 @@
 //! only the documents it can read, a link to a document it cannot read is broken, `remaining`
 //! asks only after changes it can read, and every revision is shown through the host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Map, Value, json};
@@ -28,7 +28,7 @@ use umbel_okf::Structure;
 use umbel_okf::frontmatter::split;
 use umbel_okf::structure;
 use umbel_sdk::{Cx, HostError, Outcome, failure, success};
-use umbel_store::{ChangeKind, Document, GraphBatch, IndexChunk, StoreError};
+use umbel_store::{AccessSet, ChangeKind, Document, GraphBatch, IndexChunk, StoreError};
 
 use crate::chunk::{self, Chunked};
 use crate::code::{self, Budget, Mode};
@@ -92,7 +92,6 @@ struct Totals {
     removed: usize,
     chunks: usize,
     limited: Vec<String>,
-    kinds: BTreeMap<String, &'static str>,
     /// Documents whose graph contribution was replaced or removed.
     graphed: usize,
     nodes: usize,
@@ -110,11 +109,21 @@ struct Totals {
     per_doc: BTreeMap<String, Contribution>,
 }
 
+/// What supplied a document's contribution in step 4.
+#[derive(Default)]
+enum Supplied {
+    /// Derived from this stored version; authorized only when its access set admits the caller.
+    Document(AccessSet),
+    /// Derived from the document's absence (removed from the index and graph).
+    #[default]
+    Removed,
+}
+
 /// One document's part of a run's totals.
 #[derive(Default)]
 struct Contribution {
+    supplied: Supplied,
     indexed: bool,
-    removed: bool,
     chunks: usize,
     limited: bool,
     graphed: bool,
@@ -236,6 +245,7 @@ fn build(
             Some(document) => {
                 let analysed = analyse(&document);
                 let part = totals.per_doc.entry(id.clone()).or_default();
+                part.supplied = Supplied::Document(document.access.clone());
                 if let Some(facts) = &analysed.code
                     && (index_needs || graph_needs)
                 {
@@ -308,21 +318,19 @@ fn build(
                     }
                     batch.entries.push((id.clone(), Some(built.graph)));
                 }
-                totals.kinds.insert(id.clone(), "indexed");
             }
             None => {
                 let part = totals.per_doc.entry(id.clone()).or_default();
+                part.supplied = Supplied::Removed;
                 if index_needs {
                     writer.replace(id, Vec::new()).map_err(host_error)?;
                     totals.removed += 1;
-                    part.removed = true;
                 }
                 if graph_needs {
                     totals.graphed += 1;
                     part.graphed = true;
                     batch.entries.push((id.clone(), None));
                 }
-                totals.kinds.insert(id.clone(), "removed");
             }
         }
     }
@@ -349,9 +357,21 @@ fn build(
     // read (the totals already do, section 6) unless its positions are sealed.
     let head = cx.derive_head(space)?.max(index_after);
     let sealed = cx.call().sealed_positions;
+    let applied_before = AppliedBefore {
+        rebuild,
+        index: index_applied,
+        graph: graph_applied,
+    };
+    let view = readable_view(cx, space, from, to, &totals)?;
     // A caller whose positions are sealed sees only what it can read (phase 5 section 9.3).
     let shown = if sealed {
-        Some(readable_totals(cx, space, from, to, &totals)?)
+        Some(readable_totals(
+            cx,
+            space,
+            &view.visible,
+            &totals,
+            applied_before,
+        )?)
     } else {
         None
     };
@@ -367,7 +387,7 @@ fn build(
     };
 
     // What the caller may be told.
-    let (listed, more, truncated) = readable_ids(cx, space, from, to, &totals)?;
+    let (listed, more, truncated) = readable_ids(&view.visible);
     let mut data = json!({
         "space": space,
         "rebuild": rebuild,
@@ -434,7 +454,16 @@ fn build(
         let mut files = Vec::new();
         let examined = if sealed { totals.degraded.len() } else { 20 };
         for (id, reason) in totals.degraded.iter().take(examined) {
-            if files.len() < 20 && readable(cx, space, id)? {
+            let allow = if sealed {
+                matches!(
+                    view.visible.get(id),
+                    Some(Some(Visible::Indexed { rev }))
+                        if applied_before.needs_index(*rev) || applied_before.needs_graph(*rev)
+                )
+            } else {
+                view.supplied_readable(&totals, id)
+            };
+            if files.len() < 20 && allow {
                 files.push(json!({ "id": id, "reason": reason }));
             }
         }
@@ -458,7 +487,15 @@ fn build(
         let mut ids = Vec::new();
         let examined = if sealed { totals.limited.len() } else { 20 };
         for id in totals.limited.iter().take(examined) {
-            if ids.len() < 20 && readable(cx, space, id)? {
+            let allow = if sealed {
+                matches!(
+                    view.visible.get(id),
+                    Some(Some(Visible::Indexed { rev })) if applied_before.needs_index(*rev)
+                )
+            } else {
+                view.supplied_readable(&totals, id)
+            };
+            if ids.len() < 20 && allow {
                 ids.push(id.clone());
             }
         }
@@ -483,8 +520,8 @@ fn readable_document_revs(
     space: &str,
     after: u64,
     last: u64,
-) -> Result<std::collections::BTreeSet<u64>, HostError> {
-    let mut revs = std::collections::BTreeSet::new();
+) -> Result<BTreeSet<u64>, HostError> {
+    let mut revs = BTreeSet::new();
     let mut cursor = after;
     loop {
         let page = cx.doc_changes(space, cursor, PAGE, None)?;
@@ -539,17 +576,104 @@ impl Shown {
     }
 }
 
-/// The run's totals over the documents the caller can read (phase 5 section 9.3): a removal it
-/// can read in the change log, a write it can read now; and a link to a document it cannot read
-/// counts as broken, as `knowledge-describe` shows one.
-fn readable_totals(
+/// The applied revisions before this run, used to gate each store's reported contribution against
+/// the caller's latest readable change revision rather than an intervening private change (#3391).
+#[derive(Clone, Copy)]
+struct AppliedBefore {
+    rebuild: bool,
+    index: u64,
+    graph: u64,
+}
+
+impl AppliedBefore {
+    fn needs_index(self, rev: u64) -> bool {
+        self.rebuild || rev > self.index
+    }
+
+    fn needs_graph(self, rev: u64) -> bool {
+        self.rebuild || rev > self.graph
+    }
+}
+
+/// What the caller is authorized to see for one document the run touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visible {
+    /// The stored document version that supplied the contribution admits the caller, and its
+    /// latest readable change in `(from, to]` was at `rev`.
+    Indexed { rev: u64 },
+    /// The caller's latest readable change in `(from, to]` was a deletion at `rev`, and no
+    /// readable version supplied an indexed contribution.
+    Removed { rev: u64 },
+}
+
+impl Visible {
+    fn change_label(self) -> &'static str {
+        match self {
+            Self::Indexed { .. } => "indexed",
+            Self::Removed { .. } => "removed",
+        }
+    }
+}
+
+/// The caller's reader tokens and per-document visibility over `(from, to]`.
+struct ReadableView {
+    visible: BTreeMap<String, Option<Visible>>,
+    tokens: BTreeSet<String>,
+}
+
+impl ReadableView {
+    /// Whether the stored document version that supplied `id`'s contribution in step 4 admits the
+    /// caller.
+    fn supplied_readable(&self, totals: &Totals, id: &str) -> bool {
+        totals.per_doc.get(id).is_some_and(
+            |part| matches!(&part.supplied, Supplied::Document(access) if admits(&self.tokens, access)),
+        )
+    }
+}
+
+fn admits(reader_tokens: &BTreeSet<String>, access: &AccessSet) -> bool {
+    access
+        .tokens()
+        .iter()
+        .any(|token| reader_tokens.contains(token))
+}
+
+/// Authorize one touched document's contribution against the version that supplied it, never an
+/// earlier version or deletion at the same id (#3391).
+fn classify(
+    supplied: &Supplied,
+    readable_change: (u64, ChangeKind),
+    reader_tokens: &BTreeSet<String>,
+) -> Option<Visible> {
+    let (rev, kind) = readable_change;
+    match supplied {
+        Supplied::Document(access) if admits(reader_tokens, access) => {
+            Some(Visible::Indexed { rev })
+        }
+        Supplied::Document(_) | Supplied::Removed => {
+            (kind == ChangeKind::Delete).then_some(Visible::Removed { rev })
+        }
+    }
+}
+
+/// For each document touched by the run that has a readable change in `(from, to]`, what the
+/// caller is authorized to see for it (or `None` when a later unreadable version replaced a
+/// readable write), alongside the caller's reader tokens.
+fn readable_view(
     cx: &Cx,
     space: &str,
     from: u64,
     to: u64,
     totals: &Totals,
-) -> Result<Shown, HostError> {
-    let mut last: BTreeMap<String, ChangeKind> = BTreeMap::new();
+) -> Result<ReadableView, HostError> {
+    if totals.per_doc.is_empty() {
+        return Ok(ReadableView {
+            visible: BTreeMap::new(),
+            tokens: BTreeSet::new(),
+        });
+    }
+    let tokens: BTreeSet<String> = cx.reader_tokens(space)?.into_iter().collect();
+    let mut last: BTreeMap<String, (u64, ChangeKind)> = BTreeMap::new();
     let mut after = from;
     'pages: loop {
         let page = cx.doc_changes(space, after, PAGE, None)?;
@@ -561,13 +685,38 @@ fn readable_totals(
             if matches!(change.kind, ChangeKind::Put | ChangeKind::Delete)
                 && totals.per_doc.contains_key(&change.target)
             {
-                last.insert(change.target.clone(), change.kind);
+                last.insert(change.target.clone(), (change.rev, change.kind));
             }
         }
         if page.len() < PAGE as usize {
             break;
         }
     }
+    let visible = last
+        .into_iter()
+        .map(|(id, readable_change)| {
+            let vis = totals
+                .per_doc
+                .get(&id)
+                .and_then(|part| classify(&part.supplied, readable_change, &tokens));
+            (id, vis)
+        })
+        .collect();
+    Ok(ReadableView { visible, tokens })
+}
+
+/// The run's totals over the documents the caller can read (phase 5 section 9.3): a document
+/// contribution is included only when the version that supplied it admits the caller, each store's
+/// counts are gated on the caller's latest readable change revision in `(from, to]`, a readable
+/// deletion counts only as a removal, and a link to a document the caller cannot read counts as
+/// broken, as `knowledge-describe` shows one.
+fn readable_totals(
+    cx: &Cx,
+    space: &str,
+    visible: &BTreeMap<String, Option<Visible>>,
+    totals: &Totals,
+    applied: AppliedBefore,
+) -> Result<Shown, HostError> {
     let mut shown = Shown {
         indexed: 0,
         removed: 0,
@@ -583,40 +732,54 @@ fn readable_totals(
         degraded: 0,
     };
     let mut known: BTreeMap<String, bool> = BTreeMap::new();
-    for (id, kind) in last {
-        let visible = match kind {
-            ChangeKind::Delete => true,
-            _ => readable(cx, space, &id)?,
-        };
-        let Some(part) = totals.per_doc.get(&id).filter(|_| visible) else {
+    for (id, vis) in visible {
+        let Some(vis) = vis else {
             continue;
         };
-        shown.indexed += usize::from(part.indexed);
-        shown.removed += usize::from(part.removed);
-        shown.chunks += part.chunks;
-        shown.limited += usize::from(part.limited);
-        shown.graphed += usize::from(part.graphed);
-        shown.nodes += part.nodes;
-        shown.edges += part.edges;
-        shown.code_files += usize::from(part.code_file);
-        shown.code_symbols += part.code_symbols;
-        shown.degraded += usize::from(part.degraded);
-        shown.broken_links += part.unresolved;
-        for target in &part.targets {
-            if known.len() >= TARGET_LOOKUPS && !known.contains_key(target) {
-                shown.broken_partial = true;
-                continue;
+        match *vis {
+            Visible::Removed { rev } => {
+                shown.removed += usize::from(applied.needs_index(rev));
+                shown.graphed += usize::from(applied.needs_graph(rev));
             }
-            let here = match known.get(target) {
-                Some(here) => *here,
-                None => {
-                    let here = readable(cx, space, target)?;
-                    known.insert(target.clone(), here);
-                    here
+            Visible::Indexed { rev } => {
+                let Some(part) = totals.per_doc.get(id) else {
+                    continue;
+                };
+                let report_index = applied.needs_index(rev);
+                let report_graph = applied.needs_graph(rev);
+                if report_index {
+                    shown.indexed += usize::from(part.indexed);
+                    shown.chunks += part.chunks;
+                    shown.limited += usize::from(part.limited);
                 }
-            };
-            if !here {
-                shown.broken_links += 1;
+                if report_graph {
+                    shown.graphed += usize::from(part.graphed);
+                    shown.nodes += part.nodes;
+                    shown.edges += part.edges;
+                    shown.broken_links += part.unresolved;
+                    for target in &part.targets {
+                        if known.len() >= TARGET_LOOKUPS && !known.contains_key(target) {
+                            shown.broken_partial = true;
+                            continue;
+                        }
+                        let here = match known.get(target) {
+                            Some(here) => *here,
+                            None => {
+                                let here = readable(cx, space, target)?;
+                                known.insert(target.clone(), here);
+                                here
+                            }
+                        };
+                        if !here {
+                            shown.broken_links += 1;
+                        }
+                    }
+                }
+                if report_index || report_graph {
+                    shown.code_files += usize::from(part.code_file);
+                    shown.code_symbols += part.code_symbols;
+                    shown.degraded += usize::from(part.degraded);
+                }
             }
         }
     }
@@ -644,55 +807,26 @@ fn host_error(error: StoreError) -> Stop {
 /// The ids among the run's documents the caller may read, at most [`LISTED`] of them, how many
 /// more there are, and whether the examination stopped at [`EXAMINED`] candidates.
 ///
-/// Readable removals come from the change log read as the caller (a deletion is as readable as
-/// the version it deleted); a written document must also be readable now.
-fn readable_ids(
-    cx: &Cx,
-    space: &str,
-    from: u64,
-    to: u64,
-    totals: &Totals,
-) -> Result<(Vec<Value>, usize, bool), HostError> {
-    let mut last: BTreeMap<String, ChangeKind> = BTreeMap::new();
-    let mut after = from;
-    'pages: loop {
-        let page = cx.doc_changes(space, after, PAGE, None)?;
-        for change in &page {
-            if change.rev > to {
-                break 'pages;
-            }
-            after = change.rev;
-            if matches!(change.kind, ChangeKind::Put | ChangeKind::Delete)
-                && totals.kinds.contains_key(&change.target)
-            {
-                last.insert(change.target.clone(), change.kind);
-            }
-        }
-        if page.len() < PAGE as usize {
-            break;
-        }
-    }
+/// Each id is reported as `"indexed"` only when the version that supplied its contribution admits
+/// the caller; when that version is private or absent and the caller's latest readable change in
+/// the window is a deletion, it is reported as `"removed"` (#3391).
+fn readable_ids(visible: &BTreeMap<String, Option<Visible>>) -> (Vec<Value>, usize, bool) {
     let mut listed = Vec::new();
     let mut more = 0usize;
-    for (examined, (id, kind)) in last.into_iter().enumerate() {
+    for (examined, (id, vis)) in visible.iter().enumerate() {
         if examined >= EXAMINED {
-            return Ok((listed, more, true));
+            return (listed, more, true);
         }
-        let visible = match kind {
-            ChangeKind::Delete => true,
-            _ => readable(cx, space, &id)?,
-        };
-        if !visible {
+        let Some(vis) = vis else {
             continue;
-        }
+        };
         if listed.len() < LISTED {
-            let change = totals.kinds.get(&id).copied().unwrap_or("indexed");
-            listed.push(json!({ "id": id, "change": change }));
+            listed.push(json!({ "id": id, "change": vis.change_label() }));
         } else {
             more += 1;
         }
     }
-    Ok((listed, more, false))
+    (listed, more, false)
 }
 
 /// What reading a document found: its chunks, the markdown structure they came from (empty for
@@ -803,4 +937,64 @@ fn rfc3339(text: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|time| time.to_utc().to_rfc3339_opts(SecondsFormat::Secs, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|token| (*token).to_owned()).collect()
+    }
+
+    fn access(items: &[&str]) -> AccessSet {
+        AccessSet::new(items.iter().copied()).expect("valid access set")
+    }
+
+    #[test]
+    fn classify_authorizes_against_the_supplied_version_not_earlier_changes() {
+        let reader = tokens(&["space", "principal:human:corp/bo"]);
+        let public = Supplied::Document(access(&["space"]));
+        let private = Supplied::Document(access(&["group:platform"]));
+
+        // A readable version is indexed with its latest readable change revision.
+        assert_eq!(
+            classify(&public, (2, ChangeKind::Put), &reader),
+            Some(Visible::Indexed { rev: 2 })
+        );
+        // A private version after a readable deletion reports only the readable deletion (#3391).
+        assert_eq!(
+            classify(&private, (2, ChangeKind::Delete), &reader),
+            Some(Visible::Removed { rev: 2 })
+        );
+        // A private version after a readable write is hidden even if the id later became readable.
+        assert_eq!(classify(&private, (2, ChangeKind::Put), &reader), None);
+        // A removed document is reported only when the caller's latest readable change is a delete.
+        assert_eq!(
+            classify(&Supplied::Removed, (4, ChangeKind::Delete), &reader),
+            Some(Visible::Removed { rev: 4 })
+        );
+        assert_eq!(
+            classify(&Supplied::Removed, (4, ChangeKind::Put), &reader),
+            None
+        );
+    }
+
+    #[test]
+    fn readable_ids_uses_each_visible_entries_authorized_change_label() {
+        let mut visible = BTreeMap::new();
+        visible.insert("handbook/a".to_owned(), Some(Visible::Indexed { rev: 1 }));
+        visible.insert("handbook/b".to_owned(), Some(Visible::Removed { rev: 2 }));
+        visible.insert("handbook/c".to_owned(), None);
+        let (listed, more, truncated) = readable_ids(&visible);
+        assert_eq!(
+            listed,
+            vec![
+                json!({ "id": "handbook/a", "change": "indexed" }),
+                json!({ "id": "handbook/b", "change": "removed" }),
+            ]
+        );
+        assert_eq!(more, 0);
+        assert!(!truncated);
+    }
 }

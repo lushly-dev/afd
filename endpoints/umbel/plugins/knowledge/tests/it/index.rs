@@ -165,6 +165,67 @@ async fn a_removal_is_named_only_to_a_reader_of_the_deleted_version() {
 }
 
 #[tokio::test]
+async fn a_private_recreation_after_a_readable_deletion_is_not_reported_as_indexed() {
+    let fx = Fx::new();
+    fx.handbook("reused.md", "# Reused\n\nFor everyone.\n");
+    fx.refresh("main").await;
+    fx.remove("spaces/main/handbook/reused.md");
+    assert_eq!(fx.cli("sources-sync", json!({})).await["success"], true);
+    fx.handbook("reused.md", SECRET);
+    assert_eq!(fx.cli("sources-sync", json!({})).await["success"], true);
+
+    let run = fx.as_actor(outsider(), "knowledge-index", json!({})).await;
+    let report = data(&run);
+    assert_eq!(
+        report["ids"],
+        json!([{ "id": "handbook/reused", "change": "removed" }]),
+        "{report}"
+    );
+    never_mentions(&run, &["acquisition", "zebra"]);
+}
+
+#[tokio::test]
+async fn a_bounded_unsealed_run_lists_readable_degraded_file_when_later_public_version_is_derived()
+{
+    if !cfg!(feature = "code") {
+        return;
+    }
+    let fx = Fx::new();
+    // Rev 1: private code file; rev 2: sync record.
+    fx.write(
+        "spaces/main/code/sub/.umbel-access.toml",
+        b"access = [\"group:platform\"]\n",
+    );
+    fx.write(
+        "spaces/main/code/sub/degraded.rs",
+        b"pub fn private_v1() {}\n",
+    );
+    assert_eq!(fx.cli("sources-sync", json!({})).await["success"], true);
+
+    // Later revision: same id becomes public and degraded.
+    fx.remove("spaces/main/code/sub/.umbel-access.toml");
+    let garbage = "@#$%^&*(){}[]<>;;; ".repeat(500);
+    fx.write("spaces/main/code/sub/degraded.rs", garbage.as_bytes());
+    assert_eq!(fx.cli("sources-sync", json!({})).await["success"], true);
+
+    // With limit=1 the unsealed window ends at rev 1 (private put), while derive_document reads
+    // the later public degraded version. The warning details must still list the readable file.
+    let run = fx
+        .as_actor(outsider(), "knowledge-index", json!({ "limit": 1 }))
+        .await;
+    assert_eq!(run["success"], true, "{run}");
+    let degraded = warning(&run, "CODE_PARSE_DEGRADED").expect("degraded warning");
+    assert_eq!(
+        degraded["details"],
+        json!({
+            "count": 1,
+            "files": [{ "id": "code/sub/degraded.rs", "reason": "error-rate" }]
+        }),
+        "{run}"
+    );
+}
+
+#[tokio::test]
 async fn the_index_is_journaled_as_a_mutation_with_a_record() {
     let fx = Fx::new();
     write_docs(&fx, 1);

@@ -494,3 +494,288 @@ async fn sources_sync_and_status_count_only_what_a_sealed_caller_can_read() {
     assert_eq!(status["files"], json!(3), "{status}");
     assert_eq!(status["new"], json!(0), "{status}");
 }
+
+/// #3391: delete three readable documents (markdown, degraded code, symbol code), optionally
+/// recreate them as private at the exact same ids, and run `knowledge-index` as sealed caller `bo`.
+async fn delete_then_private_recreate(recreate: bool) -> (Ws, Value) {
+    let ws = workspace();
+    handbook(&ws, "plan.md", "# Plan\n\nThe rollout plan.\n");
+    handbook(
+        &ws,
+        "reused.md",
+        "# Reused\n\nOriginal public zebra_canary text.\n",
+    );
+    std::fs::create_dir_all(ws.path("spaces/alpha/code/sub")).unwrap();
+    std::fs::write(
+        ws.path("spaces/alpha/code/sub/reused.rs"),
+        "pub fn old_public() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws.path("spaces/alpha/code/sub/symbols.rs"),
+        "pub fn old_symbol() {}\n",
+    )
+    .unwrap();
+    refresh(&ws, bo()).await;
+
+    // Delete all three while readable by bo, and sync those deletions.
+    std::fs::remove_file(ws.path("spaces/alpha/handbook/reused.md")).unwrap();
+    std::fs::remove_file(ws.path("spaces/alpha/code/sub/reused.rs")).unwrap();
+    std::fs::remove_file(ws.path("spaces/alpha/code/sub/symbols.rs")).unwrap();
+    let del_sync = ws
+        .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
+        .await;
+    assert_eq!(del_sync["success"], json!(true), "{del_sync}");
+
+    if recreate {
+        // Recreate each at the exact same id as private to `group:platform` (ada alone), with
+        // chunks, headings, resolved + broken links, symbols, and a degraded parse.
+        let private_doc = format!(
+            "---\naccess: [group:platform]\ntitle: Private replacement\n---\n\
+             # Private section one\n\n{}See [the plan](plan.md) and [missing](no-such-secret.md).\n\n\
+             ## Private section two\n\nSecret private_recreation_canary body.\n",
+            "Private filler paragraph. ".repeat(80)
+        );
+        handbook(&ws, "reused.md", &private_doc);
+        std::fs::write(
+            ws.path("spaces/alpha/code/sub/.umbel-access.toml"),
+            "access = [\"group:platform\"]\n",
+        )
+        .unwrap();
+        let garbage = "@#$%^&*(){}[]<>;;; ".repeat(500);
+        std::fs::write(ws.path("spaces/alpha/code/sub/reused.rs"), &garbage).unwrap();
+        std::fs::write(
+            ws.path("spaces/alpha/code/sub/symbols.rs"),
+            "pub fn secret_recreated_symbol() -> u32 { 42 }\n",
+        )
+        .unwrap();
+        let rec_sync = ws
+            .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
+            .await;
+        assert_eq!(rec_sync["success"], json!(true), "{rec_sync}");
+    }
+
+    let run = ws
+        .cli(bo(), "knowledge-index", json!({ "space": "alpha" }))
+        .await;
+    assert_eq!(run["success"], json!(true), "{run}");
+    (ws, run)
+}
+
+#[tokio::test]
+async fn knowledge_index_does_not_count_a_private_recreation_after_a_readable_deletion() {
+    let (deleted_only_ws, deleted_only) = delete_then_private_recreate(false).await;
+    let (recreated_ws, recreated) = delete_then_private_recreate(true).await;
+
+    let report = data(&recreated);
+    assert_eq!(
+        report["documents"],
+        json!({ "indexed": 0, "removed": 3 }),
+        "{report}"
+    );
+    assert_eq!(report["chunks"], json!(0), "{report}");
+    assert_eq!(
+        report["graph"],
+        json!({
+            "documents": 3,
+            "nodes": 0,
+            "edges": 0,
+            "brokenLinks": 0,
+            "brokenLinksComplete": true,
+        }),
+        "{report}"
+    );
+    assert!(
+        report.get("code").is_none(),
+        "private code recreations must not appear in totals: {report}"
+    );
+    assert!(
+        support::warning(&recreated, "CODE_PARSE_DEGRADED").is_none(),
+        "private degraded code must not emit a warning: {recreated}"
+    );
+    assert_eq!(
+        report["ids"],
+        json!([
+            { "id": "code/sub/reused.rs", "change": "removed" },
+            { "id": "code/sub/symbols.rs", "change": "removed" },
+            { "id": "handbook/reused", "change": "removed" },
+        ]),
+        "{report}"
+    );
+    assert_eq!(
+        comparable(recreated),
+        comparable(deleted_only),
+        "a private recreation after a readable deletion must not change bo's answer"
+    );
+
+    // The private version was still indexed for readers who can see it, while bo sees it removed.
+    let ada_hits = recreated_ws
+        .call(
+            ada(),
+            "knowledge-search",
+            json!({ "query": "private_recreation_canary" }),
+        )
+        .await;
+    let matched: Vec<&str> = data(&ada_hits)["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|hit| hit["matched"] == json!(true))
+        .map(|hit| hit["doc"].as_str().unwrap())
+        .collect();
+    assert_eq!(matched, ["handbook/reused"], "{ada_hits}");
+    let bo_hits = recreated_ws
+        .call(bo(), "knowledge-search", json!({ "query": "zebra_canary" }))
+        .await;
+    assert_eq!(
+        data(&bo_hits)["hits"].as_array().unwrap().len(),
+        0,
+        "{bo_hits}"
+    );
+
+    // A full rebuild must uphold the same invariant: only `handbook/plan` is indexed for bo, and
+    // the three readable deletions stay removed with zero private chunks, graph, or code counts.
+    let deleted_only_rebuilt = deleted_only_ws
+        .cli(
+            bo(),
+            "knowledge-index",
+            json!({ "space": "alpha", "rebuild": true }),
+        )
+        .await;
+    assert_eq!(
+        deleted_only_rebuilt["success"],
+        json!(true),
+        "{deleted_only_rebuilt}"
+    );
+    let rebuilt = recreated_ws
+        .cli(
+            bo(),
+            "knowledge-index",
+            json!({ "space": "alpha", "rebuild": true }),
+        )
+        .await;
+    assert_eq!(rebuilt["success"], json!(true), "{rebuilt}");
+    let rebuilt_data = data(&rebuilt);
+    assert_eq!(
+        rebuilt_data["documents"],
+        json!({ "indexed": 1, "removed": 3 }),
+        "{rebuilt_data}"
+    );
+    assert!(
+        rebuilt_data.get("code").is_none(),
+        "private code recreations must not appear on rebuild: {rebuilt_data}"
+    );
+    assert!(
+        support::warning(&rebuilt, "CODE_PARSE_DEGRADED").is_none(),
+        "{rebuilt}"
+    );
+    assert_eq!(
+        rebuilt_data["ids"],
+        json!([
+            { "id": "code/sub/reused.rs", "change": "removed" },
+            { "id": "code/sub/symbols.rs", "change": "removed" },
+            { "id": "handbook/plan", "change": "indexed" },
+            { "id": "handbook/reused", "change": "removed" },
+        ]),
+        "{rebuilt_data}"
+    );
+    assert_eq!(
+        comparable(rebuilt),
+        comparable(deleted_only_rebuilt),
+        "a private recreation must not change bo's rebuild answer"
+    );
+}
+
+/// Simulate a crash where the graph committed a readable put of `handbook/a` while the index
+/// remained behind, followed optionally by a private rewrite and then a final public rewrite, and
+/// run `knowledge-index { limit: 1 }` as sealed caller `bo`.
+async fn crash_retry_after_graph_commit(include_private: bool) -> Value {
+    use umbel_store::{DocumentStore, GraphBatch, GraphStore, ReaderFilter};
+    use umbel_store_embedded::{SqliteStore, StoreOptions};
+
+    let ws = workspace();
+    handbook(&ws, "plan.md", "# Plan\n\nThe rollout plan.\n");
+    refresh(&ws, bo()).await;
+
+    // Readable put 1 of `handbook/a` (synced, not yet indexed).
+    handbook(
+        &ws,
+        "a.md",
+        "# A v1\n\nFirst public version referencing [plan](plan.md).\n",
+    );
+    let sync1 = ws
+        .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
+        .await;
+    assert_eq!(sync1["success"], json!(true), "{sync1}");
+
+    // Advance `graph_applied` to the revision of readable put 1 (as if the previous run committed
+    // the graph and crashed before committing the index).
+    let space_dir = ws.path("state/spaces/alpha");
+    tokio::task::spawn_blocking(move || {
+        umbel_store::blocking::in_blocking(|| {
+            let store = SqliteStore::open(&space_dir, "alpha", StoreOptions::default()).unwrap();
+            let rev = store
+                .changes(0, 1000, &ReaderFilter::derivation(), None)
+                .unwrap()
+                .into_iter()
+                .rfind(|change| change.target == "handbook/a")
+                .expect("handbook/a change")
+                .rev;
+            store.apply(GraphBatch::default(), rev).unwrap();
+        });
+    })
+    .await
+    .unwrap();
+
+    if include_private {
+        // Intervening private rewrite of `handbook/a` past `graph_applied`.
+        handbook(&ws, "a.md", SECRET);
+        let sync_priv = ws
+            .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
+            .await;
+        assert_eq!(sync_priv["success"], json!(true), "{sync_priv}");
+    }
+
+    // Final public rewrite of `handbook/a` (beyond `limit: 1` for bo, but read by derive_document).
+    handbook(
+        &ws,
+        "a.md",
+        "# A v2\n\nFinal public version referencing [plan](plan.md).\n",
+    );
+    let sync2 = ws
+        .cli(ada(), "sources-sync", json!({ "space": "alpha" }))
+        .await;
+    assert_eq!(sync2["success"], json!(true), "{sync2}");
+
+    let run = ws
+        .cli(
+            bo(),
+            "knowledge-index",
+            json!({ "space": "alpha", "limit": 1 }),
+        )
+        .await;
+    assert_eq!(run["success"], json!(true), "{run}");
+    run
+}
+
+#[tokio::test]
+async fn knowledge_index_retry_after_graph_commit_does_not_leak_intervening_private_write() {
+    let without_private = crash_retry_after_graph_commit(false).await;
+    let with_private = crash_retry_after_graph_commit(true).await;
+
+    assert_eq!(
+        data(&without_private)["graph"]["documents"],
+        json!(0),
+        "{without_private}"
+    );
+    assert_eq!(
+        data(&with_private)["graph"]["documents"],
+        json!(0),
+        "{with_private}"
+    );
+    assert_eq!(
+        comparable(with_private),
+        comparable(without_private),
+        "an intervening private rewrite must not flip bo's reported graph counts on retry"
+    );
+}
