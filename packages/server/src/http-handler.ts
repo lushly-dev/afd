@@ -1,5 +1,4 @@
 /** @fileoverview HTTP transport handler — MCP protocol, SSE, and REST endpoints. */
-import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
@@ -19,6 +18,7 @@ import {
 	isBatchRequest,
 	truncateName,
 } from '@lushly-dev/afd-core';
+import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import { type AdmissionLane, createAdmission, type DecodedCall } from './admission.js';
 import type { ApproverPredicate } from './approver.js';
 import type { ContextState } from './bootstrap/afd-context.js';
@@ -558,7 +558,19 @@ export function createHttpHandler(deps: HttpHandlerDeps) {
 			return;
 		}
 		const run = admitted;
-		const context: CommandContext = { ...run.context, traceId: `stream-${randomUUID()}` };
+		const streamTraceId = run.context.traceId || tryCreateTraceId();
+		if (!streamTraceId) {
+			const err = traceIdEntropyError();
+			res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+			res.end(
+				`event: chunk\ndata: ${JSON.stringify(createErrorChunk(err, 0, err.retryable ?? false))}\n\n`
+			);
+			return;
+		}
+		const context: CommandContext = {
+			...run.context,
+			traceId: streamTraceId,
+		};
 		streams.set(res, controller);
 		res.writeHead(200, {
 			'Content-Type': 'text/event-stream',

@@ -13,6 +13,7 @@ import type {
 	TelemetrySink,
 } from '@lushly-dev/afd-core';
 import { createTelemetryEvent, failure, isActorKind, systemClock } from '@lushly-dev/afd-core';
+import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import { inheritEngineNext, liveRepeatDeclaration } from './approval-admission.js';
 import { carryApprovalProcessState } from './approval-process-state.js';
 import { carryAuthMiddlewareMark } from './auth-middleware-check.js';
@@ -28,7 +29,7 @@ import { carryJournalMiddlewareMark } from './journal.js';
 export interface TraceIdOptions {
 	/**
 	 * Function to generate trace IDs.
-	 * Default: () => crypto.randomUUID()
+	 * Default: opaque 128-bit cryptographic random 32-hex ID (`spec/dispatch.md`, T1).
 	 */
 	generate?: () => string;
 }
@@ -50,11 +51,17 @@ export interface TraceIdOptions {
  * ```
  */
 export function createAutoTraceIdMiddleware(options: TraceIdOptions = {}): CommandMiddleware {
-	const { generate = () => crypto.randomUUID() } = options;
+	const custom = options.generate;
 
 	return async (_commandName, _input, context, next) => {
 		if (!context.traceId) {
-			context.traceId = generate();
+			if (custom) {
+				context.traceId = custom();
+			} else {
+				const traceId = tryCreateTraceId();
+				if (!traceId) return failure(traceIdEntropyError());
+				context.traceId = traceId;
+			}
 		}
 		return next();
 	};
@@ -82,7 +89,7 @@ export interface DefaultMiddlewareOptions {
 
 	/**
 	 * Trace ID auto-generation options, or `false` to disable.
-	 * Default: enabled with crypto.randomUUID().
+	 * Default: enabled with an opaque 128-bit cryptographic random 32-hex ID (`spec/dispatch.md`, T1).
 	 */
 	traceId?: TraceIdOptions | false;
 }

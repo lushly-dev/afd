@@ -329,3 +329,211 @@ async fn mcp_dispatch_vectors() {
         "expected at least 3 MCP dispatch cases, ran {executed}"
     );
 }
+
+#[tokio::test]
+async fn trace_id_vectors() {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use afd::middleware::{create_auto_trace_id_middleware, TraceIdOptions};
+    use afd::{
+        execute_pipeline, BatchCommand, BatchRequest, CommandExecutor, PipelineRequest,
+        PipelineStep, RandomSource,
+    };
+
+    struct ScriptedRandom {
+        values: Vec<f64>,
+        cursor: AtomicUsize,
+    }
+
+    impl RandomSource for ScriptedRandom {
+        fn next(&self) -> f64 {
+            let index = self.cursor.fetch_add(1, Ordering::SeqCst);
+            self.values[index]
+        }
+    }
+
+    struct TraceEcho {
+        draws: Arc<Mutex<Vec<f64>>>,
+        draw: bool,
+    }
+
+    #[async_trait]
+    impl CommandHandler for TraceEcho {
+        async fn execute(&self, _input: Value, context: CommandContext) -> CommandResult<Value> {
+            if self.draw {
+                let sample = context.random.as_ref().expect("random").next();
+                self.draws.lock().unwrap().push(sample);
+            }
+            success(json!({ "traceId": context.trace_id }))
+        }
+    }
+
+    let vectors = vectors();
+    let section = &vectors["traceId"];
+    let pattern = regex::Regex::new(section["format"]["pattern"].as_str().unwrap()).unwrap();
+    let expected_len = section["format"]["length"].as_u64().unwrap() as usize;
+    let non_zero = section["format"]["nonZero"].as_bool().unwrap_or(false);
+    let check_well_formed = |id: &str, case_id: &str| {
+        assert_eq!(id.len(), expected_len, "{case_id}: bad length for {id}");
+        assert!(pattern.is_match(id), "{case_id}: bad format for {id}");
+        if non_zero {
+            assert!(
+                id.bytes().any(|byte| byte != b'0'),
+                "{case_id}: trace id must be non-zero"
+            );
+        }
+    };
+
+    let cases = section["cases"].as_array().unwrap();
+    assert!(cases.len() >= 6);
+
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let run = &case["run"];
+        let expect = &case["expect"];
+        let kind = run["kind"].as_str().unwrap();
+        let draws = Arc::new(Mutex::new(Vec::<f64>::new()));
+
+        let registry = CommandRegistry::new();
+        registry.add_middleware(create_auto_trace_id_middleware(TraceIdOptions::default()));
+        registry
+            .register(CommandDefinition::new(
+                "item-echo",
+                "Echo trace id",
+                vec![],
+                TraceEcho {
+                    draws: Arc::clone(&draws),
+                    draw: kind == "batch-random",
+                },
+            ))
+            .unwrap();
+
+        let mut seen: Vec<String> = Vec::new();
+        let mut metadata_trace: Option<String> = None;
+
+        match kind {
+            "calls" => {
+                let count = run["count"].as_u64().unwrap() as usize;
+                for _ in 0..count {
+                    let result = registry.execute("item-echo", json!({}), None).await;
+                    assert!(result.success, "{id}");
+                    seen.push(result.data.unwrap()["traceId"].as_str().unwrap().to_owned());
+                }
+            }
+            "call" => {
+                let trace = run["traceId"].as_str().unwrap();
+                let result = registry
+                    .execute(
+                        "item-echo",
+                        json!({}),
+                        Some(CommandContext::new().with_trace_id(trace)),
+                    )
+                    .await;
+                assert!(result.success, "{id}");
+                seen.push(result.data.unwrap()["traceId"].as_str().unwrap().to_owned());
+            }
+            "batch" | "batch-random" => {
+                let count = run["count"].as_u64().unwrap() as usize;
+                let commands = (0..count)
+                    .map(|_| BatchCommand::new("item-echo", json!({})))
+                    .collect();
+                let mut ctx = CommandContext::new();
+                if let Some(trace) = run.get("traceId").and_then(Value::as_str) {
+                    ctx = ctx.with_trace_id(trace);
+                }
+                if let Some(values) = run.get("random").and_then(Value::as_array) {
+                    ctx = ctx.with_random(Arc::new(ScriptedRandom {
+                        values: values.iter().map(|v| v.as_f64().unwrap()).collect(),
+                        cursor: AtomicUsize::new(0),
+                    }));
+                }
+                let result = registry
+                    .execute_batch_with_context(BatchRequest::new(commands), ctx)
+                    .await;
+                assert!(result.success, "{id}");
+                metadata_trace = result.metadata.and_then(|meta| meta.trace_id);
+                for entry in result.results {
+                    seen.push(
+                        entry.result.data.unwrap()["traceId"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                    );
+                }
+            }
+            "pipeline" => {
+                let count = run["count"].as_u64().unwrap() as usize;
+                let mut request = PipelineRequest::new(
+                    (0..count).map(|_| PipelineStep::new("item-echo")).collect(),
+                );
+                if let Some(pipe_id) = run.get("id").and_then(Value::as_str) {
+                    request.id = Some(pipe_id.to_owned());
+                }
+                let registry = Arc::new(registry);
+                let executor: CommandExecutor = Arc::new(move |command, input, step_ctx| {
+                    let registry = Arc::clone(&registry);
+                    let mut ctx = CommandContext::new();
+                    if let Some(trace) = step_ctx.get("traceId").and_then(Value::as_str) {
+                        ctx = ctx.with_trace_id(trace);
+                    }
+                    Box::pin(async move { registry.execute(&command, input, Some(ctx)).await })
+                });
+                let mut base = std::collections::HashMap::new();
+                if let Some(trace) = run.get("traceId").and_then(Value::as_str) {
+                    base.insert("traceId".to_string(), json!(trace));
+                }
+                let result = execute_pipeline(&request, &executor, Some(base)).await;
+                for step in result.steps {
+                    seen.push(step.data.unwrap()["traceId"].as_str().unwrap().to_owned());
+                }
+            }
+            other => panic!("{id}: unknown traceId vector kind {other}"),
+        }
+
+        if let Some(expected_trace) = expect.get("traceId").and_then(Value::as_str) {
+            assert_eq!(seen, vec![expected_trace.to_owned()], "{id}");
+        }
+        if let Some(expected_meta) = expect.get("metadataTraceId").and_then(Value::as_str) {
+            assert_eq!(metadata_trace.as_deref(), Some(expected_meta), "{id}");
+        }
+        if expect.get("metadataWellFormed") == Some(&json!(true)) {
+            let meta = metadata_trace
+                .as_deref()
+                .unwrap_or_else(|| panic!("{id}: missing batch metadata traceId"));
+            check_well_formed(meta, id);
+        }
+        if expect.get("metadataDistinctFromItems") == Some(&json!(true)) {
+            let meta = metadata_trace.as_deref().unwrap();
+            assert!(
+                !seen.iter().any(|item| item == meta),
+                "{id}: metadata equals item trace id"
+            );
+        }
+        if expect.get("wellFormed") == Some(&json!(true)) {
+            for trace in &seen {
+                check_well_formed(trace, id);
+            }
+        }
+        if let Some(distinct) = expect.get("distinctIds").and_then(Value::as_u64) {
+            let unique: HashSet<&str> = seen.iter().map(String::as_str).collect();
+            assert_eq!(unique.len(), distinct as usize, "{id}: {seen:?}");
+        }
+        if let Some(forbidden) = expect.get("neverContains").and_then(Value::as_array) {
+            for trace in &seen {
+                for needle in forbidden {
+                    let needle = needle.as_str().unwrap();
+                    assert!(
+                        !trace.contains(needle),
+                        "{id}: trace {trace} must not contain {needle}"
+                    );
+                }
+            }
+        }
+        if let Some(expected_draws) = expect.get("handlerDraws").and_then(Value::as_array) {
+            let expected_draws: Vec<f64> =
+                expected_draws.iter().map(|v| v.as_f64().unwrap()).collect();
+            assert_eq!(*draws.lock().unwrap(), expected_draws, "{id}");
+        }
+    }
+}

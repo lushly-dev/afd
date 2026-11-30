@@ -19,9 +19,12 @@ namespace afd {
 inline namespace v0_3 {
 
 struct TraceIdOptions {
-    /// Generates an ID. Defaults to a random UUID v4 from `random`.
+    /// Generates an ID. Defaults to an opaque 128-bit cryptographic random 32-hex trace ID
+    /// (`spec/dispatch.md`, T1).
     std::function<std::string()> generate;
-    /// Randomness for the default generator. Defaults to a `SystemRandom`.
+    /// Deprecated: ignored by the default trace-id generator, which draws directly from the
+    /// platform cryptographic random source (`spec/dispatch.md`, T1). Supply `generate` to
+    /// override ID generation in tests.
     std::shared_ptr<RandomSource> random;
 };
 

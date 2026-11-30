@@ -818,7 +818,7 @@ The `instances` check is TypeScript only for now. The Python server (`create_ser
 
 `defaultMiddleware()` returns a pre-configured stack of three middleware covering common observability needs:
 
-1. **Auto Trace ID** — generates `context.traceId` via `crypto.randomUUID()` when not present
+1. **Auto Trace ID** — generates `context.traceId` as an opaque 128-bit cryptographic random 32-hex ID (`spec/dispatch.md`, T1) when not present
 2. **Structured Logging** — logs command start/completion with trace ID correlation
 3. **Slow-Command Warnings** — warns when commands exceed a configurable threshold (default: 1000ms)
 
@@ -1300,7 +1300,7 @@ Returns a pre-configured `CommandMiddleware[]` with trace ID generation, logging
 |--------|------|---------|-------------|
 | `logging` | `LoggingOptions \| false` | enabled | Structured logging config, or `false` to disable |
 | `timing` | `TimingOptions \| false` | enabled (1000ms) | Slow-command warning config, or `false` to disable |
-| `traceId` | `TraceIdOptions \| false` | enabled (UUID) | Trace ID auto-generation config, or `false` to disable |
+| `traceId` | `TraceIdOptions \| false` | enabled (32-hex) | Trace ID auto-generation config, or `false` to disable |
 
 ### Server Methods
 
@@ -1700,7 +1700,7 @@ const server = createMcpServer({
 });
 ```
 
-- The server sets `traceId`, `signal` and `interface` (`'mcp'`) itself; `createContext` cannot override them.
+- The server sets `signal` and `interface` (`'mcp'`) itself; `createContext` cannot override them. A non-empty string `traceId` returned by `createContext` is preserved on single-command routes (`spec/dispatch.md`, T3); an empty or omitted `traceId` generates an opaque 32-hex ID (T1), and batch items and pipeline steps always receive independent opaque 32-hex IDs (T2).
 - `context.signal` aborts when the client disconnects before the response is finished, on every route, not only streams. Long-running handlers should honor it.
 - A positive finite `context.timeout` (milliseconds, for example from `createContext`) bounds each command's middleware and handler execution. The deadline aborts its signal and returns `TIMEOUT` with a recovery suggestion, even if the handler ignores cancellation. Each batch item and pipeline step gets its own deadline; batch/pipeline options still bound the whole operation. Nonpositive or nonfinite values disable this command deadline. A timed-out mutation may still complete if it already started: check its effect before retrying. Work waiting in middleware cannot start its handler after cancellation or timeout.
 - This deadline boundary belongs to `createMcpServer` and `createMcpHandler`, including `server.execute()`. In-process hosts using `createDirectRegistry` get per-call deadlines through DirectClient; `/direct` alone includes no server deadline machinery.

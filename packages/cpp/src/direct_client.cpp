@@ -9,25 +9,15 @@
 #include "detail/call_state.hpp"
 #include "detail/caller_allow.hpp"
 #include "detail/direct_approval.hpp"
+#include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/idempotency.hpp"
 #include "detail/json_io.hpp"
 #include "detail/output_budget.hpp"
-#include "detail/random_unit.hpp"
 
 namespace afd {
 inline namespace v0_3 {
 namespace {
-
-// "trace-<ms>-<7 base-36 characters>", as TypeScript's generateTraceId.
-std::string generate_trace_id(const Clock& clock, RandomSource& random) {
-    constexpr char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    std::string suffix;
-    for (int i = 0; i < 7; ++i) {
-        suffix.push_back(digits[detail::random_index(random.next(), 36)]);
-    }
-    return "trace-" + std::to_string(clock.wall_ms()) + "-" + suffix;
-}
 
 CommandResult unknown_tool_failure(std::string_view name,
                                    const std::vector<std::string>& available) {
@@ -163,7 +153,15 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
 
     // 3. Context.
     if (!context.trace_id || context.trace_id->empty()) {
-        context.trace_id = generate_trace_id(*options_.clock, *options_.random);
+        auto generated = detail::new_trace_id();
+        if (!generated) {
+            return failure(
+                create_error(error_codes::COMMAND_EXECUTION_ERROR,
+                             "Cannot draw a trace id: the secure random source failed",
+                             {.suggestion = "The system random source failed; try again later",
+                              .retryable = true}));
+        }
+        context.trace_id = std::move(*generated);
     }
     if (!context.actor) {
         context.actor = options_.actor;
@@ -342,32 +340,18 @@ CommandResult DirectClient::call(std::string_view name, const Json& args,
 }
 
 PipelineResult DirectClient::pipe(const PipelineRequest& request, CommandContext context) const {
-    if (!context.trace_id || context.trace_id->empty()) {
-        context.trace_id = generate_trace_id(*options_.clock, *options_.random);
-    }
-    const std::string trace = *context.trace_id;
-    std::size_t step = 0;
     const CommandExecutor execute = [&](std::string_view name, const Json& input,
                                         CommandContext& step_context) {
-        CommandContext call_context = step_context;
-        call_context.trace_id = trace + "-step-" + std::to_string(step++);
-        return call(name, input, std::move(call_context));
+        return call(name, input, step_context);
     };
     return execute_pipeline(request, execute, context,
                             {.clock = options_.clock, .random = options_.random});
 }
 
 PipelineResult DirectClient::pipe(const Json& request, CommandContext context) const {
-    if (!context.trace_id || context.trace_id->empty()) {
-        context.trace_id = generate_trace_id(*options_.clock, *options_.random);
-    }
-    const std::string trace = *context.trace_id;
-    std::size_t step = 0;
     const CommandExecutor execute = [&](std::string_view name, const Json& input,
                                         CommandContext& step_context) {
-        CommandContext call_context = step_context;
-        call_context.trace_id = trace + "-step-" + std::to_string(step++);
-        return call(name, input, std::move(call_context));
+        return call(name, input, step_context);
     };
     return execute_pipeline(request, execute, context,
                             {.clock = options_.clock, .random = options_.random});

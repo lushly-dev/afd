@@ -431,10 +431,14 @@ async fn every_strategy_routes_commands_and_meta_tools_by_name() {
         )
         .await;
         assert!(!failed, "{strategy:?}: {called}");
-        assert!(called["data"]["trace"]
-            .as_str()
-            .unwrap()
-            .starts_with("afd-call-"));
+        let trace = called["data"]["trace"].as_str().unwrap();
+        assert_eq!(trace.len(), 32, "{strategy:?}: {trace}");
+        assert!(
+            trace
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{strategy:?}: {trace}"
+        );
         let (found, _) = call(&server, "afd-discover", json!({})).await;
         assert_eq!(found["data"]["total"], 4, "{strategy:?}");
         let (detailed, _) = call(&server, "afd-detail", json!({ "command": "todo-clear" })).await;
@@ -712,10 +716,18 @@ async fn batches_and_pipelines_run_through_the_registry() {
     .await;
     assert!(!failed, "{batch}");
     assert_eq!(batch["summary"]["successCount"], 2);
-    assert!(batch["results"][0]["result"]["data"]["trace"]
+    let batch_item_0 = batch["results"][0]["result"]["data"]["trace"]
         .as_str()
-        .unwrap()
-        .starts_with("batch-"));
+        .unwrap();
+    let batch_item_1 = batch["results"][1]["result"]["data"]["trace"]
+        .as_str()
+        .unwrap();
+    assert_eq!(batch_item_0.len(), 32);
+    assert_eq!(batch_item_1.len(), 32);
+    assert_ne!(batch_item_0, batch_item_1);
+    assert!(batch_item_0
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
 
     let (pipe, failed) = call(
         &server,
@@ -728,10 +740,12 @@ async fn batches_and_pipelines_run_through_the_registry() {
     .await;
     assert!(!failed, "{pipe}");
     assert_eq!(pipe["steps"][1]["data"]["input"], json!({ "title": "p" }));
-    assert!(pipe["steps"][1]["data"]["trace"]
-        .as_str()
-        .unwrap()
-        .contains("-step-1"));
+    let pipe_step_0 = pipe["steps"][0]["data"]["trace"].as_str().unwrap();
+    let pipe_step_1 = pipe["steps"][1]["data"]["trace"].as_str().unwrap();
+    assert_eq!(pipe_step_0.len(), 32);
+    assert_eq!(pipe_step_1.len(), 32);
+    assert_ne!(pipe_step_0, pipe_step_1);
+    assert!(!pipe_step_1.contains("-step-"));
 
     // A streaming step is UNSUPPORTED_OPTION before any step runs, as in TypeScript.
     let before = runs.load(Ordering::SeqCst);

@@ -10,7 +10,7 @@ import type {
 	CommandResult,
 	McpResponse,
 } from '@lushly-dev/afd-core';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	type CommandDefinition,
 	createDirectClient,
@@ -656,7 +656,33 @@ describe('createDirectClient', () => {
 		await client.call('todo-list', {});
 
 		expect(registry.lastContext?.traceId).toBeDefined();
-		expect(registry.lastContext?.traceId).toMatch(/^trace-/);
+		expect(registry.lastContext?.traceId).toMatch(/^[0-9a-f]{32}$/);
+		expect(registry.lastContext?.traceId).not.toBe('0'.repeat(32));
+	});
+
+	it('generates opaque traceId when caller supplies empty string', async () => {
+		const registry = new MockRegistry();
+		const client = createDirectClient(registry);
+
+		await client.call('todo-list', {}, { traceId: '' });
+
+		expect(registry.lastContext?.traceId).toMatch(/^[0-9a-f]{32}$/);
+		expect(registry.lastContext?.traceId).not.toBe('0'.repeat(32));
+	});
+
+	it('returns COMMAND_EXECUTION_ERROR when trace entropy fails in DirectClient.call', async () => {
+		const registry = new MockRegistry();
+		const client = createDirectClient(registry);
+		const spy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(() => {
+			throw new Error('entropy unavailable');
+		});
+		try {
+			const result = await client.call('todo-list', {});
+			expect(result.success).toBe(false);
+			expect(result.error?.code).toBe('COMMAND_EXECUTION_ERROR');
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });
 
@@ -1113,10 +1139,39 @@ describe('DirectClient pipeline', () => {
 		expect(result.metadata.totalSteps).toBe(0);
 	});
 
-	it('propagates traceId to pipeline steps', async () => {
+	it('gives pipeline steps independent opaque traceIds', async () => {
 		await client.pipe([{ command: 'todo-list', input: {} }], { traceId: 'pipeline-trace-123' });
 
-		// The trace ID should have been propagated with step suffix
-		expect(registry.lastContext?.traceId).toBe('pipeline-trace-123-step-0');
+		expect(registry.lastContext?.traceId).toMatch(/^[0-9a-f]{32}$/);
+		expect(registry.lastContext?.traceId).not.toContain('pipeline-trace-123');
+		expect(registry.lastContext?.traceId).not.toContain('-step-');
+	});
+
+	it('fails closed without invoking handlers when the first pipe entropy draw fails', async () => {
+		let calls = 0;
+		const spy = vi.spyOn(registry, 'execute').mockImplementation(async (name, input, ctx) => {
+			calls++;
+			return { success: true, data: { name, input, traceId: ctx?.traceId } };
+		});
+		let draws = 0;
+		const cryptoSpy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((arr) => {
+			draws++;
+			if (draws === 1) {
+				throw new Error('entropy unavailable');
+			}
+			const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+			bytes.fill(draws);
+			return arr;
+		});
+		try {
+			const result = await client.pipe([{ command: 'todo-list', input: {} }]);
+			expect(calls).toBe(0);
+			expect(result.steps).toHaveLength(1);
+			expect(result.steps[0]?.status).toBe('failure');
+			expect(result.steps[0]?.error?.code).toBe('COMMAND_EXECUTION_ERROR');
+		} finally {
+			cryptoSpy.mockRestore();
+			spy.mockRestore();
+		}
 	});
 });

@@ -27,6 +27,7 @@ import {
 	truncateName,
 } from '@lushly-dev/afd-core';
 import { commandNotAllowed } from '@lushly-dev/afd-core/internal/direct-allow';
+import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import { resolveIdempotencyKey } from '@lushly-dev/afd-core/internal/idempotency';
 import {
 	approvalRelay,
@@ -194,8 +195,6 @@ export interface ToolRouterDeps {
 	 * `false` (`spec/recovery.md`, "Engine errors").
 	 */
 	metaTools?: boolean;
-	/** The trace ID prefix of a single command's run (default `afd-call`; the HTTP routes: `rpc`). */
-	callTracePrefix?: string;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -305,7 +304,6 @@ function allowDenial(commandName: string, callContext: CommandContext): RouteOut
  */
 export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 	const { executeCommand, executeBatch, executePipeline, toolStrategy, groupByFn, devMode } = deps;
-	const callPrefix = deps.callTracePrefix ?? 'afd-call';
 	const engineRun: RunAdmitted = async (name, input, context) => {
 		const result = await executeCommand(name, input, context);
 		return out(result, !result.success);
@@ -405,20 +403,21 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			}
 			return undefined;
 		}
-		const traced = (prefix: string): CommandContext => ({
-			...callContext,
-			traceId: `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-		});
+		const traced = (): CommandContext | undefined => {
+			const traceId = callContext.traceId || tryCreateTraceId();
+			return traceId ? { ...callContext, traceId } : undefined;
+		};
 		const runHostVerified = async (
 			cmd: ZodCommandDefinition | undefined,
-			input: unknown,
-			prefix: string
+			input: unknown
 		): Promise<RouteOutcome | undefined> => {
 			if (!deps.humanRelay || cmd?.confirmationMode !== 'host-verified') return undefined;
 			// Before the person is asked, as before confirmation (spec/idempotency.md, K2, S3).
 			const refusal = idempotencyRefusal([{ command: cmd.name }]);
 			if (refusal) return out(failure(refusal), true);
-			const outcome = await deps.humanRelay.check(cmd, input, traced(prefix));
+			const ctx = traced();
+			if (!ctx) return out(failure(traceIdEntropyError()), true);
+			const outcome = await deps.humanRelay.check(cmd, input, ctx);
 			if (outcome.kind === 'input-required') throw new InputRequiredSignal(outcome.result);
 			if (outcome.kind === 'error') return out(failure(outcome.error), true);
 			return run(cmd.name, input, outcome.context);
@@ -430,12 +429,13 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 		 */
 		const stepsContext = (
 			tool: UpFrontApproval['tool'],
-			prefix: string,
 			request: BatchRequest | PipelineRequest
-		): { context: CommandContext; upFront?: UpFrontApproval } => {
+		): { context: CommandContext; upFront?: UpFrontApproval } | undefined => {
+			const ctx = traced();
+			if (!ctx) return undefined;
 			const relay = approvalRelay(callContext);
-			if (!relay) return { context: traced(prefix) };
-			const steps = withoutApprovalRelay(traced(prefix));
+			if (!relay) return { context: ctx };
+			const steps = withoutApprovalRelay(ctx);
 			const upFront = relay.upFront?.(tool, request, commands());
 			return upFront
 				? { context: bindUpFrontApproval(steps, upFront), upFront }
@@ -479,20 +479,21 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			cmd: ZodCommandDefinition | undefined,
 			name: string,
 			input: unknown,
-			prefix: string,
 			acknowledged: Acknowledgement,
 			howToAcknowledge: string
 		): Promise<RouteOutcome> => {
 			if (taskDispatch && (cmd?.task === 'optional' || cmd?.task === 'required')) {
 				const refusal = idempotencyRefusal([{ command: cmd.name }]);
 				if (refusal) return out(failure(refusal), true);
-				const result = await taskDispatch.dispatch(cmd, input, traced(prefix), {
+				const taskCtx = traced();
+				if (!taskCtx) return out(failure(traceIdEntropyError()), true);
+				const result = await taskDispatch.dispatch(cmd, input, taskCtx, {
 					acknowledged,
 					howToAcknowledge,
 				});
 				if (result) return { kind: 'tool', result };
 			}
-			const hostVerified = await runHostVerified(cmd, input, prefix);
+			const hostVerified = await runHostVerified(cmd, input);
 			if (hostVerified) return hostVerified;
 			const unconfirmed = await confirm(
 				existing([{ command: name, input }]),
@@ -500,8 +501,10 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				howToAcknowledge
 			);
 			if (unconfirmed) return unconfirmed;
+			const ctx = traced();
+			if (!ctx) return out(failure(traceIdEntropyError()), true);
 			approvalRelay(callContext)?.route(name);
-			return run(name, input, traced(prefix));
+			return run(name, input, ctx);
 		};
 		const requiredTaskIn = (steps: readonly { command: string }[]) =>
 			taskDispatch
@@ -555,7 +558,6 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 				cmd,
 				commandName,
 				input ?? {},
-				callPrefix,
 				confirmArg === true ? 'all' : undefined,
 				'repeat the afd-call with confirm: true'
 			);
@@ -657,7 +659,8 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			);
 			if (unconfirmed) return unconfirmed;
 			const request = withoutConfirm(args);
-			const steps = stepsContext('afd-batch', 'batch', request);
+			const steps = stepsContext('afd-batch', request);
+			if (!steps) return out(createFailedBatchResult(traceIdEntropyError(), {}), true);
 			const result = await executeBatch(request, steps.context);
 			// Nothing ran: the whole batch was refused, or waits for the user's approval.
 			const refusal = steps.upFront?.refusal;
@@ -717,7 +720,8 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			);
 			if (unconfirmed) return unconfirmed;
 			const request = withoutConfirm(args);
-			const steps = stepsContext('afd-pipe', 'pipeline', request);
+			const steps = stepsContext('afd-pipe', request);
+			if (!steps) return out(failedPipeline(traceIdEntropyError()), true);
 			const result = await executePipeline(request, steps.context);
 			const refusal = steps.upFront?.refusal;
 			if (refusal) return out(failedPipeline(refusal), true);
@@ -781,7 +785,6 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 					candidates[0],
 					actualCommandName,
 					commandParams,
-					'trace',
 					typedArgs?.confirm === true ? 'all' : undefined,
 					`repeat the ${toolName} call with confirm: true`
 				);
@@ -832,14 +835,7 @@ export function createToolRouter(deps: ToolRouterDeps): ToolRouter {
 			acknowledged = input.confirm === true ? 'all' : undefined;
 			if (!declaresConfirmInput(command)) input = withoutConfirm(input);
 		}
-		return runSingle(
-			command,
-			toolName,
-			input,
-			'trace',
-			acknowledged,
-			'repeat the call with confirm: true'
-		);
+		return runSingle(command, toolName, input, acknowledged, 'repeat the call with confirm: true');
 	}
 
 	const routeToolCall = async (toolName: string, args: unknown, callContext?: CommandContext) =>

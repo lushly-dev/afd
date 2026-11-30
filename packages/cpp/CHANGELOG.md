@@ -4,6 +4,10 @@ All notable changes to afd-cpp are documented here. The package is versioned ind
 
 ## [Unreleased]
 
+### Security
+
+- **Opaque random trace IDs across `afd::mcp_stdio`, `DirectClient`, batch, pipeline and `create_auto_trace_id_middleware`** ([`spec/dispatch.md`](../../spec/dispatch.md#trace-ids), T1–T3, [#3297](https://github.com/lushly-dev/afd/issues/3297), [#3406](https://github.com/lushly-dev/afd/issues/3406)): generated trace IDs are now 128-bit cryptographic random 32-character lowercase hex strings from platform entropy (`getentropy` on POSIX, `EM_JS` `crypto.getRandomValues` on Emscripten, `BCryptGenRandom` on Windows, which now also draws dispatch ids and links `bcrypt`, and `std::random_device` elsewhere only when exceptions are enabled; with no source the call fails with `COMMAND_EXECUTION_ERROR`) with no timestamps or prefixes, and every `execute_batch` item and `execute_pipeline` / `DirectClient::pipe` step receives its own independent trace ID instead of `<batch>-<index>` or `<pipeline>-step-<i>`. `TraceIdOptions::random` is now ignored: the auto trace-id middleware never draws ids from a seeded source.
+
 ### Changed
 
 - **`afd::contract_version` is now `"1.0"`**: the AFD contract's core is declared 1.0 ([#1926](https://github.com/lushly-dev/afd/issues/1926)). `afd-help` returns it as `contractVersion`, and `afd::mcp_stdio` advertises it as `version` in `_meta["dev.afd/contract"]`. It reads `"1.0"` where it read `"1.0-rc"`; each profile's version is unchanged at `"1.0"`.

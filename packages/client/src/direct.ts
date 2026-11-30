@@ -43,6 +43,7 @@ import {
 	createDirectApprovalExchange,
 	publicDirectContext,
 } from '@lushly-dev/afd-core/internal/direct-approval';
+import { traceIdEntropyError, tryCreateTraceId } from '@lushly-dev/afd-core/internal/dispatch-id';
 import { askForApproval, declinedApproval, publicApprovalResult } from './direct-approval.js';
 import { runWithTimeout } from './direct-timeout.js';
 import { validateInput } from './direct-validation.js';
@@ -101,10 +102,10 @@ export {
 } from './result-state.js';
 
 /**
- * Generate a unique trace ID.
+ * Generate a unique trace ID, or undefined if platform entropy fails.
  */
-function generateTraceId(): string {
-	return `trace-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+function generateTraceId(): string | undefined {
+	return tryCreateTraceId();
 }
 
 /**
@@ -202,7 +203,10 @@ export class DirectClient {
 		context?: DirectCallContext | CommandContext
 	): Promise<CommandResult<T> | UnknownToolFailureResult> {
 		const startTime = this.options.debug ? performance.now() : 0;
-		const traceId = context?.traceId ?? generateTraceId();
+		const traceId = context?.traceId || generateTraceId();
+		if (!traceId) {
+			return failure<T>(traceIdEntropyError());
+		}
 
 		this.debug(`[${traceId}] Calling ${name}`, args);
 
@@ -271,8 +275,8 @@ export class DirectClient {
 		// (createDirectRegistry) still apply.
 		const actor = context?.actor ?? this.options.actor;
 		const commandContext: CommandContext = {
-			traceId,
 			...publicDirectContext(callContext),
+			traceId,
 			actor,
 		};
 		const clock = context?.clock ?? this.options.clock;
@@ -520,21 +524,22 @@ export class DirectClient {
 		request: PipelineRequest | PipelineStep[],
 		context?: DirectCallContext | CommandContext
 	): Promise<PipelineResult<T>> {
-		const traceId = context?.traceId ?? generateTraceId();
 		const pipelineRequest: PipelineRequest = Array.isArray(request) ? { steps: request } : request;
 		const { outputBudget: _outputBudget, ...pipelineContext } = (context ??
 			{}) as DirectCallContext;
-		this.debug(`[${traceId}] Starting pipeline`);
-		let stepIndex = 0;
+		this.debug(
+			pipelineContext.traceId
+				? `[${pipelineContext.traceId}] Starting pipeline`
+				: 'Starting pipeline'
+		);
 		return executePipeline(
 			pipelineRequest,
 			(command, input, commandContext) =>
 				this.call(command, input as Record<string, unknown>, {
 					...context,
 					...commandContext,
-					traceId: `${traceId}-step-${stepIndex++}`,
 				}) as Promise<CommandResult>,
-			{ ...pipelineContext, traceId }
+			pipelineContext
 		) as Promise<PipelineResult<T>>;
 	}
 

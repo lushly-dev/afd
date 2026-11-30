@@ -264,7 +264,11 @@ TEST_CASE("tools/call returns the CommandResult as text, with isError = !success
                      {{"name", "note-create"}, {"arguments", {{"title", "From MCP"}}}}))["result"];
     CHECK(ok["isError"] == false);
     CHECK(body(ok)["data"]["title"] == "From MCP");
-    CHECK(body(ok)["metadata"]["traceId"].get<std::string>().rfind("trace-", 0) == 0);
+    const auto trace = body(ok)["metadata"]["traceId"].get<std::string>();
+    CHECK(trace.size() == 32);
+    for (const char c : trace) {
+        CHECK(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+    }
 
     // Invalid arguments and unknown tools are CommandResults, never JSON-RPC errors.
     const auto invalid = send(

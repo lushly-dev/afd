@@ -116,7 +116,9 @@ class TestResultWireFormat:
         # The server sets executionTimeMs and traceId (run-dependent), as in TypeScript.
         metadata = body.pop("metadata")
         assert metadata.pop("executionTimeMs") >= 0
-        assert metadata.pop("traceId").startswith("trace-")
+        trace_id = metadata.pop("traceId")
+        assert len(trace_id) == 32 and all(c in "0123456789abcdef" for c in trace_id)
+        assert trace_id != "0" * 32
         # MCP calls are agents (#271): only the kind is reported.
         assert metadata == {"commandVersion": "1.0.0", "actorKind": "agent"}
         assert body == {

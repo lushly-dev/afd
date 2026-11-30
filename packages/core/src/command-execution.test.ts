@@ -115,10 +115,17 @@ describe('executeBatch (shared executor)', () => {
 		);
 
 		expect(result.metadata?.traceId).toBe('trace-1');
-		expect(contexts.map((c) => [c.interface, c.traceId, c.userId])).toEqual([
-			['mcp', 'trace-1-0', 'u1'],
-			['mcp', 'trace-1-1', 'u1'],
+		expect(contexts.map((c) => [c.interface, c.userId])).toEqual([
+			['mcp', 'u1'],
+			['mcp', 'u1'],
 		]);
+		const itemTraces = contexts.map((c) => c.traceId as string);
+		for (const trace of itemTraces) {
+			expect(trace).toMatch(/^[0-9a-f]{32}$/);
+			expect(trace).not.toBe('0'.repeat(32));
+			expect(trace).not.toContain('trace-1');
+		}
+		expect(new Set(itemTraces).size).toBe(2);
 		expect(contexts.every((c) => c.signal instanceof AbortSignal)).toBe(true);
 	});
 
@@ -231,6 +238,42 @@ describe('executeBatch (shared executor)', () => {
 			'Disable stopOnError to execute every command'
 		);
 		expect(result.summary.skippedCount).toBe(1);
+	});
+
+	it('preserves completed items and returns COMMAND_EXECUTION_ERROR when a later item entropy draw fails', async () => {
+		const ran: number[] = [];
+		let draws = 0;
+		const spy = vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation((array) => {
+			draws++;
+			if (draws === 2) {
+				throw new Error('entropy unavailable');
+			}
+			(array as Uint8Array).fill(1);
+			return array;
+		});
+		try {
+			const result = await executeBatch(
+				{
+					commands: [
+						{ id: 'first', command: 'item-run', input: { n: 1 } },
+						{ id: 'second', command: 'item-run', input: { n: 2 } },
+					],
+				},
+				async (_name, input, ctx) => {
+					const n = (input as { n: number }).n;
+					ran.push(n);
+					return success({ n, traceId: ctx.traceId });
+				},
+				{ traceId: 'caller-batch' }
+			);
+			expect(ran).toEqual([1]);
+			expect(result.results).toHaveLength(2);
+			expect(result.results[0]?.result.success).toBe(true);
+			expect(result.results[1]?.result.success).toBe(false);
+			expect(result.results[1]?.result.error?.code).toBe('COMMAND_EXECUTION_ERROR');
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });
 

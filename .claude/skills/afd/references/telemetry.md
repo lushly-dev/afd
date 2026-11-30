@@ -27,7 +27,7 @@ Pass `false` to drop one, or its options to configure it:
 defaultMiddleware({
   logging: { log: myLogger.info, logInput: false },
   timing: { slowThreshold: 500, onSlow: (name, ms) => report(name, ms) },
-  traceId: { generate: () => `req-${Date.now()}` }, // default crypto.randomUUID(); kept if already set
+  traceId: { generate: () => myTracer.newTraceId() }, // default: an opaque 32-hex T1 id; kept if already set
 });
 defaultMiddleware({ logging: false, timing: false }); // trace IDs only
 ```

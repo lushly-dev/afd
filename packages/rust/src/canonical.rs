@@ -214,6 +214,57 @@ pub(crate) fn new_dispatch_id() -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// A fresh trace id (`spec/dispatch.md`, "Trace ids", T1): 128 bits from the platform's
+/// cryptographic random source (non-zero), encoded as 32 lowercase hex digits. Never drawn from
+/// `context.random`, so a journal's tape is unchanged. Never falls back to a predictable PRNG.
+#[cfg(any(
+    not(all(target_family = "wasm", target_os = "unknown")),
+    feature = "wasm"
+))]
+pub(crate) fn new_trace_id() -> Result<Option<String>, String> {
+    trace_id_from(getrandom::fill).map(Some)
+}
+
+/// [`new_trace_id`] with the random source `fill`: up to 64 draws until one is non-zero, and an
+/// error rather than a guessable id when the source fails or never yields a non-zero draw.
+#[cfg(any(
+    not(all(target_family = "wasm", target_os = "unknown")),
+    feature = "wasm"
+))]
+pub(crate) fn trace_id_from<E: std::fmt::Display>(
+    mut fill: impl FnMut(&mut [u8]) -> Result<(), E>,
+) -> Result<String, String> {
+    use std::fmt::Write as _;
+
+    let mut bytes = [0u8; 16];
+    let mut non_zero = false;
+    for _ in 0..64 {
+        fill(&mut bytes).map_err(|error| format!("Cannot draw a trace id: {error}"))?;
+        if bytes.iter().any(|&byte| byte != 0) {
+            non_zero = true;
+            break;
+        }
+    }
+    if !non_zero {
+        return Err("Cannot draw a trace id: random source returned all zeros".to_string());
+    }
+    let mut out = String::with_capacity(32);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+/// `wasm32-unknown-unknown` without the `wasm` feature has no cryptographic random source, so no
+/// trace id is generated rather than falling back to a predictable PRNG (`spec/dispatch.md`, T1).
+#[cfg(not(any(
+    not(all(target_family = "wasm", target_os = "unknown")),
+    feature = "wasm"
+)))]
+pub(crate) fn new_trace_id() -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Unpadded base64url, as Node's `toString('base64url')` writes it.

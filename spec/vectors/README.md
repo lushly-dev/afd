@@ -112,6 +112,12 @@ metadata fields (`executionTimeMs`, `commandVersion`, `traceId`, `actorKind`), a
 `onCommand` (with raw input) and `onError` fired. Documented per-language gaps are listed in
 top-level `gaps` (`rust.stamping` / `rust.hooks` [#546](https://github.com/lushly-dev/afd/issues/546)).
 
+The top-level `traceId` section pins [`spec/dispatch.md`](../dispatch.md#trace-ids) rules T1 to T3:
+generated trace ids match `format` (32 lowercase hex digits, non-zero), caller-supplied trace ids
+on single calls are preserved, batch items and pipeline steps each receive independent opaque trace
+ids with no parent prefix or positional suffix while `BatchResult.metadata.traceId` carries the
+batch's own trace id, and trace-id generation never draws from `context.random`.
+
 ### `pipeline-variables.json`
 
 - Build the pipeline context from `context`. `previous` is the index of the step that `$prev`

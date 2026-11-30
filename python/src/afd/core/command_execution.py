@@ -18,7 +18,6 @@ import inspect
 import logging
 import math
 import time
-import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -445,12 +444,25 @@ async def execute_batch(
             ),
         )
 
+    from afd.core.dispatch_id import trace_id_entropy_error, try_create_trace_id
+
     batch_opts = request.options or BatchOptions()
     commands = request.commands
     total = len(commands)
     parallelism = min(batch_opts.parallelism, total)
     deadline = None if batch_opts.timeout is None else start_time + batch_opts.timeout / 1000.0
-    batch_trace_id = getattr(base_context, "trace_id", None) or f"batch-{uuid.uuid4().hex[:12]}"
+    caller_trace = getattr(base_context, "trace_id", None)
+    if isinstance(caller_trace, str) and caller_trace:
+        batch_trace_id: str | None = caller_trace
+    else:
+        batch_trace_id = try_create_trace_id()
+        if batch_trace_id is None:
+            return create_failed_batch_result(
+                trace_id_entropy_error(),
+                total_ms=(time.perf_counter() - start_time) * 1000,
+                started_at=started_at,
+                completed_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            )
     results: list[BatchCommandResult[Any] | None] = [None] * total
     in_flight: dict[asyncio.Task[CommandResult[Any]], tuple[int, float]] = {}
     next_index = 0
@@ -501,10 +513,19 @@ async def execute_batch(
                     break
                 index = next_index
                 next_index += 1
+                item_trace = try_create_trace_id()
+                if item_trace is None:
+                    err_result: CommandResult[Any] = CommandResult(
+                        success=False, error=trace_id_entropy_error()
+                    )
+                    record(index, err_result, time.perf_counter())
+                    if batch_opts.stop_on_error:
+                        stopped = True
+                    continue
                 extra_src = getattr(base_context, "extra", None)
                 actor_src = getattr(base_context, "actor", None)
                 item_updates: dict[str, Any] = {
-                    "trace_id": f"{batch_trace_id}-{index}",
+                    "trace_id": item_trace,
                     "extra": copy_extra(extra_src) if isinstance(extra_src, Mapping) else {},
                     "actor": copy.copy(actor_src) if actor_src is not None else None,
                 }

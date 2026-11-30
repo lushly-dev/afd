@@ -99,19 +99,12 @@ struct VectorHandler {
 
 #[async_trait]
 impl CommandHandler for VectorHandler {
-    async fn execute(&self, input: Value, context: CommandContext) -> CommandResult<Value> {
-        // Each command's trace ID is batch-<index>; keep the index so a result
-        // can say whether its command ran.
-        let index = context
-            .trace_id
-            .as_deref()
-            .and_then(|trace_id| trace_id.strip_prefix("batch-"))
-            .and_then(|index| index.parse().ok());
+    async fn execute(&self, input: Value, _context: CommandContext) -> CommandResult<Value> {
         run_handler(
             self.spec.clone(),
             self.command.clone(),
             input,
-            index,
+            None,
             Arc::clone(&self.record),
         )
         .await
@@ -299,12 +292,10 @@ async fn run_batch_case(vector: &Value) -> Result<(), String> {
     let wire = serde_json::to_value(&result).expect("a batch result serializes");
 
     let calls = recorded_calls(&record);
+    // Batch dispatches items in ascending index order (0, 1, ...), so indexes < calls.len() ran.
     let (ran, peak): (Vec<usize>, usize) = {
         let state = lock(&record);
-        (
-            state.calls.iter().filter_map(|call| call.2).collect(),
-            state.peak,
-        )
+        ((0..state.calls.len()).collect(), state.peak)
     };
     let mut problems = Vec::new();
     if calls != expected["calls"] {

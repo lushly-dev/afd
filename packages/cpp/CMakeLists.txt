@@ -128,6 +128,10 @@ target_include_directories(
            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(afd PUBLIC nlohmann_json::nlohmann_json)
+if(WIN32)
+    # `BCryptGenRandom`, the entropy source of dispatch and trace ids on Windows (src/dispatch_id.cpp).
+    target_link_libraries(afd PRIVATE bcrypt)
+endif()
 if(AFD_ENABLE_EXCEPTIONS)
     target_compile_definitions(afd PUBLIC AFD_ENABLE_EXCEPTIONS=1)
 else()

@@ -1161,6 +1161,8 @@ D24 and D25 put the copilot runtime in-process on the hosted server, and phase 5
 | `desktop-move` (new, step 11e) | Loaded by `desktop-store` only when IndexedDB holds something to move or check (10.5) | 7,000 | The move's six steps, its digests and the verified drop; measured 6,614 |
 | The projection validator's chunk | Stage B | Measured first | Version 4's `host`; step 3 measures, then moves code or amends the row by its measurement, as phase 3's step 8 does for `apps` |
 
+**Raised after D115 (D161).** `inboundMinified` rises from 44,300 to **44,700** (measured 44,508 with `main` at `ebba98e8f`) for [#3430](https://github.com/lushly-dev/afd/pull/3430), part of [#3406](https://github.com/lushly-dev/afd/issues/3406): the `inbound` chunk carries afd-core's batch and pipeline executors and afd-server's tool router, which now draw an independent opaque 128-bit trace id for each call, batch item and pipeline step from Web Crypto and fail closed with `COMMAND_EXECUTION_ERROR` without entropy (`spec/dispatch.md` T1–T4). Approved by the owner on 2026-11-30 ([the record](https://github.com/lushly-dev/afd/pull/3430#issuecomment-7283919282)); `ceiling-amendments.mjs` holds the entry.
+
 The `budget` script's closures gain `late-hosted` after `late-identity`. P6-E9 holds that a `local` shell and a static `provider` shell never request `late-hosted`.
 
 **Server and desktop budgets**, measured on `ubuntu-latest` in the job that runs them. Each ceiling is the step's measurement plus 25%, recorded in this section by that step with the coordinator's approval, as phase 0's budgets were:

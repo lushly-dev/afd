@@ -741,7 +741,7 @@ class TestServerMetadata:
         assert shared.metadata is None
 
     @pytest.mark.asyncio
-    async def test_batch_items_carry_the_batch_trace_id(self):
+    async def test_batch_items_receive_independent_opaque_trace_ids(self):
         server = _server([])
 
         result = await server.call_tool(
@@ -749,11 +749,14 @@ class TestServerMetadata:
         )
 
         batch_trace = result.metadata.trace_id
-        assert batch_trace.startswith("batch-")
-        assert [item.result.metadata.trace_id for item in result.results] == [
-            f"{batch_trace}-0",
-            f"{batch_trace}-1",
-        ]
+        assert batch_trace is not None and len(batch_trace) == 32
+        assert all(c in "0123456789abcdef" for c in batch_trace)
+        item_traces = [item.result.metadata.trace_id for item in result.results]
+        assert len(set(item_traces)) == 2
+        for trace in item_traces:
+            assert trace is not None and len(trace) == 32
+            assert all(c in "0123456789abcdef" for c in trace)
+            assert trace != batch_trace
 
     @pytest.mark.asyncio
     async def test_failures_from_the_handler_get_metadata_too(self):

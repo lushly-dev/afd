@@ -231,8 +231,7 @@ bool evaluate_condition(const Json& condition, const PipelineContext& context);
 /// - A failure stops the pipeline unless `continueOnFailure`; a timeout always stops it.
 /// - `timeoutMs` is one deadline for the pipeline. A step not started by then, or finishing
 ///   after it, gets PIPELINE_TIMEOUT. Steps see the deadline on `context.cancellation`.
-/// - Each step gets the trace ID `context.trace_id`, or `<request id or
-/// pipeline-<ms>-<random>>-step-<i>`.
+/// - Each step gets its own freshly generated opaque 32-hex trace ID (`spec/dispatch.md`, T2).
 /// - `data` is the last successful step's data; metadata aggregates every successful step.
 PipelineResult execute_pipeline(const PipelineRequest& request, const CommandExecutor& execute,
                                 const CommandContext& context = {},

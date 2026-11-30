@@ -322,8 +322,11 @@ describe('@lushly-dev/afd-client/direct', () => {
 		// 37,490 bytes on 2026-11-17 (esbuild 0.28.2); grew to 41,899 bytes without result-state
 		// on main at bc316e8e4, and 43,462 bytes with result-state.ts (+1,563 bytes, #2274).
 		// Raised 42_000 → 45_000 to cover the new browser-safe normaliser with ~3.5% headroom.
+		// Opaque 128-bit cryptographic trace IDs and fail-closed entropy handling (#3297, under
+		// D115): against base main at fd26a61c8 (esbuild 0.28.2), post-change size is 45,214 bytes;
+		// raised to 45_600.
 		expect(
 			result.outputFiles?.[0]?.contents.length ?? Number.POSITIVE_INFINITY
-		).toBeLessThanOrEqual(45_000);
+		).toBeLessThanOrEqual(45_600);
 	});
 });

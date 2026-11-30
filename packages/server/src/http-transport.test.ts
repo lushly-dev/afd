@@ -509,22 +509,22 @@ describe('/sse connections', () => {
 });
 
 describe('createContext', () => {
-	it('reaches every remote execution path without overriding reserved keys', async () => {
+	it('reaches every remote execution path, keeps signal/interface reserved, and honors T2/T3 traceId', async () => {
 		const { url } = await host({
 			createContext: async (req) => ({
 				user: req.headers['x-user'],
-				traceId: 'forged',
+				traceId: req.headers['x-trace'] ?? 'hook-trace-1',
 				interface: 'cli',
 				signal: 'forged',
 			}),
 		});
 		const headers = { 'x-user': 'ada' };
-		const tool = (name: string, args: unknown) =>
+		const tool = (name: string, args: unknown, extraHeaders: Record<string, string> = {}) =>
 			post(
 				url,
 				'/message',
 				{ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
-				headers
+				{ ...headers, ...extraHeaders }
 			);
 		await tool('item-get', {});
 		await tool('afd-call', { command: 'item-get', input: {} });
@@ -534,15 +534,26 @@ describe('createContext', () => {
 		await post(url, '/batch', { commands: [{ command: 'item-get', input: {} }] }, headers);
 		await (await post(url, '/stream/item-get', {}, headers)).text();
 		await (await fetch(`${url}/stream/item-get`, { headers })).text();
+		await tool('item-get', {}, { 'x-trace': '' });
 
-		expect(seen).toHaveLength(8);
+		expect(seen).toHaveLength(9);
 		for (const context of seen) {
 			expect(context.user).toBe('ada');
 			expect(context.interface).toBe('mcp');
 			expect(context.signal).toBeInstanceOf(AbortSignal);
 			expect(context.traceId).toEqual(expect.any(String));
-			expect(context.traceId).not.toBe('forged');
 		}
+		// Single-command routes preserve a non-empty hook traceId (T3).
+		for (const idx of [0, 1, 4, 6, 7]) {
+			expect(seen[idx]?.traceId).toBe('hook-trace-1');
+		}
+		// Batch and pipeline items generate independent opaque 32-hex traceIds (T2).
+		for (const idx of [2, 3, 5]) {
+			expect(seen[idx]?.traceId).toMatch(/^[0-9a-f]{32}$/);
+			expect(seen[idx]?.traceId).not.toBe('hook-trace-1');
+		}
+		// An empty string traceId from createContext is treated as unset and generates an opaque T1 id.
+		expect(seen[8]?.traceId).toMatch(/^[0-9a-f]{32}$/);
 	});
 
 	it('keeps request values out of pipeline $input', async () => {

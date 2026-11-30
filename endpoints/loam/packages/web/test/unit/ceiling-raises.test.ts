@@ -419,6 +419,9 @@ describe('ceiling-raises: against git', { timeout: 30_000 }, () => {
 			env: {},
 			endsOn: '2026-11-30',
 			today: '2026-12-02',
+			// The scratch repository holds no Loam specification, so the real ledger's entries cannot
+			// resolve their amendments in it; "holds for this repository's own date and ledger" checks those.
+			amendments: [],
 			log: (line) => lines.push(line),
 			error: (line) => lines.push(`ERROR ${line}`),
 			...options,

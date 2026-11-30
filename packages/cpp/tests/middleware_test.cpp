@@ -1,5 +1,6 @@
 #include "afd/afd.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <limits>
@@ -88,7 +89,10 @@ TEST_CASE("the trace ID middleware keeps an existing ID, and options can disable
           "caller-trace");
     const auto generated = registry->execute("todo-list").metadata->trace_id;
     REQUIRE(generated.has_value());
-    CHECK(generated->size() == 36);
+    CHECK(generated->size() == 32);
+    CHECK(std::all_of(generated->begin(), generated->end(), [](unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    }));
 }
 
 TEST_CASE("compose_middleware runs outer-to-inner, stops at empty entry, and supports retries") {

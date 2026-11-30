@@ -49,9 +49,12 @@ pub type TraceIdGenerator = Arc<dyn Fn() -> String + Send + Sync>;
 /// Options for [`create_auto_trace_id_middleware`].
 #[derive(Clone, Default)]
 pub struct TraceIdOptions {
-    /// Makes an ID. Defaults to a random UUID v4 drawn from `random`.
+    /// Makes an ID. Defaults to an opaque 128-bit cryptographic random trace ID (32 lowercase hex
+    /// digits, `spec/dispatch.md`, T1).
     pub generate: Option<TraceIdGenerator>,
-    /// Randomness for the default generator. Defaults to [`SystemRandom`].
+    /// Deprecated: ignored by the default trace-id generator, which draws directly from the
+    /// platform cryptographic random source (`spec/dispatch.md`, T1). Supply `generate` to
+    /// override ID generation in tests.
     pub random: Option<Arc<dyn RandomSource>>,
 }
 
@@ -63,16 +66,29 @@ pub struct TraceIdOptions {
 /// registry's journal records the context as it was before the middleware chain, so a journaled
 /// call's `traceId` is the caller's, not one this middleware made.
 pub fn create_auto_trace_id_middleware(options: TraceIdOptions) -> CommandMiddleware {
-    let generate: TraceIdGenerator = match options.generate {
-        Some(generate) => generate,
-        None => {
-            let random = options.random.unwrap_or_else(|| Arc::new(SystemRandom));
-            Arc::new(move || random_uuid(random.as_ref()))
-        }
-    };
+    let custom = options.generate;
     Arc::new(move |_name, _input, mut context, next| {
         if context.trace_id.as_deref().is_none_or(str::is_empty) {
-            context.trace_id = Some(generate());
+            if let Some(generate) = &custom {
+                context.trace_id = Some(generate());
+            } else {
+                match crate::canonical::new_trace_id() {
+                    Ok(id) => context.trace_id = id,
+                    Err(message) => {
+                        return Box::pin(async move {
+                            crate::failure(
+                                crate::CommandError::new(
+                                    crate::error_codes::COMMAND_EXECUTION_ERROR,
+                                    message,
+                                )
+                                .with_suggestion(
+                                    "The system random source failed; try again later",
+                                ),
+                            )
+                        });
+                    }
+                }
+            }
         }
         next(context)
     })

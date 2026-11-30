@@ -760,6 +760,7 @@ def _normalize_response(res: httpx.Response) -> dict[str, Any]:
     )
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+(?:Z|\+00:00)", "T", text)
     text = re.sub(r"(batch|pipeline|afd-call|trace)-\d+-[a-z0-9]+", r"\1-id", text)
+    text = re.sub(r'(traceId\\?"\s*:\s*\\?")[0-9a-f]{32}', r"\1trace-id", text)
     return {
         "status": res.status_code,
         "content_type": res.headers.get("content-type"),

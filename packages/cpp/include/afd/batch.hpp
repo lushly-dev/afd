@@ -134,7 +134,9 @@ BatchResult create_failed_batch_result(CommandError error, BatchTiming timing);
 /// - `timeout` is one deadline for the batch. A command not started by then, or finishing after
 ///   it, gets BATCH_TIMEOUT, and so do the unstarted ones. Running commands see the deadline on
 ///   `context.cancellation`; they are never interrupted, so the batch returns when they do.
-/// - Each command gets the trace ID `<context.trace_id or batch-<ms>>-<index>`.
+/// - Each command gets its own freshly generated opaque 32-hex trace ID (`spec/dispatch.md`, T2);
+///   `BatchResult.metadata.trace_id` carries `context.trace_id` when non-empty or a fresh opaque
+///   ID.
 /// - Results keep request order and IDs.
 BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& execute,
                           const CommandContext& context = {}, const ExecutorOptions& options = {});

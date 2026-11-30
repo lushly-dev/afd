@@ -38,24 +38,6 @@ struct Recorder {
     int peak = 0;
 };
 
-// The index in a batch trace ID, `batch-<index>`; -1 for any other trace ID.
-std::int64_t index_from_trace(const std::optional<std::string>& trace_id) {
-    constexpr std::string_view prefix = "batch-";
-    if (!trace_id || trace_id->size() <= prefix.size() ||
-        std::string_view(*trace_id).substr(0, prefix.size()) != prefix) {
-        return -1;
-    }
-    std::int64_t index = 0;
-    for (std::size_t i = prefix.size(); i < trace_id->size(); ++i) {
-        const char c = (*trace_id)[i];
-        if (c < '0' || c > '9') {
-            return -1;
-        }
-        index = index * 10 + (c - '0');
-    }
-    return index;
-}
-
 // An executor that runs the case's declarative handlers (spec/vectors/README.md) on `clock`.
 afd::CommandExecutor executor_for(const afd::Json& handlers, afd::ManualClock& clock,
                                   Recorder& record) {
@@ -66,8 +48,8 @@ afd::CommandExecutor executor_for(const afd::Json& handlers, afd::ManualClock& c
             return afd::failure(
                 afd::create_error("NO_HANDLER", "No handler for " + std::string(name)));
         }
+        record.ran.push_back(static_cast<std::int64_t>(record.calls.size()));
         record.calls.push_back({{"command", std::string(name)}, {"input", input}});
-        record.ran.push_back(index_from_trace(context.trace_id));
         ++record.active;
         record.peak = (std::max)(record.peak, record.active);
         bool cancelled = true;

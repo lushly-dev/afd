@@ -6,6 +6,7 @@
 #include <cmath>
 #include <mutex>
 
+#include "detail/dispatch_id.hpp"
 #include "detail/exceptions.hpp"
 #include "detail/idempotency.hpp"
 #include "detail/json_io.hpp"
@@ -324,9 +325,22 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
     const std::optional<double> deadline =
         batch_options.timeout ? std::optional<double>(start + *batch_options.timeout)
                               : std::nullopt;
-    const std::string batch_trace = context.trace_id && !context.trace_id->empty()
-                                        ? *context.trace_id
-                                        : "batch-" + std::to_string(clock->wall_ms());
+    std::string batch_trace;
+    if (context.trace_id && !context.trace_id->empty()) {
+        batch_trace = *context.trace_id;
+    } else {
+        auto generated = detail::new_trace_id();
+        if (!generated) {
+            const std::string now = wire::iso8601_utc(clock->wall_ms());
+            return create_failed_batch_result(
+                create_error(error_codes::COMMAND_EXECUTION_ERROR,
+                             "Cannot draw a trace id: the secure random source failed",
+                             {.suggestion = "The system random source failed; try again later",
+                              .retryable = true}),
+                {.total_ms = 0, .average_ms = 0, .started_at = now, .completed_at = now});
+        }
+        batch_trace = std::move(*generated);
+    }
     const CommandError timeout_error = create_error(
         error_codes::BATCH_TIMEOUT,
         "Batch timeout exceeded (" +
@@ -365,7 +379,15 @@ BatchResult execute_batch(const BatchRequest& request, const CommandExecutor& ex
         CancellationSource cancellation(context.cancellation, deadline, clock);
         CommandContext command_context = context;
         command_context.cancellation = cancellation.token();
-        command_context.trace_id = batch_trace + "-" + std::to_string(index);
+        auto item_trace = detail::new_trace_id();
+        if (!item_trace) {
+            return failure(
+                create_error(error_codes::COMMAND_EXECUTION_ERROR,
+                             "Cannot draw a trace id: the secure random source failed",
+                             {.suggestion = "The system random source failed; try again later",
+                              .retryable = true}));
+        }
+        command_context.trace_id = std::move(*item_trace);
         // Each item runs under the key derived from the request's (spec/idempotency.md, K4).
         detail::derive_item_idempotency_key(context, command_context, IdempotencyRequestKind::batch,
                                             index);

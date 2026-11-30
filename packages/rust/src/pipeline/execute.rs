@@ -154,10 +154,6 @@ pub async fn execute_pipeline_with_cancellation(
         }
     };
     let start_time = Instant::now();
-    let pipeline_id = request
-        .id
-        .clone()
-        .unwrap_or_else(|| format!("pipeline-{}", chrono::Utc::now().timestamp_millis()));
 
     if request.steps.is_empty() {
         return PipelineResult {
@@ -266,10 +262,27 @@ pub async fn execute_pipeline_with_cancellation(
                 .unwrap_or_else(|| serde_json::json!({}));
 
             let mut step_context = base_context.clone();
-            step_context.insert(
-                "traceId".to_string(),
-                serde_json::json!(format!("{pipeline_id}-step-{i}")),
-            );
+            match crate::canonical::new_trace_id() {
+                Ok(Some(trace_id)) => {
+                    step_context.insert("traceId".to_string(), serde_json::json!(trace_id));
+                }
+                Ok(None) => {
+                    step_context.remove("traceId");
+                }
+                Err(message) => {
+                    let error = CommandError::new(error_codes::COMMAND_EXECUTION_ERROR, message)
+                        .with_suggestion("The system random source failed; try again later");
+                    step_result.execution_time_ms = elapsed_ms(step_start);
+                    step_result.status = StepStatus::Failure;
+                    step_result.error = Some(error);
+                    pipeline_context.push_step(step_result);
+                    if options.continue_on_failure != Some(true) {
+                        skip_from(&mut pipeline_context, i + 1, None);
+                        break;
+                    }
+                    continue;
+                }
+            }
             // The step's 0-based index, which an executor that runs it through the registry needs
             // for the step's derived idempotency key (`spec/idempotency.md`, K4).
             step_context.insert("stepIndex".to_string(), serde_json::json!(i));

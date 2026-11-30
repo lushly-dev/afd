@@ -99,7 +99,7 @@ async def run_direct_pipeline(
     steps: list[DirectPipelineStep | dict[str, Any]],
     input: dict[str, Any] | None,
     *,
-    call: Callable[[str, dict[str, Any] | None, str | None], Awaitable[Any]],
+    call: Callable[[str, dict[str, Any] | None, str | None, str | None], Awaitable[Any]],
     debug: Callable[[str], None],
     trace_id: str,
     start_time: float,
@@ -107,8 +107,8 @@ async def run_direct_pipeline(
 ) -> DirectPipelineResult:
     """Run ``steps`` through :func:`afd.core.pipeline.execute_pipeline` and adapt the result.
 
-    ``call`` gets each step's command, input and the idempotency key the step runs under, derived
-    from ``idempotency_key`` (``spec/idempotency.md``, K4), or ``None`` for the call's own."""
+    ``call`` gets each step's command, input, derived idempotency key (``spec/idempotency.md``, K4)
+    or ``None``, and freshly generated opaque step trace id (``spec/dispatch.md``, T2)."""
     debug(f"[{trace_id}] Starting pipeline with {len(steps)} steps")
 
     normalized_steps: list[DirectPipelineStep] = []
@@ -184,10 +184,12 @@ async def run_direct_pipeline(
 
     async def step_executor(command: str, payload: dict[str, Any] | None, step: Any) -> Any:
         derived = resolve_idempotency_key(step)
+        step_trace_id = getattr(step, "trace_id", None)
         return await call(
             command,
             payload,
             derived.key if derived.kind == "key" and derived.set_by_engine else None,
+            step_trace_id if isinstance(step_trace_id, str) and step_trace_id else None,
         )
 
     pipeline_result = await execute_pipeline(

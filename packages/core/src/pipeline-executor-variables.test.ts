@@ -58,7 +58,9 @@ describe('executePipeline $input', () => {
 			{ traceId: 'trace-secret', auth: { token: 'secret' } }
 		);
 		expect(inputs[0]).toEqual({});
-		expect(execute.mock.calls[0]?.[2]).toMatchObject({ traceId: 'trace-secret' });
+		expect(execute.mock.calls[0]?.[2]).toMatchObject({ auth: { token: 'secret' } });
+		expect(execute.mock.calls[0]?.[2]?.traceId).toMatch(/^[0-9a-f]{32}$/);
+		expect(execute.mock.calls[0]?.[2]?.traceId).not.toBe('trace-secret');
 	});
 
 	it('accepts any JSON value as input', async () => {

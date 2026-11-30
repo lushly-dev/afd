@@ -161,7 +161,6 @@ from afd.server.context_hook import (
     HookOutcome,
     current_hook_outcome,
     run_context_hook,
-    trace_prefix_for_tool,
 )
 from afd.server.decorators import (
     CommandMetadata,
@@ -254,7 +253,6 @@ from afd.server.tool_results import (
 from afd.server.tool_router import (
     ToolRouterDeps,
     create_tool_router,
-    new_trace_id,
     not_in_context_error,
 )
 from afd.server.tools import get_tools_list
@@ -1870,7 +1868,6 @@ class MCPServer:
                 random=self.config.random,
                 actor=self.config.actor,
             ),
-            new_trace_id(trace_prefix_for_tool(tool_name)),
             credentials=self._current_admitted_credentials(),
         )
 
