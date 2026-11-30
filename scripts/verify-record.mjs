@@ -11,6 +11,10 @@
  *
  * `pnpm branch:squash` folds a branch into one commit with the same tree on the same base, and
  * carries the record to that commit (`carryRecord`), since what verify ran on is unchanged.
+ *
+ * A step that passed only on the one retry `--retry-failed` gives it keeps `retried: 'passed'` on
+ * its result, so a flaky pass is never recorded as a plain one (lushly-dev/afd#3313); pre-push
+ * still accepts it, since verify passed, and names the step in its reason.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -68,7 +72,11 @@ export function buildRecord({ before, after, results, scope, defaultBase, now = 
 			tree: before.tree,
 			base: before.base,
 			scope,
-			results: results.map(({ name, ok }) => ({ name, ok })),
+			results: results.map(({ name, ok, retried }) => ({
+				name,
+				ok,
+				...(retried === 'passed' ? { retried } : {}),
+			})),
 			finishedAt: new Date(now).toISOString(),
 		},
 	};
@@ -133,5 +141,12 @@ export function acceptRecord({
 	if (!record.results?.some((result) => result.name === CHECK && result.ok))
 		return reject('the verify record does not cover pnpm check');
 	if (record.results.some((result) => !result.ok)) return reject('the verify record has a failure');
-	return { accepted: true, reason: `pnpm verify passed on ${record.head} at ${record.finishedAt}` };
+	const retried = record.results.filter((result) => result.retried === 'passed');
+	const flaky = retried.length
+		? `; ${retried.map((result) => result.name).join(', ')} passed only on ${retried.length > 1 ? 'their retries' : 'its retry'}`
+		: '';
+	return {
+		accepted: true,
+		reason: `pnpm verify passed on ${record.head} at ${record.finishedAt}${flaky}`,
+	};
 }

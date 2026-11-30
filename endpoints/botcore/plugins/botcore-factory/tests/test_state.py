@@ -456,6 +456,8 @@ def test_incremental_record_summary_matches_full_scan_preserves_order_and_handle
             tree="t1",
             command=["pnpm", "verify"],
             minutes=4.0,
+            # Suites that passed only on their retry, in a validation that still failed (#3313).
+            flaky=["loam.yml: pnpm test", "violet.yml: pnpm test"],
         ),
         records.make(
             "ejected",
@@ -533,6 +535,7 @@ def test_incremental_record_summary_matches_full_scan_preserves_order_and_handle
     actual_summary = lane.summarize_run("run-1", "2030-01-03T00:00:00Z", "2030-01-03T01:00:00Z")
     assert actual_summary == expected_summary
     assert [pr["number"] for pr in actual_summary["prs"]] == [1, 2]
+    assert (actual_summary["flakyValidations"], actual_summary["flakyReruns"]) == (1, 2)
 
     # Appending one more record reads only the newly appended tail bytes, not the prefix.
     before_offset = json.loads(lane.records_summary_path.read_text())["offset"]

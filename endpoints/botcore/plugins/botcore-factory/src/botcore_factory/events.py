@@ -30,12 +30,14 @@ EVENT_FIELDS = (
     "lines",
     "logPath",
     "suspects",
+    "steps",
     "excused",
     "needsOwner",
     "at",
     "open",
 )
-#: Which action answers which event type (event-resolve answers any of them).
+#: Which action answers which event type (event-resolve answers any of them; it alone answers a
+#: ``flaky``, since only the foreman's look at the flake, not a merge or a re-enqueue, does).
 ANSWERED_BY = {
     "ejected": ("lane-enqueue", "lane-handoff", "lane-drop", "cell-park"),
     "ejection-limit": ("lane-enqueue", "lane-handoff", "lane-drop", "cell-park", "ejection-excuse"),

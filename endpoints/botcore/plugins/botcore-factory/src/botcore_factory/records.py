@@ -214,6 +214,12 @@ def last_ejection(records: list[dict[str, Any]], branch: str) -> dict[str, Any] 
     return ejections[-1] if ejections else None
 
 
+def flaky_reruns(record: dict[str, Any]) -> int:
+    """The suites a ``validated`` record names as passing only on their single retry."""
+    flaky = record.get("flaky")
+    return len(flaky) if isinstance(flaky, list) else 0
+
+
 def attempts(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One row per attempt: its times, outcome and cause, plan, route, profile and checks.
 

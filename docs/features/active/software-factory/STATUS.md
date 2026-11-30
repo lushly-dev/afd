@@ -105,6 +105,30 @@ Pull request [#3505](https://github.com/lushly-dev/afd/pull/3505), for
   a surviving `ci-ok` fail. Covered by fixture tests in `test_body_check.py` and `GhGitHub` tests
   in `test_real_world.py`.
 
+#### A flake wakes the foreman, is counted per merge and stays in the pass record, 2026-11-29
+
+Pull request [#3427](https://github.com/lushly-dev/afd/pull/3427), for
+[#3313](https://github.com/lushly-dev/afd/issues/3313),
+which follows #2997 (the section below).
+
+- A `validated` record with `flaky` opens a `flaky` lane event, passed or failed: `steps` names
+  the suites, `detail` the head, with `logPath`. `lane-wait` and the webhook wake reach the
+  foreman, which finds or files the flake's issue and resolves the event: only `event-resolve`
+  answers it (`run-fleet`'s runbook).
+- `lane-report`'s `flakyRerunsPerMerge` is the measurement plan's: the suites that passed only
+  on their retry, one per suite per validation, over merges; null with none merged, and for a
+  run that stopped before this, whose stored summary has no `flakyReruns`. The records
+  summary's fold is version 3. It is a measure change (the proposal's `measure_paths`); the
+  measure-change hold is not built, so it was asked for by hand, and the owner approved it on
+  2026-11-30.
+- verify's pass record (`scripts/verify-record.mjs`) keeps `retried: 'passed'` on a step that
+  passed only on its retry; pre-push still accepts the record and names the step in its reason.
+  The schema is unchanged: the field is additive and the check ignores it.
+- `scripts/verify-steps.test.mjs` runs `affected.mjs verify --retry-failed` end to end in a
+  fixture repository (this checkout's scripts, one fixture workflow, a stand-in `npx` for
+  `pnpm check`): a step that fails once passes, is named in the summary and both records, and a
+  step that fails its retry fails verify and writes no pass record.
+
 #### Experience review, before-and-after screens, run digest and `pr-preview`, 2026-11-29
 
 Pull request [#3287](https://github.com/lushly-dev/afd/pull/3287), for
@@ -162,10 +186,11 @@ fail: tests past wall-clock deadlines, and worker start crashes (Windows 0xC0000
   time. Per-runner worker caps would have to be set suite by suite and slow every run.
 - violet-cli's `vitest.config.ts` sets `hookTimeout: 60_000` for every hook in `cli.test.ts`,
   including the nested ones #2976 left at 10 s.
-- Not done ([#3313](https://github.com/lushly-dev/afd/issues/3313)): a lane event for a flake (the
-  foreman sees it in the record, the PR and the report, but is not woken), `flakyRerunsPerMerge`
-  in the measurement plan is not computed yet, verify's pre-push record does not keep which
-  steps were retried, and `affected.mjs verify --retry-failed` has no end-to-end test.
+- Left for [#3313](https://github.com/lushly-dev/afd/issues/3313), and since done there (the
+  2026-11-29 section above): a lane event for a flake (the foreman saw it in the record, the PR
+  and the report, but was not woken), `flakyRerunsPerMerge` from the measurement plan, the
+  steps retried in verify's pre-push record, and an end-to-end test of
+  `affected.mjs verify --retry-failed`.
 
 #### Configured in-slot build directories cleaned on recycle and sweep, 2026-11-23
 

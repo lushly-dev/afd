@@ -106,13 +106,16 @@ and counts no ejection, once per attempt, and coverage stays owed; it paused and
 `merged-without-check`, `main-broken` (coverage on main failed, `suspects` the PRs
 since the last green run; or, with `reason` `unchecked-merge`, a check on main's merge commit
 failed after a merge that advanced past a moved base without a new validation, `suspects` the
-PRs merged so; the lane paused), `queue-empty` (a drained move happens here) and
+PRs merged so; the lane paused), `queue-empty` (a drained move happens here),
 `lane-stopped` (the lane process is gone; `logPath` is the log the lane recorded, none when
-its launcher named none; `lane_start`) and `gate-change-held` (an
+its launcher named none; `lane_start`), `gate-change-held` (an
 `area:factory` or improvement branch stopped checking something, or a repair after a failing
 check edits `gate_paths` by the lane's own check, held for the owner with `holdReason`
 `gate-change`; answered by `measure_approve`, `lane_enqueue` once clean,
-`lane_drop`, or `event_resolve`). Any open event can be answered with `event_resolve(id, note)`.
+`lane_drop`, or `event_resolve`) and `flaky` (a validation's `validate` named suites that passed
+only on their single retry, passed or not: `steps` names them, `detail` the head, with
+`logPath`; answered only by `event_resolve`, once the flake is tracked). Any open event can be
+answered with `event_resolve(id, note)`.
 `openEvents` in `lane_status` lists what is open.
 
 ## The lane
@@ -142,7 +145,8 @@ adapter's `install`, bounded by a timeout, and `validate` in the background (a `
 retries a failed suite once prints `botcore-factory-retries: ...` before its retries, after which
 alone failing tests and a full disk are read, and `botcore-factory-flaky: {"step": ...}` for each
 suite that passed only on its retry; the `validated` record's `flaky`, the pull request's
-Verification section and a comment on it name them, so a retry is never a silent pass), with
+Verification section and a comment on it name them, and a `flaky` event wakes the foreman, so a
+retry is never a silent pass), with
 `CARGO_TARGET_DIR` at the slot's own build directory,
 `<host.buildDir>/<slots directory's name>-build/<slot>` or `.build/<slot>` in the slots'
 directory, over any `CARGO_TARGET_DIR` the lane host sets, removed along with any configured
@@ -383,7 +387,10 @@ The lane never edits code, and nothing is killed unless its pid and start time b
   `productiveShare`, `staleRuns`, `reruns`, `baseAdvances`, `rerunLimitAdvances` (those whose
   required check stood in), `provenanceRerecorded` (generated-file merges resolved by
   `regenerate`), `flakyValidations` (validations whose `flaky` names a suite that passed
-  only on its single retry), `ejections`, `excusedEjections` (by cause or `ejection_excuse`),
+  only on its single retry), `flakyRerunsPerMerge` (the suites those retries saved, one per
+  suite per validation, over merges; null with none merged or for a run summarized before it was
+  counted), `ejections`, `excusedEjections`
+  (by cause or `ejection_excuse`),
   `foreman {wakes, wakesPerMerge}`, `byPlan[]`,
   `byRoute[]`, `prs[]`, `experiences[]`, `digest`; with `compare`, `delta`. Refuses `NOT_FOUND`.
 - `lane_revert(prs, reason, session?)` -> `revertPrs[]`, `reverts[] {pr, revertPr}`, `reason`:
