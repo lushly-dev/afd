@@ -2,6 +2,11 @@ version: 2
 updates:
   - package-ecosystem: npm
     directory: /
+    # check-pr-title.mjs allows the scope `deps`, not the `deps-dev` Dependabot gives
+    # development dependencies by default (and with `include: scope`). Dependabot adds the colon.
+    commit-message:
+      prefix: chore(deps)
+      prefix-development: chore(deps)
     schedule:
       interval: weekly
       day: monday
@@ -59,6 +64,9 @@ updates:
 
   - package-ecosystem: uv
     directory: /python
+    commit-message:
+      prefix: chore(deps)
+      prefix-development: chore(deps)
     schedule:
       interval: weekly
     labels:
@@ -88,6 +96,9 @@ updates:
 
   - package-ecosystem: uv
     directory: /alfred
+    commit-message:
+      prefix: chore(deps)
+      prefix-development: chore(deps)
     schedule:
       interval: weekly
     labels:
@@ -191,6 +202,9 @@ updates:
 
   - package-ecosystem: uv
     directory: /packages/examples/todo/backends/python
+    commit-message:
+      prefix: chore(deps)
+      prefix-development: chore(deps)
     schedule:
       interval: weekly
     labels:
