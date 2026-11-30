@@ -12,8 +12,11 @@ from datetime import datetime
 from botcore.commands.gate_outcome import record
 from botcore.commands.gate_outcome.collect import Collection
 from botcore.commands.gate_outcome.record import parse_time, stamp
+from botcore.commands.gate_outcome.report_checks import observed_jobs
 from botcore.commands.gate_outcome.reviews import read_reviews
 from botcore.commands.gate_outcome.runs import read_runs
+
+CONTINUATION_KEY = "reviews_continuation"
 
 
 def _iso(moment: datetime) -> str:
@@ -48,18 +51,31 @@ def spans_of(entry: object) -> list[tuple[datetime, datetime]]:
     return found
 
 
-def collect_reviews(collection: Collection, repo: str, extra_issues: list[int]) -> dict:
+def collect_reviews(
+    collection: Collection, repo: str, extra_issues: list[int], *, rebuild: bool = False
+) -> dict:
     """The `reviews` source: its entry in the result."""
     at = stamp(record.now())
-    read = read_reviews(collection.gh, repo, collection.record, collection.start,
-                        collection.now, at, extra_issues)  # fmt: skip
+    if rebuild:
+        collection.state.pop(CONTINUATION_KEY, None)
+    continuation = collection.state.get(CONTINUATION_KEY)
+    seen = observed_jobs(collection.record)
+    read = read_reviews(
+        collection.gh, repo, collection.record, collection.start,
+        collection.now, at, extra_issues,
+        known=collection.known, seen=seen, continuation=continuation,
+    )  # fmt: skip
     collection._write(read.lines)  # noqa: SLF001 - the collection's own writer
     held = collection.state.get("reviews")
     entry: dict = {"status": read.status, "at": at}
     if read.why:
         entry["why"] = read.why
+    if read.continuation is not None:
+        collection.state[CONTINUATION_KEY] = read.continuation
+    elif read.listed:
+        collection.state.pop(CONTINUATION_KEY, None)
     if read.listed:
-        add_span(entry, held, collection.start, collection.now)
+        add_span(entry, held, read.span_start or collection.start, read.span_end or collection.now)
     elif isinstance(held, dict) and held.get("spans"):
         entry["spans"] = held["spans"]
     collection.state["reviews"] = entry
@@ -81,7 +97,9 @@ def collect_reviews(collection: Collection, repo: str, extra_issues: list[int]) 
 def collect_runs(collection: Collection, repo: str) -> dict:
     """The `runs` source: its entry in the result."""
     at = stamp(record.now())
-    read = read_runs(repo, collection.record, collection.start, collection.now, at)
+    read = read_runs(
+        repo, collection.record, collection.start, collection.now, at, known=collection.known
+    )
     collection._write(read.lines)  # noqa: SLF001 - the collection's own writer
     held = collection.state.get("runs")
     entry: dict = {"status": read.status, "at": at}

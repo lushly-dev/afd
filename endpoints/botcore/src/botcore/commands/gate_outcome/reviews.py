@@ -22,8 +22,9 @@ import json
 import os
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from botcore.commands.disk.steps import doing
 from botcore.commands.gate_outcome import github
@@ -34,16 +35,24 @@ from botcore.commands.gate_outcome.evidence import (
     PROOF_RULES,
     REVIEW_RULES,
     checked_evidence,
+    resolve_command,
+    resolve_covered_by,
+    resolve_proof_check,
+    resolve_proof_step,
     safe_name,
 )
 from botcore.commands.gate_outcome.github import GitHub, Stop
-from botcore.commands.gate_outcome.record import Record, parse_time, repo_folder
+from botcore.commands.gate_outcome.record import Record, parse_time, repo_folder, stamp
+
+if TYPE_CHECKING:
+    from botcore.commands.gate_outcome.checks import Known
 
 PROOF_ENV = "BOTCORE_PROOF_STATE"
 PROOF_FILE = "proofs.jsonl"
 PROOF_VERSION = 1  # the proof record's version this botcore reads
 PAGE = 100
 BATCH = 40  # issues asked for in one GraphQL request
+HEAD_OVERLAP = timedelta(minutes=1)  # buffer against clock skew in a resumed head sweep
 
 
 def proof_dir() -> Path:
@@ -71,9 +80,35 @@ class ReviewsRead:
     edited: list[int] = field(default_factory=list)
     listed: bool = False  # every pull request merged in the window was read
     reached: dict | None = None  # how far a listing a limit stopped got
+    continuation: dict | None = None  # local cursor to resume a stopped listing
+    span_start: datetime | None = None
+    span_end: datetime | None = None
 
 
-def review_line(pull: dict, at: str, held: dict | None) -> dict | None:
+def _harden_findings(
+    findings: list[dict], known: Known | None, seen: dict[str, set[str]] | None
+) -> list[dict]:
+    """Resolve free-text finding fields (`added.command`, `covered_by`) against `known`,
+    keeping a deterministic digest for anything unresolved."""
+    hardened: list[dict] = []
+    for finding in findings:
+        one = dict(finding)
+        added = one.get("added")
+        if isinstance(added, dict) and isinstance(added.get("command"), str):
+            one["added"] = {"command": resolve_command(added["command"], known, seen)}
+        if isinstance(one.get("covered_by"), str):
+            one["covered_by"] = resolve_covered_by(one["covered_by"], known, seen)
+        hardened.append(one)
+    return hardened
+
+
+def review_line(
+    pull: dict,
+    at: str,
+    held: dict | None,
+    known: Known | None = None,
+    seen: dict[str, set[str]] | None = None,
+) -> dict | None:
     """The line to write for a merged pull request, or None when the record has it already."""
     number, merged = pull.get("number"), pull.get("merged_at")
     if type(number) is not int or parse_time(merged) is None:
@@ -92,7 +127,7 @@ def review_line(pull: dict, at: str, held: dict | None) -> dict | None:
         "why": read.why, "block": read.digest, "edited": False,
         "passes": [[p["pass"], p["tree"], safe_name(p["reviewer"]), safe_name(p["effort"])]
                    for p in read.passes],
-        "findings": read.findings,
+        "findings": _harden_findings(read.findings, known, seen),
     }  # fmt: skip
     kept = checked_evidence(line)
     if kept is None and read.status == "reviewed":  # a block findings.mjs takes, too large here
@@ -101,32 +136,171 @@ def review_line(pull: dict, at: str, held: dict | None) -> dict | None:
     return kept
 
 
-def _pulls(gh: GitHub, start: datetime, now: datetime, pages: list[int]) -> tuple[list[dict], bool]:
-    """The pull requests merged from `start` to `now`, and whether every page was read. A
-    limit reached part way raises Stop with what was listed so far in `stop.listed`; `pages`
-    counts the pages read."""
+def _parse_continuation(
+    raw: object, start: datetime, now: datetime
+) -> tuple[str, datetime, datetime, int, datetime | None] | None:
+    """Validate a saved listing continuation, returning `(phase, target_start, started, page,
+    head_started)` or None when it cannot be used."""
+    if not isinstance(raw, dict):
+        return None
+    phase, page = raw.get("phase"), raw.get("page")
+    if phase not in ("tail", "head") or type(page) is not int or page < 1:
+        return None
+    cont_start = parse_time(raw.get("start"))
+    started = parse_time(raw.get("started"))
+    if (
+        cont_start is None
+        or started is None
+        or started > now
+        or start > started
+        or start < cont_start
+    ):
+        return None
+    head_started = parse_time(raw.get("head_started"))
+    if phase == "head" and (head_started is None or head_started > now or head_started < started):
+        return None
+    return phase, cont_start, started, page, head_started
+
+
+def _pulls(
+    gh: GitHub,
+    start: datetime,
+    now: datetime,
+    continuation: object = None,
+) -> tuple[list[dict], bool, datetime, datetime]:
+    """The pull requests merged from `start` to `now`, whether every page was read, and the
+    covered span `[span_start, span_end]`. A limit reached part way raises Stop with what was
+    listed so far in `stop.listed`, the resumable cursor in `stop.continuation` and progress in
+    `stop.reached`.
+
+    Resuming works in two phases over GitHub's `sort=updated&direction=desc` listing:
+    1. `tail`: continue from the next unread page down to `oldest_updated < target_start`.
+    2. `head`: once a resumed tail finishes, sweep from page 1 down to `started - 1 minute` so
+       any pull request newly merged or updated (which moved it to the top of the list) during
+       the multi-collection listing is guaranteed to be read.
+    An uninterrupted single collection finishes in phase 1 with zero extra requests.
+    """
+    parsed = _parse_continuation(continuation, start, now)
+    if parsed is None:
+        phase, target_start, started, page, head_started = "tail", start, now, 1, None
+        resumed = False
+    else:
+        phase, target_start, started, page, head_started = parsed
+        resumed = True
     merged: list[dict] = []
-    page = 1
-    while True:
-        try:
-            listed = gh.get_list("pulls", state="closed", sort="updated", direction="desc",
-                                 per_page=PAGE, page=page)  # fmt: skip
-        except Stop as stop:
-            stop.listed = merged  # type: ignore[attr-defined]
-            raise
-        pages[0] = page
+    seen_prs: set[int] = set()
+    pages_read = 0
+
+    def take(listed: list) -> datetime | None:
+        updated = []
         for pull in listed:
-            moment = parse_time(pull.get("merged_at")) if isinstance(pull, dict) else None
-            if moment is not None and start <= moment <= now:
+            if not isinstance(pull, dict):
+                continue
+            moment = parse_time(pull.get("merged_at"))
+            number = pull.get("number")
+            if (
+                moment is not None
+                and type(number) is int
+                and target_start <= moment <= now
+                and number not in seen_prs
+            ):
+                seen_prs.add(number)
                 merged.append(pull)
-        updated = [parse_time(p.get("updated_at")) for p in listed if isinstance(p, dict)]
-        oldest = min((u for u in updated if u is not None), default=None)
-        if len(listed) < PAGE or oldest is None or oldest < start:
-            return merged, True
-        page += 1
+            stamp_u = parse_time(pull.get("updated_at"))
+            if stamp_u is not None:
+                updated.append(stamp_u)
+        return min(updated, default=None)
+
+    def stop_with(stop: Stop, cur_phase: str, cur_page: int, cur_head: datetime | None) -> Stop:
+        cursor: dict = {
+            "phase": cur_phase,
+            "start": stamp(target_start),
+            "started": stamp(started),
+            "page": cur_page,
+        }
+        if cur_phase == "head":
+            cursor["head_started"] = stamp(cur_head or now)
+        stop.listed = merged  # type: ignore[attr-defined]
+        stop.continuation = cursor  # type: ignore[attr-defined]
+        stop.reached = {  # type: ignore[attr-defined]
+            "phase": cur_phase,
+            "page": cur_page,
+            "pages": pages_read,
+            "pull_requests": len(merged),
+        }
+        return stop
+
+    if phase == "tail":
+        while True:
+            try:
+                listed = gh.get_list("pulls", state="closed", sort="updated", direction="desc",
+                                     per_page=PAGE, page=page)  # fmt: skip
+            except Stop as stop:
+                raise stop_with(stop, "tail", page, None) from None
+            pages_read += 1
+            oldest = take(listed)
+            if len(listed) < PAGE or oldest is None or oldest < target_start:
+                break
+            page += 1
+        if not resumed:
+            return merged, True, target_start, now
+        phase, page, head_started = "head", 1, now
+        head_was_resumed = False
+    else:
+        if page == 1:
+            head_started = now
+            head_was_resumed = False
+        else:
+            head_was_resumed = True
+
+    while True:
+        stop_before = started - HEAD_OVERLAP
+        while True:
+            try:
+                listed = gh.get_list("pulls", state="closed", sort="updated", direction="desc",
+                                     per_page=PAGE, page=page)  # fmt: skip
+            except Stop as stop:
+                raise stop_with(stop, "head", page, head_started) from None
+            pages_read += 1
+            oldest = take(listed)
+            if len(listed) < PAGE or oldest is None or oldest < stop_before:
+                break
+            page += 1
+        if not head_was_resumed:
+            return merged, True, target_start, head_started or now
+        # A resumed head sweep (page > 1) may have missed a PR updated while paused that jumped
+        # to page 1. Sweep again from page 1 down to the previous head sweep's start.
+        started = head_started or started
+        head_started = now
+        page = 1
+        head_was_resumed = False
 
 
-def read_proofs(repo: str, record: Record, at: str) -> tuple[list[dict], dict]:
+def _harden_proof_items(
+    items: object, known: Known | None, seen: dict[str, set[str]] | None
+) -> object:
+    if not isinstance(items, list):
+        return items
+    hardened: list[object] = []
+    for item in items:
+        if (
+            isinstance(item, dict)
+            and item.get("kind") == "command"
+            and isinstance(item.get("command"), str)
+        ):
+            hardened.append({**item, "command": resolve_command(item["command"], known, seen)})
+        else:
+            hardened.append(item)
+    return hardened
+
+
+def read_proofs(
+    repo: str,
+    record: Record,
+    at: str,
+    known: Known | None = None,
+    seen: dict[str, set[str]] | None = None,
+) -> tuple[list[dict], dict]:
     """This machine's proof runs not on record yet, and what was found."""
     folder = repo_folder(proof_dir(), repo)
     path = folder / PROOF_FILE
@@ -151,12 +325,20 @@ def read_proofs(repo: str, record: Record, at: str) -> tuple[list[dict], dict]:
             continue
         found += 1
         steps: list = raw["steps"] if isinstance(raw.get("steps"), list) else []
+        raw_check = raw.get("check")
+        kept_check = (
+            resolve_proof_check(raw_check, known, seen) if isinstance(raw_check, str) else raw_check
+        )
+        kept_steps = [
+            resolve_proof_step(step, known, seen) if isinstance(step, str) else step
+            for step in steps
+        ]
         line = checked_evidence({
             "id": f"proof:{raw.get('run')}", "kind": "proof", "v": PROOF_RULES, "at": at,
             "run": raw.get("run"), "started": raw.get("at"), "tree": raw.get("tree"),
             "commit": raw.get("commit"), "source": raw.get("source"),
-            "check": _clip(raw.get("check")), "steps": [_clip(step) for step in steps],
-            "items": raw.get("items"),
+            "check": kept_check, "steps": kept_steps,
+            "items": _harden_proof_items(raw.get("items"), known, seen),
         })  # fmt: skip
         if line is None:
             unreadable += 1
@@ -166,12 +348,6 @@ def read_proofs(repo: str, record: Record, at: str) -> tuple[list[dict], dict]:
     if unreadable:
         entry["unreadable"] = unreadable
     return lines, entry
-
-
-def _clip(value: object) -> object:
-    """A proof's check or command as the record keeps it: at most 300 characters, so a long
-    one (a `node --test` over many files) never costs the run its line."""
-    return value[:300] if isinstance(value, str) else value
 
 
 def deferred_issues(record: Record, extra: list[dict]) -> list[int]:
@@ -220,14 +396,17 @@ def read_issues(
 def read_reviews(  # noqa: PLR0913 - the source's inputs
     gh: GitHub, repo: str, record: Record, start: datetime, now: datetime, at: str,
     extra_issues: list[int] | None = None,
+    *,
+    known: Known | None = None,
+    seen: dict[str, set[str]] | None = None,
+    continuation: object = None,
 ) -> ReviewsRead:  # fmt: skip
     """The `reviews` source, start to end."""
-    proofs, proof_entry = read_proofs(repo, record, at)
+    proofs, proof_entry = read_proofs(repo, record, at, known, seen)
     out = ReviewsRead("read", proofs=proof_entry, lines=list(proofs))
-    pages = [0]
     stopped: Stop | None = None
     try:
-        pulls, out.listed = _pulls(gh, start, now, pages)
+        pulls, out.listed, out.span_start, out.span_end = _pulls(gh, start, now, continuation)
     except Stop as stop:  # what was listed is read; the next collection goes on
         pulls, stopped = getattr(stop, "listed", []), stop
     except github.ServiceUnavailable as exc:
@@ -239,7 +418,7 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
     out.found = len(pulls)
     reviews = []
     for pull in sorted(pulls, key=lambda p: p["number"]):
-        line = review_line(pull, at, record.reviews.get(f"review:{pull['number']}"))
+        line = review_line(pull, at, record.reviews.get(f"review:{pull['number']}"), known, seen)
         if line is not None:
             reviews.append(line)
             if line["edited"]:
@@ -248,7 +427,8 @@ def read_reviews(  # noqa: PLR0913 - the source's inputs
     out.reviews_added = len(reviews)
     if stopped is not None:
         out.status, out.why = "partly", _stopped(stopped)
-        out.reached = {"pages": pages[0], "pull_requests": len(pulls)}
+        out.reached = getattr(stopped, "reached", {"pages": 0, "pull_requests": len(pulls)})
+        out.continuation = getattr(stopped, "continuation", None)
         return out
     numbers = sorted({*deferred_issues(record, reviews), *(extra_issues or [])})
     issues, failure = read_issues(gh, repo, record, numbers, at)

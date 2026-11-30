@@ -203,6 +203,18 @@ def scenario_04() -> dict:
         *verify(4, t23, ago(20.5), [[*BEDS_CHECK, "passed"]], "passed"),
     ]
     files = base_files()
+    files["package.json"] = (
+        json.dumps(
+            {
+                "scripts": {
+                    "check": "lefthook run check",
+                    "check:beds-order": "node scripts/order.mjs",
+                }
+            },
+            indent=2,
+        )
+        + "\n"
+    )
     files["scripts/policy/gate-decisions/beds-columns-order.json"] = decision(finding_decision(
         "beds-columns-order", ago(10).date(), 21, "1",
         {"class": "parity", "disposition": "valid", "decision": "no-check", "reason": "one-off"},
@@ -320,7 +332,19 @@ def scenario_11() -> dict:  # noqa: PLR0915 - one invented history
         (ago(4), 46, "endpoints/shed/src/y.ts", None, []),
     ]  # fmt: skip
     commits = [{"at": at(datetime(2026, 1, 2, 10, tzinfo=UTC)), "message": "chore: plant the beds",
-                "files": base_files()}]  # fmt: skip
+                "files": {
+                    **base_files(),
+                    "package.json": json.dumps(
+                        {
+                            "scripts": {
+                                "check": "lefthook run check",
+                                "check:beds-vectors": "node scripts/vectors.mjs",
+                            }
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                }}]  # fmt: skip
     for moment, number, path, line, closes in sorted(fixes):
         trailer = f"\n\nFound-by: {line}\n" if line else "\n"
         commits.append({"at": at(moment), "message": f"fix: mend the garden (#{number}){trailer}",

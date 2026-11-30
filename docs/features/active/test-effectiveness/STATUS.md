@@ -343,6 +343,16 @@ built here because the proof needs it, and phase 3 wires CI's runs to it.
   scenario 04's `later.escapes` reads null; and a proof that failed as expected leaves the check's
   other cases `unknown`, so only a verify run on the reviewed tree says the check passed.
 
+- Hardening the findings record, `where: local` by check, and resumable PR listing (#3324):
+  PR #3499. Free-text fields in `review`, `proof` and `verify` lines resolve against the
+  default branch's known checks and commands (with `covered_by` also accepting path-shaped
+  repository paths) and keep `digest:<16hex>` otherwise, failing closed on write and report
+  read; `gate-outcome-report --by check --where local` tallies local `pnpm verify` runs and
+  adds `local / <name>` checks to `Known.ids()` without polluting CI-only `not_observed`; and
+  `reviews` persists a local-only two-phase continuation cursor (`tail` then `head`, repeating
+  head sweeps until one from page 1 completes uninterrupted) so a listing cut short by
+  `requests` resumes without missing PRs updated in between.
+
 - The Botcore release that carries #3182, #3183 and #3188, installed on each machine, so the
   hourly collection reads findings, proofs and decisions, and raising botcore-factory's Botcore
   floor to it (the maintainer's): not started; after #3188.

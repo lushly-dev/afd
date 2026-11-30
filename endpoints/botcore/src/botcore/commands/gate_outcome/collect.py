@@ -751,7 +751,7 @@ def _collect_sync(  # noqa: PLR0911, PLR0913 - the collection's entry
         return settings_refused(exc)
     base = state_dir()
     folder = repo_folder(base, repo)
-    known = read_known(root) if "ci" in sources else None
+    known = read_known(root) if any(s in sources for s in ("ci", "reviews", "runs")) else None
     try:
         with RunLock(base / LOCK_FILE, label="gate-outcome-collect"):
             result = _collect(
@@ -841,7 +841,7 @@ def _collect(  # noqa: PLR0913, C901, PLR0912, PLR0915 - one collection, start t
             entry.data["sets"]["issue"] for entry in settled
             if entry.data["sets"].get("decision") == "deferred"
         })  # fmt: skip
-        found["reviews"] = collect_reviews(collection, repo, named)
+        found["reviews"] = collect_reviews(collection, repo, named, rebuild=rebuild)
         if found["reviews"]["status"] == "absent" and sources == ["reviews"]:
             why = found["reviews"].get("why", "")
             if why.startswith("gh"):

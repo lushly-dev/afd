@@ -35,6 +35,14 @@ from datetime import UTC, date, datetime, timedelta
 
 from botcore.commands.gate_outcome.checks import Known, check_id, local_id
 from botcore.commands.gate_outcome.decisions import Decisions, file_ref
+from botcore.commands.gate_outcome.evidence import (
+    digest_text,
+    is_digest,
+    resolve_command,
+    resolve_covered_by,
+    resolve_proof_check,
+    resolve_verify_step_name,
+)
 from botcore.commands.gate_outcome.record import MISSING_TEST, Record, parse_time
 from botcore.commands.gate_outcome.report_areas import Fix, read_fix
 from botcore.commands.gate_outcome.units import REPOSITORY, Units
@@ -174,7 +182,8 @@ def verify_checks(
         planned: dict[str, tuple[list[str | None], str, str | None]] = {}
         for workflow, job, leg, step, name, result, cwd, commands in line["steps"]:
             if job is None:  # a check of its own: still for the files its workflow is for
-                planned.setdefault(local_id(name), ([], workflow, cwd))[0].append(result)
+                kept = resolve_verify_step_name(workflow, None, name, known)
+                planned.setdefault(local_id(kept), ([], workflow, cwd))[0].append(result)
                 continue
             jobs = leg_of(known, workflow, job, leg, line["node"], seen or {})
             base = check_id(workflow, jobs, step)
@@ -203,13 +212,18 @@ def owns(answer: Answer, known: Known | None, path: str | None) -> bool:
     return known.owns(answer.workflow, path)
 
 
-def proof_check(line: dict, known: Known | None) -> str | None:
+def proof_check(
+    line: dict, known: Known | None, seen: dict[str, set[str]] | None = None
+) -> str | None:
     """The check a proof ran, as a known check's id where its last command is one, else as
-    the proof names it."""
+    the proof names it when it resolves against the default branch's known checks."""
     named = line["check"]
-    if not named or named.startswith("command:"):
+    if not named or named.startswith("command:") or is_digest(named):
         return None
-    workflow = named.split(" (", 1)[0]
+    resolved = resolve_proof_check(named, known, seen)
+    if resolved is None or resolved.startswith("command:") or is_digest(resolved):
+        return None
+    workflow = resolved.split(" (", 1)[0]
     last = line["steps"][-1] if line["steps"] else None
     for job in known.jobs if known and last else []:
         if job.file != workflow:
@@ -217,7 +231,7 @@ def proof_check(line: dict, known: Known | None) -> str | None:
         for step in job.steps:
             if last in (step.command, step.label) and not step.group:
                 return check_id(job.file, job.legs[0] if job.legs else job.template, step.label)
-    return named
+    return resolved
 
 
 def proof_answer(item: dict) -> str | None:
@@ -232,11 +246,13 @@ def proof_answer(item: dict) -> str | None:
     return "unknown"
 
 
-def proof_checks(record: Record, known: Known | None) -> dict[tuple[str, str], dict[str, str]]:
+def proof_checks(
+    record: Record, known: Known | None, seen: dict[str, set[str]] | None = None
+) -> dict[tuple[str, str], dict[str, str]]:
     """For each (tree, finding) a proof ran for, its check and what the proof says of it."""
     found: dict[tuple[str, str], dict[str, str]] = {}
     for line in record.proofs.values():
-        ident = proof_check(line, known)
+        ident = proof_check(line, known, seen)
         if line["source"] != "review" or ident is None:
             continue
         for item in line["items"]:
@@ -273,7 +289,7 @@ def proof_state(  # noqa: PLR0911, PLR0913 - one check per fact a citation must 
         if item["covered"] != covered:
             continue
         if isinstance(added, dict) and "command" in added:
-            if item["kind"] == "command" and item.get("command") == added["command"]:
+            if item["kind"] == "command" and _same_command(item.get("command"), added["command"]):
                 return "recorded"
         elif isinstance(added, dict) and "tests" in added:
             if item["kind"] == "tests" and set(item.get("tests") or []) == set(added["tests"]):
@@ -283,11 +299,22 @@ def proof_state(  # noqa: PLR0911, PLR0913 - one check per fact a citation must 
     return "claimed"
 
 
+def _same_command(one: object, other: object) -> bool:
+    """Whether a proof item's command matches an added command, allowing either side to be
+    kept as its deterministic digest token."""
+    if not isinstance(one, str) or not isinstance(other, str):
+        return False
+    return one == other or one == digest_text(other) or digest_text(one) == other
+
+
 def _covers(covered_by: object, tests: list[str]) -> bool:
     """Whether a `covered` proof ran the check its reason names: `covered_by` is the test files
     the proof ran, comma-separated (findings-proof.md); one that names no files (a check's id,
-    which the proof cannot run) is taken on the proof's own word."""
-    parts = [part.strip() for part in covered_by.split(",")] if isinstance(covered_by, str) else []
+    which the proof cannot run) is taken on the proof's own word. An unresolved free-text
+    digest never matches."""
+    if not isinstance(covered_by, str) or is_digest(covered_by):
+        return False
+    parts = [part.strip() for part in covered_by.split(",")]
     if not parts or any(" / " in part or " " in part or not part for part in parts):
         return True
     return set(parts) == set(tests)
@@ -323,17 +350,23 @@ def read_evidence(  # noqa: C901, PLR0912, PLR0913, PLR0915 - one pass over the 
     settled = decisions.findings()
     used: set[tuple[int, str]] = set()
     on_tree = verify_checks(record, known, seen)
-    proved = proof_checks(record, known)
+    proved = proof_checks(record, known, seen)
     for line in sorted(record.reviews.values(), key=lambda line: line["pr"]):
         if line["status"] != "reviewed":
             continue
         trees = {number: tree for number, tree, _, _ in line["passes"]}
         for raw in line["findings"]:
+            raw_state = {key: raw[key] for key in _DECIDED_KEYS if key in raw}
+            added = raw_state.get("added")
+            if isinstance(added, dict) and isinstance(added.get("command"), str):
+                raw_state["added"] = {"command": resolve_command(added["command"], known, seen)}
+            if isinstance(raw_state.get("covered_by"), str):
+                raw_state["covered_by"] = resolve_covered_by(raw_state["covered_by"], known, seen)
             finding = Finding(
                 pr=line["pr"], ident=raw["id"], cls=raw["class"], label=raw["label"],
                 files=[f"{raw['file']}:{raw['lines']}" if raw["lines"] else raw["file"]],
                 file=raw["file"], disposition=raw["disposition"],
-                state={key: raw[key] for key in _DECIDED_KEYS if key in raw},
+                state=raw_state,
                 tree=trees.get(raw["pass"]), merged=parse_time(line["merged"]),
                 area=area_of(units, raw["file"]),
             )  # fmt: skip

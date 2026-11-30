@@ -118,9 +118,17 @@ class Known:
     # The generated local suites' steps that stand in for no workflow step: checks of their
     # own, `local / <workflow>: <command>`, as `pnpm verify` names its steps
     local: list[str] = field(default_factory=list)
+    # Each local check id -> (workflow file, step name)
+    local_entries: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Known command strings and step names at the default branch's tip: workflow step commands
+    # and labels, root package.json scripts, Lefthook group commands and local suite commands
+    commands: set[str] = field(default_factory=set)
     # Each workflow file's pull request path filters, `(paths, paths-ignore)`, either None where
     # the file sets none: which files its checks are for
     filters: dict[str, tuple[list[str] | None, list[str] | None]] = field(default_factory=dict)
+    _ids_cache: dict[tuple[int, int, tuple[tuple[str, frozenset[str]], ...]], frozenset[str]] = (
+        field(default_factory=dict, repr=False, compare=False)
+    )
 
     def owns(self, file: str, path: str) -> bool:
         """Whether a workflow's checks are for `path`, as its pull request path filters say: a
@@ -145,9 +153,13 @@ class Known:
                 return job
         return next((job for job in jobs if job.fits(name)), None)
 
-    def ids(self, seen: dict[str, set[str]]) -> dict[str, tuple[str, str, str, str | None]]:
+    def ids(
+        self, seen: dict[str, set[str]], *, include_local: bool = True
+    ) -> dict[str, tuple[str, str, str, str | None]]:
         """Every check known, id -> (file, job, step, command), with the legs `seen` gives for
-        a matrix the file cannot tell (workflow file -> the job names the record has seen)."""
+        a matrix the file cannot tell (workflow file -> the job names the record has seen).
+        With `include_local` (the default), local-only checks from generated suites are listed
+        too, as `(workflow, "local", step_name, None)`."""
         found: dict[str, tuple[str, str, str, str | None]] = {}
         exact: dict[str, set[str]] = {}
         for job in self.jobs:
@@ -165,7 +177,47 @@ class Known:
                         found[check_id(job.file, leg, step.label)] = (
                             job.file, leg, step.label, None,
                         )  # fmt: skip
+        if include_local:
+            for ident in self.local:
+                workflow, step_name = self.local_entries.get(
+                    ident, ("local", ident.removeprefix("local" + SEPARATOR))
+                )
+                found[ident] = (workflow, "local", step_name, None)
         return found
+
+    def _cached_ids(self, seen: dict[str, set[str]] | None) -> frozenset[str]:
+        seen_key = tuple((k, frozenset(v)) for k, v in sorted(seen.items())) if seen else ()
+        key = (len(self.jobs), len(self.local), seen_key)
+        cached = self._ids_cache.get(key)
+        if cached is None:
+            cached = frozenset(self.ids(seen or {}, include_local=True))
+            self._ids_cache[key] = cached
+        return cached
+
+    def has_check(self, identifier: str, seen: dict[str, set[str]] | None = None) -> bool:
+        """Whether `identifier` names an exact known check (a static workflow check, a matrix
+        leg observed in `seen`, or a known local check). Never matches wildcards."""
+        if identifier in self.local_entries or identifier in self.local:
+            return True
+        if identifier in self._cached_ids(seen):
+            return True
+        return bool(seen) and identifier in self._cached_ids(None)
+
+    def has_step_name(self, workflow: str, name: str) -> bool:
+        """Whether `name` is a known verify step name for `workflow`."""
+        if local_id(name) in self.local_entries or local_id(name) in self.local:
+            return True
+        if name in self.commands:
+            return True
+        prefix = f"{workflow}: "
+        if name.startswith(prefix) and name[len(prefix) :] in self.commands:
+            return True
+        suffix = f" ({workflow})"
+        if name.endswith(suffix):
+            head = name[: -len(suffix)]
+            if head in self.commands or f"lefthook run {head}" in self.commands:
+                return True
+        return False
 
 
 def housekeeping(name: str, names: list[str]) -> bool:
@@ -272,7 +324,7 @@ def read_known(root: Path) -> Known:
         return known
     paths = sorted(p for p in listed.split("\0") if p.endswith((".yml", ".yaml")))
     texts = {path: _show(root, commit, path) for path in paths}
-    scripts, groups = _hooks(root, commit, known)
+    scripts, groups, hook_runs = _hooks(root, commit, known)
     for path in paths:
         data = _parse(texts[path])
         if data is None:
@@ -283,7 +335,11 @@ def read_known(root: Path) -> Known:
         reader = _Reader(path.rsplit("/", 1)[-1], texts, scripts, groups, known)
         known.jobs.extend(reader.jobs(data))
         known.filters[path.rsplit("/", 1)[-1]] = path_filters(data)
-    known.local = local_checks(_show(root, commit, LOCAL_SUITES))
+    suites_text = _show(root, commit, LOCAL_SUITES)
+    entries, suite_commands = local_suite_info(suites_text)
+    known.local_entries = entries
+    known.local = sorted(entries)
+    known.commands = _known_commands(known.jobs, scripts, groups, hook_runs, suite_commands)
     return known
 
 
@@ -329,31 +385,80 @@ def path_matches(path: str, patterns: list[str]) -> bool:
     return chosen
 
 
-def local_checks(text: str | None) -> list[str]:
-    """The ids of the generated local suites' steps that have no `origin` (a step with one
-    is the workflow step it names), from the generated file's `SUITES` list."""
+def local_suite_info(text: str | None) -> tuple[dict[str, tuple[str, str]], set[str]]:
+    """The generated local suites' local-only checks (`local / <name>` -> `(workflow, name)`)
+    and every suite step's `run` command and `<workflow>: <run>` name."""
     if not text:
-        return []
+        return {}, set()
     begun = text.find("export const SUITES = ")
     if begun < 0:
-        return []
+        return {}, set()
     try:
         suites, _ = json.JSONDecoder().raw_decode(text, begun + len("export const SUITES = "))
     except ValueError:
-        return []
-    found: list[str] = []
+        return {}, set()
+    entries: dict[str, tuple[str, str]] = {}
+    commands: set[str] = set()
     for suite in suites if isinstance(suites, list) else []:
         workflow = suite.get("workflow") if isinstance(suite, dict) else None
-        for step in suite.get("steps", []) if isinstance(workflow, str) else []:
+        if not isinstance(workflow, str):
+            continue
+        for step in suite.get("steps", []):
             run = step.get("run") if isinstance(step, dict) else None
-            if isinstance(run, str) and not step.get("origin"):
-                found.append(local_id(f"{workflow}: {run}"[:300]))
-    return sorted(set(found))
+            if isinstance(run, str):
+                name = f"{workflow}: {run}"[:300]
+                commands.add(run)
+                commands.add(name)
+                if not step.get("origin"):
+                    entries[local_id(name)] = (workflow, name)
+    return entries, commands
+
+
+def local_checks(text: str | None) -> list[str]:
+    """The ids of the generated local suites' steps that have no `origin` (a step with one
+    is the workflow step it names), from the generated file's `SUITES` list."""
+    entries, _ = local_suite_info(text)
+    return sorted(entries)
 
 
 def local_id(name: str) -> str:
     """A local step that stands in for no workflow step, by the name `pnpm verify` gives it."""
     return check_id("local", name)
+
+
+def _known_commands(
+    jobs: list[Job],
+    scripts: dict[str, str],
+    groups: dict[str, tuple],
+    hook_runs: set[str],
+    suite_commands: set[str],
+) -> set[str]:
+    """Every command string or step label known at the default branch's tip."""
+    found: set[str] = set(suite_commands) | set(hook_runs)
+    for job in jobs:
+        for step in job.steps:
+            found.add(step.label)
+            if step.command:
+                found.add(step.command)
+                found.add(f"{job.file}: {step.command}"[:300])
+            if step.group:
+                found.add(step.group)
+                found.add(f"lefthook run {step.group}")
+    for script, body in scripts.items():
+        found.update(
+            (
+                f"pnpm {script}",
+                f"pnpm run {script}",
+                f"npm run {script}",
+                f"yarn {script}",
+                f"yarn run {script}",
+                body,
+            )
+        )
+    for group in groups:
+        found.add(group)
+        found.add(f"lefthook run {group}")
+    return {cmd for cmd in found if cmd}
 
 
 def _parse(text: str | None) -> dict | None:
@@ -378,8 +483,10 @@ def _only_called(data: dict) -> bool:
     return names == {"workflow_call"}
 
 
-def _hooks(root: Path, commit: str, known: Known) -> tuple[dict[str, str], dict[str, tuple]]:
-    """The root package.json's scripts and each hook group's commands, at the commit."""
+def _hooks(
+    root: Path, commit: str, known: Known
+) -> tuple[dict[str, str], dict[str, tuple], set[str]]:
+    """The root package.json's scripts and each hook group's commands and runs, at the commit."""
     scripts: dict[str, str] = {}
     text = _show(root, commit, "package.json")
     if text is not None:
@@ -391,6 +498,7 @@ def _hooks(root: Path, commit: str, known: Known) -> tuple[dict[str, str], dict[
         if isinstance(found, dict):
             scripts = {str(k): v for k, v in found.items() if isinstance(v, str)}
     groups: dict[str, tuple] = {}
+    hook_runs: set[str] = set()
     for name in LEFTHOOK_FILES:
         text = _show(root, commit, name)
         if text is None:
@@ -401,25 +509,42 @@ def _hooks(root: Path, commit: str, known: Known) -> tuple[dict[str, str], dict[
             known.problems.append(f"{name} could not be read")
             break
         for group, spec in (data or {}).items() if isinstance(data, dict) else []:
-            commands = _group_commands(spec)
+            commands, runs = _group_commands(spec)
             if commands:
                 groups[str(group)] = commands
+                hook_runs.update(runs)
         break
-    return scripts, groups
+    return scripts, groups, hook_runs
 
 
-def _group_commands(spec: object) -> tuple[str, ...]:
+def _group_commands(spec: object) -> tuple[tuple[str, ...], set[str]]:
     if not isinstance(spec, dict):
-        return ()
+        return (), set()
     names: list[str] = []
+    runs: set[str] = set()
     for key in ("commands", "scripts"):
         if isinstance(spec.get(key), dict):
-            names.extend(str(name) for name in spec[key])
+            for name, entry in spec[key].items():
+                names.append(str(name))
+                if isinstance(entry, dict) and isinstance(entry.get("run"), str):
+                    first = next(
+                        (line.strip() for line in entry["run"].splitlines() if line.strip()),
+                        None,
+                    )
+                    if first:
+                        runs.add(first)
     if isinstance(spec.get("jobs"), list):
-        names.extend(
-            str(job["name"]) for job in spec["jobs"] if isinstance(job, dict) and job.get("name")
-        )
-    return tuple(sorted(set(names)))
+        for job in spec["jobs"]:
+            if isinstance(job, dict) and job.get("name"):
+                names.append(str(job["name"]))
+                if isinstance(job.get("run"), str):
+                    first = next(
+                        (line.strip() for line in job["run"].splitlines() if line.strip()),
+                        None,
+                    )
+                    if first:
+                        runs.add(first)
+    return tuple(sorted(set(names))), runs
 
 
 # ── Jobs and their legs ─────────────────────────────────────────────────────

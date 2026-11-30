@@ -521,9 +521,10 @@ SHAPES: dict[str, CliShape] = {
         types={"since_days": click.IntRange(1, 365), "requests": click.IntRange(1, 5000)},
         help={
             "since_days": "Whole UTC days to collect, today included: 1 to 365",
-            "sources": "What to read; repeat for several. ci (the Actions runs) and main (the "
-            "fix commits and reverts on the default branch, and the issues they close); "
-            "reviews and runs are refused. Default: ci",
+            "sources": "What to read; repeat for several. ci (the Actions runs), main (the "
+            "fix commits and reverts on the default branch, and the issues they close), reviews "
+            "(merged pull requests' findings and this machine's proofs) and runs (this machine's "
+            "local pnpm verify runs). Default: ci",
             "requests": "The most GitHub requests to make: 1 to 5000. It also stops when the "
             "account's hourly allowance is down to half",
             "rebuild": "Ask GitHub again for everything in the window, whatever the record holds",
@@ -544,12 +545,11 @@ SHAPES: dict[str, CliShape] = {
         help={
             "days": "Whole UTC days in the window: 1 to 365",
             "ending_days_ago": "The window's last day is this many days before today: 0 to 365",
-            "by": "Rows by workflow, or by check (a step of a job, or a command of a hook group "
-            "step), and event, or by area (the fix commits on the default branch by the unit "
-            "that holds their files); class and decision are refused until a botcore reports "
-            "them",
-            "where": "Only runs of this event (local is refused until it is collected); "
-            "default: all five",
+            "by": "Rows by workflow, by check (a step of a job, a command of a hook group "
+            "step, or a local verify step), by area (fix commits on the default branch by unit), "
+            "by class (review findings and escapes), or by decision (decision files at the tip)",
+            "where": "Only runs of this event (local goes with --by check, from the runs "
+            "source); default: every CI event (and local with --by check when runs is collected)",
             "workflow": "Only this workflow, by its name or its file",
             "check": "Only this check, by its id as written: '<workflow file> / <job> / <step>' "
             "with ' / <command>' inside a hook group step (with --by check)",
