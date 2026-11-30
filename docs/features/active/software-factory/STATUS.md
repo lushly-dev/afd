@@ -817,6 +817,19 @@ conflict when two branches change adjacent lines.
 
 - One measured AFD fleet run on the workstation, with its numbers reported, after the webhook wake and experience review: not done.
 
+## Phase 2. Concurrency
+
+One line per piece, as the [proposal](software-factory.proposal.md#phases) lists them; the
+same rules as Phase 1's lines. Phase 2 starts after Phase 1's measured run (#3279).
+
+- `lane.slots` above 1, up to the lane host's `suggestedSlots`: on `main`, with a validated branch behind the front giving its slot to a front branch that needs one (`slot-released`); evidence `test_lane_slots.py` against the fixture world. Not yet run live above one slot.
+
+- The shared host lock: on `main` in 7f2d861a4 for #1309 (`validation_lock.py`, one validation at a time across AFD's lane and Lushly's script lane; `lane-status` shows `waitingOnHostLock`). Not yet run live with two AFD slots.
+
+- The re-validate-on-moved-main rule: on `main`, a branch is validated again only when main moved under files it touches (#1353), and after the rerun limit its pull request's required check stands in (#1369). Not yet run live above one slot.
+
+- One measured AFD fleet run at `lane.slots` 2, its numbers reported beside Phase 1's, and `lane.slots` set to what the result supports (#3457): not done.
+
 ## Phase 5. The improvement loop
 
 - Test-change reports attached to cell/attempt records and the `gate-change` hold with `measure-approve` (`#1387` step 5; `checksRun` comparison waits on check-count reporting): merged in #2161.
