@@ -1,14 +1,16 @@
 /**
  * @fileoverview Synchronous blind-write staging for dirty editors on `pagehide`, replayed through the
- * real command pipeline on the next boot (#3399).
+ * real command pipeline on the next boot (#3399, #3556).
  *
  * A document save command awaits multiple IndexedDB reads and a journal append,
  * which an unloading page never receives. Staging the save command as a blind `POST` into
- * {@link PAGEHIDE_SAVE_TABLE} lets `IndexedDbAdapter.batch()` open the transaction, request all writes,
- * and commit synchronously inside `pagehide`. On the next boot (after stage B loads apps and identity),
- * `drain()` validates each entry as an instance mutation of its owning app and executes it through
- * `runNow`, preserving auth, scope, document checks, quota accounting, `document.updatedAt`, and
- * journal/replay parity.
+ * {@link PAGEHIDE_SAVE_TABLE} kicks off `IndexedDbAdapter.batch()` inside `pagehide`; because
+ * Chromium can cut off an uncommitted IndexedDB transaction during `Document::Shutdown` on a warm
+ * reload (#3556), IndexedDB browser hosts also mirror each staged record synchronously into
+ * `window.localStorage` (scoped per store name) before starting the batch. On the next boot (after
+ * stage B loads apps and identity), `drain()` merges both sources, validates each entry as an
+ * instance mutation of its owning app, and executes it through `runNow`, preserving auth, scope,
+ * document checks, quota accounting, `document.updatedAt`, and journal/replay parity.
  */
 
 import type { CommandResult } from '@lushly-dev/afd-core';
@@ -45,8 +47,21 @@ export function stagedSaveId(
 	return `${encodeURIComponent(workspace)}~${encodeURIComponent(person ?? '')}~${encodeURIComponent(document)}`;
 }
 
+/** Synchronous browser storage surface (`localStorage`) mirrored beside IndexedDB on `pagehide` (#3556). */
+export interface PagehideSyncStorageV1 {
+	readonly length: number;
+	key(index: number): string | null;
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+	removeItem(key: string): void;
+}
+
 export interface PagehideSaveDeps {
 	store: DataAdapter;
+	/** Synchronous storage mirror for browser IndexedDB hosts whose `pagehide` transaction may be cut off on reload (#3556). */
+	syncStorage?: PagehideSyncStorageV1 | undefined;
+	/** Key prefix inside `syncStorage`, scoped to the store name. */
+	syncPrefix?: string | undefined;
 	workspace: () => string;
 	/** Whether this deployment is in `provider` mode (per-person isolation). */
 	provider: boolean;
@@ -79,6 +94,66 @@ function isValidScope(scope: unknown, workspace: string): scope is ScopeV1 {
 
 export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1 {
 	let drainChain: Promise<void> = Promise.resolve();
+	const sync = deps.syncStorage;
+	const syncPrefix = deps.syncPrefix ?? `loam.${PAGEHIDE_SAVE_TABLE}:default:`;
+
+	const syncRemove = (id: string): void => {
+		if (!sync) return;
+		try {
+			sync.removeItem(syncPrefix + id);
+		} catch {}
+	};
+
+	const syncWrite = (record: StagedEditorSaveV1): void => {
+		if (!sync) return;
+		try {
+			sync.setItem(syncPrefix + record.id, JSON.stringify(record));
+		} catch {
+			// Quota/SecurityError: drop any older mirror so it cannot shadow a newer DataAdapter write.
+			// Note: in this fallback path the draft relies solely on the IndexedDB batch, and mirrored
+			// entries for other workspaces/persons remain until those workspaces/persons drain.
+			syncRemove(record.id);
+		}
+	};
+
+	const syncList = (): StagedEditorSaveV1[] => {
+		if (!sync) return [];
+		const keys: string[] = [];
+		try {
+			for (let i = 0; i < sync.length; i++) {
+				const k = sync.key(i);
+				if (k?.startsWith(syncPrefix)) keys.push(k);
+			}
+		} catch {
+			return [];
+		}
+		const found: StagedEditorSaveV1[] = [];
+		for (const k of keys) {
+			let raw: string | null = null;
+			try {
+				raw = sync.getItem(k);
+			} catch {
+				continue;
+			}
+			if (raw === null) continue;
+			try {
+				const parsed = JSON.parse(raw) as unknown;
+				if (
+					isRecord(parsed) &&
+					typeof parsed.id === 'string' &&
+					parsed.id !== '' &&
+					k === syncPrefix + parsed.id
+				) {
+					found.push(parsed as unknown as StagedEditorSaveV1);
+					continue;
+				}
+			} catch {}
+			try {
+				sync.removeItem(k);
+			} catch {}
+		}
+		return found;
+	};
 
 	const stage = (entries: readonly StageEditorSaveInputV1[]): Promise<void> => {
 		if (deps.disabled || entries.length === 0) return Promise.resolve();
@@ -110,11 +185,12 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 				input: clonedInput,
 				stagedAt,
 			};
+			syncWrite(record);
 			ops.push({ method: 'POST', path, body: record });
 		}
 		if (ops.length === 0) return Promise.resolve();
-		// Called synchronously before any `await`, so `IndexedDbAdapter.batch` requests and commits
-		// inside the `pagehide` handler before unload.
+		// Called synchronously before any `await`; the synchronous `localStorage` mirror written above
+		// survives if Chromium cuts off the IndexedDB batch during `Document::Shutdown` (#3556).
 		return deps.store
 			.batch(ops)
 			.then(() => undefined)
@@ -131,6 +207,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 		for (const document of documents) {
 			if (!document) continue;
 			const id = stagedSaveId(workspace, owner, document);
+			syncRemove(id);
 			ops.push({
 				method: 'DELETE',
 				path: `/${PAGEHIDE_SAVE_TABLE}/${encodeURIComponent(id)}`,
@@ -143,7 +220,9 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 			.catch(deps.reportError);
 	};
 
-	const removeOne = async (id: string): Promise<void> => {
+	const removeOne = async (id: string, inStore = true): Promise<void> => {
+		syncRemove(id);
+		if (!inStore) return;
 		try {
 			await deps.store.remove(PAGEHIDE_SAVE_TABLE, id);
 		} catch (cause) {
@@ -156,14 +235,36 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 		const workspace = deps.workspace();
 		const currentPerson = deps.provider ? deps.person() : undefined;
 		if (deps.provider && currentPerson === undefined) return;
-		let rows: StagedEditorSaveV1[];
+		let storeRows: StagedEditorSaveV1[];
 		try {
-			rows = (await deps.store.list<StagedEditorSaveV1>(PAGEHIDE_SAVE_TABLE)).data;
+			storeRows = (await deps.store.list<StagedEditorSaveV1>(PAGEHIDE_SAVE_TABLE)).data;
 		} catch (cause) {
 			if (!deps.disposed?.()) deps.reportError(cause);
 			return;
 		}
-		if (deps.disposed?.() || rows.length === 0) return;
+		if (deps.disposed?.()) return;
+		const inStore = new Set<string>();
+		const byId = new Map<string, StagedEditorSaveV1>();
+		for (const row of storeRows) {
+			if (typeof row.id === 'string' && row.id !== '') {
+				inStore.add(row.id);
+				byId.set(row.id, row);
+			}
+		}
+		for (const row of syncList()) {
+			const existing = byId.get(row.id);
+			const existingAt =
+				typeof existing?.stagedAt === 'number' && Number.isFinite(existing.stagedAt)
+					? existing.stagedAt
+					: -Infinity;
+			const nextAt =
+				typeof row.stagedAt === 'number' && Number.isFinite(row.stagedAt)
+					? row.stagedAt
+					: -Infinity;
+			if (!existing || nextAt >= existingAt) byId.set(row.id, row);
+		}
+		const rows = [...byId.values()];
+		if (rows.length === 0) return;
 		const matching = rows
 			.filter(
 				(row) =>
@@ -173,6 +274,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 			.sort((a, b) => (a.stagedAt ?? 0) - (b.stagedAt ?? 0));
 		for (const row of matching) {
 			if (deps.disposed?.() || (deps.provider && deps.person() !== currentPerson)) return;
+			const storedInAdapter = inStore.has(row.id);
 			if (
 				typeof row.id !== 'string' ||
 				typeof row.document !== 'string' ||
@@ -186,7 +288,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 				!isRecord(row.input) ||
 				!isValidScope(row.scope, workspace)
 			) {
-				if (typeof row.id === 'string' && row.id !== '') await removeOne(row.id);
+				if (typeof row.id === 'string' && row.id !== '') await removeOne(row.id, storedInAdapter);
 				continue;
 			}
 			const apps = deps.apps();
@@ -199,7 +301,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 			const chainedDoc = deps.documents.chained(row.command, row.input);
 			if (owner !== row.instance || chainedDoc !== row.document) {
 				// Refuse any tampered or non-document command and drop the invalid row.
-				await removeOne(row.id);
+				await removeOne(row.id, storedInAdapter);
 				continue;
 			}
 			let current: DocumentRecordV1 | null;
@@ -213,7 +315,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 			if (deps.disposed?.() || (deps.provider && deps.person() !== currentPerson)) return;
 			// Drop stale drafts so an older pagehide snapshot never overwrites a newer save or trashed doc.
 			if (!current || current.status === 'trashed' || current.updatedAt > row.stagedAt) {
-				await removeOne(row.id);
+				await removeOne(row.id, storedInAdapter);
 				continue;
 			}
 			try {
@@ -222,7 +324,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 					scope: row.scope,
 				});
 				if (result.success) {
-					await removeOne(row.id);
+					await removeOne(row.id, storedInAdapter);
 					if (deps.disposed?.() || (deps.provider && deps.person() !== currentPerson)) return;
 					continue;
 				}
@@ -247,7 +349,7 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 				if (deps.disposed?.()) return;
 				deps.reportError(cause);
 			}
-			await removeOne(row.id);
+			await removeOne(row.id, storedInAdapter);
 		}
 	};
 
@@ -259,10 +361,20 @@ export function createPagehideSaves(deps: PagehideSaveDeps): PagehideSaveStoreV1
 	return { stage, clear, drain };
 }
 
+function browserSyncStorage(): PagehideSyncStorageV1 | undefined {
+	try {
+		const win = (globalThis as { window?: { localStorage?: PagehideSyncStorageV1 } }).window;
+		const s = win?.localStorage;
+		if (s && typeof s.setItem === 'function' && typeof s.key === 'function') return s;
+	} catch {}
+	return undefined;
+}
+
 /** Build the kernel's `pagehideSaves` store and a disposed-guarded microtask drain helper for `late/index.ts`. */
 export function wirePagehideSaves(
 	deps: {
 		store: DataAdapter;
+		storeKind?: string;
 		scope: { workspace: { id: string } };
 		identity?: { mode?: string };
 		internals?: { replaying?: boolean };
@@ -276,12 +388,20 @@ export function wirePagehideSaves(
 	person: () => string | undefined,
 	reportError: (cause: unknown) => void
 ): { store: PagehideSaveStoreV1; scheduleDrain: () => Promise<void> } {
+	const disabled = deps.internals?.replaying === true || deps.gated === true || !deps.runNow;
+	const syncStorage =
+		!disabled && deps.storeKind === 'indexeddb' ? browserSyncStorage() : undefined;
+	const rawName = (deps.store as { name?: unknown }).name;
+	const storeName = typeof rawName === 'string' && rawName !== '' ? rawName : 'default';
 	const store = createPagehideSaves({
 		store: deps.store,
+		...(syncStorage
+			? { syncStorage, syncPrefix: `loam.${PAGEHIDE_SAVE_TABLE}:${encodeURIComponent(storeName)}:` }
+			: {}),
 		workspace: () => deps.scope.workspace.id,
 		provider: deps.identity?.mode === 'provider',
 		person,
-		disabled: deps.internals?.replaying === true || deps.gated === true || !deps.runNow,
+		disabled,
 		...(deps.disposed ? { disposed: deps.disposed } : {}),
 		documents,
 		apps: deps.apps,
