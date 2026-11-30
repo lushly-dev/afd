@@ -1,6 +1,6 @@
 """`disk-report`: every worktree of every registered repository, with what could be reclaimed.
 
-Read-only. The tiers are the proposal's (docs/features/active/disk-hygiene/): 0 tool caches and
+Read-only. The tiers are the proposal's (docs/features/complete/disk-hygiene/): 0 tool caches and
 aged cache folders, 1 build output in an idle worktree, 2 a finished worktree no other tool
 manages, 3 report only (everything else).
 

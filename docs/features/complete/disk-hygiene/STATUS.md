@@ -1,8 +1,10 @@
 # Disk hygiene: status
 
-Epic: [#1684](https://github.com/lushly-dev/afd/issues/1684). File new work for this area as its sub-issue.
+Epic: [#1684](https://github.com/lushly-dev/afd/issues/1684), closed 2026-11-29. Lushly's adoption
+([lushly#2697](https://github.com/lushly-dev/lushly/issues/2697)) is deferred and was detached to
+stand alone. File new disk hygiene work as a standalone issue.
 
-Read this before the [proposal](disk-hygiene.proposal.md). Active since 2026-11-20.
+Read this before the [proposal](disk-hygiene.proposal.md). Active 2026-11-20 to 2026-11-29; complete since.
 
 ## How to keep this file
 
@@ -452,9 +454,11 @@ All GB figures below use botcore's GB (2^30 bytes); `du` sizes are in MiB.
 
 - The `disk-hygiene` skill and adoption in afd (#1691): merged in #1698 on 2026-11-20.
 
-- Publishing a botcore release with the commands (#1692): the owner's step, after the pieces above.
+- Publishing a botcore release with the commands (#1692): `lushly-botcore` `0.8.0` published to PyPI
+  from tag `botcore-v0.8.0` (#1938); closed 2026-11-22.
 
-- Adoption in Lushly ([lushly#2697](https://github.com/lushly-dev/lushly/issues/2697)): after the release.
+- Adoption in Lushly ([lushly#2697](https://github.com/lushly-dev/lushly/issues/2697)): deferred;
+  detached from the epic on 2026-11-29 to stand alone.
 
 - Rollout to the laptop, the always-on Mac and the Windows machine, and retiring the cleanup agent
   (#1693): rolled out 2026-11-20; afd's `regenerable` list finished and the always-on Mac set up

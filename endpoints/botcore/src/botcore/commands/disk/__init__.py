@@ -1,6 +1,6 @@
 """Disk hygiene commands: report and reclaim worktree build output, caches and aged folders.
 
-Design and progress: docs/features/active/disk-hygiene/ in lushly-dev/afd.
+Design and progress: docs/features/complete/disk-hygiene/ in lushly-dev/afd.
 """
 
 from botcore.commands.disk.keep import disk_keep, disk_restore, disk_unkeep
