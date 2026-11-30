@@ -164,7 +164,85 @@ export function stepEnvironment(env = process.env) {
 	);
 }
 
-const state = { child: null, interrupted: null };
+// `clock`: the clockWatch of the tree being proven.
+const state = { child: null, interrupted: null, clock: null };
+
+/**
+ * A watch on the wall clock against a monotonic one for a tree's proof. Each `sample()` reads how
+ * far the wall clock is ahead of the monotonic one; between two readings, a drop beyond what a
+ * slew can do (0.6% of the interval: macOS slews by at most 5 ms a second, plus room for the two
+ * clocks' rate difference) is added to a running excess, which a rise pays back but never below
+ * zero. An excess over 50 ms is a step back. `behind()` samples and returns the largest excess, or
+ * 0. A slew at up to 5 ms a second never trips it while readings come each second; small steps
+ * back add up; a step forward then back trips it as a step back alone would.
+ *
+ * A step back (during a build, between steps, in a stamping wait, after a step forward) leaves
+ * make comparing sources and objects across it, so a verdict could rest on a stale build
+ * (#3414). It is sampled each second through the proof (when the event loop is free), at each
+ * step's exit, before each stamp and after each group; a drop of more than 50 ms across a gap of
+ * over 5 s (a blocked event loop) counts as a step back too, since it may be one. Not seen: a step
+ * back within 50 ms plus 0.6% of the time between two samples (about 56 ms at one a second), and
+ * two steps between samples that net to no step back (forward, then back by less: #3442). Each
+ * reading takes the wall clock between two monotonic reads and is taken again when they are more
+ * than 5 ms apart; after five wide tries it is skipped.
+ */
+export function clockWatch({ now = Date.now, elapsed = () => performance.now() } = {}) {
+	// A reading whose monotonic reads stay more than 5 ms apart is inconclusive: null.
+	const read = () => {
+		for (let tries = 0; tries < 5; tries++) {
+			const before = elapsed();
+			const wall = now();
+			const after = elapsed();
+			if (after - before <= 5)
+				return { ahead: wall - (before + after) / 2, at: (before + after) / 2 };
+		}
+		return null;
+	};
+	let last = null;
+	let excess = 0;
+	let seen = 0;
+	const sample = () => {
+		const reading = read();
+		if (!reading) return;
+		if (last) {
+			const drop = last.ahead - reading.ahead;
+			const gap = reading.at - last.at;
+			excess = Math.max(0, excess + drop - gap * SLEW);
+			if (excess > 50) seen = Math.max(seen, excess);
+			// Over a gap of more than 5 s a drop could be a slew or a step back: it is not trusted.
+			if (gap > LONG_GAP_MS && drop > 50) seen = Math.max(seen, drop);
+		}
+		last = reading;
+	};
+	/** The largest step back any sample saw (one is taken now), or 0. */
+	const behind = () => {
+		sample();
+		return seen;
+	};
+	sample();
+	return { sample, behind };
+}
+
+/** The share of an interval a slew may take back: macOS's 5 ms a second, and room for drift. */
+const SLEW = 0.006;
+
+/** How often clockWatch is sampled during a proof. */
+export const CLOCK_SAMPLE_MS = 1000;
+
+/** A gap between clockWatch readings longer than this cannot tell a drop's slew from a step. */
+export const LONG_GAP_MS = 5000;
+
+/**
+ * Stamps `paths` past `since` with #3410's ensureNewerMtimes, which waits for the next second
+ * (`sleep`, a test's stand-in) and stops for an interrupt.
+ */
+function stamp(worktree, paths, since, { sleep }) {
+	state.clock?.sample();
+	return ensureNewerMtimes(worktree, paths, since, {
+		sleep,
+		interrupted: () => state.interrupted,
+	});
+}
 
 /**
  * How `runStep` starts a step on `platform`: `{ command, args, shell }`.
@@ -218,6 +296,7 @@ export function runStep(step, { cwd, env, log }) {
 			if (settled) return;
 			settled = true;
 			state.child = null;
+			state.clock?.sample();
 			closeSync(fd);
 			done(result);
 		};
@@ -360,7 +439,8 @@ export function missingObjects(git, tree) {
  * when it could not be replayed), each with its items' results.
  */
 async function proveTree({ tree, commit, jobs }, context) {
-	const { root, git, botcore, now, err, proofRoot, env } = context;
+	const { root, git, botcore, now, err, proofRoot, env, sleep } = context;
+	state.clock = clockWatch(context.clock);
 	const started = now();
 	const line = (check, items, steps = [], began = started) => ({
 		v: PROOF_VERSION,
@@ -540,8 +620,14 @@ async function proveTree({ tree, commit, jobs }, context) {
 				err,
 				installed,
 				worktreeBuild,
+				sleep,
 				log: (name) => join(logs, `${index}-${name}.log`),
 			});
+			const lag = state.clock.behind();
+			if (lag)
+				throw new Error(
+					`the wall clock fell ${Math.round(lag)}ms behind a monotonic one during the proof, so a rebuild may have reused objects from before it: run prove again`
+				);
 			lines.push(
 				line(
 					group.id,
@@ -737,7 +823,7 @@ function restore(written, { worktree, wtGit, base }) {
 /** Runs one check for its jobs and answers each. */
 async function runGroup(
 	group,
-	{ worktree, wtGit, base, env, botcore, err, installed, worktreeBuild, log }
+	{ worktree, wtGit, base, env, botcore, err, installed, worktreeBuild, sleep, log }
 ) {
 	const steps = [];
 	const items = [];
@@ -750,14 +836,12 @@ async function runGroup(
 	err(`findings: ${group.id}: ${group.jobs.length} finding(s) in one run`);
 	const builds = group.steps.filter((step) => step.kind === 'build');
 	const rest = group.steps.filter((step) => step.kind !== 'build' && step.kind !== null);
-	if (
-		worktreeBuild?.restored.length &&
-		builds.length > 0 &&
-		group.jobs.some((job) => job.checks?.some((check) => check.cpp))
-	) {
-		await ensureNewerMtimes(worktree, worktreeBuild.restored, worktreeBuild.builtAt, {
-			interrupted: () => state.interrupted,
-		});
+	// A build step or a command may build from the files an overlay writes or a restore puts back,
+	// and a build tool with one-second timestamps (macOS's make 3.81) trusts a write in the second
+	// it last built, so those files are stamped past it (#3394, #3414).
+	const mayBuild = builds.length > 0 || Boolean(group.command);
+	if (worktreeBuild?.restored.length && mayBuild) {
+		await stamp(worktree, worktreeBuild.restored, worktreeBuild.builtAt, { sleep });
 		worktreeBuild.restored = [];
 	}
 	// The reviewed state is built before the check is added, so "does not build" is about it.
@@ -778,7 +862,6 @@ async function runGroup(
 			return { items, steps };
 		}
 	}
-	const builtAt = Date.now();
 	// Two findings naming one test file cannot be told apart by the reader's names.
 	const owners = new Map();
 	for (const job of group.jobs)
@@ -807,6 +890,7 @@ async function runGroup(
 	const jobs = open.filter((job) => !refused.some((entry) => entry.job === job));
 	try {
 		if (jobs.length === 0) return { items, steps };
+		if (mayBuild) await stamp(worktree, written, Date.now(), { sleep });
 		for (const job of jobs) {
 			job.pairs = job.tests.map((path) => ({
 				path,
@@ -816,7 +900,7 @@ async function runGroup(
 		}
 		if (jobs.some((job) => job.cpp)) {
 			await runCppGroup(
-				{ builds, rest, jobs, written, worktree, groupCwd: group.cwd, env, log, steps, builtAt },
+				{ builds, rest, jobs, written, worktree, groupCwd: group.cwd, env, log, steps },
 				{ runStep, readFailures, botcore, interrupted: () => state.interrupted, settle, notRun }
 			);
 			return { items, steps };
@@ -924,7 +1008,7 @@ async function runGroup(
 		return { items, steps };
 	} finally {
 		restore(written, { worktree, wtGit, base });
-		if (worktreeBuild && written.length > 0 && jobs.some((job) => job.cpp)) {
+		if (worktreeBuild && written.length > 0 && mayBuild) {
 			worktreeBuild.restored = [...new Set([...worktreeBuild.restored, ...written])];
 			worktreeBuild.builtAt = Date.now();
 		}
@@ -1220,6 +1304,10 @@ export async function prove(argv, context) {
 		logs: [],
 		left: [],
 		tooling,
+		// A test's stand-ins for the wait before a write is stamped (ensureNewerMtimes) and for the
+		// wall and monotonic clocks clockWatch reads ({ now, elapsed }).
+		sleep: context.sleep,
+		clock: context.clock,
 		// Cargo's intermediate output stays in the worktree, so Botcore's removal of it takes the
 		// build too: a machine's build-dir elsewhere would keep a cold build for every proof.
 		env: {
@@ -1243,6 +1331,10 @@ export async function prove(argv, context) {
 	};
 	process.on('SIGINT', onSignal);
 	process.on('SIGTERM', onSignal);
+	// The clock is read each second for the whole run, so no gap between readings is long enough
+	// for a step back to pass as a slew (clockWatch).
+	const ticks = setInterval(() => state.clock?.sample(), CLOCK_SAMPLE_MS);
+	ticks.unref?.();
 	const stored = [];
 	const notes = [];
 	try {
@@ -1266,7 +1358,9 @@ export async function prove(argv, context) {
 	} finally {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);
+		clearInterval(ticks);
 		state.interrupted = null;
+		state.clock = null;
 	}
 	const proven = stored.every((line) =>
 		line.items.every((item) => item.result === 'failed-as-expected')
