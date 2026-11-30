@@ -13,6 +13,12 @@
 			"exportName": "Actionable"
 		},
 		{
+			"id": "unactionable",
+			"title": "Feasibility/Unactionable",
+			"module": "./probe.stories.ts",
+			"exportName": "Unactionable"
+		},
+		{
 			"id": "worker-locale",
 			"title": "Feasibility/WorkerLocale",
 			"module": "./probe.stories.ts",

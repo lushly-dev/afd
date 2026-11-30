@@ -247,6 +247,8 @@ export const ExtBound = {
 				stepId: 'click-control',
 				kind: 'action',
 			});
+			// The message names the state the click waited for (#3385).
+			expect(timedOut.outcome.failures[0]?.message).toContain("target 'control' is not enabled");
 			expect(timedOut.observation).not.toBeNull();
 
 			// 6. Unqualified `pattern:<id>` resolves in local library even when external library has same id;

@@ -405,10 +405,43 @@ class DelegatedColor extends HTMLElement {
 }
 customElements.define('specimen-delegated-color', DelegatedColor);
 
+class DelegatedText extends HTMLElement {
+	constructor() {
+		super();
+		const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+		root.innerHTML = '<input type="text">';
+	}
+}
+customElements.define('specimen-delegated-text', DelegatedText);
+
+/** A form-associated delegatesFocus host, which its own `disabled` attribute disables. */
+class FormText extends HTMLElement {
+	static formAssociated = true;
+	constructor() {
+		super();
+		this.attachInternals();
+		const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+		root.innerHTML = '<input type="text" aria-label="Postcode">';
+	}
+}
+customElements.define('specimen-form-text', FormText);
+
+/** A delegatesFocus host with no role, whose inner text input is disabled or read-only. */
+const delegatedText = (label: string, state: 'disabled' | 'readonly') => {
+	const host = document.createElement('specimen-delegated-text');
+	const input = host.shadowRoot?.querySelector('input') as HTMLInputElement;
+	input.setAttribute('aria-label', label);
+	input.setAttribute(state, '');
+	return { host, input };
+};
+
 /**
- * Playwright 1.65's fill (#901). Each control starts inert or read-only and is released 300 ms
- * after the fill before it, so a fill that waits records `false` for the state when its input arrives. The
- * nested editor records the element that has focus, and a malformed date fills as empty.
+ * Playwright 1.65's fill (#901). Each control starts inert, disabled or read-only and is released
+ * 300 ms after the step before it, so a fill that waits records `false` for the state when its
+ * input arrives. Two delegatesFocus hosts hold a disabled and a read-only input, a
+ * form-associated one is disabled itself, and two more are `aria-disabled` and
+ * `aria-readonly` under their own role (#3385). The nested editor records the element that
+ * has focus, and a malformed date fills as empty.
  */
 export const Actionable = {
 	render: () => {
@@ -421,20 +454,71 @@ export const Actionable = {
 		const date = document.createElement('input');
 		date.type = 'date';
 		date.setAttribute('aria-label', 'Date');
-		// Each control is released 300 ms after the fill before it lands, so every fill starts
+		// Each control is released 300 ms after the step before it lands, so every fill starts
 		// while its own control is still held.
 		const release = (action: () => void) => setTimeout(action, 300);
+		const start = document.createElement('button');
+		start.id = 'start';
+		start.textContent = 'Start';
+		start.addEventListener('click', () =>
+			release(() => {
+				gate.inert = false;
+			})
+		);
 		date.addEventListener('input', () => {
 			record('dateInert', String(gate.inert));
 			release(() => wrapper()?.removeAttribute('inert'));
 		});
 		gate.append(date);
+		// No role on the host: its inner control is the one checked for editable.
 		const delegated = document.createElement('specimen-delegated-color');
-		delegated.setAttribute('role', 'textbox');
 		delegated.setAttribute('aria-label', 'Colour field');
 		const wrapper = () => delegated.shadowRoot?.querySelector('div');
 		delegated.addEventListener('input', () => {
 			record('delegatedInert', String(wrapper()?.hasAttribute('inert')));
+			release(() => {
+				disabledText.input.disabled = false;
+			});
+		});
+		const disabledText = delegatedText('Name', 'disabled');
+		disabledText.host.id = 'disabled-host';
+		disabledText.host.addEventListener('input', () => {
+			record('delegatedDisabled', String(disabledText.input.disabled));
+			release(() => {
+				readonlyText.input.readOnly = false;
+			});
+		});
+		const readonlyText = delegatedText('City', 'readonly');
+		readonlyText.host.id = 'readonly-host';
+		readonlyText.host.addEventListener('input', () => {
+			record('delegatedReadonly', String(readonlyText.input.readOnly));
+			release(() => formText.removeAttribute('disabled'));
+		});
+		const formText = document.createElement('specimen-form-text');
+		formText.setAttribute('disabled', '');
+		formText.addEventListener('input', () => {
+			record('formHostDisabled', String(formText.matches(':disabled')));
+			release(() => ariaHost.removeAttribute('aria-disabled'));
+		});
+		// The host's own role carries its `aria-disabled`; the colour input's role would not.
+		const ariaHost = document.createElement('specimen-delegated-color');
+		ariaHost.id = 'aria-host';
+		ariaHost.setAttribute('role', 'textbox');
+		ariaHost.setAttribute('aria-label', 'Accent');
+		ariaHost.setAttribute('aria-disabled', 'true');
+		ariaHost.shadowRoot?.querySelector('div')?.removeAttribute('inert');
+		ariaHost.addEventListener('input', () => {
+			record('ariaHostDisabled', String(ariaHost.hasAttribute('aria-disabled')));
+			release(() => readonlyAriaHost.removeAttribute('aria-readonly'));
+		});
+		const readonlyAriaHost = document.createElement('specimen-delegated-color');
+		readonlyAriaHost.id = 'readonly-aria-host';
+		readonlyAriaHost.setAttribute('role', 'textbox');
+		readonlyAriaHost.setAttribute('aria-label', 'Border');
+		readonlyAriaHost.setAttribute('aria-readonly', 'true');
+		readonlyAriaHost.shadowRoot?.querySelector('div')?.removeAttribute('inert');
+		readonlyAriaHost.addEventListener('input', () => {
+			record('ariaHostReadonly', String(readonlyAriaHost.hasAttribute('aria-readonly')));
 			release(() => readonly.removeAttribute('aria-readonly'));
 		});
 		const readonly = document.createElement('div');
@@ -461,27 +545,55 @@ export const Actionable = {
 		malformed.id = 'malformed';
 		malformed.setAttribute('aria-label', 'Malformed');
 		malformed.addEventListener('input', () => record('malformedValue', malformed.value));
-		container.append(gate, delegated, readonly, outer, malformed);
-		release(() => {
-			gate.inert = false;
-		});
+		container.append(
+			start,
+			gate,
+			delegated,
+			disabledText.host,
+			readonlyText.host,
+			formText,
+			ariaHost,
+			readonlyAriaHost,
+			readonly,
+			outer,
+			malformed
+		);
 		return container;
 	},
 	targets: {
+		start: { selector: '#start' },
 		date: { selector: 'input[type=date]:not(#malformed)' },
-		delegated: { selector: 'specimen-delegated-color' },
+		delegated: { selector: 'specimen-delegated-color:not([role])' },
+		disabled: { selector: '#disabled-host' },
+		readonlyHost: { selector: '#readonly-host' },
+		formHost: { selector: 'specimen-form-text' },
+		ariaHost: { selector: '#aria-host' },
+		readonlyAriaHost: { selector: '#readonly-aria-host' },
 		readonly: { selector: '#readonly' },
 		inner: { selector: '#inner' },
 		malformed: { selector: '#malformed' },
 	},
 	scenario: [
+		{ action: { click: 'start' } },
 		{ action: { fill: 'date', value: '2026-11-29' } },
 		{ action: { fill: 'delegated', value: '#00ff00' } },
+		{ action: { fill: 'disabled', value: 'Grace' } },
+		{ action: { fill: 'readonlyHost', value: 'Oslo' } },
+		{ action: { fill: 'formHost', value: '0150' } },
+		{ action: { fill: 'ariaHost', value: '#0000ff' } },
+		{ action: { fill: 'readonlyAriaHost', value: '#ff0000' } },
 		{ action: { fill: 'readonly', value: 'note' } },
 		{ action: { fill: 'inner', value: 'new' } },
 		{ action: { fill: 'malformed', value: 'not-a-date' } },
 		{ capture: 'filled' },
 	],
+} satisfies SpecimenDefinition;
+
+/** A delegatesFocus host whose inner input stays disabled, so the fill waits out the deadline. */
+export const Unactionable = {
+	render: () => delegatedText('Locked', 'disabled').host,
+	targets: { locked: { selector: 'specimen-delegated-text' } },
+	scenario: [{ action: { fill: 'locked', value: 'never' } }],
 } satisfies SpecimenDefinition;
 
 /** A dedicated worker reports its `navigator.language`, which Playwright 1.65 sets to the locale. */

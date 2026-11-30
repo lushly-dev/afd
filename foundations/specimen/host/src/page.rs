@@ -11,6 +11,7 @@ use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
@@ -129,11 +130,17 @@ const HELPERS: &str = r#"
         return element.shadowRoot.querySelector('input, textarea, [contenteditable]') || element;
     };
 "#;
-/// Returns the element Playwright checks `enabled` and `editable` on.
-const FOLLOW_LABEL: &str = "function () { HELPERS; return retarget(this, 'follow-label'); }";
+/// Returns the element Playwright checks `enabled` and `editable` on; for a fill, the control it
+/// changes, which may be inside a `delegatesFocus` host's shadow root.
+const FOLLOW_LABEL: &str = "function (fill) { HELPERS; const element = retarget(this, 'follow-label'); return fill && element ? delegated(element) : element; }";
+/// Returns the `delegatesFocus` host of the control a fill changes, or nothing when the fill
+/// changes the element itself.
+const DELEGATING_HOST: &str = "function () { HELPERS; const element = retarget(this, 'follow-label'); return element && delegated(element) !== element ? element : null; }";
 /// Playwright's `checkElementStates`: `"ok"`, the first missing state, or a thrown error.
-/// `role` is the ARIA role of the follow-label target.
-const STATES: &str = r#"async function (states, role) {
+/// `role` is the ARIA role of the element `FOLLOW_LABEL` returns, and `fill` says it was asked
+/// for a fill, so the same control is checked here; `hostRole` is the role of that control's
+/// `delegatesFocus` host, whose own disabled and read-only states also hold a fill.
+const STATES: &str = r#"async function (states, role, fill, hostRole) {
     HELPERS;
     if (!this.isConnected) throw new Error('Element is not attached to the DOM');
     if (states.includes('stable')) {
@@ -147,13 +154,18 @@ const STATES: &str = r#"async function (states, role) {
         const element = retarget(this, state === 'visible' ? 'none' : 'follow-label');
         if (!element || !element.isConnected) throw new Error('Element is not attached to the DOM');
         if (state === 'visible' && !visible(element)) return 'visible';
-        if (state === 'enabled' && disabled(element, role)) return 'enabled';
-        // A fill waits on the control it changes, which may be inside a host's shadow root.
-        if (state === 'non-inert' && inert(states.includes('editable') ? delegated(element) : element)) return 'non-inert';
+        // A fill waits on the control it changes, which may be inside a host's shadow root. A
+        // host that is itself disabled (form-associated, in a disabled fieldset, or
+        // `aria-disabled` under its role) or `aria-readonly` still holds it.
+        const control = state !== 'visible' && fill ? delegated(element) : element;
+        const hosted = control !== element;
+        const off = disabled(control, role) || (hosted && disabled(element, hostRole));
+        if (state === 'enabled' && off) return 'enabled';
+        if (state === 'non-inert' && inert(control)) return 'non-inert';
         if (state === 'editable') {
-            const value = readonly(element, role);
+            const value = readonly(control, role);
             if (value === 'error') throw new Error('Element is not an <input>, <textarea>, <select> or [contenteditable] and does not have a role allowing [aria-readonly]');
-            if (disabled(element, role) || value) return 'editable';
+            if (off || value || (hosted && readonly(element, hostRole) === true)) return 'editable';
         }
     }
     return 'ok';
@@ -236,6 +248,49 @@ const RETRIES: &[u64] = &[0, 20, 100, 100, 500];
 pub struct Page<'a> {
     pub cdp: &'a Cdp,
     pub session: String,
+    /// What an action is waiting for, so a deadline that cancels the wait can name it.
+    pub waiting: Waiting,
+}
+
+/// The actionability state an action last found missing. An action clears it when it finishes;
+/// a deadline that cancels the action leaves it for the deadline's message.
+#[derive(Clone, Default)]
+pub struct Waiting(Arc<Mutex<Option<String>>>);
+
+impl Waiting {
+    fn set(&self, value: Option<String>) {
+        *self.0.lock().unwrap() = value;
+    }
+
+    /// The suffix, clearing it, for a timeout that reports the wait itself, so a later deadline
+    /// does not name it again.
+    pub fn take_suffix(&self) -> String {
+        let suffix = self.suffix();
+        self.set(None);
+        suffix
+    }
+
+    /// `": target 'name' is not enabled"`, or nothing when no action is waiting.
+    pub fn suffix(&self) -> String {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|reason| format!(": {reason}"))
+            .unwrap_or_default()
+    }
+}
+
+/// Playwright's wording for a state an element is missing.
+fn unmet(state: &str) -> &str {
+    match state {
+        "visible" => "is not visible",
+        "enabled" => "is not enabled",
+        "editable" => "is not editable",
+        "non-inert" => "is inert",
+        "stable" => "is not stable",
+        _ => "is not actionable",
+    }
 }
 
 impl Page<'_> {
@@ -507,8 +562,40 @@ impl Page<'_> {
     }
 
     /// Wait, with Playwright's retry intervals, until the element has the action's states
-    /// (and, for pointer actions, receives the pointer). Bounded by the render deadline.
+    /// (and, for pointer actions, receives the pointer). Bounded by the render deadline, whose
+    /// message names the state still missing.
     async fn actionable(
+        &self,
+        name: &str,
+        target: &Value,
+        kind: &str,
+    ) -> Result<(String, Option<(f64, f64)>)> {
+        let result = self.wait_actionable(name, target, kind).await;
+        self.waiting.set(None);
+        result
+    }
+
+    /// The ARIA role of the element `FOLLOW_LABEL` returns, or `""` when it returns none.
+    async fn follow_label_role(&self, object: &str, fill: bool) -> Result<String> {
+        self.role_of(object, FOLLOW_LABEL, json!([{ "value": fill }]))
+            .await
+    }
+
+    /// The ARIA role of the element `function` returns on `object`, or `""` when it returns none.
+    async fn role_of(&self, object: &str, function: &str, args: Value) -> Result<String> {
+        let labelled = self
+            .call_on(object, function, args, false)
+            .await?
+            .pointer("/result/objectId")
+            .and_then(Value::as_str)
+            .map(String::from);
+        match &labelled {
+            Some(labelled) => self.role(labelled).await,
+            None => Ok(String::new()),
+        }
+    }
+
+    async fn wait_actionable(
         &self,
         name: &str,
         target: &Value,
@@ -527,21 +614,23 @@ impl Page<'_> {
                 ))
                 .await;
             }
-            let labelled = self
-                .call_on(&object, FOLLOW_LABEL, json!([]), false)
-                .await?
-                .pointer("/result/objectId")
-                .and_then(Value::as_str)
-                .map(String::from);
-            let role = match &labelled {
-                Some(labelled) => self.role(labelled).await?,
-                None => String::new(),
+            let role = self.follow_label_role(&object, kind == "fill").await?;
+            // A fill also checks the host of a delegated control, under the host's own role.
+            let host_role = if kind == "fill" {
+                self.role_of(&object, DELEGATING_HOST, json!([])).await?
+            } else {
+                String::new()
             };
             let verdict = match self
                 .call(
                     &object,
                     STATES,
-                    json!([{ "value": states }, { "value": role }]),
+                    json!([
+                        { "value": states },
+                        { "value": role },
+                        { "value": kind == "fill" },
+                        { "value": host_role }
+                    ]),
                 )
                 .await
             {
@@ -553,7 +642,9 @@ impl Page<'_> {
                 }
                 Err(error) => return Err(error),
             };
-            if verdict.as_str() != Some("ok") {
+            if let Some(state) = verdict.as_str().filter(|state| *state != "ok") {
+                self.waiting
+                    .set(Some(format!("target '{name}' {}", unmet(state))));
                 continue;
             }
             if kind == "fill" {
@@ -563,6 +654,8 @@ impl Page<'_> {
                 .send("DOM.scrollIntoViewIfNeeded", json!({ "objectId": object }))
                 .await;
             let Some((x, y)) = self.point(&object).await? else {
+                self.waiting
+                    .set(Some(format!("target '{name}' is not in the viewport")));
                 continue;
             };
             let hit = self
@@ -571,6 +664,9 @@ impl Page<'_> {
             if hit.as_bool() == Some(true) {
                 return Ok((object, Some((x, y))));
             }
+            self.waiting.set(Some(format!(
+                "target '{name}' does not receive pointer events"
+            )));
         }
         unreachable!()
     }

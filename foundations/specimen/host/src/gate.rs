@@ -116,7 +116,8 @@ pub(crate) async fn run_gate(
                     .filter(|s| !s.is_empty())
                     .unwrap_or("step");
                 Err(anyhow!(
-                    "Gate step '{step_id}' timed out after {timeout_ms}ms"
+                    "Gate step '{step_id}' timed out after {timeout_ms}ms{}",
+                    page.waiting.take_suffix()
                 ))
             }
         };

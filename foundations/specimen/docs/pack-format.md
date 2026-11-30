@@ -465,10 +465,11 @@ sources alone say.
   no value at a place a schema constrains. A case that a file-at-a-time JSON
   Schema check accepts although `checkPack` refuses it says why in
   `jsonSchema`. A reader that is meant to answer a case differently has its
-  answer and a reason under `readers.<reader>`, which the tests require: today
-  only `v2:proto-map-key`, a `__proto__` map key that Zod's record parser
-  skips, so `checkPack` accepts it where the Rust reader and the JSON Schema
-  refuse it ([#3120](https://github.com/lushly-dev/afd/issues/3120)).
+  answer and a reason under `readers.<reader>`, which the tests require; no
+  case has one today. `checkPack` renames a `__proto__` key before Zod reads
+  the file, since Zod's record parser skips that key unchecked, so it refuses
+  one as the Rust reader and the JSON Schema do
+  ([#3120](https://github.com/lushly-dev/afd/issues/3120)).
 
 Specimen's tests check that both valid forms pass, that the exported catalog
 is the one `packCatalog` writes, that each invalid case yields exactly its

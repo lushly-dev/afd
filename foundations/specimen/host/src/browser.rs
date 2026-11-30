@@ -428,6 +428,8 @@ struct Attempt {
     ready: std::sync::atomic::AtomicBool,
     /// What the attempt is doing, for the deadline's message.
     phase: Mutex<&'static str>,
+    /// What its page's action is waiting for, for the deadline's message.
+    waiting: crate::page::Waiting,
 }
 
 /// The binding `vitest/browser`'s stand-in calls, in `src/browser/vitest-browser.ts`.
@@ -487,7 +489,11 @@ impl Attempt {
         let (RUN_PHASE, Some(session)) = (phase, session) else {
             return phase;
         };
-        let page = Page { cdp, session };
+        let page = Page {
+            cdp,
+            session,
+            waiting: Default::default(),
+        };
         match timeout(
             Duration::from_millis(500),
             page.evaluate("window.__specimenStage ?? null"),
@@ -528,9 +534,10 @@ impl Browser {
             Ok(result) => (result, false),
             Err(_) => (
                 Err(anyhow!(
-                    "Specimen deadline exceeded after {}ms while {}",
+                    "Specimen deadline exceeded after {}ms while {}{}",
                     request.timeout_ms,
-                    attempt.deadline_phase(&self.cdp).await
+                    attempt.deadline_phase(&self.cdp).await,
+                    attempt.waiting.suffix()
                 )),
                 true,
             ),
@@ -547,6 +554,7 @@ impl Browser {
                 let page = Page {
                     cdp: &self.cdp,
                     session: session.clone(),
+                    waiting: Default::default(),
                 };
                 if timed_out {
                     let _ = timeout(
@@ -676,6 +684,7 @@ impl Browser {
         let page = Page {
             cdp: &self.cdp,
             session,
+            waiting: attempt.waiting.clone(),
         };
         let viewport = prepare(&page, &request.context).await?;
         let mut input = None;

@@ -567,7 +567,7 @@ export const HAND_CASES: HandCase[] = [
 		name: 'v2:proto-map-key',
 		base: 'v2',
 		description:
-			'A facet key `__proto__`, which no key pattern allows and Zod’s record parser skips.',
+			'A facet key `__proto__`, which no key pattern allows although Zod’s record parser skips it.',
 		edits: [
 			{
 				op: 'raw',
@@ -578,13 +578,36 @@ export const HAND_CASES: HandCase[] = [
 				),
 			},
 		],
-		readers: {
-			rust: {
-				problems: [{ path: P('field'), at: '/facets/…', code: 'IDENTIFIER_INVALID' }],
-				reason:
-					'Zod’s record parser skips a `__proto__` key, so checkPack accepts one; the Rust reader refuses it as the format says (#3120)',
+	},
+	{
+		name: 'v2:proto-setup-key',
+		base: 'v2',
+		description: 'A setup key `__proto__`, a record inside the pattern record.',
+		edits: [
+			{
+				op: 'raw',
+				path: P('field'),
+				text: committedText('data/example/patterns/field.json').replace(
+					'"setups": {\n\t\t"default"',
+					'"setups": {\n\t\t"__proto__": {\n\t\t\t"targets": {\n\t\t\t\t"control": {\n\t\t\t\t\t"role": "textbox"\n\t\t\t\t}\n\t\t\t},\n\t\t\t"text": "Mount it."\n\t\t},\n\t\t"default"'
+				),
 			},
-		},
+		],
+	},
+	{
+		name: 'v2:proto-object-key',
+		base: 'v2',
+		description: 'A key `__proto__` in a setup, a strict object, which no field allows.',
+		edits: [
+			{
+				op: 'raw',
+				path: P('field'),
+				text: committedText('data/example/patterns/field.json').replace(
+					'"default": {\n\t\t\t"targets"',
+					'"default": {\n\t\t\t"__proto__": 1,\n\t\t\t"targets"'
+				),
+			},
+		],
 	},
 	...(['v1', 'v2'] as const).map((base) => ({
 		name: `${base}:lone-surrogate`,
