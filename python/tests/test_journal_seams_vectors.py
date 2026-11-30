@@ -14,7 +14,6 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -30,11 +29,19 @@ from afd.direct import create_direct_registry
 from afd.server import create_approval_middleware, create_server
 from afd.server.approval import ApprovalRequest, ApprovalSummary, approval_id
 from afd.server.journal import create_journal_middleware
+from tests.vector_support import (
+    assert_result,
+    call_tool,
+    cases,
+    http_client,
+    load,
+    python_gap,
+    tool_result,
+)
 
-SPEC = Path(__file__).resolve().parents[2] / "spec" / "vectors"
-VECTORS = json.loads((SPEC / "journal-seams.json").read_text(encoding="utf-8"))
-TOKENS = json.loads((SPEC / "approval-tokens.json").read_text(encoding="utf-8"))
-GAP = VECTORS["gaps"].get("python")
+VECTORS = load("journal-seams.json")
+TOKENS = load("approval-tokens.json")
+GAP = python_gap(VECTORS)
 ID_PATTERN = re.compile(VECTORS["dispatchId"]["format"]["pattern"])
 MCP = ExposeOptions(mcp=True)
 ID_SCHEMA = {"type": "object", "properties": {"id": {"type": "number"}}}
@@ -241,9 +248,7 @@ def _expected_digest_hash(keys: list[str]) -> str:
 
 
 @pytest.mark.parametrize("engine", ["registry", "server"])
-@pytest.mark.parametrize(
-    "case", VECTORS["dispatchId"]["cases"], ids=lambda case: case["description"]
-)
+@pytest.mark.parametrize("case", cases(VECTORS["dispatchId"]["cases"]))
 async def test_dispatch_id(case, engine):
     if GAP is not None:
         pytest.skip(f"dispatch id: documented Python gap, {GAP}")
@@ -484,36 +489,15 @@ class _ApprovingRelay:
 async def _post(server: Any, tool: str, arguments: Any, **params: Any) -> dict[str, Any]:
     """One MCP 2026-07-28 tools/call over Streamable HTTP, from a client that can be asked with
     a form (the MCP relay) or a URL (a host's relay)."""
-    import httpx
-
-    meta = {
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientInfo": {"name": "journal-seams", "version": "0"},
-        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}, "url": {}}},
-    }
-    body = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": tool, "arguments": arguments, "_meta": meta, **params},
-    }
-    headers = {
-        "Accept": "application/json, text/event-stream",
-        "Content-Type": "application/json",
-        "MCP-Protocol-Version": "2026-07-28",
-        "Mcp-Method": "tools/call",
-        "Mcp-Name": tool,
-    }
-    app = server.streamable_http_app(stateless_http=True, json_response=True)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
-        ) as http,
-    ):
-        response = await http.post("/mcp", headers=headers, json=body)
-        assert response.status_code == 200, response.text
-        return response.json()
+    capabilities = {"elicitation": {"form": {}, "url": {}}}
+    async with http_client(server) as http:
+        return await call_tool(
+            http,
+            tool,
+            arguments,
+            meta={"io.modelcontextprotocol/clientCapabilities": capabilities},
+            **params,
+        )
 
 
 def _accept(asked: dict[str, Any]) -> dict[str, Any]:
@@ -559,7 +543,7 @@ async def _run_over_mcp(case: dict[str, Any], seen: _Seen) -> list[dict[str, Any
         tool, arguments = run["command"], run["input"]
     asked = await _post(server, tool, arguments)
     ran = await _post(server, tool, arguments, **_accept(asked))
-    return [json.loads(ran["result"]["content"][0]["text"])]
+    return [tool_result(ran)]
 
 
 def _check(case: dict[str, Any], seen: _Seen, results: list[dict[str, Any]]) -> None:
@@ -568,10 +552,7 @@ def _check(case: dict[str, Any], seen: _Seen, results: list[dict[str, Any]]) -> 
     serialized = [summary.to_dict() for summary, _ in seen.summaries]
     bound = _binding(run["binding"]) if "binding" in run else None
 
-    if "success" in expect:
-        assert first["success"] is expect["success"], first
-    if "code" in expect:
-        assert first["error"]["code"] == expect["code"], first
+    assert_result(first, expect, case["description"])
     if "hookCalls" in expect:
         assert len(seen.summaries) == expect["hookCalls"], seen.summaries
     if "handlerRuns" in expect:
@@ -623,9 +604,7 @@ def _check(case: dict[str, Any], seen: _Seen, results: list[dict[str, Any]]) -> 
         assert seen.requested[-1] == seen.summaries[-1][0].approval_id
 
 
-@pytest.mark.parametrize(
-    "case", VECTORS["approvalSummary"]["cases"], ids=lambda case: case["description"]
-)
+@pytest.mark.parametrize("case", cases(VECTORS["approvalSummary"]["cases"]))
 async def test_approval_summary(case):
     if GAP is not None:
         pytest.skip(f"approval summary: documented Python gap, {GAP}")
@@ -902,7 +881,7 @@ async def test_each_gated_step_of_an_afd_pipe_approved_up_front_gets_its_own_sum
     }
     asked = await _post(server, "afd-pipe", arguments)
     ran = await _post(server, "afd-pipe", arguments, **_accept(asked))
-    body = json.loads(ran["result"]["content"][0]["text"])
+    body = tool_result(ran)
     assert [step["status"] for step in body["steps"]] == ["success"] * 3, body
     assert [summary.command for summary, _ in seen.summaries] == ["todo-delete", "todo-archive"]
     assert all(summary.via == "elicitation" for summary, _ in seen.summaries)
@@ -1120,9 +1099,7 @@ async def test_a_dict_context_a_middleware_adds_to_still_pickles_during_a_call(h
     assert copy == {"tenant": "t-3"}
 
 
-@pytest.mark.parametrize(
-    "case", VECTORS["contextDigest"]["cases"], ids=lambda case: case["description"]
-)
+@pytest.mark.parametrize("case", cases(VECTORS["contextDigest"]["cases"]))
 def test_context_digest_cases(case: dict[str, Any]):
     if GAP is not None:
         pytest.skip(f"documented Python gap, {GAP}")

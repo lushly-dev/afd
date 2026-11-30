@@ -9,8 +9,6 @@ refusal and journal replay.
 from __future__ import annotations
 
 import copy
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -37,12 +35,9 @@ from afd.direct import (
 from afd.server import ContextField, create_journal_middleware, create_server, define_command
 from afd.server.factory import MCPServer, ServerConfig
 from afd.server.journal import replay_journal
+from tests.vector_support import assert_not_a_gap, assert_result, cases, load
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "app-calls.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("app-calls.json")
 
 
 def _call_grant_for(grant: str) -> CallGrant | None:
@@ -145,20 +140,19 @@ def _check(result: CommandResult[Any], expected: dict[str, Any]) -> None:
         assert wire["error"] == VECTORS["refusal"]
         assert "data" not in wire
     elif "code" in expected:
-        assert wire["success"] is False
-        assert wire["error"]["code"] == expected["code"]
+        assert_result(wire, {"success": False, "code": expected["code"]})
     else:
-        assert wire["success"] is True, wire
-        assert wire["data"] == expected["data"]
+        assert_result(wire, {"success": True, "data": expected["data"]})
 
 
 def test_refusal_code_and_no_gaps():
+    assert_not_a_gap(VECTORS)
     assert VECTORS["gaps"] == {}
     assert VECTORS["refusal"]["code"] == ErrorCodes.CALL_NOT_GRANTED
     assert DEFAULT_EXPOSE.apps is False
 
 
-@pytest.mark.parametrize("case", VECTORS["exposure"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["exposure"]))
 def test_exposure(case):
     expose = _make_expose(case["expose"])
     server = create_server("exposure-check")
@@ -174,7 +168,7 @@ def test_exposure(case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["calls"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["calls"]))
 async def test_calls_on_core_registry(case):
     call = case["call"]
     registry = _core_registry(case["grant"])
@@ -187,7 +181,7 @@ async def test_calls_on_core_registry(case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["calls"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["calls"]))
 async def test_calls_on_server(case):
     call = case["call"]
     server = _server_for(case["grant"])
@@ -200,7 +194,7 @@ async def test_calls_on_server(case):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["batches"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["batches"]))
 async def test_batches_on_server(case):
     server = _server_for(case["grant"])
     payload: dict[str, Any] = {

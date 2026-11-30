@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,18 +10,13 @@ from afd import ExposeOptions, create_command_registry, success
 from afd.core.commands import CommandDefinition, command_to_mcp_tool
 from afd.core.meta_keys import assert_advertised_input_schema, assert_tool_meta, check_meta_entry
 from afd.server import create_server, define_command
+from tests.vector_support import load
 
 MCP = ExposeOptions(mcp=True)
 
-SPEC_VECTORS = Path(__file__).resolve().parents[2] / "spec" / "vectors" / "mcp-resources.json"
-
-
-def _load_vectors() -> dict[str, Any]:
-    return json.loads(SPEC_VECTORS.read_text(encoding="utf-8"))
-
 
 def test_spec_tool_meta_key_vectors():
-    vectors = _load_vectors()
+    vectors = load("mcp-resources.json")
     for case in vectors["toolMetaKeys"]:
         key = case["key"]
         value = case["value"]
@@ -320,14 +313,14 @@ async def test_advertised_schema_confirmations_and_direct_client():
 
 
 async def test_tool_meta_and_advertised_schema_over_real_mcp_transports():
-    from tests.test_mcp_resources_vectors import (
+    from tests.vector_support import (
         LEGACY,
-        _http_client,
-        _legacy_http,
-        _legacy_http_session,
-        _modern_http,
-        _modern_meta,
-        _stream_session,
+        http_client,
+        legacy_session,
+        modern_meta,
+        post_legacy,
+        post_modern,
+        stream_session,
     )
 
     extra = {"dev.umbel/origin": {"plugin": "hello"}, "ui": {"resourceUri": "ui://hello/view.html"}}
@@ -354,21 +347,21 @@ async def test_tool_meta_and_advertised_schema_over_real_mcp_transports():
     async def greet(inp: dict[str, Any]) -> Any:
         return success({"hi": inp["name"]})
 
-    async with _http_client(server, stateless=True) as http:
-        _, tl = await _modern_http(http, "tools/list")
+    async with http_client(server, stateless=True) as http:
+        _, tl = await post_modern(http, "tools/list")
         tool = next(t for t in tl["result"]["tools"] if t["name"] == "hello-greet")
         assert tool["inputSchema"] == advertised
         assert tool["_meta"]["dev.umbel/origin"] == extra["dev.umbel/origin"]
         assert tool["_meta"]["ui"] == extra["ui"]
 
-    async with _http_client(server, stateless=False) as http:
-        sid, _ = await _legacy_http_session(http)
-        tl = await _legacy_http(http, sid, "tools/list")
+    async with http_client(server, stateless=False) as http:
+        sid, _ = await legacy_session(http)
+        tl = await post_legacy(http, sid, "tools/list")
         tool = next(t for t in tl["result"]["tools"] if t["name"] == "hello-greet")
         assert tool["inputSchema"] == advertised
         assert tool["_meta"]["dev.umbel/origin"] == extra["dev.umbel/origin"]
 
-    async with _stream_session(server) as (send, notify):
+    async with stream_session(server) as (send, notify):
         await send(
             "initialize",
             {
@@ -397,8 +390,8 @@ async def test_tool_meta_and_advertised_schema_over_real_mcp_transports():
     async def greet_m(inp: dict[str, Any]) -> Any:
         return success(inp)
 
-    async with _stream_session(server_modern) as (send, _):
-        tl = await send("tools/list", {"_meta": _modern_meta()}, req_id=1)
+    async with stream_session(server_modern) as (send, _):
+        tl = await send("tools/list", {"_meta": modern_meta()}, req_id=1)
         tool = next(t for t in tl["result"]["tools"] if t["name"] == "hello-greet")
         assert tool["inputSchema"] == advertised
         assert tool["_meta"]["dev.umbel/origin"] == extra["dev.umbel/origin"]

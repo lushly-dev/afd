@@ -7,10 +7,8 @@ import dataclasses
 import json
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 import uvicorn
 
@@ -35,16 +33,21 @@ from afd.server import (
     create_server,
     define_command,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-VECTORS = json.loads(
-    (REPO_ROOT / "spec/vectors/contract-advertisement.json").read_text(encoding="utf-8")
+from tests.vector_support import (
+    LEGACY,
+    SPEC,
+    cases,
+    http_client,
+    load,
+    modern_meta,
+    post_modern,
+    stream_session,
 )
-REGISTRY = json.loads((REPO_ROOT / "spec/registry.json").read_text(encoding="utf-8"))
-PY_CAPS = json.loads((REPO_ROOT / "spec/capabilities/python.json").read_text(encoding="utf-8"))
-SPEC_VERSION = (REPO_ROOT / "spec/VERSION").read_text(encoding="utf-8").strip()
 
-MODERN_VERSION = "2026-07-28"
+VECTORS = load("contract-advertisement.json")
+REGISTRY = json.loads((SPEC / "registry.json").read_text(encoding="utf-8"))
+PY_CAPS = json.loads((SPEC / "capabilities/python.json").read_text(encoding="utf-8"))
+SPEC_VERSION = (SPEC / "VERSION").read_text(encoding="utf-8").strip()
 
 
 class _StaticResources:
@@ -125,103 +128,44 @@ def _build_server(features: dict[str, Any]):
     return server
 
 
+_LEGACY_INITIALIZE = {
+    "protocolVersion": LEGACY,
+    "capabilities": {},
+    "clientInfo": {"name": "test", "version": "0"},
+}
+
+
 async def _query_stdio_contract(server: Any, era: str) -> dict[str, Any]:
-    import anyio
-    from mcp.shared.message import SessionMessage
-    from mcp.types import JSONRPCRequest
-
-    from afd.server.sdk_internals import lowlevel_server
-
-    mcp = server._create_mcp_server()
-    lowlevel = lowlevel_server(mcp)
-    assert lowlevel is not None
-    c2s_send, c2s_recv = anyio.create_memory_object_stream[SessionMessage | Exception](16)
-    s2c_send, s2c_recv = anyio.create_memory_object_stream[SessionMessage](16)
-
-    if era == "modern":
-        req = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "server/discover",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
-                }
-            },
-        }
-    else:
-        req = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": {"name": "test", "version": "0"},
-            },
-        }
-
-    async with anyio.create_task_group() as tg:
-        tg.start_soon(lowlevel.run, c2s_recv, s2c_send, lowlevel.create_initialization_options())
-        await c2s_send.send(SessionMessage(JSONRPCRequest.model_validate(req)))
-        msg = await s2c_recv.receive()
-        await c2s_send.aclose()
-        tg.cancel_scope.cancel()
-
-    dumped = msg.message.model_dump(by_alias=True, exclude_none=True)
-    return dumped["result"]["_meta"][CONTRACT_META_KEY]
+    async with stream_session(server) as (send, _):
+        if era == "modern":
+            reply = await send("server/discover", {"_meta": modern_meta()})
+        else:
+            reply = await send("initialize", _LEGACY_INITIALIZE)
+    return reply["result"]["_meta"][CONTRACT_META_KEY]
 
 
 async def _query_http_contract(server: Any, era: str) -> dict[str, Any]:
-    app = server.streamable_http_app(stateless_http=True, json_response=True)
-    if era == "modern":
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": MODERN_VERSION,
-            "Mcp-Method": "server/discover",
-        }
-        body = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "server/discover",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                    "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
-                }
-            },
-        }
-    else:
-        headers = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
-        body = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": {"name": "test", "version": "0"},
-            },
-        }
-    if server._auth_layer is not None:
-        headers["Authorization"] = "Bearer test-token"
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://127.0.0.1:8000",
-        ) as client,
-    ):
-        res = await client.post("/mcp", headers=headers, json=body)
-    assert res.status_code == 200, res.text
-    payload = res.json()
+    headers = {"Authorization": "Bearer test-token"} if server._auth_layer is not None else {}
+    async with http_client(server) as client:
+        if era == "modern":
+            _, payload = await post_modern(client, "server/discover", headers=headers)
+        else:
+            res = await client.post(
+                "/mcp",
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    **headers,
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": _LEGACY_INITIALIZE,
+                },
+            )
+            assert res.status_code == 200, res.text
+            payload = res.json()
     return payload["result"]["_meta"][CONTRACT_META_KEY]
 
 
@@ -242,7 +186,7 @@ def test_contract_version_and_supported_profiles_match_registry() -> None:
     assert dict(PYTHON_SUPPORTED_PROFILES) == expected
 
 
-@pytest.mark.parametrize("case", VECTORS["builder"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["builder"], name="id"))
 def test_builder_vectors(case: dict[str, Any]) -> None:
     built = build_server_contract(case["profiles"], case["version"])
     if "expectKeys" in case:
@@ -250,7 +194,7 @@ def test_builder_vectors(case: dict[str, Any]) -> None:
     assert json.dumps(built, separators=(",", ":")) == case["expectJson"]
 
 
-@pytest.mark.parametrize("case", VECTORS["server"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["server"], name="id"))
 @pytest.mark.parametrize("era", ["modern", "legacy"])
 async def test_server_vectors(case: dict[str, Any], era: str) -> None:
     server = _build_server(case["features"])
@@ -275,7 +219,7 @@ async def test_server_vectors(case: dict[str, Any], era: str) -> None:
         assert profile_id not in profiles
 
 
-@pytest.mark.parametrize("case", VECTORS["client"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["client"], name="id"))
 def test_client_parser_vectors(case: dict[str, Any]) -> None:
     parsed = parse_server_contract(case["meta"])
     if case["expect"] is None:
@@ -344,7 +288,7 @@ def _start_uvicorn_server(app: Any) -> tuple[str, uvicorn.Server, threading.Thre
     return f"http://127.0.0.1:{port}/mcp", uv_server, thread
 
 
-@pytest.mark.parametrize("case", VECTORS["ignored"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["ignored"], name="id"))
 async def test_client_live_and_ignored_vectors(case: dict[str, Any]) -> None:
     server = _build_server({})
     app = server.streamable_http_app(stateless_http=True, json_response=True)

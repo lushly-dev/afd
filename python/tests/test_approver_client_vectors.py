@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import base64
 import json
-from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,18 +34,22 @@ from afd.server import (
     create_token_rules,
     jwks_key_source,
 )
-
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "approver-client.json").read_text(
-        encoding="utf-8"
-    )
+from tests.vector_support import (
+    assert_not_a_gap,
+    assert_result,
+    call_tool,
+    cases,
+    http_client,
+    load,
+    tool_result,
 )
-MODERN = "2026-07-28"
+
+VECTORS = load("approver-client.json")
 RESOURCE = "https://mcp.test.example/mcp"
 
 
 def test_python_not_in_gaps():
-    assert "python" not in VECTORS["gaps"]
+    assert_not_a_gap(VECTORS)
 
 
 def test_display_limits_match():
@@ -59,7 +61,7 @@ def test_display_limits_match():
     assert limits["maxValues"] == APPROVAL_DISPLAY_LIMITS.max_values
 
 
-@pytest.mark.parametrize("case", VECTORS["display"]["cases"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["display"]["cases"]))
 def test_display(case: dict[str, Any]):
     verdict = approval_display(case["input"])
     actual = "shown" if verdict.ok else verdict.refusal
@@ -151,19 +153,6 @@ def _carrier_server(carrier: dict[str, Any]):
     return server, runs
 
 
-@asynccontextmanager
-async def _http_client(server: Any):
-    import httpx
-
-    app = server.streamable_http_app(stateless_http=True, json_response=True)
-    async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://127.0.0.1:8000"
-        ) as client:
-            yield client
-
-
 def _bearer_for(caller: dict[str, Any]) -> str:
     from tests.test_auth_verifier import NOW, _sign_jws
 
@@ -182,13 +171,12 @@ def _bearer_for(caller: dict[str, Any]) -> str:
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["carrier"]["cases"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("case", cases(VECTORS["carrier"]["cases"]))
 async def test_carrier(case: dict[str, Any]):
     carrier = VECTORS["carrier"]
     server, runs = _carrier_server(carrier)
     tokens: list[str | None] = []
-    async with _http_client(server) as client:
+    async with http_client(server) as client:
         for index, step in enumerate(case["steps"]):
             where = f"{case['description']}, step {index}"
             raw_approval = step.get("approval")
@@ -200,48 +188,30 @@ async def test_carrier(case: dict[str, Any]):
 
             caller = carrier["callers"][step["caller"]]
             meta: dict[str, Any] = {
-                "io.modelcontextprotocol/protocolVersion": MODERN,
                 "io.modelcontextprotocol/clientCapabilities": (
                     {"elicitation": {}} if step["elicit"] else {}
                 ),
-                "io.modelcontextprotocol/clientInfo": {"name": "vectors", "version": "0"},
             }
             if approval is not None:
                 meta[AFD_APPROVAL_META_KEY] = approval
 
-            resp = await client.post(
-                "/mcp",
-                headers={
-                    "Accept": "application/json, text/event-stream",
-                    "Content-Type": "application/json",
-                    "MCP-Protocol-Version": MODERN,
-                    "Mcp-Method": "tools/call",
-                    "Mcp-Name": step["tool"],
-                    "Authorization": f"Bearer {_bearer_for(caller)}",
-                },
-                json={
-                    "jsonrpc": "2.0",
-                    "id": index + 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": step["tool"],
-                        "arguments": step["arguments"],
-                        "_meta": meta,
-                    },
-                },
+            body = await call_tool(
+                client,
+                step["tool"],
+                step["arguments"],
+                meta=meta,
+                headers={"Authorization": f"Bearer {_bearer_for(caller)}"},
+                request_id=index + 1,
             )
-            assert resp.status_code == 200, f"{where}: {resp.text}"
-            body = resp.json()
             assert "result" in body, f"{where}: {body}"
-            content = body["result"]["content"][0]["text"]
-            result = json.loads(content)
+            result = tool_result(body)
 
             token = (result.get("error") or {}).get("details", {}).get("approvalToken")
             expected = step["expected"]
             if expected.get("success") is True:
-                assert result["success"] is True, f"{where}: {result}"
+                assert_result(result, expected, where)
             else:
-                assert result["error"]["code"] == expected["code"], f"{where}: {result}"
+                assert_result(result, expected, where, require=("code",))
                 if "token" in expected:
                     assert (token is not None) is expected["token"], f"{where}: {result}"
                 assert result["error"].get("details", {}).get("reason") == expected.get("reason"), (

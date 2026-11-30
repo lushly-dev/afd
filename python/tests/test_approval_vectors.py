@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,12 +17,9 @@ from afd import Actor, fixed_clock, success
 from afd.core.commands import CommandContext, CommandDefinition
 from afd.server import create_approval_middleware
 from afd.server.approval import _canonical_json, approval_id
+from tests.vector_support import cases, load
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "approval-tokens.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("approval-tokens.json")
 
 
 async def _handler(input: Any, context: Any = None):
@@ -99,7 +95,7 @@ def _payload(token: str) -> str:
     return base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
 
 
-@pytest.mark.parametrize("binding", VECTORS["bindings"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("binding", cases(VECTORS["bindings"]))
 async def test_binding(binding):
     assert _canonical_json(binding["input"]) == binding["canonicalInput"]
 
@@ -121,12 +117,12 @@ async def test_binding(binding):
     assert approval_id(binding["nonce"]) == binding["approvalId"]
 
 
-@pytest.mark.parametrize("entry", VECTORS["approvalIds"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("entry", cases(VECTORS["approvalIds"]))
 def test_approval_id(entry):
     assert approval_id(entry["singleUseKey"]) == entry["approvalId"]
 
 
-@pytest.mark.parametrize("vector", VECTORS["verify"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("vector", cases(VECTORS["verify"]))
 async def test_verify(vector):
     call = _gate(vector.get("now"), vector.get("secrets"), vector.get("replay"))
     outcomes = [
@@ -136,7 +132,7 @@ async def test_verify(vector):
     assert outcomes == vector["expected"]
 
 
-@pytest.mark.parametrize("vector", VECTORS["tokenDelivery"], ids=lambda case: case["description"])
+@pytest.mark.parametrize("vector", cases(VECTORS["tokenDelivery"]))
 async def test_token_delivery(vector):
     call = _gate(include_token=vector.get("includeToken"), relay=vector.get("relay"))
     result = await call(

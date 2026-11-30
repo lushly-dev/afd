@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,9 +26,9 @@ from afd.core.streaming import (
     create_progress_chunk,
 )
 from afd.core.wire import to_wire
+from tests.vector_support import cases, load
 
-ROOT = Path(__file__).resolve().parents[2]
-VECTORS = json.loads((ROOT / "spec" / "vectors" / "streaming.json").read_text(encoding="utf-8"))
+VECTORS = load("streaming.json")
 
 
 def _to_chunk(raw: dict[str, Any]) -> StreamChunk:
@@ -56,7 +54,7 @@ async def _yield_all(chunks: list[StreamChunk]) -> AsyncIterator[StreamChunk]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["executor"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["executor"], name="id"))
 async def test_streaming_executor_vector(case: dict[str, Any]):
     signal = asyncio.Event()
     if case.get("preCancelled"):
@@ -116,7 +114,7 @@ async def test_streaming_executor_vector(case: dict[str, Any]):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["consumer"], ids=lambda c: c["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["consumer"], name="id"))
 async def test_streaming_consumer_vector(case: dict[str, Any]):
     chunks = [_to_chunk(item) for item in case["chunks"]]
     data_count = 0

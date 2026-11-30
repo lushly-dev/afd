@@ -12,7 +12,6 @@ that makes ``afd-discover`` callable from ``server.execute`` itself.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Annotated, Any
 
 import jsonschema
@@ -30,14 +29,14 @@ from afd.server import (
     create_approval_middleware,
     create_server,
 )
+from tests.vector_support import SPEC, assert_result, cases, load, python_gap
 
-ROOT = Path(__file__).resolve().parents[2]
-VECTORS = json.loads((ROOT / "spec" / "vectors" / "dispatch.json").read_text(encoding="utf-8"))
-GAPS = VECTORS["gaps"].get("python", {})
+VECTORS = load("dispatch.json")
+GAPS = python_gap(VECTORS) or {}
 
 
 def _result_validator():
-    schema_dir = ROOT / "spec" / "schema"
+    schema_dir = SPEC / "schema"
     registry = referencing.Registry()
     result_schema = None
     for name in ("error.json", "result.json"):
@@ -188,7 +187,7 @@ async def test_registry_surface_registers_the_context_commands_as_plain_commands
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", VECTORS["cases"], ids=lambda case: case["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["cases"], name="id"))
 async def test_dispatch_vector(case: dict[str, Any]):
     gap = case.get("gap")
     if gap and gap in GAPS:
@@ -221,21 +220,8 @@ async def test_dispatch_vector(case: dict[str, Any]):
     _result_validator().validate(wire)
 
     expected = case["expect"]
-    assert result.success is expected["success"]
-    if "code" in expected:
-        assert result.error is not None
-        assert result.error.code == expected["code"]
-    if "retryable" in expected:
-        assert result.error is not None
-        assert result.error.retryable is expected["retryable"]
-    if "message" in expected:
-        assert result.error is not None
-        assert result.error.message == expected["message"]
-    if "recovery" in expected:
-        # null in the vector: the error carries no recovery (spec/recovery.md, Engine errors).
-        assert wire["error"].get("recovery") == expected["recovery"]
-    if "data" in expected:
-        assert result.data == expected["data"]
+    # A null recovery in the vector: the error carries none (spec/recovery.md, Engine errors).
+    assert_result(wire, expected, case["id"], require=("success",))
     assert hooks == expected["hooks"]
 
     if "onCommand" in expected:

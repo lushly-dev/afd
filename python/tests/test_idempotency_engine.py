@@ -799,7 +799,7 @@ async def _two_connections_with(actor: Actor) -> tuple[list[dict[str, Any]], int
     from mcp import Client
     from mcp.client._memory import InMemoryTransport
 
-    from tests.test_idempotency_vectors import tool_value
+    from tests.vector_support import tool_result
 
     runs = 0
 
@@ -830,7 +830,7 @@ async def _two_connections_with(actor: Actor) -> tuple[list[dict[str, Any]], int
     answers = []
     async with Client(InMemoryTransport(sdk)) as first, Client(InMemoryTransport(sdk)) as second:
         for client in (first, second):
-            answers.append(tool_value(await client.call_tool("order-place", {}, meta={KEY: "k1"})))
+            answers.append(tool_result(await client.call_tool("order-place", {}, meta={KEY: "k1"})))
     return answers, runs
 
 
@@ -858,7 +858,7 @@ async def test_without_a_connection_a_hooks_bare_agent_is_refused_before_confirm
     names is scoped by its principal binding."""
     from mcp import Client
 
-    from tests.test_idempotency_vectors import tool_value
+    from tests.vector_support import tool_result
 
     async def served(actor: Actor) -> tuple[list[dict[str, Any]], int]:
         runs = 0
@@ -888,7 +888,7 @@ async def test_without_a_connection_a_hooks_bare_agent_is_refused_before_confirm
 
         async with Client(server._create_mcp_server()) as client:
             answers = [
-                tool_value(await client.call_tool("order-place", {}, meta={KEY: "k1"}))
+                tool_result(await client.call_tool("order-place", {}, meta={KEY: "k1"}))
                 for _ in range(2)
             ]
         return answers, runs

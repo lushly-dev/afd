@@ -5,9 +5,6 @@ failures; the rest of this file covers what the vectors leave to each language: 
 equality with the individual and lazy strategies, H2's re-checks, and H8's reports.
 """
 
-import json
-from pathlib import Path
-
 import pytest
 
 pytest.importorskip("mcp")
@@ -16,12 +13,9 @@ from mcp import Client  # noqa: E402
 
 from afd import ExposeOptions, success  # noqa: E402
 from afd.server import ContextConfig, create_server  # noqa: E402
+from tests.vector_support import assert_result, cases, load, tool_result  # noqa: E402
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "tool-strategies.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("tool-strategies.json")
 CONTEXT_KEY = "dev.afd/context"
 SERVERS = {item["id"]: item for item in VECTORS["servers"]}
 EVERY_COMMAND = [command["name"] for command in VECTORS["commands"]]
@@ -73,10 +67,10 @@ def _meta(context):
 
 
 def _body(result):
-    return json.loads(result.content[0].text)
+    return tool_result(result)
 
 
-@pytest.mark.parametrize("case", VECTORS["servers"], ids=lambda case: case["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["servers"], name="id"))
 async def test_lists_ttl_and_calls_follow_the_vectors(case):
     server = _build(case["config"])
     async with Client(server._create_mcp_server()) as client:
@@ -90,16 +84,17 @@ async def test_lists_ttl_and_calls_follow_the_vectors(case):
             )
             body = _body(result)
             expected = call["expected"]
-            assert body["success"] is expected["success"], call
             assert result.is_error is (not expected["success"])
-            if not expected["success"]:
-                assert body["error"]["code"] == expected["code"], call
-                if "recovery" in expected:
-                    # null in the vector: the error carries no recovery (spec/recovery.md).
-                    assert body["error"].get("recovery") == expected["recovery"], call
+            # A null recovery in the vector: the error carries none (spec/recovery.md).
+            assert_result(
+                body,
+                expected,
+                str(call),
+                require=("success",) if expected["success"] else ("success", "code"),
+            )
 
 
-@pytest.mark.parametrize("case", VECTORS["constructionFailures"], ids=lambda case: case["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["constructionFailures"], name="id"))
 async def test_misconfigurations_fail_before_the_first_request(case):
     entry = case["entry"]
     with pytest.raises(ValueError) as raised:
@@ -219,7 +214,7 @@ def test_tool_definitions_list_in_configured_order_not_registration_order():
 # ── H3: each tool equals the same server's tool under the strategy it mirrors ────────────────
 
 
-@pytest.mark.parametrize("case", VECTORS["servers"], ids=lambda case: case["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["servers"], name="id"))
 def test_first_class_and_context_tools_equal_the_individual_tools(case):
     hybrid = {tool["name"]: tool for tool in _build(case["config"]).get_tool_definitions()}
     individual_config = {k: v for k, v in case["config"].items() if k != "firstClassTools"}
@@ -232,7 +227,7 @@ def test_first_class_and_context_tools_equal_the_individual_tools(case):
         assert hybrid[name] == individual[name], name
 
 
-@pytest.mark.parametrize("case", VECTORS["servers"], ids=lambda case: case["id"])
+@pytest.mark.parametrize("case", cases(VECTORS["servers"], name="id"))
 def test_meta_tools_equal_the_lazy_tools(case):
     hybrid = {tool["name"]: tool for tool in _build(case["config"]).get_tool_definitions()}
     lazy_config = {k: v for k, v in case["config"].items() if k != "firstClassTools"}

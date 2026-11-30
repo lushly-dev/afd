@@ -7,15 +7,11 @@ answered over MCP 2026-07-28 HTTP, from a client without URL-mode elicitation, w
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 pytest.importorskip("mcp")
-
-import httpx  # noqa: E402
 
 from afd import CommandError, ExposeOptions, success  # noqa: E402
 from afd.server import (  # noqa: E402
@@ -24,15 +20,17 @@ from afd.server import (  # noqa: E402
     RelayPendingDecision,
     create_server,
 )
+from tests.vector_support import (  # noqa: E402
+    assert_not_a_gap,
+    call_tool,
+    http_client,
+    load,
+    tool_result,
+)
 
-MODERN = "2026-07-28"
 MCP = ExposeOptions(mcp=True)
 
-VECTORS = json.loads(
-    (Path(__file__).resolve().parents[2] / "spec" / "vectors" / "human-relay.json").read_text(
-        encoding="utf-8"
-    )
-)
+VECTORS = load("human-relay.json")
 
 
 class _ListingRelay:
@@ -76,49 +74,18 @@ async def _call_without_url(command_name: str, entry: dict[str, str]) -> tuple[d
         runs += 1
         return success({"ran": True})
 
-    app = server.streamable_http_app(stateless_http=True, json_response=True)
-    async with (
-        app.router.lifespan_context(app),
-        httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000"
-        ) as http,
-    ):
-        response = await http.post(
-            "/mcp",
-            headers={
-                "Accept": "application/json, text/event-stream",
-                "Content-Type": "application/json",
-                "MCP-Protocol-Version": MODERN,
-                "Mcp-Method": "tools/call",
-                "Mcp-Name": command_name,
-            },
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {
-                    "name": command_name,
-                    "arguments": {},
-                    "_meta": {
-                        "io.modelcontextprotocol/protocolVersion": MODERN,
-                        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}},
-                    },
-                },
-            },
+    async with http_client(server) as http:
+        response = await call_tool(
+            http,
+            command_name,
+            {},
+            meta={"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}},
         )
-        assert response.status_code == 200, response.text
-        return response.json(), runs
-
-
-def _command_result(response: dict[str, Any]) -> dict[str, Any]:
-    result = response["result"]
-    if isinstance(result.get("structuredContent"), dict):
-        return result["structuredContent"]
-    return json.loads(result["content"][0]["text"])
+        return response, runs
 
 
 def test_python_is_not_a_gap() -> None:
-    assert "python" not in VECTORS["gaps"]
+    assert_not_a_gap(VECTORS)
     assert VECTORS["pending"]
     assert VECTORS["invalid"]
 
@@ -126,7 +93,7 @@ def test_python_is_not_a_gap() -> None:
 async def test_each_pending_case_is_refused_with_exactly_its_error() -> None:
     for case in VECTORS["pending"]:
         response, runs = await _call_without_url(case["command"], case["relay"])
-        refused = _command_result(response)
+        refused = tool_result(response)
         assert refused["success"] is False, case["name"]
         assert refused["error"] == case["error"], case["name"]
         assert runs == 0, case["name"]
