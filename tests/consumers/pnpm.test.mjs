@@ -171,7 +171,10 @@ test('verifies scoped a>b overrides against snapshots when b is truncated and co
  * Disables pnpm's `manage-package-manager-versions` so a cold `PNPM_HOME` does not ask the local
  * fixture registry for `/pnpm` when `packageManager` differs from the ambient `pnpm` version
  * (#3443), and disables `package-manager-strict` so strict pnpm versions/configs do not reject the
- * deliberate mismatch.
+ * deliberate mismatch. Sets `COREPACK_ENABLE_PROJECT_SPEC=0` so that, where `pnpm` is corepack's
+ * shim, corepack runs its own pnpm rather than the consumer's `packageManager` pin in both installs
+ * that use this env; otherwise the pinned pnpm runs instead of the ambient one and can ask the
+ * fixture registry for `/pnpm`, or corepack fails to fetch an uncached pin (#3478).
  */
 function coldOfflineEnv(registry, coldPnpm) {
 	return registry.env({
@@ -183,6 +186,7 @@ function coldOfflineEnv(registry, coldPnpm) {
 		npm_config_manage_package_manager_versions: 'false',
 		pnpm_config_package_manager_strict: 'false',
 		npm_config_package_manager_strict: 'false',
+		COREPACK_ENABLE_PROJECT_SPEC: '0',
 		HTTP_PROXY: 'http://127.0.0.1:1',
 		HTTPS_PROXY: 'http://127.0.0.1:1',
 		http_proxy: 'http://127.0.0.1:1',
