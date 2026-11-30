@@ -70,10 +70,10 @@ step 7.
 | Track | Sub-issues | What it gives | Specified in |
 | --- | --- | --- | --- |
 | Gate | [#3196](https://github.com/lushly-dev/afd/issues/3196), [#3415](https://github.com/lushly-dev/afd/issues/3415) (under [#1546](https://github.com/lushly-dev/afd/issues/1546), not this epic) | Phase 5's exit: a hosted mode that filters every answer for its caller | [Phase 5 specification](phases/5-auth-hosted/spec.md), section 14 |
-| A. Sign-in the deployer chooses | [#3623](https://github.com/lushly-dev/afd/issues/3623) (A1 to A3), [#3624](https://github.com/lushly-dev/afd/issues/3624) (U1 to U4) | A provider whose tokens are not RFC 9068 with EAP `acr` values can be used, by a preset or by naming its shape | [Auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), written and confirmed (D182 to D188, D203) |
+| A. Sign-in the deployer chooses | [#3623](https://github.com/lushly-dev/afd/issues/3623) (A1 to A3), [#3624](https://github.com/lushly-dev/afd/issues/3624) (S0, U1 to U4) | A provider whose tokens are not RFC 9068 with EAP `acr` values can be used, by a preset or by naming its shape | [Auth profiles specification](phases/5-auth-hosted/auth-profiles.spec.md), written and confirmed (D182 to D188, D203) |
 | R. Something to install | [#3625](https://github.com/lushly-dev/afd/issues/3625) | One Linux x86_64 binary and one container image of `umbel-first-party`, with a version to pin | Nothing yet: step R1 writes it |
 | I. Ideas for several people | [#3627](https://github.com/lushly-dev/afd/issues/3627), [#3628](https://github.com/lushly-dev/afd/issues/3628) | A supported, tested configuration for a team on one instance | The [Ideas specification](plugins/ideas/spec.md) covers one person; step I1 amends it |
-| G. The guide | [#3626](https://github.com/lushly-dev/afd/issues/3626) | A walk-through from nothing to a team signed in | Nothing yet: the issue's eight items, and the ninth this plan adds |
+| G. The guide | [#3626](https://github.com/lushly-dev/afd/issues/3626) | A walk-through from nothing to a team signed in | Nothing yet: the issue's nine items, the ninth added by this plan |
 
 ## Order
 
@@ -230,8 +230,8 @@ wrote before #3296's fix, and who reads them after a move to a hosted mode. It b
 ## Track G. The guide
 
 One guide in `endpoints/umbel/docs/`, linked from the README. The
-[issue](https://github.com/lushly-dev/afd/issues/3626) lists eight items; this plan adds a ninth, since the outcome
-ends with each person's agent connected and no item covers it.
+[issue](https://github.com/lushly-dev/afd/issues/3626) lists nine items; the ninth was added by this plan, since the outcome
+ends with each person's agent connected and none of the first eight covered it.
 
 | Step | Deliverable | Needs | Exit |
 | --- | --- | --- | --- |
@@ -268,7 +268,10 @@ and F2 and F5 were found while writing this plan.
 | F4 | A private idea in a shared space now, or two spaces a person for now | Not now: leave [#3628](https://github.com/lushly-dev/afd/issues/3628) deferred and decide after a team has used a shared space | It is not needed for the outcome, it reopens a slice closed as not planned ([#2013](https://github.com/lushly-dev/afd/issues/2013)), and a leak here is a privacy defect, so it wants its own specification | I3 only |
 | F5 | Which provider the first team signs in with, and so which the guide and the exit walk use; and which harnesses the walk connects | Better Auth, if a released version reports `acr` and `amr` by then; otherwise the provider the team already has. The harnesses the team uses daily, one of them shown end to end in the guide | `better-auth` keeps today's standard rule, so logins are `verified` and nothing is loosened; `entra` logins are `declared` and need I1's second answer. Not checked since 2026-11-12: whether Better Auth 1.8 has left beta | G2, X; which preset's confirmation is on the path |
 
-## What this plan found that the issues do not say
+## What this plan found that the issues did not say
+
+As the issues stood when this plan was written, 2026-11-30. Each finding has since gone into its issue, a step
+of this plan or D234; the [Follow-ups](#follow-ups) record the issue edits.
 
 - **The auth profiles specification is stale on the configuration version** and on U3's dependency
   ([Track A](#track-a-sign-in-the-deployer-chooses)). Step S0 rechecks it before any implementing step reads it.
@@ -279,7 +282,7 @@ and F2 and F5 were found while writing this plan.
 - **Scopes alone may not keep a colleague from writing** in another person's space, and a declared-rule provider
   empties `verifiedOnly` at the default ([Track I](#track-i-ideas-for-several-people)). I1's first two answers.
 - **The first release should wait for U4 and I2,** which [#3625](https://github.com/lushly-dev/afd/issues/3625)
-  does not name: it asks only for phase 5's exit ([Order](#order)). F1's second half.
+  did not name: it asked only for phase 5's exit ([Order](#order)). F1's second half.
 - **"Update to a later release" cannot be walked with one release.** The walk uses an unpublished later build
   ([the outcome](#the-outcome-and-when-it-is-met)).
 
@@ -308,9 +311,9 @@ and F2 and F5 were found while writing this plan.
 
 | Date | Raised by | Follow-up | Status |
 | --- | --- | --- | --- |
-| 2026-11-30 | This plan | Step S0 has no issue of its own: it is the first pull request of [#3624](https://github.com/lushly-dev/afd/issues/3624), whose body lists U1 to U4 only | Open: add it to #3624's scope when the issue is triaged |
-| 2026-11-30 | This plan | [#3626](https://github.com/lushly-dev/afd/issues/3626)'s scope lists eight items; item 9, connecting a harness, is added here | Open: add it to the issue when it is triaged |
-| 2026-11-30 | This plan | [#3625](https://github.com/lushly-dev/afd/issues/3625) names phase 5's exit as the release's only gate; this plan adds U4 and I2 | Decided 2026-11-30 (F1, D234): the release waits for both. Open: say so in the issue |
-| 2026-11-30 | This plan | The epic's body says it has no plan document of its own and links STATUS.md; [epics.md](../../../.claude/skills/triage-issues/references/epics.md) has the body link the plan | Open: point [#3622](https://github.com/lushly-dev/afd/issues/3622)'s body here once this file is on `main` |
+| 2026-11-30 | This plan | Step S0 has no issue of its own: it is the first pull request of [#3624](https://github.com/lushly-dev/afd/issues/3624), whose body lists U1 to U4 only | Done 2026-11-30: #3624's body lists S0 before U1, and U1 needs it |
+| 2026-11-30 | This plan | [#3626](https://github.com/lushly-dev/afd/issues/3626)'s scope lists eight items; item 9, connecting a harness, is added here | Done 2026-11-30: #3626's body lists item 9 and the split into G1, G2 and the exit walk |
+| 2026-11-30 | This plan | [#3625](https://github.com/lushly-dev/afd/issues/3625) names phase 5's exit as the release's only gate; this plan adds U4 and I2 | Decided 2026-11-30 (F1, D234): the release waits for both. Done 2026-11-30: #3625's body names its four gates, the route and the preview |
+| 2026-11-30 | This plan | The epic's body says it has no plan document of its own and links STATUS.md; [epics.md](../../../.claude/skills/triage-issues/references/epics.md) has the body link the plan | Done 2026-11-30: [#3622](https://github.com/lushly-dev/afd/issues/3622)'s body links this plan |
 | 2026-11-30 | This plan's review | `better-auth`'s confirmation against a real deployment has no step in the auth profiles specification, where `entra`'s is step E | Open: S0 raises it; operator work shared with [#2007](https://github.com/lushly-dev/afd/issues/2007) |
-| 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | Open: `triage-issues`. F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision |
+| 2026-11-30 | This plan | The six sub-issues are `status:triage`. I1 and G1 need no decision; S0 needs the owner's answer on the configuration version to exit; R1 needs F1 to F3 | F1 to F3 were decided 2026-11-30 (D234), so R1 waits on no decision. Triaged 2026-11-30: #3624, #3625, #3626 and #3627 planned; #3623 deferred as blocked on S0; #3628 deferred for the owner's later decision (F4) |
