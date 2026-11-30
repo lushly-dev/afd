@@ -33,7 +33,7 @@ Versions below describe repository manifests; repository versions alone do not i
 |---|---|---|---|---|
 | Package | 9 `@lushly-dev/*` packages | `afd` | `afd` crate | `afd-cpp` (`afd::afd`) |
 | Version | 3.0.0 | 0.14.0 | 0.3.0 | 0.3.0 |
-| Contract | 1.0-rc (`AFD_CONTRACT_VERSION`) | 1.0-rc (`afd.CONTRACT_VERSION`) | 1.0-rc (`afd::CONTRACT_VERSION`) | 1.0-rc (`afd::contract_version`) |
+| Contract | 1.0 (`AFD_CONTRACT_VERSION`) | 1.0 (`afd.CONTRACT_VERSION`) | 1.0 (`afd::CONTRACT_VERSION`) | 1.0 (`afd::contract_version`) |
 | Distribution | npm | PyPI | [crates.io](https://crates.io/crates/afd); published 0.3.0 | CMake `FetchContent`, `find_package`, `add_subdirectory`; published [cpp-v0.3.0](https://github.com/lushly-dev/afd/releases/tag/cpp-v0.3.0) |
 | Scope | Full stack: core, MCP server, MCP client, DirectClient, CLI, auth, testing, UI packages | Full stack in one package: core, MCP server (the `mcp` SDK's `MCPServer`), client, DirectClient, CLI, auth (`afd.auth`), testing, platform and connectors | Core library, validating registry, batch, pipeline and stream executors, bootstrap commands, optional MCP server (`server` feature), approval-aware in-process `DirectClient`. No remote client | Core library, validating registry, middleware, `DirectClient`, batch, pipeline and stream executors, commands as MCP tools (`afd/mcp.hpp`), and an opt-in MCP stdio server (`afd::mcp_stdio`). No client |
 | Todo backend | stdio (SDK v2), both MCP eras | stdio (`mcp` 2.x), both eras | stdio and Streamable HTTP (`server` feature, on axum), both eras | stdio (hand-rolled), both eras |
@@ -51,7 +51,7 @@ one is N/A in that language by design (C++ serves no HTTP). Rendered from
 <!-- generated:spec-registry:languages:start -->
 |  | TypeScript | Python | Rust | C++ |
 | --- | --- | --- | --- | --- |
-| Core 1.0-rc | Yes | Yes | Partial (43 of 49) | Partial (44 of 49) |
+| Core 1.0 | Yes | Yes | Partial (43 of 49) | Partial (44 of 49) |
 | `authorization` 1.0 | Yes | Yes | Yes | N/A |
 | `tasks` 1.0 | Yes | Yes | Yes | N/A |
 | `output-budgets` 1.0 | Yes | Yes | Yes | Yes |

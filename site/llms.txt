@@ -2,7 +2,7 @@
 
 > Agent-First Development (AFD) is a methodology plus TypeScript, Python, Rust and C++ libraries for building software where AI agents are first-class users. It is about software agents can use, not agents writing code. Commands are the product: define each capability as a typed command, validate it through the CLI, and only then build UI as a thin surface over it. Humans, scripts and agents (over MCP or in-process) all call the same commands and get the same CommandResult.
 
-Contract: 1.0-rc (the shared specification in `spec/`; each package keeps its own version)
+Contract: 1.0 (the shared specification in `spec/`; each package keeps its own version)
 License: MIT
 Repository: https://github.com/lushly-dev/afd
 

@@ -445,7 +445,7 @@
 			"input": {},
 			"expect": {
 				"success": true,
-				"data.contract.version": "1.0-rc",
+				"data.contract.version": "1.0",
 				"data.contract.profiles": { "exists": true },
 				"data.contract.profiles.app-calls.version": "1.0",
 				"data.contract.profiles.output-budgets.version": "1.0",
@@ -461,7 +461,7 @@
 			"input": {},
 			"expect": {
 				"success": true,
-				"data.contract.version": "1.0-rc",
+				"data.contract.version": "1.0",
 				"data.contract.profiles": { "exists": true },
 				"data.contract.profiles.app-calls.version": "1.0",
 				"data.contract.profiles.output-budgets.version": "1.0",

@@ -561,7 +561,7 @@
 			"accepted": false,
 			"key": "afd_contract",
 			"pointer": "/afd_contract",
-			"suggestion": "Name a contract version from spec/VERSION, such as 1.0-rc."
+			"suggestion": "Name a contract version from spec/VERSION, such as 1.0."
 		},
 		{
 			"id": "manifest-ui-not-object",
@@ -6326,6 +6326,25 @@
 			},
 			"accepted": true,
 			"hostContract": "1.0-rc"
+		},
+		{
+			"id": "contract-rc-plugin-final-host",
+			"rule": "afd-contract",
+			"manifest": {
+				"manifest_version": 1,
+				"protocol": 1,
+				"plugin": {
+					"id": "hello",
+					"title": "Hello",
+					"version": "0.1.0",
+					"description": "The reference plugin.",
+					"kind": "example",
+					"domains": ["hello"]
+				},
+				"afd_contract": "1.0-rc"
+			},
+			"accepted": true,
+			"hostContract": "1.0"
 		},
 		{
 			"id": "contract-same-major-minor-differs",

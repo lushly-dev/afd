@@ -9,15 +9,15 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-CONTRACT_VERSION: str = "1.0-rc"
+CONTRACT_VERSION: str = "1.0"
 """The AFD contract version (``spec/VERSION`` in the repository) this package follows.
 
-The contract covers the wire shapes, the pipeline variables, the behavior
-vectors and the todo conformance suite that every AFD language shares. Its
-``MAJOR.MINOR`` version is independent of ``afd.__version__``:
+It is the version of the contract's core (result and errors, dispatch,
+validation, batch and pipeline, exposure and the meta-tools) that every AFD
+language shares; each profile has its own version in ``spec/registry.json``.
+Its ``MAJOR.MINOR`` version is independent of ``afd.__version__``:
 implementations that report the same contract version are meant to agree on
-everything it covers. It reads ``1.0-rc`` until every language loads every
-vector file.
+everything the core covers.
 
 ``afd-help`` reports it as ``contractVersion``. The TypeScript
 (``AFD_CONTRACT_VERSION``), Rust (``afd::CONTRACT_VERSION``) and C++

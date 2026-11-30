@@ -47,7 +47,7 @@ These keep their own work; this review only cross-references them.
 
 - [#1925](https://github.com/lushly-dev/afd/issues/1925) spec: the contract as a core and versioned profiles, in one registry; 13 profiles decided 2026-11-27 ([decisions.md](decisions.md), AR4); merged in #2929
 
-- [#1926](https://github.com/lushly-dev/afd/issues/1926) spec: declare core 1.0 (spec/VERSION, the four constants and the changelog)
+- [#1926](https://github.com/lushly-dev/afd/issues/1926) spec: declare core 1.0 (spec/VERSION, the four constants and the changelog); merged in #3565
 
 - [#1927](https://github.com/lushly-dev/afd/issues/1927) mcp: { version, profiles } advertised on server/discover and initialize by all four languages
 

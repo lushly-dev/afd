@@ -84,7 +84,7 @@ All of the following was verified on 2026-09-26.
   - C++: `afd::contract_version`.
 - **Agents can read it:** `afd-help` output includes `contractVersion`.
 - **Checked:** `alfred parity` compares the four constants with `spec/VERSION` and reports any mismatch.
-- **1.0** is declared when all four languages load every vector file (parity Wave 1). Until then the constants read `1.0-rc`.
+- **1.0** is declared when all four languages load every vector file (parity Wave 1). Until then the constants read `1.0-rc`. (Retired: the owner declared core 1.0 without this condition, [AR2](../../active/architecture-review/decisions.md), and [#1926](https://github.com/lushly-dev/afd/issues/1926) made the declaration.)
 
 ### 2. A version policy for each implementation
 

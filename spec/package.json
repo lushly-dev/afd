@@ -1,9 +1,9 @@
 {
 	"name": "afd-spec",
-	"version": "0.0.2",
+	"version": "0.0.4",
 	"private": true,
 	"description": "Changesets stub for the AFD contract changelog. Its version only counts the folds of pnpm version-track spec; the contract version is in VERSION and is never set from here.",
 	"afd": {
-		"changelogSha256": "b92c969071bce54c7d24f2b5afb9ce099e141f74d91afb770749d3551bb4475f"
+		"changelogSha256": "10a99a722ff3b18b21dd8839b599d8f3fd0d9caa0e03f69d2dd08d212b48e7ce"
 	}
 }

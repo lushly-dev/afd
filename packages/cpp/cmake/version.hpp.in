@@ -20,10 +20,11 @@ inline constexpr std::string_view header_version = AFD_VERSION_STRING;
 std::string_view library_version() noexcept;
 
 /// The AFD contract version (`spec/VERSION` in the repository) this implementation follows: the
-/// wire shapes, pipeline variables, behavior vectors and todo conformance suite that every AFD
-/// language shares. Independent of `header_version`. It reads `1.0-rc` until every language loads
-/// every vector file.
-inline constexpr std::string_view contract_version = "1.0-rc";
+/// version of the contract's core (result and errors, dispatch, validation, batch and pipeline,
+/// exposure and the meta-tools) that every AFD language shares. Each profile has its own version in
+/// `spec/registry.json`. Independent of `header_version`. `afd-help` reports it as
+/// `contractVersion`.
+inline constexpr std::string_view contract_version = "1.0";
 
 } // namespace v@PROJECT_VERSION_MAJOR@_@PROJECT_VERSION_MINOR@
 } // namespace afd
