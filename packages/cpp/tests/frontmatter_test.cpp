@@ -1,5 +1,6 @@
 // Dedicated YAML 1.2 Core frontmatter parser tests (spec/mcp-resources.md, S2).
 #include <string>
+#include <utility>
 
 #include "mcp_stdio/frontmatter.hpp"
 #include <doctest.h>
@@ -167,6 +168,63 @@ TEST_CASE("frontmatter refuses S2 violations: fences, tags, anchors, aliases, du
         parse_skill_frontmatter("---\nname: demo\n? description\n: hello\n---\n");
     REQUIRE_MESSAGE(ok_explicit.has_value(), ok_explicit.error());
     CHECK((*ok_explicit)["description"] == "hello");
+}
+
+// YAML 1.2 lets a tab separate tokens and sit inside a plain scalar, but never indent (YAML 1.2.2,
+// sections 6.1 to 6.3). The answers are the ones Rust's saphyr-parser and TypeScript's yaml agree
+// on.
+TEST_CASE("frontmatter accepts a tab that separates") {
+    // A tab after a line's indentation (`a:` then `  <TAB>b`) is valid YAML 1.2 that this
+    // parser still refuses, as it always has: tracked as a follow-up of #3484.
+    const auto read = [](const std::string& yaml) {
+        return parse_skill_frontmatter("---\n" + yaml + "\n---\n");
+    };
+    const std::pair<std::string, Json> accepted[] = {
+        {"a:\tb", Json{{"a", "b"}}},
+        {"{a:\tb}", Json{{"a", "b"}}},
+        {"{?\tkey: value}", Json{{"key", "value"}}},
+        {"{? key: value}", Json{{"key", "value"}}},
+        {"a: {? b}", Json{{"a", Json{{"b", nullptr}}}}},
+        {"a: [x -]", Json{{"a", Json::array({"x -"})}}},
+        {"a: x\ty", Json{{"a", "x\ty"}}},
+        {"a:\n- \tx", Json{{"a", Json::array({"x"})}}},
+        {"a: b\n\t\nc: d", Json{{"a", "b"}, {"c", "d"}}},
+    };
+    for (const auto& [yaml, expected] : accepted) {
+        const auto parsed = read(yaml);
+        REQUIRE_MESSAGE(parsed.has_value(), yaml, ": ", parsed.error());
+        CHECK_MESSAGE(*parsed == expected, yaml);
+    }
+}
+
+TEST_CASE("frontmatter refuses a tab that indents, and a non-string explicit flow key") {
+    const std::string refused[] = {
+        "a:\n\tb: c",           "a:\n\t- x",       "a:\n\tb",    "a: x\n\ty", "a:\n  \tb: c",
+        "a:\n  b: c\n  \tmore", "a:\n  b:\n\t\tc", "{? [x]: y}", "{? -}",     "{?\t-}",
+    };
+    for (const auto& yaml : refused) {
+        CHECK_MESSAGE(!parse_skill_frontmatter("---\n" + yaml + "\n---\n").has_value(), yaml);
+    }
+}
+
+TEST_CASE("frontmatter names the SKILL.md line of a repeated key") {
+    const auto error = [](const std::string& doc) {
+        const auto parsed = parse_skill_frontmatter(doc);
+        REQUIRE_FALSE(parsed.has_value());
+        return parsed.error();
+    };
+    CHECK(error("---\na: 1\na: |\n  text\n---\n") ==
+          "duplicate key 'a' in skill frontmatter (line 3)");
+    CHECK(error("---\nx:\n  a: 1\n  a: 2\n---\n") ==
+          "duplicate key 'a' in skill frontmatter (line 4)");
+    CHECK(error("---\na: {k: 1,\n  k: 2}\n---\n") ==
+          "duplicate key 'k' in skill frontmatter (line 3)");
+    CHECK(error("---\n? a\n: 1\n? a\n: 2\n---\n") ==
+          "duplicate key 'a' in skill frontmatter (line 4)");
+    CHECK(error("---\na: 1\n?\n  a\n: 2\n---\n") ==
+          "duplicate key 'a' in skill frontmatter (line 4)");
+    CHECK(error("---\n{a: 1, ?\n  a: 2}\n---\n") ==
+          "duplicate key 'a' in skill frontmatter (line 3)");
 }
 
 } // namespace frontmatter_test

@@ -13,46 +13,21 @@
 #include <vector>
 
 #include "detail/utf8.hpp"
+#include "mcp_stdio/frontmatter_scalar.hpp"
 
 namespace afd::inline v0_3::mcp::surface {
 namespace {
 
+// Shared with the scalar resolver in frontmatter_scalar.cpp.
+using frontmatter_scalar::forbidden_indicator_error;
+using frontmatter_scalar::hex_value;
+using frontmatter_scalar::is_digit;
+using frontmatter_scalar::is_octal_digit;
+using frontmatter_scalar::is_space_or_tab;
+using frontmatter_scalar::resolve_plain_scalar;
+using frontmatter_scalar::trim_spaces;
+
 constexpr std::size_t max_frontmatter_bytes = std::size_t{16} << 20;
-
-bool is_space_or_tab(char c) noexcept {
-    return c == ' ' || c == '\t';
-}
-
-bool is_digit(char c) noexcept {
-    return c >= '0' && c <= '9';
-}
-
-bool is_octal_digit(char c) noexcept {
-    return c >= '0' && c <= '7';
-}
-
-int hex_value(char c) noexcept {
-    if (c >= '0' && c <= '9') {
-        return c - '0';
-    }
-    if (c >= 'a' && c <= 'f') {
-        return c - 'a' + 10;
-    }
-    if (c >= 'A' && c <= 'F') {
-        return c - 'A' + 10;
-    }
-    return -1;
-}
-
-std::string_view trim_spaces(std::string_view text) noexcept {
-    while (!text.empty() && is_space_or_tab(text.front())) {
-        text.remove_prefix(1U);
-    }
-    while (!text.empty() && is_space_or_tab(text.back())) {
-        text.remove_suffix(1U);
-    }
-    return text;
-}
 
 std::string_view rtrim_spaces(std::string_view text) noexcept {
     while (!text.empty() && is_space_or_tab(text.back())) {
@@ -85,25 +60,6 @@ bool is_blank_or_comment(std::string_view line) noexcept {
         ++i;
     }
     return i == line.size() || line[i] == '#';
-}
-
-std::optional<std::string> forbidden_indicator_error(char c) {
-    if (c == '!') {
-        return std::string("YAML tags are not allowed in skill frontmatter");
-    }
-    if (c == '&') {
-        return std::string("YAML anchors are not allowed in skill frontmatter");
-    }
-    if (c == '*') {
-        return std::string("YAML aliases are not allowed in skill frontmatter");
-    }
-    if (c == '%') {
-        return std::string("YAML directives are not allowed in skill frontmatter");
-    }
-    if (c == '@' || c == '`') {
-        return std::string("reserved YAML indicator character in skill frontmatter");
-    }
-    return std::nullopt;
 }
 
 bool is_sequence_dash(std::string_view line, std::size_t col) noexcept {
@@ -139,235 +95,6 @@ std::optional<std::size_t> find_block_mapping_colon(std::string_view line, std::
         }
     }
     return std::nullopt;
-}
-
-/// Resolves a trimmed plain (unquoted) scalar using the YAML 1.2 Core Schema (section 10.3.2).
-Expected<Json> resolve_plain_scalar(std::string_view raw) {
-    const std::string_view s = trim_spaces(raw);
-    if (s.empty() || s == "~" || s == "null" || s == "Null" || s == "NULL") {
-        return Json(nullptr);
-    }
-    if (auto err = forbidden_indicator_error(s.front())) {
-        return unexpected(std::move(*err));
-    }
-    if (s == "true" || s == "True" || s == "TRUE") {
-        return Json(true);
-    }
-    if (s == "false" || s == "False" || s == "FALSE") {
-        return Json(false);
-    }
-    // YAML 1.2 Core non-finite floats must be refused (S2 requires finite numbers).
-    if (s == ".inf" || s == ".Inf" || s == ".INF" || s == "+.inf" || s == "+.Inf" || s == "+.INF" ||
-        s == "-.inf" || s == "-.Inf" || s == "-.INF" || s == ".nan" || s == ".NaN" || s == ".NAN") {
-        return unexpected(std::string("non-finite numbers are not allowed in skill frontmatter"));
-    }
-
-    // Octal integer: 0o[0-7]+
-    if (s.size() > 2U && s[0] == '0' && s[1] == 'o') {
-        bool all_octal = true;
-        for (std::size_t i = 2U; i < s.size(); ++i) {
-            if (!is_octal_digit(s[i])) {
-                all_octal = false;
-                break;
-            }
-        }
-        if (all_octal) {
-            std::uint64_t uval = 0;
-            bool overflow = false;
-            for (std::size_t i = 2U; i < s.size(); ++i) {
-                const auto digit = static_cast<std::uint64_t>(s[i] - '0');
-                if (uval > ((std::numeric_limits<std::uint64_t>::max)() - digit) / 8U) {
-                    overflow = true;
-                    break;
-                }
-                uval = uval * 8U + digit;
-            }
-            if (!overflow) {
-                return Json(uval);
-            }
-            double dval = 0.0;
-            for (std::size_t i = 2U; i < s.size(); ++i) {
-                dval = dval * 8.0 + static_cast<double>(s[i] - '0');
-            }
-            if (!std::isfinite(dval)) {
-                return unexpected(
-                    std::string("integer overflows finite number range in skill frontmatter"));
-            }
-            return Json(dval);
-        }
-    }
-
-    // Hexadecimal integer: 0x[0-9a-fA-F]+
-    if (s.size() > 2U && s[0] == '0' && s[1] == 'x') {
-        bool all_hex = true;
-        for (std::size_t i = 2U; i < s.size(); ++i) {
-            if (hex_value(s[i]) < 0) {
-                all_hex = false;
-                break;
-            }
-        }
-        if (all_hex) {
-            std::uint64_t uval = 0;
-            bool overflow = false;
-            for (std::size_t i = 2U; i < s.size(); ++i) {
-                const auto digit = static_cast<std::uint64_t>(hex_value(s[i]));
-                if (uval > ((std::numeric_limits<std::uint64_t>::max)() - digit) / 16U) {
-                    overflow = true;
-                    break;
-                }
-                uval = uval * 16U + digit;
-            }
-            if (!overflow) {
-                return Json(uval);
-            }
-            double dval = 0.0;
-            for (std::size_t i = 2U; i < s.size(); ++i) {
-                dval = dval * 16.0 + static_cast<double>(hex_value(s[i]));
-            }
-            if (!std::isfinite(dval)) {
-                return unexpected(
-                    std::string("integer overflows finite number range in skill frontmatter"));
-            }
-            return Json(dval);
-        }
-    }
-
-    // Decimal integer: [-+]?[0-9]+
-    {
-        std::size_t idx = 0;
-        const bool negative = (s[0] == '-');
-        if (s[0] == '+' || s[0] == '-') {
-            idx = 1U;
-        }
-        if (idx < s.size()) {
-            bool all_digits = true;
-            for (std::size_t i = idx; i < s.size(); ++i) {
-                if (!is_digit(s[i])) {
-                    all_digits = false;
-                    break;
-                }
-            }
-            if (all_digits) {
-                const std::string_view digits = s.substr(idx);
-                if (negative) {
-                    std::int64_t ival = 0;
-                    const auto res = std::from_chars(s.data(), s.data() + s.size(), ival);
-                    if (res.ec == std::errc{} && res.ptr == s.data() + s.size()) {
-                        return Json(ival);
-                    }
-                } else {
-                    std::uint64_t uval = 0;
-                    const auto res =
-                        std::from_chars(digits.data(), digits.data() + digits.size(), uval);
-                    if (res.ec == std::errc{} && res.ptr == digits.data() + digits.size()) {
-                        if (uval <= static_cast<std::uint64_t>(
-                                        (std::numeric_limits<std::int64_t>::max)())) {
-                            return Json(static_cast<std::int64_t>(uval));
-                        }
-                        return Json(uval);
-                    }
-                }
-                // Overflowed 64-bit integer: normalize for JSON float parsing and verify finite.
-                std::size_t nz = 0;
-                while (nz + 1U < digits.size() && digits[nz] == '0') {
-                    ++nz;
-                }
-                std::string norm;
-                if (negative) {
-                    norm.push_back('-');
-                }
-                norm.append(digits.substr(nz));
-                norm.append(".0");
-                Json parsed = Json::parse(norm, nullptr, false);
-                if (parsed.is_discarded() || !parsed.is_number() ||
-                    (parsed.is_number_float() && !std::isfinite(parsed.get<double>()))) {
-                    return unexpected(
-                        std::string("integer overflows finite number range in skill frontmatter"));
-                }
-                return parsed;
-            }
-        }
-    }
-
-    // Decimal float: [-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?
-    // Must contain '.' or 'e'/'E' (pure digits were handled above).
-    {
-        std::size_t i = 0;
-        const bool negative = (s[0] == '-');
-        if (s[0] == '+' || s[0] == '-') {
-            ++i;
-        }
-        const std::size_t int_start = i;
-        while (i < s.size() && is_digit(s[i])) {
-            ++i;
-        }
-        const std::size_t int_end = i;
-        bool has_dot = false;
-        std::size_t frac_start = i;
-        std::size_t frac_end = i;
-        if (i < s.size() && s[i] == '.') {
-            has_dot = true;
-            ++i;
-            frac_start = i;
-            while (i < s.size() && is_digit(s[i])) {
-                ++i;
-            }
-            frac_end = i;
-        }
-        const bool has_int = int_end > int_start;
-        const bool has_frac = frac_end > frac_start;
-        if (has_int || (has_dot && has_frac)) {
-            bool has_exp = false;
-            std::size_t exp_start = i;
-            bool exp_ok = true;
-            if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
-                has_exp = true;
-                ++i;
-                if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
-                    ++i;
-                }
-                const std::size_t exp_digits = i;
-                while (i < s.size() && is_digit(s[i])) {
-                    ++i;
-                }
-                exp_ok = (i > exp_digits);
-            }
-            if (exp_ok && i == s.size() && (has_dot || has_exp)) {
-                std::string norm;
-                if (negative) {
-                    norm.push_back('-');
-                }
-                if (has_int) {
-                    std::size_t nz = int_start;
-                    while (nz + 1U < int_end && s[nz] == '0') {
-                        ++nz;
-                    }
-                    norm.append(s.substr(nz, int_end - nz));
-                } else {
-                    norm.push_back('0');
-                }
-                if (has_dot) {
-                    norm.push_back('.');
-                    if (has_frac) {
-                        norm.append(s.substr(frac_start, frac_end - frac_start));
-                    } else {
-                        norm.push_back('0');
-                    }
-                }
-                if (has_exp) {
-                    norm.append(s.substr(exp_start));
-                }
-                Json parsed = Json::parse(norm, nullptr, false);
-                if (parsed.is_discarded() || !parsed.is_number() ||
-                    (parsed.is_number_float() && !std::isfinite(parsed.get<double>()))) {
-                    return unexpected(std::string("non-finite float in skill frontmatter"));
-                }
-                return parsed;
-            }
-        }
-    }
-
-    return Json(std::string(s));
 }
 
 class FrontmatterParser {
@@ -444,6 +171,12 @@ private:
             return unexpected(std::string("tabs are not allowed for indentation in YAML"));
         }
         return indent;
+    }
+
+    /// ` (line N)`: the line of SKILL.md where the YAML line at `index` is. `lines_[0]` is line 2,
+    /// just after the opening `---`.
+    static std::string on_line(std::size_t index) {
+        return " (line " + std::to_string(index + 2U) + ")";
     }
 
     std::optional<std::string> expect_line_end(std::size_t col) const {
@@ -841,7 +574,8 @@ private:
             if (eof()) {
                 return unexpected(std::string("unterminated flow mapping"));
             }
-            const char c = lines_[line_idx_][col];
+            std::size_t key_line = line_idx_;
+            char c = lines_[line_idx_][col];
             if (c == '}') {
                 ++col;
                 return obj;
@@ -852,7 +586,28 @@ private:
             if (auto err = forbidden_indicator_error(c)) {
                 return unexpected(std::move(*err));
             }
-            if (c == '[' || c == '{' || (c == '?' && is_explicit_key(lines_[line_idx_], col))) {
+            if (c == '?' && is_explicit_key(lines_[line_idx_], col)) {
+                // An explicit key (`{? key: value}`) is the key after the `?` and its separation.
+                ++col;
+                skip_flow_ws(col);
+                if (eof()) {
+                    return unexpected(std::string("unterminated flow mapping"));
+                }
+                c = lines_[line_idx_][col];
+                key_line = line_idx_;
+                const std::string_view key_text = lines_[line_idx_];
+                const bool dash_alone =
+                    c == '-' &&
+                    (col + 1U == key_text.size() || is_space_or_tab(key_text[col + 1U]) ||
+                     key_text.find_first_of(",[]{}", col + 1U) == col + 1U);
+                if (dash_alone || c == '?' || c == ',' || c == '}' || c == ']' || c == ':') {
+                    return unexpected(std::string("an explicit flow mapping key must be a string"));
+                }
+                if (auto err = forbidden_indicator_error(c)) {
+                    return unexpected(std::move(*err));
+                }
+            }
+            if (c == '[' || c == '{') {
                 return unexpected(
                     std::string("non-string mapping key is not allowed in skill frontmatter"));
             }
@@ -884,7 +639,8 @@ private:
                 key_str = k->get<std::string>();
             }
             if (obj.contains(key_str)) {
-                return unexpected("duplicate key '" + key_str + "' in skill frontmatter");
+                return unexpected("duplicate key '" + key_str + "' in skill frontmatter" +
+                                  on_line(key_line));
             }
             skip_flow_ws(col);
             if (eof()) {
@@ -1570,6 +1326,7 @@ private:
     std::optional<std::string> parse_mapping_entry(Json& obj, std::size_t map_indent,
                                                    std::size_t key_col, std::size_t depth) {
         const std::string_view line = lines_[line_idx_];
+        const std::size_t key_line = line_idx_;
         if (key_col == 0U && line == "...") {
             return std::string("unexpected YAML document end marker in skill frontmatter");
         }
@@ -1584,6 +1341,16 @@ private:
             // Explicit YAML block mapping key (`? <key>` followed optionally by `: <value>`).
             // Only string keys are permitted by S2; non-string keys (collections, numbers, etc.)
             // are rejected.
+            // The key is on the `?` line, or else on the next line with content.
+            std::size_t explicit_key_line = key_line;
+            const std::size_t after_mark = line.find_first_not_of(" \t", key_col + 1U);
+            if (after_mark == std::string_view::npos || line[after_mark] == '#') {
+                explicit_key_line = key_line + 1U;
+                while (explicit_key_line < lines_.size() &&
+                       is_blank_or_comment(lines_[explicit_key_line])) {
+                    ++explicit_key_line;
+                }
+            }
             auto key_val = parse_inline_value(map_indent, key_col + 1U, depth + 1U);
             if (!key_val) {
                 return key_val.error();
@@ -1593,7 +1360,8 @@ private:
             }
             std::string explicit_key_str = key_val->get<std::string>();
             if (obj.contains(explicit_key_str)) {
-                return "duplicate key '" + explicit_key_str + "' in skill frontmatter";
+                return "duplicate key '" + explicit_key_str + "' in skill frontmatter" +
+                       on_line(explicit_key_line);
             }
             skip_blank_and_comments();
             Json explicit_val = Json(nullptr);
@@ -1656,7 +1424,7 @@ private:
         }
 
         if (obj.contains(key_str)) {
-            return "duplicate key '" + key_str + "' in skill frontmatter";
+            return "duplicate key '" + key_str + "' in skill frontmatter" + on_line(key_line);
         }
         auto value = parse_inline_value(map_indent, after_colon, depth + 1U);
         if (!value) {

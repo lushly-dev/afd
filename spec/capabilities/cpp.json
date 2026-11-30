@@ -666,6 +666,7 @@
 			"evidence": [
 				"packages/cpp/src/mcp_stdio/resources.cpp",
 				"packages/cpp/src/mcp_stdio/frontmatter.cpp",
+				"packages/cpp/src/mcp_stdio/frontmatter_scalar.cpp",
 				"packages/cpp/tests/frontmatter_test.cpp",
 				"packages/cpp/tests/mcp_resources_vectors_test.cpp"
 			]

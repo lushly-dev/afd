@@ -74,11 +74,6 @@
 			"reason": "Pre-existing violet-elements file over 1,500 lines when AFD-authored code in imported families joined the size gate (#1802); tracked by #504 and #1783"
 		},
 		{
-			"file": "packages/cpp/src/mcp_stdio/frontmatter.cpp",
-			"lines": 1723,
-			"reason": "Pre-existing C++ file over 1,500 lines when C++ joined the size gate (#1802)"
-		},
-		{
 			"file": "packages/cpp/src/mcp_stdio/server.cpp",
 			"lines": 2248,
 			"reason": "Pre-existing C++ file over 1,500 lines when C++ joined the size gate (#1802)"
