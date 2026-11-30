@@ -74,7 +74,7 @@ pub struct TaskLease {
     pub until_ms: i64,
 }
 
-/// One durable task record (`schemas/task-record.v1.json`, `tasks2`).
+/// One durable task record (`schemas/task-record.v1.json`, `tasks3`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRecord {
@@ -88,6 +88,11 @@ pub struct TaskRecord {
     pub command: String,
     /// Validated space the task runs in (#3011).
     pub space: String,
+    /// Keyed digests of the creator's reader filter tokens (bound to `id`), recorded once at
+    /// creation and checked on every read before decoding or settling the row. Empty when no
+    /// reader filter was recorded (fails closed for any caller checked against a reader filter).
+    #[serde(default)]
+    pub readers: Vec<String>,
     /// Whether the command changes state; determines `TASK_LOST` retryability and suggestion.
     pub mutation: bool,
     /// Lifecycle status.
@@ -227,6 +232,10 @@ pub enum TaskCreateOutcome {
 /// a row is read, once a transaction holds the lock), never once for a whole call.
 pub type TaskClock<'a> = &'a (dyn Fn() -> i64 + Sync);
 
+/// Predicate deciding whether a caller may see a task from its recorded space and reader-filter
+/// digests, run before the row's result is decoded or any write is made (#3011, epic #2497).
+pub type TaskAccessCheck<'a> = &'a dyn Fn(&str, &[String]) -> bool;
+
 /// Host-state durable task store trait (phase 6 section 3.1, 5.3).
 ///
 /// Every lookup finds a row by its id **and** its owner digest, so another owner's task answers
@@ -261,11 +270,12 @@ pub trait TaskStore: Send + Sync {
 
     /// Look up task `id` owned by `owner_digest`.
     ///
-    /// When `space_allowed` is `Some(predicate)`, the backend **must** check `predicate(space)` on
-    /// the row's recorded space **before** decoding `result`/`error`, purging, or settling a dead
-    /// lease; if `predicate` returns `false`, return `Ok(None)` immediately with no write or lock
-    /// wait so a caller who lost access to the space cannot distinguish the task from an unknown
-    /// id (#3011).
+    /// When `access_allowed` is `Some(predicate)`, the backend **must** check
+    /// `predicate(space, readers)` on the row's recorded `space` and `readers` **before**
+    /// decoding `result`/`error`, purging, or settling a dead lease; if `predicate` returns
+    /// `false`, return `Ok(None)` immediately with no write or lock wait so a caller who lost
+    /// access to the space or a reader token cannot distinguish the task from an unknown id
+    /// (#3011, epic #2497).
     ///
     /// Reads `clock` after the row is read: a row whose retention has ended is purged (with every
     /// other such row) and answers `None`; a working task whose lease ran out is settled as
@@ -279,7 +289,7 @@ pub trait TaskStore: Send + Sync {
         id: &str,
         owner_digest: &str,
         clock: TaskClock<'_>,
-        space_allowed: Option<&dyn Fn(&str) -> bool>,
+        access_allowed: Option<TaskAccessCheck<'_>>,
     ) -> StateResult<Option<TaskRecord>>;
 
     /// Apply `change` to working task `id` owned by `owner_digest`, then purge what has gone by

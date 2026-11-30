@@ -1,23 +1,25 @@
-//! The space a task runs in, as the shared store reads it (#3011): the one its call names, the
-//! access check's refusal of it. The row's own is read without its result by the store
-//! (`TaskStore::get`'s space check).
+//! The space and reader filter a task runs under, as the shared store reads them (#3011, epic
+//! #2497): the space its call names, the access check's reader filter for it, and its refusal.
+//! The row's own space and recorded reader digests are read without its result by the store
+//! (`TaskStore::get`'s access check).
 
 use serde_json::Value;
 
 use afd::CommandError;
+use umbel_store::ReaderFilter;
 
-/// The access check's refusal of `caller` in `space`, if it refuses it, with its exemptions:
-/// the operator and an un-narrowed caller of mode `none` are not refused here, as the access
+/// The reader filter of `caller` in `space`, or `Ok(None)` for the access check's exemptions:
+/// the operator and an un-narrowed caller of mode `none` are not filtered here, as the access
 /// check middleware does not refuse them (`src/middleware.rs`, `access_check`).
-pub(super) fn refused_for(
+pub(super) fn filter_for(
     config: &crate::Config,
     space: &str,
     caller: &crate::access::Caller,
-) -> Option<CommandError> {
+) -> Result<Option<ReaderFilter>, CommandError> {
     if !caller.gets_one_answer() && caller.narrowing() == &crate::access::Narrowing::None {
-        return None;
+        return Ok(None);
     }
-    crate::access::reader_filter(config, space, caller).err()
+    crate::access::reader_filter(config, space, caller).map(Some)
 }
 
 /// `TASK_SPACES_UNSUPPORTED` (phase 5 section 10.5): a call naming `spaces` (one or more) cannot

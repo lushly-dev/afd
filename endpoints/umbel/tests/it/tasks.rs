@@ -639,7 +639,7 @@ fn stored(dir: &std::path::Path, id: &str) -> (String, Option<i64>) {
     .unwrap();
     connection
         .query_row(
-            "SELECT status, lease_until_ms FROM tasks2 WHERE id = ?1",
+            "SELECT status, lease_until_ms FROM tasks3 WHERE id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -814,6 +814,135 @@ async fn a_task_is_unknown_to_its_owner_once_its_space_is_not_readable() {
     assert_eq!(task_result(&body)["success"], json!(true), "{body}");
 }
 
+/// Epic #2497 (`umbel-task-document-access`): the creator's reader filter is recorded once as
+/// per-row keyed digests and checked on every `tasks/*` request across processes. A refreshed
+/// token of the same owner that keeps the space but loses a claim group finds the task unknown on
+/// every method and process, byte for byte, working or finished, so it cannot cancel it either; a
+/// refreshed token that kept its groups (or gained more) reads it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_is_unknown_to_its_owner_once_a_claim_group_is_lost() {
+    let world = World::start_with(
+        "\n[access.groups.eng]\nmembers = []\nclaim = { issuer = \"as\", name = \"groups\", value = \"eng\" }\n\
+         \n[access.groups.extra]\nmembers = []\nclaim = { issuer = \"as\", name = \"groups\", value = \"extra\" }\n",
+    )
+    .await;
+    let with_eng = bearer(
+        &world
+            .builder("ada", "app")
+            .claim("groups", json!(["eng"]))
+            .sign(),
+    );
+    let lost_eng = bearer(
+        &world
+            .builder("ada", "app")
+            .claim("groups", json!([]))
+            .sign(),
+    );
+    let kept_eng = bearer(
+        &world
+            .builder("ada", "app")
+            .claim("groups", json!(["eng"]))
+            .sign(),
+    );
+    let wider = bearer(
+        &world
+            .builder("ada", "app")
+            .claim("groups", json!(["eng", "extra"]))
+            .sign(),
+    );
+    let in_alpha = json!({ "space": "alpha" });
+
+    // Working task: unknown on both processes when claim group `eng` is lost, and cancel does
+    // not stop it.
+    let waiting = id_of(
+        &call(
+            &world.a.client,
+            &with_eng,
+            "job-wait",
+            in_alpha.clone(),
+            true,
+        )
+        .await,
+    );
+    eventually(|| world.gate.started.load(Ordering::SeqCst) == 1).await;
+    for process in [&world.a, &world.b] {
+        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+            let reply = task_rpc(&process.client, method, &waiting, &lost_eng).await;
+            assert_unknown(&reply, method);
+        }
+    }
+    let body = get(&world.b.client, &waiting, &kept_eng).await;
+    assert_eq!(body["result"]["status"], json!("working"), "{body}");
+    assert_eq!(world.gate.stopped.load(Ordering::SeqCst), 0);
+    world.gate.release.store(true, Ordering::SeqCst);
+    let done_wait = task_result(&settled(&world.b.client, &waiting, &kept_eng).await);
+    assert_eq!(done_wait["success"], json!(true), "{done_wait}");
+
+    // Finished task: unknown on both processes once `eng` is lost; readable with `eng` or a
+    // superset of groups.
+    let id = id_of(&call(&world.a.client, &with_eng, "job-echo", in_alpha, true).await);
+    let done = task_result(&settled(&world.b.client, &id, &kept_eng).await);
+    assert_eq!(done["data"]["space"], json!("alpha"), "{done}");
+    for process in [&world.a, &world.b] {
+        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
+            let reply = task_rpc(&process.client, method, &id, &lost_eng).await;
+            assert_unknown(&reply, method);
+        }
+        for reader in [&kept_eng, &wider] {
+            let body = get(&process.client, &id, reader).await;
+            assert_eq!(
+                task_result(&body)["data"]["space"],
+                json!("alpha"),
+                "{body}"
+            );
+        }
+    }
+
+    // Stored `readers` digests are keyed per row and name no principal or group.
+    let connection =
+        rusqlite::Connection::open(world.dir.path().join("state/shared/tasks.sqlite3")).unwrap();
+    let readers_of = |task_id: &str| -> std::collections::HashSet<String> {
+        let raw: String = connection
+            .query_row(
+                "SELECT readers FROM tasks3 WHERE id = ?1",
+                [task_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        for forbidden in ["space", "principal:", "group:", "eng"] {
+            assert!(!raw.contains(forbidden), "{forbidden} in {raw}");
+        }
+        let parsed: std::collections::HashSet<String> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.len(), 3, "{parsed:?}");
+        for digest in &parsed {
+            let hex = digest
+                .strip_prefix("reader:")
+                .unwrap_or_else(|| panic!("unexpected prefix: {digest}"));
+            assert_eq!(hex.len(), 64, "{digest}");
+            assert!(
+                hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "{digest}"
+            );
+        }
+        parsed
+    };
+    let r_wait = readers_of(&waiting);
+    let r_done = readers_of(&id);
+    assert!(r_wait.is_disjoint(&r_done));
+
+    // Malformed `readers` metadata answers as unknown (-32602), never an internal error (-32603).
+    connection
+        .execute(
+            "UPDATE tasks3 SET readers = 'not-json' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    for reader in [&lost_eng, &kept_eng] {
+        let reply = task_rpc(&world.b.client, "tasks/get", &id, reader).await;
+        assert_unknown(&reply, "malformed readers must answer as unknown");
+    }
+}
+
 /// #3011: a task pipeline runs every step in the one space its task records, its input's or the
 /// default. A step whose own schema defaults its space elsewhere is pinned to the pipeline's, and
 /// a step that takes no space, so cannot say it ran there, stops the pipeline: its result would be
@@ -896,7 +1025,7 @@ async fn a_task_of_a_command_that_declares_no_space_records_the_default() {
     )
     .unwrap();
     let space: String = connection
-        .query_row("SELECT space FROM tasks2 WHERE id = ?1", [&id], |row| {
+        .query_row("SELECT space FROM tasks3 WHERE id = ?1", [&id], |row| {
             row.get(0)
         })
         .unwrap();
@@ -1409,7 +1538,7 @@ async fn a_task_another_process_finds_lost_stops_where_it_runs_and_gets_no_more_
         connection.busy_timeout(Duration::from_secs(5)).unwrap();
         connection
             .execute(
-                "UPDATE tasks2 SET lease_process = 'p-elsewhere', lease_until_ms = 0 WHERE id = ?1",
+                "UPDATE tasks3 SET lease_process = 'p-elsewhere', lease_until_ms = 0 WHERE id = ?1",
                 [&id],
             )
             .unwrap();

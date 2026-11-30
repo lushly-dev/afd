@@ -40,6 +40,7 @@ fn record(id: &str, owner: &str, mutation: bool, created_ms: i64) -> TaskRecord 
         owner: json!({ "effectivePrincipal": owner }),
         command: "sources-sync".to_owned(),
         space: "main".to_owned(),
+        readers: vec!["reader:space".to_owned(), "reader:group".to_owned()],
         mutation,
         status: TaskStatus::Working,
         status_message: None,
@@ -97,6 +98,11 @@ fn owners(env: &StateEnv<'_>) -> CaseResult {
     ensure_eq(found.status, TaskStatus::Working, "working")?;
     ensure_eq(found.space.as_str(), "main", "its space")?;
     ensure_eq(
+        found.readers,
+        vec!["reader:space".to_owned(), "reader:group".to_owned()],
+        "its readers",
+    )?;
+    ensure_eq(
         other.tasks.space_of(&id(1), "owner-a").sctx("space_of")?,
         Some("main".to_owned()),
         "space_of",
@@ -120,11 +126,40 @@ fn owners(env: &StateEnv<'_>) -> CaseResult {
             &id(1),
             "owner-a",
             &now,
-            Some(&|space: &str| space != "main"),
+            Some(&|space: &str, _: &[String]| space != "main"),
         )
         .sctx("get")?
         .is_none(),
         "a space the caller may not read hides it",
+    )?;
+    ensure(
+        t.get(
+            &id(1),
+            "owner-a",
+            &now,
+            Some(&|space: &str, readers: &[String]| {
+                space == "main" && readers.iter().all(|r| r == "reader:space")
+            }),
+        )
+        .sctx("get")?
+        .is_none(),
+        "a missing reader digest hides it",
+    )?;
+    ensure(
+        t.get(
+            &id(1),
+            "owner-a",
+            &now,
+            Some(&|space: &str, readers: &[String]| {
+                space == "main"
+                    && readers
+                        .iter()
+                        .all(|r| r == "reader:space" || r == "reader:group")
+            }),
+        )
+        .sctx("get")?
+        .is_some(),
+        "holding every recorded reader digest shows it",
     )?;
     pass()
 }

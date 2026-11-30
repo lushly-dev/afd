@@ -19,10 +19,13 @@
 //! an unknown id. That lookup is the guarantee: the record a `get` returns carries the caller's
 //! own owner, so AFD's second owner check, which compares the two, cannot fail here.
 //!
-//! **Space checked.** On `tasks/get`, `tasks/update` and `tasks/cancel`, `get_for` re-checks the
-//! task's recorded space against the caller as that request reaches the host, in the read that
-//! finds the row (#3011). To a caller who may no longer read it, say after a refresh with
-//! narrower scopes, the task is unknown, working or finished, exactly as an unknown id, so it can
+//! **Space and readers checked.** On `tasks/get`, `tasks/update` and `tasks/cancel`, `get_for`
+//! re-checks the task's recorded space and creator reader filter against the caller as that
+//! request reaches the host, in the read that finds the row (#3011, epic #2497). At creation,
+//! `create_for` records the creator's reader filter for the space once, as per-row keyed digests
+//! bound to the task id (`keyed_name`), and never changes them. To a caller who may no longer
+//! read the space or who lost any recorded reader token (for example, a claim group dropped on
+//! token refresh), the task is unknown, working or finished, exactly as an unknown id, so it can
 //! neither read nor cancel it. A call to a space its caller cannot read gets no task at all:
 //! `create_for` refuses it with the access check's own answer, which AFD gives inline, and a call
 //! that names several `spaces` is refused too, since a task records one.
@@ -44,9 +47,8 @@
 //! that notice included, with any later token that binds to the same principal, as the owner
 //! check below finds it, until its TTL ends (`spec/tasks.md`, #2506, which superseded step 8's
 //! grace). Every write purges what has gone, with `secure_delete` on, and then truncates the
-//! write-ahead log, so a purged result is left in neither file. The `content_until_ms` column,
-//! which held the token's `exp` for that grace, is now written equal to `expires_ms` and read by
-//! nothing.
+//! write-ahead log, so a purged result is left in neither file. The old `content_until_ms` column
+//! (unused since D228) is omitted from `tasks3`.
 //!
 //! **Leases.** A working task is leased to the process that runs it for [`LEASE_MS`]. Only AFD's
 //! runner renews it, through [`TaskStore::heartbeat`] at every check; a `tasks/*` read never
@@ -58,8 +60,8 @@
 //!
 //! The store's times are the host's clock (AFD's task clock), so the tests drive TTLs, token
 //! expiry and leases on one injected clock. The file is WAL, mode 0600 in a 0700
-//! `state/shared/`, schema `user_version` 2; it is opened on first use. A lock wait past
-//! `store.lock_timeout_ms`, like any other failure, is AFD's [`TaskStoreError::Unavailable`]
+//! `state/shared/`, schema `user_version` 3 (`tasks3`); it is opened on first use. A lock wait
+//! past `store.lock_timeout_ms`, like any other failure, is AFD's [`TaskStoreError::Unavailable`]
 //! (which has no timeout of its own): a create fails closed with AFD's `INTERNAL_ERROR` ("nothing
 //! ran", retryable), and a read with JSON-RPC's internal error.
 
@@ -531,6 +533,13 @@ impl Inner {
         super::keyed_name("task", &self.key, &["task-owner", owner.as_str()])
     }
 
+    /// A per-row keyed digest of one reader-filter token, bound to `task_id` so two rows'
+    /// digests cannot be matched to find a shared group and the column names no principal or
+    /// group.
+    fn reader_digest(&self, task_id: &str, token: &str) -> String {
+        super::keyed_name("reader", &self.key, &["task-reader", task_id, token])
+    }
+
     /// The store's clock: the host's.
     fn now(&self) -> i64 {
         self.clock.now()
@@ -590,7 +599,7 @@ impl TaskStore for SqliteTasks {
         } else {
             self.0.default_space.clone()
         };
-        if let Some(config) = self.0.readers.as_ref() {
+        let readers = if let Some(config) = self.0.readers.as_ref() {
             // A task records one space, and its readers are checked against that one alone.
             if call
                 .input
@@ -610,10 +619,29 @@ impl TaskStore for SqliteTasks {
                 Some(_) => "",
             };
             let reader = crate::access::Caller::of(config, call.context);
-            if let Some(error) = refused_for(config, named, &reader) {
-                return Err(TaskStoreError::Refused(Box::new(error)));
+            match filter_for(config, named, &reader) {
+                Ok(Some(filter)) => {
+                    let Some(tokens) = filter.token_list() else {
+                        return Err(unavailable(
+                            &"a task's reader filter must carry explicit tokens",
+                        ));
+                    };
+                    if tokens.is_empty() {
+                        return Err(unavailable(
+                            &"a task's reader filter must carry at least one token",
+                        ));
+                    }
+                    tokens
+                        .iter()
+                        .map(|token| self.0.reader_digest(&record.id, token))
+                        .collect()
+                }
+                Ok(None) => Vec::new(),
+                Err(error) => return Err(TaskStoreError::Refused(Box::new(error))),
             }
-        }
+        } else {
+            Vec::new()
+        };
         let recorded_space = space.clone();
         let mutation = call.command.is_mutation();
         let expires_ms = record.expires_at();
@@ -651,6 +679,7 @@ impl TaskStore for SqliteTasks {
             owner: owner.to_json(),
             command: record.command.clone(),
             space,
+            readers,
             mutation,
             status: TaskStatus::Working,
             status_message: None,
@@ -716,9 +745,10 @@ impl TaskStore for SqliteTasks {
     }
 
     /// `get`, for the caller of a `tasks/*` request, checked against the task's recorded space
-    /// (section 5.4's `reader_filter`, for the caller as this request reaches the host) in the
-    /// same read: a task is nothing, exactly as an unknown id, to a caller who may no longer read
-    /// its space, whatever state it is in.
+    /// and creator reader filter (section 5.4's `reader_filter`, for the caller as this request
+    /// reaches the host) in the same read: a task is nothing, exactly as an unknown id, to a
+    /// caller who may no longer read its space or lost any recorded reader token, whatever state
+    /// it is in.
     async fn get_for(
         &self,
         id: &str,
@@ -734,10 +764,28 @@ impl TaskStore for SqliteTasks {
         let owner = owner.clone();
         self.blocking(move |inner| {
             let clock = || inner.now();
-            // Decided on the row's space alone, before its result is decoded and before any write
-            // a read may make (the store checks it first), so a task hidden from this caller
-            // answers exactly as an unknown id does.
-            let allowed = |space: &str| refused_for(&config, space, &reader).is_none();
+            // Decided on the row's space and recorded reader digests alone, before its result is
+            // decoded and before any write a read may make (the store checks it first), so a task
+            // hidden from this caller answers exactly as an unknown id does.
+            let allowed = |space: &str, recorded: &[String]| {
+                let Ok(filter) = filter_for(&config, space, &reader) else {
+                    return false;
+                };
+                let Some(filter) = filter else {
+                    return true;
+                };
+                if recorded.is_empty() {
+                    return false;
+                }
+                let Some(tokens) = filter.token_list() else {
+                    return false;
+                };
+                let current: std::collections::HashSet<String> = tokens
+                    .iter()
+                    .map(|token| inner.reader_digest(&id, token))
+                    .collect();
+                recorded.iter().all(|digest| current.contains(digest))
+            };
             inner
                 .store
                 .get(&id, &owner_key, &clock, Some(&allowed))
@@ -909,7 +957,7 @@ impl SqliteTasks {
 mod space;
 #[cfg(test)]
 use space::TASK_SPACES_UNSUPPORTED;
-use space::{refused_for, space_of, spaces_not_a_task};
+use space::{filter_for, space_of, spaces_not_a_task};
 
 #[cfg(test)]
 mod tests;

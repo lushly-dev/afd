@@ -9,8 +9,9 @@ use umbel_store::state::{
     EventView, JournalAppend, JournalEntryView, JournalScan, KeyStore, LimitStore, Login,
     LoginStart, NewDecision, NewListLogin, NewLogin, NonceStore, PageChoice, PersonStore, Readable,
     ReadableCount, ReadableRange, ReadableScan, RenderPage, RenderedPage, StateResult,
-    StoredCursor, TaskClock, TaskCreateOutcome, TaskLimits, TaskRecord, TaskRenewal, TaskStore,
-    TaskUpdate, UsageCreation, UsagePage, UsageQuery, UsageStore, VerifiedLogin,
+    StoredCursor, TaskAccessCheck, TaskClock, TaskCreateOutcome, TaskLimits, TaskRecord,
+    TaskRenewal, TaskStore, TaskUpdate, UsageCreation, UsagePage, UsageQuery, UsageStore,
+    VerifiedLogin,
 };
 
 /// What is broken in the event log.
@@ -256,9 +257,9 @@ impl TaskStore for EagerHeartbeats {
         id: &str,
         owner_digest: &str,
         clock: TaskClock<'_>,
-        space_allowed: Option<&dyn Fn(&str) -> bool>,
+        access_allowed: Option<TaskAccessCheck<'_>>,
     ) -> StateResult<Option<TaskRecord>> {
-        self.0.get(id, owner_digest, clock, space_allowed)
+        self.0.get(id, owner_digest, clock, access_allowed)
     }
     fn update(
         &self,

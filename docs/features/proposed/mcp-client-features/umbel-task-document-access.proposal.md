@@ -6,7 +6,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed 2026-11-29 ([#3392](https://github.com/lushly-dev/afd/pull/3392)); its open question decided the same day (below). Implementation waits for [#3391](https://github.com/lushly-dev/afd/issues/3391). Progress is in [STATUS.md](STATUS.md) |
+| Status | Phase 1 implemented 2026-11-30 ([#3593](https://github.com/lushly-dev/afd/pull/3593)), following [#3391](https://github.com/lushly-dev/afd/issues/3391) ([#3476](https://github.com/lushly-dev/afd/pull/3476)); proposed 2026-11-29 ([#3392](https://github.com/lushly-dev/afd/pull/3392)), open question decided the same day ([#3412](https://github.com/lushly-dev/afd/pull/3412)). Progress is in [STATUS.md](STATUS.md) |
 | Epic | [#2497](https://github.com/lushly-dev/afd/issues/2497) |
 | Packages | `endpoints/umbel` (`src/shared/tasks.rs`, `src/access.rs`, the phase 5 specification) |
 | Raised by | GPT-6.2 Astra's review of [#3011](https://github.com/lushly-dev/afd/issues/3011), recorded in the phase 5 specification's Follow-ups (2026-11-28) |
@@ -60,12 +60,12 @@ task command that names documents would be another.
    `knowledge-index` mostly does: its listed ids and a sealed caller's totals come from caller-filtered
    reads and deletion history (`plugins/knowledge/src/index.rs`), although derivation services can read
    every document (`src/plugins/store_services.rs`), and `as_reader`, which reads as another
-   principal, is limited to CLI-only commands such as `knowledge-eval`. One gap breaks it: a readable
-   earlier deletion at a document's id lets a later, private version's chunk and graph totals count,
-   and the id be reported ([#3391](https://github.com/lushly-dev/afd/issues/3391)). That affects the
-   inline call too, and lies outside the exception below, so phase 1 depends on its fix. A new task
-   command whose result is derived from documents, its ids or only its counts, must establish the same
-   property, and the phase 5 specification says so beside 12.2.
+   principal, is limited to CLI-only commands such as `knowledge-eval`. One gap broke it until
+   [#3391](https://github.com/lushly-dev/afd/issues/3391) landed in [#3476](https://github.com/lushly-dev/afd/pull/3476):
+   a readable earlier deletion at a document's id let a later, private version's chunk and graph totals count,
+   and the id be reported. That affected the inline call too, and lay outside the exception below, so phase 1
+   waited for its fix. A new task command whose result is derived from documents, its ids or only its counts, must
+   establish the same property, and the phase 5 specification says so beside 12.2.
 5. **Rows from before, and hosts still on version 2.** A row written before this change has no readers
    and is unknown to everyone (it fails closed); such rows are at most a run budget and a retention
    period old. Version 3 keeps its rows in a table of its own, `tasks3`, with a `readers` column (a

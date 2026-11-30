@@ -27,6 +27,7 @@ fn task(id: &str, owner: &str, created_ms: i64, mutation: bool) -> TaskRecord {
         owner: json!({ "effectivePrincipal": owner }),
         command: "demo-run".into(),
         space: "main".into(),
+        readers: vec!["reader:space".into(), "reader:group".into()],
         mutation,
         status: TaskStatus::Working,
         status_message: None,
@@ -209,9 +210,9 @@ fn a_space_the_caller_may_not_read_hides_the_task_before_anything_is_decoded_or_
     // A result the store cannot decode, and a lease long gone.
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE tasks2 SET error = 'not json' WHERE id = 't1'", [])
+        .execute("UPDATE tasks3 SET error = 'not json' WHERE id = 't1'", [])
         .unwrap();
-    let hidden = |_: &str| false;
+    let hidden = |_: &str, _: &[String]| false;
     assert!(
         store
             .get("t1", "ada", &at(50_000), Some(&hidden))
@@ -221,13 +222,27 @@ fn a_space_the_caller_may_not_read_hides_the_task_before_anything_is_decoded_or_
     let raw: (String, Option<i64>) = Connection::open(&path)
         .unwrap()
         .query_row(
-            "SELECT status, lease_until_ms FROM tasks2 WHERE id = 't1'",
+            "SELECT status, lease_until_ms FROM tasks3 WHERE id = 't1'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
     assert_eq!(raw, ("working".to_owned(), Some(11_000)), "nothing settled");
-    let shown = |_: &str| true;
+    let missing_reader = |space: &str, readers: &[String]| {
+        space == "main" && readers.iter().all(|r| r == "reader:space")
+    };
+    assert!(
+        store
+            .get("t1", "ada", &at(50_000), Some(&missing_reader))
+            .unwrap()
+            .is_none()
+    );
+    let shown = |space: &str, readers: &[String]| {
+        space == "main"
+            && readers
+                .iter()
+                .all(|r| r == "reader:space" || r == "reader:group")
+    };
     assert!(store.get("t1", "ada", &at(50_000), Some(&shown)).is_err());
 }
 
@@ -257,11 +272,73 @@ fn a_version_1_store_loses_its_rows_and_keeps_its_name_as_an_empty_view() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!((version, kind.as_str()), (2, "view"));
+    let kind2: String = check
+        .query_row(
+            "SELECT type FROM sqlite_master WHERE name = 'tasks2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        (version, kind.as_str(), kind2.as_str()),
+        (3, "view", "view")
+    );
     let seen: i64 = check
         .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
         .unwrap();
     assert_eq!(seen, 0);
+}
+
+#[test]
+fn a_version_2_store_loses_its_rows_and_keeps_its_name_as_an_empty_view() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite3");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE tasks2 (
+             id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL, owner_json TEXT NOT NULL,
+             command TEXT NOT NULL, space TEXT NOT NULL, mutation INTEGER NOT NULL,
+             status TEXT NOT NULL, status_message TEXT, created_ms INTEGER NOT NULL,
+             updated_ms INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+             content_until_ms INTEGER NOT NULL, poll_ms INTEGER NOT NULL,
+             cancel_requested INTEGER NOT NULL DEFAULT 0, lease_process TEXT,
+             lease_until_ms INTEGER, result TEXT, error TEXT
+         ) WITHOUT ROWID;
+         CREATE VIEW tasks AS SELECT * FROM tasks2 WHERE 0;
+         INSERT INTO tasks2 VALUES (
+             'old2', 'k', '{}', 'demo-run', 'main', 0, 'working', NULL, 1, 1, 100, 101, 101, 10,
+             0, 'p', 20, NULL, NULL
+         );
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    let store = SqliteTasks::new(&path, 1_000);
+    assert_eq!(store.purge_expired(0).unwrap(), 0);
+    let version: i64 = old
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    let kind2: String = old
+        .query_row(
+            "SELECT type FROM sqlite_master WHERE name = 'tasks2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!((version, kind2.as_str()), (3, "view"));
+    // Version 2's own query, including `content_until_ms`, reads nothing on the held connection.
+    let seen: i64 = old
+        .query_row(
+            "SELECT COUNT(content_until_ms) FROM tasks2 WHERE id = 'old2' AND owner_key = 'k'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seen, 0);
+    let seen_v1: i64 = old
+        .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(seen_v1, 0);
 }
 
 #[test]
@@ -310,5 +387,106 @@ fn a_progress_message_the_host_does_not_keep_changes_nothing_and_still_purges() 
     assert!(
         store.read_any_owner("gone").unwrap().is_none(),
         "purged at 70 000"
+    );
+}
+
+#[test]
+fn malformed_readers_hides_task_as_unknown_without_settling_and_preserves_db_errors() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite3");
+    let store = SqliteTasks::new(&path, 1_000);
+    let roomy = TaskLimits {
+        max_per_owner: 8,
+        max_total: 16,
+    };
+    for (id, bad) in [
+        ("bad-json", "not json"),
+        ("bad-elem", "[123]"),
+        ("bad-obj", "{}"),
+    ] {
+        assert_eq!(
+            store
+                .create(&task(id, "ada", 1_000, false), roomy, &at(1_000))
+                .unwrap(),
+            TaskCreateOutcome::Created
+        );
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE tasks3 SET readers = ?1 WHERE id = ?2", [bad, id])
+            .unwrap();
+        let allow_all = |_: &str, _: &[String]| true;
+        // Caller-facing lookup returns Ok(None), never a store error, and leaves the dead lease
+        // untouched.
+        assert!(
+            store
+                .get(id, "ada", &at(50_000), Some(&allow_all))
+                .unwrap()
+                .is_none(),
+            "{id} ({bad}) must answer as unknown on caller-facing get"
+        );
+        let raw: (String, Option<i64>) = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT status, lease_until_ms FROM tasks3 WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(raw, ("working".to_owned(), Some(11_000)), "{id} unsettled");
+        // Internal lookup without access_allowed still surfaces the corrupt column error.
+        assert!(store.get(id, "ada", &at(50_000), None).is_err());
+    }
+}
+
+#[test]
+fn wal_truncation_retries_after_a_held_snapshot_releases() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite3");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE tasks2 (
+             id TEXT PRIMARY KEY NOT NULL, owner_key TEXT NOT NULL, owner_json TEXT NOT NULL,
+             command TEXT NOT NULL, space TEXT NOT NULL, mutation INTEGER NOT NULL,
+             status TEXT NOT NULL, status_message TEXT, created_ms INTEGER NOT NULL,
+             updated_ms INTEGER NOT NULL, ttl_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+             content_until_ms INTEGER NOT NULL, poll_ms INTEGER NOT NULL,
+             cancel_requested INTEGER NOT NULL DEFAULT 0, lease_process TEXT,
+             lease_until_ms INTEGER, result TEXT, error TEXT
+         ) WITHOUT ROWID;
+         CREATE VIEW tasks AS SELECT * FROM tasks2 WHERE 0;
+         INSERT INTO tasks2 VALUES (
+             'old2', 'k', '{}', 'demo-run', 'main', 0, 'completed', NULL, 1, 1, 100, 101, 101,
+             10, 0, NULL, NULL, '{\"canary\":\"wal-retry-secret\"}', NULL
+         );
+         PRAGMA user_version = 2;",
+    )
+    .unwrap();
+    // Hold an open read snapshot on the v2 database so migration's checkpoint hits BUSY.
+    old.execute_batch("BEGIN DEFERRED;").unwrap();
+    let before: i64 = old
+        .query_row("SELECT COUNT(*) FROM tasks2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(before, 1);
+
+    let store = SqliteTasks::new(&path, 1_000);
+    assert_eq!(store.purge_expired(0).unwrap(), 0);
+    assert!(
+        store.truncation_owed(),
+        "held snapshot must leave WAL truncation owed"
+    );
+
+    // Release the snapshot; the next write retries truncation even when it purges zero rows.
+    old.execute_batch("COMMIT;").unwrap();
+    drop(old);
+    assert_eq!(store.purge_expired(0).unwrap(), 0);
+    assert!(
+        !store.truncation_owed(),
+        "WAL truncation must clear once the snapshot releases"
+    );
+    let wal = std::fs::read(path.with_extension("sqlite3-wal")).unwrap_or_default();
+    assert!(
+        !String::from_utf8_lossy(&wal).contains("wal-retry-secret"),
+        "WAL must not retain dropped v2 bytes after retry"
     );
 }

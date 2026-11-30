@@ -1540,6 +1540,10 @@ are counts and ids, never content.
   id.
 - **No content.** A result carrying `dev.umbel/trust: "content"` fails the task. Manifest version 5 refuses `task`
   on read commands (2.3), so no content is retained.
+- **Document-derived results stay within the caller's filter.** Every part of a task command's result derived from
+  documents — its listed ids or only its counts — must be computed only from document versions its caller's reader
+  filter admits ([#3391](https://github.com/lushly-dev/afd/issues/3391);
+  [Amendments from umbel-task-document-access](#amendments-from-umbel-task-document-access-a-tasks-readers-checked-on-every-poll)).
 - **Revocation reaches a task.** It stops with `TASK_TOKEN_EXPIRED` at its starting token's `exp`, so a task
   never runs past the authorization that started it (3.2's lifetime cap). Its result, that notice included, is
   kept for its owner, who reads it with any later token of the same principal, until its TTL ends
@@ -3143,6 +3147,41 @@ and [#3298](https://github.com/lushly-dev/afd/issues/3298):
   hidden lines visited and falls back to `stream.rs` when absent, behind, replaced, or corrupt. (3) `usage-list`
   nulls `durationMs` for `own` readers (`!everyone`, matching `trace`; `usage-event.v1.json` allows `null`).
 
+## Amendments from umbel-task-document-access: a task's readers checked on every poll
+
+Implemented after [#3391](https://github.com/lushly-dev/afd/issues/3391) ([#3476](https://github.com/lushly-dev/afd/pull/3476))
+from [umbel-task-document-access.proposal.md](../../../../../docs/features/proposed/mcp-client-features/umbel-task-document-access.proposal.md)
+(epic [#2497](https://github.com/lushly-dev/afd/issues/2497)), closing the #3011 review follow-up that a task's
+re-check covered its space only and not its documents' readers:
+
+- **Creator reader filter recorded once, keyed per row.** When `SqliteTasks::create_for` (`src/shared/tasks.rs`)
+  creates a task for a checked caller, it builds the creator's `reader_filter` for the task's space once, digests
+  each token with `keyed_name("reader", key, &["task-reader", task_id, token])`, and stores the JSON array of digests
+  in `tasks3.readers` (`umbel_store::state::TaskRecord::readers`). Digests bind the task id so the column names no
+  principal or group and two rows cannot be correlated for a shared group.
+- **Containment checked beside the space check before decode or write.** `TaskStore::get` takes
+  `access_allowed: Option<TaskAccessCheck<'_>>` and reads only `(space, readers)` before decoding `result`/`error`,
+  purging, or settling a dead lease. Malformed `readers` authorization metadata is treated as an unknown row on
+  caller-facing reads (`-32602`, leaving any lease untouched) rather than surfacing a store error (`-32603`) that
+  would reveal existence, while genuine database errors still fail closed. For checked callers (exempting the
+  operator and un-narrowed mode `none`, matching `#3011`), `SqliteTasks::get_for` builds the polling caller's
+  current `reader_filter` for `space`, digests each token for the row, and requires a non-empty `readers` set whose
+  every digest is present in the caller's current filter (failing closed on an empty `readers` array). Losing a
+  claim group (or any reader token) hides the task across `tasks/get`, `tasks/update`, and `tasks/cancel`, working
+  or finished, byte for byte identical to an unknown task id, with no write or settlement.
+- **Schema version 3 (`tasks3`) and version 2 upgrade.** `umbel-store-embedded`'s `SqliteTasks` moves to `user_version`
+  3 and table `tasks3` (adding `readers`, omitting the unused `content_until_ms` column). Opening a version 1 or 2
+  store drops `tasks` and `tasks2` in the open's transaction and keeps both names as empty views taking no write or
+  index, with `tasks2` preserving version 2's 19 columns (`content_until_ms` included) so a version 2 host holding
+  an open connection reads nothing and one opening afresh fails closed. Post-commit WAL truncation
+  (`wal_checkpoint(TRUNCATE)`) is best effort while an older read snapshot holds the WAL open; if busy, the store
+  marks truncation owed and retries on later purging writes (`create`, `update`, `purge_expired`, and purge-on-read)
+  once the snapshot closes.
+- **Task command rule and accepted exception.** Every part of a task command's result derived from documents (ids or
+  counts) must be computed only from document versions its caller's reader filter admits (12.2). Owner decision
+  (2026-11-29): a document made private after the command read that version may still appear in the result until the
+  task's TTL ends; ids are not re-checked against live document readers on each poll.
+
 ## Follow-ups
 
 | Date | Follow-up | Owner |
@@ -3187,7 +3226,7 @@ and [#3298](https://github.com/lushly-dev/afd/issues/3298):
 | 2026-11-10 | Phase 6 moves `UsageStore` into `umbel_store::state` with the other host-state traits, and its PostgreSQL form seals every field but the time (phase 6 section 5.3); the trait's five methods (append with drops and purge, a task's creation, a page, the drop count, purge) are step 9's | Phase 6, step 2 |
 | 2026-11-26 | A sealed `event-list` or `event-ack` now takes time that grows with how many events the caller cannot read lie between its position and its nearest readable one, to about one 256-event block (D209, [Amendments from #1771](#amendments-from-1771-indexed-event-reads)); before, it grew with the stream's length. A timing channel, not a result difference, like the prefix walk's above. Bound it (for example a per-reader cache of readable positions, which would also bound `space-list`'s count) if step 12's hosted leak tests can measure it | Done 2026-11-30 ([#3298](https://github.com/lushly-dev/afd/issues/3298), D232): derived `events.vis.sqlite3` bounds sealed `event-list`, `event-ack`, and `space-list` to zero hidden lines ([Amendments](#amendments-from-3417-3406-3401-and-3298)) |
 | 2026-11-28 | A task records one space: its validated input's `space`, else the default space (`space_of` in `src/shared/tasks.rs`), and since #3011 that space decides who may create and read the task. A call naming several `spaces` is refused as a task (`TASK_SPACES_UNSUPPORTED`), and a spaceless command's task is checked against the default space, which the access check does not ask of it inline. Record every space the call runs in (a new `task-record` version) if a task command needs several, or a placement other than its input (Claude's and GPT-6.2 Astra's reviews of #3011) | Phase 5 owning agent, before such a task command |
-| 2026-11-28 | The #3011 check is the space's: a caller who keeps the space but loses a claim group that made some of its documents readable still reads a saved success, such as a `knowledge-index` result's document ids. Re-checking a result's documents would need the result to name its reader filter (GPT-6.2 Astra's review of #3011) | Designed 2026-11-29: [umbel-task-document-access.proposal.md](../../../../../docs/features/proposed/mcp-client-features/umbel-task-document-access.proposal.md) (record the creator's reader filter once, and show the task only to a reader whose filter holds every token of it); implementation next |
+| 2026-11-28 | The #3011 check is the space's: a caller who keeps the space but loses a claim group that made some of its documents readable still reads a saved success, such as a `knowledge-index` result's document ids. Re-checking a result's documents would need the result to name its reader filter (GPT-6.2 Astra's review of #3011) | Done 2026-11-30 ([umbel-task-document-access.proposal.md](../../../../../docs/features/proposed/mcp-client-features/umbel-task-document-access.proposal.md), [Amendments from umbel-task-document-access](#amendments-from-umbel-task-document-access-a-tasks-readers-checked-on-every-poll)): `tasks3` records per-row keyed digests of the creator's reader filter once and `get_for` requires containment on every read |
 | 2026-11-29 | The 2026-11-08 row "AFD's `batch` gives each item the trace id …", owned "before phase 5's leak sweep (step 11)": the leak sweep is step 12's hosted leak tests, not 8.5's erasure sweep, which shows no trace id (step 11) | Measured by step 12: a shared event's `traceId` counts the hidden items before it; [#3297](https://github.com/lushly-dev/afd/issues/3297), with the AFD owner |
 | 2026-11-29 | The 2026-11-10 row "AFD's trace ids (`<prefix>-<nanoseconds>-<counter>`) carry a per-process call counter …": likewise step 12's, not the erasure sweep's (step 11) | Measured by step 12: two shared events' counters count the calls between them; [#3297](https://github.com/lushly-dev/afd/issues/3297), with the AFD owner |
 | 2026-11-29 | The 2026-11-08 row "Three `sources-sync` signals a sealed caller still shares …", owned by step 11: whether they need readable-only forms is a question for the hosted leak tests, which step 12 writes; the erasure sweep does not touch `sources-sync` (step 11) | Step 12 measured the third (the sync state's times, and the run's space-readable events in `event-list` and `space-list`): [#3295](https://github.com/lushly-dev/afd/issues/3295). The first two were not measured |
