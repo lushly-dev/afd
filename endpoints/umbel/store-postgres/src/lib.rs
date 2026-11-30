@@ -23,13 +23,24 @@
 //!   period keys and admin-role root-key rotation.
 //! - [`rotation`]: crash-safe 4-step epoch rotation under a dedicated-connection advisory lock
 //!   lease, `EpochInUse` reference checking across all 17 epoch-bearing tables, and [`PgKeyAdmin`].
+//! - [`space`]: shared [`PgSpaceContext`] holding the pool, keyring cache, runtime, and bounded
+//!   host-side UTF-8 sorted-id cache ([`SortedIdCache`]).
+//! - [`documents`], [`graph`], [`admin`]: PostgreSQL implementations of [`umbel_store::DocumentStore`],
+//!   [`umbel_store::GraphStore`], and [`umbel_store::StoreAdmin`] (including MVCC snapshot archive
+//!   export/import and crash-safe space retirement).
 
+pub mod admin;
+mod archive;
 pub mod connect;
+pub mod documents;
+mod documents_codec;
 mod error;
+pub mod graph;
 pub mod keyring;
 pub mod keyservice;
 pub mod migrate;
 pub mod mirrors;
+mod records;
 pub mod rotation;
 mod rotation_rows;
 pub mod runtime;
@@ -37,14 +48,19 @@ pub mod schema;
 pub mod seal;
 #[cfg(unix)]
 mod socket_guard;
+pub mod space;
 pub mod tx;
 
+pub use admin::PgSpaceAdmin;
+pub use archive::PgSpaceSnapshot;
 pub use connect::{
     DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS, DEFAULT_POOL_SIZE,
     DEFAULT_STATEMENT_TIMEOUT_MS, MIN_SUPPORTED_MAJOR, PgAdminConnection, PgConnectConfig,
     PgDedicatedConnection, PgEndpoint, PgPool, PgRole, PgRoleCredentials, RoleCheckReport,
     SUPPORTED_MAJORS, check_pooling_roundtrip, check_server_support, today_utc,
 };
+pub use documents::PgDocumentStore;
+pub use graph::PgGraphStore;
 pub use keyring::{
     ATTEST_KEY, DEFAULT_GENERATION_CHECK_INTERVAL, EpochEntryMeta, EpochState, ErasureHorizon,
     FilesKeyring, KEYRING_SCHEMA, KEYRING_SCHEMA_VERSION, KEYRING_TABLES, Keyring, KeyringBackend,
@@ -86,6 +102,7 @@ pub use seal::{
     partition_lookup_value, seal_memory_part, seal_mirror, seal_value, unpad, unwrap_data_key,
     verify_attest_mac, wrap_data_key,
 };
+pub use space::{DEFAULT_ID_CACHE_CAPACITY, DEFAULT_ID_CACHE_TTL, PgSpaceContext, SortedIdCache};
 pub use tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx,
     begin_space_write_tx, begin_write_tx, check_readable_head, format_bytea_array, lock_head,

@@ -154,6 +154,7 @@ impl StoreAdmin for EmbeddedSpaceAdmin {
             epochs: None,
             frozen,
             retired: None,
+            id_cache_size: None,
         })
     }
 

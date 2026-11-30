@@ -35,7 +35,7 @@ use crate::schema::SchemaName;
 use crate::seal::{EpochKey, LookupKey, derive_space_lookup_key};
 use crate::tx::{
     AdvisoryNamespace, HeadRow, TxAccess, TxMode, advisory_lock_key, begin_read_tx, begin_write_tx,
-    check_readable_head, lock_head,
+    check_readable_head, lock_head, read_head_raw,
 };
 
 /// Maximum rows rewrapped per [`KeyAdmin::rotate_step`] transaction (section 4.7 step 3).
@@ -110,6 +110,73 @@ impl RotationLease {
             let client = client_mutex.lock().await;
             let _ = client
                 .query_one("SELECT pg_catalog.pg_advisory_unlock($1, $2)", &[&k1, &k2])
+                .await;
+            Ok(())
+        });
+    }
+}
+
+/// Shared session-level advisory lock on a dedicated connection that coordinates active archive
+/// exports against exclusive `retire()` calls across processes (phase 6 specification, section
+/// 6.3).
+pub(crate) struct SharedExportLease {
+    conn: PgDedicatedConnection,
+    key: (i32, i32),
+}
+
+impl SharedExportLease {
+    pub(crate) fn acquire(pool: &PgPool, schema: &SchemaName) -> Result<Self, StoreError> {
+        let conn = pool.connect_dedicated()?;
+        let key = advisory_lock_key(AdvisoryNamespace::RotationLease, schema.as_str());
+        let (k1, k2) = key;
+        conn.with_client(move |client_mutex| async move {
+            let client = client_mutex.lock().await;
+            client
+                .query_one(
+                    "SELECT pg_catalog.pg_advisory_lock_shared($1, $2)",
+                    &[&k1, &k2],
+                )
+                .await
+                .map_err(|e| map_pg_error(&e))?;
+            Ok(())
+        })?;
+        Ok(Self { conn, key })
+    }
+
+    pub(crate) fn conn(&self) -> &PgDedicatedConnection {
+        &self.conn
+    }
+
+    /// Verify the dedicated session holding the shared advisory lock is still alive on PostgreSQL.
+    ///
+    /// If the session closed or was terminated while a slow sink paused, PostgreSQL already
+    /// released the session-level shared advisory lock, so callers must fail closed before
+    /// delivering further decrypted items.
+    pub(crate) fn verify_alive(&self) -> Result<(), StoreError> {
+        self.conn.with_client(|client_mutex| async move {
+            let client = client_mutex.lock().await;
+            if client.is_closed() {
+                return Err(StoreError::Unavailable { retryable: true });
+            }
+            client
+                .simple_query("SELECT 1")
+                .await
+                .map_err(|_| StoreError::Unavailable { retryable: true })?;
+            Ok(())
+        })
+    }
+}
+
+impl Drop for SharedExportLease {
+    fn drop(&mut self) {
+        let (k1, k2) = self.key;
+        let _ = self.conn.with_client(move |client_mutex| async move {
+            let client = client_mutex.lock().await;
+            let _ = client
+                .query_one(
+                    "SELECT pg_catalog.pg_advisory_unlock_shared($1, $2)",
+                    &[&k1, &k2],
+                )
                 .await;
             Ok(())
         });
@@ -192,15 +259,14 @@ impl PgKeyAdmin {
     fn verify_current_epoch_locked(&self, lease: &RotationLease) -> Result<u64, StoreError> {
         let _ = self.keyring.backend().resume_pending_destructions()?;
         let head = self.read_head_on(lease.conn())?;
-        let current = head.current_epoch;
-        // Reconcile committed metadata and safely replay any interrupted `destroyed` intents
-        // before checking retirement.
-        let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), current)?;
         if head.retired_move_id.is_some() {
             return Err(StoreError::Retired {
                 to: head.retired_target,
             });
         }
+        let current = head.current_epoch;
+        // Reconcile committed metadata and safely replay any interrupted `destroyed` intents.
+        let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), current)?;
         // Bypass the in-memory cache so reopen always proves the backing keyring and key service
         // can still unwrap the current epoch key.
         let _ = self.keyring.backend().load_epoch_key(
@@ -312,9 +378,14 @@ impl PgKeyAdmin {
         let _ = self.keyring.backend().resume_pending_destructions()?;
 
         let head = self.read_head_on(lease.conn())?;
+        if head.retired_move_id.is_some() {
+            return Err(StoreError::Retired {
+                to: head.retired_target,
+            });
+        }
 
         // Reconcile committed metadata and safely replay any pending `destroyed` intents under
-        // this lease BEFORE checking frozen/retired rotatability.
+        // this lease BEFORE checking frozen rotatability.
         let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch)?;
         ensure_space_rotatable(&head)?;
 
@@ -396,55 +467,9 @@ impl PgKeyAdmin {
         conn.with_client(move |client_mutex| async move {
             let mut client = client_mutex.lock().await;
             let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
-            let s = schema.as_str();
-            let row = tx
-                .query_opt(
-                    &format!(
-                        "SELECT doc_rev, memory_rev, current_epoch, live_epochs, \
-                                frozen_move_id, retired_move_id, retired_target, retired_complete, \
-                                store_id \
-                         FROM {s}.head WHERE id OPERATOR(pg_catalog.=) 1"
-                    ),
-                    &[],
-                )
-                .await
-                .map_err(|e| map_pg_error(&e))?
-                .ok_or_else(|| StoreError::Corrupt(format!("missing {s}.head row")))?;
+            let head = read_head_raw(&tx, &schema).await?;
             tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            let doc_rev_i64: i64 = row.get(0);
-            let mem_rev_i64: i64 = row.get(1);
-            let cur_i64: i64 = row.get(2);
-            let live_i64: Vec<i64> = row.get(3);
-            let frozen_move_id: Option<String> = row.get(4);
-            let retired_move_id: Option<String> = row.get(5);
-            let retired_target: Option<String> = row.get(6);
-            let retired_complete: bool = row.get(7);
-            let store_id: String = row.get(8);
-            let doc_rev = u64::try_from(doc_rev_i64)
-                .map_err(|_| StoreError::Corrupt("negative doc_rev in head".to_owned()))?;
-            let memory_rev = u64::try_from(mem_rev_i64)
-                .map_err(|_| StoreError::Corrupt("negative memory_rev in head".to_owned()))?;
-            let current_epoch = u64::try_from(cur_i64)
-                .map_err(|_| StoreError::Corrupt("negative current_epoch in head".to_owned()))?;
-            let mut live_epochs = Vec::with_capacity(live_i64.len());
-            for e in live_i64 {
-                live_epochs.push(
-                    u64::try_from(e).map_err(|_| {
-                        StoreError::Corrupt("negative live_epoch in head".to_owned())
-                    })?,
-                );
-            }
-            Ok(HeadRow {
-                doc_rev,
-                memory_rev,
-                current_epoch,
-                live_epochs,
-                frozen_move_id,
-                retired_move_id,
-                retired_target,
-                retired_complete,
-                store_id,
-            })
+            Ok(head)
         })
     }
 
@@ -490,21 +515,13 @@ impl PgKeyAdmin {
         }
         Ok(map)
     }
-}
-
-impl KeyAdmin for PgKeyAdmin {
-    fn status(&self) -> Result<KeyEpochStatus, StoreError> {
-        umbel_store::blocking::check()?;
-        let pool = self.content_pool.inner().clone();
-        let schema = self.schema.clone();
-        let head = self.content_pool.runtime().block_on(async move {
-            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
-            let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
-            let head = check_readable_head(&tx, &schema).await?;
-            tx.commit().await.map_err(|e| map_pg_error(&e))?;
-            Ok(head)
-        })?;
-
+    /// Build [`KeyEpochStatus`] from an already-captured content `head` snapshot (avoiding a
+    /// second content-database read) combined with epoch metadata sampled from the separate
+    /// keyring cluster.
+    pub(crate) fn status_from_head(
+        &self,
+        head: &crate::tx::HeadRow,
+    ) -> Result<KeyEpochStatus, StoreError> {
         let entries = self
             .keyring
             .backend()
@@ -521,7 +538,7 @@ impl KeyAdmin for PgKeyAdmin {
             .find(|e| e.epoch == head.current_epoch)
             .is_some_and(|cur| now_ms().saturating_sub(cur.created_at) >= interval_ms);
 
-        let mut live = head.live_epochs;
+        let mut live = head.live_epochs.clone();
         live.sort_unstable();
         live.dedup();
         let rotation_in_progress = live.iter().any(|&e| e < head.current_epoch);
@@ -533,6 +550,22 @@ impl KeyAdmin for PgKeyAdmin {
             rotation_overdue,
             rotation_in_progress,
         })
+    }
+}
+
+impl KeyAdmin for PgKeyAdmin {
+    fn status(&self) -> Result<KeyEpochStatus, StoreError> {
+        umbel_store::blocking::check()?;
+        let pool = self.content_pool.inner().clone();
+        let schema = self.schema.clone();
+        let head = self.content_pool.runtime().block_on(async move {
+            let mut client = pool.get().await.map_err(|e| map_pool_error(&e))?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Rotation, false).await?;
+            let head = check_readable_head(&tx, &schema).await?;
+            tx.commit().await.map_err(|e| map_pg_error(&e))?;
+            Ok(head)
+        })?;
+        self.status_from_head(&head)
     }
 
     fn rotate_step(&self, batch_limit: u32) -> Result<RotateStepResult, StoreError> {
@@ -722,9 +755,14 @@ impl PgKeyAdmin {
         let _ = self.keyring.backend().resume_pending_destructions()?;
 
         let head = self.read_head_on(lease.conn())?;
+        if head.retired_move_id.is_some() {
+            return Err(StoreError::Retired {
+                to: head.retired_target,
+            });
+        }
 
         // Reconcile any previously committed current/retired/destroyed epoch metadata into the
-        // keyring BEFORE checking frozen/retired rotatability or completion.
+        // keyring BEFORE checking frozen rotatability or completion.
         let _ = self.reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch)?;
         ensure_space_rotatable(&head)?;
 
@@ -865,6 +903,11 @@ impl PgKeyAdmin {
         )?;
         let _ = self.keyring.backend().resume_pending_destructions()?;
         let head = self.read_head_on(lease.conn())?;
+        if head.retired_move_id.is_some() {
+            return Err(StoreError::Retired {
+                to: head.retired_target,
+            });
+        }
         let replayed = self.reconcile_keyring_epochs_from_meta(lease.conn(), head.current_epoch)?;
         if finished_target_marker || replayed.contains(&epoch) {
             let _ = self.keyring.force_refresh()?;

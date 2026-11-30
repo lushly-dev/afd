@@ -1,0 +1,1481 @@
+//! Conformance suite v4 (`#3513`, phase 6 section 3.3) against real PostgreSQL (separate content
+//! and keyring clusters), SoftHSM (`Pkcs11KeyService`), and the production [`PgDocumentStore`],
+//! [`PgGraphStore`], and [`PgSpaceAdmin`] implementations.
+//!
+//! Runs all nine step-4c conformance groups:
+//! - Core groups: `documents`, `records`, `changes`, `envelope`, `access`, `graph`
+//! - v4 groups: `admin`, `archive`, `rotation`
+//!
+//! Plus focused PostgreSQL integration tests covering the 60-second host-side sorted-id cache,
+//! held documents, `forget_record_history` fresh-DataKey re-sealing, graph-origin access sync on
+//! document access change and deletion, `show` sizes and cross-epoch endpoint filtering,
+//! `check` tamper detection (revived/rolled-back/withheld rows), import integrity validation,
+//! deterministic old-epoch replacement, export-vs-retire coordination, and live reopen key checks.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use umbel_store::admin::{KeyAdmin, RetiredMark, StoreAdmin};
+use umbel_store::archive::ArchiveItem;
+use umbel_store::conformance::{
+    BeginEpoch, CarryKeys, Damage, ENV_WRITER, Hooks, SealedRow, SealedUnder, SeededFault, Stores,
+    run_child, run_groups, samples,
+};
+use umbel_store::{
+    ContentHash, DocGraph, DocumentStore, DocumentWrite, Edge, Envelope, Expect, GraphBatch,
+    GraphStore, ListQuery, Node, ReaderFilter, StoreError,
+};
+use umbel_store_postgres::{
+    DEFAULT_ROTATE_HOURS, KeyService, Keyring, KeyringBackend, LookupDomain, PaddingBucket,
+    PgAdminConnection, PgConnectConfig, PgDocumentStore, PgEndpoint, PgGraphStore, PgPool,
+    PgRoleCredentials, PgSpaceAdmin, PgSpaceContext, Pkcs11Config, Pkcs11KeyService,
+    PostgresKeyring, SchemaName, TestKeyService, TxAccess, ValueAad, begin_read_tx,
+    check_readable_head, encode_hex, fill_random, lookup_value, migrate_keyring, migrate_meta,
+    migrate_space, open_value, unwrap_data_key,
+};
+use umbel_testkit_pg::PgCluster;
+
+use crate::support::{
+    ENV_SOFTHSM_LABEL, ENV_SOFTHSM_MODULE, ENV_SOFTHSM_PIN_FILE, admin_tcp_config,
+    open_runtime_and_admin, run_with_isolated_softhsm,
+};
+
+const SPACE_META_FILE: &str = "pg-space.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ClusterRef {
+    host: String,
+    port: u16,
+    database: String,
+    user: String,
+    password_file: PathBuf,
+    ca_file: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SpaceDescriptor {
+    backend_id: String,
+    space_id: String,
+    schema_name: String,
+    content: ClusterRef,
+    content_superuser: ClusterRef,
+    psql_bin: PathBuf,
+    keyring: ClusterRef,
+    pkcs11_module: PathBuf,
+    pkcs11_label: String,
+    pkcs11_pin_file: PathBuf,
+}
+
+struct LiveEnv {
+    content: ClusterRef,
+    content_superuser: ClusterRef,
+    psql_bin: PathBuf,
+    keyring: ClusterRef,
+    content_admin: PgAdminConnection,
+    content_runtime_user: String,
+    pkcs11_module: PathBuf,
+    pkcs11_label: String,
+    pkcs11_pin_file: PathBuf,
+}
+
+static LIVE_ENV: OnceLock<LiveEnv> = OnceLock::new();
+
+fn write_secret_file(path: &Path, secret: &str) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .expect("create secret file");
+        f.write_all(secret.as_bytes()).expect("write secret");
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, secret).expect("write secret");
+    }
+}
+
+fn connect_runtime_pool(c: &ClusterRef) -> Result<PgPool, StoreError> {
+    let pw = fs::read_to_string(&c.password_file)
+        .map_err(|e| StoreError::Io(format!("read pg secret: {e}")))?;
+    let cfg = PgConnectConfig::runtime(
+        PgEndpoint::Tcp {
+            host: c.host.clone(),
+            port: c.port,
+        },
+        &c.database,
+        PgRoleCredentials::with_password(&c.user, pw.trim_end_matches(['\r', '\n'])),
+    )
+    .with_ca_file(&c.ca_file)
+    .with_pool_size(4);
+    PgPool::connect_runtime(cfg)
+}
+
+fn run_superuser_sql(psql_bin: &Path, c: &ClusterRef, sql: &str) -> Result<(), StoreError> {
+    let pw = fs::read_to_string(&c.password_file)
+        .map_err(|e| StoreError::Io(format!("read superuser secret: {e}")))?;
+    let output = Command::new(psql_bin)
+        .args([
+            "-X",
+            "-q",
+            "-t",
+            "-A",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-h",
+            &c.host,
+            "-p",
+            &c.port.to_string(),
+            "-U",
+            &c.user,
+            "-d",
+            &c.database,
+            "-c",
+            sql,
+        ])
+        .env("PGPASSWORD", pw.trim_end_matches(['\r', '\n']))
+        .env("PGSSLMODE", "verify-full")
+        .env("PGSSLROOTCERT", &c.ca_file)
+        .env("PGCHANNELBINDING", "require")
+        .env("PGCONNECT_TIMEOUT", "5")
+        .output()
+        .map_err(|e| StoreError::Io(format!("spawn psql: {e}")))?;
+    if !output.status.success() {
+        return Err(StoreError::Io(format!(
+            "psql damage sql failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(())
+}
+
+fn read_descriptor(dir: &Path) -> Result<SpaceDescriptor, StoreError> {
+    let raw = fs::read(dir.join(SPACE_META_FILE))
+        .map_err(|e| StoreError::Io(format!("read {SPACE_META_FILE}: {e}")))?;
+    serde_json::from_slice(&raw)
+        .map_err(|e| StoreError::Corrupt(format!("parse {SPACE_META_FILE}: {e}")))
+}
+
+fn open_context(desc: &SpaceDescriptor) -> Result<PgSpaceContext, StoreError> {
+    let content_pool = connect_runtime_pool(&desc.content)?;
+    let keyring_pool = connect_runtime_pool(&desc.keyring)?;
+    let ks_cfg = Pkcs11Config::from_pin_file(
+        &desc.pkcs11_module,
+        &desc.pkcs11_label,
+        &desc.pkcs11_pin_file,
+        0,
+    )
+    .map_err(|e| e.to_store_error())?;
+    let ks: Arc<dyn KeyService> =
+        Arc::new(Pkcs11KeyService::open(ks_cfg).map_err(|e| e.to_store_error())?);
+    let pg_kr = Arc::new(PostgresKeyring::open_verified(
+        &content_pool,
+        keyring_pool,
+        ks,
+    )?);
+    let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let schema = SchemaName::parse(&desc.schema_name)?;
+    Ok(PgSpaceContext::new(
+        content_pool,
+        keyring,
+        desc.backend_id.clone(),
+        desc.space_id.clone(),
+        schema,
+        DEFAULT_ROTATE_HOURS,
+    ))
+}
+
+/// Shared keyring across spaces: nothing to copy between directories (section 6.2).
+fn pg_carry_keys(_source: &Path, _target: &Path, _space: &str) -> Result<(), StoreError> {
+    Ok(())
+}
+
+/// Seed each `SeededFault` via superuser SQL so forced RLS does not block test fault injection.
+fn pg_damage(dir: &Path, _space: &str, fault: SeededFault) -> Result<(), StoreError> {
+    let desc = read_descriptor(dir)?;
+    let schema = SchemaName::parse(&desc.schema_name)?;
+    let s = schema.as_str();
+    let sql = match fault {
+        SeededFault::DamagedRow => format!(
+            "UPDATE {s}.documents \
+             SET sealed_body = pg_catalog.set_byte(sealed_body, 0, \
+                 (pg_catalog.get_byte(sealed_body, 0) OPERATOR(pg_catalog.#) 255)) \
+             WHERE id_lookup OPERATOR(pg_catalog.=) (SELECT id_lookup FROM {s}.documents LIMIT 1)"
+        ),
+        SeededFault::MirrorDisagrees => format!(
+            "UPDATE {s}.documents \
+             SET access = pg_catalog.array_append(access, E'\\\\xdeadbeef'::bytea) \
+             WHERE id_lookup OPERATOR(pg_catalog.=) (SELECT id_lookup FROM {s}.documents LIMIT 1)"
+        ),
+        SeededFault::RevisionGap => {
+            format!("DELETE FROM {s}.changes WHERE rev OPERATOR(pg_catalog.=) 1")
+        }
+        SeededFault::AppliedPastHead => format!(
+            "UPDATE {s}.graph_applied \
+             SET rev = rev OPERATOR(pg_catalog.+) 5 \
+             WHERE id OPERATOR(pg_catalog.=) 1"
+        ),
+    };
+    run_superuser_sql(&desc.psql_bin, &desc.content_superuser, &sql)
+}
+
+fn pg_begin_epoch(dir: &Path, _space: &str) -> Result<(), StoreError> {
+    let desc = read_descriptor(dir)?;
+    let ctx = open_context(&desc)?;
+    let _ = ctx.key_admin().begin_epoch_now()?;
+    Ok(())
+}
+
+fn pg_sealed_under(dir: &Path, _space: &str, row: SealedRow<'_>) -> Result<u64, StoreError> {
+    let SealedRow::Document(doc_id) = row else {
+        return Err(StoreError::invalid(
+            "step 4c conformance harness covers document rows",
+        ));
+    };
+    let desc = read_descriptor(dir)?;
+    let ctx = open_context(&desc)?;
+    let schema = ctx.schema().clone();
+    let pool = ctx.pool().clone();
+    let keyring = Arc::clone(ctx.keyring());
+
+    let mut live: Vec<u64> = {
+        let inner = pool.inner().clone();
+        let sc = schema.clone();
+        pool.runtime().block_on(async move {
+            let mut client = inner.get().await.map_err(|_| StoreError::Busy)?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+            let head = check_readable_head(&tx, &sc).await?;
+            tx.commit()
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            Ok(head.live_epochs)
+        })?
+    };
+
+    for _ in 0..6 {
+        let mut lookups = Vec::with_capacity(live.len());
+        for &ep in &live {
+            let lk = keyring.lookup_key(&desc.backend_id, schema.as_str(), &desc.space_id, ep)?;
+            lookups.push(lookup_value(&lk, LookupDomain::DocId, doc_id.as_bytes()));
+        }
+        let inner = pool.inner().clone();
+        let sc = schema.clone();
+        let live_c = live.clone();
+        let fetched: Result<i64, Vec<u64>> = pool.runtime().block_on(async move {
+            let mut client = inner.get().await.map_err(|_| StoreError::Busy)?;
+            let tx = begin_read_tx(&mut client, &TxAccess::Admin, true).await?;
+            let head = check_readable_head(&tx, &sc).await?;
+            if !head.live_epochs.iter().all(|e| live_c.contains(e)) {
+                tx.commit()
+                    .await
+                    .map_err(|e| StoreError::Io(e.to_string()))?;
+                return Ok(Err(head.live_epochs));
+            }
+            let s = sc.as_str();
+            let r = tx
+                .query_opt(
+                    &format!("SELECT epoch FROM {s}.documents WHERE id_lookup = ANY($1)"),
+                    &[&lookups],
+                )
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?
+                .ok_or(StoreError::NotFound)?;
+            tx.commit()
+                .await
+                .map_err(|e| StoreError::Io(e.to_string()))?;
+            Ok(Ok(r.get(0)))
+        })?;
+        match fetched {
+            Ok(ep_i64) => {
+                return u64::try_from(ep_i64)
+                    .map_err(|_| StoreError::Corrupt("negative epoch".to_owned()));
+            }
+            Err(newer) => live = newer,
+        }
+    }
+    Err(StoreError::Busy)
+}
+
+fn build_stores_from_dir(dir: &Path) -> Result<Stores, StoreError> {
+    let desc = read_descriptor(dir)?;
+    let ctx = open_context(&desc)?;
+    let admin = Arc::new(PgSpaceAdmin::new(ctx.clone()));
+    // Section 6.3: opening a space with an unfinished retire mark rolls it forward immediately.
+    admin.open_and_roll_forward()?;
+    let docs = Arc::new(PgDocumentStore::new(ctx.clone()));
+    let graph = Arc::new(PgGraphStore::new(ctx));
+
+    let carry: CarryKeys = pg_carry_keys;
+    let damage: Damage = pg_damage;
+    let begin: BeginEpoch = pg_begin_epoch;
+    let sealed: SealedUnder = pg_sealed_under;
+
+    Ok(Stores {
+        documents: docs,
+        graph,
+        index: None,
+        memory: None,
+        memory_restore: None,
+        lane: None,
+        admin: Some(admin),
+        hooks: Hooks {
+            carry_keys: Some(carry),
+            damage: Some(damage),
+            begin_epoch: Some(begin),
+            sealed_under: Some(sealed),
+        },
+    })
+}
+
+fn spawn_writer_child(dir: &Path) -> Command {
+    let mut cmd = Command::new(std::env::current_exe().expect("current_exe"));
+    cmd.args(["--exact", "conformance::writer_child", "--nocapture"])
+        .env(ENV_WRITER, dir);
+    cmd
+}
+
+/// Child entry point for multi-process conformance cases (`hold`, `retire`, `rotate`).
+#[test]
+fn writer_child() {
+    let Some(dir) = std::env::var_os(ENV_WRITER) else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let stores = build_stores_from_dir(&dir).expect("open stores in writer child");
+    run_child(&stores).expect("conformance writer child");
+}
+
+fn run_conformance_with_clusters(test_exact_name: &str, groups: &[&str], expected_skips: &[&str]) {
+    run_with_isolated_softhsm(test_exact_name, |pkcs11_svc| {
+        let _keep_alive = pkcs11_svc;
+        let content_cluster = PgCluster::start().expect("content cluster");
+        let keyring_cluster = PgCluster::start().expect("keyring cluster");
+        let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+        let (_keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+        migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+        migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+
+        let secrets_dir = tempfile::tempdir().expect("secrets dir");
+        let content_pw = secrets_dir.path().join("content.pw");
+        let content_su_pw = secrets_dir.path().join("content-su.pw");
+        let keyring_pw = secrets_dir.path().join("keyring.pw");
+        write_secret_file(&content_pw, content_cluster.runtime().password());
+        write_secret_file(&content_su_pw, content_cluster.superuser().password());
+        write_secret_file(&keyring_pw, keyring_cluster.runtime().password());
+
+        let content_ref = ClusterRef {
+            host: content_cluster.host().to_owned(),
+            port: content_cluster.port(),
+            database: content_cluster.database().to_owned(),
+            user: content_cluster.runtime().user().to_owned(),
+            password_file: content_pw,
+            ca_file: content_cluster.tls().ca_file().to_path_buf(),
+        };
+        let content_su_ref = ClusterRef {
+            host: content_cluster.host().to_owned(),
+            port: content_cluster.port(),
+            database: content_cluster.database().to_owned(),
+            user: content_cluster.superuser().user().to_owned(),
+            password_file: content_su_pw,
+            ca_file: content_cluster.tls().ca_file().to_path_buf(),
+        };
+        let keyring_ref = ClusterRef {
+            host: keyring_cluster.host().to_owned(),
+            port: keyring_cluster.port(),
+            database: keyring_cluster.database().to_owned(),
+            user: keyring_cluster.runtime().user().to_owned(),
+            password_file: keyring_pw,
+            ca_file: keyring_cluster.tls().ca_file().to_path_buf(),
+        };
+        let module_path = PathBuf::from(std::env::var_os(ENV_SOFTHSM_MODULE).expect("module env"));
+        let label = std::env::var(ENV_SOFTHSM_LABEL).expect("label env");
+        let pin_file = PathBuf::from(std::env::var_os(ENV_SOFTHSM_PIN_FILE).expect("pin file env"));
+
+        let admin_for_factory = PgAdminConnection::connect_with(
+            admin_tcp_config(&content_cluster),
+            Arc::clone(content_pool.runtime()),
+        )
+        .expect("content admin");
+
+        let _ = LIVE_ENV.set(LiveEnv {
+            content: content_ref,
+            content_superuser: content_su_ref,
+            psql_bin: content_cluster.binaries().psql().to_path_buf(),
+            keyring: keyring_ref,
+            content_admin: admin_for_factory,
+            content_runtime_user: content_cluster.runtime().user().to_owned(),
+            pkcs11_module: module_path,
+            pkcs11_label: label,
+            pkcs11_pin_file: pin_file,
+        });
+
+        let factory = |dir: &Path, space: &str| -> Result<Stores, StoreError> {
+            let meta_path = dir.join(SPACE_META_FILE);
+            if !meta_path.exists() {
+                let env = LIVE_ENV.get().expect("live env");
+                let mut rand = [0u8; 8];
+                fill_random(&mut rand)?;
+                let unique_space = format!("{space}-{}", encode_hex(&rand));
+                let schema = SchemaName::for_space(&[0x51u8; 32], &unique_space);
+                migrate_space(
+                    &env.content_admin,
+                    &schema,
+                    &env.content_runtime_user,
+                    &format!("st-{unique_space}"),
+                )?;
+                let desc = SpaceDescriptor {
+                    backend_id: "main".to_owned(),
+                    space_id: space.to_owned(),
+                    schema_name: schema.as_str().to_owned(),
+                    content: env.content.clone(),
+                    content_superuser: env.content_superuser.clone(),
+                    psql_bin: env.psql_bin.clone(),
+                    keyring: env.keyring.clone(),
+                    pkcs11_module: env.pkcs11_module.clone(),
+                    pkcs11_label: env.pkcs11_label.clone(),
+                    pkcs11_pin_file: env.pkcs11_pin_file.clone(),
+                };
+                let json = serde_json::to_vec(&desc).unwrap();
+                fs::write(&meta_path, json).map_err(|e| StoreError::Io(e.to_string()))?;
+                let ctx = open_context(&desc)?;
+                ctx.key_admin().initialize_epoch()?;
+            }
+            build_stores_from_dir(dir)
+        };
+
+        let report = run_groups(&factory, Some(spawn_writer_child), groups);
+        println!("{report}");
+        report.assert_passed();
+        let actual_skips = report.skipped();
+        assert_eq!(
+            actual_skips.len(),
+            expected_skips.len(),
+            "unexpected skipped cases ({actual_skips:?}):\n{report}"
+        );
+        for (actual, expected_prefix) in actual_skips.iter().zip(expected_skips) {
+            assert!(
+                actual.starts_with(expected_prefix),
+                "unexpected skip `{actual}` (expected prefix `{expected_prefix}`):\n{report}"
+            );
+        }
+    });
+}
+
+#[test]
+fn core_conformance_groups_against_postgres_and_softhsm() {
+    run_conformance_with_clusters(
+        "conformance::core_conformance_groups_against_postgres_and_softhsm",
+        &[
+            "documents",
+            "records",
+            "changes",
+            "envelope",
+            "access",
+            "graph",
+        ],
+        // `IndexStore` arrives in phase 6 step 4d (`stores.index` is `None` in step 4c).
+        &["access::the_index_honours_the_reader_filter"],
+    );
+}
+
+#[test]
+fn v4_conformance_groups_against_postgres_and_softhsm() {
+    run_conformance_with_clusters(
+        "conformance::v4_conformance_groups_against_postgres_and_softhsm",
+        &["admin", "archive", "rotation"],
+        &[],
+    );
+}
+
+fn test_envelope(access: &[&str], at: &str) -> Envelope {
+    let mut env = samples::envelope(access, "trace-pg", at);
+    env.space = "pg-extras".to_owned();
+    env
+}
+
+fn test_doc(id: &str, access: &[&str], body: &str, at: &str) -> DocumentWrite {
+    let mut doc = samples::document(id, access, body, "trace-pg");
+    doc.space = "pg-extras".to_owned();
+    doc.envelope = test_envelope(access, at);
+    doc
+}
+
+#[test]
+fn pg_cache_invalidation_holds_forget_history_and_graph_access_sync() {
+    let content_cluster = PgCluster::start().expect("content cluster");
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+    let schema = SchemaName::for_space(&[0x61u8; 32], "pg-extras");
+    migrate_space(
+        &content_admin,
+        &schema,
+        content_cluster.runtime().user(),
+        "st-pg-extras",
+    )
+    .expect("migrate_space");
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = Arc::new(
+        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
+    );
+    let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let ctx = PgSpaceContext::new(
+        content_pool.clone(),
+        Arc::clone(&keyring),
+        "main",
+        "pg-extras",
+        schema.clone(),
+        DEFAULT_ROTATE_HOURS,
+    )
+    .with_id_cache_ttl(Duration::from_secs(60));
+    ctx.key_admin().initialize_epoch().expect("init epoch 1");
+
+    let docs = PgDocumentStore::new(ctx.clone());
+    let graph = PgGraphStore::new(ctx.clone());
+    let admin = PgSpaceAdmin::new(ctx.clone());
+    let everyone = ReaderFilter::tokens(vec!["space".to_owned()]).expect("everyone");
+    let ada = ReaderFilter::tokens(vec!["principal:human:ada".to_owned()]).expect("ada");
+
+    // 1. Held documents lifecycle: put_document_held, unheld_documents, hold_document.
+    let m1 = docs
+        .put_document_held(
+            test_doc("notes/a", &["space"], "alpha", "2026-11-30T10:00:00.000Z"),
+            Expect::Absent,
+        )
+        .expect("put_document_held");
+    let m2 = docs
+        .put_document(
+            test_doc("notes/b", &["space"], "beta", "2026-11-30T10:00:01.000Z"),
+            Expect::Absent,
+        )
+        .expect("put_document");
+    assert_eq!(docs.unheld_documents("notes").expect("unheld"), 1);
+    assert!(
+        !docs
+            .hold_document("notes/b", &ContentHash::of(b"wrong"))
+            .expect("hold wrong hash")
+    );
+    assert!(
+        docs.hold_document("notes/b", &m2.content_hash)
+            .expect("hold matching hash")
+    );
+    assert_eq!(
+        docs.unheld_documents("notes").expect("unheld after hold"),
+        0
+    );
+    assert!(
+        docs.hold_document("notes/a", &m1.content_hash)
+            .expect("re-hold")
+    );
+
+    // 2. Host-side sorted-id cache hits on repeat list_documents, invalidates on write & epoch
+    //    change, and remains accurate mid-rotation!
+    let (hits0, misses0) = (ctx.id_cache().hits(), ctx.id_cache().misses());
+    let page1 = docs
+        .list_documents(&ListQuery::all(10), &everyone)
+        .expect("list 1");
+    assert_eq!(page1.items.len(), 2);
+    let (hits1, misses1) = (ctx.id_cache().hits(), ctx.id_cache().misses());
+    assert_eq!(hits1, hits0);
+    assert_eq!(misses1, misses0 + 1);
+    assert_eq!(admin.id_cache_size(), 1);
+
+    let page2 = docs
+        .list_documents(&ListQuery::all(10), &everyone)
+        .expect("list 2");
+    assert_eq!(page2.items.len(), 2);
+    let (hits2, misses2) = (ctx.id_cache().hits(), ctx.id_cache().misses());
+    assert_eq!(
+        hits2,
+        hits1 + 1,
+        "second list at same doc_rev must hit cache"
+    );
+    assert_eq!(misses2, misses1);
+
+    // Begin epoch 2: live_epochs changes from [1] to [1, 2], causing cache miss & fresh fill.
+    ctx.key_admin().begin_epoch_now().expect("begin epoch 2");
+    let page3 = docs
+        .list_documents(&ListQuery::all(10), &everyone)
+        .expect("list after begin_epoch");
+    assert_eq!(page3.items.len(), 2);
+    let misses3 = ctx.id_cache().misses();
+    assert_eq!(misses3, misses2 + 1, "live_epochs change must miss cache");
+
+    // Rewrap 1 row into epoch 2 while doc_rev and live_epochs stay unchanged: cache hits AND
+    // paging still finds both rows (one on epoch 2, one on epoch 1).
+    let hits_before_mid = ctx.id_cache().hits();
+    let step = ctx.key_admin().rotate_step(1).expect("rotate 1 row");
+    assert_eq!(step.rotated_rows, 1);
+    let page4 = docs
+        .list_documents(&ListQuery::all(10), &everyone)
+        .expect("list mid-rotation");
+    assert_eq!(page4.items.len(), 2);
+    assert_eq!(
+        ctx.id_cache().hits(),
+        hits_before_mid + 1,
+        "mid-rotation list at same doc_rev and live_epochs must hit cache"
+    );
+
+    // `show` reports positive PostgreSQL schema relation size and non-zero `id_cache_size`
+    // (one entry from `live_epochs = [1]` and one from `live_epochs = [1, 2]`).
+    let shown_before = admin.show(&everyone, true).expect("show with totals");
+    assert!(
+        shown_before.database_bytes > 0,
+        "show must report non-zero PostgreSQL schema bytes"
+    );
+    assert_eq!(shown_before.id_cache_size, Some(2));
+
+    // 3. Graph-origin access sync + `show` cross-epoch endpoint readability: tightening a
+    //    document's access immediately hides its graph rows from `everyone`, while `ada` and
+    //    derivation still see them; an edge whose origin is readable by `everyone` but whose
+    //    target node is only readable by `ada` must be excluded from both `subgraph` AND
+    //    `admin.show(&everyone, false).counts.edges`; deleting the document hides its graph rows
+    //    from all non-derivation readers until `graph.apply(None)`.
+    let head = docs.head().expect("head");
+    graph
+        .apply(
+            GraphBatch {
+                entries: vec![
+                    (
+                        "notes/a".to_owned(),
+                        Some(DocGraph {
+                            nodes: vec![
+                                Node {
+                                    id: "doc:a".to_owned(),
+                                    kind: "document".to_owned(),
+                                    label: "A".to_owned(),
+                                },
+                                Node {
+                                    id: "tag:x".to_owned(),
+                                    kind: "tag".to_owned(),
+                                    label: "X".to_owned(),
+                                },
+                            ],
+                            edges: vec![Edge {
+                                from: "doc:a".to_owned(),
+                                to: "tag:x".to_owned(),
+                                kind: "tagged".to_owned(),
+                                weight: 1,
+                            }],
+                        }),
+                    ),
+                    (
+                        "notes/b".to_owned(),
+                        Some(DocGraph {
+                            nodes: vec![Node {
+                                id: "doc:b".to_owned(),
+                                kind: "document".to_owned(),
+                                label: "B".to_owned(),
+                            }],
+                            edges: vec![Edge {
+                                from: "doc:b".to_owned(),
+                                to: "doc:a".to_owned(),
+                                kind: "links".to_owned(),
+                                weight: 1,
+                            }],
+                        }),
+                    ),
+                ],
+            },
+            head,
+        )
+        .expect("graph apply");
+    assert_eq!(
+        graph.subgraph(&everyone).expect("sub everyone").nodes.len(),
+        3
+    );
+    assert_eq!(
+        admin
+            .show(&everyone, false)
+            .expect("show before tighten")
+            .counts
+            .edges,
+        2
+    );
+
+    // Tighten notes/a to only `principal:human:ada`: invalidates the sorted-id cache and hides
+    // both `doc:a` (its node) and the `doc:b -> doc:a` edge from `everyone`.
+    let misses_before_tighten = ctx.id_cache().misses();
+    docs.put_document(
+        test_doc(
+            "notes/a",
+            &["principal:human:ada"],
+            "alpha-private",
+            "2026-11-30T10:00:05.000Z",
+        ),
+        Expect::Any,
+    )
+    .expect("tighten access");
+    assert_eq!(
+        admin.id_cache_size(),
+        0,
+        "put_document must invalidate host sorted-id cache"
+    );
+    let _ = docs
+        .list_documents(&ListQuery::all(10), &everyone)
+        .expect("list after tighten");
+    assert_eq!(ctx.id_cache().misses(), misses_before_tighten + 1);
+
+    let sub_everyone_after = graph
+        .subgraph(&everyone)
+        .expect("sub everyone after tighten");
+    assert_eq!(sub_everyone_after.nodes.len(), 1);
+    assert!(
+        sub_everyone_after.edges.is_empty(),
+        "edge pointing to unreadable endpoint node must be hidden from everyone"
+    );
+    let show_everyone_after = admin
+        .show(&everyone, true)
+        .expect("show everyone after tighten");
+    assert_eq!(show_everyone_after.counts.nodes, 1);
+    assert_eq!(
+        show_everyone_after.counts.edges, 0,
+        "admin.show().counts.edges must exclude edges with unreadable endpoints"
+    );
+    assert_eq!(
+        show_everyone_after.totals.as_ref().expect("totals").edges,
+        2
+    );
+    assert_eq!(graph.subgraph(&ada).expect("sub ada").nodes.len(), 2);
+    assert_eq!(graph.subgraph(&ada).expect("sub ada edges").edges.len(), 1);
+
+    // Delete notes/a: invalidates cache and hides graph rows from `ada`, still visible to
+    // derivation.
+    docs.delete_document(
+        "notes/a",
+        Expect::Any,
+        test_envelope(&["principal:human:ada"], "2026-11-30T10:00:06.000Z"),
+    )
+    .expect("delete notes/a");
+    assert_eq!(
+        admin.id_cache_size(),
+        0,
+        "delete_document must invalidate host sorted-id cache"
+    );
+    assert!(
+        graph
+            .subgraph(&ada)
+            .expect("sub ada after delete")
+            .nodes
+            .is_empty(),
+        "deleted document must hide graph rows from non-derivation readers"
+    );
+    assert_eq!(
+        graph
+            .subgraph(&ReaderFilter::derivation())
+            .expect("sub derivation after delete")
+            .nodes
+            .len(),
+        3
+    );
+
+    // 4. `forget_record_history` clears old change hashes AND re-seals under a genuinely new
+    //    `DataKey` (unwrapped bytes differ, and old `sealed_meta` fails to open under the new
+    //    key, section 8.1).
+    let r1 = docs
+        .put_record(
+            "plug",
+            "note",
+            "rec-1",
+            json!({ "v": 1 }),
+            test_envelope(&["space"], "2026-11-30T10:01:00.000Z"),
+            Expect::Absent,
+        )
+        .expect("put_record v1");
+    let r2 = docs
+        .put_record(
+            "plug",
+            "note",
+            "rec-1",
+            json!({ "v": 2 }),
+            test_envelope(&["space"], "2026-11-30T10:01:01.000Z"),
+            Expect::Any,
+        )
+        .expect("put_record v2");
+
+    let fetch_change_crypto = |rev: u64| -> (u64, Vec<u8>, Vec<u8>) {
+        let inner = content_pool.inner().clone();
+        let s = schema.as_str().to_owned();
+        let rev_i64 = i64::try_from(rev).unwrap();
+        content_pool
+            .runtime()
+            .block_on(async move {
+                let mut client = inner.get().await.unwrap();
+                let tx = begin_read_tx(&mut client, &TxAccess::Admin, false).await?;
+                let row = tx
+                    .query_one(
+                        &format!(
+                            "SELECT epoch, wrapped_key, sealed_meta FROM {s}.changes WHERE rev = $1"
+                        ),
+                        &[&rev_i64],
+                    )
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                let ep = u64::try_from(row.get::<_, i64>(0)).unwrap();
+                Ok((ep, row.get(1), row.get(2)))
+            })
+            .expect("fetch change crypto")
+    };
+    let (ep_before, wk_before, meta_before) = fetch_change_crypto(r1.rev);
+    let forgotten = docs
+        .forget_record_history("plug", "note", "rec-1")
+        .expect("forget_record_history");
+    assert_eq!(forgotten, 1);
+    let (ep_after, wk_after, _meta_after) = fetch_change_crypto(r1.rev);
+    assert_ne!(
+        wk_before, wk_after,
+        "redacted change row must be re-sealed under a fresh DataKey (section 8.1)"
+    );
+    let ek_before = keyring
+        .epoch_key("main", schema.as_str(), ep_before)
+        .expect("ek_before");
+    let ek_after = keyring
+        .epoch_key("main", schema.as_str(), ep_after)
+        .expect("ek_after");
+    let rev_pk = i64::try_from(r1.rev).unwrap().to_be_bytes();
+    let dk_before = unwrap_data_key(
+        &ek_before,
+        "pg-extras",
+        ep_before,
+        "changes",
+        &rev_pk,
+        &wk_before,
+    )
+    .expect("unwrap dk_before");
+    let dk_after = unwrap_data_key(
+        &ek_after,
+        "pg-extras",
+        ep_after,
+        "changes",
+        &rev_pk,
+        &wk_after,
+    )
+    .expect("unwrap dk_after");
+    assert!(
+        dk_before.as_bytes() != dk_after.as_bytes(),
+        "forget_record_history must mint a distinct 256-bit DataKey, not merely re-wrap"
+    );
+    let meta_aad = ValueAad {
+        space_id: "pg-extras",
+        table: "changes",
+        row_id: "plug/note/rec-1",
+        rev: r1.rev,
+        column: "sealed_meta",
+    };
+    assert!(
+        open_value(&dk_before, &meta_aad, &meta_before, PaddingBucket::Content).is_ok(),
+        "old sealed_meta must open under old DataKey"
+    );
+    assert!(
+        open_value(&dk_after, &meta_aad, &meta_before, PaddingBucket::Content).is_err(),
+        "old sealed_meta must not open under the new DataKey"
+    );
+
+    let all_changes = docs
+        .changes(0, 100, &ReaderFilter::derivation(), None)
+        .expect("changes");
+    let ch1 = all_changes.iter().find(|c| c.rev == r1.rev).expect("ch1");
+    let ch2 = all_changes.iter().find(|c| c.rev == r2.rev).expect("ch2");
+    assert!(ch1.content_hash.is_none(), "old record change hash cleared");
+    assert!(
+        ch2.content_hash.is_some(),
+        "current record change hash kept"
+    );
+}
+
+#[test]
+fn pg_review_regressions_tamper_reopen_export_and_old_epoch_replace() {
+    let content_cluster = PgCluster::start().expect("content cluster");
+    let keyring_cluster = PgCluster::start().expect("keyring cluster");
+    let (content_pool, content_admin) = open_runtime_and_admin(&content_cluster);
+    let (keyring_pool, keyring_admin) = open_runtime_and_admin(&keyring_cluster);
+
+    migrate_meta(&content_admin, content_cluster.runtime().user()).expect("migrate_meta");
+    migrate_keyring(&keyring_admin, keyring_cluster.runtime().user()).expect("migrate_keyring");
+
+    let secrets_dir = tempfile::tempdir().expect("secrets dir");
+    let content_su_pw = secrets_dir.path().join("content-su.pw");
+    let keyring_su_pw = secrets_dir.path().join("keyring-su.pw");
+    write_secret_file(&content_su_pw, content_cluster.superuser().password());
+    write_secret_file(&keyring_su_pw, keyring_cluster.superuser().password());
+    let content_su = ClusterRef {
+        host: content_cluster.host().to_owned(),
+        port: content_cluster.port(),
+        database: content_cluster.database().to_owned(),
+        user: content_cluster.superuser().user().to_owned(),
+        password_file: content_su_pw,
+        ca_file: content_cluster.tls().ca_file().to_path_buf(),
+    };
+    let keyring_su = ClusterRef {
+        host: keyring_cluster.host().to_owned(),
+        port: keyring_cluster.port(),
+        database: keyring_cluster.database().to_owned(),
+        user: keyring_cluster.superuser().user().to_owned(),
+        password_file: keyring_su_pw,
+        ca_file: keyring_cluster.tls().ca_file().to_path_buf(),
+    };
+    let psql_bin = content_cluster.binaries().psql().to_path_buf();
+
+    let ks = Arc::new(TestKeyService::new());
+    let pg_kr = Arc::new(
+        PostgresKeyring::open_verified(&content_pool, keyring_pool, ks).expect("open keyring"),
+    );
+    let keyring = Arc::new(Keyring::new(pg_kr as Arc<dyn KeyringBackend>));
+    let everyone = ReaderFilter::tokens(vec!["space".to_owned()]).expect("everyone");
+
+    let mk_space = |tag: &str, seed: u8| -> (SchemaName, PgSpaceContext) {
+        let schema = SchemaName::for_space(&[seed; 32], tag);
+        migrate_space(
+            &content_admin,
+            &schema,
+            content_cluster.runtime().user(),
+            &format!("st-{tag}"),
+        )
+        .expect("migrate_space");
+        let ctx = PgSpaceContext::new(
+            content_pool.clone(),
+            Arc::clone(&keyring),
+            "main",
+            "pg-extras",
+            schema.clone(),
+            DEFAULT_ROTATE_HOURS,
+        );
+        ctx.key_admin().initialize_epoch().expect("init epoch");
+        (schema, ctx)
+    };
+
+    // --- 1. `check()` catches revived deleted rows, rolled-back versions, and withheld rows ---
+    {
+        let (schema, ctx) = mk_space("tamper-rows", 0x71);
+        let s = schema.as_str();
+        let docs = PgDocumentStore::new(ctx.clone());
+        let admin = PgSpaceAdmin::new(ctx.clone());
+
+        docs.put_document(
+            test_doc("notes/live", &["space"], "v1", "2026-11-30T10:00:00Z"),
+            Expect::Absent,
+        )
+        .expect("put live v1");
+        // Snapshot the authentic v1 row in a scratch table owned by superuser.
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!("CREATE TABLE {s}._saved_v1 AS TABLE {s}.documents"),
+        )
+        .expect("save v1");
+
+        docs.put_document(
+            test_doc("notes/live", &["space"], "v2", "2026-11-30T10:00:01Z"),
+            Expect::Any,
+        )
+        .expect("put live v2");
+        docs.put_document(
+            test_doc("notes/gone", &["space"], "bye", "2026-11-30T10:00:02Z"),
+            Expect::Absent,
+        )
+        .expect("put gone");
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!(
+                "CREATE TABLE {s}._saved_gone AS \
+                 SELECT * FROM {s}.documents \
+                 WHERE id_lookup NOT IN (SELECT id_lookup FROM {s}._saved_v1)"
+            ),
+        )
+        .expect("save gone");
+        docs.delete_document(
+            "notes/gone",
+            Expect::Any,
+            test_envelope(&["space"], "2026-11-30T10:00:03Z"),
+        )
+        .expect("delete gone");
+        assert!(admin.check().expect("healthy before tamper").healthy());
+
+        // (a) Revive deleted document row.
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!("INSERT INTO {s}.documents SELECT * FROM {s}._saved_gone"),
+        )
+        .expect("revive deleted row");
+        assert!(
+            !admin.check().expect("check revived").healthy(),
+            "check() must fail on a revived deleted document row"
+        );
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!(
+                "DELETE FROM {s}.documents \
+                 WHERE id_lookup IN (SELECT id_lookup FROM {s}._saved_gone)"
+            ),
+        )
+        .expect("clean revived");
+        assert!(admin.check().expect("healthy after clean").healthy());
+
+        // (b) Roll back live document from v2 to authentic v1.
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!(
+                "CREATE TABLE {s}._saved_v2 AS TABLE {s}.documents; \
+                 DELETE FROM {s}.documents; \
+                 INSERT INTO {s}.documents SELECT * FROM {s}._saved_v1"
+            ),
+        )
+        .expect("rollback v1");
+        assert!(
+            !admin.check().expect("check rolled back").healthy(),
+            "check() must fail on a rolled-back authentic older row"
+        );
+
+        // (c) Withhold live document completely.
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!("DELETE FROM {s}.documents"),
+        )
+        .expect("withhold row");
+        assert!(
+            !admin.check().expect("check withheld").healthy(),
+            "check() must fail on a withheld live document row"
+        );
+        run_superuser_sql(
+            &psql_bin,
+            &content_su,
+            &format!(
+                "INSERT INTO {s}.documents SELECT * FROM {s}._saved_v2; \
+                 DROP TABLE {s}._saved_v1, {s}._saved_v2, {s}._saved_gone"
+            ),
+        )
+        .expect("restore v2");
+        assert!(admin.check().expect("healthy after restore").healthy());
+    }
+
+    // --- 2. Import validation & non-fractional RFC 3339 timestamp round-trip ---
+    {
+        let (_src_schema, src_ctx) = mk_space("imp-src", 0x72);
+        let (_dst_schema, dst_ctx) = mk_space("imp-dst", 0x73);
+        let (_bad_schema, bad_ctx) = mk_space("imp-bad", 0x74);
+
+        let src_docs = PgDocumentStore::new(src_ctx.clone());
+        let src_admin = PgSpaceAdmin::new(src_ctx.clone());
+        let dst_docs = PgDocumentStore::new(dst_ctx.clone());
+        let dst_admin = PgSpaceAdmin::new(dst_ctx.clone());
+        let bad_admin = PgSpaceAdmin::new(bad_ctx.clone());
+
+        // Non-fractional RFC 3339 timestamp (`...Z` without `.000`) is normalized consistently
+        // across write, `changes()`, export, and restore.
+        src_docs
+            .put_document(
+                test_doc("notes/no-frac", &["space"], "hello", "2026-11-30T10:00:00Z"),
+                Expect::Absent,
+            )
+            .expect("put non-fractional");
+        let src_changes = src_docs
+            .changes(0, 100, &everyone, None)
+            .expect("src changes");
+        assert_eq!(src_changes.len(), 1);
+        assert_eq!(src_changes[0].at, "2026-11-30T10:00:00.000Z");
+
+        let snap = src_admin.snapshot().expect("snapshot");
+        let mut items = Vec::new();
+        snap.export(&mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .expect("export");
+
+        let mut iter = items.clone().into_iter().map(Ok);
+        dst_admin.import(&mut iter).expect("import valid archive");
+        assert!(dst_admin.check().expect("dst check").healthy());
+        assert_eq!(
+            dst_docs
+                .get_document("notes/no-frac", &everyone)
+                .expect("get imported")
+                .expect("present")
+                .id,
+            "notes/no-frac"
+        );
+        let dst_changes = dst_docs
+            .changes(0, 100, &everyone, None)
+            .expect("dst changes");
+        assert_eq!(
+            dst_changes, src_changes,
+            "restored change feed (including `at`) must equal source change feed"
+        );
+
+        // Orphan document item (without its matching change) must be rejected before commit.
+        let doc_only: Vec<ArchiveItem> = items
+            .iter()
+            .filter(|i| matches!(i, ArchiveItem::Document { .. }))
+            .cloned()
+            .collect();
+        let mut orphan_iter = doc_only.into_iter().map(Ok);
+        assert!(
+            matches!(
+                bad_admin.import(&mut orphan_iter),
+                Err(StoreError::Invalid(_))
+            ),
+            "import must reject a document item missing its matching change"
+        );
+
+        // Inconsistent change access (change claims different readers than its matching document)
+        // must be rejected before commit.
+        let mut mismatched_access = items.clone();
+        for item in &mut mismatched_access {
+            if let ArchiveItem::Change { access, .. } = item {
+                *access = Some(vec!["principal:human:ada".to_owned()]);
+            }
+        }
+        let mut mismatch_iter = mismatched_access.into_iter().map(Ok);
+        assert!(
+            matches!(
+                bad_admin.import(&mut mismatch_iter),
+                Err(StoreError::Invalid(_))
+            ),
+            "import must reject a change whose access disagrees with its matching document"
+        );
+
+        // Graph item with rev past head must be rejected instead of clamped.
+        let mut past_head = items.clone();
+        past_head.push(ArchiveItem::Graph {
+            origin: "notes/no-frac".to_owned(),
+            rev: 99,
+            contribution: json!({ "nodes": [], "edges": [] }),
+        });
+        let mut past_iter = past_head.into_iter().map(Ok);
+        assert!(
+            matches!(
+                bad_admin.import(&mut past_iter),
+                Err(StoreError::Invalid(_))
+            ),
+            "import must reject a graph contribution whose rev exceeds max change rev"
+        );
+
+        // Delete change with missing `contentHash` (or mismatched access) must be rejected.
+        let mut del_missing_hash = items.clone();
+        del_missing_hash.retain(|i| !matches!(i, ArchiveItem::Document { .. }));
+        del_missing_hash.push(ArchiveItem::Change {
+            rev: 2,
+            change: "delete".to_owned(),
+            target: "notes/no-frac".to_owned(),
+            content_hash: None,
+            trace_id: Some("trace-del".to_owned()),
+            at: "2026-11-30T10:00:05.000Z".to_owned(),
+            access: Some(vec!["space".to_owned()]),
+            principal: None,
+        });
+        let mut del_missing_iter = del_missing_hash.into_iter().map(Ok);
+        assert!(
+            matches!(
+                bad_admin.import(&mut del_missing_iter),
+                Err(StoreError::Invalid(_))
+            ),
+            "import must reject a delete change with missing contentHash"
+        );
+
+        let put_hash = items
+            .iter()
+            .find_map(|i| match i {
+                ArchiveItem::Change { content_hash, .. } => content_hash.clone(),
+                _ => None,
+            })
+            .expect("put hash");
+        let mut del_bad_access = items;
+        del_bad_access.retain(|i| !matches!(i, ArchiveItem::Document { .. }));
+        del_bad_access.push(ArchiveItem::Change {
+            rev: 2,
+            change: "delete".to_owned(),
+            target: "notes/no-frac".to_owned(),
+            content_hash: Some(put_hash),
+            trace_id: Some("trace-del".to_owned()),
+            at: "2026-11-30T10:00:05.000Z".to_owned(),
+            access: Some(vec!["principal:human:ada".to_owned()]),
+            principal: None,
+        });
+        let mut del_bad_access_iter = del_bad_access.into_iter().map(Ok);
+        assert!(
+            matches!(
+                bad_admin.import(&mut del_bad_access_iter),
+                Err(StoreError::Invalid(_))
+            ),
+            "import must reject a delete change whose access disagrees with the deleted document"
+        );
+    }
+
+    // --- 3. Deterministic old-epoch replacement across doc, record, and graph ---
+    {
+        let (_schema, ctx) = mk_space("old-epoch-replace", 0x75);
+        let docs = PgDocumentStore::new(ctx.clone());
+        let graph = PgGraphStore::new(ctx.clone());
+        let admin = PgSpaceAdmin::new(ctx.clone());
+
+        docs.put_document(
+            test_doc("notes/rot", &["space"], "ep1", "2026-11-30T10:00:00.000Z"),
+            Expect::Absent,
+        )
+        .expect("put doc ep1");
+        docs.put_record(
+            "plug",
+            "note",
+            "rec-rot",
+            json!({ "ep": 1 }),
+            test_envelope(&["space"], "2026-11-30T10:00:01.000Z"),
+            Expect::Absent,
+        )
+        .expect("put rec ep1");
+        let head = docs.head().expect("head ep1");
+        graph
+            .apply(
+                GraphBatch {
+                    entries: vec![(
+                        "notes/rot".to_owned(),
+                        Some(DocGraph {
+                            nodes: vec![Node {
+                                id: "doc:rot".to_owned(),
+                                kind: "document".to_owned(),
+                                label: "E1".to_owned(),
+                            }],
+                            edges: vec![],
+                        }),
+                    )],
+                },
+                head,
+            )
+            .expect("graph ep1");
+
+        // Advance to epoch 2, then replace doc, record, and graph BEFORE running rotate_step.
+        let ep2 = ctx.key_admin().begin_epoch_now().expect("begin ep2");
+        assert_eq!(ep2, 2);
+
+        docs.put_document(
+            test_doc("notes/rot", &["space"], "ep2", "2026-11-30T10:00:02.000Z"),
+            Expect::Any,
+        )
+        .expect("replace doc in ep2");
+        docs.put_record(
+            "plug",
+            "note",
+            "rec-rot",
+            json!({ "ep": 2 }),
+            test_envelope(&["space"], "2026-11-30T10:00:03.000Z"),
+            Expect::Any,
+        )
+        .expect("replace rec in ep2");
+        let head2 = docs.head().expect("head ep2");
+        graph
+            .apply(
+                GraphBatch {
+                    entries: vec![(
+                        "notes/rot".to_owned(),
+                        Some(DocGraph {
+                            nodes: vec![Node {
+                                id: "doc:rot".to_owned(),
+                                kind: "document".to_owned(),
+                                label: "E2".to_owned(),
+                            }],
+                            edges: vec![],
+                        }),
+                    )],
+                },
+                head2,
+            )
+            .expect("replace graph in ep2");
+
+        // Rotate remaining epoch-1 rows (such as historical change rows) to completion, then
+        // destroy epoch 1: zero PK collisions and exact reads remain.
+        for _ in 0..8 {
+            let step = ctx.key_admin().rotate_step(256).expect("rotate_step");
+            if step.remaining_rows == 0 {
+                break;
+            }
+        }
+        ctx.key_admin().destroy_epoch(1).expect("destroy epoch 1");
+        assert!(admin.check().expect("check after replace+rotate").healthy());
+        let doc = docs
+            .get_document("notes/rot", &everyone)
+            .expect("get doc")
+            .expect("doc present");
+        assert_eq!(doc.write.bytes, b"ep2");
+        let rec = docs
+            .get_record("plug", "note", "rec-rot", &everyone)
+            .expect("get rec")
+            .expect("rec present");
+        assert_eq!(rec.body, json!({ "ep": 2 }));
+        let sub = graph.subgraph(&everyone).expect("sub");
+        assert_eq!(sub.nodes.len(), 1);
+        assert_eq!(sub.nodes[0].label, "E2");
+    }
+
+    // --- 4. Export vs retire coordination: retire blocks while export streams, then fails new ---
+    {
+        let (_schema, ctx) = mk_space("export-retire", 0x76);
+        let docs = PgDocumentStore::new(ctx.clone());
+        let admin = PgSpaceAdmin::new(ctx.clone());
+
+        docs.put_document(
+            test_doc("notes/e1", &["space"], "one", "2026-11-30T10:00:00.000Z"),
+            Expect::Absent,
+        )
+        .expect("put e1");
+        docs.put_document(
+            test_doc("notes/e2", &["space"], "two", "2026-11-30T10:00:01.000Z"),
+            Expect::Absent,
+        )
+        .expect("put e2");
+
+        let snap_drop = admin.snapshot().expect("snap_drop");
+        let snap1 = admin.snapshot().expect("snap1");
+        let snap2 = admin.snapshot().expect("snap2");
+
+        // (a) If the lease session disconnects while a slow sink is paused, export fails closed
+        //     with `Unavailable` before delivering the next item.
+        {
+            let (drop_entered_tx, drop_entered_rx) = mpsc::channel();
+            let (drop_release_tx, drop_release_rx) = mpsc::channel();
+            let drop_handle = std::thread::spawn(move || {
+                let mut count = 0usize;
+                let res = snap_drop.export(&mut |_item| {
+                    count += 1;
+                    if count == 1 {
+                        drop_entered_tx.send(()).expect("signal drop entered");
+                        drop_release_rx.recv().expect("wait drop release");
+                    }
+                    Ok(())
+                });
+                (res, count)
+            });
+
+            drop_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("drop export enters sink");
+            run_superuser_sql(
+                &psql_bin,
+                &content_su,
+                "SELECT pg_catalog.pg_terminate_backend(pid) \
+                 FROM pg_catalog.pg_locks \
+                 WHERE locktype OPERATOR(pg_catalog.=) 'advisory' \
+                   AND mode OPERATOR(pg_catalog.=) 'ShareLock' \
+                   AND granted",
+            )
+            .expect("terminate export lease session");
+            drop_release_tx.send(()).expect("release drop export");
+            let (drop_res, drop_count) = drop_handle.join().expect("join drop export");
+            assert!(
+                matches!(drop_res, Err(StoreError::Unavailable { .. })),
+                "export must fail closed with Unavailable if its lease connection closes (got {drop_res:?})"
+            );
+            assert_eq!(
+                drop_count, 1,
+                "export must not deliver any further items after lease loss"
+            );
+        }
+
+        // (b) While an export holds a live shared lease, `retire()` waits until export finishes;
+        //     any snapshot exported after `retire()` fails closed with `Retired`.
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let export_handle = std::thread::spawn(move || {
+            let mut count = 0usize;
+            let mut signalled = false;
+            let res = snap1.export(&mut |_item| {
+                count += 1;
+                if !signalled {
+                    signalled = true;
+                    entered_tx.send(()).expect("signal entered");
+                    release_rx.recv().expect("wait release");
+                }
+                Ok(())
+            });
+            (res, count)
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("export enters sink");
+
+        let (retire_tx, retire_rx) = mpsc::channel();
+        let admin_for_retire = PgSpaceAdmin::new(ctx.clone());
+        let retire_handle = std::thread::spawn(move || {
+            let res = admin_for_retire.retire(RetiredMark {
+                move_id: "mv-export-race".to_owned(),
+                target_backend: "other".to_owned(),
+                retired_at: "2026-11-30T10:10:00.000Z".to_owned(),
+                completed: false,
+            });
+            let _ = retire_tx.send(res);
+        });
+
+        assert!(
+            matches!(
+                retire_rx.recv_timeout(Duration::from_millis(250)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
+            "retire must wait for an in-flight snapshot export to finish"
+        );
+
+        release_tx.send(()).expect("release export");
+        let (export_res, exported_count) = export_handle.join().expect("join export");
+        export_res.expect("in-flight export completes cleanly before retire");
+        assert!(exported_count >= 4);
+
+        retire_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("retire completes")
+            .expect("retire ok");
+        retire_handle.join().expect("join retire");
+
+        let post_retire = snap2.export(&mut |_| Ok(()));
+        assert!(
+            matches!(post_retire, Err(StoreError::Retired { .. })),
+            "snapshot export started after retire must fail with Retired (got {post_retire:?})"
+        );
+    }
+
+    // --- 5. Live reopen fails closed with `EpochMissing` if the live epoch key is gone ---
+    {
+        let (schema, ctx) = mk_space("reopen-missing-key", 0x77);
+        let admin = PgSpaceAdmin::new(ctx.clone());
+        admin.open_and_roll_forward().expect("live open ok");
+
+        run_superuser_sql(
+            &psql_bin,
+            &keyring_su,
+            &format!(
+                "DELETE FROM umbel_keyring.epoch_keys \
+                 WHERE backend_id OPERATOR(pg_catalog.=) 'main' \
+                   AND schema_name OPERATOR(pg_catalog.=) '{}'; \
+                 UPDATE umbel_keyring.state SET generation = generation OPERATOR(pg_catalog.+) 1 \
+                 WHERE id OPERATOR(pg_catalog.=) 1",
+                schema.as_str()
+            ),
+        )
+        .expect("delete live epoch key from keyring");
+
+        let err = admin.open_and_roll_forward();
+        assert!(
+            matches!(err, Err(StoreError::EpochMissing { epoch: 1, .. })),
+            "open_and_roll_forward on live space with missing epoch key must return EpochMissing (got {err:?})"
+        );
+    }
+}
