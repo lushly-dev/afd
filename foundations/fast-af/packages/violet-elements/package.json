@@ -899,7 +899,7 @@
     "@lushly-dev/specimen": "workspace:*",
     "@lushly-dev/specimen-fast-af": "workspace:*",
     "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/jest-dom": "6.9.1",
     "@testing-library/user-event": "^14.6.13",
     "@types/chai": "^5.2.2",
     "@typescript/typescript6": "^6.0.2",

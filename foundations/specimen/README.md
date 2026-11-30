@@ -20,7 +20,7 @@ npm installs the prebuilt native host for your system with it: Linux on glibc (x
 Listing, rendering, comparing and every AFD command but `specimen-build` need nothing more. Two parts of Specimen use packages it declares as optional peers, so a project installs them only when it uses that part, at the ranges Specimen's manifest states:
 
 - The [static build](#build-a-review-page) needs Vite: `npm install --save-dev "vite@^8.3.0"`. `@lushly-dev/specimen-cli` depends on it, so `specimen build` needs no install.
-- [`@lushly-dev/specimen/test`](#helpers-and-types), the helpers a retained story's play imports, needs Testing Library, jest-dom, Vitest's `expect` and `spy`, and chai: `npm install --save-dev "@testing-library/dom@^10.4.1" "@testing-library/jest-dom@7.0.1" "@testing-library/user-event@^14.6.13" "@types/chai@^5.2.2" "@vitest/expect@3.2.4" "@vitest/spy@3.2.4" "chai@^5.2.0"`.
+- [`@lushly-dev/specimen/test`](#helpers-and-types), the helpers a retained story's play imports, needs Testing Library, jest-dom, Vitest's `expect` and `spy`, and chai: `npm install --save-dev "@testing-library/dom@^10.4.1" "@testing-library/jest-dom@6.9.1" "@testing-library/user-event@^14.6.13" "@types/chai@^5.2.2" "@vitest/expect@3.2.4" "@vitest/spy@3.2.4" "chai@^5.2.0"`.
 
 Without Vite, a build fails with `OPTIONAL_PEER_MISSING`, naming it and the command that installs it. Without the helpers, rendering a story that imports them fails the same way, and a run's failure names the package and the command. A static build of such a story without the helpers stops on the unresolved import as Vite reports it, not with `OPTIONAL_PEER_MISSING`.
 
