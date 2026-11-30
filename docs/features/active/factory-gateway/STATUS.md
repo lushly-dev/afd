@@ -849,8 +849,9 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   Mac.
   - **Open:** ~~`FACTORY_GATEWAY_URL` on the Windows machine~~ (done 2026-11-29: the owner set
     it as a user variable, and the gateway answered through it from there); the old values stay
-    in public git history; the factory's host readiness refs on origin are still named after
-    each machine ([#3288](https://github.com/lushly-dev/afd/issues/3288)).
+    in public git history; ~~the factory's host readiness refs on origin are still named after
+    each machine ([#3288](https://github.com/lushly-dev/afd/issues/3288))~~ (done 2026-11-29,
+    in the next entry).
 - 2026-11-29: the factory's readiness records and lane host go by alias too
   ([#3288](https://github.com/lushly-dev/afd/issues/3288), [#3380](https://github.com/lushly-dev/afd/pull/3380)). `lane-host-probe` publishes
   `refs/factory/hosts/<alias>` (the alias claim comments use), then deletes the machine's
@@ -864,14 +865,22 @@ of the [Umbel status](../../../../endpoints/umbel/docs/STATUS.md).
   the variable off it and forgets it, so another machine may take it later. A host record's fetch prunes, so a
   record deleted on origin leaves every machine's list. `lane-host-set <alias>` over the same
   machine's old name is a rename, not a move. The wake webhook names the host by its alias.
-  - **Open:** each machine runs `lane-host-probe` once on a build with this change, to move its
-    own record. On the lane host, restart the lane on that build first: a lane still running
-    older code compares `FACTORY_LANE_HOST` with its host name and stops once the probe
-    rewrites it. A retired machine that will not probe again keeps its record until someone
+  - **Open:** ~~each machine runs `lane-host-probe` once on a build with this change, to move
+    its own record~~ (done 2026-11-29, below). ~~On the lane host, restart the lane on that
+    build first~~ (done, below): a lane still running older code compares `FACTORY_LANE_HOST`
+    with its host name and stops once the probe rewrites it. A retired machine that will not probe again keeps its record until someone
     deletes it (`git push origin :refs/factory/hosts/<name>`), and GitHub may keep the deleted
     refs' commits reachable for a while. A drain set to a machine's host name before it
     probed writes that name to `FACTORY_LANE_HOST` when it completes; that machine's next
     probe moves it to the alias.
+- 2026-11-29: the alias rollout of [#3380](https://github.com/lushly-dev/afd/pull/3380) is
+  done on all three machines. On the always-on Mac, `~/afd` was on a main with the change, so
+  the lane was stopped with `lane-stop` (its running validation finished first), started again
+  on that build, and then probed: `FACTORY_LANE_HOST` moved from the Mac's host name to its
+  alias and its old record was deleted. The owner then ran `lane-host-probe` on the laptop and
+  the Windows machine. Origin now holds only `refs/factory/hosts/host-…` records, one per
+  machine, each reachable and missing nothing, and `lane-status` on the new lane reports
+  `isLaneHost: true` under the alias. No retired machine's record was left to delete.
 - 2026-11-29: Lushly's copy of the process check now syncs only from a real AFD checkout
   ([lushly#3158](https://github.com/lushly-dev/lushly/pull/3158), merged as `4c6827c`).
   `scripts/process-sync.mjs --from` used to accept any `origin` ending in `lushly-dev/afd`.
