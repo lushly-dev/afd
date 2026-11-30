@@ -1,4 +1,4 @@
-import type { DataAdapter } from '@lushly-dev/local-db';
+import { type DataAdapter, MemoryAdapter } from '@lushly-dev/local-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DebouncedPersistence } from './persistence.js';
 
@@ -403,6 +403,118 @@ describe('DebouncedPersistence create fallback', () => {
 		expect(adapter.create).toHaveBeenCalledWith(
 			'settings',
 			expect.objectContaining({ id: 'panel', category: 'view-state', value: { open: true } })
+		);
+	});
+});
+
+describe('DebouncedPersistence batched flushes (#660)', () => {
+	it('writes every pending record in one batch of POSTs that read nothing first', async () => {
+		const adapter = mockAdapter();
+		const batch = adapter.batch as ReturnType<typeof vi.fn>;
+		batch.mockImplementation(async (operations: unknown[]) => ({
+			results: operations.map(() => ({ status: 201 })),
+			summary: { total: operations.length, success: operations.length, failed: 0 },
+		}));
+		const dp = new DebouncedPersistence(adapter, 'view state', 'view-state', 100);
+
+		dp.schedule('a', { open: true });
+		dp.schedule('b', { tab: 'styles' });
+		expect(await dp.flush()).toEqual({ failed: [] });
+
+		expect(batch).toHaveBeenCalledTimes(1);
+		expect(batch).toHaveBeenCalledWith([
+			{
+				method: 'POST',
+				path: '/view%20state',
+				body: expect.objectContaining({ id: 'a', category: 'view-state', value: { open: true } }),
+			},
+			{
+				method: 'POST',
+				path: '/view%20state',
+				body: expect.objectContaining({
+					id: 'b',
+					category: 'view-state',
+					value: { tab: 'styles' },
+				}),
+			},
+		]);
+		expect(adapter.update).not.toHaveBeenCalled();
+		expect(adapter.create).not.toHaveBeenCalled();
+		// Nothing pending: no empty batch.
+		expect(await dp.flush()).toEqual({ failed: [] });
+		expect(batch).toHaveBeenCalledTimes(1);
+	});
+
+	it('writes each record on its own when the batch fails, and reports only the one that failed', async () => {
+		const adapter = mockAdapter();
+		(adapter.batch as ReturnType<typeof vi.fn>).mockResolvedValue({
+			results: [],
+			summary: { total: 2, success: 0, failed: 2 },
+		});
+		const update = adapter.update as ReturnType<typeof vi.fn>;
+		update.mockImplementation(async (_table: string, id: string) => {
+			if (id === 'a') throw new Error('HTTP 500: locked');
+			return {};
+		});
+		(adapter.get as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'a' });
+		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 100);
+
+		dp.schedule('a', { open: true });
+		dp.schedule('b', { tab: 'styles' });
+		expect(await dp.flush()).toEqual({ failed: ['a'] });
+		expect(update).toHaveBeenCalledTimes(2);
+		warnSpy.mockRestore();
+	});
+
+	it('logs a failure again after a batched flush succeeded in between', async () => {
+		const adapter = mockAdapter();
+		const batch = adapter.batch as ReturnType<typeof vi.fn>;
+		batch.mockRejectedValue(new Error('no batch'));
+		(adapter.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('fail'));
+		(adapter.create as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('also fail'));
+		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 100);
+
+		dp.schedule('a', { x: 1 });
+		expect(await dp.flush()).toEqual({ failed: ['a'] });
+		expect(warnSpy).toHaveBeenCalledTimes(1);
+		batch.mockImplementation(async (operations: unknown[]) => ({
+			results: operations.map(() => ({ status: 201 })),
+			summary: { total: operations.length, success: operations.length, failed: 0 },
+		}));
+		expect(await dp.flush()).toEqual({ failed: [] });
+		batch.mockRejectedValue(new Error('no batch'));
+		dp.schedule('a', { x: 2 });
+		expect(await dp.flush()).toEqual({ failed: ['a'] });
+		expect(warnSpy).toHaveBeenCalledTimes(2);
+		warnSpy.mockRestore();
+	});
+
+	it('falls back to per-record writes when the batch rejects', async () => {
+		const adapter = mockAdapter();
+		(adapter.batch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('no batch'));
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 100);
+
+		dp.schedule('a', { open: true });
+		expect(await dp.flush()).toEqual({ failed: [] });
+		expect(adapter.update).toHaveBeenCalledTimes(1);
+	});
+
+	it('replaces stored records through a real adapter', async () => {
+		const adapter = new MemoryAdapter();
+		await adapter.create('settings', { id: 'a', category: 'view-state', value: { old: true } });
+		const dp = new DebouncedPersistence(adapter, 'settings', 'view-state', 100);
+
+		dp.schedule('a', { open: true });
+		dp.schedule('b', { tab: 'styles' });
+		expect(await dp.flush()).toEqual({ failed: [] });
+
+		expect(await adapter.get('settings', 'a')).toEqual(
+			expect.objectContaining({ id: 'a', value: { open: true } })
+		);
+		expect(await adapter.get('settings', 'b')).toEqual(
+			expect.objectContaining({ id: 'b', value: { tab: 'styles' } })
 		);
 	});
 });

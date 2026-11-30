@@ -744,6 +744,13 @@ describe('#861: loam.scope survives a reload made at once', () => {
 				this.reachProject();
 				await this.projectHold;
 			}
+			// View-state's flush writes its records as one batch of `POST`s (#660).
+			for (const operation of operations) {
+				await this.gateViewState(
+					operation.path.split('/')[1] ?? '',
+					(operation.body as { id?: string })?.id
+				);
+			}
 			return super.batch(operations);
 		}
 	}

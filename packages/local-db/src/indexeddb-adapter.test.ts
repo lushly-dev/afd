@@ -3,8 +3,8 @@
  * database it owns, connection handling and storage failures. Runs over fake-indexeddb.
  */
 
-import { IDBFactory } from 'fake-indexeddb';
-import { describe, expect, it } from 'vitest';
+import { IDBFactory, IDBObjectStore, IDBTransaction } from 'fake-indexeddb';
+import { describe, expect, it, vi } from 'vitest';
 import { DataAdapterError } from './adapter-support.js';
 import { createIndexedDbAdapter, IndexedDbAdapter } from './indexeddb-adapter.js';
 
@@ -14,6 +14,25 @@ function openRaw(factory: IDBFactory, name: string, version?: number): Promise<I
 		request.onsuccess = () => resolve(request.result);
 		request.onerror = () => reject(request.error);
 	});
+}
+
+/** An adapter over its own schema plus a unique index on `row.value`, so a put can fail as an event. */
+async function constrainedAdapter(): Promise<IndexedDbAdapter> {
+	const factory = new IDBFactory();
+	await new Promise<void>((resolve, reject) => {
+		const request = factory.open('constrained', 1);
+		request.onupgradeneeded = () => {
+			const store = request.result.createObjectStore('records', { keyPath: ['table', 'id'] });
+			store.createIndex('table', 'table');
+			store.createIndex('unique-value', 'row.value', { unique: true });
+		};
+		request.onsuccess = () => {
+			request.result.close();
+			resolve();
+		};
+		request.onerror = () => reject(request.error);
+	});
+	return new IndexedDbAdapter({ name: 'constrained', indexedDB: factory });
 }
 
 describe('IndexedDbAdapter', () => {
@@ -74,6 +93,112 @@ describe('IndexedDbAdapter', () => {
 		expect(Object.keys(row ?? {}).sort()).toEqual(
 			['a', 'id', ...Array.from({ length: 10 }, (_, index) => `k${index}`)].sort()
 		);
+	});
+
+	it('requests every blind write of a batch and commits before any IndexedDB event (#660)', async () => {
+		// A page that unloads gets no more events, so a write that waits for one is lost on reload.
+		const factory = new IDBFactory();
+		const adapter = new IndexedDbAdapter({ name: 'unload', indexedDB: factory });
+		await adapter.create('settings', { id: 'gone', value: 0 });
+		const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+		const remove = vi.spyOn(IDBObjectStore.prototype, 'delete');
+		const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+		try {
+			const done = adapter.batch([
+				{ method: 'POST', path: '/settings', body: { id: 'a', value: 1 } },
+				{ method: 'POST', path: '/settings', body: { id: 'b', value: 2 } },
+				{ method: 'DELETE', path: '/settings/gone' },
+			]);
+			// Microtasks only: fake-indexeddb delivers its events as tasks, as a browser does.
+			for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+			expect(put).toHaveBeenCalledTimes(2);
+			expect(remove).toHaveBeenCalledTimes(1);
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect((await done).summary).toEqual({ total: 3, success: 3, failed: 0 });
+		} finally {
+			vi.restoreAllMocks();
+		}
+		const reader = new IndexedDbAdapter({ name: 'unload', indexedDB: factory });
+		expect(await reader.list('settings')).toEqual({
+			data: [
+				{ id: 'a', value: 1 },
+				{ id: 'b', value: 2 },
+			],
+			total: 2,
+		});
+	});
+
+	it('rolls a committed batch back when a write fails after it was requested, and resolves', async () => {
+		// The second put fails with a ConstraintError event.
+		const adapter = await constrainedAdapter();
+		await adapter.create('settings', { id: 'kept', value: 0 });
+		const commit = vi.spyOn(IDBTransaction.prototype, 'commit');
+		let result: Awaited<ReturnType<IndexedDbAdapter['batch']>>;
+		try {
+			result = await adapter.batch([
+				{ method: 'POST', path: '/settings', body: { id: 'a', value: 1 } },
+				{ method: 'POST', path: '/settings', body: { id: 'b', value: 1 } },
+				{ method: 'DELETE', path: '/settings/kept' },
+			]);
+			expect(commit).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.restoreAllMocks();
+		}
+		expect(result.summary).toEqual({ total: 3, success: 0, failed: 3 });
+		expect(result.results.map((entry) => entry.status)).toEqual([424, 500, 424]);
+		expect(result.results[1]?.error).toMatch(/ConstraintError/);
+		expect(await adapter.list('settings')).toEqual({ data: [{ id: 'kept', value: 0 }], total: 1 });
+	});
+
+	it("reports a blind write's failure, not the AbortError of a read waiting behind it", async () => {
+		const adapter = await constrainedAdapter();
+		await adapter.create('settings', { id: 'kept', value: 0 });
+		const result = await adapter.batch([
+			{ method: 'POST', path: '/settings', body: { id: 'a', value: 1 } },
+			{ method: 'POST', path: '/settings', body: { id: 'b', value: 1 } },
+			{ method: 'PATCH', path: '/settings/kept', body: { value: 2 } },
+		]);
+		expect(result.summary).toEqual({ total: 3, success: 0, failed: 3 });
+		expect(result.results.map((entry) => entry.status)).toEqual([424, 500, 424]);
+		expect(result.results[1]?.error).toMatch(/ConstraintError/);
+		expect(await adapter.list('settings')).toEqual({ data: [{ id: 'kept', value: 0 }], total: 1 });
+	});
+
+	it('keeps a batch of blind writes all or nothing when one is refused', async () => {
+		const adapter = new IndexedDbAdapter({ name: 'blind-refused', indexedDB: new IDBFactory() });
+		await adapter.create('settings', { id: 'kept', value: 0 });
+		const result = await adapter.batch([
+			{ method: 'POST', path: '/settings', body: { id: 'a', value: 1 } },
+			{ method: 'DELETE', path: '/settings/kept' },
+			{ method: 'POST', path: '/settings', body: { id: 'b' }, createOnly: 'yes' as never },
+			{ method: 'POST', path: '/settings', body: { id: 'c' } },
+		]);
+		expect(result.summary).toEqual({ total: 4, success: 0, failed: 4 });
+		expect(result.results[2]?.status).toBe(400);
+		expect(await adapter.list('settings')).toEqual({ data: [{ id: 'kept', value: 0 }], total: 1 });
+	});
+
+	it('rolls back before any IndexedDB event when an operation after blind writes is refused', async () => {
+		// On unload no event comes, so a rollback that waits for the earlier writes' events never runs.
+		const adapter = new IndexedDbAdapter({ name: 'refused-at-once', indexedDB: new IDBFactory() });
+		await adapter.create('settings', { id: 'kept', value: 0 });
+		const abort = vi.spyOn(IDBTransaction.prototype, 'abort');
+		let result: Awaited<ReturnType<IndexedDbAdapter['batch']>>;
+		try {
+			const done = adapter.batch([
+				{ method: 'POST', path: '/settings', body: { id: 'a', value: 1 } },
+				{ method: 'DELETE', path: '/settings/kept' },
+				{ method: 'POST', path: '/settings', body: { id: 'b' }, createOnly: 'yes' as never },
+			]);
+			for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+			expect(abort).toHaveBeenCalled();
+			result = await done;
+		} finally {
+			vi.restoreAllMocks();
+		}
+		// The refusal is reported, not the earlier writes' errors from the rollback.
+		expect(result.results.map((entry) => entry.status)).toEqual([424, 424, 400]);
+		expect(await adapter.list('settings')).toEqual({ data: [{ id: 'kept', value: 0 }], total: 1 });
 	});
 
 	it('rejects batch operations that are not objects or have a malformed path', async () => {

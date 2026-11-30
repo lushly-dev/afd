@@ -438,6 +438,16 @@ describe('P2-E13: E9 (kernel unit): replay with apps', () => {
 			await this.gate(table, (data as { id?: string }).id);
 			return super.create(table, data);
 		}
+		// View-state's flush writes its records as one batch of `POST`s (#660).
+		override async batch(operations: Parameters<MemoryAdapter['batch']>[0]) {
+			for (const operation of operations) {
+				await this.gate(
+					operation.path.split('/')[1] ?? '',
+					(operation.body as { id?: string })?.id
+				);
+			}
+			return super.batch(operations);
+		}
 	}
 
 	it('#861: a call that sees a change still being written is journaled after the call that made it', async () => {

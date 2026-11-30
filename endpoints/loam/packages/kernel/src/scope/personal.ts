@@ -32,9 +32,9 @@ export interface PersonalStore extends DataAdapter {
  * `local` deployment's unsuffixed ones, are never listed. Nothing migrates: `local` keeps phase 2's ids.
  *
  * First paint holds what stage A reads, `get` and `list`. Nothing writes a view-state record before stage
- * B, so the writes, `create`, `update` and `remove`, are `late/`'s `personalWrites`, which attaches them
- * (13); a write before it would throw, and the registry reports a failed write. The registry calls nothing
- * else of a store.
+ * B, so the writes, `create`, `update`, `remove` and the flush's `batch`, are `late/`'s `personalWrites`,
+ * which attaches them (13); a write before it would throw, and the registry reports a failed write. The
+ * registry calls nothing else of a store.
  */
 export function personalStore(store: DataAdapter, person: () => string | undefined): PersonalStore {
 	const key = (id: string) => (PERSONAL.test(id) ? personalRecordId(id, person()) : id);
