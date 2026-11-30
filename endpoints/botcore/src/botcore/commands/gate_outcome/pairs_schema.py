@@ -261,11 +261,16 @@ def check_tests_in_passing_log(log_text: str, tests_failed: list[str]) -> str:  
             if _TAP_DIRECTIVE.search(m[1]):
                 leaf = _TAP_DIRECTIVE.sub("", m[1]).strip()
                 skipped_exact.add(leaf)
+                skipped_exact.add(digest_text(leaf))
             else:
-                passed_exact.add(m[1].strip())
+                leaf = m[1].strip()
+                passed_exact.add(leaf)
+                passed_exact.add(digest_text(leaf))
             continue
         if m := _NODE_PASS.match(line):
-            passed_exact.add(m[1].strip())
+            leaf = m[1].strip()
+            passed_exact.add(leaf)
+            passed_exact.add(digest_text(leaf))
 
     def _matches_set(test_name: str, pool: set[str]) -> bool:
         if test_name in pool:

@@ -15,14 +15,17 @@ step whose summary could not be read leaves its commands' ends unknown, and they
 from __future__ import annotations
 
 import difflib
+import json
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from botcore.commands.gate_outcome.checks import Known, check_id, housekeeping, label_of, local_id
 from botcore.commands.gate_outcome.collect import share
 from botcore.commands.gate_outcome.evidence import resolve_verify_step_name
 from botcore.commands.gate_outcome.evidence_read import leg_of
 from botcore.commands.gate_outcome.record import parse_time
+from botcore.commands.gate_outcome.report_pairs import RowPairStats, build_pair_report
 
 STEP_ENDS = {
     "success": "passed",
@@ -36,6 +39,11 @@ CHECK_COUNTS = ("passed", "failed", "cancelled", "not-run")
 RAN = ("passed", "failed", "cancelled")
 AFTER = ("failed", "cancelled", "unknown")
 MIN_RATE = 20
+# Botcore's MCP server serializes tool responses with `json.dumps(..., indent=2)` and truncates
+# at `MAX_OUTPUT_LENGTH = 100_000`. Keep the full indented response strictly under that cut.
+MAX_RESPONSE_CHARS = 95_000
+_ENVELOPE_RESERVE = 1_500  # headroom for CommandResult wrapper fields and reasoning prose
+_EPOCH = datetime.min.replace(tzinfo=UTC)
 RUN_ENDS = {"success": "passed", "failure": "failed", "timed_out": "failed",
             "startup_failure": "failed", "cancelled": "cancelled"}  # fmt: skip
 
@@ -60,12 +68,13 @@ class CheckRow:
     timed: int = 0  # runs whose seconds are known
     later: Counter = field(default_factory=Counter)
     local: str | dict | None = "absent"
+    pair_stats: RowPairStats | None = None
 
     @property
     def runs(self) -> int:
         return sum(self.counts[end] for end in RAN)
 
-    def to_json(self) -> dict:
+    def to_json(self, limit: int = 75) -> dict:
         data: dict = {"check": self.check, "workflow": self.file, "job": self.job,
                       "step": self.step}  # fmt: skip
         if self.command is not None:
@@ -84,10 +93,18 @@ class CheckRow:
         data["passed_after"] = {kind: self.later[kind] for kind in AFTER}
         data["minutes"] = round(self.seconds / 60, 1)
         data["timed"] = self.timed
-        data["quiet"] = self.counts["passed"] > 0 and not self.counts["failed"] and not self.unknown
+        data["quiet"] = (
+            self.counts["passed"] > 0
+            and not self.counts["failed"]
+            and not self.unknown
+            and not self.later["failed"]
+            and (self.pair_stats is None or self.pair_stats.failures == 0)
+        )
         if self.where != "local" and self.local is not None:
             data["local"] = self.local
         data["known"] = self.known
+        if self.pair_stats is not None:
+            data.update(self.pair_stats.to_fields(limit=limit))
         over = self.counts["passed"] + self.counts["failed"]
         if over < MIN_RATE:
             data["rates"] = "too-few"
@@ -528,6 +545,7 @@ def by_check(  # noqa: C901, PLR0912, PLR0913 - the rows, what was not observed,
     data: dict, record, known: Known, scan, verdicts: set[str],  # noqa: ANN001
     where: str | None, wanted: set[str] | None, check: str | None, sort: str, limit: int,
     status: str, window=None, runs_status: str = "absent",  # noqa: ANN001
+    root=None, reviews_status: str = "absent",  # noqa: ANN001
 ) -> None:  # fmt: skip
     """Replace a report's rows with check rows, and add `not_observed` and what they rest on.
     `scan` is the report's pass over the window: its runs, and its folded days' lines."""
@@ -572,6 +590,34 @@ def by_check(  # noqa: C901, PLR0912, PLR0913 - the rows, what was not observed,
             if row.where != "local":
                 row.local = local_by_id.get(row.check, "not-observed")
 
+    pair_report = None
+    if window is not None:
+        pair_report = build_pair_report(
+            record,
+            known,
+            root,
+            seen,
+            window,
+            where=where,
+            wanted=wanted,
+            check=check,
+            reviews_status=reviews_status,
+            runs_status=runs_status,
+        )
+        for key, row in tally.rows.items():
+            stats = pair_report.by_row.get(key)
+            if stats is None:
+                stats = RowPairStats(
+                    findings_passed=(
+                        pair_report.findings_passed_by_check[row.check]
+                        if pair_report.has_reviews
+                        else None
+                    ),
+                    has_reviews=pair_report.has_reviews,
+                    has_runs=pair_report.has_runs,
+                )
+            row.pair_stats = stats
+
     rows, ran, read = tally.rows, tally.ran, tally.read
 
     key_of = {
@@ -600,16 +646,13 @@ def by_check(  # noqa: C901, PLR0912, PLR0913 - the rows, what was not observed,
                 )
         not_observed.append({"check": identifier, "workflow": file, "why": why})
 
-    data["rows"] = [row.to_json() for row in ordered[:limit]]
-    data["not_observed"] = not_observed[:limit]
-    data["more"] = {"rows": max(0, len(ordered) - limit),
-                    "not_observed": max(0, len(not_observed) - limit)}  # fmt: skip
-    if check is not None:
-        examples = tally.examples.get(check, [])
-        examples.sort(key=lambda example: (example["created"], str(example["run"])), reverse=True)
-        data["examples"] = examples[:limit]
-        data["more"]["examples"] = max(0, len(examples) - limit)
     coverage = data["coverage"]
+    if pair_report is not None:
+        coverage["named_tests_share"] = pair_report.named_tests_share
+        if pair_report.review_unreadable:
+            coverage["review_unreadable"] = pair_report.review_unreadable
+        if pair_report.warnings:
+            data["warnings"].extend(pair_report.warnings[:limit])
     summaries = tally.summaries
     group_runs = sum(summaries.values())
     # the share of group steps that ran whose summary was read: their commands' seconds
@@ -639,6 +682,23 @@ def by_check(  # noqa: C901, PLR0912, PLR0913 - the rows, what was not observed,
         )
     for problem in known.problems:
         data["warnings"].append(f"{problem}: its checks are not known")
+
+    candidate_rows = [row.to_json(limit=limit) for row in ordered[:limit]]
+    candidate_not_observed = not_observed[:limit]
+    all_examples = (
+        _combine_examples(record, pair_report, tally.examples.get(check, []))
+        if check is not None
+        else None
+    )
+    _apply_response_budget(
+        data,
+        candidate_rows,
+        len(ordered),
+        candidate_not_observed,
+        len(not_observed),
+        all_examples[:limit] if all_examples is not None else None,
+        len(all_examples) if all_examples is not None else None,
+    )
 
 
 def _why_local(runs_status: str, local_runs: int) -> str:
@@ -678,3 +738,185 @@ def _why(  # noqa: PLR0913 - what was seen of a check's workflow
 
 def _runs(count: int) -> str:
     return f"{count} run" if count == 1 else f"{count} runs"
+
+
+def _example_sort_key(ex: dict) -> tuple[datetime, str, str]:
+    ts = parse_time(ex.get("failed_at") or ex.get("created")) or _EPOCH
+    return (ts, str(ex.get("run", "")), str(ex.get("label", "")))
+
+
+def _combine_examples(record, pair_report, raw_examples: list[dict]) -> list[dict]:  # noqa: ANN001
+    """Return pair examples plus any genuinely unpaired failed attempts not covered by an
+    in-scope pair streak (for partial collection or recent failures before pairing completes),
+    merged newest first by parsed timestamp."""
+    if pair_report is None or not pair_report.examples:
+        ordered = list(raw_examples)
+        ordered.sort(key=_example_sort_key, reverse=True)
+        return ordered
+
+    # Map local verify runs to their branch and CI runs to their PR (from both `record.runs` and
+    # `record.pairs`, so 180-day folding stays invariant) so retries inside an existing streak are
+    # not re-listed as unpaired failures.
+    known_ci_runs: set[int] = set()
+    run_pr: dict[int, int] = {}
+    for line in record.runs.values():
+        known_ci_runs.add(line["run"])
+        if isinstance(line.get("pr"), int):
+            run_pr[line["run"]] = line["pr"]
+    for line in record.pairs.values():
+        if line.get("source") == "ci" and isinstance(line.get("pr"), int):
+            for key in ("failed_run", "passed_run"):
+                rid_val = line.get(key)
+                if isinstance(rid_val, int):
+                    run_pr.setdefault(rid_val, line["pr"])
+    local_spans: list[tuple[str, datetime | None, datetime | None]] = []
+    for pair in pair_report.examples:
+        if pair.get("where") != "local":
+            continue
+        verify = record.verifies.get(f"verify:{pair['failed_run']}")
+        scope = (verify.get("scope_id") or verify.get("branch")) if verify else None
+        if scope:
+            local_spans.append(
+                (scope, parse_time(pair["failed_at"]), parse_time(pair.get("passed_at")))
+            )
+
+    unpaired: list[dict] = []
+    for ex in raw_examples:
+        when = parse_time(ex["created"])
+        if ex["where"] == "local":
+            rid = str(ex["run"])
+            if rid in pair_report.covered_local_runs:
+                continue
+            verify = record.verifies.get(f"verify:{rid}")
+            scope = (verify.get("scope_id") or verify.get("branch")) if verify else None
+            if (
+                scope
+                and when is not None
+                and any(
+                    s == scope
+                    and start is not None
+                    and when >= start
+                    and (end is None or when <= end)
+                    for s, start, end in local_spans
+                )
+            ):
+                continue
+            unpaired.append(ex)
+        else:
+            rid_int = ex["run"]
+            if rid_int in pair_report.covered_ci_runs:
+                continue
+            pr = run_pr.get(rid_int)
+            if (
+                pr is not None
+                and when is not None
+                and any(
+                    w == ex["where"] and p == pr and when >= start and (end is None or when <= end)
+                    for w, p, start, end in pair_report.covered_pr_spans
+                )
+            ):
+                continue
+            if (
+                pr is None
+                and when is not None
+                and any(
+                    w == ex["where"] and start <= when <= end
+                    for w, start, end in pair_report.covered_non_pr_spans
+                )
+            ):
+                continue
+            if (
+                pr is None
+                and rid_int not in known_ci_runs
+                and when is not None
+                and any(
+                    w == ex["where"] and start <= when <= end
+                    for w, start, end in pair_report.covered_folded_pr_spans
+                )
+            ):
+                continue
+            unpaired.append(ex)
+
+    if not unpaired:
+        return list(pair_report.examples)
+    combined = [*pair_report.examples, *unpaired]
+    combined.sort(key=_example_sort_key, reverse=True)
+    return combined
+
+
+def _indented_item_chars(item: dict, depth: int = 3) -> int:
+    """Exact character length of `item` serialized with `indent=2` nested at `depth` levels."""
+    text = json.dumps(item, indent=2)
+    lines = text.count("\n") + 1
+    return len(text) + (depth * 2) * lines
+
+
+def _fit_json_list(
+    items: list[dict], max_chars: int, *, depth: int = 3, keep_one: bool = True
+) -> tuple[list[dict], int]:
+    """Keep as many leading items as fit inside `max_chars` of `indent=2` JSON nested inside
+    `{"success": true, "data": {"<key>": [...]}}`. Returns `(kept, added_chars)`."""
+    if not items:
+        return [], 0
+    kept: list[dict] = []
+    overhead = (depth - 1) * 2 + 2  # replaces `[]` with `[\n...\n<indent>]`
+    added = 0
+    for item in items:
+        item_size = _indented_item_chars(item, depth=depth)
+        delta = (overhead + item_size) if not kept else (2 + item_size)
+        if added + delta > max_chars and (kept or not keep_one):
+            break
+        kept.append(item)
+        added += delta
+    return kept, added
+
+
+def _apply_response_budget(  # noqa: PLR0913 - budgets rows, not_observed, examples against full envelope
+    data: dict,
+    candidate_rows: list[dict],
+    total_rows: int,
+    candidate_not_observed: list[dict],
+    total_not_observed: int,
+    candidate_examples: list[dict] | None,
+    total_examples: int | None,
+) -> None:
+    """Size `rows`, `not_observed`, and `examples` against the remaining `indent=2` room below
+    `MAX_RESPONSE_CHARS` after the serialized outer envelope."""
+    data["rows"] = []
+    data["not_observed"] = []
+    data["more"] = {"rows": total_rows, "not_observed": total_not_observed}
+    if candidate_examples is not None and total_examples is not None:
+        data["examples"] = []
+        data["more"]["examples"] = total_examples
+
+    envelope_chars = len(json.dumps({"success": True, "data": data}, indent=2)) + _ENVELOPE_RESERVE
+    remaining = max(0, MAX_RESPONSE_CHARS - envelope_chars)
+
+    if candidate_examples is not None and total_examples is not None:
+        rendered_rows, used_rows = _fit_json_list(candidate_rows, remaining, keep_one=True)
+        rem = max(0, remaining - used_rows)
+        rendered_not_obs, used_not_obs = _fit_json_list(candidate_not_observed, rem, keep_one=False)
+        rem = max(0, rem - used_not_obs)
+        shown_examples, _ = _fit_json_list(candidate_examples, rem, keep_one=True)
+        data["rows"] = rendered_rows
+        data["not_observed"] = rendered_not_obs
+        data["examples"] = shown_examples
+        data["more"] = {
+            "rows": max(0, total_rows - len(rendered_rows)),
+            "not_observed": max(0, total_not_observed - len(rendered_not_obs)),
+            "examples": max(0, total_examples - len(shown_examples)),
+        }
+        return
+
+    _, not_obs_reserve = _fit_json_list(candidate_not_observed, remaining // 4, keep_one=False)
+    rendered_rows, used_rows = _fit_json_list(
+        candidate_rows, max(0, remaining - not_obs_reserve), keep_one=True
+    )
+    rem = max(0, remaining - used_rows)
+    rendered_not_obs, _ = _fit_json_list(candidate_not_observed, rem, keep_one=False)
+    data["rows"] = rendered_rows
+    data["not_observed"] = rendered_not_obs
+    data["more"] = {
+        "rows": max(0, total_rows - len(rendered_rows)),
+        "not_observed": max(0, total_not_observed - len(rendered_not_obs)),
+    }

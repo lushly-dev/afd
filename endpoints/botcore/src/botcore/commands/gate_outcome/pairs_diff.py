@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from botcore.commands.gate_outcome.block import path_problem
+from botcore.commands.gate_outcome.evidence import digest_text
 from botcore.commands.gate_outcome.github import GitHub, NotFound, SourceUnreadable
 from botcore.commands.gate_outcome.units import is_record, named_test, rust_test_lines
 
@@ -385,6 +386,99 @@ def git_tree_of(root: Path, commit: str | None) -> str | None:
         return None
     out = _git_run(root, ["rev-parse", "--verify", f"{commit}^{{tree}}"])
     return out.strip() if out and len(out.strip()) in (40, 64) else None  # noqa: PLR2004
+
+
+_HEX_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_TEST_TITLE_LITERAL = re.compile(r"""\b(?:test|it)\s*\(\s*(['"])([^'"\n\r]{1,120})\1""")
+
+
+def git_diff_tree_paths(root: Path, left_tree: str, right_tree: str) -> list[str] | None:
+    """Normalized repo-relative paths differing between two git trees, or None if unreadable."""
+    if left_tree == right_tree:
+        return []
+    if not (git_has_object(root, left_tree) and git_has_object(root, right_tree)):
+        return None
+    out = _git_run(root, ["diff-tree", "-r", "--name-only", "-z", left_tree, right_tree])
+    if out is None:
+        return None
+    return [normalize_repo_path(p) for p in out.split("\x00") if p]
+
+
+def git_commit_trees(root: Path, extra_commits: set[str] | None = None) -> dict[str, set[str]]:
+    """Map git tree SHAs to commit SHAs in `root` using bounded batch git calls."""
+    tree_to_commits: dict[str, set[str]] = {}
+    seen_commits: set[str] = set()
+
+    def _consume(text: str | None) -> None:
+        if not text:
+            return
+        for raw in text.splitlines():
+            parts = raw.split()
+            if len(parts) == 2 and _HEX_SHA.fullmatch(parts[0]) and _HEX_SHA.fullmatch(parts[1]):  # noqa: PLR2004
+                commit_sha, tree_sha = parts
+                seen_commits.add(commit_sha)
+                tree_to_commits.setdefault(tree_sha, set()).add(commit_sha)
+
+    _consume(_git_run(root, ["log", "--all", "--format=%H %T"]))
+    pending = sorted(
+        sha for sha in (extra_commits or ()) if sha not in seen_commits and _HEX_SHA.fullmatch(sha)
+    )
+    for start in range(0, len(pending), 200):
+        chunk = pending[start : start + 200]
+        _consume(_git_run(root, ["log", "--no-walk=unsorted", "--ignore-missing", "--format=%H %T",
+                                 *chunk]))  # fmt: skip
+    return tree_to_commits
+
+
+def git_branch_trees(
+    root: Path, base: str | None, head: str | None, *, limit: int = 50
+) -> list[str]:
+    """Return tree SHAs of commits on `base..head` (strictly excluding `base` and its ancestors),
+    bounded to `limit` commits. Returns `[]` if either ref is absent locally."""
+    if not base or not head or base == head:
+        return []
+    if not (_HEX_SHA.fullmatch(base) and _HEX_SHA.fullmatch(head)):
+        return []
+    if not (git_has_object(root, base) and git_has_object(root, head)):
+        return []
+    out = _git_run(root, ["log", f"-n{limit}", "--format=%T", f"{base}..{head}"])
+    if not out:
+        return []
+    return [sha for sha in out.splitlines() if _HEX_SHA.fullmatch(sha)]
+
+
+_TEST_TITLE_GREP_ERE = r"""(^|[^A-Za-z0-9_])(test|it)[[:space:]]*\([[:space:]]*['"]"""
+_TEST_TITLE_PATHSPECS = (
+    ":(glob)**/*.test.*",
+    ":(glob)**/*.spec.*",
+    ":(glob)**/*_test.*",
+    ":(glob)**/tests/**/*.[cm][jt]s",
+    ":(glob)**/tests/**/*.[jt]s",
+    ":(glob)**/tests/**/*.[jt]sx",
+    ":(glob)**/test/**/*.[cm][jt]s",
+    ":(glob)**/test/**/*.[jt]s",
+    ":(glob)**/test/**/*.[jt]sx",
+    ":(glob)**/__tests__/**/*",
+)
+
+
+def git_test_titles_in_tree(root: Path, tree_ref: str) -> dict[str, str]:
+    """Map `digest:<16hex>` -> literal `test('...')`/`it('...')` titles defined in test files of
+    `tree_ref`. Reads only trusted repository tree objects via git, never logs or shared records."""
+    if not tree_ref or not git_has_object(root, tree_ref):
+        return {}
+    out = _git_run(
+        root,
+        ["grep", "-h", "-E", _TEST_TITLE_GREP_ERE, tree_ref, "--", *_TEST_TITLE_PATHSPECS],
+    )
+    if not out:
+        return {}
+    resolved: dict[str, str] = {}
+    for match in _TEST_TITLE_LITERAL.finditer(out):
+        title = match.group(2).strip()
+        if title:
+            resolved.setdefault(digest_text(title), title)
+    return resolved
 
 
 def git_is_ancestor(root: Path, earlier: str, later: str) -> bool | None:
