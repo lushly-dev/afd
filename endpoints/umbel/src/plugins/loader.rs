@@ -177,6 +177,9 @@ pub(crate) struct GateEntry {
     /// sections 2 and 14): its event's text-derived envelope fields are removed, as a memory
     /// writer's are.
     pub lane_writer: bool,
+    /// Whether the command is a mutation, from its effects: a lane writer's mutation that wrote
+    /// nothing at all makes an event only its writer reads (#3296).
+    pub mutation: bool,
     /// Whether the instance holds any store write grant (`*_write`, `memory_write` included): a
     /// result it marks `dev.umbel/no-change` itself is not believed (D224), since the host's
     /// ledger, keyed by trace id, cannot always tell its writes from another call's.
@@ -503,6 +506,7 @@ fn gate_entry(
         pipeline,
         memory_writer: false,
         lane_writer: false,
+        mutation: false,
         store_writer: false,
         digest: None,
         authority_prompt: None,
@@ -1099,6 +1103,7 @@ fn prepare(
                 );
                 entry.memory_writer = memory_writer;
                 entry.lane_writer = lane_writer;
+                entry.mutation = command.mutation();
                 entry.store_writer = store_writer;
                 entry.person = command.person;
                 entry.preview = command.confirm_preview.clone();

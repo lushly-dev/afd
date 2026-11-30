@@ -1459,6 +1459,7 @@ follows the same rule (phase 1 follow-up).
 | `TASK_TOKEN_EXPIRED` | The starting token expired before the task finished (12.2) | Yes (start again) | None |
 | `TASK_SPACE_UNREADABLE` | A batch found the space no longer readable (12.2) | No | None |
 | `TASK_SPACES_UNSUPPORTED` | A call naming several `spaces` asked to run as a task, which records one space (Amendments from #3011) | No | None |
+| `LANE_SPACES_REFUSED` | A mutation of a plugin that declares a record kind names a space other than the one its event is in (Amendments from step 12, item 11) | No | None |
 | `WORKSPACE_SHARED_TIMEOUT` | A shared store's lock wait passed `store.lock_timeout_ms` (10.2) | Yes | `store` |
 | `WORKSPACE_CONFIG_INVALID` (existing) | 2.2's rules | No | `key` |
 
@@ -2832,7 +2833,8 @@ so TLS runs end to end), `first-party/tests/support/hosted.rs` (the deployment: 
 `umbel-first-party serve --http` processes, the kit's real flows, the MCP and browser helpers; the host's own client,
 `tests/support/hosted.rs`, included by path), `first-party/tests/it/exit_hosted/` (points 1 to 10),
 `hosted_leaks.rs` and `hosted_not_request_path.rs`, the `hosted` job in `umbel.yml`, and `sync-ci.mjs` requiring it.
-The host changed in one place, for the tests alone: `src/testkit/hold.rs` and `umbel::cli::with_test_plugins`.
+The host changed in one place, for the tests alone: `src/testkit/hold.rs` and `umbel::cli::with_test_plugins`;
+item 11 is the host's fix for one leak the probes found.
 
 1. **Real tokens, real processes.** Every token of points 2 to 7 and 9 comes from the kit's own flows: the
    authorization code grant with PKCE at `as` for ada and bo, and for cy an ID token at `idp`, the RFC 8693
@@ -2847,8 +2849,8 @@ The host changed in one place, for the tests alone: `src/testkit/hold.rs` and `u
 3. **`knowledge-refresh` as a task keeps only the notice that it ran.** Since #3010 a task keeps no labelled
    result, and the pipeline's `sources-sync` step labels it content, so the refresh task completes with the host's
    `INTERNAL_ERROR` "labelled as content". Point 6 asserts that, then runs `knowledge-index` as a task, which
-   completes with its counts, and shows the refresh indexed. A follow-up below asks whether the refresh should
-   keep a result.
+   completes with its counts, and shows the refresh indexed. **Accepted by the owner for the exit on
+   2026-11-29**; whether the refresh should keep a result is [#3401](https://github.com/lushly-dev/afd/issues/3401).
 4. **Point 9's forget is the terminal's.** Phase 3 lets only a person at a terminal change a record a person
    vouched for, and owner decision 8 (8.1) makes only `memory-confirm` person-gated over MCP. So after the person
    page confirms ada's record, the forget over MCP (form-confirmed by her client) is refused with
@@ -2856,7 +2858,8 @@ The host changed in one place, for the tests alone: `src/testkit/hold.rs` and `u
    processes still serve it (its write-ahead log comes back `clean`), and both answer it as gone. The canaries are
    then absent from `person.sqlite3`, the task store, usage, `nonces.sqlite3` and every file, while the
    processes serve and again once they stop. Section 14 is
-   amended to say so; whether a verified person may forget over MCP is the owner's question (below).
+   amended to say so. **The owner decided on 2026-11-29** that a verified person does not forget over MCP for now:
+   the trust model stays.
 5. **Scopes the exit needs.** `knowledge-approve` and `memory-confirm` need `umbel:approve` (5.2), so point 5's
    tokens carry it besides `umbel:read umbel:write`.
 6. **Point 8's results.** A gateway caller has no claim group (4.4), so "filtered as in point 2" is the
@@ -2888,12 +2891,43 @@ The host changed in one place, for the tests alone: `src/testkit/hold.rs` and `u
    ([#3295](https://github.com/lushly-dev/afd/issues/3295)), private ideas' space-readable events
    ([#3296](https://github.com/lushly-dev/afd/issues/3296)), and the two trace-id channels
    ([#3297](https://github.com/lushly-dev/afd/issues/3297)). The two timing channels are measurable and go to
-   [#3298](https://github.com/lushly-dev/afd/issues/3298), with no timing assertion. **Phase 5 is not exited until
-   the four are fixed or accepted.**
+   [#3298](https://github.com/lushly-dev/afd/issues/3298), with no timing assertion. **The owner decided on
+   2026-11-29** that #3296 and #3297 are fixed before the exit and that #3295 is a decision of its own: phase 5 is
+   not exited until #3296 and #3297 are fixed and the owner has decided #3295. #3296 is fixed for events written
+   from item 11's fix on; the events projected before it are [#3415](https://github.com/lushly-dev/afd/issues/3415), which the exit also waits for,
+   fixed or accepted by the owner.
 10. **The request path.** `hosted_not_request_path.rs` repeats phase 4's point 7 with a token holding every scope:
     no curator command, pipeline or CLI-only decision is listed, discovered or run by any route, a task included.
     `knowledge-approve` and `knowledge-reject` are served behind the person page since step 6, so the test holds
     that without the page they decide nothing.
+11. **A lane writer's event is read only by its records' readers
+    ([#3296](https://github.com/lushly-dev/afd/issues/3296)).** The host set each declared record's access set (D169)
+    but took the event's from the plugin's `dev.umbel/provenance`, and ideas supplies none, so every ideas write's
+    event fell back to `space`. Now the store answers each put's and decision's stored access set
+    (`DeclaredPut.access`, `Decided.access`), and the plugin gate (`lane_event_access` in `src/middleware.rs`) sets
+    the access of a lane writer's event from them. For a call that put or decided a declared record it is who may
+    read every such record, met with the plugin's own `access` when it names one (`meet` in `src/plugins/ledger.rs`:
+    a set naming `space` admits every reader of the space, since every reader filter holds `space`); with no token
+    left, the writer's principal, who reads every record it wrote. A mutation that wrote nothing is its writer's too;
+    one that wrote only what is not a declared record keeps the plugin's access, as do reads (no event) and a call
+    with no principal (which writes no declared record). A lane writer's mutation runs in the space its event is
+    projected into (the input's `space`, else the default space) and no other: a `spaces` call naming another space
+    is refused before the handler with `LANE_SPACES_REFUSED`, naming no space, so its records, which a call writes
+    only in its own spaces, are that space's (a command with only `spaces` runs in the default space alone). Behind
+    that refusal, a call that still wrote a record of another space makes no event at all. The records are noted
+    under the call's AFD dispatch id, fresh for every dispatch and never the caller's, not its trace id, which a
+    caller can repeat through an `afd-pipe` pipeline's id; the gate holds the slot while the handler runs and
+    releases it however the call ends, and a call with no dispatch id (a build with no random source) notes nothing,
+    so its event is its writer's. A record shared with the space keeps a space-readable event; an event loses readers
+    only where a record of its call shuts them out, or where its call wrote nothing (before, both fell back to
+    `space`). A plugin can narrow its event's readers and never widen them. ada's private idea and review now make
+    events only she reads (the probe checks she does), and `bo_reads_alike_around_adas_private_ideas_events` runs
+    unignored, with no mask. Events projected before the fix keep `space`, and a rebuild from their journal entries
+    projects them so again; a local workspace moved to a hosted mode would keep them
+    ([#3415](https://github.com/lushly-dev/afd/issues/3415)). A record's own access is unchanged: after
+    `default_access` turns `space`, a proposal staged into an open private review is a space-readable record, and its
+    event is as readable as it is ([#3417](https://github.com/lushly-dev/afd/issues/3417)). The rest of the gate's
+    call record is still keyed by trace id ([#3416](https://github.com/lushly-dev/afd/issues/3416)).
 
 ## Amendments from #2506
 
@@ -3091,7 +3125,10 @@ not in the task's.
 | 2026-11-29 | The erasure log keeps its entries, ids and a time, as long as the tombstones; each sweeping instance new to a space sweeps it from the start, which takes longer as it grows. Decide whether entries every configured instance has swept are trimmed, which would need a new instance to be swept from the tombstones instead (step 11) | Phase 5 owning agent |
 | 2026-11-29 | A space's archive (phase 6) carries no erasure log; a restore relies on the rebuild appending every tombstone (step 11, amendment 6). Keep that, or carry the log and the progress in the archive (step 11) | Phase 6, step 6 (archives) |
 | 2026-11-29 | The erasure log's trait, `ErasureOutbox` (`store/src/outbox.rs`), sits beside `MemoryStore` so that `store/src/memory.rs` stays within its size ceiling; store traits version 3 folds its two methods into the memory store, and its suite version 3 holds a backend to them, the roll-forward before a read included (step 11) | Phase 6, step 2 |
-| 2026-11-29 | ada's private `ideas-capture` and `ideas-review-stage` events are readable by the space, so they reach bo's `event-list` and `space-list` (found by step 12's probes) | [#3296](https://github.com/lushly-dev/afd/issues/3296) |
-| 2026-11-29 | A `knowledge-refresh` task keeps only the host's notice that it ran, since #3010 refuses its content-labelled `sources-sync` step's result ([Amendments from step 12](#amendments-from-step-12), item 3). Decide whether the pipeline's task result should keep the counts of its steps without the label, or whether refresh stops being a task command | Owner: accept for the exit, or fix first (step 12) |
-| 2026-11-29 | Section 14 point 9 asked for a forget over MCP of a record confirmed on the person page; phase 3's rule and 8.1 keep that change at a terminal, and step 12 amended the point to match (item 4). Whether a verified person may forget over MCP (a person-gated forget) is the owner's | Owner |
-| 2026-11-29 | Phase 5's exit waits for the four leaks step 12's probes found, each an ignored case naming its issue: [#3295](https://github.com/lushly-dev/afd/issues/3295), [#3296](https://github.com/lushly-dev/afd/issues/3296), and [#3297](https://github.com/lushly-dev/afd/issues/3297) (two cases) | Phase 5 owning agent |
+| 2026-11-29 | ada's private `ideas-capture` and `ideas-review-stage` events are readable by the space, so they reach bo's `event-list` and `space-list` (found by step 12's probes) | Done 2026-11-29 ([#3296](https://github.com/lushly-dev/afd/issues/3296)): a lane writer's event takes its records' access ([Amendments from step 12](#amendments-from-step-12), item 11) |
+| 2026-11-29 | A `knowledge-refresh` task keeps only the host's notice that it ran, since #3010 refuses its content-labelled `sources-sync` step's result ([Amendments from step 12](#amendments-from-step-12), item 3). Decide whether the pipeline's task result should keep the counts of its steps without the label, or whether refresh stops being a task command | Accepted by the owner for the exit, 2026-11-29; the follow-up is [#3401](https://github.com/lushly-dev/afd/issues/3401) |
+| 2026-11-29 | Section 14 point 9 asked for a forget over MCP of a record confirmed on the person page; phase 3's rule and 8.1 keep that change at a terminal, and step 12 amended the point to match (item 4). Whether a verified person may forget over MCP (a person-gated forget) is the owner's | Decided by the owner, 2026-11-29: no (no forget over MCP for now; the trust model stays) |
+| 2026-11-29 | Phase 5's exit waits for the four leaks step 12's probes found, each an ignored case naming its issue: [#3295](https://github.com/lushly-dev/afd/issues/3295), [#3296](https://github.com/lushly-dev/afd/issues/3296), and [#3297](https://github.com/lushly-dev/afd/issues/3297) (two cases). **The owner decided on 2026-11-29** that #3296 and #3297 are fixed before the exit, and that #3295 is a separate owner decision. #3296's fix covers events written from then on; the exit also waits for [#3415](https://github.com/lushly-dev/afd/issues/3415), the events projected before it | #3296 done 2026-11-29; #3297 and #3415: phase 5 owning agent, before the exit (#3415, or the owner accepts it); #3295: the owner |
+| 2026-11-29 | #3296's fix bounds events from now on: ideas events projected before it keep `space`, in the stream and on a rebuild, so a local workspace moved to a hosted mode keeps them readable by the space (GPT-6.2 Astra's review of the fix) | [#3415](https://github.com/lushly-dev/afd/issues/3415) |
+| 2026-11-29 | The plugin gate's call record (`dev.umbel/changes`, the erasure notice, the authority) is keyed by trace id, which a caller can repeat through an `afd-pipe` pipeline's id; #3296's fix moved only the event access onto the dispatch id (Claude's re-check of the fix) | [#3416](https://github.com/lushly-dev/afd/issues/3416) |
+| 2026-11-29 | A proposal staged into a private review after `default_access` turns `space` is a space-readable record naming the review and the idea (GPT-6.2 Astra's review of #3296's fix) | [#3417](https://github.com/lushly-dev/afd/issues/3417) |

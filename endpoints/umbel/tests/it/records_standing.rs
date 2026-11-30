@@ -244,6 +244,18 @@ async fn at_a_terminal_the_spaces_person_affirms_and_withdraws() {
         changes(dir.path(), "notes-review"),
         json!({ "fromRev": 2, "toRev": 2, "count": 1 })
     );
+    // Its event is read by whoever reads the record, here the space (#3296).
+    let stream = support::events(dir.path(), "garden");
+    let event = stream
+        .iter()
+        .rev()
+        .find(|event| event["command"] == "notes-review")
+        .expect("the decision's event");
+    assert_eq!(event["provenance"]["access"], json!(["space"]));
+    assert_eq!(
+        record(dir.path(), "n1").await["envelope"]["access"],
+        json!(["space"])
+    );
     // Every reader of the record reads it affirmed. Who affirmed it, and how they were
     // proven beyond the level, is shown to the operator and to the space's person, and to no
     // other reader of the record: by id and in a find.

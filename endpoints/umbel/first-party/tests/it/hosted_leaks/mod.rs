@@ -516,6 +516,27 @@ async fn write(deployment: &Deployment, ada: &str, writes: Writes) -> Hidden {
                 json!({ "space": "alpha", "id": idea }),
             )
             .await;
+            // ada, who reads her idea and review, reads their events (#3296): what bo does not
+            // see is hidden from him, not lost.
+            let listed = ok(
+                &client,
+                ada,
+                "event-list",
+                json!({ "space": "alpha", "limit": 200 }),
+            )
+            .await;
+            let commands: Vec<&str> = listed["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|event| event["command"].as_str())
+                .collect();
+            for command in ["ideas-capture", "ideas-review-stage"] {
+                assert!(
+                    commands.contains(&command),
+                    "ada's {command} event: {listed}"
+                );
+            }
             hidden.idea = Some(idea);
         }
         Writes::Proposal => {

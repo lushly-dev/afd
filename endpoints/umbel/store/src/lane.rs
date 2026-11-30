@@ -526,6 +526,9 @@ pub struct DeclaredPut {
     pub meta: RecordMeta,
     /// The match digest to embed for, when the record has no vector for the write's model.
     pub embed: Option<[u8; 32]>,
+    /// The record's stored access set, sorted: the put's for a new record, the kept one for a
+    /// record that exists. The host gives the writing call's event no wider readers (#3296).
+    pub access: Vec<String>,
 }
 
 /// A collection configured as the person's own.
@@ -971,6 +974,9 @@ pub struct Decided {
     /// The revision the decision took; `None` when it wrote nothing: an affirmation of a record
     /// already affirmed, or a withdrawal from one that is not.
     pub rev: Option<Rev>,
+    /// The record's stored access set, sorted, which the host gives the deciding call's event no
+    /// wider readers than (#3296).
+    pub access: Vec<String>,
 }
 
 /// What a mark did (section 6.2).

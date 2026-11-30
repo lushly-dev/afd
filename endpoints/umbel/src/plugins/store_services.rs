@@ -115,6 +115,28 @@ impl CallServices {
         self.shared
             .ledger
             .note_write(self.context.trace_id.as_deref().unwrap_or_default(), rev);
+        self.note_invocation_write();
+    }
+
+    /// This invocation's dispatch id, which the plugin gate holds a ledger slot under.
+    fn call_key(&self) -> Option<&str> {
+        self.context.dispatch_id()
+    }
+
+    /// The invocation wrote a store revision (#3296).
+    pub(super) fn note_invocation_write(&self) {
+        if let Some(call) = self.call_key() {
+            self.shared.ledger.note_invocation_write(call);
+        }
+    }
+
+    /// The invocation put or decided a declared record of `space` whose stored access set is
+    /// `tokens` (#3296).
+    #[cfg(feature = "store-embedded")]
+    pub(super) fn note_record_access(&self, space: &str, tokens: &[String]) {
+        if let Some(call) = self.call_key() {
+            self.shared.ledger.note_record_access(call, space, tokens);
+        }
     }
 
     /// The reader filter of the caller in `space`; `SPACE_NOT_READABLE` is `NotGranted`.

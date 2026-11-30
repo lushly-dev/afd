@@ -539,6 +539,16 @@ impl SqliteStore {
             let Some((lane, wording, pointer, affirmed)) = row else {
                 return Err(StoreError::NotFound.into());
             };
+            // The record's access set: its change's, and the bound on the call's event.
+            let mut access = Sql::new("SELECT token FROM record_access WHERE ns = ");
+            access
+                .bind(ns)
+                .push(" AND kind = ")
+                .bind(kind)
+                .push(" AND id = ")
+                .bind(id)
+                .push(" ORDER BY token");
+            let tokens = tokens_of(&tx, &access)?;
             // An affirmation writes whenever the record does not read affirmed, so a space's
             // new person affirms what a former person had. A withdrawal writes whenever the
             // row names a decision, whoever made it.
@@ -577,15 +587,6 @@ impl SqliteStore {
                     "UPDATE record_lane SET affirmed_seq = ?2 WHERE lane = ?1",
                     rusqlite::params![lane, now],
                 )?;
-                let mut access = Sql::new("SELECT token FROM record_access WHERE ns = ");
-                access
-                    .bind(ns)
-                    .push(" AND kind = ")
-                    .bind(kind)
-                    .push(" AND id = ")
-                    .bind(id)
-                    .push(" ORDER BY token");
-                let tokens = tokens_of(&tx, &access)?;
                 insert_standing_change(
                     &tx,
                     rev,
@@ -608,6 +609,7 @@ impl SqliteStore {
             Ok(Decided {
                 label: read,
                 rev: taken,
+                access: tokens,
             })
         })
     }
