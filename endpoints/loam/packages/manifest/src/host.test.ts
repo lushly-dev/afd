@@ -237,7 +237,7 @@ describe('P6-E1: the projection, version 4', () => {
 });
 
 describe("P6-E1: a version 4 identity path never shadows the hosted server's own routes (I1 of step 3's review)", () => {
-	it('refuses mcp, .well-known, api, api/kernel and api/health, at the start or inside, as DEPLOYMENT_IDENTITY_INVALID', () => {
+	it('refuses mcp, .well-known, api, api/kernel, api/health and api/copilot (P5-C4), at the start or inside, as DEPLOYMENT_IDENTITY_INVALID', () => {
 		for (const path of [
 			'mcp',
 			'mcp/auth',
@@ -248,6 +248,9 @@ describe("P6-E1: a version 4 identity path never shadows the hosted server's own
 			'api/kernel/auth',
 			'api/health',
 			'api/health/x',
+			'api/copilot',
+			'api/copilot/model',
+			'API/Copilot',
 			'auth/api/kernel',
 			// NIT 4: any case, as a proxy that folds a path's case would read it.
 			'API/Health',
@@ -265,7 +268,7 @@ describe("P6-E1: a version 4 identity path never shadows the hosted server's own
 	});
 
 	it('admits the default, other paths under api/, and the same paths in version 3, whose static host has no such routes', () => {
-		for (const path of ['api/auth', 'api/identity', 'api/kernelx', 'auth/v1'])
+		for (const path of ['api/auth', 'api/identity', 'api/kernelx', 'api/copilots', 'auth/v1'])
 			expect(readDeployment(file({ kind: 'hosted' }, { ...provider, path })).ok, path).toBe(true);
 		expect(
 			readDeployment({

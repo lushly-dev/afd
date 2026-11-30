@@ -13,10 +13,10 @@ import { readFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { analyzeDeployment } from '@lushly-dev/loam-deployment';
 import type { ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
-import { environmentFindings } from './check.js';
+import { environmentFindings, hasCopilot } from './check.js';
 import {
 	claimDataDirectory,
 	createMailSink,
@@ -33,6 +33,7 @@ import { HostError } from './errors.js';
 import { createLoamHost, type LoamHost } from './host.js';
 import { bindServer, createHostServer, HOST_INTERNALS } from './internal.js';
 import { acquireDataLock, type DataLock } from './lock.js';
+import type { HostModule } from './module.js';
 import type { TestOAuthV1 } from './provider.js';
 
 /** The directory beside the deployment file that `--data` defaults to. */
@@ -59,6 +60,16 @@ export interface DevOptions {
 	limits?: ServerConfigV1['limits'];
 	/** Tests only, from `startDevHost`: phase 3's step 10's authorization server options. The bin passes none. */
 	testOAuth?: TestOAuthV1;
+	/**
+	 * Tests only, from `startDevHost`: the server configuration's `[copilot.<id>]` tables (phase 5 specification, 10.2.2),
+	 * such as an `openai-compatible` provider on a scripted loopback model server. Checked as `loam.server.toml`'s are.
+	 */
+	copilot?: ServerConfigV1['copilot'];
+	/**
+	 * Tests only, from `startDevHost`: `HostModule`s to mount (10.2.1), each the path of an ES module whose default
+	 * export is one, so a child process can load them. The bin passes none.
+	 */
+	modules?: readonly string[];
 }
 
 export interface DevProfile {
@@ -125,6 +136,8 @@ export function devServerConfig(options: {
 	secret: string;
 	/** Tests only: `[limits]`, from `runDev`'s option. */
 	limits?: ServerConfigV1['limits'];
+	/** Tests only: `[copilot.<id>]`, from `runDev`'s option. */
+	copilot?: ServerConfigV1['copilot'];
 }): { server: ServerConfigV1; origin: string; sandboxOrigin: string | null } {
 	const { data, ports } = options;
 	const origin = `https://localhost:${ports.port}`;
@@ -138,6 +151,7 @@ export function devServerConfig(options: {
 		auth: { secret_file: options.secret },
 		mail: { transport: 'sink' },
 		...(options.limits ? { limits: options.limits } : {}),
+		...(options.copilot ? { copilot: options.copilot } : {}),
 		...(sandboxOrigin
 			? { sandbox: { origin: sandboxOrigin, listen: `127.0.0.1:${ports.sandboxPort}` } }
 			: {}),
@@ -145,13 +159,30 @@ export function devServerConfig(options: {
 	return { server, origin, sandboxOrigin };
 }
 
-/** Whether the deployment needs the sandbox's origin: a view app, or a `[sandbox]` of its own. */
+/**
+ * Whether the deployment needs the sandbox's origin: a view app, a `[copilot]`, whose frame is served there (phase 5
+ * specification, 10.2.2), or a `[sandbox]` of its own.
+ */
 export async function needsSandbox(deployment: string): Promise<boolean> {
 	const analysis = await analyzeDeployment(deployment);
 	return (
 		analysis.deployment?.sandbox !== undefined ||
+		hasCopilot(analysis) ||
 		analysis.instances.some(({ rawKind }) => rawKind === 'view')
 	);
+}
+
+/** Each module file's default export, which must be a `HostModule` by its shape; `createLoamHost` checks its name. */
+async function loadModules(paths: readonly string[]): Promise<HostModule[]> {
+	const loaded: HostModule[] = [];
+	for (const path of paths) {
+		const module = ((await import(pathToFileURL(resolve(path)).href)) as { default?: unknown })
+			.default as Partial<HostModule> | undefined;
+		if (!module || typeof module.name !== 'string' || typeof module.register !== 'function')
+			throw new Error(`\`${path}\`'s default export is not a HostModule.`);
+		loaded.push(module as HostModule);
+	}
+	return loaded;
 }
 
 /** Runs the development profile; the returned host listens, holds the lock and owns its sockets. */
@@ -223,12 +254,15 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 			key: tls.key,
 			secret,
 			...(options.limits ? { limits: options.limits } : {}),
+			...(options.copilot ? { copilot: options.copilot } : {}),
 		});
+		const modules = options.modules?.length ? await loadModules(options.modules) : undefined;
 		handedOver = true;
 		const host = await createLoamHost({
 			server,
 			deployment,
 			dist,
+			...(modules ? { modules } : {}),
 			[HOST_INTERNALS]: {
 				lock,
 				servers: { shell, ...(sandbox ? { sandbox } : {}) },
@@ -241,7 +275,7 @@ export async function runDev(options: DevOptions): Promise<DevProfile> {
 		try {
 			await host.listen();
 		} catch (cause) {
-			await host.close();
+			await host.close().catch(() => {});
 			throw cause;
 		}
 		return {

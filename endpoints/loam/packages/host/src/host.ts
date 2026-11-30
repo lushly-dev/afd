@@ -6,8 +6,8 @@
  * data directory, one deployment per process. It serves the written shell and, on the sandbox's origin, its
  * `sandbox/`; in a `provider` deployment, the provider at `<base><identity.path>` (3.7, step 3), and the server
  * kernel with AFD's MCP handler at `<base>mcp`, RFC 9728's metadata and A2's root metadata (3.6, step 4), the
- * trust-record transport (6.2, step 5) and the hosted relay (section 8, step 6). In a `local` deployment those paths
- * answer 404 (3.3).
+ * trust-record transport (6.2, step 5), the hosted relay (section 8, step 6) and each `HostModule` at
+ * `<base>api/<name>/*` (phase 5's 10.2.1, step 17). In a `local` deployment those paths answer 404 (3.3).
  */
 
 import { readFileSync } from 'node:fs';
@@ -44,6 +44,14 @@ import {
 import { bindServer, createHostServer, HOST_INTERNALS, type HostInternals } from './internal.js';
 import { acquireDataLock, type DataLock } from './lock.js';
 import type { HostedMcp } from './mcp.js';
+import {
+	type HostModule,
+	holdModuleHeaders,
+	MODULE_CLOSE_MS,
+	type ModuleRouteHandler,
+	moduleFindings,
+	splitModulePath,
+} from './module.js';
 import type { HostProvider } from './provider.js';
 import type { ResolvedSecrets } from './secrets.js';
 import { type SiteAnswer, serveSite, sitePath } from './site.js';
@@ -61,6 +69,12 @@ export interface LoamHostConfig {
 	deployment: string;
 	/** The web host's `vite build` output. */
 	dist: string;
+	/**
+	 * Routes mounted at `<base>api/<name>/*` (phase 5's 10.2.1): each name unique, never `kernel`, `health`, `copilot` or
+	 * the first segment of `identity.path` under `api/` (`HOST_MODULE_RESERVED`). Mounted in a `provider` deployment only,
+	 * where a person has a session; in a `local` one their paths answer 404 (3.3).
+	 */
+	modules?: readonly HostModule[];
 }
 
 export interface LoamHost {
@@ -207,10 +221,14 @@ function shellApp(options: {
 	pages: Pages;
 	provider: HostProvider | undefined;
 	mcp: HostedMcp | undefined;
+	/** Each registered module's handler, by its name. */
+	modules: ReadonlyMap<string, ModuleRouteHandler>;
+	/** Every configured module's name, mounted or not: one a `local` deployment does not mount answers 404. */
+	moduleNames: ReadonlySet<string>;
 	/** `origin` of `loam.server.toml`. */
 	origin: string;
 }): Hono<Env> {
-	const { base, pages, provider, mcp, origin } = options;
+	const { base, pages, provider, mcp, modules, moduleNames, origin } = options;
 	const providerPrefix = provider ? `${provider.path}/` : undefined;
 	// RFC 8414's path insertion for the issuer `<origin><base><identity.path>` (A2), at the origin's root.
 	const rootMetadata = provider
@@ -278,6 +296,19 @@ function shellApp(options: {
 			return RESPONSE_ALREADY_SENT;
 		}
 		if (rest === 'api/kernel/call' || rest.startsWith('mounts/')) return notFound('no-store');
+		// `<base>api/<name>/*` (10.2.1): a registered module's, on the raw path, and never a dot segment or an encoded
+		// separator. `api/copilot` is the host's own: unmatched, it is 404, never the shell's `index.html` (T37).
+		if (rest.startsWith('api/')) {
+			if (AMBIGUOUS_PATH.test(path)) return notFound('no-store');
+			const { name, subpath } = splitModulePath(rest);
+			const handler = modules.get(name);
+			if (handler && mcp) {
+				holdModuleHeaders(c.env.outgoing);
+				mcp.serveModule(handler, c.env.incoming, c.env.outgoing, subpath);
+				return RESPONSE_ALREADY_SENT;
+			}
+			if (name === 'copilot' || moduleNames.has(name)) return notFound('no-store');
+		}
 		const answer = await site({ method, path: rest, accept: c.req.header('accept') });
 		if (answer.status !== 200) return notFound();
 		const relative = answer.fallback ? 'index.html' : answer.path;
@@ -367,15 +398,54 @@ async function stopAll(started: readonly Server[]): Promise<void> {
 }
 
 /**
- * Closes what the host opened, in order, each whatever the one before did: the server kernel after its in-flight calls,
- * then the provider, then the lock, so the lock is never held past a failed close nor released before the store closes.
+ * Closes each module, each given `MODULE_CLOSE_MS` before the host goes on without it, so one that never settles cannot
+ * hold the kernel, the store or the lock open: the failures, a timeout included, for `close()` to report after the rest.
+ */
+async function closeModules(modules: readonly HostModule[]): Promise<unknown[]> {
+	const failures: unknown[] = [];
+	await Promise.all(
+		modules.map(async (module) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const expired = new Promise<'expired'>((done) => {
+				timer = setTimeout(() => done('expired'), MODULE_CLOSE_MS);
+				timer.unref?.();
+			});
+			try {
+				const settled = await Promise.race([
+					(async () => {
+						await module.close?.();
+					})(),
+					expired,
+				]);
+				if (settled === 'expired')
+					failures.push(
+						new Error(`A module's close() did not settle within ${MODULE_CLOSE_MS} ms`)
+					);
+			} catch (cause) {
+				failures.push(cause);
+			} finally {
+				clearTimeout(timer);
+			}
+		})
+	);
+	return failures;
+}
+
+/**
+ * Closes what the host opened, in order, each whatever the one before did: each module first (its streams ended, its
+ * slots released: 10.2.1), then the server kernel after its in-flight calls, a module's included, then the provider,
+ * then the lock, so the lock is never held past a failed close nor released before the store closes. A module's failed
+ * close is reported after everything else is released.
  */
 async function releaseAll(
+	modules: readonly HostModule[],
 	mcp: HostedMcp | undefined,
 	provider: HostProvider | undefined,
 	lock: DataLock | undefined
 ): Promise<void> {
+	let failures: unknown[] = [];
 	try {
+		failures = await closeModules(modules);
 		await mcp?.close();
 	} finally {
 		try {
@@ -384,6 +454,8 @@ async function releaseAll(
 			lock?.release();
 		}
 	}
+	if (failures.length === 1) throw failures[0];
+	if (failures.length > 1) throw new AggregateError(failures, 'Modules failed to close');
 }
 
 function bindHost(listen: string): string {
@@ -429,6 +501,15 @@ async function construct(
 		...(internals.sandboxOrigin ? { sandboxOrigin: internals.sandboxOrigin } : {}),
 	});
 	if (checked.refusals.length > 0) throw new HostError(checked.refusals);
+	// Every module's name before anything opens (10.2.1, T37).
+	const identityPath = (checked.analysis?.identity as { path?: string } | undefined)?.path;
+	// Read once: the list and each name are the host's own copy from here, so a name checked is the name routed.
+	const modules = (config.modules ?? []).map((module) => ({ module, name: module.name }));
+	const reserved = moduleFindings(
+		modules.map(({ name }) => name),
+		identityPath
+	);
+	if (reserved.length > 0) throw new HostError(reserved);
 	// Held in memory only, never written (section 13, 3.3): the secrets, the limits, and the mounts with
 	// their bearers. The provider reads the auth secret (step 3); the relay reads the bearers (step 6).
 	const memory: {
@@ -447,6 +528,9 @@ async function construct(
 	let tls: ResolvedSecrets['tls'];
 	let provider: HostProvider | undefined;
 	let mcp: HostedMcp | undefined;
+	// Each module the host registered, which `close()` closes first; and its handler, by name.
+	const registered: HostModule[] = [];
+	const routes = new Map<string, ModuleRouteHandler>();
 	try {
 		const written = await writeSite({
 			data: server.data,
@@ -503,6 +587,11 @@ async function construct(
 				limits: memory.limits,
 				mounts: memory.mounts,
 			});
+			// Each module registers once, with the services alone: never the kernel, the provider or a secret (10.2.1).
+			for (const { module, name } of modules) {
+				registered.push(module);
+				routes.set(name, module.register(mcp.modules.services));
+			}
 		}
 		origin = server.origin;
 		sandboxOrigin = server.sandbox?.origin ?? null;
@@ -512,7 +601,16 @@ async function construct(
 				apps: new Map([
 					[
 						authorityOf(origin),
-						shellApp({ base, site, pages, provider, mcp, origin: server.origin }),
+						shellApp({
+							base,
+							site,
+							pages,
+							provider,
+							mcp,
+							modules: routes,
+							moduleNames: new Set(modules.map(({ name }) => name)),
+							origin: server.origin,
+						}),
 					],
 				]),
 			},
@@ -529,12 +627,12 @@ async function construct(
 		if (server.tls && !tls) throw new Error('The TLS certificate and key were not read.');
 	} catch (cause) {
 		// The start's own failure is what the caller reads, whatever the release then meets.
-		await releaseAll(mcp, provider, internals.lock ? undefined : lock).catch(() => {});
+		await releaseAll(registered, mcp, provider, internals.lock ? undefined : lock).catch(() => {});
 		throw cause;
 	}
 	const adopted = internals.servers;
 	if (adopted && Boolean(adopted.sandbox) !== listeners.length > 1) {
-		await releaseAll(mcp, provider, internals.lock ? undefined : lock);
+		await releaseAll(registered, mcp, provider, internals.lock ? undefined : lock).catch(() => {});
 		throw new Error('The sockets handed over do not match the listeners the configuration names.');
 	}
 
@@ -579,7 +677,7 @@ async function construct(
 			if (closed) return;
 			closed = true;
 			await stopAll(servers.splice(0));
-			await releaseAll(mcp, provider, lock);
+			await releaseAll(registered, mcp, provider, lock);
 		},
 	};
 	if (provider) recordProvider(host, provider);

@@ -111,6 +111,32 @@
 				"additionalProperties": false
 			}
 		},
+		"copilot": {
+			"description": "The hosted copilot's model secrets and server-internal endpoints, by the provider id `[copilot]` in loam.deployment.toml names (phase 5 specification, 10.2.2): a key from a file of mode 0600 or an environment variable, never the key itself, and an endpoint for openai-compatible alone. loam-host's check holds each table to the deployment's providers.",
+			"type": "object",
+			"maxProperties": 16,
+			"propertyNames": {
+				"type": "string",
+				"pattern": "^[a-z][a-z0-9-]{0,31}$"
+			},
+			"additionalProperties": {
+				"type": "object",
+				"properties": {
+					"key_file": {
+						"type": "string",
+						"minLength": 1
+					},
+					"key_env": {
+						"$ref": "#/$defs/env"
+					},
+					"endpoint": {
+						"type": "string",
+						"minLength": 1
+					}
+				},
+				"additionalProperties": false
+			}
+		},
 		"limits": {
 			"type": "object",
 			"properties": {
@@ -128,6 +154,31 @@
 				},
 				"relay_session_idle_ms": {
 					"$ref": "#/$defs/positive"
+				},
+				"copilot_body_bytes": {
+					"type": "integer",
+					"minimum": 65536,
+					"maximum": 4194304
+				},
+				"copilot_stream_bytes": {
+					"type": "integer",
+					"minimum": 65536,
+					"maximum": 16777216
+				},
+				"copilot_stream_ms": {
+					"type": "integer",
+					"minimum": 5000,
+					"maximum": 600000
+				},
+				"copilot_concurrency_per_person": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 16
+				},
+				"copilot_requests_per_minute": {
+					"type": "integer",
+					"minimum": 1,
+					"maximum": 600
 				}
 			},
 			"additionalProperties": false

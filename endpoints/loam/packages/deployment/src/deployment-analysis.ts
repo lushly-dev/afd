@@ -686,6 +686,21 @@ export async function analyzeDeployment(
 		}
 	}
 	instanceRefusals.push(...domainFindings(instances));
+	// The copilot's frame is served on the sandbox's origin (phase 5 specification, 3.2 and 10.2.2), with or without a
+	// view app; the desktop's sandbox is its own scheme.
+	if (
+		!desktop &&
+		(deployment.deployment_version === 4 || deployment.deployment_version === 5) &&
+		deployment.copilot !== undefined &&
+		deployment.sandbox === undefined
+	) {
+		instanceRefusals.push({
+			code: 'VIEW_SANDBOX_ORIGIN_INVALID',
+			key: 'copilot',
+			message: "The copilot's frame needs a sandbox on a second origin.",
+			suggestion: 'Deploy `dist/sandbox/` on a second origin and set `[sandbox] origin`.',
+		});
+	}
 	const refusedInstances = new Set<string>();
 	for (const inst of instances) {
 		const key = appKey(inst.id);

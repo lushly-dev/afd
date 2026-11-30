@@ -6,8 +6,14 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { analyzeDeployment, type DeploymentAnalysis } from '@lushly-dev/loam-deployment';
+import {
+	analyzeDeployment,
+	type DeploymentAnalysis,
+	isWithin,
+	realish,
+} from '@lushly-dev/loam-deployment';
 import { readServerConfig, type ServerConfigV1 } from '@lushly-dev/loam-manifest/server';
+import { copilotEndpointAllowed } from '@lushly-dev/loam-manifest/validate';
 import type { HostFinding } from './errors.js';
 import { metaPolicy } from './headers.js';
 import { type ResolvedSecrets, resolveSecrets } from './secrets.js';
@@ -69,6 +75,90 @@ export function environmentFindings(environment: NodeJS.ProcessEnv): HostFinding
 		message: `\`${name}\` is set: Better Auth would take it over what the deployment and server configuration say.`,
 		suggestion: `Unset ${name}: Loam takes its origins and secret only from the deployment and server configuration.`,
 	}));
+}
+
+/** A deployment's `[[copilot.providers]]` (versions 4 and 5), each as the file declares it: none before version 4. */
+export function copilotProvidersOf(
+	analysis: DeploymentAnalysis
+): ReadonlyArray<{ readonly id: string; readonly kind: string }> {
+	const deployment = analysis.deployment as {
+		copilot?: { providers?: { id: string; kind: string }[] };
+	};
+	return deployment?.copilot?.providers ?? [];
+}
+
+/** Whether a deployment has `[copilot]`, whose frame is served on the sandbox's origin (phase 5 specification, 10.2.2). */
+export function hasCopilot(analysis: DeploymentAnalysis): boolean {
+	return (analysis.deployment as { copilot?: unknown } | undefined)?.copilot !== undefined;
+}
+
+/**
+ * `[copilot]` in the deployment file against `[copilot.<id>]` in the server's (phase 5 specification, 10.2.2), each a
+ * `HOST_COPILOT_INVALID`: a real provider needs its table, `anthropic` and `openai` a key and no endpoint,
+ * `openai-compatible` an allowed endpoint and an optional key, `test` no table, and no table may name no provider.
+ */
+function copilotFindings(server: ServerConfigV1, analysis: DeploymentAnalysis): HostFinding[] {
+	const refusals: HostFinding[] = [];
+	const tables = server.copilot ?? {};
+	const refuse = (id: string, message: string, suggestion: string) =>
+		refusals.push({ code: 'HOST_COPILOT_INVALID', key: `copilot.${id}`, message, suggestion });
+	const named = new Set<string>();
+	for (const { id, kind } of copilotProvidersOf(analysis)) {
+		named.add(id);
+		const table = Object.hasOwn(tables, id) ? tables[id] : undefined;
+		if (kind === 'test') {
+			if (table)
+				refuse(
+					id,
+					`The deployment's \`${id}\` is the test provider, which takes no \`[copilot.${id}]\`.`,
+					`Remove \`[copilot.${id}]\`.`
+				);
+			continue;
+		}
+		if (!table) {
+			refuse(
+				id,
+				`The deployment's provider \`${id}\` has no \`[copilot.${id}]\`.`,
+				kind === 'openai-compatible'
+					? `Add \`[copilot.${id}]\` with its \`endpoint\`, and \`key_file\` (mode 0600) or \`key_env\` if the server takes a key.`
+					: `Add \`[copilot.${id}]\` with \`key_file\` (mode 0600) or \`key_env\`.`
+			);
+			continue;
+		}
+		const keyed = table.key_file !== undefined || table.key_env !== undefined;
+		if (kind === 'openai-compatible') {
+			if (table.endpoint === undefined || !copilotEndpointAllowed(table.endpoint))
+				refuse(
+					id,
+					table.endpoint === undefined
+						? `\`[copilot.${id}]\` names no \`endpoint\` for its \`openai-compatible\` server.`
+						: `\`[copilot.${id}]\`'s \`endpoint\` is not \`https\`, or \`http\` to 127.0.0.1 or ::1, with no user, query or fragment.`,
+					"Set `endpoint` to the server's base URL, such as `https://models.example.com/v1`."
+				);
+			continue;
+		}
+		if (!keyed)
+			refuse(
+				id,
+				`\`[copilot.${id}]\` names no key for its \`${kind}\` provider.`,
+				'Add `key_file` (mode 0600) or `key_env`.'
+			);
+		if (table.endpoint !== undefined)
+			refuse(
+				id,
+				`A \`${kind}\` provider has its kind's fixed endpoint, so \`[copilot.${id}]\` takes none.`,
+				'Remove `endpoint`, or use `kind = "openai-compatible"` in the deployment file.'
+			);
+	}
+	for (const id of Object.keys(tables)) {
+		if (!named.has(id))
+			refuse(
+				id,
+				`No provider of the deployment's \`[copilot]\` names \`[copilot.${id}]\`.`,
+				`Remove \`[copilot.${id}]\`, or add a \`[[copilot.providers]]\` with \`id = "${id}"\` to the deployment file.`
+			);
+	}
+	return refusals;
 }
 
 export interface CheckHostOptions {
@@ -181,16 +271,19 @@ function deploymentFindings(
 		});
 	} else if (
 		configured === undefined &&
-		analysis.instances.some(({ rawKind }) => rawKind === 'view')
+		(analysis.instances.some(({ rawKind }) => rawKind === 'view') || hasCopilot(analysis))
 	) {
 		refusals.push({
 			code: 'HOST_SANDBOX_INVALID',
 			key: 'sandbox',
-			message: 'The deployment has a view app, and the server serves no sandbox (D62).',
+			message: hasCopilot(analysis)
+				? "The deployment has `[copilot]`, whose frame is served on the sandbox's origin, and the server serves no sandbox (D62)."
+				: 'The deployment has a view app, and the server serves no sandbox (D62).',
 			suggestion:
 				'Add `[sandbox] origin` to both files: another site, such as `https://loam-sandbox.example.net`.',
 		});
 	}
+	refusals.push(...copilotFindings(server, analysis));
 	const methods = new Set(oidcMethodsOf(analysis));
 	const tables = new Set(Object.keys(server.oidc ?? {}));
 	for (const id of methods) {
@@ -223,6 +316,53 @@ function deploymentFindings(
 		});
 	}
 	return { refusals, warnings };
+}
+
+/** Every secret file the server configuration names, by its key: never in anything the site is written from. */
+function serverSecretFiles(server: ServerConfigV1): Array<{ key: string; path: string }> {
+	const files: Array<{ key: string; path: string }> = [];
+	if (server.auth?.secret_file) files.push({ key: 'auth', path: server.auth.secret_file });
+	if (server.mail?.transport === 'smtp' && server.mail.smtp_url_file)
+		files.push({ key: 'mail', path: server.mail.smtp_url_file });
+	for (const [id, table] of Object.entries(server.oidc ?? {}))
+		if (table.client_secret_file) files.push({ key: `oidc.${id}`, path: table.client_secret_file });
+	for (const [id, table] of Object.entries(server.copilot ?? {}))
+		if (table.key_file) files.push({ key: `copilot.${id}`, path: table.key_file });
+	if (server.tls) files.push({ key: 'tls.key_file', path: server.tls.key_file });
+	return files;
+}
+
+/**
+ * A secret file inside `--dist` or an app's package would be copied into the public site, whatever its mode: refused as
+ * `deployment write` refuses the deployment's own credentials there (`DEPLOYMENT_PATH_INVALID`).
+ */
+async function servedSecretFindings(
+	server: ServerConfigV1,
+	analysis: DeploymentAnalysis | undefined,
+	dist: string | undefined
+): Promise<HostFinding[]> {
+	const roots = await Promise.all(
+		[
+			...(dist !== undefined ? [{ what: '`--dist`', path: dist }] : []),
+			...(analysis?.instances ?? []).map(({ id, directory }) => ({
+				what: `the package of \`${id}\``,
+				path: directory,
+			})),
+		].map(async (root) => ({ ...root, path: await realish(root.path) }))
+	);
+	const findings: HostFinding[] = [];
+	for (const { key, path } of serverSecretFiles(server)) {
+		const real = await realish(path);
+		const inside = roots.find((root) => isWithin(real, root.path));
+		if (inside)
+			findings.push({
+				code: 'DEPLOYMENT_PATH_INVALID',
+				key,
+				message: `\`${key}\`'s file is inside ${inside.what}, which is served whole.`,
+				suggestion: 'Keep every secret file outside `--dist` and every app package.',
+			});
+	}
+	return findings;
 }
 
 function distFindings(dist: string): HostFinding[] {
@@ -274,6 +414,7 @@ export async function checkHost(options: CheckHostOptions): Promise<HostCheck> {
 		warnings.push(...analysis.instanceRefusals, ...analysis.warnings);
 	}
 	if (options.dist !== undefined) refusals.push(...distFindings(options.dist));
+	refusals.push(...(await servedSecretFindings(server, analysis, options.dist)));
 	return {
 		refusals,
 		warnings,

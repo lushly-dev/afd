@@ -18,17 +18,23 @@ export interface ResolvedSecrets {
 	readonly auth?: string;
 	readonly smtpUrl?: string;
 	readonly oidc: Readonly<Record<string, string>>;
+	/**
+	 * Each `[copilot.<id>]`'s model key, by provider id (phase 5 specification, 10.2.2): only the host's built-in copilot
+	 * module reads it, never a caller's `HostModule`. A table with no key (an `openai-compatible` server's) has no entry.
+	 */
+	readonly copilot?: Readonly<Record<string, string>>;
 	/** `[tls]`'s certificate and key, read by the check, so nothing is read again once the lock is held. */
 	readonly tls?: { readonly cert: Buffer; readonly key: Buffer };
 }
 
 /** Serializes as the keys it holds, never their values, so a log or a result can never carry one. */
 function redacted(secrets: Omit<ResolvedSecrets, 'toJSON'>): ResolvedSecrets {
-	const names = Object.keys(secrets).filter((key) => key !== 'oidc');
+	const names = Object.keys(secrets).filter((key) => key !== 'oidc' && key !== 'copilot');
 	const oidc = Object.keys(secrets.oidc).map((id) => `oidc.${id}`);
+	const copilot = Object.keys(secrets.copilot ?? {}).map((id) => `copilot.${id}`);
 	return Object.freeze(
 		Object.defineProperty({ ...secrets }, 'toJSON', {
-			value: () => ({ redacted: [...names, ...oidc] }),
+			value: () => ({ redacted: [...names, ...oidc, ...copilot] }),
 			enumerable: false,
 		})
 	);
@@ -132,6 +138,9 @@ export function resolveSecrets(
 	for (const [id, table] of Object.entries(server.oidc ?? {}))
 		if (table.client_secret_file !== undefined)
 			requests.push({ path: table.client_secret_file, key: `oidc.${id}`, kind: 'file' });
+	for (const [id, table] of Object.entries(server.copilot ?? {}))
+		if (table.key_file !== undefined)
+			requests.push({ path: table.key_file, key: `copilot.${id}`, kind: 'file' });
 	if (server.tls) requests.push({ path: server.tls.key_file, key: 'tls.key_file', kind: 'file' });
 	requests.push({ path: server.data, key: 'data', kind: 'directory' });
 	const found = accessFindings(requests);
@@ -166,6 +175,16 @@ export function resolveSecrets(
 		);
 		if (value !== undefined) oidc[id] = value;
 	}
+	const copilot: Record<string, string> = {};
+	for (const [id, table] of Object.entries(server.copilot ?? {})) {
+		const value = resolveOne(
+			{ key: `copilot.${id}`, file: table.key_file, env: table.key_env },
+			environment,
+			refusals,
+			access
+		);
+		if (value !== undefined) copilot[id] = value;
+	}
 	let tls: ResolvedSecrets['tls'];
 	if (server.tls) {
 		const permissions = access.get('tls.key_file');
@@ -195,6 +214,7 @@ export function resolveSecrets(
 			...(auth !== undefined ? { auth } : {}),
 			...(smtpUrl !== undefined ? { smtpUrl } : {}),
 			oidc: Object.freeze(oidc),
+			...(server.copilot !== undefined ? { copilot: Object.freeze(copilot) } : {}),
 			...(tls ? { tls } : {}),
 		}),
 		refusals,

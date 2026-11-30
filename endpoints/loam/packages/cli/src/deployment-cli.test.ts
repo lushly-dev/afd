@@ -326,6 +326,22 @@ describe('deployment check', () => {
 		).toEqual([]);
 	});
 
+	it('P5-C4: wants a sandbox for the copilot off the desktop, even with no view app (10.2.2)', async () => {
+		const copilot =
+			'\n[copilot]\n\n[[copilot.providers]]\nid = "scripted"\nkind = "test"\nmodel = "script"\n';
+		for (const kind of ['static', 'hosted']) {
+			const file = `deployment_version = 4\n\n[host]\nkind = "${kind}"\n\n[apps]\n${copilot}`;
+			expect(await refusalCodes(file, {}), kind).toEqual(['VIEW_SANDBOX_ORIGIN_INVALID']);
+			expect(
+				await refusalCodes(`${file}\n[sandbox]\norigin = "https://loam-sandbox.example.net"\n`, {}),
+				kind
+			).toEqual([]);
+		}
+		expect(
+			await refusalCodes(`deployment_version = 4\n\n[host]\nkind = "static"\n\n[apps]\n`, {})
+		).toEqual([]);
+	});
+
 	it('wants an audience of a mounted package, and refuses mounted keys on another', async () => {
 		expect(
 			await refusalCodes(
